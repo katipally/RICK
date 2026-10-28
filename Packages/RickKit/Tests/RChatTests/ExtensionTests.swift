@@ -48,9 +48,18 @@ private func tempFolder() throws -> URL {
     #expect(RickSkill.invocation(in: "A normal chat message") == nil)
 }
 
+/// Stands in for the visual delegate so the integration checks never touch the desktop.
+private struct FixtureComputerTool: Tool {
+    let name = "computer_use"
+    let description = "Use for a user-requested task in Mac apps. Returns the observed result."
+    let execute: @Sendable (String) async throws -> String
+    init(execute: @escaping @Sendable (String) async throws -> String) { self.execute = execute }
+    func call(arguments: ComputerTaskArguments) async throws -> String { try await execute(arguments.task) }
+}
+
 func checkComputerSkillSupportsNestedLocalInference() async throws {
     let probe = ComputerProbe()
-    let tool = ComputerSkillTool(run: .init(), execute: { _ in
+    let tool = FixtureComputerTool(execute: { _ in
         await probe.call()
         var answer = ""
         for try await event in FoundationChatModel().stream(ModelRequest(messages: [.user("What is two plus two? Answer briefly.")], maxTokens: 128)) {
@@ -175,18 +184,9 @@ private func stdioConfig(version: String = "2025-11-25") -> MCPServerConfig {
 
 private actor ComputerProbe { var calls = 0; func call() { calls += 1 } }
 
-@Test func computerSkillIsLazyAndRunsAtMostOnce() async throws {
-    let probe = ComputerProbe()
-    let tool = ComputerSkillTool(run: .init(), execute: { _ in await probe.call(); return "Fixture complete" })
-    #expect(await probe.calls == 0)
-    #expect(try await tool.call(arguments: .init(task: "Inspect fixture")) == "Fixture complete")
-    do { _ = try await tool.call(arguments: .init(task: "Repeat")); Issue.record("Do not replay desktop work") } catch {}
-    #expect(await probe.calls == 1)
-}
-
 func checkNormalChatLeavesComputerSkillUnused() async throws {
     let probe = ComputerProbe()
-    let tool = ComputerSkillTool(run: .init(), execute: { _ in await probe.call(); return "Unexpected desktop access" })
+    let tool = FixtureComputerTool(execute: { _ in await probe.call(); return "Unexpected desktop access" })
     var answer = ""
     for try await event in FoundationChatModel(tools: [tool]).stream(ModelRequest(
         system: "Answer ordinary questions directly. Only use computer_use for an explicitly requested app task.",

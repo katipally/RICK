@@ -58,8 +58,6 @@ private func mainFileMessageCount(of url: URL) throws -> Int {
     #expect(settings.sessionGapMinutes == 60)
     #expect(settings.localReplyTokens == 1024)
     #expect(settings.customInstructions == "be brief")
-    #expect(settings.computerUseEnabled)
-    #expect(!settings.visualComputerUseEnabled)
     #expect(settings.disabledSkills == ["old"])
     #expect(try MCPServerConfig.decodeFile(Data(contentsOf: home.mcp)) == legacyServers.sorted { $0.name < $1.name })
 

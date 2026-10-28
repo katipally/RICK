@@ -44,37 +44,7 @@ struct SettingsView: View {
                 if let message = error ?? core.configError { Text(message).font(.rickCaption).foregroundStyle(Color.rickError).textSelection(.enabled) }
                 ModelsSettingsView(core: core)
                 ExtensionsSettingsView(core: core)
-                DisclosureGroup("Computer-use skill permissions") {
-                VStack(alignment: .leading, spacing: 12) {
-                    RickSectionHeader(title: "Computer use · optional skill")
-                    Toggle("Let Rick inspect and control accessible apps", isOn: Binding(
-                        get: { core.computerUseEnabled },
-                        set: { value in perform { try await core.setComputerUseEnabled(value) } }))
-                    Text("Accessibility mode uses the selected local model to read accessible app text, press controls, and replace text in non-password fields. Each change requires approval, with 12 tool calls per turn. App text may contain private information.")
-                        .font(.rickFootnote).foregroundStyle(Color.rickTextTertiary)
-                    Button("Open Accessibility Settings") {
-                        if let url = URL(string: "x-apple.systempreferences:com.apple.preference.security?Privacy_Accessibility") {
-                            NSWorkspace.shared.open(url)
-                        }
-                    }
-                    Toggle("Visual desktop tasks with Rick cursor", isOn: Binding(
-                        get: { core.visualComputerUseEnabled },
-                        set: { value in perform { try await core.setVisualComputerUseEnabled(value) } }))
-                        .disabled(!core.computerUseEnabled || !core.supportsImages)
-                    Text("Used only when you select computer-use or request a task in apps. Normal chat stays normal chat. Visual control supports screenshots, clicks, dragging, scrolling, typing, and shortcuts. Approve each app per task. It uses your foreground desktop; the real pointer may move. Mouse or keyboard input takes over; Stop and Control–Option–Escape also stop the task.")
-                        .font(.rickFootnote).foregroundStyle(Color.rickTextTertiary)
-                    HStack {
-                        Button("Request Screen Recording") { _ = CGRequestScreenCaptureAccess() }
-                        Button("Screen Recording Settings") {
-                            if let url = URL(string: "x-apple.systempreferences:com.apple.preference.security?Privacy_ScreenCapture") {
-                                NSWorkspace.shared.open(url)
-                            }
-                        }
-                    }
-                    Text(core.supportsImages ? "Screen content stays in the local Apple model. macOS may require restarting Rick after granting Screen Recording. Browser DOM integration and isolated background control are not available." : "Visual desktop tasks require native image input from the installed Apple model.")
-                        .font(.rickFootnote).foregroundStyle(Color.rickTextTertiary)
-                }
-                }
+                PermissionsSettingsView()
                 VStack(alignment: .leading, spacing: 12) {
                     RickSectionHeader(title: "Chat preferences")
                     Picker("New conversation after", selection: Binding(get: { core.sessionGapMinutes }, set: { value in
@@ -119,6 +89,43 @@ struct SettingsView: View {
     }
     private func perform(_ operation: @escaping @MainActor () async throws -> Void) {
         Task { do { try await operation(); error = nil } catch { self.error = error.localizedDescription } }
+    }
+}
+
+private struct PermissionsSettingsView: View {
+    @State private var status = ComputerPermissions.current
+
+    var body: some View {
+        VStack(alignment: .leading, spacing: 12) {
+            RickSectionHeader(title: "Permissions")
+            row("Accessibility", granted: status.accessibility, detail: "Lets Rick read and operate other apps without moving your pointer.",
+                request: ComputerPermissions.requestAccessibility, pane: ComputerPermissions.accessibilitySettings)
+            row("Screen Recording", granted: status.screenRecording, detail: "Lets Rick look at an app's window when accessibility is not enough. macOS may ask you to restart Rick after you allow it.",
+                request: ComputerPermissions.requestScreenRecording, pane: ComputerPermissions.screenRecordingSettings)
+            Text("Computer use is always available. Rick asks before the first action in each app and before anything that looks destructive, and never types into password fields. Stop or Control–Option–Escape ends a task.")
+                .font(.rickFootnote).foregroundStyle(Color.rickTextTertiary)
+        }
+        .task {
+            while !Task.isCancelled {
+                status = .current
+                do { try await Task.sleep(for: .seconds(2)) } catch { return }
+            }
+        }
+    }
+
+    private func row(_ title: String, granted: Bool, detail: String, request: @escaping () -> Void, pane: URL) -> some View {
+        HStack(alignment: .top, spacing: 12) {
+            Image(systemName: granted ? "checkmark.circle.fill" : "exclamationmark.triangle.fill")
+                .foregroundStyle(granted ? Color.rickSuccess : Color.rickWarning)
+            VStack(alignment: .leading, spacing: 4) {
+                Text(title).font(.rickRow)
+                Text(granted ? "Allowed" : "Not allowed").font(.rickCaption).foregroundStyle(granted ? Color.rickSuccess : Color.rickWarning)
+                Text(detail).font(.rickFootnote).foregroundStyle(Color.rickTextSecondary)
+            }
+            Spacer(minLength: 0)
+            if !granted { Button("Allow…", action: request) }
+            Button("Open Settings") { NSWorkspace.shared.open(pane) }
+        }.padding(14).background(RoundedRectangle(cornerRadius: 12).fill(Color.rickSurface))
     }
 }
 
@@ -242,13 +249,10 @@ private struct ExtensionsSettingsView: View {
                             VStack(alignment: .leading, spacing: 3) {
                                 Text(skill.name).font(.rickCaption.weight(.semibold))
                                 Text(skill.description).font(.rickFootnote).foregroundStyle(Color.rickTextSecondary)
-                                if skill.isBuiltIn { Text("Built in").font(.rickFootnote).foregroundStyle(Color.rickTextTertiary) }
                             }
                         }
-                        if !skill.isBuiltIn {
-                            Button { pendingRemoval = skill.name } label: { Image(systemName: "trash") }
-                                .buttonStyle(.plain).help("Remove \(skill.name)")
-                        }
+                        Button { pendingRemoval = skill.name } label: { Image(systemName: "trash") }
+                            .buttonStyle(.plain).help("Remove \(skill.name)")
                     }.padding(10).background(RoundedRectangle(cornerRadius: 10).fill(Color.rickSurface))
                 }
                 HStack {

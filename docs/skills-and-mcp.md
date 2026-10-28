@@ -1,6 +1,6 @@
 # Skills and MCP
 
-Rick is a general assistant with normal chat as its default. Enabling computer use makes a skill available; it does not replace chat with desktop automation. All AI inference stays on this Mac, in Apple's on-device model or a downloaded open model. External MCP tools may run local programs or contact remote services.
+Rick is a general assistant with normal chat as its default. Computer use is built in and does not replace chat with desktop automation. All AI inference stays on this Mac, in Apple's on-device model or a downloaded open model. External MCP tools may run local programs or contact remote services.
 
 ## Use a skill
 
@@ -17,13 +17,13 @@ Example SKILL.md:
 
 The parser supports flat name/description frontmatter, quoted scalars, and folded/literal multiline descriptions. It is not a general YAML engine. Names use lowercase letters, numbers, and single hyphens, up to 64 characters. The body is required. Definition/reference files must be UTF-8 text up to 32 KB. Imports copy up to 100 files and 2 MB, reject symbolic links, and cannot overwrite an installed skill. Supporting text paths must remain inside the installed folder. Scripts/assets can be stored but are not executed or interpreted automatically.
 
-Installed skills live in ~/.rick/skills/<name>/SKILL.md. Use Open skills folder and Refresh after manual edits. Disable a skill without deleting it. Remove imports through Settings; keep the original folder to reimport later. The built-in computer-use skill cannot be overwritten or removed.
+Installed skills live in ~/.rick/skills/<name>/SKILL.md. Use Open skills folder and Refresh after manual edits. Disable a skill without deleting it. Remove imports through Settings; keep the original folder to reimport later.
 
 Only a bounded metadata catalog and explicitly selected instructions enter the initial model context. Other instructions/references load through read_skill. The local context window still limits large skills. Skills guide workflows and never create tools or grant OS permissions.
 
-## Computer use is one optional skill
+## Computer use is built in
 
-Enable computer-use in Skills and expand Computer-use skill permissions to configure accessibility/visual control. Select it explicitly or request a task in apps. Ordinary conversation uses the regular chat model. The computer_use tool creates a desktop session only when called, and can run once per turn to avoid silently replaying desktop work. Explicit skill selection invokes it directly.
+Computer use is not a skill and has no switch. The `computer` (accessibility) and `computer_use` (visual fallback) tools are in every turn; Rick uses them only when a request needs an app. Settings → Permissions shows the Accessibility and Screen Recording grants. See the README for operations, approvals and limits.
 
 Visual mode has a gradient indigo pointer, white outline, click feedback, and a Rick badge. Its hotspot stays aligned to the actual input coordinate. It is a click-through overlay on the shared foreground desktop, not an independent background pointer. Stop/user-takeover behavior and mandatory screenshot boundaries remain in effect.
 

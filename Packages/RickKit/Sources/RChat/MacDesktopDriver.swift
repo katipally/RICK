@@ -33,6 +33,21 @@ struct DesktopKey: Sendable {
         guard let code = keys[key] else { throw ChatError.invalidRequest("Unsupported key. Use typeText for literal text, or a named key/chord such as CMD+L, TAB, or RETURN.") }
         return DesktopKey(code: code, flags: flags)
     }
+
+    /// A key-down/key-up pair that inserts `character` without touching the clipboard.
+    static func unicodeEvents(_ character: Character) -> (CGEvent, CGEvent)? {
+        guard let down = CGEvent(keyboardEventSource: nil, virtualKey: 0, keyDown: true),
+              let up = CGEvent(keyboardEventSource: nil, virtualKey: 0, keyDown: false) else { return nil }
+        let units = Array(String(character).utf16)
+        units.withUnsafeBufferPointer { buffer in
+            if let address = buffer.baseAddress {
+                down.keyboardSetUnicodeString(stringLength: buffer.count, unicodeString: address)
+                up.keyboardSetUnicodeString(stringLength: buffer.count, unicodeString: address)
+            }
+        }
+        down.flags = []; up.flags = []
+        return (down, up)
+    }
 }
 
 @MainActor
@@ -105,7 +120,7 @@ final class MacDesktopDriver: DesktopDriving {
                       pid: window.owningApplication?.processID ?? 0, title: window.title ?? "", frame: window.frame)
     }
 
-    func observe(_ window: DesktopWindow, fullDisplay: Bool = false) async throws -> DesktopObservation {
+    func observe(_ window: DesktopWindow, fullDisplay: Bool = false, maxPixels: Int = .max) async throws -> DesktopObservation {
         try check()
         if NSWorkspace.shared.frontmostApplication?.processIdentifier != window.pid || frontWindowID(pid: window.pid) != window.id {
             NSRunningApplication(processIdentifier: window.pid)?.activate()
@@ -118,7 +133,7 @@ final class MacDesktopDriver: DesktopDriving {
             Int($0.windowID) == window.id && $0.owningApplication?.processID == window.pid
                 && $0.owningApplication?.bundleIdentifier == window.bundleID
         }), current.frame.width > 0, current.frame.height > 0 else {
-            throw ChatError.invalidRequest("Window closed or disappeared. Call windows again.")
+            throw ChatError.invalidRequest("Window closed, minimized, or on another Space. Call windows again, or use the computer tool's open to bring the app forward.")
         }
         guard let display = content.displays.first(where: { $0.frame.contains(CGPoint(x: current.frame.midX, y: current.frame.midY)) }),
               let owner = current.owningApplication else {
@@ -135,22 +150,28 @@ final class MacDesktopDriver: DesktopDriving {
         captureFrame = fullDisplay ? display.frame : captureFrame.insetBy(dx: -12, dy: -12).intersection(display.frame)
         config.sourceRect = CGRect(x: captureFrame.minX - display.frame.minX, y: captureFrame.minY - display.frame.minY,
                                    width: captureFrame.width, height: captureFrame.height)
-        let scale = min(1, 1600 / max(captureFrame.width, captureFrame.height))
-        config.width = max(1, Int((captureFrame.width * scale).rounded()))
-        config.height = max(1, Int((captureFrame.height * scale).rounded()))
+        let filter = SCContentFilter(display: display, including: [owner], exceptingWindows: [])
+        filter.includeMenuBar = true
+        // Capture at the display's own density so OCR reads small text; the model gets a copy scaled to its budget.
+        let density = CGFloat(filter.pointPixelScale)
+        config.width = max(1, Int((captureFrame.width * density).rounded()))
+        config.height = max(1, Int((captureFrame.height * density).rounded()))
         config.showsCursor = false
         config.ignoreShadowsDisplay = true
         config.includeChildWindows = true
-        config.captureResolution = .nominal
-        let filter = SCContentFilter(display: display, including: [owner], exceptingWindows: [])
-        filter.includeMenuBar = true
-        let image = try await SCScreenshotManager.captureImage(
-            contentFilter: filter, configuration: config)
+        config.captureResolution = .best
+        let native = try await SCScreenshotManager.captureImage(contentFilter: filter, configuration: config)
         try Task.checkCancellation()
         guard !finished else { throw CancellationError() }
         overlay.show(app: NSRunningApplication(processIdentifier: window.pid)?.localizedName ?? window.bundleID)
         beginMonitoring()
-        return DesktopObservation(window: descriptor(current), image: image, captureFrame: captureFrame)
+        let area = captureFrame
+        let elements = try await bounded(1.2) { () -> [DesktopElement] in
+            var budget = WalkBudget(seconds: 0.8, maxNodes: 1500)
+            return ElementSearch.screenElements(root: SystemComputerBackend().root(pid: window.pid), within: area, budget: &budget)
+        } ?? []
+        return DesktopObservation(window: descriptor(current), image: ImageBudget.downscale(native, maxPixels: maxPixels),
+                                  captureFrame: captureFrame, ocrImage: native, elements: elements)
     }
 
     func perform(_ args: DesktopArguments, observation: DesktopObservation) async throws {
@@ -225,18 +246,9 @@ final class MacDesktopDriver: DesktopDriving {
             for character in args.text {
                 try checkForeground(window)
                 try rejectSecureFocus(window)
-                guard let down = CGEvent(keyboardEventSource: nil, virtualKey: 0, keyDown: true),
-                      let up = CGEvent(keyboardEventSource: nil, virtualKey: 0, keyDown: false) else {
+                guard let (down, up) = DesktopKey.unicodeEvents(character) else {
                     throw ChatError.invalidRequest("Could not create keyboard input.")
                 }
-                let units = Array(String(character).utf16)
-                units.withUnsafeBufferPointer { buffer in
-                    if let address = buffer.baseAddress {
-                        down.keyboardSetUnicodeString(stringLength: buffer.count, unicodeString: address)
-                        up.keyboardSetUnicodeString(stringLength: buffer.count, unicodeString: address)
-                    }
-                }
-                down.flags = []; up.flags = []
                 try post(down, window: window)
                 release(up)
                 try await Task.sleep(for: .milliseconds(2))
