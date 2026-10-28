@@ -1,0 +1,187 @@
+import Foundation
+import Testing
+@testable import RChat
+@testable import RTools
+
+@MainActor
+struct FilesTests {
+    func make(_ h: Harness, _ name: String, _ content: String = "hello") throws -> URL {
+        let url = h.home.appending(path: name)
+        try FileManager.default.createDirectory(at: url.deletingLastPathComponent(), withIntermediateDirectories: true)
+        try Data(content.utf8).write(to: url)
+        return url
+    }
+
+    @Test func pathsExpandTildeResolveRelativeAndStandardize() throws {
+        let h = Harness()
+        defer { h.cleanUp() }
+        let paths = h.paths
+        #expect(try paths.resolve("~/Documents/a.txt").path == h.home.path + "/Documents/a.txt")
+        #expect(try paths.resolve("~").path == h.home.path)
+        #expect(try paths.resolve("Documents/a.txt").path == h.home.path + "/Documents/a.txt")
+        #expect(try paths.resolve("/etc/hosts").path == "/etc/hosts")
+        #expect(try paths.resolve("~/Documents/../Desktop/./b.txt").path == h.home.path + "/Desktop/b.txt")
+        #expect(throws: ChatError.self) { try paths.resolve("  ") }
+    }
+
+    @Test func traversalCannotEscapeTheChangeableRoots() async throws {
+        let h = Harness([.allowOnce, .allowOnce, .allowOnce, .allowOnce])
+        defer { h.cleanUp() }
+        let outside = h.root.appending(path: "escape.txt")
+        for path in ["~/../escape.txt", "../escape.txt", h.home.path + "/a/../../escape.txt"] {
+            let result = try await h.filesTool.call(arguments: .init(action: .write, path: path, text: "x"))
+            #expect(result.contains("only changes files inside"))
+        }
+        #expect(!FileManager.default.fileExists(atPath: outside.path))
+        let rick = try await h.filesTool.call(arguments: .init(action: .write, path: "~/.rick/settings.json", text: "{}"))
+        #expect(rick.contains("settings can’t be changed"))
+        let home = try await h.filesTool.call(arguments: .init(action: .trash, path: "~"))
+        #expect(home.contains("only changes files"))
+        #expect(h.presenter.asked.isEmpty)
+    }
+
+    @Test func credentialFoldersAreNotRead() async throws {
+        let h = Harness()
+        defer { h.cleanUp() }
+        _ = try make(h, ".ssh/id_rsa", "secret")
+        #expect(try await h.filesTool.call(arguments: .init(action: .read, path: "~/.ssh/id_rsa")).contains("credential"))
+        #expect(try await h.filesTool.call(arguments: .init(action: .list, path: "~/.ssh")).contains("credential"))
+    }
+
+    @Test func writeAsksShowingPathSizeAndWhetherItReplaces() async throws {
+        let h = Harness([.allowOnce, .allowOnce, .deny])
+        defer { h.cleanUp() }
+        let result = try await h.filesTool.call(arguments: .init(action: .write, path: "~/Notes/todo.txt", text: "buy milk"))
+        #expect(result == "Wrote 8 bytes to \(h.home.path)/Notes/todo.txt")
+        #expect(h.presenter.asked[0].summary.contains("(new file)") && h.presenter.asked[0].summary.contains("buy milk"))
+        _ = try await h.filesTool.call(arguments: .init(action: .write, path: "~/Notes/todo.txt", text: "buy eggs"))
+        #expect(h.presenter.asked[1].summary.contains("replaces existing 8 bytes"))
+        _ = try await h.filesTool.call(arguments: .init(action: .write, path: "~/Notes/todo.txt", text: "gone"))
+        #expect(try String(contentsOf: h.home.appending(path: "Notes/todo.txt"), encoding: .utf8) == "buy eggs")
+        #expect(h.log.statuses == [.done, .done, .denied])
+    }
+
+    @Test func writeValidatesBeforeAsking() async throws {
+        let h = Harness()
+        defer { h.cleanUp() }
+        #expect(try await h.filesTool.call(arguments: .init(action: .write, path: "~/a.txt")).contains("text"))
+        #expect(try await h.filesTool.call(arguments: .init(action: .write, text: "x")).contains("path"))
+        #expect(try await h.filesTool.call(arguments: .init(action: .write, path: "~/a.txt", text: String(repeating: "x", count: FilesTool.writeLimit + 1))).contains("parts"))
+        #expect(h.presenter.asked.isEmpty)
+    }
+
+    @Test func readPagesTextOnCharacterBoundaries() async throws {
+        let h = Harness()
+        defer { h.cleanUp() }
+        let original = String(repeating: "héllo wörld 😀\n", count: 1500)
+        _ = try make(h, "big.txt", original)
+        var rebuilt = "", offset = 0, pages = 0
+        while true {
+            let page = try await h.filesTool.call(arguments: .init(action: .read, path: "~/big.txt", offset: offset))
+            pages += 1
+            let body = page.drop { $0 != "\n" }.dropFirst()
+            if let hint = body.range(of: "\n[more available: ") {
+                rebuilt += body[..<hint.lowerBound]
+                offset = Int(body.components(separatedBy: "offset=").last!.dropLast())!
+            } else { rebuilt += body; break }
+        }
+        #expect(rebuilt == original && pages > 1)
+        #expect(try await h.filesTool.call(arguments: .init(action: .read, path: "~/big.txt")).contains("bytes 0-"))
+    }
+
+    @Test func readRejectsBinaryFoldersAndMissing() async throws {
+        let h = Harness()
+        defer { h.cleanUp() }
+        try Data([0x50, 0x4b, 0, 0, 1, 2]).write(to: h.home.appending(path: "a.bin"))
+        try Data([0xff, 0xfe, 0xfd, 0xfc]).write(to: h.home.appending(path: "latin.txt"))
+        try FileManager.default.createDirectory(at: h.home.appending(path: "dir"), withIntermediateDirectories: true)
+        #expect(try await h.filesTool.call(arguments: .init(action: .read, path: "a.bin")).contains("Binary"))
+        #expect(try await h.filesTool.call(arguments: .init(action: .read, path: "latin.txt")).contains("Not UTF-8"))
+        #expect(try await h.filesTool.call(arguments: .init(action: .read, path: "dir")).contains("folder"))
+        #expect(try await h.filesTool.call(arguments: .init(action: .read, path: "missing.txt")).contains("Not found"))
+        #expect(try await h.filesTool.call(arguments: .init(action: .list, path: "a.bin")).contains("Not a folder"))
+    }
+
+    @Test func listIsSortedPaginatedAndSkipsHidden() async throws {
+        let h = Harness()
+        defer { h.cleanUp() }
+        for index in 1...55 { _ = try make(h, "docs/file\(index).txt") }
+        _ = try make(h, "docs/.hidden")
+        try FileManager.default.createDirectory(at: h.home.appending(path: "docs/Sub"), withIntermediateDirectories: true)
+        let first = try await h.filesTool.call(arguments: .init(action: .list, path: "~/docs"))
+        let lines = first.components(separatedBy: "\n")
+        #expect(lines[1] == "file1.txt (5 bytes)" && lines[2] == "file2.txt (5 bytes)" && first.contains("of 56. More available: call again with offset=40"))
+        #expect(!first.contains(".hidden"))
+        let second = try await h.filesTool.call(arguments: .init(action: .list, path: "~/docs", offset: 40))
+        #expect(second.contains("Sub/") && !second.contains("More available"))
+    }
+
+    @Test func moveGoesIntoFoldersAndNeverOverwrites() async throws {
+        let h = Harness([.allowOnce, .allowOnce, .allowOnce])
+        defer { h.cleanUp() }
+        _ = try make(h, "a.txt"); _ = try make(h, "b.txt", "other")
+        try FileManager.default.createDirectory(at: h.home.appending(path: "Archive"), withIntermediateDirectories: true)
+        let moved = try await h.filesTool.call(arguments: .init(action: .move, path: "a.txt", dest: "~/Archive"))
+        #expect(moved == "Moved to \(h.home.path)/Archive/a.txt" && FileManager.default.fileExists(atPath: h.home.appending(path: "Archive/a.txt").path))
+        #expect(try await h.filesTool.call(arguments: .init(action: .move, path: "b.txt", dest: "Archive/a.txt")).contains("Already exists"))
+        #expect(try await h.filesTool.call(arguments: .init(action: .move, path: "b.txt", dest: "/etc/b.txt")).contains("only changes files"))
+        #expect(try await h.filesTool.call(arguments: .init(action: .move, path: "nope.txt", dest: "Archive")).contains("Not found"))
+        #expect(h.presenter.asked.count == 1 && h.presenter.asked[0].summary.contains("Archive/a.txt"))
+    }
+
+    @Test func trashUsesTheWorkspaceAndNeverDeletes() async throws {
+        let h = Harness([.allowOnce, .deny])
+        defer { h.cleanUp() }
+        let file = try make(h, "old.txt")
+        let result = try await h.filesTool.call(arguments: .init(action: .trash, path: "old.txt"))
+        #expect(result == "Moved to Trash: \(file.path)" && h.workspace.trashed == [file])
+        #expect(FileManager.default.fileExists(atPath: file.path), "the tool itself must not remove the file")
+        _ = try await h.filesTool.call(arguments: .init(action: .trash, path: "old.txt"))
+        #expect(h.workspace.trashed.count == 1 && h.log.statuses == [.done, .denied])
+        #expect(try await h.filesTool.call(arguments: .init(action: .trash, path: "missing")).contains("Not found"))
+    }
+
+    @Test func revealNeedsNoApproval() async throws {
+        let h = Harness()
+        defer { h.cleanUp() }
+        let file = try make(h, "r.txt")
+        _ = try await h.filesTool.call(arguments: .init(action: .reveal, path: "r.txt"))
+        #expect(h.workspace.revealed == [file] && h.presenter.asked.isEmpty)
+    }
+
+    @Test func searchBuildsANameQueryFiltersNoiseAndSortsNewestFirst() async throws {
+        let h = Harness()
+        defer { h.cleanUp() }
+        let old = try make(h, "Documents/Resume 2019.pdf"), fresh = try make(h, "Desktop/resume-final.pdf")
+        let noise = try make(h, "Library/Caches/resume.pdf"), hidden = try make(h, ".config/resume.pdf")
+        try FileManager.default.setAttributes([.modificationDate: Date(timeIntervalSinceNow: -86_400 * 400)], ofItemAtPath: old.path)
+        let listed = [old, noise, fresh, hidden].map(\.path).joined(separator: "\n")
+        h.process.reply { _ in ProcessResult(output: listed) }
+        let result = try await h.filesTool.call(arguments: .init(action: .search, query: "resume pdf"))
+        #expect(result == "\(fresh.path)\n\(old.path)")
+        let spec = try #require(h.process.specs.first)
+        #expect(spec.executable == "/usr/bin/mdfind" && spec.arguments == [#"kMDItemFSName == "*resume*"cd && kMDItemFSName == "*pdf*"cd"#])
+        #expect(h.presenter.asked.isEmpty)
+    }
+
+    @Test func searchFallsBackToContentAndStripsQueryOperators() async throws {
+        let h = Harness()
+        defer { h.cleanUp() }
+        let hit = try make(h, "Notes/ideas.txt")
+        h.process.reply { spec in spec.arguments.last?.hasPrefix("kMDItemFSName") == true ? ProcessResult() : ProcessResult(output: hit.path) }
+        let result = try await h.filesTool.call(arguments: .init(action: .search, path: "~/Notes", query: #"ide"a* \"#))
+        #expect(result == hit.path)
+        #expect(h.process.specs.count == 2)
+        #expect(h.process.specs[0].arguments == ["-onlyin", h.home.path + "/Notes", #"kMDItemFSName == "*idea*"cd"#])
+        #expect(h.process.specs[1].arguments == ["-onlyin", h.home.path + "/Notes", "idea"])
+    }
+
+    @Test func searchReportsEmptyBadQueryAndSpotlightFailure() async throws {
+        let h = Harness()
+        defer { h.cleanUp() }
+        #expect(try await h.filesTool.call(arguments: .init(action: .search, query: "nothing here")) == "No files found.")
+        #expect(try await h.filesTool.call(arguments: .init(action: .search, query: "  ")).contains("query"))
+        h.process.reply { _ in ProcessResult(status: 1) }
+        #expect(try await h.filesTool.call(arguments: .init(action: .search, query: "x")).contains("Spotlight"))
+    }
+}

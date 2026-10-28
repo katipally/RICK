@@ -8,6 +8,6 @@ xcodebuild -project Rick.xcodeproj -scheme Rick -configuration Release \
 mkdir -p dist
 rm -rf dist/Rick.app
 ditto build/DerivedData/Build/Products/Release/Rick.app dist/Rick.app
-codesign --force --deep --sign - dist/Rick.app
+codesign --force --deep --sign - --entitlements App/Rick.entitlements dist/Rick.app
 codesign --verify --deep --strict dist/Rick.app
 print 'Built dist/Rick.app'

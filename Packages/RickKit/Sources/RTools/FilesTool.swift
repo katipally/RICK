@@ -1,0 +1,197 @@
+import Foundation
+import FoundationModels
+import RChat
+
+@Generable public enum FileAction: String, Sendable { case search, list, read, write, move, trash, reveal }
+
+@Generable public struct FilesArguments: Sendable {
+    public var action: FileAction
+    @Guide(description: "File or folder. ~ and relative paths start at home. search: optional folder to search in") public var path: String?
+    @Guide(description: "move: destination") public var dest: String?
+    @Guide(description: "write: full file text") public var text: String?
+    @Guide(description: "search: file name words, e.g. resume pdf") public var query: String?
+    @Guide(description: "Page offset from a more-available hint") public var offset: Int?
+}
+
+/// Resolves model-supplied paths and decides what each action may touch.
+struct FilePaths: Sendable {
+    var home: URL
+    /// Files Rick must not change through a tool, such as its own settings.
+    var protected: [URL] = []
+    var extraWritable: [URL] = [URL(fileURLWithPath: "/private/tmp"), URL(fileURLWithPath: "/Volumes")]
+    static let secretFolders = [".ssh", ".gnupg", ".aws", "Library/Keychains"]
+
+    func resolve(_ raw: String?) throws -> URL {
+        guard var path = raw.nonEmpty else { throw ChatError.invalidRequest("Provide path.") }
+        if path == "~" || path.hasPrefix("~/") { path = home.path + String(path.dropFirst()) }
+        let url = URL(fileURLWithPath: path.hasPrefix("/") ? path : home.path + "/" + path)
+        return url.standardizedFileURL.resolvingSymlinksInPath()
+    }
+
+    func inside(_ url: URL, _ root: URL) -> Bool {
+        let path = url.standardizedFileURL.resolvingSymlinksInPath().path, base = root.standardizedFileURL.resolvingSymlinksInPath().path
+        return path == base || path.hasPrefix(base.hasSuffix("/") ? base : base + "/")
+    }
+
+    func checkReadable(_ url: URL) throws {
+        if Self.secretFolders.contains(where: { inside(url, home.appending(path: $0)) }) {
+            throw ChatError.invalidRequest("Rick does not read credential folders.")
+        }
+    }
+
+    /// Writes, moves and trashing stay in the user's home, /tmp and mounted volumes, and out of Rick's own config.
+    func checkChangeable(_ url: URL) throws {
+        guard url.path != home.path, ([home] + extraWritable).contains(where: { inside(url, $0) }) else {
+            throw ChatError.invalidRequest("Rick only changes files inside your home folder, /tmp and /Volumes.")
+        }
+        if protected.contains(where: { inside(url, $0) }) { throw ChatError.invalidRequest("Rick’s own settings can’t be changed with tools.") }
+    }
+}
+
+public struct FilesTool: Tool {
+    public let name = "files"
+    public let description = "Find, read and manage files. write, move and trash ask the user. Trash never deletes."
+    let gate: ToolGate
+    let paths: FilePaths
+    let process: any ProcessRunning
+    let workspace: any Workspacing
+    static let writeLimit = 200_000
+
+    public func call(arguments a: FilesArguments) async throws -> String {
+        try await gate.run(name, a.action.rawValue, a.path ?? a.query ?? "", ask: { try approval(a) }) {
+            switch a.action {
+            case .search: return try await search(a)
+            case .list: return try list(try paths.resolve(a.path), a.offset)
+            case .read: return try read(try paths.resolve(a.path), a.offset)
+            case .write:
+                let url = try paths.resolve(a.path)
+                try paths.checkChangeable(url)
+                let text = try writable(a)
+                try FileManager.default.createDirectory(at: url.deletingLastPathComponent(), withIntermediateDirectories: true)
+                try Data(text.utf8).write(to: url, options: .atomic)
+                return "Wrote \(text.utf8.count) bytes to \(url.path)"
+            case .move:
+                let (source, target) = try moveTargets(a)
+                try FileManager.default.moveItem(at: source, to: target)
+                return "Moved to \(target.path)"
+            case .trash:
+                let url = try paths.resolve(a.path)
+                try paths.checkChangeable(url)
+                guard FileManager.default.fileExists(atPath: url.path) else { throw ChatError.invalidRequest("Not found: \(url.path)") }
+                try await workspace.trash([url])
+                return "Moved to Trash: \(url.path)"
+            case .reveal:
+                let url = try paths.resolve(a.path)
+                guard FileManager.default.fileExists(atPath: url.path) else { throw ChatError.invalidRequest("Not found: \(url.path)") }
+                workspace.reveal(url)
+                return "Revealed in Finder: \(url.path)"
+            }
+        }
+    }
+
+    private func approval(_ a: FilesArguments) throws -> ToolGate.Ask? {
+        switch a.action {
+        case .search, .list, .read, .reveal: return nil
+        case .write:
+            let url = try paths.resolve(a.path)
+            try paths.checkChangeable(url)
+            let text = try writable(a)
+            let existing = (try? FileManager.default.attributesOfItem(atPath: url.path))?[.size] as? Int
+            return ("Write \(text.count) characters to \(url.path)" + (existing.map { " (replaces existing \($0) bytes)" } ?? " (new file)") + "\n\n" + Page.clip(text, 300), .standard)
+        case .move:
+            let (source, target) = try moveTargets(a)
+            return ("Move \(source.path)\nto \(target.path)", .standard)
+        case .trash:
+            let url = try paths.resolve(a.path)
+            try paths.checkChangeable(url)
+            return ("Move to Trash: \(url.path)", .standard)
+        }
+    }
+
+    private func writable(_ a: FilesArguments) throws -> String {
+        guard let text = a.text else { throw ChatError.invalidRequest("Provide text.") }
+        guard text.utf8.count <= Self.writeLimit else { throw ChatError.invalidRequest("Text is over \(Self.writeLimit / 1000) KB. Write it in parts.") }
+        return text
+    }
+
+    private func moveTargets(_ a: FilesArguments) throws -> (URL, URL) {
+        let source = try paths.resolve(a.path), requested = try paths.resolve(a.dest)
+        try paths.checkChangeable(source)
+        var isFolder: ObjCBool = false
+        let target = FileManager.default.fileExists(atPath: requested.path, isDirectory: &isFolder) && isFolder.boolValue
+            ? requested.appending(path: source.lastPathComponent) : requested
+        try paths.checkChangeable(target)
+        guard FileManager.default.fileExists(atPath: source.path) else { throw ChatError.invalidRequest("Not found: \(source.path)") }
+        guard !FileManager.default.fileExists(atPath: target.path) else { throw ChatError.invalidRequest("Already exists: \(target.path)") }
+        return (source, target)
+    }
+
+    private func list(_ url: URL, _ offset: Int?) throws -> String {
+        try paths.checkReadable(url)
+        var isFolder: ObjCBool = false
+        guard FileManager.default.fileExists(atPath: url.path, isDirectory: &isFolder) else { throw ChatError.invalidRequest("Not found: \(url.path)") }
+        guard isFolder.boolValue else { throw ChatError.invalidRequest("Not a folder. Use read.") }
+        let keys: [URLResourceKey] = [.isDirectoryKey, .fileSizeKey]
+        let entries: [URL]
+        do { entries = try FileManager.default.contentsOfDirectory(at: url, includingPropertiesForKeys: keys, options: [.skipsHiddenFiles]) }
+        catch { throw ChatError.invalidRequest("Can’t open this folder. Allow Rick in System Settings > Privacy & Security > Files and Folders or Full Disk Access.") }
+        let lines = entries.sorted { $0.lastPathComponent.localizedStandardCompare($1.lastPathComponent) == .orderedAscending }.map { entry -> String in
+            let values = try? entry.resourceValues(forKeys: Set(keys))
+            return values?.isDirectory == true ? entry.lastPathComponent + "/" : "\(entry.lastPathComponent) (\(values?.fileSize.map { Self.size($0) } ?? "?"))"
+        }
+        return url.path + "\n" + Page.lines(lines, offset: offset, empty: "(empty folder)")
+    }
+
+    private func read(_ url: URL, _ offset: Int?) throws -> String {
+        try paths.checkReadable(url)
+        var isFolder: ObjCBool = false
+        guard FileManager.default.fileExists(atPath: url.path, isDirectory: &isFolder) else { throw ChatError.invalidRequest("Not found: \(url.path)") }
+        guard !isFolder.boolValue else { throw ChatError.invalidRequest("This is a folder. Use list.") }
+        let handle: FileHandle
+        do { handle = try FileHandle(forReadingFrom: url) }
+        catch { throw ChatError.invalidRequest("Can’t read this file. Allow Rick in System Settings > Privacy & Security > Files and Folders or Full Disk Access.") }
+        defer { try? handle.close() }
+        let total = Int((try? handle.seekToEnd()) ?? 0)
+        var start = min(max(offset ?? 0, 0), total)
+        try handle.seek(toOffset: UInt64(start))
+        var data = (try handle.read(upToCount: Page.characters + 4)) ?? Data()
+        // An offset inside a UTF-8 character starts at the next whole one.
+        let skipped = data.prefix(3).prefix { $0 & 0xC0 == 0x80 }.count
+        data = data.dropFirst(skipped); start += skipped
+        guard !data.contains(0) else { throw ChatError.invalidRequest("Binary file (\(Self.size(total))). Only text can be read.") }
+        var window = data.prefix(Page.characters)
+        // Drop a character cut by the byte cap; a file that still isn't UTF-8 is not text.
+        var text = String(data: window, encoding: .utf8)
+        var trim = 0
+        while text == nil, trim < 3, !window.isEmpty { window = window.dropLast(); trim += 1; text = String(data: window, encoding: .utf8) }
+        guard let text else { throw ChatError.invalidRequest("Not UTF-8 text (\(Self.size(total))).") }
+        let end = start + window.count
+        let header = "\(url.path) bytes \(start)-\(end) of \(total)\n"
+        return header + text + (end < total ? "\n[more available: \(total - end) bytes left. Call again with offset=\(end)]" : "")
+    }
+
+    private func search(_ a: FilesArguments) async throws -> String {
+        let words = (a.query ?? "").split(whereSeparator: \.isWhitespace).map { String($0.filter { !"\"\\*".contains($0) }) }.filter { !$0.isEmpty }
+        guard !words.isEmpty else { throw ChatError.invalidRequest("Provide query.") }
+        let scope = try a.path.nonEmpty.map { _ in try paths.resolve(a.path) }
+        try scope.map(paths.checkReadable)
+        func mdfind(_ query: [String]) async throws -> [String] {
+            let result = try await process.run(ProcessSpec("/usr/bin/mdfind", (scope.map { ["-onlyin", $0.path] } ?? []) + query, timeout: .seconds(15), maxBytes: 256 * 1024))
+            guard result.status == 0 else { throw ChatError.unavailable("Spotlight search failed. Check that Spotlight indexing is on.") }
+            return result.output.split(separator: "\n").map(String.init)
+        }
+        // File names first (all words, any order); words inside documents only when no name matches.
+        var found = try await mdfind([words.map { "kMDItemFSName == \"*\($0)*\"cd" }.joined(separator: " && ")])
+        if found.isEmpty { found = try await mdfind(words) }
+        let visible = found.filter { path in
+            let relative = path.hasPrefix(paths.home.path + "/") ? String(path.dropFirst(paths.home.path.count + 1)) : path
+            return !relative.hasPrefix("Library/") && !relative.split(separator: "/").contains { $0.hasPrefix(".") }
+        }
+        // Newest first among the first 400 hits; at most one stat each.
+        let dated = visible.prefix(400).map { ($0, ((try? FileManager.default.attributesOfItem(atPath: $0))?[.modificationDate] as? Date) ?? .distantPast) }
+        let lines = dated.sorted { $0.1 > $1.1 }.map(\.0)
+        return Page.lines(lines, offset: a.offset, size: 15, empty: "No files found.")
+    }
+
+    static func size(_ bytes: Int) -> String { ByteCountFormatter.string(fromByteCount: Int64(bytes), countStyle: .file) }
+}

@@ -11,19 +11,21 @@
 		0C50B250C0A0C08BEEB4F624 /* HistoryView.swift in Sources */ = {isa = PBXBuildFile; fileRef = 2F5E237B903A0D8ABA7C314E /* HistoryView.swift */; };
 		19C14E81000693C88E557B77 /* NotchShape.swift in Sources */ = {isa = PBXBuildFile; fileRef = D4AF1DBFB1948959D0C16657 /* NotchShape.swift */; };
 		1DB8E4E3DBEE1D6C9228E5C6 /* RHome in Frameworks */ = {isa = PBXBuildFile; productRef = D8E0F95B8515EAB9B29EEACF /* RHome */; };
+		25FEA05595EA191FE3BBD6C5 /* AlertApprovalPresenter.swift in Sources */ = {isa = PBXBuildFile; fileRef = CF0F1431F714D2EE25E7CC27 /* AlertApprovalPresenter.swift */; };
 		4C5A8FDF41666593F56BA933 /* NotchSurface.swift in Sources */ = {isa = PBXBuildFile; fileRef = 8A60C7BFE7908152E74BCD68 /* NotchSurface.swift */; };
 		4E7DF8735A39CAA76E559239 /* NotchGlow.swift in Sources */ = {isa = PBXBuildFile; fileRef = 60F9F0EF291539E756A57FD5 /* NotchGlow.swift */; };
 		56DFF4B6DD52466904200385 /* RModels in Frameworks */ = {isa = PBXBuildFile; productRef = 73DF34F5B2FB27A19F054E37 /* RModels */; };
 		6D456D708C7E5E6E69D7939F /* NotchViewModel.swift in Sources */ = {isa = PBXBuildFile; fileRef = 67409B8EFEF5E4C86B877B74 /* NotchViewModel.swift */; };
 		7858A599B1571720A822CFD9 /* NotchTray.swift in Sources */ = {isa = PBXBuildFile; fileRef = DA5693752F60B4E7A3C1D050 /* NotchTray.swift */; };
 		7E7391CEA48182B8D5EC6AC3 /* NotchView.swift in Sources */ = {isa = PBXBuildFile; fileRef = A10E73A26E5AA7E6EA99814A /* NotchView.swift */; };
+		868610DA59618DEAE672BDAE /* MarkdownUI in Frameworks */ = {isa = PBXBuildFile; productRef = DB8DAAC09E7903A635C231DB /* MarkdownUI */; };
 		8D36325A7CD33393FC274DC9 /* RChat in Frameworks */ = {isa = PBXBuildFile; productRef = 25DA9A887BD61BED037C6CED /* RChat */; };
 		9ED8396B8157DA246302353E /* ChatStore.swift in Sources */ = {isa = PBXBuildFile; fileRef = 9EC3F90773F7BCC4C0580722 /* ChatStore.swift */; };
 		B6B1B4074774804C13FA2588 /* MarkdownTheme.swift in Sources */ = {isa = PBXBuildFile; fileRef = CE320C0716987DA375CA8353 /* MarkdownTheme.swift */; };
 		C2D987CAEAAE74816A637272 /* AttachmentLoader.swift in Sources */ = {isa = PBXBuildFile; fileRef = EF22B2EA58DA831B4A61D2F4 /* AttachmentLoader.swift */; };
 		C6F64EBFA000DE2E6416AB4D /* NotchVisibilityPolicy.swift in Sources */ = {isa = PBXBuildFile; fileRef = 9AE7DB2A3FE00FF5969A091C /* NotchVisibilityPolicy.swift */; };
 		C755AB06489667EA8BD69264 /* HomeView.swift in Sources */ = {isa = PBXBuildFile; fileRef = 64F6DE75BCA338373E1F75E5 /* HomeView.swift */; };
-		CFC5E1986D0FF0901AF7886E /* MarkdownUI in Frameworks */ = {isa = PBXBuildFile; productRef = DB8DAAC09E7903A635C231DB /* MarkdownUI */; };
+		CFC5E1986D0FF0901AF7886E /* RTools in Frameworks */ = {isa = PBXBuildFile; productRef = 14B556FD3ED099A0D49CBCFC /* RTools */; };
 		CFFF6E0483A986531D39C4D9 /* NotchWindow.swift in Sources */ = {isa = PBXBuildFile; fileRef = F73E6BE3287FBD7AF0A8FEEF /* NotchWindow.swift */; };
 		D94DFB401BE9B4A376668135 /* RickCore.swift in Sources */ = {isa = PBXBuildFile; fileRef = EAB82045B25F6207F33309A2 /* RickCore.swift */; };
 		E0DDAE41FB7382766CCA39A1 /* Theme.swift in Sources */ = {isa = PBXBuildFile; fileRef = E05D8CC8D7941EA8A1D55FD4 /* Theme.swift */; };
@@ -47,8 +49,10 @@
 		9EC3F90773F7BCC4C0580722 /* ChatStore.swift */ = {isa = PBXFileReference; lastKnownFileType = sourcecode.swift; path = ChatStore.swift; sourceTree = "<group>"; };
 		A10E73A26E5AA7E6EA99814A /* NotchView.swift */ = {isa = PBXFileReference; lastKnownFileType = sourcecode.swift; path = NotchView.swift; sourceTree = "<group>"; };
 		CE320C0716987DA375CA8353 /* MarkdownTheme.swift */ = {isa = PBXFileReference; lastKnownFileType = sourcecode.swift; path = MarkdownTheme.swift; sourceTree = "<group>"; };
+		CF0F1431F714D2EE25E7CC27 /* AlertApprovalPresenter.swift */ = {isa = PBXFileReference; lastKnownFileType = sourcecode.swift; path = AlertApprovalPresenter.swift; sourceTree = "<group>"; };
 		D4AF1DBFB1948959D0C16657 /* NotchShape.swift */ = {isa = PBXFileReference; lastKnownFileType = sourcecode.swift; path = NotchShape.swift; sourceTree = "<group>"; };
 		DA5693752F60B4E7A3C1D050 /* NotchTray.swift */ = {isa = PBXFileReference; lastKnownFileType = sourcecode.swift; path = NotchTray.swift; sourceTree = "<group>"; };
+		DE4A9337CFC8B78F34B9D51F /* Rick.entitlements */ = {isa = PBXFileReference; lastKnownFileType = text.plist.entitlements; path = Rick.entitlements; sourceTree = "<group>"; };
 		E05D8CC8D7941EA8A1D55FD4 /* Theme.swift */ = {isa = PBXFileReference; lastKnownFileType = sourcecode.swift; path = Theme.swift; sourceTree = "<group>"; };
 		EAB82045B25F6207F33309A2 /* RickCore.swift */ = {isa = PBXFileReference; lastKnownFileType = sourcecode.swift; path = RickCore.swift; sourceTree = "<group>"; };
 		EF22B2EA58DA831B4A61D2F4 /* AttachmentLoader.swift */ = {isa = PBXFileReference; lastKnownFileType = sourcecode.swift; path = AttachmentLoader.swift; sourceTree = "<group>"; };
@@ -64,7 +68,8 @@
 				1DB8E4E3DBEE1D6C9228E5C6 /* RHome in Frameworks */,
 				56DFF4B6DD52466904200385 /* RModels in Frameworks */,
 				FFF1EF38D4DFBA0AF98B1B7A /* RStore in Frameworks */,
-				CFC5E1986D0FF0901AF7886E /* MarkdownUI in Frameworks */,
+				CFC5E1986D0FF0901AF7886E /* RTools in Frameworks */,
+				868610DA59618DEAE672BDAE /* MarkdownUI in Frameworks */,
 			);
 			runOnlyForDeploymentPostprocessing = 0;
 		};
@@ -122,6 +127,7 @@
 		B51A14C0F862673B03293A9E /* App */ = {
 			isa = PBXGroup;
 			children = (
+				DE4A9337CFC8B78F34B9D51F /* Rick.entitlements */,
 				50A4A5B93CE6E663D6BBDFAE /* RickApp.swift */,
 				C50316F799FBBCECC6291B25 /* Chat */,
 				8C526907D0B8859C72B727F5 /* Core */,
@@ -134,6 +140,7 @@
 		C50316F799FBBCECC6291B25 /* Chat */ = {
 			isa = PBXGroup;
 			children = (
+				CF0F1431F714D2EE25E7CC27 /* AlertApprovalPresenter.swift */,
 				EF22B2EA58DA831B4A61D2F4 /* AttachmentLoader.swift */,
 				9EC3F90773F7BCC4C0580722 /* ChatStore.swift */,
 			);
@@ -173,6 +180,7 @@
 				D8E0F95B8515EAB9B29EEACF /* RHome */,
 				73DF34F5B2FB27A19F054E37 /* RModels */,
 				F04F97BF84C32E74EC047DCE /* RStore */,
+				14B556FD3ED099A0D49CBCFC /* RTools */,
 				DB8DAAC09E7903A635C231DB /* MarkdownUI */,
 			);
 			productName = Rick;
@@ -221,6 +229,7 @@
 			isa = PBXSourcesBuildPhase;
 			buildActionMask = 2147483647;
 			files = (
+				25FEA05595EA191FE3BBD6C5 /* AlertApprovalPresenter.swift in Sources */,
 				C2D987CAEAAE74816A637272 /* AttachmentLoader.swift in Sources */,
 				9ED8396B8157DA246302353E /* ChatStore.swift in Sources */,
 				0C50B250C0A0C08BEEB4F624 /* HistoryView.swift in Sources */,
@@ -312,6 +321,7 @@
 			isa = XCBuildConfiguration;
 			buildSettings = {
 				ASSETCATALOG_COMPILER_APPICON_NAME = AppIcon;
+				CODE_SIGN_ENTITLEMENTS = App/Rick.entitlements;
 				CODE_SIGN_STYLE = Automatic;
 				COMBINE_HIDPI_IMAGES = YES;
 				CURRENT_PROJECT_VERSION = 2;
@@ -320,7 +330,11 @@
 				INFOPLIST_KEY_CFBundleDisplayName = Rick;
 				INFOPLIST_KEY_LSApplicationCategoryType = "public.app-category.productivity";
 				INFOPLIST_KEY_LSUIElement = YES;
+				INFOPLIST_KEY_NSAppleEventsUsageDescription = "Rick controls Mail and Messages to send what you ask it to send.";
+				INFOPLIST_KEY_NSCalendarsFullAccessUsageDescription = "Rick reads and edits your calendar when you ask it to.";
+				INFOPLIST_KEY_NSContactsUsageDescription = "Rick looks up people in your contacts when you ask it to.";
 				INFOPLIST_KEY_NSPrincipalClass = NSApplication;
+				INFOPLIST_KEY_NSRemindersFullAccessUsageDescription = "Rick reads and edits your reminders when you ask it to.";
 				LD_RUNPATH_SEARCH_PATHS = (
 					"$(inherited)",
 					"@executable_path/../Frameworks",
@@ -338,6 +352,7 @@
 			isa = XCBuildConfiguration;
 			buildSettings = {
 				ASSETCATALOG_COMPILER_APPICON_NAME = AppIcon;
+				CODE_SIGN_ENTITLEMENTS = App/Rick.entitlements;
 				CODE_SIGN_STYLE = Automatic;
 				COMBINE_HIDPI_IMAGES = YES;
 				CURRENT_PROJECT_VERSION = 2;
@@ -346,7 +361,11 @@
 				INFOPLIST_KEY_CFBundleDisplayName = Rick;
 				INFOPLIST_KEY_LSApplicationCategoryType = "public.app-category.productivity";
 				INFOPLIST_KEY_LSUIElement = YES;
+				INFOPLIST_KEY_NSAppleEventsUsageDescription = "Rick controls Mail and Messages to send what you ask it to send.";
+				INFOPLIST_KEY_NSCalendarsFullAccessUsageDescription = "Rick reads and edits your calendar when you ask it to.";
+				INFOPLIST_KEY_NSContactsUsageDescription = "Rick looks up people in your contacts when you ask it to.";
 				INFOPLIST_KEY_NSPrincipalClass = NSApplication;
+				INFOPLIST_KEY_NSRemindersFullAccessUsageDescription = "Rick reads and edits your reminders when you ask it to.";
 				LD_RUNPATH_SEARCH_PATHS = (
 					"$(inherited)",
 					"@executable_path/../Frameworks",
@@ -458,6 +477,10 @@
 /* End XCRemoteSwiftPackageReference section */
 
 /* Begin XCSwiftPackageProductDependency section */
+		14B556FD3ED099A0D49CBCFC /* RTools */ = {
+			isa = XCSwiftPackageProductDependency;
+			productName = RTools;
+		};
 		25DA9A887BD61BED037C6CED /* RChat */ = {
 			isa = XCSwiftPackageProductDependency;
 			productName = RChat;

@@ -1,0 +1,144 @@
+import Foundation
+
+/// Thin boundaries to the system. Tool logic only talks to these, so tests swap in fakes.
+
+public struct ProcessSpec: Sendable, Equatable {
+    public var executable: String
+    public var arguments: [String]
+    public var directory: URL?
+    public var timeout: Duration
+    /// Output beyond this many bytes is dropped (and counted), never buffered.
+    public var maxBytes: Int
+    public init(_ executable: String, _ arguments: [String] = [], directory: URL? = nil, timeout: Duration = .seconds(30), maxBytes: Int = 64 * 1024) {
+        self.executable = executable; self.arguments = arguments; self.directory = directory; self.timeout = timeout; self.maxBytes = maxBytes
+    }
+}
+
+public struct ProcessResult: Sendable, Equatable {
+    public var status: Int32
+    public var output: String
+    public var droppedBytes: Int
+    public var timedOut: Bool
+    public init(status: Int32 = 0, output: String = "", droppedBytes: Int = 0, timedOut: Bool = false) {
+        self.status = status; self.output = output; self.droppedBytes = droppedBytes; self.timedOut = timedOut
+    }
+}
+
+/// Runs a child in its own process group. Cancelling the caller or hitting the timeout kills the whole group.
+public protocol ProcessRunning: Sendable {
+    func run(_ spec: ProcessSpec) async throws -> ProcessResult
+}
+
+public struct FetchedPage: Sendable, Equatable {
+    public var status: Int
+    public var contentType: String
+    public var data: Data
+    public var truncated: Bool
+    public init(status: Int = 200, contentType: String = "text/html", data: Data, truncated: Bool = false) {
+        self.status = status; self.contentType = contentType; self.data = data; self.truncated = truncated
+    }
+}
+
+public protocol Fetching: Sendable {
+    func fetch(_ url: URL, maxBytes: Int) async throws -> FetchedPage
+}
+
+public protocol Pasteboarding: Sendable {
+    func read() -> String?
+    func write(_ text: String)
+}
+
+public struct AppInfo: Sendable, Equatable {
+    public var name: String
+    public var bundleID: String
+    public var pid: Int32
+    public init(name: String, bundleID: String, pid: Int32) { self.name = name; self.bundleID = bundleID; self.pid = pid }
+}
+
+public protocol Workspacing: Sendable {
+    func runningApps() -> [AppInfo]
+    /// Launches or activates the app with this name or bundle id. Returns its display name.
+    func launch(_ nameOrBundleID: String) async throws -> String
+    func terminate(pid: Int32) -> Bool
+    /// Opens a URL or file in its default app.
+    func open(_ url: URL) async throws
+    /// Moves items to the Trash. Never deletes.
+    func trash(_ urls: [URL]) async throws
+    func reveal(_ url: URL)
+}
+
+public protocol Notifying: Sendable {
+    func post(title: String, body: String) async throws
+}
+
+public struct EventItem: Sendable, Equatable {
+    public var id: String
+    public var title: String
+    public var start: Date
+    public var end: Date
+    public var allDay: Bool
+    public var location: String
+    public var notes: String
+    public var calendar: String
+    public init(id: String, title: String, start: Date, end: Date, allDay: Bool = false, location: String = "", notes: String = "", calendar: String = "") {
+        self.id = id; self.title = title; self.start = start; self.end = end; self.allDay = allDay
+        self.location = location; self.notes = notes; self.calendar = calendar
+    }
+}
+
+/// Fields to set on create (title and start required) or change on update (nil keeps the current value).
+public struct EventChange: Sendable, Equatable {
+    public var title: String?, start: Date?, end: Date?, allDay: Bool?, location: String?, notes: String?, calendar: String?
+    public init(title: String? = nil, start: Date? = nil, end: Date? = nil, allDay: Bool? = nil, location: String? = nil, notes: String? = nil, calendar: String? = nil) {
+        self.title = title; self.start = start; self.end = end; self.allDay = allDay
+        self.location = location; self.notes = notes; self.calendar = calendar
+    }
+}
+
+public struct ReminderItem: Sendable, Equatable {
+    public var id: String
+    public var title: String
+    public var due: Date?
+    public var dueHasTime: Bool
+    public var done: Bool
+    public var notes: String
+    public var list: String
+    public init(id: String, title: String, due: Date? = nil, dueHasTime: Bool = false, done: Bool = false, notes: String = "", list: String = "") {
+        self.id = id; self.title = title; self.due = due; self.dueHasTime = dueHasTime; self.done = done; self.notes = notes; self.list = list
+    }
+}
+
+public struct ReminderChange: Sendable, Equatable {
+    public var title: String?, due: Date?, dueHasTime: Bool?, done: Bool?, notes: String?, list: String?
+    public init(title: String? = nil, due: Date? = nil, dueHasTime: Bool? = nil, done: Bool? = nil, notes: String? = nil, list: String? = nil) {
+        self.title = title; self.due = due; self.dueHasTime = dueHasTime; self.done = done; self.notes = notes; self.list = list
+    }
+}
+
+public protocol EventStoring: Sendable {
+    func events(from: Date, to: Date) async throws -> [EventItem]
+    func addEvent(_ change: EventChange) async throws -> EventItem
+    func editEvent(id: String, _ change: EventChange) async throws -> EventItem
+    func event(id: String) async throws -> EventItem
+    func removeEvent(id: String) async throws
+    /// Open reminders, plus completed ones when `includeDone`.
+    func reminders(includeDone: Bool) async throws -> [ReminderItem]
+    func addReminder(_ change: ReminderChange) async throws -> ReminderItem
+    func editReminder(id: String, _ change: ReminderChange) async throws -> ReminderItem
+    func reminder(id: String) async throws -> ReminderItem
+    func removeReminder(id: String) async throws
+}
+
+public struct ContactItem: Sendable, Equatable {
+    public var name: String
+    public var organization: String
+    public var phones: [String]
+    public var emails: [String]
+    public init(name: String, organization: String = "", phones: [String] = [], emails: [String] = []) {
+        self.name = name; self.organization = organization; self.phones = phones; self.emails = emails
+    }
+}
+
+public protocol ContactSearching: Sendable {
+    func search(_ query: String, limit: Int) async throws -> [ContactItem]
+}

@@ -18,9 +18,15 @@ targets:
       - path: App
     dependencies:
       - package: RickKit
-        products: [RChat, RHome, RModels, RStore]
+        products: [RChat, RHome, RModels, RStore, RTools]
       - package: MarkdownUI
         products: [MarkdownUI]
+    entitlements:
+      path: App/Rick.entitlements
+      properties:
+        com.apple.security.personal-information.calendars: true
+        com.apple.security.personal-information.addressbook: true
+        com.apple.security.automation.apple-events: true
     settings:
       base:
         PRODUCT_NAME: Rick
@@ -30,6 +36,10 @@ targets:
         INFOPLIST_KEY_LSUIElement: YES
         INFOPLIST_KEY_LSApplicationCategoryType: public.app-category.productivity
         INFOPLIST_KEY_NSPrincipalClass: NSApplication
+        INFOPLIST_KEY_NSCalendarsFullAccessUsageDescription: Rick reads and edits your calendar when you ask it to.
+        INFOPLIST_KEY_NSRemindersFullAccessUsageDescription: Rick reads and edits your reminders when you ask it to.
+        INFOPLIST_KEY_NSContactsUsageDescription: Rick looks up people in your contacts when you ask it to.
+        INFOPLIST_KEY_NSAppleEventsUsageDescription: Rick controls Mail and Messages to send what you ask it to send.
         MARKETING_VERSION: "0.2.0"
         CURRENT_PROJECT_VERSION: "2"
         SWIFT_VERSION: "6.0"

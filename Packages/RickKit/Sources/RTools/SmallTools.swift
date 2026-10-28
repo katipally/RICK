@@ -1,0 +1,194 @@
+import Foundation
+import FoundationModels
+import RChat
+
+@Generable public enum ClipboardAction: String, Sendable { case read, write }
+
+@Generable public struct ClipboardArguments: Sendable {
+    public var action: ClipboardAction
+    @Guide(description: "write: text to copy") public var text: String?
+    @Guide(description: "Page offset from a more-available hint") public var offset: Int?
+}
+
+public struct ClipboardTool: Tool {
+    public let name = "clipboard"
+    public let description = "Read or replace the clipboard text. write asks the user."
+    let gate: ToolGate
+    let pasteboard: any Pasteboarding
+
+    public func call(arguments a: ClipboardArguments) async throws -> String {
+        try await gate.run(name, a.action.rawValue, Page.clip(a.text ?? "", 60), ask: {
+            guard a.action == .write else { return nil }
+            return ("Replace the clipboard with:\n" + Page.clip(try text(a), 400), .standard)
+        }) {
+            switch a.action {
+            case .read:
+                guard let text = pasteboard.read(), !text.isEmpty else { return "The clipboard has no text." }
+                return Page.text(text, offset: a.offset)
+            case .write:
+                let text = try text(a)
+                pasteboard.write(text)
+                return "Copied \(text.count) characters."
+            }
+        }
+    }
+
+    private func text(_ a: ClipboardArguments) throws -> String {
+        guard let text = a.text, !text.isEmpty else { throw ChatError.invalidRequest("Provide text.") }
+        return text
+    }
+}
+
+@Generable public struct NotifyArguments: Sendable {
+    public var title: String
+    @Guide(description: "Message text") public var body: String?
+}
+
+public struct NotifyTool: Tool {
+    public let name = "notify"
+    public let description = "Show a notification now."
+    let gate: ToolGate
+    let notifier: any Notifying
+
+    public func call(arguments a: NotifyArguments) async throws -> String {
+        try await gate.run(name, "post", a.title) {
+            guard let title = a.title.nonEmpty else { throw ChatError.invalidRequest("Provide title.") }
+            try await notifier.post(title: title, body: a.body ?? "")
+            return "Notification shown."
+        }
+    }
+}
+
+@Generable public struct ContactsArguments: Sendable {
+    @Guide(description: "Name, email or phone number") public var query: String
+    @Guide(description: "Page offset from a more-available hint") public var offset: Int?
+}
+
+public struct ContactsTool: Tool {
+    public let name = "contacts"
+    public let description = "Look up people in Contacts. Read only."
+    let gate: ToolGate
+    let store: any ContactSearching
+
+    public func call(arguments a: ContactsArguments) async throws -> String {
+        try await gate.run(name, "search", a.query) {
+            guard let query = a.query.nonEmpty else { throw ChatError.invalidRequest("Provide query.") }
+            let people = try await store.search(query, limit: 200)
+            return Page.lines(people.map { person in
+                [person.name, person.organization.nonEmpty, person.phones.isEmpty ? nil : person.phones.joined(separator: ", "),
+                 person.emails.isEmpty ? nil : person.emails.joined(separator: ", ")].compactMap { $0 }.joined(separator: " | ")
+            }, offset: a.offset, size: 10, empty: "No matching contacts.")
+        }
+    }
+}
+
+@Generable public enum AppAction: String, Sendable { case list, open, quit, openURL }
+
+@Generable public struct AppsArguments: Sendable {
+    public var action: AppAction
+    @Guide(description: "open, quit: app name or bundle id. openURL: web address or file path") public var target: String?
+}
+
+public struct AppsTool: Tool {
+    public let name = "apps"
+    public let description = "List running apps, open or quit an app, or open a URL or file in its default app. open, quit and openURL ask the user."
+    let gate: ToolGate
+    let workspace: any Workspacing
+    let paths: FilePaths
+    let ownPID: Int32
+
+    public func call(arguments a: AppsArguments) async throws -> String {
+        try await gate.run(name, a.action.rawValue, a.target ?? "", ask: {
+            guard a.action != .list else { return nil }
+            let target = try requireTarget(a)
+            return (a.action == .quit ? "Quit \(target)" : a.action == .open ? "Open \(target)" : "Open \(try openable(target).absoluteString) in its default app", .standard)
+        }) {
+            switch a.action {
+            case .list:
+                let apps = workspace.runningApps().sorted { $0.name.localizedCaseInsensitiveCompare($1.name) == .orderedAscending }
+                return Page.lines(apps.map { "\($0.name) | \($0.bundleID)" }, offset: 0, size: 60, empty: "No apps are running.")
+            case .open:
+                return "Opened \(try await workspace.launch(try requireTarget(a)))."
+            case .quit:
+                let target = try requireTarget(a)
+                let matches = workspace.runningApps().filter { $0.pid != ownPID && ($0.bundleID.caseInsensitiveCompare(target) == .orderedSame || $0.name.caseInsensitiveCompare(target) == .orderedSame) }
+                guard let app = matches.first else { throw ChatError.invalidRequest("\(target) is not running, or is Rick itself.") }
+                return workspace.terminate(pid: app.pid) ? "Asked \(app.name) to quit." : "\(app.name) did not quit."
+            case .openURL:
+                try await workspace.open(try openable(try requireTarget(a)))
+                return "Opened."
+            }
+        }
+    }
+
+    private func requireTarget(_ a: AppsArguments) throws -> String {
+        guard let target = a.target.nonEmpty else { throw ChatError.invalidRequest("Provide target.") }
+        return target
+    }
+
+    private func openable(_ target: String) throws -> URL {
+        if let url = URL(string: target), let scheme = url.scheme?.lowercased() {
+            guard ["http", "https", "mailto", "tel", "facetime", "maps", "x-apple.systempreferences"].contains(scheme) else {
+                throw ChatError.invalidRequest("Only web, mail, phone and maps links can be opened.")
+            }
+            return url
+        }
+        let file = try paths.resolve(target)
+        if !FileManager.default.fileExists(atPath: file.path), target.wholeMatch(of: /[\w-]+(\.[\w-]+)+(\/\S*)?/) != nil, let url = URL(string: "https://" + target) { return url }
+        return file
+    }
+}
+
+@Generable public enum ShortcutAction: String, Sendable { case list, run }
+
+@Generable public struct ShortcutsArguments: Sendable {
+    public var action: ShortcutAction
+    @Guide(description: "run: exact shortcut name. list: optional filter") public var name: String?
+    @Guide(description: "run: text input for the shortcut") public var input: String?
+    @Guide(description: "Page offset from a more-available hint") public var offset: Int?
+}
+
+public struct ShortcutsTool: Tool {
+    public let name = "shortcuts"
+    public let description = "List or run Shortcuts. run asks the user and returns the shortcut's text output."
+    let gate: ToolGate
+    let process: any ProcessRunning
+    let scratch: URL
+
+    public func call(arguments a: ShortcutsArguments) async throws -> String {
+        try await gate.run(name, a.action.rawValue, a.name ?? "", ask: {
+            guard a.action == .run else { return nil }
+            return ("Run shortcut “\(try shortcut(a))”" + (a.input.nonEmpty.map { " with input:\n" + Page.clip($0, 300) } ?? ""), .standard)
+        }) {
+            switch a.action {
+            case .list:
+                let result = try await process.run(ProcessSpec("/usr/bin/shortcuts", ["list"], timeout: .seconds(15)))
+                guard result.status == 0 else { throw ChatError.unavailable("Could not list shortcuts: " + Page.clip(result.output, 200)) }
+                let filter = a.name.nonEmpty
+                let names = result.output.split(separator: "\n").map(String.init).filter { name in filter.map(name.localizedCaseInsensitiveContains) ?? true }
+                return Page.lines(names, offset: a.offset, empty: "No shortcuts found.")
+            case .run:
+                let target = try shortcut(a)
+                let folder = scratch.appending(path: UUID().uuidString)
+                try FileManager.default.createDirectory(at: folder, withIntermediateDirectories: true)
+                defer { try? FileManager.default.removeItem(at: folder) }
+                let output = folder.appending(path: "output")
+                var arguments = ["run", target, "--output-path", output.path]
+                if let input = a.input.nonEmpty {
+                    let file = folder.appending(path: "input.txt")
+                    try Data(input.utf8).write(to: file)
+                    arguments += ["--input-path", file.path]
+                }
+                let result = try await process.run(ProcessSpec("/usr/bin/shortcuts", arguments, timeout: .seconds(120)))
+                guard result.status == 0 else { throw ChatError.invalidRequest("Shortcut failed: " + Page.clip(result.output.nonEmpty ?? "exit \(result.status)", 300)) }
+                let text = (try? String(contentsOf: output, encoding: .utf8)) ?? result.output
+                return text.nonEmpty.map { Page.text($0, offset: nil) } ?? "Shortcut ran. It returned no text."
+            }
+        }
+    }
+
+    private func shortcut(_ a: ShortcutsArguments) throws -> String {
+        guard let name = a.name.nonEmpty else { throw ChatError.invalidRequest("Provide name.") }
+        return name
+    }
+}
