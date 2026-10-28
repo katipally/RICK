@@ -6,6 +6,9 @@ import SwiftUI
 struct SettingsView: View {
     @Bindable var core: RickCore
     @State private var instructions = ""
+    /// What the editor last matched on disk; any difference is an unsaved edit.
+    @State private var syncedInstructions = ""
+    @State private var instructionsChangedOnDisk = false
     @State private var error: String?
 
     var body: some View {
@@ -63,6 +66,14 @@ struct SettingsView: View {
                     TextEditor(text: $instructions).font(.rickBody).frame(height: 90)
                         .scrollContentBackground(.hidden).padding(8)
                         .background(RoundedRectangle(cornerRadius: 8).fill(Color.rickSurface))
+                    if instructionsChangedOnDisk {
+                        HStack {
+                            Label("Changed on disk.", systemImage: "info.circle")
+                                .font(.rickFootnote).foregroundStyle(Color.rickWarning)
+                            Spacer()
+                            Button("Reload") { syncInstructions(core.customInstructions) }
+                        }
+                    }
                     HStack {
                         Text("Applied to new messages.").font(.rickFootnote).foregroundStyle(Color.rickTextTertiary)
                         Spacer()
@@ -79,13 +90,20 @@ struct SettingsView: View {
                 }.font(.rickBody)
             }.padding(.vertical, 12)
         }
+        .onChange(of: core.customInstructions) { _, latest in
+            if instructions == syncedInstructions || instructions == latest { syncInstructions(latest) }
+            else { instructionsChangedOnDisk = true }
+        }
         .task {
-            instructions = core.customInstructions
+            syncInstructions(core.customInstructions)
             while !Task.isCancelled {
                 core.refreshModelStatus()
                 do { try await Task.sleep(for: .seconds(5)) } catch { return }
             }
         }
+    }
+    private func syncInstructions(_ text: String) {
+        instructions = text; syncedInstructions = text; instructionsChangedOnDisk = false
     }
     private func perform(_ operation: @escaping @MainActor () async throws -> Void) {
         Task { do { try await operation(); error = nil } catch { self.error = error.localizedDescription } }

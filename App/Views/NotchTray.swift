@@ -38,12 +38,8 @@ struct NotchTray: View {
             case .stop: stopPill
             case .awaitingApproval: approvalPill
             case .continueChat:
-                actionPill(icon: "arrow.uturn.left", label: "Continue",
-                           action: onContinue)
-            case .backToLatest:
-                // No Esc binding here — Esc should close the notch, not scroll.
-                actionPill(icon: "arrow.down", label: "Latest", cancelShortcut: false,
-                           action: onBackToLatest)
+                actionPill(icon: "arrow.uturn.left", label: "Continue", action: onContinue)
+            case .backToLatest: latestPill
             case .hidden: EmptyView()
             }
         }
@@ -156,25 +152,54 @@ struct NotchTray: View {
             .pointerStyle(.link)
             .accessibilityLabel("Waiting for your approval")
             .accessibilityHint("Scrolls to the request")
-            Button { chat.interrupt() } label: {
-                Image(systemName: "stop.fill")
-                    .font(.system(size: 10, weight: .semibold))
-                    .foregroundStyle(.primary)
-                    .padding(.leading, 8).padding(.trailing, 14).padding(.vertical, 8)
-                    .contentShape(Capsule())
-            }
-            .buttonStyle(.plain)
-            .pointerStyle(.link)
-            .help("Stop and deny")
-            .accessibilityLabel("Stop and deny")
+            stopSegment(help: "Stop and deny")
         }
         .trayGlass()
     }
 
+    private func stopSegment(help: String) -> some View {
+        Button { chat.interrupt() } label: {
+            Image(systemName: "stop.fill")
+                .font(.system(size: 10, weight: .semibold))
+                .foregroundStyle(.primary)
+                .padding(.leading, 8).padding(.trailing, 14).padding(.vertical, 8)
+                .contentShape(Capsule())
+        }
+        .buttonStyle(.plain)
+        .pointerStyle(.link)
+        .help(help)
+        .accessibilityLabel(help)
+    }
+
     // MARK: - Action pills (Back to latest / Continue)
 
-    private func actionPill(icon: String, label: String, cancelShortcut: Bool = true,
-                            action: @escaping () -> Void) -> some View {
+    /// Scrolling up during a response must not hide Stop.
+    @ViewBuilder private var latestPill: some View {
+        if chat.phase == .responding {
+            HStack(spacing: 2) {
+                Button(action: onBackToLatest) {
+                    HStack(spacing: 6) {
+                        Image(systemName: "arrow.down")
+                            .font(.system(size: 10, weight: .semibold))
+                        Text("Latest")
+                            .font(.rickCaption.weight(.medium))
+                    }
+                    .foregroundStyle(.primary)
+                    .padding(.leading, 16).padding(.trailing, 8).padding(.vertical, 8)
+                    .contentShape(Capsule())
+                }
+                .buttonStyle(.plain)
+                .pointerStyle(.link)
+                .accessibilityLabel("Latest")
+                stopSegment(help: "Stop")
+            }
+            .trayGlass()
+        } else {
+            actionPill(icon: "arrow.down", label: "Latest", action: onBackToLatest)
+        }
+    }
+
+    private func actionPill(icon: String, label: String, action: @escaping () -> Void) -> some View {
         Button(action: action) {
             HStack(spacing: 6) {
                 Image(systemName: icon)
@@ -190,7 +215,6 @@ struct NotchTray: View {
         }
         .buttonStyle(.plain)
         .pointerStyle(.link)
-        .keyboardShortcut(cancelShortcut ? .cancelAction : nil)
         .accessibilityLabel(label)
     }
 }

@@ -256,3 +256,13 @@ func checkNormalChatLeavesComputerSkillUnused() async throws {
     #expect(throws: (any Error).self) { try MCPServerConfig.importJSON(#"{"mcpServers": {}}"#) }
     #expect(throws: (any Error).self) { try MCPServerConfig.decodeFile(Data("{ broken".utf8)) }
 }
+
+@Test func longSkillInstructionsAreCappedWithAPointerToReadSkill() throws {
+    let body = String(repeating: "step ", count: 4_000)
+    let skill = try RickSkill.parse("---\nname: big\ndescription: d\n---\n" + body)
+    let capped = skill.instructions(maxTokens: 2_000)
+    #expect(capped.count < 7_100)
+    #expect(capped.hasSuffix("(truncated, use read_skill for the rest)"))
+    let short = try RickSkill.parse("---\nname: small\ndescription: d\n---\nDo it.")
+    #expect(short.instructions(maxTokens: 2_000) == short.instructions)
+}

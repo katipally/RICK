@@ -80,6 +80,7 @@ public struct FoundationChatModel: ChatModel {
     private let backend: LocalBackend
     private let tools: [any Tool]
     private let trace: ToolTrace
+    private let generation = OSAllocatedUnfairLock<Task<Void, Never>?>(initialState: nil)
     public init(backend: LocalBackend = .apple, tools: [any Tool] = [], trace: ToolTrace = ToolTrace()) {
         self.backend = backend; self.tools = tools; self.trace = trace
     }
@@ -160,9 +161,12 @@ public struct FoundationChatModel: ChatModel {
                 catch let error as ChatError { continuation.finish(throwing: error) }
                 catch { continuation.finish(throwing: ChatError.systemFailure(stage: stage, detail: error.localizedDescription)) }
             }
+            generation.withLock { $0 = task }
             continuation.onTermination = { _ in task.cancel() }
         }
     }
+
+    public func finished() async { await generation.withLock { $0 }?.value }
 
     /// Reasoning tokens count against the response budget, so thinking models get room for both.
     static let reasoningAllowance = 2048

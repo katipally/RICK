@@ -19,7 +19,7 @@ The parser supports flat name/description/mcp frontmatter, quoted scalars, and f
 
 Installed skills live in ~/.rick/skills/<name>/SKILL.md. Use Open skills folder and Refresh after manual edits. Disable a skill without deleting it. Remove imports through Settings; keep the original folder to reimport later.
 
-Only a bounded metadata catalog and explicitly selected instructions enter the initial model context. Other instructions/references load through read_skill. The local context window still limits large skills. Skills guide workflows and never create tools or grant OS permissions. A skill's `mcp:` line only chooses which already-configured MCP tools to offer.
+Only a bounded metadata catalog and explicitly selected instructions enter the initial model context. Other instructions/references load through read_skill. The local context window still limits large skills: with the Apple model the selected instructions are cut to about 2,000 tokens with a note to use read_skill for the rest. Skills guide workflows and never create tools or grant OS permissions. A skill's `mcp:` line only chooses which already-configured MCP tools to offer.
 
 ## Skills that use MCP tools
 

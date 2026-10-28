@@ -44,6 +44,13 @@ public struct RickSkill: Identifiable, Sendable, Equatable {
     public let directory: URL?
     public let mcp: [MCPDependency]
 
+    /// Instructions cut to about `maxTokens` (estimated at 3.5 characters per token) so one skill cannot fill a small context.
+    public func instructions(maxTokens: Int) -> String {
+        let limit = Int(Double(maxTokens) * 3.5)
+        guard instructions.count > limit else { return instructions }
+        return String(instructions.prefix(limit)) + "\n(truncated, use read_skill for the rest)"
+    }
+
     public static func invocation(in text: String) -> String? {
         guard let word = text.split(whereSeparator: \.isWhitespace).first,
               word.range(of: #"^\$[a-z][a-z0-9-]*$"#, options: .regularExpression) != nil else { return nil }
