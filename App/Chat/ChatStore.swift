@@ -165,6 +165,7 @@ final class ChatStore {
                 let target = core.selectedModel
                 if core.models.ready.contains(target.id), core.loadedModelID != target.id { contextNotice = "Loading \(target.displayName)…" }
                 let activation = await core.activateModel()
+                let results = ResultBudget(contextTokens: activation.backend.contextSize)
                 activated = true
                 contextNotice = nil
                 try Task.checkCancellation()
@@ -180,7 +181,7 @@ final class ChatStore {
                 let plan = await withTaskCancellationHandler { await waiting?.value } onCancel: { waiting?.cancel() }
                 try Task.checkCancellation()
                 await core.refreshDependencyStatus()
-                let direct = plan?.directTools(registry: core.mcp, budget: budget, approve: approveMCP, trace: trace) ?? []
+                let direct = plan?.directTools(registry: core.mcp, budget: budget, approve: approveMCP, trace: trace, results: results) ?? []
                 let available = core.enabledSkills
                 // Apple's 8K window cannot hold every tool schema plus a long skill.
                 let tightContext = !spec.isDownloadable
@@ -198,14 +199,14 @@ final class ChatStore {
                 system += "\nFor actions inside Mac apps use the computer tool first (accessibility: find an element, act on its ref) and computer_use only when it cannot reach the UI. Only claim an app action worked if the tool reported it verified."
                 let request = ModelRequest(system: system, messages: transcript, maxTokens: core.maxReplyTokens)
                 var tools = RickTools.make(core.toolSystem, approver: core.approver, trace: trace,
-                    omitting: tightContext ? RickTools.tightContextOmitted : [])
+                    omitting: tightContext ? RickTools.tightContextOmitted : [], results: results)
                 if !available.isEmpty {
                     tools.append(SkillReadTool(library: core.skillLibrary, enabled: Set(available.map(\.name)), registry: core.mcp,
                         dependencies: Dictionary(available.map { ($0.name, $0.mcp) }, uniquingKeysWith: { first, _ in first }), trace: trace))
                 }
                 tools += direct
                 if !servers.isEmpty {
-                    tools += [MCPFindTool(registry: core.mcp, budget: budget, trace: trace), MCPCallTool(registry: core.mcp, budget: budget, approve: approveMCP, trace: trace)]
+                    tools += [MCPFindTool(registry: core.mcp, budget: budget, trace: trace, results: results), MCPCallTool(registry: core.mcp, budget: budget, approve: approveMCP, trace: trace, results: results)]
                 }
                 let turn = ComputerTurn(backend: activation.backend, approver: core.approver, trace: trace, instructions: core.customInstructions,
                     maxTokens: request.maxTokens, stop: { [weak self] in self?.interrupt() })

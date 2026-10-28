@@ -112,7 +112,7 @@ final class RickCore {
     }
 
     func deleteModel(_ spec: ModelSpec) async throws {
-        await runtime.unload(spec)
+        guard await runtime.unload(spec) else { throw ModelError.inUse(spec.displayName) }
         try await models.delete(spec)
     }
 
