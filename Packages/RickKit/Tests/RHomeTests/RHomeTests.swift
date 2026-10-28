@@ -16,7 +16,7 @@ private func settingsFile(_ home: RickHome) -> ConfigFile<RickSettings> {
     defer { try? FileManager.default.removeItem(at: home.root) }
     try home.prepare()
     try home.prepare()
-    for folder in [home.skills, home.memory, home.models, home.logs, home.data] {
+    for folder in [home.skills, home.memory, home.models, home.logs, home.data, home.attachments] {
         var isDirectory: ObjCBool = false
         #expect(FileManager.default.fileExists(atPath: folder.path, isDirectory: &isDirectory) && isDirectory.boolValue)
     }

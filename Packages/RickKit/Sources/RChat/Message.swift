@@ -1,13 +1,32 @@
 import Foundation
 
-/// A base64-encoded image attachment.
+/// An image attachment: base64 inline, or a reference to a content-addressed file once stored.
 public struct ImageSource: Sendable, Codable, Equatable {
     public var mediaType: String // "image/png", "image/jpeg", "image/webp"
     public var base64Data: String
+    /// File name in the attachment store. Rows saved before the store existed have none and keep their base64.
+    public var file: String?
 
-    public init(mediaType: String, base64Data: String) {
+    public init(mediaType: String, base64Data: String = "", file: String? = nil) {
         self.mediaType = mediaType
         self.base64Data = base64Data
+        self.file = file
+    }
+
+    private enum CodingKeys: String, CodingKey { case mediaType, base64Data, file }
+
+    public init(from decoder: Decoder) throws {
+        let values = try decoder.container(keyedBy: CodingKeys.self)
+        mediaType = try values.decode(String.self, forKey: .mediaType)
+        base64Data = try values.decodeIfPresent(String.self, forKey: .base64Data) ?? ""
+        file = try values.decodeIfPresent(String.self, forKey: .file)
+    }
+
+    public func encode(to encoder: Encoder) throws {
+        var values = encoder.container(keyedBy: CodingKeys.self)
+        try values.encode(mediaType, forKey: .mediaType)
+        if file == nil { try values.encode(base64Data, forKey: .base64Data) }
+        try values.encodeIfPresent(file, forKey: .file)
     }
 
     public var dataURL: String { "data:\(mediaType);base64,\(base64Data)" }

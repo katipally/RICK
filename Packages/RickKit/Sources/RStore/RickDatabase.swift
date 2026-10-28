@@ -15,7 +15,7 @@ public final class RickDatabase: Sendable {
         return try RickDatabase(writer: DatabasePool(path: directory.appendingPathComponent(RickHome.databaseName).path), keepsSettingTable: keepsSettingTable)
     }
     public static func inMemory() throws -> RickDatabase { try RickDatabase(writer: DatabaseQueue()) }
-    private static func migrator(keepsSettingTable: Bool) -> DatabaseMigrator {
+    static func migrator(keepsSettingTable: Bool) -> DatabaseMigrator {
         var migrator = DatabaseMigrator()
         migrator.registerMigration("v1_chat") { db in
             try db.create(table: "session") { t in
@@ -66,6 +66,36 @@ public final class RickDatabase: Sendable {
                 try db.execute(sql: "DROP TABLE IF EXISTS setting")
             }
         }
+        migrator.registerMigration("v4_history") { db in
+            try db.execute(sql: "ALTER TABLE segment ADD COLUMN preview TEXT NOT NULL DEFAULT ''")
+            try db.execute(sql: "ALTER TABLE segment ADD COLUMN message_count INTEGER NOT NULL DEFAULT 0")
+            try db.execute(sql: "ALTER TABLE segment ADD COLUMN last_activity_at DATETIME")
+            try db.execute(sql: """
+                UPDATE segment SET
+                    message_count = (SELECT COUNT(*) FROM message WHERE segment_id = segment.id AND active = 1),
+                    last_activity_at = COALESCE((SELECT MAX(created_at) FROM message WHERE segment_id = segment.id), started_at)
+                """)
+            for segment in try String.fetchAll(db, sql: "SELECT id FROM segment") {
+                let rows = try String.fetchCursor(db, sql: "SELECT content_json FROM message WHERE segment_id = ? AND active = 1 AND role = 'user' ORDER BY seq", arguments: [segment])
+                while let json = try rows.next() {
+                    let preview = previewText(json)
+                    if preview.isEmpty { continue }
+                    try db.execute(sql: "UPDATE segment SET preview = ? WHERE id = ?", arguments: [preview, segment])
+                    break
+                }
+            }
+            try db.execute(sql: "CREATE INDEX segment_activity ON segment (last_activity_at DESC, id DESC)")
+            try db.execute(sql: """
+                CREATE TABLE attachment_ref (
+                    message_id TEXT NOT NULL REFERENCES message(id) ON DELETE CASCADE,
+                    file TEXT NOT NULL,
+                    PRIMARY KEY (message_id, file)
+                ) WITHOUT ROWID
+                """)
+            try db.execute(sql: "CREATE INDEX attachment_ref_file ON attachment_ref (file)")
+            try db.execute(sql: "DELETE FROM session WHERE NOT EXISTS (SELECT 1 FROM segment WHERE segment.session_id = session.id)")
+        }
+        migrator.registerMigration("v5_search") { db in try MessageSearch.install(in: db) }
         return migrator
     }
 }

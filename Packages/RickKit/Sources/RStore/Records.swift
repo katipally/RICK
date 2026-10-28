@@ -33,6 +33,10 @@ public struct Segment: Codable, Sendable, Identifiable, FetchableRecord, Persist
     public var title: String?
     public var summary: String?
     public var closeReason: String?
+    /// First user text, and the active messages and newest message time, kept current as messages are appended so the History list never reads messages.
+    public var preview: String
+    public var messageCount: Int
+    public var lastActivityAt: Date
 
     public init(
         id: String = UUID().uuidString,
@@ -41,7 +45,10 @@ public struct Segment: Codable, Sendable, Identifiable, FetchableRecord, Persist
         endedAt: Date? = nil,
         title: String? = nil,
         summary: String? = nil,
-        closeReason: CloseReason? = nil
+        closeReason: CloseReason? = nil,
+        preview: String = "",
+        messageCount: Int = 0,
+        lastActivityAt: Date? = nil
     ) {
         self.id = id
         self.sessionId = sessionId
@@ -50,6 +57,9 @@ public struct Segment: Codable, Sendable, Identifiable, FetchableRecord, Persist
         self.title = title
         self.summary = summary
         self.closeReason = closeReason?.rawValue
+        self.preview = preview
+        self.messageCount = messageCount
+        self.lastActivityAt = lastActivityAt ?? startedAt
     }
 }
 

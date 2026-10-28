@@ -1,0 +1,98 @@
+import CryptoKit
+import Foundation
+import GRDB
+import RChat
+import RHome
+
+/// Image files named by the SHA-256 of their bytes, so one image is stored once however often it is attached.
+public struct AttachmentStore: Sendable {
+    public let directory: URL
+
+    public init(directory: URL) { self.directory = directory }
+
+    /// Moves inline base64 into a file. An image that cannot be stored comes back unchanged, so none is ever lost.
+    public func store(_ source: ImageSource) throws -> ImageSource {
+        guard source.file == nil, !source.base64Data.isEmpty, let data = Data(base64Encoded: source.base64Data) else { return source }
+        let name = SHA256.hash(data: data).map { String(format: "%02x", $0) }.joined() + "." + Self.fileExtension(for: source.mediaType)
+        let url = directory.appendingPathComponent(name)
+        if !FileManager.default.fileExists(atPath: url.path) {
+            try FileManager.default.createDirectory(at: directory, withIntermediateDirectories: true)
+            try data.write(to: url, options: .atomic)
+        }
+        return ImageSource(mediaType: source.mediaType, file: name)
+    }
+
+    /// Nil for inline images and for names that are not ones this store wrote.
+    public func url(for source: ImageSource) -> URL? {
+        guard let name = source.file, Self.isStoredName(name) else { return nil }
+        return directory.appendingPathComponent(name)
+    }
+
+    public func data(for source: ImageSource) -> Data? {
+        if source.file == nil { return Data(base64Encoded: source.base64Data) }
+        return url(for: source).flatMap { try? Data(contentsOf: $0) }
+    }
+
+    func remove(_ names: [String]) {
+        for name in names where Self.isStoredName(name) { try? FileManager.default.removeItem(at: directory.appendingPathComponent(name)) }
+    }
+
+    private static func isStoredName(_ name: String) -> Bool {
+        let parts = name.split(separator: ".", omittingEmptySubsequences: false)
+        return parts.count == 2 && parts[0].count == 64 && parts[0].allSatisfy(\.isHexDigit) && !parts[1].isEmpty && parts[1].allSatisfy { $0.isASCII && ($0.isLetter || $0.isNumber) }
+    }
+
+    private static func fileExtension(for mediaType: String) -> String {
+        switch mediaType.lowercased() {
+        case "image/jpeg", "image/jpg": "jpg"
+        case "image/png": "png"
+        case "image/webp": "webp"
+        case "image/gif": "gif"
+        case "image/heic": "heic"
+        default: "bin"
+        }
+    }
+
+    /// One-time move of base64 images in saved messages into files. Safe to interrupt and to rerun: a file is written and
+    /// verified before its message changes, and each message changes in one transaction. Returns how many messages moved.
+    @discardableResult
+    public func moveInlineImages(from database: RickDatabase) async throws -> Int {
+        let ids = try await database.reader.read { db in
+            try String.fetchAll(db, sql: #"SELECT id FROM message WHERE content_json LIKE '%"base64Data":"_%'"#)
+        }
+        var moved = 0
+        for id in ids {
+            do { if try await moveInlineImages(in: id, database: database) { moved += 1 } }
+            catch { RickLog.error("Could not move images of message \(id) out of the database: \(error.localizedDescription)") }
+        }
+        if moved > 0 {
+            // Deleting base64 frees pages inside the file; only a rebuild returns them to the disk.
+            do { try await database.writer.barrierWriteWithoutTransaction { try $0.execute(sql: "VACUUM") } }
+            catch { RickLog.error("Could not compact the database after moving images: \(error.localizedDescription)") }
+            RickLog.info("Moved images of \(moved) messages to \(directory.path)")
+        }
+        return moved
+    }
+
+    private func moveInlineImages(in id: String, database: RickDatabase) async throws -> Bool {
+        guard let json = try await database.reader.read({ try String.fetchOne($0, sql: "SELECT content_json FROM message WHERE id = ?", arguments: [id]) }) else { return false }
+        var blocks = decodeContent(json)
+        var moved: [String] = []
+        for index in blocks.indices {
+            guard case .image(let source) = blocks[index], source.file == nil else { continue }
+            let stored = try store(source)
+            guard stored.file != nil, data(for: stored) == Data(base64Encoded: source.base64Data) else { continue }
+            blocks[index] = .image(stored)
+            moved.append(stored.file ?? "")
+        }
+        guard !moved.isEmpty else { return false }
+        let updated = encodeContent(blocks)
+        let files = moved
+        return try await database.writer.write { db in
+            try db.execute(sql: "UPDATE message SET content_json = ? WHERE id = ? AND content_json = ?", arguments: [updated, id, json])
+            guard db.changesCount == 1 else { return false }
+            for file in files { try db.execute(sql: "INSERT OR IGNORE INTO attachment_ref (message_id, file) VALUES (?, ?)", arguments: [id, file]) }
+            return true
+        }
+    }
+}
