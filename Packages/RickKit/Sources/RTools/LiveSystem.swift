@@ -107,12 +107,12 @@ public struct LiveFetcher: Fetching {
 
     public init() {}
 
-    public func fetch(_ url: URL, maxBytes: Int) async throws -> FetchedPage {
-        guard await WebGuard.resolvesPublic(url) else { throw ChatError.invalidRequest("That address is not on the public web.") }
+    public func fetch(_ request: URLRequest, maxBytes: Int) async throws -> FetchedPage {
+        guard let url = request.url, await WebGuard.resolvesPublic(url) else { throw ChatError.invalidRequest("That address is not on the public web.") }
         let session = URLSession(configuration: Self.configuration())
         defer { session.finishTasksAndInvalidate() }
         do {
-            let (bytes, response) = try await session.bytes(for: URLRequest(url: url), delegate: Guard())
+            let (bytes, response) = try await session.bytes(for: request, delegate: Guard())
             var data = Data(), truncated = false
             for try await byte in bytes {
                 if data.count >= maxBytes { truncated = true; break }
@@ -122,8 +122,9 @@ public struct LiveFetcher: Fetching {
             return FetchedPage(status: http?.statusCode ?? 200, contentType: http?.value(forHTTPHeaderField: "Content-Type") ?? response.mimeType ?? "", data: data, truncated: truncated)
         } catch let error as URLError {
             switch error.code {
-            case .notConnectedToInternet, .networkConnectionLost, .dataNotAllowed: throw ChatError.unavailable("No internet connection.")
-            case .timedOut: throw ChatError.unavailable("The site took too long to answer.")
+            case .notConnectedToInternet, .dataNotAllowed: throw ChatError.unavailable("No internet connection.")
+            case .timedOut: throw TransientFetchError("The site took too long to answer.")
+            case .networkConnectionLost, .cannotConnectToHost: throw TransientFetchError("The connection dropped.")
             case .cancelled: throw CancellationError()
             default: throw ChatError.unavailable("Could not load the page: \(error.localizedDescription)")
             }

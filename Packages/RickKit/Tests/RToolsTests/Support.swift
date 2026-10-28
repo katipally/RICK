@@ -47,6 +47,7 @@ func testNow(_ calendar: Calendar = testCalendar()) -> Date {
     let contacts = FakeContacts()
     let process = FakeProcess()
     let fetcher = FakeFetcher()
+    let clock = TestClock()
     let pasteboard = FakePasteboard()
     let workspace = FakeWorkspace()
     let notifier = FakeNotifier()
@@ -59,6 +60,7 @@ func testNow(_ calendar: Calendar = testCalendar()) -> Date {
         approver = Approver(settings: settings, presenter: presenter)
         let log = log
         trace.attach { log.append($0) }
+        system.search = WebSearch(now: { [clock] in clock.now() }, sleep: { [clock] in clock.sleep($0) })
         system.process = process; system.fetcher = fetcher; system.pasteboard = pasteboard; system.workspace = workspace
         system.notifier = notifier; system.events = events; system.contacts = contacts
         system.calendar = testCalendar(); system.now = { testNow() }
@@ -78,7 +80,7 @@ func testNow(_ calendar: Calendar = testCalendar()) -> Date {
     var remindersTool: RemindersTool { RemindersTool(gate: gate, store: events, calendar: system.calendar, now: system.now) }
     var filesTool: FilesTool { FilesTool(gate: gate, paths: paths, process: process, workspace: workspace) }
     var shellTool: ShellTool { ShellTool(gate: gate, paths: paths, process: process) }
-    var webTool: WebTool { WebTool(gate: gate, fetcher: fetcher) }
+    var webTool: WebTool { WebTool(gate: gate, fetcher: fetcher, searcher: system.search) }
 }
 
 actor FakeEvents: EventStoring {
@@ -156,16 +158,37 @@ final class FakeProcess: ProcessRunning {
 }
 
 final class FakeFetcher: Fetching {
-    private let state = OSAllocatedUnfairLock(initialState: (urls: [URL](), pages: [String: FetchedPage](), fallback: FetchedPage?.none))
-    var urls: [URL] { state.withLock { $0.urls } }
+    private let state = OSAllocatedUnfairLock(initialState: (requests: [URLRequest](), pages: [String: FetchedPage](), fallback: FetchedPage?.none, failures: [String: [any Error]]()))
+    var requests: [URLRequest] { state.withLock { $0.requests } }
+    var urls: [URL] { requests.compactMap(\.url) }
     func serve(_ html: String, contentType: String = "text/html; charset=utf-8", status: Int = 200, truncated: Bool = false, for host: String? = nil) {
         let page = FetchedPage(status: status, contentType: contentType, data: Data(html.utf8), truncated: truncated)
         state.withLock { if let host { $0.pages[host] = page } else { $0.fallback = page } }
     }
-    func fetch(_ url: URL, maxBytes: Int) async throws -> FetchedPage {
-        let page = state.withLock { state -> FetchedPage? in state.urls.append(url); return state.pages[url.host() ?? ""] ?? state.fallback }
-        guard let page else { throw ChatError.unavailable("No internet connection.") }
+    /// The next `times` requests to `host` throw `error`, then it answers normally.
+    func fail(_ error: any Error, times: Int = 1, for host: String) { state.withLock { $0.failures[host, default: []] += Array(repeating: error, count: times) } }
+    func fetch(_ request: URLRequest, maxBytes: Int) async throws -> FetchedPage {
+        let host = request.url?.host() ?? ""
+        let outcome = state.withLock { state -> (page: FetchedPage?, error: (any Error)?) in
+            state.requests.append(request)
+            if !(state.failures[host] ?? []).isEmpty { return (nil, state.failures[host]!.removeFirst()) }
+            return (state.pages[host] ?? state.fallback, nil)
+        }
+        if let error = outcome.error { throw error }
+        guard let page = outcome.page else { throw ChatError.unavailable("No internet connection.") }
         return page
+    }
+}
+
+/// Time for the search chain: sleeping only moves the clock.
+final class TestClock: Sendable {
+    private let state = OSAllocatedUnfairLock(initialState: (date: testNow(), sleeps: [Duration]()))
+    var sleeps: [Duration] { state.withLock { $0.sleeps } }
+    func now() -> Date { state.withLock { $0.date } }
+    func advance(_ seconds: TimeInterval) { state.withLock { $0.date.addTimeInterval(seconds) } }
+    func sleep(_ duration: Duration) {
+        let seconds = Double(duration.components.seconds) + Double(duration.components.attoseconds) / 1e18
+        state.withLock { $0.sleeps.append(duration); $0.date.addTimeInterval(seconds) }
     }
 }
 
