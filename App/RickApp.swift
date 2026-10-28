@@ -50,7 +50,12 @@ final class AppDelegate: NSObject, NSApplicationDelegate, ObservableObject {
                 RickLog.use(file: home.logFile)
                 let database = try await RickMigration.run(home: home)
                 let core = RickCore(database: database, home: home)
-                let sessions = SessionManager(database: database)
+                let attachments = AttachmentStore(directory: home.attachments)
+                let sessions = SessionManager(database: database, attachments: attachments)
+                Task.detached(priority: .utility) {
+                    do { try await attachments.moveInlineImages(from: database) }
+                    catch { RickLog.error("Could not move saved images out of the database: \(error.localizedDescription)") }
+                }
                 core.onSessionGapChange = { minutes in Task { await sessions.setIdleGap(Double(minutes) * 60) } }
                 try await core.load()
                 self.core = core

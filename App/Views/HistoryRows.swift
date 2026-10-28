@@ -1,0 +1,76 @@
+import RStore
+import SwiftUI
+
+extension EnvironmentValues {
+    /// Where stored images live, for thumbnails of past messages.
+    @Entry var attachmentStore: AttachmentStore?
+}
+
+/// Past messages drawn with the same `MessageRow` as the live transcript, with a date divider where a conversation begins.
+struct HistoryRows: View {
+    let items: [HistoryFeed.Item]
+    var showsDividers = true
+
+    var body: some View {
+        LazyVStack(alignment: .leading, spacing: 14) {
+            ForEach(items) { item in
+                VStack(alignment: .leading, spacing: 14) {
+                    if showsDividers && item.startsSegment { SegmentDivider(date: item.segmentStartedAt) }
+                    MessageRow(message: item.message)
+                        .fixedSize(horizontal: false, vertical: true)
+                }
+                .id(item.id)
+            }
+        }
+        .scrollTargetLayout()
+    }
+}
+
+struct SegmentDivider: View {
+    let date: Date
+
+    var body: some View {
+        Text(date.formatted(date: .abbreviated, time: .shortened))
+            .font(.rickFootnote)
+            .monospacedDigit()
+            .foregroundStyle(Color.rickTextTertiary)
+            .frame(maxWidth: .infinity)
+            .accessibilityAddTraits(.isHeader)
+    }
+}
+
+/// Remembers the scroll offset and the height of the rows above the viewport, so that when a page is inserted there
+/// the rows on screen can be put back exactly where they were.
+@MainActor final class PrependKeeper {
+    private var offset: CGFloat = 0
+    private var rowsHeight: CGFloat = 0
+    private var restore: (offset: CGFloat, height: CGFloat, until: ContinuousClock.Instant)?
+
+    func scrolled(to y: CGFloat) { offset = y }
+
+    /// Call in the same step that inserts rows above the viewport.
+    func willInsertAbove() { restore = (offset, rowsHeight, .now + .milliseconds(600)) }
+
+    /// Feed the height of the container holding those rows. Returns the offset to scroll to when the height changed because of an insert.
+    /// Layout can settle over a few passes, so every pass in the window targets the same place.
+    func rowsResized(to height: CGFloat) -> CGFloat? {
+        defer { rowsHeight = height }
+        guard let restore, .now < restore.until, height != restore.height else { return nil }
+        return restore.offset + height - restore.height
+    }
+}
+
+private struct TopDistance: Equatable {
+    let offset: CGFloat
+    let viewport: CGFloat
+}
+
+extension View {
+    /// Requests the next page while the top is within two viewports, and feeds the keeper the live scroll offset.
+    func pagesAbove(_ keeper: PrependKeeper, hasMore: Bool, load: @escaping () -> Void) -> some View {
+        onScrollGeometryChange(for: TopDistance.self) { TopDistance(offset: $0.contentOffset.y, viewport: $0.containerSize.height) } action: { _, top in
+            keeper.scrolled(to: top.offset)
+            if hasMore && top.offset < top.viewport * 2 { load() }
+        }
+    }
+}
