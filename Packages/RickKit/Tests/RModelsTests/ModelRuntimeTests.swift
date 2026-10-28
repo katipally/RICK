@@ -54,6 +54,30 @@ private final class LoadLog: @unchecked Sendable {
     #expect(await runtime.choice(for: ModelCatalog.standard).spec == ModelCatalog.standard)
 }
 
+@Test func stoppingDuringALoadIsNotRecordedAsAFailure() async throws {
+    let (folders, root) = try temporaryFolders(downloaded: [ModelCatalog.standard])
+    defer { try? FileManager.default.removeItem(at: root) }
+    let log = LoadLog()
+    let runtime = ModelRuntime(folders: folders, availableMemory: memory) { spec, _ in
+        log.record(spec.id)
+        if log.loads.count == 1 { try await Task.sleep(for: .seconds(60)) }
+        return stubLoaded(spec)
+    }
+    let stopped = Task { await runtime.activate(requested: ModelCatalog.standard, contextTokens: nil, idleMinutes: 1) }
+    while log.loads.isEmpty { await Task.yield() }
+    stopped.cancel()
+    let activation = await stopped.value
+    await runtime.finish()
+    #expect(activation.choice.problem == nil && activation.choice.banner == nil)
+    #expect(await runtime.choice(for: ModelCatalog.standard).problem == nil)
+
+    let retry = await runtime.activate(requested: ModelCatalog.standard, contextTokens: nil, idleMinutes: 1)
+    await runtime.finish()
+    #expect(retry.choice.spec == ModelCatalog.standard && retry.choice.problem == nil)
+    #expect(log.loads.count == 2)
+    await runtime.unload()
+}
+
 @Test func onlyOneModelStaysLoadedAndRepeatUseReusesIt() async throws {
     let (folders, root) = try temporaryFolders(downloaded: [ModelCatalog.standard, ModelCatalog.deep])
     defer { try? FileManager.default.removeItem(at: root) }

@@ -66,6 +66,10 @@ public actor ModelRuntime {
                 }
                 return Activation(choice: choice, backend: loaded!.model.backend(contextSize: context))
             } catch {
+                // Stop during a load says nothing about the model; the caller sees its own task is cancelled.
+                if error is CancellationError || Task.isCancelled {
+                    return Activation(choice: ModelChoice(spec: ModelCatalog.apple, requested: requested, problem: nil), backend: .apple)
+                }
                 RickLog.error("Could not load \(choice.spec.displayName): \(error.localizedDescription)")
                 failures[choice.spec.id] = error.localizedDescription
             }
