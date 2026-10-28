@@ -6,12 +6,14 @@ public actor MCPRegistry {
     private var configs: [String: MCPServerConfig] = [:]
     private var connections: [String: MCPConnection] = [:]
     private var catalogs: [String: [MCPToolInfo]] = [:]
+    private var failures: [String: String] = [:]
     public init() {}
     public func configure(_ servers: [MCPServerConfig]) async {
         let next = Dictionary(servers.map { ($0.name, $0) }, uniquingKeysWith: { _, last in last })
         for name in Array(connections.keys) where next[name] != configs[name] || next[name]?.enabled != true {
             await connections.removeValue(forKey: name)?.close(); catalogs.removeValue(forKey: name)
         }
+        for name in Array(failures.keys) where next[name] != configs[name] { failures.removeValue(forKey: name) }
         configs = next
     }
     public func configuration(_ name: String) throws -> MCPServerConfig {
@@ -19,11 +21,17 @@ public actor MCPRegistry {
         return config
     }
     public func disconnect(_ name: String) async {
-        await connections.removeValue(forKey: name)?.close(); catalogs.removeValue(forKey: name)
+        await connections.removeValue(forKey: name)?.close(); catalogs.removeValue(forKey: name); failures.removeValue(forKey: name)
     }
     public func closeAll() async {
         for connection in connections.values { await connection.close() }
-        connections.removeAll(); catalogs.removeAll()
+        connections.removeAll(); catalogs.removeAll(); failures.removeAll()
+    }
+    public func status(of server: String) -> MCPDependencyStatus {
+        guard let config = configs[server] else { return .missing }
+        if !config.enabled { return .disabled }
+        if catalogs[server] != nil { return .connected }
+        return failures[server].map(MCPDependencyStatus.error) ?? .configured
     }
     public func tools(server: String) async throws -> [MCPToolInfo] {
         let config = try configuration(server)
@@ -33,11 +41,13 @@ public actor MCPRegistry {
         do {
             let tools = try await connection.listTools()
             guard configs[server] == config, connections[server] === connection else { throw ChatError.invalidRequest("MCP configuration changed while connecting.") }
-            catalogs[server] = tools
+            catalogs[server] = tools; failures.removeValue(forKey: server)
             return tools
         } catch {
             RickLog.error("MCP \(server) failed to list tools: \(error.localizedDescription)")
-            if connections[server] === connection { await disconnect(server) } else { await connection.close() }; throw error
+            if connections[server] === connection { await disconnect(server) } else { await connection.close() }
+            if !(error is CancellationError), configs[server] == config { failures[server] = error.localizedDescription }
+            throw error
         }
     }
     public func call(server: String, tool: String, arguments: JSONValue, expected: MCPServerConfig) async throws -> JSONValue {
@@ -125,23 +135,29 @@ public struct MCPCallTool: Tool {
               let value = try? JSONDecoder().decode(JSONValue.self, from: data), value.object != nil else {
             throw ChatError.invalidRequest("MCP arguments must be a JSON object up to 8 KB.")
         }
-        let config = try await registry.configuration(arguments.server)
-        let catalog = try await registry.tools(server: arguments.server)
-        guard let info = catalog.first(where: { $0.name == arguments.tool }) else { throw ChatError.invalidRequest("Discover the exact tool name first.") }
-        try MCPInput.validate(value, schema: info.schema)
-        guard await approve("Server: \(arguments.server)\nTool: \(arguments.tool)\n\nArguments:\n\(arguments.argumentsJSON)") else {
-            throw ChatError.declined("MCP tool call declined. No request was sent.")
-        }
-        try Task.checkCancellation()
-        let result = try await registry.call(server: arguments.server, tool: arguments.tool, arguments: value, expected: config)
-        try Task.checkCancellation()
-        let content = result["content"]?.array?.compactMap { item -> String? in
-            if item["type"]?.string == "text" { return item["text"]?.string }
-            return "[Non-text MCP content: \(item["type"]?.string ?? "unknown")]"
-        }.joined(separator: "\n") ?? ""
-        let text = content.isEmpty ? (result["structuredContent"]?.json ?? result.json) : content
-        if result["isError"] == .bool(true) { throw ChatError.invalidRequest("MCP tool reported an error: \(String(text.prefix(3000)))") }
-        let limited = String(text.prefix(12000))
-        return limited + (text.count > 12000 ? "\n[Result truncated to fit the local model.]" : "")
+        return try await callMCP(registry: registry, approve: approve, server: arguments.server, tool: arguments.tool, arguments: value, display: arguments.argumentsJSON)
     }
+}
+
+/// The path both call tools share: validate against the live schema, ask the user, send, and bound the result.
+func callMCP(registry: MCPRegistry, approve: ComputerUseSession.Approval, server: String, tool: String,
+             arguments value: JSONValue, display: String) async throws -> String {
+    let config = try await registry.configuration(server)
+    let catalog = try await registry.tools(server: server)
+    guard let info = catalog.first(where: { $0.name == tool }) else { throw ChatError.invalidRequest("Discover the exact tool name first.") }
+    try MCPInput.validate(value, schema: info.schema)
+    guard await approve("Server: \(server)\nTool: \(tool)\n\nArguments:\n\(display)") else {
+        throw ChatError.declined("MCP tool call declined. No request was sent.")
+    }
+    try Task.checkCancellation()
+    let result = try await registry.call(server: server, tool: tool, arguments: value, expected: config)
+    try Task.checkCancellation()
+    let content = result["content"]?.array?.compactMap { item -> String? in
+        if item["type"]?.string == "text" { return item["text"]?.string }
+        return "[Non-text MCP content: \(item["type"]?.string ?? "unknown")]"
+    }.joined(separator: "\n") ?? ""
+    let text = content.isEmpty ? (result["structuredContent"]?.json ?? result.json) : content
+    if result["isError"] == .bool(true) { throw ChatError.invalidRequest("MCP tool reported an error: \(String(text.prefix(3000)))") }
+    let limited = String(text.prefix(12000))
+    return limited + (text.count > 12000 ? "\n[Result truncated to fit the local model.]" : "")
 }

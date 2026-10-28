@@ -20,6 +20,7 @@ final class RickCore {
     let mcp = MCPRegistry()
     private(set) var skillCatalog: [RickSkill] = []
     private(set) var mcpStatus: [String: String] = [:]
+    private(set) var dependencyStatus: [String: MCPDependencyStatus] = [:]
     var extensionError: String?
     private(set) var modelStatus = AppleSystemModel.status
     private(set) var modelChoice: ModelChoice
@@ -55,7 +56,7 @@ final class RickCore {
             modelSelectionChanged()
         }
         models.onChange = { [unowned self] in modelSelectionChanged() }
-        mcpFile.onChange = { [unowned self] _ in Task { await mcp.configure(mcpServers) } }
+        mcpFile.onChange = { [unowned self] _ in Task { await mcp.configure(mcpServers); await refreshDependencyStatus() } }
     }
     func load() async throws {
         settingsFile.start()
@@ -151,6 +152,12 @@ final class RickCore {
             extensionError = issues.isEmpty ? nil : issues.prefix(5).joined(separator: "\n")
         }
         catch { extensionError = error.localizedDescription }
+        await refreshDependencyStatus()
+    }
+    func refreshDependencyStatus() async {
+        var next: [String: MCPDependencyStatus] = [:]
+        for server in Set(skillCatalog.flatMap { $0.mcp.map(\.server) }) { next[server] = await mcp.status(of: server) }
+        dependencyStatus = next
     }
     func importSkill(_ url: URL) async throws { _ = try await skillLibrary.install(from: url); await refreshSkills() }
     func removeSkill(_ name: String) async throws {
@@ -176,11 +183,13 @@ final class RickCore {
     private func saveMCPs(_ next: [MCPServerConfig]) async throws {
         try mcpFile.update { $0 = next }
         await mcp.configure(next)
+        await refreshDependencyStatus()
     }
     func testMCP(_ name: String) async {
         mcpStatus[name] = "Connecting…"
         await mcp.disconnect(name)
         do { mcpStatus[name] = "Connected · \(try await mcp.tools(server: name).count) tools" }
         catch { mcpStatus[name] = error.localizedDescription }
+        await refreshDependencyStatus()
     }
 }

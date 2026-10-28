@@ -249,6 +249,7 @@ private struct ExtensionsSettingsView: View {
                             VStack(alignment: .leading, spacing: 3) {
                                 Text(skill.name).font(.rickCaption.weight(.semibold))
                                 Text(skill.description).font(.rickFootnote).foregroundStyle(Color.rickTextSecondary)
+                                ForEach(skill.mcp, id: \.server) { SkillMCPRow(dependency: $0, status: core.dependencyStatus[$0.server] ?? .configured) }
                             }
                         }
                         Button { pendingRemoval = skill.name } label: { Image(systemName: "trash") }
@@ -328,6 +329,38 @@ private struct ExtensionsSettingsView: View {
                 do { try await core.importSkill(url); error = nil } catch { self.error = error.localizedDescription }
             }
         }
+    }
+}
+
+private struct SkillMCPRow: View {
+    let dependency: MCPDependency
+    let status: MCPDependencyStatus
+
+    private var label: String {
+        switch status {
+        case .configured: "configured"
+        case .connected: "connected"
+        case .missing: "missing from mcp.json"
+        case .disabled: "disabled"
+        case .error(let reason): "error: \(reason)"
+        }
+    }
+    private var color: Color {
+        switch status {
+        case .connected: .rickSuccess
+        case .configured: .rickTextTertiary
+        case .disabled: .rickWarning
+        case .missing, .error: .rickError
+        }
+    }
+
+    var body: some View {
+        let tools = dependency.tools.isEmpty ? "" : " (\(dependency.tools.joined(separator: ", ")))"
+        HStack(alignment: .firstTextBaseline, spacing: 5) {
+            Image(systemName: "circle.fill").imageScale(.small).foregroundStyle(color).accessibilityHidden(true)
+            Text("MCP \(dependency.server)\(tools): \(label)")
+                .foregroundStyle(Color.rickTextTertiary).textSelection(.enabled)
+        }.font(.rickFootnote).fixedSize(horizontal: false, vertical: true)
     }
 }
 
