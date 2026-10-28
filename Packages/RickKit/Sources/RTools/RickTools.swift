@@ -31,8 +31,11 @@ public struct ToolSystem: Sendable {
 }
 
 public enum RickTools {
-    /// One tool per domain, built for a single chat turn.
-    public static func make(_ system: ToolSystem, approver: Approver, trace: ToolTrace) -> [any Tool] {
+    /// Rarely needed tools dropped when the context window is tight; each schema costs prompt tokens.
+    public static let tightContextOmitted: Set<String> = ["shortcuts", "mail", "messages", "notify"]
+
+    /// One tool per domain, built for a single chat turn. `omitting` removes tools by name.
+    public static func make(_ system: ToolSystem, approver: Approver, trace: ToolTrace, omitting: Set<String> = []) -> [any Tool] {
         let gate = ToolGate(approver: approver, trace: trace)
         let paths = FilePaths(home: system.home, protected: system.protectedFolders)
         let script = AppleScript(process: system.process)
@@ -49,7 +52,7 @@ public enum RickTools {
             ShortcutsTool(gate: gate, process: system.process, scratch: system.scratch),
             MailTool(gate: gate, script: script),
             MessagesTool(gate: gate, script: script)
-        ]
+        ].filter { !omitting.contains($0.name) }
     }
 
     public static func capabilityLine(now: Date, calendar: Calendar) -> String {

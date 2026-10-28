@@ -29,6 +29,16 @@ struct SmallToolTests {
         #expect(h.notifier.titles == ["Tea ready"] && h.presenter.asked.isEmpty)
     }
 
+    @Test func tightContextDropsOnlyTheNamedTools() {
+        let h = Harness()
+        defer { h.cleanUp() }
+        let all = Set(RickTools.make(h.system, approver: h.approver, trace: h.trace).map(\.name))
+        let tight = Set(RickTools.make(h.system, approver: h.approver, trace: h.trace, omitting: RickTools.tightContextOmitted).map(\.name))
+        #expect(all.isSuperset(of: RickTools.tightContextOmitted))
+        #expect(tight == all.subtracting(RickTools.tightContextOmitted))
+        #expect(tight.isSuperset(of: ["files", "shell", "web", "calendar"]))
+    }
+
     func appsTool(_ h: Harness) -> AppsTool {
         h.workspace.apps = [AppInfo(name: "Safari", bundleID: "com.apple.Safari", pid: 50), AppInfo(name: "Rick", bundleID: "com.rick.app", pid: 1), AppInfo(name: "Notes", bundleID: "com.apple.Notes", pid: 70)]
         return AppsTool(gate: h.gate, workspace: h.workspace, paths: h.paths, ownPID: 1)
