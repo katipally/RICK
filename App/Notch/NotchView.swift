@@ -16,8 +16,9 @@ struct NotchView: View {
         vm.state == .open ? NotchMetrics.cornerOpen : NotchMetrics.cornerClosed
     }
     private var trayMode: NotchTrayMode {
+        if vm.selectedTab == .home, homeScrolledUp { return .backToLatest }
         if chat?.phase == .responding { return .stop }
-        if vm.selectedTab == .home { return homeScrolledUp ? .backToLatest : .composer }
+        if vm.selectedTab == .home { return .composer }
         if vm.selectedTab == .history, historyOpenSegmentID != nil { return .continueChat }
         return .hidden
     }
