@@ -15,11 +15,9 @@ enum NotchAnimation {
 enum NotchMetrics {
     /// Notch size on displays without a physical notch.
     static let fallbackClosedSize = CGSize(width: 185, height: 32)
-    /// Gap flanking the camera housing in the compact bars (listening/peek/working).
-    static let cameraSideReserve: CGFloat = 22
     /// Central void reserved for the camera in the open tab header.
     static let headerCameraReserve: CGFloat = 28
-    /// Slack around the content so the fixed window can hold the glow bleed + shadow.
+    /// Slack around the content so the fixed window can hold the shadow.
     static let shadowPadding: CGFloat = 22
     /// The floating glass tray (composer / Back-to-latest / Stop / Continue)
     /// lives BELOW the black body: this is the gap between the notch's bottom
@@ -128,16 +126,6 @@ struct RickEmptyState: View {
             Spacer()
         }
         .frame(maxWidth: .infinity, maxHeight: .infinity)
-    }
-}
-
-/// Centered spinner shown while a pane's first fetch is in flight, so panes
-/// never flash their empty state before data arrives.
-struct RickLoadingState: View {
-    var body: some View {
-        ProgressView()
-            .controlSize(.small)
-            .frame(maxWidth: .infinity, maxHeight: .infinity)
     }
 }
 

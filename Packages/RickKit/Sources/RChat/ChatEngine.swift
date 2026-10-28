@@ -6,16 +6,13 @@ import os
 /// newest one is always delivered before any other event and at the end.
 public struct ChatEngine: Sendable {
     private let model: any ChatModel
-    private let trace: ToolTrace
     private let received = OSAllocatedUnfairLock(initialState: (text: "", thinking: ""))
     private let running = OSAllocatedUnfairLock<Task<Void, Never>?>(initialState: nil)
     /// The newest snapshot the model produced, delivered or not. It stays readable after
     /// the consumer cancels, when undelivered events are gone.
     public var latestText: String { received.withLock { $0.text } }
     public var latestThinking: String { received.withLock { $0.thinking } }
-    public init(model: any ChatModel = FoundationChatModel(), trace: ToolTrace = ToolTrace()) {
-        self.model = model; self.trace = trace
-    }
+    public init(model: any ChatModel = FoundationChatModel()) { self.model = model }
     /// Cancels the run and waits until the model's work has unwound. Returns false when `timeout` passes first,
     /// so a stuck tool cannot hold the caller forever.
     public func stop(timeout: Duration) async -> Bool {
@@ -40,7 +37,6 @@ public struct ChatEngine: Sendable {
         AsyncStream { continuation in
             let coalescer = SnapshotCoalescer(interval: .milliseconds(50)) { continuation.yield(.textSnapshot($0)) }
             let thinking = SnapshotCoalescer(interval: .milliseconds(50)) { continuation.yield(.thinkingSnapshot($0)) }
-            trace.attach { event in coalescer.flush { continuation.yield(.toolStep(event)) } }
             let task = Task {
                 received.withLock { $0 = ("", "") }
                 continuation.yield(.runStarted)
@@ -64,7 +60,6 @@ public struct ChatEngine: Sendable {
                             completed = true
                             thinking.flush()
                             coalescer.flush()
-                            continuation.yield(.assistantMessage(.assistant(latestText)))
                             continuation.yield(.completed(reason))
                         }
                     }
@@ -80,7 +75,6 @@ public struct ChatEngine: Sendable {
                     coalescer.flush()
                     continuation.yield(.failed(error.localizedDescription))
                 }
-                trace.attach(nil)
                 continuation.finish()
             }
             running.withLock { $0 = task }

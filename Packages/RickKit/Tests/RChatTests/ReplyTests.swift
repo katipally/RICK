@@ -92,7 +92,7 @@ private struct HangingModel: ChatModel {
     let trace = ToolTrace()
     var reply = Reply()
     var kinds: [String] = []
-    for await event in ChatEngine(model: TracingModel(trace: trace), trace: trace).run(ModelRequest(messages: [.user("Hi")])) {
+    for await event in ChatEngine(model: TracingModel(trace: trace)).run(ModelRequest(messages: [.user("Hi")])) {
         switch event {
         case .textSnapshot(let text): reply.apply(snapshot: text); kinds.append("text")
         case .toolStep(let step): reply.apply(step); kinds.append("step")
@@ -114,7 +114,7 @@ private struct HangingModel: ChatModel {
 @Test func deniedAndFailedStepsAreRecordedWithTheirStatus() async {
     let trace = ToolTrace()
     var reply = Reply()
-    for await event in ChatEngine(model: DenyingModel(trace: trace), trace: trace).run(ModelRequest(messages: [.user("Hi")])) {
+    for await event in ChatEngine(model: DenyingModel(trace: trace)).run(ModelRequest(messages: [.user("Hi")])) {
         if case .toolStep(let step) = event { reply.apply(step) }
     }
     let statuses = reply.parts.compactMap { if case .tool(let step) = $0 { step.status } else { nil } }
@@ -125,6 +125,7 @@ private struct DenyingModel: ChatModel {
     let trace: ToolTrace
     func stream(_ request: ModelRequest) -> AsyncThrowingStream<ModelStreamEvent, Error> {
         AsyncThrowingStream { continuation in
+            trace.attach { continuation.yield(.toolStep($0)) }
             Task {
                 _ = try? await trace.run("a") { throw ChatError.declined("No") } as Int
                 _ = try? await trace.run("b") { throw ChatError.invalidRequest("Bad") } as Int

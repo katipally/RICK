@@ -23,7 +23,6 @@ final class NotchViewModel {
     private(set) var isCompactResting = false
     private(set) var isExternalDisplay: Bool
     private(set) var hasPhysicalNotch: Bool
-    let displayID: CGDirectDisplayID
     var homeBodyHeight: CGFloat?
     var onStateChange: (() -> Void)?
     var holdOpen = false { didSet { onStateChange?() } }
@@ -32,7 +31,6 @@ final class NotchViewModel {
     @ObservationIgnored private var hoverTask: Task<Void, Never>?
 
     init(screen: NSScreen) {
-        displayID = screen.rickDisplayID
         isExternalDisplay = CGDisplayIsBuiltin(screen.rickDisplayID) == 0
         screenFrame = screen.frame
         hasPhysicalNotch = screen.safeAreaInsets.top > 0

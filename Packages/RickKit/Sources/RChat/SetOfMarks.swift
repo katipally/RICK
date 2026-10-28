@@ -55,12 +55,6 @@ enum SetOfMarks {
         return chosen.enumerated().map { Mark(id: $0 + 1, rect: $1.rect, label: $1.label, kind: $1.kind, ref: $1.ref) }
     }
 
-    /// The screen point (in points) a mark's centre lands on.
-    static func screenPoint(of mark: Mark, captureFrame: CGRect, imageSize: CGSize) -> CGPoint {
-        CGPoint(x: captureFrame.minX + mark.center.x * captureFrame.width / imageSize.width,
-                y: captureFrame.minY + mark.center.y * captureFrame.height / imageSize.height)
-    }
-
     /// Mark count that stays legible: one mark per roughly 12,000 pixels of the model's image.
     static func limit(imagePixels: Int) -> Int { min(max(imagePixels / 12_000, 24), 90) }
 

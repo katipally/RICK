@@ -9,13 +9,6 @@ public struct ModelRequest: Sendable {
     }
 }
 
-public struct Usage: Sendable {
-    public var inputTokens: Int
-    public var outputTokens: Int
-    public init(inputTokens: Int = 0, outputTokens: Int = 0) {
-        self.inputTokens = inputTokens; self.outputTokens = outputTokens
-    }
-}
 public enum StopReason: Sendable, Equatable { case endTurn, maxTokens }
 public enum ModelStreamEvent: Sendable, Equatable {
     case textSnapshot(String)

@@ -69,11 +69,11 @@ public actor HistoryMirror {
 
     /// Brings the folder in line with the database: missing, stale or renamed files are rewritten, duplicates collapse to one,
     /// and files of chats that no longer exist are deleted. Files that are not named like ours are never touched.
-    /// `force` rewrites every chat, for when message content changed without the header noticing. Idempotent: a folder that
+    /// Idempotent: a folder that
     /// is already right costs one directory listing, one grouped fingerprint query, one header read per chat, and no writes:
     /// O(F) directory entries and O(S) header reads of one line each, plus one SQLite scan over the M active messages
     /// that decodes nothing. If the database cannot be read, nothing is changed or deleted.
-    public func reconcile(force: Bool = false) async {
+    public func reconcile() async {
         let files = scan()
         let snapshot: (expected: [Segment], fingerprints: [String: String])
         do {
@@ -88,7 +88,7 @@ public actor HistoryMirror {
         index = files
         let wanted = Set(snapshot.expected.map(\.id))
         var stale = Set(files.keys.filter { !wanted.contains($0) })
-        stale.formUnion(await staleChats(snapshot.expected, fingerprints: snapshot.fingerprints, files: files, force: force))
+        stale.formUnion(await staleChats(snapshot.expected, fingerprints: snapshot.fingerprints, files: files))
         for id in stale { await enqueue(id).value }
     }
 
@@ -173,11 +173,11 @@ public actor HistoryMirror {
 
     /// Chats whose files are missing, duplicated, misnamed, or whose header line (version and fingerprint included) differs from the database's.
     @concurrent
-    private nonisolated func staleChats(_ expected: [Segment], fingerprints: [String: String], files: [String: [String]], force: Bool) async -> [String] {
+    private nonisolated func staleChats(_ expected: [Segment], fingerprints: [String: String], files: [String: [String]]) async -> [String] {
         expected.compactMap { segment in
             let name = HistoryFile.name(for: segment, timeZone: timeZone)
             let header = String(decoding: HistoryFile.header(segment, fingerprint: fingerprints[segment.id] ?? "", timeZone: timeZone), as: UTF8.self)
-            return !force && files[segment.id] == [name] && Self.firstLine(of: home.history.appendingPathComponent(name)) == header ? nil : segment.id
+            return files[segment.id] == [name] && Self.firstLine(of: home.history.appendingPathComponent(name)) == header ? nil : segment.id
         }
     }
 

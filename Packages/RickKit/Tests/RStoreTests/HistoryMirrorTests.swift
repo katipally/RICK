@@ -448,7 +448,7 @@ private func chat(_ text: String = "Hello") -> [(MessageRecord.Role, [ContentBlo
 
     let moved = try await AttachmentStore(directory: home.attachments).moveInlineImages(from: database)
     #expect(moved == 1)
-    await mirror.reconcile(force: true)
+    await mirror.reconcile()
     text = try read(home, try onlyFile(home))
     #expect(text.contains("\"path\":\"data/attachments/") && !text.contains("inline") && !text.contains(String(encoded.prefix(64))))
     let path = try #require(try json(try lines(home, try onlyFile(home))[1])["content"] as? [[String: Any]])[1]["path"] as? String
@@ -549,7 +549,7 @@ private func chat(_ text: String = "Hello") -> [(MessageRecord.Role, [ContentBlo
         try db.execute(sql: "DROP TABLE message")
     }
     let writes = await mirror.writes
-    await mirror.reconcile(force: true)
+    await mirror.reconcile()
     #expect(names(home) == before)
     #expect(try before.map { try read(home, $0) } == contents)
     #expect(await mirror.writes == writes)

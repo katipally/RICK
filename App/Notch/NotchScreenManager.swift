@@ -29,9 +29,8 @@ final class NotchScreenManager {
     /// triggers the close. One pending task at a time.
     private var outsideRecheckTask: Task<Void, Never>?
 
-    /// Moving the pointer off the panel no longer closes it quickly — the panel
-    /// is "sticky, but dismissable" (click outside or Esc closes it now). This
-    /// dwell is just the safety net for "the user walked away entirely".
+    /// The panel is "sticky, but dismissable" (click outside or Esc closes it).
+    /// This dwell is just the safety net for "the user walked away entirely".
     private static let outsideGrace: TimeInterval = 10
 
     private var core: RickCore?
@@ -144,7 +143,7 @@ final class NotchScreenManager {
     }
 
     /// A click outside every open panel's zone dismisses it now (respecting the
-    /// same guards as the hover close — never mid-response, mid-voice, etc.).
+    /// same guards as the hover close — never mid-response or mid-approval).
     private func pointerClickedOutside() {
         let pointer = NSEvent.mouseLocation
         for (id, panel) in panels where panel.vm.state == .open {
@@ -177,8 +176,6 @@ final class NotchScreenManager {
             removeMouseMonitors()
         }
         for panel in panels.values {
-            // A pending approval takes the keyboard too, so Return and Escape
-            // work on the prompt even when the panel itself is closed.
             panel.window.keyboardCaptureAllowed = (panel.vm.state == .open || panel.vm.holdOpen)
         }
     }
@@ -334,7 +331,7 @@ final class NotchScreenManager {
     /// The single auto-close authority. The close zone is the SOLID region from
     /// the notch body's top down to the floating tray's bottom (body ∪ tray,
     /// generously inset) — so moving onto the composer / Stop pill never reads as
-    /// "left the panel" (the old body-only zone is what auto-closed voice input).
+    /// "left the panel".
     /// While the pointer is aiming toward that zone (intent), the grace dwell is
     /// held; only a clear move away arms the ~0.45s close.
     private func pointerMoved() {
@@ -420,7 +417,7 @@ final class NotchScreenManager {
 
     /// Pointer-tracking close is allowed only when the view-model's own grace
     /// (state / holdOpen / 0.6s-since-open) passes AND nothing here demands the
-    /// panel stay up: an in-flight response, an active voice session, or a held
+    /// panel stay up: an in-flight response, a pending approval, or a held
     /// mouse button (drag / text selection in progress).
     private func canAutoClose(_ panel: Panel, allowPressedButton: Bool = false) -> Bool {
         guard panel.vm.canAutoClose else { return false }
