@@ -172,7 +172,9 @@ final class ChatStore {
                 let trace = ToolTrace()
                 let budget = MCPCallBudget()
                 let approveMCP = core.approver.approval(tool: "mcp", action: "call", risk: .high)
-                let plan = await preparing?.value
+                let waiting = preparing
+                let plan = await withTaskCancellationHandler { await waiting?.value } onCancel: { waiting?.cancel() }
+                try Task.checkCancellation()
                 await core.refreshDependencyStatus()
                 let direct = plan?.directTools(registry: core.mcp, budget: budget, approve: approveMCP, trace: trace) ?? []
                 let available = core.enabledSkills
@@ -191,7 +193,7 @@ final class ChatStore {
                 var tools = RickTools.make(core.toolSystem, approver: core.approver, trace: trace)
                 if !available.isEmpty {
                     tools.append(SkillReadTool(library: core.skillLibrary, enabled: Set(available.map(\.name)), registry: core.mcp,
-                        dependencies: Dictionary(uniqueKeysWithValues: available.map { ($0.name, $0.mcp) }), trace: trace))
+                        dependencies: Dictionary(available.map { ($0.name, $0.mcp) }, uniquingKeysWith: { first, _ in first }), trace: trace))
                 }
                 tools += direct
                 if !servers.isEmpty {

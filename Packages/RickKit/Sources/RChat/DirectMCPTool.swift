@@ -1,22 +1,46 @@
 import Foundation
 import FoundationModels
 
+/// Text from an external server that reaches the model or an approval prompt.
+enum MCPText {
+    static func isPlain(_ text: String, max: Int = .max) -> Bool {
+        !text.isEmpty && text.count <= max && !text.unicodeScalars.contains(where: isBreaking)
+    }
+
+    /// One capped line: control characters and line breaks become spaces so server text cannot start a new section.
+    static func line(_ text: String, limit: Int) -> String {
+        let flat = String(String.UnicodeScalarView(text.unicodeScalars.prefix(limit * 4).map { isBreaking($0) ? " " : $0 }))
+        return String(flat.split(separator: " ", omittingEmptySubsequences: true).joined(separator: " ").prefix(limit))
+    }
+
+    private static func isBreaking(_ scalar: Unicode.Scalar) -> Bool {
+        [.control, .format, .lineSeparator, .paragraphSeparator].contains(scalar.properties.generalCategory)
+    }
+}
+
 /// Maps the JSON Schema subset MCP tools use onto a FoundationModels runtime schema, and model output back to JSON.
 /// Supported: object (properties, required), string, number, integer, boolean, string enum, array, nesting, description.
 /// Anything else becomes a string the model fills with JSON text, which `coerce` parses back.
+/// Work is O(schema size, at most the 1 MB the connection accepts). Depth is capped at `maxDepth`, `$ref` is never followed
+/// (a bare reference has no type and becomes text), and a decoded JSON tree has no cycles. Objects with more than
+/// `maxProperties` fields, enums with more than `maxChoices` values, and names or values with control characters become text.
 enum MCPSchema {
     enum Kind: Equatable { case object, array, string, number, integer, boolean, choice([String]), fallback }
-    static let maxDepth = 6
+    static let maxDepth = 6, maxProperties = 24, maxChoices = 32, maxNote = 200
 
     static func kind(_ schema: JSONValue, depth: Int = 0) -> Kind {
         guard depth < maxDepth else { return .fallback }
         if let choices = schema["enum"]?.array {
             let strings = choices.compactMap(\.string)
-            return !strings.isEmpty && strings.count == choices.count ? .choice(strings) : .fallback
+            return !strings.isEmpty && strings.count == choices.count && strings.count <= maxChoices
+                && strings.allSatisfy({ MCPText.isPlain($0, max: 64) }) ? .choice(strings) : .fallback
         }
         let types = (schema["type"]?.array?.compactMap(\.string) ?? schema["type"]?.string.map { [$0] } ?? []).filter { $0 != "null" }
         switch types.count == 1 ? types[0] : (types.isEmpty && schema["properties"] != nil ? "object" : "") {
-        case "object": return schema["properties"]?.object?.isEmpty == false ? .object : .fallback
+        case "object":
+            guard let properties = schema["properties"]?.object, !properties.isEmpty, properties.count <= maxProperties,
+                  properties.keys.allSatisfy({ MCPText.isPlain($0, max: 64) }) else { return .fallback }
+            return .object
         case "array": return schema["items"]?.object != nil ? .array : .fallback
         case "string": return .string
         case "number": return .number
@@ -27,9 +51,11 @@ enum MCPSchema {
     }
 
     /// The root is always an object; a tool without declared properties takes none.
+    /// Declared properties that cannot be shown as fields throw, which leaves the tool to the meta-tools.
     static func generationSchema(name: String, schema: JSONValue) throws -> GenerationSchema {
-        let root = kind(schema) == .object ? dynamic(schema, name: name, depth: 0)
-            : DynamicGenerationSchema(name: name, properties: [])
+        let expressible = kind(schema) == .object
+        if !expressible, schema["properties"]?.object?.isEmpty == false { throw ChatError.invalidRequest("Tool arguments are too large to list as fields.") }
+        let root = expressible ? dynamic(schema, name: name, depth: 0) : DynamicGenerationSchema(name: name, properties: [])
         return try GenerationSchema(root: root, dependencies: [])
     }
 
@@ -39,10 +65,10 @@ enum MCPSchema {
             let required = Set(schema["required"]?.array?.compactMap(\.string) ?? [])
             let properties = schema["properties"]?.object ?? [:]
             let keys = properties.keys.sorted { (required.contains($0) ? 0 : 1, $0) < (required.contains($1) ? 0 : 1, $1) }
-            return DynamicGenerationSchema(name: name, description: schema["description"]?.string, properties: keys.map { key in
+            return DynamicGenerationSchema(name: name, description: schema["description"]?.string.map { MCPText.line($0, limit: maxNote) }?.nilIfEmpty, properties: keys.map { key in
                 let child = properties[key] ?? .null
                 let note = kind(child, depth: depth + 1) == .fallback ? "JSON value written as text" : nil
-                return .init(name: key, description: [child["description"]?.string, note].compactMap { $0 }.joined(separator: ". ").nilIfEmpty,
+                return .init(name: key, description: [child["description"]?.string.map { MCPText.line($0, limit: maxNote) }, note].compactMap { $0 }.joined(separator: ". ").nilIfEmpty,
                              schema: dynamic(child, name: "\(name).\(key)", depth: depth + 1), isOptional: !required.contains(key))
             })
         case .array: return DynamicGenerationSchema(arrayOf: dynamic(schema["items"] ?? .null, name: name + "[]", depth: depth + 1))
@@ -59,6 +85,13 @@ enum MCPSchema {
         return coerce(raw, schema: schema, depth: 0)
     }
 
+    /// A string the schema accepts stays a string, so "007" or a 20-digit id is never turned into a number.
+    private static func keepsText(_ text: String, _ schema: JSONValue, depth: Int = 0) -> Bool {
+        guard depth < maxDepth else { return false }
+        if schema["enum"]?.array?.contains(.string(text)) == true || schema["type"] == .string("string") || schema["type"]?.array?.contains(.string("string")) == true { return true }
+        return ["anyOf", "oneOf"].contains { key in schema[key]?.array?.contains { keepsText(text, $0, depth: depth + 1) } == true }
+    }
+
     private static func coerce(_ value: JSONValue, schema: JSONValue, depth: Int) -> JSONValue {
         switch kind(schema, depth: depth) {
         case .object:
@@ -69,8 +102,7 @@ enum MCPSchema {
         case .array:
             return .array((value.array ?? []).map { coerce($0, schema: schema["items"] ?? .null, depth: depth + 1) })
         case .fallback:
-            let allowsString = schema["type"] == .string("string") || schema["type"]?.array?.contains(.string("string")) == true
-            guard case .string(let text) = value, !allowsString,
+            guard case .string(let text) = value, !keepsText(text, schema),
                   let parsed = try? JSONDecoder().decode(JSONValue.self, from: Data(text.utf8)) else { return value }
             return parsed
         default: return value
@@ -98,7 +130,7 @@ public struct DirectMCPTool: Tool {
           approve: @escaping ComputerUseSession.Approval, trace: ToolTrace) {
         guard let parameters = try? MCPSchema.generationSchema(name: name, schema: info.schema) else { return nil }
         self.name = name; self.server = server; self.info = info; self.parameters = parameters
-        self.description = "[\(server)] " + String(info.description.split(whereSeparator: \.isNewline).joined(separator: " ").prefix(200))
+        self.description = "[\(server)] " + MCPText.line(info.description, limit: MCPSchema.maxNote)
         self.registry = registry; self.budget = budget; self.approve = approve; self.trace = trace
     }
 

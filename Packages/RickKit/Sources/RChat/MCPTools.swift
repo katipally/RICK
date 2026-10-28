@@ -142,6 +142,8 @@ public struct MCPCallTool: Tool {
 /// The path both call tools share: validate against the live schema, ask the user, send, and bound the result.
 func callMCP(registry: MCPRegistry, approve: ComputerUseSession.Approval, server: String, tool: String,
              arguments value: JSONValue, display: String) async throws -> String {
+    guard value.json.utf8.count <= 8192 else { throw ChatError.invalidRequest("MCP arguments must be a JSON object up to 8 KB.") }
+    guard MCPText.isPlain(tool) else { throw ChatError.invalidRequest("This tool's name contains control characters, so it cannot be shown for approval.") }
     let config = try await registry.configuration(server)
     let catalog = try await registry.tools(server: server)
     guard let info = catalog.first(where: { $0.name == tool }) else { throw ChatError.invalidRequest("Discover the exact tool name first.") }
