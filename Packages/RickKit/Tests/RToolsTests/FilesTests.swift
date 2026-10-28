@@ -102,6 +102,26 @@ struct FilesTests {
         #expect(page.count < Page.characters / 2)
     }
 
+    @Test func pagingHintSurvivesALongPathInASmallContext() async throws {
+        let h = Harness()
+        defer { h.cleanUp() }
+        let folder = String(repeating: "projects", count: 12)
+        _ = try make(h, "\(folder)/big.txt", String(repeating: "line of text\n", count: 500))
+        let gate = ToolGate(approver: h.approver, trace: h.trace, results: ResultBudget(contextTokens: 2048))
+        let tool = FilesTool(gate: gate, paths: h.paths, process: h.process, workspace: h.workspace)
+        var offset = 0, rebuilt = ""
+        for _ in 0..<20 {
+            let page = try await tool.call(arguments: .init(action: .read, path: "~/\(folder)/big.txt", offset: offset))
+            #expect(!page.contains("[Result cut"))
+            #expect(page.contains(" bytes "), "\(page)")
+            guard page.contains("\n") else { break }
+            rebuilt += page.split(separator: "\n", maxSplits: 1, omittingEmptySubsequences: false)[1].components(separatedBy: "\n[more available").first!
+            guard let next = page.range(of: "offset=").flatMap({ Int(page[$0.upperBound...].dropLast()) }) else { break }
+            offset = next
+        }
+        #expect(rebuilt == String(repeating: "line of text\n", count: 500))
+    }
+
     @Test func readRejectsBinaryFoldersAndMissing() async throws {
         let h = Harness()
         defer { h.cleanUp() }

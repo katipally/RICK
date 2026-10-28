@@ -157,7 +157,7 @@ public struct FilesTool: Tool {
             let values = try? entry.resourceValues(forKeys: Set(keys))
             return values?.isDirectory == true ? entry.lastPathComponent + "/" : "\(entry.lastPathComponent) (\(values?.fileSize.map { Self.size($0) } ?? "?"))"
         }
-        return url.path + "\n" + Page.lines(lines, offset: offset, empty: "(empty folder)")
+        return url.path + "\n" + Page.lines(lines, offset: offset, empty: "(empty folder)", limit: gate.window(after: url.path))
     }
 
     private func read(_ url: URL, _ offset: Int?) throws -> String {
@@ -173,12 +173,13 @@ public struct FilesTool: Tool {
         let total = Int((try? handle.seekToEnd()) ?? 0)
         var start = min(max(offset ?? 0, 0), total)
         try handle.seek(toOffset: UInt64(start))
-        var data = (try handle.read(upToCount: gate.window + 4)) ?? Data()
+        let room = gate.window(after: url.path)
+        var data = (try handle.read(upToCount: room + 4)) ?? Data()
         // An offset inside a UTF-8 character starts at the next whole one.
         let skipped = data.prefix(3).prefix { $0 & 0xC0 == 0x80 }.count
         data = data.dropFirst(skipped); start += skipped
         guard !data.contains(0) else { throw ChatError.invalidRequest("Binary file (\(Self.size(total))). Only text can be read.") }
-        var window = data.prefix(gate.window)
+        var window = data.prefix(room)
         // Drop a character cut by the byte cap; a file that still isn't UTF-8 is not text.
         var text = String(data: window, encoding: .utf8)
         var trim = 0
@@ -209,7 +210,7 @@ public struct FilesTool: Tool {
         // Newest first among the first 400 hits; at most one stat each.
         let dated = visible.prefix(400).map { ($0, ((try? FileManager.default.attributesOfItem(atPath: $0))?[.modificationDate] as? Date) ?? .distantPast) }
         let lines = dated.sorted { $0.1 > $1.1 }.map(\.0)
-        return Page.lines(lines, offset: a.offset, size: 15, empty: "No files found.")
+        return Page.lines(lines, offset: a.offset, size: 15, empty: "No files found.", limit: gate.window)
     }
 
     static func size(_ bytes: Int) -> String { ByteCountFormatter.string(fromByteCount: Int64(bytes), countStyle: .file) }

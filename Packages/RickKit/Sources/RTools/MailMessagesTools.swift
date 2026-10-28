@@ -56,7 +56,7 @@ public struct MailTool: Tool {
                     guard f.count >= 4, query.map({ f[0].localizedCaseInsensitiveContains($0) || f[1].localizedCaseInsensitiveContains($0) }) ?? true else { return nil }
                     return (f[3] == "true" ? "" : "[unread] ") + "\(f[2]) | \(f[0]) | \(f[1])"
                 }
-                return Page.lines(rows, offset: a.offset, size: 15, empty: "No matching messages among the latest \(Self.inboxCount).")
+                return Page.lines(rows, offset: a.offset, size: 15, empty: "No matching messages among the latest \(Self.inboxCount).", limit: gate.window)
             }
         }
     }

@@ -156,7 +156,8 @@ public final class ComputerUseSession {
         }
         guard offset < total else { return "No more results. \(total) matches in total." }
         var rows: [String] = []
-        var used = 0
+        // The heading and the "More" line are not rows but count against the same cap.
+        var used = 220 + app.count
         for match in result.matches.dropFirst(offset).prefix(ElementSearch.pageSize) {
             let node = match.node
             var line = "\(match.ref.text) | \(node.role.dropFirst(2).lowercased()) | \(node.label.brief(60))"

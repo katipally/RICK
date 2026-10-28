@@ -210,3 +210,26 @@ private func countedTrim(turns: Int, tokens: @escaping @Sendable ([Transcript.En
     #expect(capped.hasPrefix(String(repeating: "x", count: 3_584)) && capped.contains("6416 characters left"))
     #expect(budget.cap(String(repeating: "x", count: 600), ceiling: 500).contains("100 characters left"))
 }
+
+@Test func toolDefinitionsAreCountedOnceWhileTrimming() async throws {
+    let toolCounts = CountCalls()
+    let limit = 3_000
+    var scripted = ScriptedLanguageModel(script: [.say("ok")])
+    scripted.capabilities = LanguageModelCapabilities([.toolCalling])
+    let backend = LocalBackend(model: scripted, contextSize: limit + 128 + 64 + 2048) { entries, tools in
+        if !tools.isEmpty { toolCounts.hit() }
+        return entries.reduce(0) { $0 + "\($1)".count / 3 } + tools.count * 500
+    }
+    let events = try await collect(FoundationChatModel(backend: backend, tools: [OverflowProbeTool()]), longConversation(turns: 150))
+    #expect(events.contains(.contextTrimmed))
+    #expect(toolCounts.value == 1)
+}
+
+@Test func resultCapNeverSplitsAGrapheme() {
+    let family = "👨‍👩‍👧‍👦", accented = "e\u{301}"
+    for unit in [family, accented, "🇯🇵"] {
+        let capped = ResultBudget(contextTokens: 8_192).cap(String(repeating: unit, count: 5_000))
+        let kept = capped.components(separatedBy: "\n[Result cut").first!
+        #expect(kept == String(repeating: unit, count: 3_584) && kept.unicodeScalars.count == 3_584 * unit.unicodeScalars.count)
+    }
+}

@@ -108,9 +108,12 @@ public struct FoundationChatModel: ChatModel {
                     var trimmed = false
                     do {
                         stage = "measure the conversation"
+                        // Tool definitions cost the same in every count, and the Apple model re-counts them each time (1 to 2 s).
+                        let fixed = prepared.instructions + [prepared.promptEntry]
+                        let toolTokens = tools.isEmpty ? 0 : try await max(backend.tokenCount(fixed, tools) - backend.tokenCount(fixed, []), 0)
                         let fitted = try await LocalTranscript.fitting(history, limit: backend.contextSize - replyBudget - 64) { kept in
                             try Task.checkCancellation()
-                            return try await backend.tokenCount(prepared.instructions + kept + [prepared.promptEntry], tools)
+                            return try await backend.tokenCount(prepared.instructions + kept + [prepared.promptEntry], []) + toolTokens
                         }
                         trimmed = fitted.count < history.count
                         history = fitted

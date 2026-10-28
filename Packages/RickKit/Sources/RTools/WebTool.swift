@@ -56,7 +56,7 @@ public struct WebTool: Tool {
 
     private func search(_ a: WebArguments) async throws -> String {
         guard let query = a.query.nonEmpty else { throw ChatError.invalidRequest("Provide query.") }
-        return try await searcher.search(query, page: min(max(a.page ?? 1, 1), 10), using: fetcher)
+        return try await searcher.search(query, page: min(max(a.page ?? 1, 1), 10), characters: gate.window, using: fetcher)
     }
 
     static func decode(_ data: Data, contentType: String) -> String {

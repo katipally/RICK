@@ -78,7 +78,7 @@ public struct ContactsTool: Tool {
             return Page.lines(people.map { person in
                 [person.name, person.organization.nonEmpty, person.phones.isEmpty ? nil : person.phones.joined(separator: ", "),
                  person.emails.isEmpty ? nil : person.emails.joined(separator: ", ")].compactMap { $0 }.joined(separator: " | ")
-            }, offset: a.offset, size: 10, empty: "No matching contacts.")
+            }, offset: a.offset, size: 10, empty: "No matching contacts.", limit: gate.window)
         }
     }
 }
@@ -109,7 +109,7 @@ public struct AppsTool: Tool {
             switch a.action {
             case .list:
                 let apps = workspace.runningApps().sorted { $0.name.localizedCaseInsensitiveCompare($1.name) == .orderedAscending }
-                return Page.lines(apps.map { "\($0.name) | \($0.bundleID)" }, offset: 0, size: 60, empty: "No apps are running.")
+                return Page.lines(apps.map { "\($0.name) | \($0.bundleID)" }, offset: 0, size: 60, empty: "No apps are running.", limit: gate.window)
             case .open:
                 return "Opened \(try await workspace.launch(try requireTarget(a)))."
             case .quit:
@@ -180,7 +180,7 @@ public struct ShortcutsTool: Tool {
                 guard result.status == 0 else { throw ChatError.unavailable("Could not list shortcuts: " + Page.clip(result.output, 200)) }
                 let filter = a.name.nonEmpty
                 let names = result.output.split(separator: "\n").map(String.init).filter { name in filter.map(name.localizedCaseInsensitiveContains) ?? true }
-                return Page.lines(names, offset: a.offset, empty: "No shortcuts found.")
+                return Page.lines(names, offset: a.offset, empty: "No shortcuts found.", limit: gate.window)
             case .run:
                 let target = try shortcut(a)
                 let folder = scratch.appending(path: UUID().uuidString)

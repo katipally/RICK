@@ -700,3 +700,18 @@ private func firstRef(_ output: String) -> String {
     #expect(menu.contains("Done"), "\(menu)")
     #expect(prompts.app.count == 1)
 }
+
+@Test @MainActor func findPagesLeaveRoomForTheirHeadingAndMoreLine() {
+    let matches = (0..<8).map { index -> ElementMatch in
+        let node = UINode(role: kAXButtonRole, title: "Button \(index) " + String(repeating: "x", count: 40))
+        return ElementMatch(ref: ElementRef(path: [index], node: node), node: node, score: 0)
+    }
+    let result = FindResult(matches: matches, scanned: 900, truncated: false)
+    for characters in [600, 700, 800] {
+        let page = ComputerUseSession.format(result, app: "Fixture", offset: 0, characters: characters)
+        #expect(page.count <= characters)
+        let shown = page.components(separatedBy: "\n").filter { $0.contains(" | button | ") }.count
+        #expect(shown >= 1)
+        if shown < 8 { #expect(page.hasSuffix("More: offset=\(shown)")) }
+    }
+}
