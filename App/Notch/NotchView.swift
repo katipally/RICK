@@ -16,6 +16,11 @@ struct NotchView: View {
     private var corners: (top: CGFloat, bottom: CGFloat) {
         vm.state == .open ? NotchMetrics.cornerOpen : NotchMetrics.cornerClosed
     }
+    private var shadowOn: Bool { vm.state == .open || hovering }
+    /// Closed-notch hover grows the shape by `hoverLift` points; the open panel never scales.
+    private var liftScale: CGFloat {
+        reduceMotion || vm.state == .open || !hovering ? 1 : 1 + NotchMetrics.hoverLift / size.width
+    }
     private var awaitingApproval: Bool { core?.approvals.current != nil }
     /// A request arrived while the notch is closed: it pulses and shows a badge instead of opening over the user's work.
     private var needsAttention: Bool { vm.state == .closed && awaitingApproval }
@@ -64,7 +69,13 @@ struct NotchView: View {
                 .background(NotchShape(topCornerRadius: corners.top, bottomCornerRadius: corners.bottom).hitSurface())
                 .clipShape(NotchShape(topCornerRadius: corners.top, bottomCornerRadius: corners.bottom))
                 .contentShape(NotchShape(topCornerRadius: corners.top, bottomCornerRadius: corners.bottom))
-                .shadow(color: (vm.state == .open || hovering) ? .black.opacity(0.7) : .clear, radius: 8)
+                .scaleEffect(liftScale, anchor: .top)
+                .shadow(color: .black.opacity(NotchMetrics.shadowOpacity * (shadowOn ? 1 : 0)),
+                        radius: reduceMotion ? NotchMetrics.shadowRadius : NotchMetrics.shadowRadius * (shadowOn ? 1 : 0),
+                        y: reduceMotion ? 0 : NotchMetrics.shadowOffsetY * (shadowOn ? 1 : 0))
+                // Hover has no state change to ride on, so it needs its own curve. Open and close
+                // changes keep the transaction curve above, which retargets from the in-flight value.
+                .animation(reduceMotion ? .easeInOut(duration: 0.2) : NotchAnimation.open, value: hovering)
                 .shadow(color: needsAttention ? Color.rickWarning.opacity(pulse ? 0.7 : 0.2) : .clear, radius: 10)
                 .onHover { value in
                     hovering = value

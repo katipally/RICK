@@ -30,6 +30,12 @@ enum NotchMetrics {
     /// composer grown to its 3-line maximum (it grows downward from the body).
     static let trayHeight: CGFloat = 84
     static let trayReserve: CGFloat = 10 + 84 + 16 // gap + height + breathing room
+    /// Notch drop shadow. Hover and open share one resting value so hover flows into expansion without a step.
+    static let shadowRadius: CGFloat = 8
+    static let shadowOpacity: CGFloat = 0.7
+    static let shadowOffsetY: CGFloat = shadowRadius / 4
+    /// Total width the closed notch grows by while hovered, in points.
+    static let hoverLift: CGFloat = shadowRadius / 2
     /// Corner radii: (top, bottom) for the closed notch and the open panel.
     static let cornerClosed: (top: CGFloat, bottom: CGFloat) = (6, 14)
     static let cornerOpen: (top: CGFloat, bottom: CGFloat) = (20, 26)
