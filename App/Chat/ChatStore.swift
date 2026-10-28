@@ -58,7 +58,6 @@ final class ChatStore {
     var attachments: [Attachment] = []
     var errorText: String?
     var contextNotice: String?
-    var selectedSkillName: String?
     private var lastSkillName: String?
     private(set) var phase: Phase = .idle
     @ObservationIgnored private var task: Task<Void, Never>?
@@ -95,8 +94,7 @@ final class ChatStore {
         guard canSend else { return }
         var content: [ContentBlock] = []
         let text = input.trimmingCharacters(in: .whitespacesAndNewlines)
-        let promptText = selectedSkillName.map { name in RickSkill.invocation(in: text) == nil ? "$\(name)\n\(text)" : text } ?? text
-        if !promptText.isEmpty { content.append(.text(promptText)) }
+        if !text.isEmpty { content.append(.text(text)) }
         for attachment in attachments {
             if let image = attachment.image { content.append(.image(image)) }
             if let text = attachment.text { content.append(.text("Attached file: \(attachment.filename)\n\(text)")) }
@@ -107,10 +105,10 @@ final class ChatStore {
     private func start(content: [ContentBlock], retry: Bool = false) {
         guard phase == .idle else { return }
         let mentioned = RickSkill.invocation(in: content.compactMap { if case .text(let text) = $0 { text } else { nil } }.joined(separator: " "))
-        let skillName = retry ? (lastSkillName ?? mentioned) : (mentioned ?? selectedSkillName)
+        let skillName = retry ? (lastSkillName ?? mentioned) : mentioned
         let pickedSkill = core.enabledSkills.first { $0.name == skillName }
         if let skillName, pickedSkill == nil {
-            errorText = "Skill ‘\(skillName)’ is disabled or unavailable. Enable it in Settings or choose Chat in the skills menu."
+            errorText = "Skill ‘\(skillName)’ is disabled or unavailable. Enable it in Settings."
             return
         }
         core.refreshModelStatus()
@@ -125,7 +123,6 @@ final class ChatStore {
         let pendingAttachments = attachments
         input = ""
         attachments = []
-        selectedSkillName = nil
         task = Task { [weak self] in
             guard let self else { return }
             defer { self.phase = .idle; self.task = nil; self.lastActivity = .now }
@@ -214,7 +211,7 @@ final class ChatStore {
             } catch is CancellationError {
             } catch {
                 failure = error.localizedDescription
-                if !userPersisted { input = draft; attachments = pendingAttachments; selectedSkillName = skillName }
+                if !userPersisted { input = draft; attachments = pendingAttachments }
             }
             // Stop cancels this task, so cancellation is read once, here.
             let stopped = Task.isCancelled
@@ -322,7 +319,7 @@ final class ChatStore {
     func conversationDeleted(_ id: String) {
         guard id == activeSegmentID, phase == .idle else { return }
         transcript = []; messages = []; lastPrompt = nil; activeSegmentID = nil
-        selectedSkillName = nil; lastSkillName = nil
+        lastSkillName = nil
         errorText = nil
     }
 
@@ -334,7 +331,7 @@ final class ChatStore {
             do {
                 try await sessions.closeCurrentSegment()
                 transcript = []; messages = []; lastPrompt = nil; activeSegmentID = nil
-                selectedSkillName = nil; lastSkillName = nil
+                lastSkillName = nil
                 input = ""; attachments = []; errorText = nil; contextNotice = nil
             } catch { errorText = error.localizedDescription }
         }
@@ -351,7 +348,7 @@ final class ChatStore {
             transcript = stored.compactMap(\.transcriptMessage)
             activeSegmentID = segmentID
             lastPrompt = transcript.last(where: { $0.role == .user })?.content
-            selectedSkillName = nil; lastSkillName = nil
+            lastSkillName = nil
             errorText = nil
             contextNotice = nil; input = ""; attachments = []; lastActivity = .now
             phase = .idle; task = nil
