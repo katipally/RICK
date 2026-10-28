@@ -8,6 +8,8 @@ public actor SessionManager {
     private let database: RickDatabase
     /// Where images are kept as files. Without a store they stay inline in the message.
     public nonisolated let attachments: AttachmentStore?
+    /// Told after every committed change so the readable copy of the chat follows.
+    private let history: HistoryMirror?
     /// Idle gap after which the next message starts a new conversation.
     /// Any send resets the clock; user-configurable in Settings.
     private var idleGap: TimeInterval
@@ -16,9 +18,10 @@ public actor SessionManager {
     private var segmentID: String?
     private var lastActivity: Date = .distantPast
 
-    public init(database: RickDatabase, attachments: AttachmentStore? = nil, idleGap: TimeInterval = 30 * 60) {
+    public init(database: RickDatabase, attachments: AttachmentStore? = nil, history: HistoryMirror? = nil, idleGap: TimeInterval = 30 * 60) {
         self.database = database
         self.attachments = attachments
+        self.history = history
         self.idleGap = idleGap
     }
 
@@ -48,16 +51,20 @@ public actor SessionManager {
 
     /// Replies a previous process left mid-stream keep their partial text and steps, marked interrupted.
     public func recoverOrphanedSegments(now: Date = .now) async throws {
-        try await database.writer.write { db in
+        let touched = try await database.writer.write { db -> Set<String> in
+            var touched: Set<String> = []
             for var record in try MessageRecord.filter(Column("status") == MessageRecord.Status.streaming.rawValue).fetchAll(db) {
                 var reply = Reply(blocks: decodeContent(record.contentJson), end: nil)
                 reply.finish(.interrupted)
                 record.status = MessageRecord.Status.interrupted.rawValue
                 record.contentJson = encodeContent(reply.blocks)
                 try record.update(db)
+                touched.insert(record.segmentId)
             }
             try db.execute(sql: "UPDATE segment SET ended_at = ?, close_reason = 'shutdown' WHERE ended_at IS NULL", arguments: [now])
+            return touched
         }
+        for id in touched { await history?.changed(id) }
     }
 
     /// Reopens a past conversation as the live segment ("continue from
@@ -96,6 +103,7 @@ public actor SessionManager {
                 arguments: [trimmed.isEmpty ? nil : trimmed, segmentID]
             )
         }
+        await history?.changed(segmentID)
     }
 
     /// User-facing delete in the History tab: removes the conversation, its messages, their search rows, any attachment
@@ -122,6 +130,7 @@ public actor SessionManager {
             segmentID = nil
             lastActivity = .distantPast
         }
+        await history?.changed(id)
     }
 
     private func openSegment(now: Date) async throws -> String {
@@ -180,24 +189,33 @@ public actor SessionManager {
                 arguments: [now, role.rawValue, previewText(json), segmentID])
         }
         lastActivity = now
+        await history?.changed(segmentID)
         return id
     }
 
     public func updateStatus(messageID: String, status: MessageRecord.Status, content: [ContentBlock]? = nil) async throws {
-        _ = try await database.writer.write { db in
-            guard var record = try MessageRecord.fetchOne(db, key: messageID) else { return }
+        let owner = try await database.writer.write { db -> String? in
+            guard var record = try MessageRecord.fetchOne(db, key: messageID) else { return nil }
             record.status = status.rawValue
             if let content { record.contentJson = encodeContentStatic(content) }
             try record.update(db)
+            return record.segmentId
         }
+        if let owner { await history?.changed(owner, partial: status == .streaming) }
     }
 
     public func deactivateMessage(_ id: String) async throws {
-        try await database.writer.write { db in
+        let owner = try await database.writer.write { db -> String? in
+            let owner = try String.fetchOne(db, sql: "SELECT segment_id FROM message WHERE id = ?", arguments: [id])
             try db.execute(sql: "UPDATE segment SET message_count = message_count - 1 WHERE id = (SELECT segment_id FROM message WHERE id = ? AND active = 1)", arguments: [id])
             try db.execute(sql: "UPDATE message SET active = 0 WHERE id = ?", arguments: [id])
+            return owner
         }
+        if let owner { await history?.changed(owner) }
     }
+
+    /// Returns once the readable copies of all changes so far are on disk. Called before the app quits.
+    public func flushHistory() async { await history?.flush() }
 
     // MARK: - History
 
