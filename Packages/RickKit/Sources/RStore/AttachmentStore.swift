@@ -74,23 +74,22 @@ public struct AttachmentStore: Sendable {
         return moved
     }
 
+    /// Stores, verifies and swaps one message's images in a single write, so a conversation deleted meanwhile cannot
+    /// collect a file between its being found and its being referenced.
     private func moveInlineImages(in id: String, database: RickDatabase) async throws -> Bool {
-        guard let json = try await database.reader.read({ try String.fetchOne($0, sql: "SELECT content_json FROM message WHERE id = ?", arguments: [id]) }) else { return false }
-        var blocks = decodeContent(json)
-        var moved: [String] = []
-        for index in blocks.indices {
-            guard case .image(let source) = blocks[index], source.file == nil else { continue }
-            let stored = try store(source)
-            guard stored.file != nil, data(for: stored) == Data(base64Encoded: source.base64Data) else { continue }
-            blocks[index] = .image(stored)
-            moved.append(stored.file ?? "")
-        }
-        guard !moved.isEmpty else { return false }
-        let updated = encodeContent(blocks)
-        let files = moved
-        return try await database.writer.write { db in
-            try db.execute(sql: "UPDATE message SET content_json = ? WHERE id = ? AND content_json = ?", arguments: [updated, id, json])
-            guard db.changesCount == 1 else { return false }
+        try await database.writer.write { db in
+            guard let json = try String.fetchOne(db, sql: "SELECT content_json FROM message WHERE id = ?", arguments: [id]) else { return false }
+            var blocks = decodeContent(json)
+            var files: [String] = []
+            for index in blocks.indices {
+                guard case .image(let source) = blocks[index], source.file == nil else { continue }
+                let stored = try store(source)
+                guard let file = stored.file, data(for: stored) == Data(base64Encoded: source.base64Data) else { continue }
+                blocks[index] = .image(stored)
+                files.append(file)
+            }
+            guard !files.isEmpty else { return false }
+            try db.execute(sql: "UPDATE message SET content_json = ? WHERE id = ?", arguments: [encodeContent(blocks), id])
             for file in files { try db.execute(sql: "INSERT OR IGNORE INTO attachment_ref (message_id, file) VALUES (?, ?)", arguments: [id, file]) }
             return true
         }

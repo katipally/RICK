@@ -51,6 +51,7 @@ final class HistoryFeed {
     func reset(_ source: Source, focus: Int? = nil, beforeInsert: () -> Void = {}) async {
         generation += 1
         let mine = generation
+        isLoading = false
         self.source = source
         do {
             let first: SessionManager.HistoryPage

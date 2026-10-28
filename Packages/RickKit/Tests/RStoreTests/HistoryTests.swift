@@ -157,6 +157,15 @@ private func hits(_ sessions: SessionManager, _ query: String) async throws -> [
     #expect(try await hits(sessions, "AND OR near").count == 1)
 }
 
+@Test func markerCharactersInMessageTextCannotFakeAHighlight() async throws {
+    let sessions = SessionManager(database: try RickDatabase.inMemory())
+    try await converse(sessions, at: origin, ["before \u{1}forged\u{2} lisbon \u{2}\u{1} after"])
+    let snippet = try #require(try await hits(sessions, "lisbon").first?.snippet)
+    #expect(snippet.filter { $0 == "\u{1}" }.count == 1 && snippet.filter { $0 == "\u{2}" }.count == 1)
+    #expect(snippet.contains(SessionManager.highlightStart + "lisbon" + SessionManager.highlightEnd))
+    #expect(try await hits(sessions, "forged").count == 1)
+}
+
 @Test func searchPagesByActivityWithoutRepeats() async throws {
     let sessions = SessionManager(database: try RickDatabase.inMemory())
     var all: [String] = []
@@ -309,6 +318,28 @@ private func sessionsWithStore(_ database: RickDatabase) -> (SessionManager, Att
     try FileManager.default.removeItem(at: store.url(for: reference)!)
     let withoutFile = await sessions.modelTranscript(from: stored)
     #expect(withoutFile[0].content == [.text("look")])
+}
+
+@Test func deletingASharingConversationWhileImagesMoveNeverLeavesAMissingFile() async throws {
+    for round in 0..<15 {
+        let database = try RickDatabase.inMemory()
+        let directory = tempDirectory()
+        defer { try? FileManager.default.removeItem(at: directory) }
+        let store = AttachmentStore(directory: directory)
+        let picture = image(round)
+        let owner = try await converse(SessionManager(database: database, attachments: store), at: origin, ["look"], images: [picture])
+        let legacy = SessionManager(database: database)
+        let keeper = try await converse(legacy, at: origin + hour, ["same picture"], images: [picture])
+
+        async let moved = store.moveInlineImages(from: database)
+        try await SessionManager(database: database, attachments: store).deleteSegment(owner)
+        #expect(try await moved == 1)
+
+        let reference = try await legacy.messages(inSegment: keeper).compactMap { message -> ImageSource? in
+            if case .image(let source) = message.content.last { source } else { nil }
+        }.first
+        #expect(try store.data(for: #require(reference)) == Data(base64Encoded: picture.base64Data))
+    }
 }
 
 @Test func storedNamesCannotEscapeTheAttachmentFolder() {

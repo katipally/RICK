@@ -4,11 +4,12 @@ import GRDB
 /// FTS5 rows are keyed by `message_key.id`, a counter the table owns, because `message` has no integer key and SQLite may renumber its rowids on VACUUM.
 enum MessageSearch {
     /// The `.text` blocks of a row's content, in order. A block is stored as `{"text":{"_0":"..."}}`; unparsable content has no text.
+    /// The snippet marker characters become spaces so message text cannot forge a highlight.
     private static func text(of row: String) -> String {
         """
-        (CASE WHEN json_valid(\(row).content_json) THEN COALESCE((
+        (CASE WHEN json_valid(\(row).content_json) THEN replace(replace(COALESCE((
             SELECT group_concat(json_extract(block.value, '$.text._0'), '') FROM json_each(\(row).content_json) AS block
-            WHERE json_extract(block.value, '$.text._0') IS NOT NULL), '') ELSE '' END)
+            WHERE json_extract(block.value, '$.text._0') IS NOT NULL), ''), char(1), ' '), char(2), ' ') ELSE '' END)
         """
     }
 
