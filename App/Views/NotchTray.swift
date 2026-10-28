@@ -159,7 +159,8 @@ private extension View {
     /// Let the native material supply the adaptive rim, lensing, and vibrancy.
     /// A fixed composer radius preserves comfortable text insets on multiple lines.
     func trayGlass(cornerRadius: CGFloat = 100) -> some View {
-        glassEffect(.regular, in: .rect(cornerRadius: cornerRadius))
+        background(RoundedRectangle(cornerRadius: cornerRadius).hitSurface())
+            .glassEffect(.regular, in: .rect(cornerRadius: cornerRadius))
             .shadow(color: .black.opacity(0.18), radius: 8, y: 3)
     }
 }

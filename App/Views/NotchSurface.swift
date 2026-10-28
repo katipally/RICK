@@ -1,5 +1,12 @@
 import SwiftUI
 
+extension Shape {
+    /// WindowServer routes mouse and scroll events only to window pixels with
+    /// nonzero alpha, and glass or gradient areas count as clear, so events
+    /// there fall through to the app behind. A faint fill keeps the whole shape live.
+    func hitSurface() -> some View { fill(Color.black.opacity(0.02)) }
+}
+
 /// The camera stays black; the expanded body gradually reveals native glass.
 struct NotchSurface: View {
     var isExpanded: Bool
