@@ -9,6 +9,7 @@ struct HistoryView: View {
     var onDelete: (String) -> Void = { _ in }
     /// "Continue this conversation" — reopens the segment in Home.
     var onContinue: ((String) -> Void)? = nil
+    var onNewChat: () -> Void = {}
     /// Mirrors which conversation (if any) is open in the detail view, so the
     /// floating tray can host "Continue" below the notch's border.
     @Binding var openSegmentID: String?
@@ -21,19 +22,33 @@ struct HistoryView: View {
     @State private var pendingDelete: SessionManager.SegmentSummary?
 
     var body: some View {
-        ZStack {
-            if let selected {
-                conversationDetail(selected)
-                    .transition(.asymmetric(
-                        insertion: .move(edge: .trailing).combined(with: .opacity),
-                        removal: .move(edge: .trailing).combined(with: .opacity)
-                    ))
-            } else {
-                conversationList
-                    .transition(.asymmetric(
-                        insertion: .move(edge: .leading).combined(with: .opacity),
-                        removal: .move(edge: .leading).combined(with: .opacity)
-                    ))
+        VStack(spacing: 12) {
+            Button(action: onNewChat) {
+                Label("New Chat", systemImage: "square.and.pencil")
+                    .font(.rickRow)
+                    .frame(maxWidth: .infinity, alignment: .leading)
+                    .padding(12)
+                    .contentShape(RoundedRectangle(cornerRadius: RickRadius.card))
+            }
+            .buttonStyle(.plain)
+            .background(Color.rickSurface, in: .rect(cornerRadius: RickRadius.card))
+            .keyboardShortcut("n", modifiers: .command)
+            .help("Start a new conversation (⌘N)")
+
+            ZStack {
+                if let selected {
+                    conversationDetail(selected)
+                        .transition(.asymmetric(
+                            insertion: .move(edge: .trailing).combined(with: .opacity),
+                            removal: .move(edge: .trailing).combined(with: .opacity)
+                        ))
+                } else {
+                    conversationList
+                        .transition(.asymmetric(
+                            insertion: .move(edge: .leading).combined(with: .opacity),
+                            removal: .move(edge: .leading).combined(with: .opacity)
+                        ))
+                }
             }
         }
         .overlay(alignment: .bottom) {

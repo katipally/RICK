@@ -22,6 +22,7 @@ final class NotchWindow: NSPanel {
         level = Self.normalLevel
         collectionBehavior = [
             .fullScreenAuxiliary,
+            .canJoinAllApplications,
             .stationary,
             .canJoinAllSpaces,
             .ignoresCycle,

@@ -11,7 +11,7 @@ struct NotchView: View {
     @Namespace private var tabs
     @Environment(\.accessibilityReduceMotion) private var reduceMotion
 
-    private var size: CGSize { vm.state == .open ? vm.currentOpenContentSize : vm.closedNotchSize }
+    private var size: CGSize { vm.state == .open ? vm.currentOpenContentSize : vm.restingSize }
     private var corners: (top: CGFloat, bottom: CGFloat) {
         vm.state == .open ? NotchMetrics.cornerOpen : NotchMetrics.cornerClosed
     }
@@ -34,49 +34,51 @@ struct NotchView: View {
                 .offset(y: size.height + NotchMetrics.trayGap)
                 .transition(.move(edge: .top).combined(with: .opacity))
             }
-            if chat?.phase == .responding {
-                NotchGlow(topCornerRadius: corners.top, bottomCornerRadius: corners.bottom,
-                    intensity: vm.state == .open ? 0.85 : 0.4, slowPulse: vm.state == .closed)
-                    .frame(width: size.width, height: size.height)
-                    .allowsHitTesting(false)
-            }
-            VStack(spacing: 0) {
-                if vm.state == .open {
-                    header.frame(height: vm.closedNotchSize.height)
-                    content
-                        .padding(.horizontal, 34).padding(.top, 8).padding(.bottom, 16)
-                        .frame(maxWidth: .infinity, maxHeight: .infinity)
-                        .clipped()
-                        .transition(.opacity)
+            if vm.state == .closed && vm.isCompactResting {
+                compactHandle
+            } else {
+                VStack(spacing: 0) {
+                    if vm.state == .open {
+                        header.frame(height: vm.closedNotchSize.height)
+                        content
+                            .padding(.horizontal, 34).padding(.top, 8).padding(.bottom, 16)
+                            .frame(maxWidth: .infinity, maxHeight: .infinity)
+                            .clipped()
+                            .transition(.opacity)
+                    }
                 }
-            }
-            .frame(width: size.width, height: size.height, alignment: .top)
-            .background(.black)
-            .clipShape(NotchShape(topCornerRadius: corners.top, bottomCornerRadius: corners.bottom))
-            .contentShape(NotchShape(topCornerRadius: corners.top, bottomCornerRadius: corners.bottom))
-            .shadow(color: (vm.state == .open || hovering) ? .black.opacity(0.7) : .clear, radius: 8)
-            .onHover { value in
-                hovering = value
-                if value { vm.hoverEntered() } else { vm.hoverExited() }
-            }
-            .onTapGesture { if vm.state == .closed { vm.open() } }
-            .dropDestination(for: URL.self) { urls, _ in
-                guard let chat else { return false }
-                var added = false
-                for url in urls {
-                    if let attachment = AttachmentLoader.load(url: url) { chat.addAttachment(attachment); added = true }
-                    else { chat.errorText = "Couldn’t read \(url.lastPathComponent). Use an image or UTF-8 text file." }
+                .frame(width: size.width, height: size.height, alignment: .top)
+                .background {
+                    NotchSurface(isExpanded: vm.state == .open,
+                                 topCornerRadius: corners.top, bottomCornerRadius: corners.bottom,
+                                 cameraHeight: vm.closedNotchSize.height)
                 }
-                vm.selectedTab = .home
-                vm.open()
-                return added
+                .clipShape(NotchShape(topCornerRadius: corners.top, bottomCornerRadius: corners.bottom))
+                .contentShape(NotchShape(topCornerRadius: corners.top, bottomCornerRadius: corners.bottom))
+                .shadow(color: (vm.state == .open || hovering) ? .black.opacity(0.7) : .clear, radius: 8)
+                .onHover { value in
+                    hovering = value
+                    if value { vm.hoverEntered() } else { vm.hoverExited() }
+                }
+                .onTapGesture { if vm.state == .closed { vm.open() } }
+                .dropDestination(for: URL.self) { urls, _ in
+                    guard let chat else { return false }
+                    var added = false
+                    for url in urls {
+                        if let attachment = AttachmentLoader.load(url: url) { chat.addAttachment(attachment); added = true }
+                        else { chat.errorText = "Couldn’t read \(url.lastPathComponent). Use an image or UTF-8 text file." }
+                    }
+                    vm.selectedTab = .home
+                    vm.open()
+                    return added
+                }
             }
         }
-        .frame(width: vm.windowSize.width, height: vm.windowSize.height, alignment: .top)
         .preferredColorScheme(.dark)
         .animation(reduceMotion ? .easeInOut(duration: 0.2) : NotchAnimation.open, value: vm.state)
         .animation(reduceMotion ? .easeInOut(duration: 0.2) : NotchAnimation.tab, value: vm.selectedTab)
-        .animation(.smooth(duration: 0.35), value: vm.homeBodyHeight)
+        .frame(width: vm.windowSize.width, height: vm.windowSize.height, alignment: .top)
+        .animation(nil, value: vm.windowSize)
         .onExitCommand { vm.close() }
         .task {
             while !Task.isCancelled {
@@ -86,15 +88,31 @@ struct NotchView: View {
         }
     }
 
+    private var compactHandle: some View {
+        Button { vm.open() } label: {
+            Capsule()
+                .fill(.white.opacity(hovering ? 0.85 : 0.6))
+                .frame(width: 28, height: 2)
+                .frame(width: size.width, height: size.height)
+                .glassEffect(.regular, in: .capsule)
+                .contentShape(Capsule())
+        }
+        .buttonStyle(.plain)
+        .help("Open Rick")
+        .accessibilityLabel("Open Rick")
+        .onHover { value in
+            hovering = value
+            if value { vm.hoverEntered(delay: 0.65) } else { vm.hoverExited() }
+        }
+    }
+
     private var header: some View {
         HStack(spacing: 0) {
             Spacer(minLength: 0)
             HStack(spacing: 16) { tabButton(.home); tabButton(.history) }
             Color.clear.frame(width: vm.closedNotchSize.width + NotchMetrics.headerCameraReserve)
-            HStack(spacing: 16) {
-                Text("Rick").font(.rickCaption.weight(.medium)).foregroundStyle(Color.rickTextSecondary)
-                tabButton(.settings)
-            }
+            tabButton(.settings)
+                .frame(width: 76, alignment: .trailing)
             Spacer(minLength: 0)
         }.padding(.top, 2)
     }
@@ -126,13 +144,18 @@ struct NotchView: View {
                         .onAppear { vm.homeBodyHeight = 190 }
                 } else {
                     HomeView(chat: chat, onBodyHeightChange: { height in
-                        if abs((vm.homeBodyHeight ?? 0) - height) > 4 { vm.homeBodyHeight = height }
-                    }, onNewSession: { chat.newSession() }, scrollToLatestTick: latestTick,
+                        if abs((vm.homeBodyHeight ?? 0) - height) > 0.5 { vm.homeBodyHeight = height }
+                    }, scrollToLatestTick: latestTick,
                     onScrolledUpChange: { homeScrolledUp = $0 })
                 }
             case .history:
                 HistoryView(sessions: chat.sessions, onDelete: { chat.conversationDeleted($0) }, onContinue: { id in
                     chat.continueConversation(segmentID: id); vm.selectedTab = .home
+                }, onNewChat: {
+                    historyOpenSegmentID = nil
+                    homeScrolledUp = false
+                    chat.newSession()
+                    vm.selectedTab = .home
                 }, openSegmentID: $historyOpenSegmentID)
                     .disabled(chat.phase == .responding)
             case .settings: SettingsView(core: core)

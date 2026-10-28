@@ -124,8 +124,7 @@ struct ScriptedModel: ChatModel {
     #expect(LocalModelStatus.available.isAvailable)
 }
 
-@Test(.enabled(if: ProcessInfo.processInfo.environment["RICK_RUN_LOCAL_MODEL_TESTS"] == "1"))
-func realAppleLocalGeneration() async throws {
+func checkAppleLocalGeneration() async throws {
     #expect(AppleFoundationModel.status.isAvailable)
     var text = ""
     for try await event in AppleFoundationModel().stream(ModelRequest(system: "Answer briefly.", messages: [.user("What is two plus two?")], maxTokens: 128)) {

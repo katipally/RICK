@@ -31,7 +31,8 @@ public enum LocalModelStatus: Sendable, Equatable {
 
 public struct AppleFoundationModel: ChatModel {
     public static let identifier = "apple.system.on-device"
-    public init() {}
+    private let tools: [any Tool]
+    public init(tools: [any Tool] = []) { self.tools = tools }
     public static var status: LocalModelStatus {
         switch SystemLanguageModel.default.availability {
         case .available: .available
@@ -89,7 +90,7 @@ public struct AppleFoundationModel: ChatModel {
                     let options = GenerationOptions(maximumResponseTokens: replyBudget)
                     while true {
                         try Task.checkCancellation()
-                        let session = LanguageModelSession(model: model, transcript: Transcript(entries: prepared.instructions + history))
+                        let session = LanguageModelSession(model: model, tools: tools, transcript: Transcript(entries: prepared.instructions + history))
                         var outputTokens = 0
                         var emittedText = false
                         stage = "generate a response"
@@ -104,6 +105,9 @@ public struct AppleFoundationModel: ChatModel {
                             continuation.yield(.stop(outputTokens >= replyBudget ? .maxTokens : .endTurn))
                             break
                         } catch LanguageModelError.contextSizeExceeded {
+                            // A tool may already have changed an app. Never replay actions
+                            // automatically when recovering from a context overflow.
+                            guard tools.isEmpty else { throw ChatError.contextTooLarge }
                             guard !emittedText else { throw ChatError.contextTooLarge }
                             guard !history.isEmpty else { throw ChatError.contextTooLarge }
                             history = LocalTranscript.droppingOldestTurn(history)

@@ -5,11 +5,28 @@ import RStore
 @main
 struct RickApp: App {
     @NSApplicationDelegateAdaptor(AppDelegate.self) private var delegate
-    var body: some Scene { Settings { EmptyView() } }
+    var body: some Scene {
+        Settings {
+            RickSettingsHost(delegate: delegate)
+        }
+    }
+}
+
+private struct RickSettingsHost: View {
+    @ObservedObject var delegate: AppDelegate
+    var body: some View {
+        Group {
+            if let core = delegate.core { SettingsView(core: core).padding(24) }
+            else { ProgressView("Starting Rick…") }
+        }
+        .frame(width: 560, height: 680)
+        .preferredColorScheme(.dark)
+    }
 }
 
 @MainActor
-final class AppDelegate: NSObject, NSApplicationDelegate {
+final class AppDelegate: NSObject, NSApplicationDelegate, ObservableObject {
+    @Published private(set) var core: RickCore?
     private var manager: NotchScreenManager?
     private var chat: ChatStore?
     private var item: NSStatusItem?
@@ -34,6 +51,7 @@ final class AppDelegate: NSObject, NSApplicationDelegate {
                 let sessions = SessionManager(database: database)
                 core.onSessionGapChange = { minutes in Task { await sessions.setIdleGap(Double(minutes) * 60) } }
                 try await core.load()
+                self.core = core
                 try await sessions.recoverOrphanedSegments()
                 let chat = ChatStore(core: core, sessions: sessions)
                 self.chat = chat
@@ -57,6 +75,7 @@ final class AppDelegate: NSObject, NSApplicationDelegate {
         chat.interrupt()
         Task {
             await chat.finishPendingResponse()
+            await chat.core.mcp.closeAll()
             try? await chat.sessions.closeCurrentSegment()
             manager?.stop()
             sender.reply(toApplicationShouldTerminate: true)

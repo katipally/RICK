@@ -6,22 +6,50 @@ Rick is a native macOS 27+ notch chat app. Its only AI provider is Apple's on-de
 
 Open `dist/Rick.app`. Hover over or click the notch, or choose **Open Rick** from the **Rick** menu. Displays without a physical notch get a compact notch at the top center.
 
+On **external displays in native fullscreen**, the resting notch reduces to a neutral **48 × 6-point glass handle**. Compact mode requires both macOS's system fullscreen presentation flag and full-height window coverage of that display (including split fullscreen layouts); an ordinary overlapping or maximized desktop window is not enough. Built-in displays, including models without a physical notch, retain the normal notch. Normal open/close transitions keep the original fixed hosting window for unclipped animation. Only the external fullscreen handle shrinks the actual resting window, so content beside and below it remains interactive. Click the handle to open Rick, or hover for 0.65 seconds; Escape returns it to the compact state while fullscreen remains active. The handle itself receives clicks. Leaving fullscreen restores normal mode, including if Rick is expanded at the time. **Open Rick** in the menu bar also opens it on the display where the action was invoked. The app observes system presentation/Space changes and window bounds only, with a periodic recheck; it neither captures screen images nor moves other apps' windows. Rick cannot reserve a safe area inside another app's fullscreen content.
+
 Rick requires an Apple Intelligence compatible Mac, Apple Intelligence enabled in System Settings, and the on-device model ready. macOS 27 alone does not guarantee model availability. Rick checks availability at launch, before sending, and while the interface is open. Settings explains disabled, ineligible, downloading/preparing, and unknown availability states.
 
 The Foundation Models framework first shipped in macOS 26. This app targets macOS 27 and uses the newer native image prompt, usage, context-size, and token-counting APIs. It uses the local `SystemLanguageModel`; Apple's Private Cloud Compute model is not enabled.
 
 ## Chat and settings
 
-- Black notch UI, animated expansion, activity glow, and detached Liquid Glass composer.
+- Dark-to-glass notch UI and detached native Liquid Glass composer. Chat focuses on the current exchange; scroll upward for earlier turns. The body grows to the natural height of the current exchange, capped at 50% of the display height (the detached composer sits below it). Overflow scrolls within the notch; scrolling upward pauses automatic following until you return to the latest content. Content growth does not use spring resizing.
 - Streaming answers, Markdown, copy, stop, and retry. Apple's cumulative response snapshots replace the current answer instead of being appended twice.
 - Images and UTF-8 text/source files through the paperclip or drag and drop. Images use macOS 27's native multimodal attachments; no external vision service or OCR fallback is used. Images are resized to bound token use and latency. Image files may be up to 20 MB; text files up to 200 KB. PDF and other binary documents are not supported.
-- Local conversation history, rename, delete, and continue. Retry replaces the previous assistant response in visible history. Instructions, user prompts, and assistant answers retain their distinct roles when rebuilding a local session.
+- Local conversation history with a separate **New Chat** action, plus rename, delete, and continue. Retry replaces the previous assistant response in visible history. Instructions, user prompts, and assistant answers retain their distinct roles when rebuilding a local session.
 - Apple Intelligence availability and current context size, session timeout, local reply token budget, and custom instructions. No unsupported reasoning selector is shown.
 - Local database: `~/Library/Application Support/Rick/rick.sqlite`. Upgrading removes legacy provider metadata and selection settings while preserving conversations. Rick no longer accesses Keychain.
 
 Rick counts tokens using the on-device model's APIs and its reported context size. As a chat grows, the oldest turns are omitted from the next inference request, with a visible notice; the full transcript stays in History. An individual prompt, image, or instruction that cannot fit produces an actionable error. The requested reply budget is capped at half the reported context size. On macOS builds where Apple’s token-counting service rejects image prompts, Rick lets native generation enforce the context limit and retries with older turns removed only if the framework reports a context overflow before output begins. This stays on the same local model.
 
-Voice, memory graphs, screen recording, computer control, app integrations, scheduled tasks, and background agents are excluded. Inference runs locally. Markdown links remain normal links; externally hosted Markdown images can still be loaded by the renderer.
+Voice, memory graphs, scheduled tasks, and background agents are excluded. Experimental accessibility and visual desktop control are available as opt-ins (below). Inference and screenshot interpretation run locally. Markdown links remain normal links; externally hosted Markdown images can still be loaded by the renderer.
+
+## Computer use (experimental, Apple-only)
+
+Rick remains a general chat assistant. Enable **Settings → Skills → computer-use**, then expand **Computer-use skill permissions** to configure it. Select it beside the composer, invoke it with **$computer-use**, or request a task in apps. Normal messages keep the regular chat model; enabling this skill alone never starts a desktop session. Manually grant Rick Accessibility when using app control. The setting defaults to off and persists locally.
+
+Import and manage other SKILL.md folders and add local/remote MCP servers in Settings. See [Skills and MCP](docs/skills-and-mcp.md) for formats, examples, limits, and supported protocol features. Skills provide instructions and text references; MCP supplies external tools. AI inference remains local, while MCP tools can contact external services.
+
+With visual mode off, Rick exposes a native Foundation Models `computer` tool with four operations: list running apps, inspect a selected app's accessibility tree, press an observed control, and replace the value of an observed non-secure text field. Try a specific request such as “Inspect TextEdit and tell me what controls are available.” Apps must already be running in this mode.
+
+Every change presents a separate **Cancel / Allow once** panel showing the app, control, and replacement text when applicable. Cancel ends computer use for that turn. Stop cancels a pending approval. Controls must come from the latest observation; IDs expire after 30 seconds and every attempted change invalidates all IDs. Observations are bounded to 32 nodes, depth 8, and an approximately two-second traversal deadline; tool execution is capped at 12 calls per turn. Secure text fields are skipped. Accessible UI text can still include private information elsewhere in an app.
+
+An accepted accessibility action is not proof that the task succeeded. Rick is instructed to inspect the resulting state before reporting success. This verification is model-directed; it is not yet enforced by a task-state machine. Context overflow during tool use fails rather than automatically replaying possible side effects. Retrying a turn manually can propose the same changes again, with new approvals. Activity is shown live in the chat; the full tool transcript is not yet persisted or restored across turns.
+
+### Visual desktop tasks and Rick cursor
+
+Enable **Visual desktop tasks with Rick cursor** inside **Computer-use skill permissions**, then use **Request Screen Recording** and grant Rick Screen & System Audio Recording in System Settings. macOS may require restarting Rick. The installed Apple model must support native image input. Both computer-use switches default to off.
+
+Visual mode runs a separate local **observe → perceive → decide → act → capture** loop. It can open installed apps by bundle ID, list/select windows, see app-filtered screenshots, move/click/double-click/right-click, drag, scroll, type Unicode text without using the clipboard, send shortcuts, and wait for UI updates. Screenshots crop to the target app's visible windows for readability; the agent can request a full app-filtered display view for menu-bar navigation. Images are scaled to at most 1600 pixels on the longest edge. The app's menus and windows can contain sensitive information.
+
+Approve each app once per chat turn with **Allow app for this task**. Rick can then use that app for the requested task until the turn ends. An indigo pointer with white edging, click feedback, and a **Rick** badge shows action locations; a floating **Stop** panel identifies the app. This uses the shared foreground desktop: apps come forward and the system pointer may move too. It does not reproduce Codex's isolated macOS background control. Move your mouse, type, click Stop, use Chat Stop, or press **Control–Option–Escape** to take over after the first visual observation. User takeover ends that driver; automation must not steal focus back.
+
+Each input requires the latest screenshot ID, expires after 30 seconds, and invalidates the observation before dispatch. A fresh screenshot is captured after every successful action, including partial-action recovery boundaries. The driver checks target identity, bounds, foreground window, and click ownership before input. Secure accessibility fields reject keyboard input; this is not a guarantee that every app correctly marks its password controls. Keyboard and mouse releases are sent after injected presses, including cancellation during a drag.
+
+The local visual observer and typed action planner use separate model calls. On-device Vision OCR provides text centers in screenshot pixel coordinates. The harness binds a decision to the actual screenshot it received, so the model does not need to copy capability tokens. Missing screen evidence becomes an observation rather than guessed input. Each decision retains the goal, latest screen, and the last ten action summaries; prior screenshots are discarded. Repeated clicks at the same target, identical text entry, and repeated identical drags are blocked within a turn, including after a potentially partial dispatch; start a new turn to deliberately repeat them. Tasks are bounded to 40 decisions, 60 tool calls, ten minutes checked between decisions, and three consecutive operation failures. These bounds do not interrupt a single stalled OS or inference call automatically. Turn cancellation propagates to generation and the driver. Activity is live; persistent tool history and task resume are not implemented.
+
+Browser interfaces can be operated visually, but browser DOM integration, built-in shell/workspace tools, durable recovery, locked use, and isolated background control are not implemented. Skills and MCP tool connections are available separately. Broad Codex-level reliability is not established. See the [local agent roadmap](docs/computer-use-roadmap.md) for remaining priorities.
 
 ## Build
 
@@ -39,11 +67,28 @@ The script builds Release and creates an ad hoc signed `dist/Rick.app` for local
 swift test --package-path Packages/RickKit
 ```
 
-Automated checks cover snapshot streaming, error propagation, transcript roles, image conversion, context shedding, reply budgets, availability messaging, local database persistence, deletion, preferences, and upgrading from the provider-based schema. Tests use scripted local model responses, so they can run without downloading model assets. An additional real-inference test is opt-in:
+Check the virtual-notch visibility policy (including multiple-display coordinates) without launching the UI:
 
 ```sh
-RICK_RUN_LOCAL_MODEL_TESTS=1 swift test --package-path Packages/RickKit --filter realAppleLocalGeneration
+swiftc App/Notch/NotchVisibilityPolicy.swift scripts/check-notch-visibility.swift -o /tmp/rick-visibility-check
+/tmp/rick-visibility-check
 ```
+
+Automated checks cover chat/database behavior, local tool calling, screenshot coordinate transforms, key-chord validation, stale/expired observations, denial, revocation, step limits, and partial input/capture failures without replay. Default tests use fake drivers and require neither model assets nor desktop permissions. Real inference and screenshot perception/planning checks are opt-in:
+
+```sh
+RICK_RUN_LOCAL_MODEL_TESTS=1 swift test --package-path Packages/RickKit
+```
+
+Native event-delivery and complete agent-task checks use only the disposable app in `scripts/desktop-fixture.swift`. Prepare it, then run these separately so desktop tasks do not compete:
+
+```sh
+./scripts/prepare-desktop-fixture.sh
+RICK_RUN_DESKTOP_TESTS=1 swift test --package-path Packages/RickKit --filter realMacDesktopInputAndCapture
+RICK_RUN_AGENT_DESKTOP_TESTS=1 swift test --package-path Packages/RickKit --filter realAppleAgentCompletesNativeFixtureTask
+```
+
+These opt-in checks launch and close the fixture, move the pointer, and require Accessibility and Screen Recording for the test host. State and the final capture are written only to `/tmp/rick-desktop-fixture-state.json` and `/tmp/rick-desktop-live.png`.
 
 Verified against Apple's installed macOS 27 SDK with Xcode 27.1. Real on-device chat, follow-up context, native image understanding, saved-history continuation, and interruption were also tested in the running app.
 

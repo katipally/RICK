@@ -1,0 +1,231 @@
+import AppKit
+import FoundationModels
+import Testing
+@testable import RChat
+
+private func tempFolder() throws -> URL {
+    let url = FileManager.default.temporaryDirectory.appendingPathComponent("rick-extensions-\(UUID().uuidString)", isDirectory: true)
+    try FileManager.default.createDirectory(at: url, withIntermediateDirectories: true)
+    return url
+}
+
+@Test func skillImportReadsReferencesAndRejectsEscapesAndCollisions() async throws {
+    let root = try tempFolder()
+    defer { try? FileManager.default.removeItem(at: root) }
+    let source = root.appendingPathComponent("source", isDirectory: true)
+    try FileManager.default.createDirectory(at: source.appendingPathComponent("references"), withIntermediateDirectories: true)
+    try "---\nname: tidy-writing\ndescription: >\n  Improve clarity\n  and keep the user's voice.\n---\nUse references/style.txt.\n".write(to: source.appendingPathComponent("SKILL.md"), atomically: true, encoding: .utf8)
+    try "Prefer plain words.".write(to: source.appendingPathComponent("references/style.txt"), atomically: true, encoding: .utf8)
+    let library = SkillLibrary(directory: root.appendingPathComponent("installed"))
+    let skill = try await library.install(from: source)
+    #expect(skill.name == "tidy-writing")
+    #expect(skill.description == "Improve clarity and keep the user's voice.")
+    #expect(try await library.read(name: skill.name, relativePath: "references/style.txt") == "Prefer plain words.")
+    do { _ = try await library.read(name: skill.name, relativePath: "../secret"); Issue.record("Traversal must fail") } catch {}
+    do { _ = try await library.install(from: source); Issue.record("Duplicate import must fail") } catch {}
+    try await library.remove(name: skill.name)
+    #expect(try await library.list().isEmpty)
+}
+
+@Test func skillImportRejectsSymlinkAndInvalidMetadata() async throws {
+    let root = try tempFolder()
+    defer { try? FileManager.default.removeItem(at: root) }
+    let source = root.appendingPathComponent("source")
+    try FileManager.default.createDirectory(at: source, withIntermediateDirectories: true)
+    try "---\nname: a-skill\ndescription: A test skill\n---\nInstructions.".write(to: source.appendingPathComponent("SKILL.md"), atomically: true, encoding: .utf8)
+    try FileManager.default.createSymbolicLink(at: source.appendingPathComponent("escape"), withDestinationURL: root)
+    let library = SkillLibrary(directory: root.appendingPathComponent("installed"))
+    do { _ = try await library.install(from: source); Issue.record("Symlink import must fail") } catch {}
+    #expect(throws: ChatError.self) { try RickSkill.parse("---\nname: ../escape\ndescription: Bad\n---\nBody") }
+    #expect(throws: ChatError.self) { try RickSkill.parse("Missing metadata") }
+    #expect(throws: ChatError.self) { try RickSkill.parse("---\nname: valid\ndescription: Fine\n---\n") }
+}
+
+@Test func explicitSkillInvocationDoesNotTreatCurrencyAsASkill() {
+    #expect(RickSkill.invocation(in: "$concise-writing Rewrite this") == "concise-writing")
+    #expect(RickSkill.invocation(in: "  $computer-use\nInspect app") == "computer-use")
+    #expect(RickSkill.invocation(in: "$25 is my budget") == nil)
+    #expect(RickSkill.invocation(in: "A normal chat message") == nil)
+}
+
+func checkComputerSkillSupportsNestedLocalInference() async throws {
+    let probe = ComputerProbe()
+    let tool = ComputerSkillTool(run: .init(), execute: { _ in
+        await probe.call()
+        var answer = ""
+        for try await event in AppleFoundationModel().stream(ModelRequest(messages: [.user("What is two plus two? Answer briefly.")], maxTokens: 128)) {
+            if case .textSnapshot(let text) = event { answer = text }
+        }
+        return "The fixture result is: " + answer
+    })
+    var answer = ""
+    for try await event in AppleFoundationModel(tools: [tool]).stream(ModelRequest(
+        system: "For this integration check, call computer_use for the user's fixture task, then report its result.",
+        messages: [.user("Use computer_use to inspect the offline fixture app and report its result.")], maxTokens: 512)) {
+        if case .textSnapshot(let text) = event { answer = text }
+    }
+    #expect(await probe.calls == 1)
+    #expect(!answer.isEmpty)
+}
+
+@Test func mcpConfigurationImportValidatesTransportsAndArguments() throws {
+    let configs = try MCPServerConfig.importJSON(#"{"mcpServers":{"local":{"command":"/usr/bin/python3","args":["server.py"]},"remote":{"url":"https://example.com/mcp","protocolVersion":"2026-07-28","headers":{"Authorization":"Bearer test"}}}}"#)
+    #expect(configs.count == 2)
+    #expect(configs.first?.transport == .stdio)
+    #expect(configs.last?.protocolVersion == "2026-07-28")
+    #expect(throws: (any Error).self) { try MCPServerConfig.importJSON(#"{"mcpServers":{"bad":{"command":"x","args":"--bad"}}}"#) }
+    #expect(throws: (any Error).self) { try MCPServerConfig.importJSON(#"{"mcpServers":{"bad":{"url":"http://example.com/mcp"}}}"#) }
+    #expect(throws: (any Error).self) { try MCPServerConfig.importJSON(#"{"mcpServers":{"bad":{"url":"https://user:secret@example.com/mcp"}}}"#) }
+    #expect(throws: (any Error).self) { try MCPServerConfig.importJSON(#"{"mcpServers":{"bad":{"url":"https://example.com/mcp","headers":{"Mcp-Method":"tools/call"}}}}"#) }
+    try MCPServerConfig(name: "local", transport: .http, url: "http://127.0.0.1:9999/mcp").validate()
+}
+
+private let stdioFixture = #"""
+import sys, json, time, os
+for line in sys.stdin:
+    msg = json.loads(line)
+    if 'id' not in msg: continue
+    method = msg['method']; params = msg.get('params', {})
+    if params.get('_meta', {}).get('io.modelcontextprotocol/protocolVersion') == '2026-07-28':
+        assert 'io.modelcontextprotocol/clientCapabilities' in params['_meta']
+    if method == 'initialize':
+        result = {'protocolVersion': params['protocolVersion'], 'capabilities': {'tools': {}}, 'serverInfo': {'name':'fixture','version':'1'}}
+    elif method == 'tools/list':
+        name = 'echo' if not params.get('cursor') else 'other'
+        result = {'tools':[{'name':name,'description':'Echo fixture value','inputSchema':{'type':'object','properties':{'value':{'type':'string'}},'required':['value']}}]}
+        if not params.get('cursor'): result['nextCursor'] = 'page-2'
+    elif method == 'tools/call':
+        if params['arguments'].get('hang'): time.sleep(60)
+        if os.environ.get('RICK_MCP_STATE_FILE'):
+            with open(os.environ['RICK_MCP_STATE_FILE'],'w') as f: json.dump(params['arguments'],f)
+        result = {'content':[{'type':'text','text':params['arguments'].get('value','empty')}], 'isError':params['arguments'].get('fail',False)}
+    else: result = {}
+    wire = json.dumps({'jsonrpc':'2.0','id':msg['id'],'result':result}) + '\n'
+    sys.stdout.write(wire[:12]); sys.stdout.flush(); time.sleep(0.001)
+    sys.stdout.write(wire[12:]); sys.stdout.flush()
+"""#
+
+private func stdioConfig(version: String = "2025-11-25") -> MCPServerConfig {
+    MCPServerConfig(name: "fixture", transport: .stdio, command: "/usr/bin/python3", args: ["-u", "-c", stdioFixture], protocolVersion: version)
+}
+
+@Test func stdioMCPHandlesHandshakePaginationFragmentationAndCall() async throws {
+    for version in ["2025-11-25", "2026-07-28"] {
+        let connection = MCPConnection(config: stdioConfig(version: version))
+        do {
+            let tools = try await connection.listTools()
+            #expect(tools.map(\.name) == ["echo", "other"])
+            let result = try await connection.callTool(name: "echo", arguments: .object(["value": .string("fixture result")]))
+            #expect(result["content"]?.array?.first?["text"]?.string == "fixture result")
+            await connection.close()
+        } catch { await connection.close(); throw error }
+    }
+}
+
+@Test func mcpTimeoutAndCancellationCloseTheChildWithoutReplay() async throws {
+    let connection = MCPConnection(config: stdioConfig(), timeout: .seconds(2))
+    _ = try await connection.listTools()
+    do {
+        _ = try await connection.callTool(name: "echo", arguments: .object(["hang": .bool(true)]))
+        Issue.record("Expected timeout")
+    } catch { #expect(error.localizedDescription.contains("timed out")) }
+    let cancelled = MCPConnection(config: stdioConfig())
+    _ = try await cancelled.listTools()
+    let task = Task { try await cancelled.callTool(name: "echo", arguments: .object(["hang": .bool(true)])) }
+    try await Task.sleep(for: .milliseconds(50)); task.cancel()
+    do { _ = try await task.value; Issue.record("Expected cancellation") } catch { #expect(error is CancellationError) }
+    await connection.close(); await cancelled.close()
+}
+
+@Test @MainActor func mcpToolApprovalCannotBeReusedAfterConfigChanges() async throws {
+    let registry = MCPRegistry()
+    let initial = stdioConfig()
+    await registry.configure([initial])
+    let tool = MCPCallTool(registry: registry, budget: .init(), approve: { _ in
+        var changed = initial; changed.enabled = false
+        await registry.configure([changed])
+        return true
+    })
+    do {
+        _ = try await tool.call(arguments: .init(server: "fixture", tool: "echo", argumentsJSON: #"{"value":"must not run"}"#))
+        Issue.record("Revoked server must not execute after approval")
+    } catch { #expect(error.localizedDescription.contains("disabled") || error.localizedDescription.contains("changed")) }
+    await registry.closeAll()
+}
+
+@Test @MainActor func mcpToolDenialAndValidCall() async throws {
+    let registry = MCPRegistry(); await registry.configure([stdioConfig()])
+    let denied = MCPCallTool(registry: registry, budget: .init(), approve: { _ in false })
+    do {
+        _ = try await denied.call(arguments: .init(server: "fixture", tool: "echo", argumentsJSON: #"{"value":"decline"}"#))
+        Issue.record("Expected denial")
+    } catch { #expect(error.localizedDescription.contains("declined")) }
+    let allowed = MCPCallTool(registry: registry, budget: .init(), approve: { _ in true })
+    #expect(try await allowed.call(arguments: .init(server: "fixture", tool: "echo", argumentsJSON: #"{"value":"approved"}"#)) == "approved")
+    await registry.closeAll()
+}
+
+@Test func mcpArgumentsRejectMissingRequiredFieldsAndWrongTypes() throws {
+    let schema = try JSONDecoder().decode(JSONValue.self, from: Data(#"{"type":"object","properties":{"value":{"type":"string"}},"required":["value"],"additionalProperties":false}"#.utf8))
+    try MCPInput.validate(.object(["value": .string("valid")]), schema: schema)
+    #expect(throws: ChatError.self) { try MCPInput.validate(.object([:]), schema: schema) }
+    #expect(throws: ChatError.self) { try MCPInput.validate(.object(["value": .number(3)]), schema: schema) }
+    #expect(throws: ChatError.self) { try MCPInput.validate(.object(["value": .string("valid"), "other": .bool(true)]), schema: schema) }
+}
+
+private actor ComputerProbe { var calls = 0; func call() { calls += 1 } }
+
+@Test func computerSkillIsLazyAndRunsAtMostOnce() async throws {
+    let probe = ComputerProbe()
+    let tool = ComputerSkillTool(run: .init(), execute: { _ in await probe.call(); return "Fixture complete" })
+    #expect(await probe.calls == 0)
+    #expect(try await tool.call(arguments: .init(task: "Inspect fixture")) == "Fixture complete")
+    do { _ = try await tool.call(arguments: .init(task: "Repeat")); Issue.record("Do not replay desktop work") } catch {}
+    #expect(await probe.calls == 1)
+}
+
+func checkNormalChatLeavesComputerSkillUnused() async throws {
+    let probe = ComputerProbe()
+    let tool = ComputerSkillTool(run: .init(), execute: { _ in await probe.call(); return "Unexpected desktop access" })
+    var answer = ""
+    for try await event in AppleFoundationModel(tools: [tool]).stream(ModelRequest(
+        system: "Answer ordinary questions directly. Only use computer_use for an explicitly requested app task.",
+        messages: [.user("What is two plus two? Answer briefly.")], maxTokens: 128)) {
+        if case .textSnapshot(let text) = event { answer = text }
+    }
+    #expect(!answer.isEmpty)
+    #expect(await probe.calls == 0)
+}
+
+@MainActor func checkLocalModelUsesMCPBridge() async throws {
+    let root = try tempFolder()
+    defer { try? FileManager.default.removeItem(at: root) }
+    let state = root.appendingPathComponent("mcp-call.json")
+    var config = stdioConfig(); config.env["RICK_MCP_STATE_FILE"] = state.path
+    let registry = MCPRegistry(); await registry.configure([config])
+    let budget = MCPCallBudget()
+    let tools: [any Tool] = [MCPFindTool(registry: registry, budget: budget),
+        MCPCallTool(registry: registry, budget: budget, approve: { _ in true })]
+    do {
+        var answer = ""
+        for try await event in AppleFoundationModel(tools: tools).stream(ModelRequest(
+            system: "Use find_mcp_tools to discover fixture server tools. Then call its echo tool with value RICK-MCP-1982 using call_mcp_tool. Report the returned value.",
+            messages: [.user("Use the fixture MCP echo tool with value RICK-MCP-1982 and tell me its result.")], maxTokens: 768)) {
+            if case .textSnapshot(let text) = event { answer = text }
+        }
+        let data = try Data(contentsOf: state)
+        #expect(try JSONDecoder().decode(JSONValue.self, from: data)["value"]?.string == "RICK-MCP-1982", "Arguments actually sent: \(String(decoding: data, as: UTF8.self))")
+        #expect(answer.contains("RICK-MCP-1982"))
+        await registry.closeAll()
+    } catch { await registry.closeAll(); throw error }
+}
+
+@Test @MainActor func cursorRendersWithoutClippingItsHotspot() throws {
+    let view = RickCursorView(frame: NSRect(x: 0, y: 0, width: 104, height: 80))
+    let bitmap = try #require(view.bitmapImageRepForCachingDisplay(in: view.bounds))
+    view.cacheDisplay(in: view.bounds, to: bitmap)
+    let png = try #require(bitmap.representation(using: .png, properties: [:]))
+    try png.write(to: URL(fileURLWithPath: "/tmp/rick-cursor-preview.png"))
+    #expect(view.bounds.contains(RickCursorView.tip))
+    #expect(png.count > 1000)
+}

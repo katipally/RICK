@@ -54,7 +54,7 @@ extension Font {
     static let rickFootnote = Font.system(size: 10)
 }
 
-// MARK: - Surfaces on the pure-black notch
+// MARK: - Surfaces on the dark glass notch
 
 extension Color {
     /// Card / pill / row fill — bright enough to separate from the black body.

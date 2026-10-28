@@ -20,6 +20,9 @@ final class NotchViewModel {
     }
     private(set) var closedNotchSize: CGSize
     private(set) var screenFrame: CGRect
+    private(set) var isCompactResting = false
+    private(set) var isExternalDisplay: Bool
+    private(set) var hasPhysicalNotch: Bool
     let displayID: CGDirectDisplayID
     var homeBodyHeight: CGFloat?
     var onStateChange: (() -> Void)?
@@ -30,7 +33,9 @@ final class NotchViewModel {
 
     init(screen: NSScreen) {
         displayID = screen.rickDisplayID
+        isExternalDisplay = CGDisplayIsBuiltin(screen.rickDisplayID) == 0
         screenFrame = screen.frame
+        hasPhysicalNotch = screen.safeAreaInsets.top > 0
         closedNotchSize = Self.closedSize(for: screen)
         homeBodyHeight = (UserDefaults.standard.object(forKey: "rick.homeBodyHeight") as? Double).map { CGFloat($0) }
     }
@@ -46,7 +51,18 @@ final class NotchViewModel {
         }
     }
     var currentOpenContentSize: CGSize { openContentSize(for: selectedTab) }
+    var restingSize: CGSize { isCompactResting ? NotchVisibilityPolicy.compactHandleSize : closedNotchSize }
+    func setCompactResting(_ compact: Bool) {
+        let compact = compact && isExternalDisplay && !hasPhysicalNotch
+        guard isCompactResting != compact else { return }
+        cancelHoverTasks()
+        isCompactResting = compact
+        positionWindow()
+    }
     var windowSize: CGSize {
+        // Keep the original fixed animation canvas in normal mode. Resize the
+        // native panel only for the external-display fullscreen handle.
+        if state == .closed && isCompactResting { return restingSize }
         let size = Tab.allCases.reduce(CGSize(width: 0, height: screenFrame.height * 0.5)) { result, tab in
             let next = openContentSize(for: tab)
             return CGSize(width: max(result.width, next.width), height: max(result.height, next.height))
@@ -55,7 +71,7 @@ final class NotchViewModel {
                       height: size.height + NotchMetrics.trayReserve + NotchMetrics.shadowPadding)
     }
     func visibleRect(open: Bool) -> CGRect {
-        let size = open ? currentOpenContentSize : closedNotchSize
+        let size = open ? currentOpenContentSize : restingSize
         return CGRect(x: screenFrame.midX - size.width / 2, y: screenFrame.maxY - size.height, width: size.width, height: size.height)
     }
     func trayRect(open: Bool) -> CGRect {
@@ -65,21 +81,26 @@ final class NotchViewModel {
     }
     func attach(window: NSWindow) { self.window = window; positionWindow() }
     func refresh(for screen: NSScreen) {
+        isExternalDisplay = CGDisplayIsBuiltin(screen.rickDisplayID) == 0
+        hasPhysicalNotch = screen.safeAreaInsets.top > 0
+        if hasPhysicalNotch || !isExternalDisplay { isCompactResting = false }
         screenFrame = screen.frame; closedNotchSize = Self.closedSize(for: screen); positionWindow()
     }
     private func positionWindow() {
-        window?.setFrame(CGRect(x: screenFrame.midX - windowSize.width / 2, y: screenFrame.maxY - windowSize.height,
-                               width: windowSize.width, height: windowSize.height), display: true)
+        let frame = CGRect(x: screenFrame.midX - windowSize.width / 2, y: screenFrame.maxY - windowSize.height,
+                           width: windowSize.width, height: windowSize.height)
+        guard let window, window.frame != frame else { return }
+        window.setFrame(frame, display: true)
     }
     func open() {
         cancelHoverTasks()
         guard state != .open else { return }
-        state = .open; openedAt = .now; onStateChange?()
+        state = .open; openedAt = .now; positionWindow(); onStateChange?()
     }
     func close() {
         cancelHoverTasks()
         guard state != .closed else { return }
-        state = .closed; openedAt = nil
+        state = .closed; openedAt = nil; positionWindow()
         if let homeBodyHeight { UserDefaults.standard.set(Double(homeBodyHeight), forKey: "rick.homeBodyHeight") }
         onStateChange?()
     }

@@ -6,11 +6,9 @@ import SwiftUI
 struct HomeView: View {
     @Bindable var chat: ChatStore
     /// Reports the height the transcript wants so the notch grows to fit it,
-    /// capped by the view model. Home is a plain chat: the full session history,
-    /// newest at the bottom, auto-growing to fit then scrolling.
+    /// capped by the view model. Only the current exchange determines its size;
+    /// earlier exchanges remain above it in the scroll view.
     var onBodyHeightChange: (CGFloat) -> Void = { _ in }
-    /// Starts a fresh conversation (the compose button / ⌘N).
-    var onNewSession: () -> Void = {}
     /// Bumped by the "Latest" pill to jump the transcript back to the newest row.
     var scrollToLatestTick: Int = 0
     /// Reports whether the user has scrolled up off the bottom, so the tray can
@@ -18,12 +16,13 @@ struct HomeView: View {
     var onScrolledUpChange: (Bool) -> Void = { _ in }
 
     @State private var isDropTargeted = false
-    @State private var contentHeight: CGFloat = 0
+    @State private var currentTurnHeight: CGFloat = 0
+    @State private var userIsScrolling = false
+    @State private var isAtBottom = true
+    @State private var focusNewTurn = true
     @State private var viewportHeight: CGFloat = 0
     @State private var accessoriesHeight: CGFloat = 0
-    /// True once the user has scrolled up off the bottom. Freezes the
-    /// auto-follow so browsing history isn't yanked back down when the
-    /// LazyVStack re-measures its height as rows lazily instantiate.
+    /// User browsing pauses automatic following, including during a response.
     @State private var scrolledUp = false
 
     /// Comfortable body height for the greeting (no conversation yet).
@@ -42,8 +41,20 @@ struct HomeView: View {
         visibleMessages.last(where: { $0.role == .user })?.id
     }
 
+    private var currentTurnStart: Int {
+        visibleMessages.lastIndex(where: { $0.role == .user }) ?? 0
+    }
+
+    private var earlierMessages: [DisplayMessage] {
+        Array(visibleMessages.prefix(currentTurnStart))
+    }
+
+    private var currentMessages: [DisplayMessage] {
+        Array(visibleMessages.dropFirst(currentTurnStart))
+    }
+
     private func reportBodyHeight() {
-        let content = visibleMessages.isEmpty ? greetingBaseHeight : contentHeight
+        let content = visibleMessages.isEmpty ? greetingBaseHeight : max(100, currentTurnHeight)
         onBodyHeightChange(content + accessoriesHeight + 16)
     }
 
@@ -72,136 +83,149 @@ struct HomeView: View {
                     .transition(.opacity)
             }
         }
-        // Compose a fresh conversation. Hidden on the empty greeting (already new).
-        .overlay(alignment: .topTrailing) {
-            if !visibleMessages.isEmpty {
-                Button(action: onNewSession) {
-                    Image(systemName: "square.and.pencil")
-                        .font(.system(size: 12, weight: .medium))
-                        .foregroundStyle(.white.opacity(0.65))
-                        .frame(width: 26, height: 26)
-                        .background(Circle().fill(Color.rickSurface))
-                        .contentShape(Circle())
-                }
-                .buttonStyle(.plain)
-                .pointerStyle(.link)
-                .keyboardShortcut("n", modifiers: .command)
-                .help("New conversation (⌘N)")
-                .accessibilityLabel("New conversation")
-                .transition(.opacity)
-            }
-        }
         .animation(.snappy, value: isDropTargeted)
-        .animation(.snappy, value: visibleMessages.isEmpty)
+        // Keep parent tab/open animations out of transcript layout and offsets.
+        .transaction { $0.animation = nil }
     }
 
-    /// The full conversation, newest at the bottom. The notch auto-grows to fit
-    /// the transcript (capped by the view model); longer histories scroll.
+    /// Older turns stay above a viewport-sized current exchange. The trailing
+    /// space lets even a short question/answer align at the top without history
+    /// sliding back into view when the response finishes.
     private var transcript: some View {
         ScrollViewReader { proxy in
             ScrollView {
-                LazyVStack(alignment: .leading, spacing: 14) {
+                VStack(alignment: .leading, spacing: 0) {
                     if visibleMessages.isEmpty {
                         GreetingView()
-                            .containerRelativeFrame(.vertical) { height, _ in height * 0.96 }
+                            .frame(height: max(0, viewportHeight - 14))
                             .frame(maxWidth: .infinity)
                     } else {
-                        ForEach(visibleMessages) { message in
-                            MessageRow(
-                                message: message,
-                                onRetry: (message.role == .assistant && chat.canRetry
-                                          && message.id == chat.latestAssistant?.id)
-                                    ? { chat.retryLast() } : nil
-                            )
-                            .id(message.id)
+                        if !earlierMessages.isEmpty {
+                            VStack(alignment: .leading, spacing: 14) {
+                                messageRows(earlierMessages)
+                            }
+                            .padding(.bottom, 14)
                         }
-                        Color.clear.frame(height: 1).id("bottom-anchor")
+                        VStack(alignment: .leading, spacing: 14) {
+                            messageRows(currentMessages)
+                        }
+                        .fixedSize(horizontal: false, vertical: true)
+                        // Measure the exchange BEFORE adding trailing space. History
+                        // and the viewport filler must never drive panel height.
+                        .onGeometryChange(for: CGFloat.self) { $0.size.height } action: { height in
+                            currentTurnHeight = height
+                            reportBodyHeight()
+                        }
+                        .frame(maxWidth: .infinity,
+                               minHeight: max(0, viewportHeight - 14), alignment: .topLeading)
+                        .id("current-turn")
+                        Color.clear.frame(height: 0).id("bottom-anchor")
                     }
                 }
                 .padding(.top, 4)
                 .padding(.bottom, 10)
-                .onGeometryChange(for: CGFloat.self) { $0.size.height } action: { height in
-                    contentHeight = height
-                    reportBodyHeight()
-                }
             }
-            // Top-anchored: as the answer grows, the offset from the top holds, so
-            // content stays put and only the bottom extends (the notch grows to
-            // fit) — no whole-transcript scroll-up while streaming.
             .defaultScrollAnchor(.top)
-            .scrollIndicators(.hidden)
+            .scrollBounceBehavior(.basedOnSize)
+            .scrollIndicators(.automatic)
             .mask {
                 VStack(spacing: 0) {
                     LinearGradient(colors: [.black.opacity(0.2), .black], startPoint: .top, endPoint: .bottom)
                         .frame(height: 10)
                     Rectangle()
-                    // While streaming, a taller fade at the bottom so each new
-                    // line materializes (fades in) as it appears, then solidifies.
-                    LinearGradient(colors: [.black, .black.opacity(chat.phase == .responding ? 0.0 : 0.2)],
-                                   startPoint: .top, endPoint: .bottom)
-                        .frame(height: chat.phase == .responding ? 32 : 8)
-                }
-                .animation(.smooth(duration: 0.35), value: chat.phase)
-            }
-            // Frame the current turn ONCE when it starts — pin the question to the
-            // top so the answer grows beneath it. Nothing scrolls mid-stream, so
-            // existing text never shifts (only new lines append below).
-            .onChange(of: chat.phase) { _, phase in
-                if phase == .responding {
-                    withAnimation(.smooth(duration: 0.35)) { scrollToTurn(proxy) }
+                    LinearGradient(colors: [.black, .black.opacity(0.2)], startPoint: .top, endPoint: .bottom)
+                        .frame(height: 8)
                 }
             }
-            // A message arriving while idle (e.g. a proactive nudge) reveals itself.
-            .onChange(of: chat.messages.count) { _, _ in
-                guard chat.phase != .responding else { return }
-                withAnimation(.smooth(duration: 0.35)) { scrollToTurn(proxy) }
-            }
-            // Track the visible height so we know when the answer overflows.
-            .onScrollGeometryChange(for: CGFloat.self) { $0.containerSize.height } action: { _, h in
-                viewportHeight = h
-            }
-            // Scrolled up = content overflows AND we're not pinned near the
-            // bottom. Drives the composer↔"Latest" pill swap.
-            .onScrollGeometryChange(for: Bool.self) { geo in
-                let maxOffset = geo.contentSize.height - geo.containerSize.height
-                return maxOffset > 8 && geo.contentOffset.y < maxOffset - 24
-            } action: { _, up in
-                scrolledUp = up
-                onScrolledUpChange(up)
-            }
-            // The "Latest" pill jumps back to the newest row; the resulting
-            // geometry change flips scrolled-up off and restores the composer.
-            .onChange(of: scrollToLatestTick) { _, _ in
-                scrolledUp = false
+            // One scroll operation after layout settles, never from a geometry
+            // callback. This prevents scrolling against an intermediate panel size.
+            .onChange(of: lastUserID, initial: true) { _, _ in
+                focusNewTurn = true
+                setBrowsing(false)
                 onScrolledUpChange(false)
-                withAnimation(.smooth(duration: 0.3)) { proxy.scrollTo("bottom-anchor", anchor: .bottom) }
+                reportBodyHeight()
             }
-            // Once the transcript overflows the panel (max height reached), follow
-            // the bottom on content growth so the latest interaction stays visible
-            // — streaming tokens, the plain→Markdown reflow when a turn settles,
-            // and a new prompt/answer appended while already at max height. But
-            // NOT while the user has scrolled up to read history: their position
-            // is held (a LazyVStack height re-measure must not snap them down).
-            // While streaming we always follow — the answer is the newest thing.
-            .onChange(of: contentHeight) { _, _ in
-                guard contentHeight > viewportHeight + 4 else { return }
-                guard chat.phase == .responding || !scrolledUp else { return }
-                proxy.scrollTo("bottom-anchor", anchor: .bottom)
+            .onScrollPhaseChange { _, phase in
+                let wasUserScrolling = userIsScrolling
+                userIsScrolling = phase == .tracking || phase == .interacting || phase == .decelerating
+                if userIsScrolling {
+                    // Pause as soon as a gesture starts, before geometry changes.
+                    // A response arriving in that same frame must not steal it.
+                    focusNewTurn = false
+                    setBrowsing(true)
+                } else if phase == .idle && wasUserScrolling {
+                    setBrowsing(!isAtBottom)
+                }
             }
-            .onAppear {
-                Task { @MainActor in
-                    try? await Task.sleep(for: .milliseconds(50))
-                    scrollToTurn(proxy)
+            .onScrollGeometryChange(for: CGFloat.self) { $0.containerSize.height } action: { _, height in
+                viewportHeight = height
+            }
+            .onScrollGeometryChange(for: Bool.self) { geo in
+                let bottom = geo.contentOffset.y + geo.containerSize.height
+                return bottom >= geo.contentSize.height - 20
+            } action: { _, atBottom in
+                isAtBottom = atBottom
+                if userIsScrolling { setBrowsing(!atBottom) }
+            }
+            .onChange(of: scrollToLatestTick) { _, _ in
+                focusNewTurn = false
+                setBrowsing(false)
+                scrollToLatest(proxy)
+            }
+            .task(id: TranscriptLayout(turnID: lastUserID,
+                                       lastMessageID: visibleMessages.last?.id,
+                                       turnHeight: currentTurnHeight,
+                                       viewportHeight: viewportHeight)) {
+                // Yield to the layout pass that produced these measured heights.
+                await Task.yield()
+                guard !Task.isCancelled, !userIsScrolling, !scrolledUp,
+                      viewportHeight > 0, !visibleMessages.isEmpty else { return }
+                if focusNewTurn {
+                    focusNewTurn = false
+                    scrollWithoutAnimation(proxy, to: "current-turn", anchor: .top)
+                } else {
+                    scrollToLatest(proxy)
                 }
             }
         }
     }
 
-    private func scrollToTurn(_ proxy: ScrollViewProxy) {
-        if let id = lastUserID {
-            proxy.scrollTo(id, anchor: .top)
+    @ViewBuilder
+    private func messageRows(_ messages: [DisplayMessage]) -> some View {
+        ForEach(messages) { message in
+            MessageRow(message: message,
+                       onRetry: (message.role == .assistant && chat.canRetry
+                                 && message.id == chat.latestAssistant?.id)
+                           ? { chat.retryLast() } : nil)
+                .fixedSize(horizontal: false, vertical: true)
+                .id(message.id)
+        }
+    }
+
+    private struct TranscriptLayout: Equatable {
+        var turnID: String?
+        var lastMessageID: String?
+        var turnHeight: CGFloat
+        var viewportHeight: CGFloat
+    }
+
+    private func setBrowsing(_ browsing: Bool) {
+        guard scrolledUp != browsing else { return }
+        scrolledUp = browsing
+        onScrolledUpChange(browsing)
+    }
+
+    private func scrollWithoutAnimation(_ proxy: ScrollViewProxy, to id: String, anchor: UnitPoint) {
+        var transaction = Transaction(animation: nil)
+        transaction.disablesAnimations = true
+        withTransaction(transaction) { proxy.scrollTo(id, anchor: anchor) }
+    }
+
+    private func scrollToLatest(_ proxy: ScrollViewProxy) {
+        if currentTurnHeight + 14 <= viewportHeight + 1 {
+            scrollWithoutAnimation(proxy, to: "current-turn", anchor: .top)
         } else {
-            proxy.scrollTo("bottom-anchor", anchor: .bottom)
+            scrollWithoutAnimation(proxy, to: "bottom-anchor", anchor: .bottom)
         }
     }
 
@@ -354,6 +378,16 @@ struct MessageRow: View {
             }
         default:
             VStack(alignment: .leading, spacing: 6) {
+                if let activity = message.toolActivity.last {
+                    DisclosureGroup {
+                        Text(message.toolActivity.joined(separator: "\n"))
+                            .font(.rickCaption).textSelection(.enabled)
+                    } label: {
+                        Label(activity, systemImage: "computermouse")
+                            .font(.rickCaption).lineLimit(2)
+                    }
+                    .foregroundStyle(Color.rickTextSecondary)
+                }
                 if !message.thinking.isEmpty {
                     ThinkingDisclosure(text: message.thinking, duration: thinkingDuration)
                 }

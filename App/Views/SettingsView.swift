@@ -41,6 +41,38 @@ struct SettingsView: View {
                         .font(.rickFootnote).foregroundStyle(Color.rickTextTertiary)
                 }
                 if let error { Text(error).font(.rickCaption).foregroundStyle(Color.rickError).textSelection(.enabled) }
+                ExtensionsSettingsView(core: core)
+                DisclosureGroup("Computer-use skill permissions") {
+                VStack(alignment: .leading, spacing: 12) {
+                    RickSectionHeader(title: "Computer use · optional skill")
+                    Toggle("Let Rick inspect and control accessible apps", isOn: Binding(
+                        get: { core.computerUseEnabled },
+                        set: { value in perform { try await core.setComputerUseEnabled(value) } }))
+                    Text("Accessibility mode uses Apple’s local model to read accessible app text, press controls, and replace text in non-password fields. Each change requires approval, with 12 tool calls per turn. App text may contain private information.")
+                        .font(.rickFootnote).foregroundStyle(Color.rickTextTertiary)
+                    Button("Open Accessibility Settings") {
+                        if let url = URL(string: "x-apple.systempreferences:com.apple.preference.security?Privacy_Accessibility") {
+                            NSWorkspace.shared.open(url)
+                        }
+                    }
+                    Toggle("Visual desktop tasks with Rick cursor", isOn: Binding(
+                        get: { core.visualComputerUseEnabled },
+                        set: { value in perform { try await core.setVisualComputerUseEnabled(value) } }))
+                        .disabled(!core.computerUseEnabled || !core.supportsImages)
+                    Text("Used only when you select computer-use or request a task in apps. Normal chat stays normal chat. Visual control supports screenshots, clicks, dragging, scrolling, typing, and shortcuts. Approve each app per task. It uses your foreground desktop; the real pointer may move. Mouse or keyboard input takes over; Stop and Control–Option–Escape also stop the task.")
+                        .font(.rickFootnote).foregroundStyle(Color.rickTextTertiary)
+                    HStack {
+                        Button("Request Screen Recording") { _ = CGRequestScreenCaptureAccess() }
+                        Button("Screen Recording Settings") {
+                            if let url = URL(string: "x-apple.systempreferences:com.apple.preference.security?Privacy_ScreenCapture") {
+                                NSWorkspace.shared.open(url)
+                            }
+                        }
+                    }
+                    Text(core.supportsImages ? "Screen content stays in the local Apple model. macOS may require restarting Rick after granting Screen Recording. Browser DOM integration and isolated background control are not available." : "Visual desktop tasks require native image input from the installed Apple model.")
+                        .font(.rickFootnote).foregroundStyle(Color.rickTextTertiary)
+                }
+                }
                 VStack(alignment: .leading, spacing: 12) {
                     RickSectionHeader(title: "Chat preferences")
                     Picker("New conversation after", selection: Binding(get: { core.sessionGapMinutes }, set: { value in
@@ -79,6 +111,112 @@ struct SettingsView: View {
     }
     private func perform(_ operation: @escaping @MainActor () async throws -> Void) {
         Task { do { try await operation(); error = nil } catch { self.error = error.localizedDescription } }
+    }
+}
+
+private struct ExtensionsSettingsView: View {
+    @Bindable var core: RickCore
+    @State private var error: String?
+    @State private var mcpJSON = ""
+    @State private var showMCPImport = false
+    @State private var testing: Set<String> = []
+    @State private var pendingRemoval: String?
+
+    var body: some View {
+        VStack(alignment: .leading, spacing: 18) {
+            VStack(alignment: .leading, spacing: 10) {
+                RickSectionHeader(title: "Skills", actionTitle: "Import…") { chooseSkill() }
+                Text("Reusable workflows for writing, analysis, app tasks, and more. Choose a skill beside the composer or type $skill-name. Only relevant instructions are loaded.")
+                    .font(.rickFootnote).foregroundStyle(Color.rickTextSecondary)
+                ForEach(core.skillCatalog) { skill in
+                    HStack(alignment: .top, spacing: 8) {
+                        Toggle(isOn: Binding(get: { core.enabledSkills.contains(where: { $0.name == skill.name }) },
+                            set: { enabled in perform { try await core.setSkillEnabled(skill.name, enabled) } })) {
+                            VStack(alignment: .leading, spacing: 3) {
+                                Text(skill.name).font(.rickCaption.weight(.semibold))
+                                Text(skill.description).font(.rickFootnote).foregroundStyle(Color.rickTextSecondary)
+                                if skill.isBuiltIn { Text("Built in").font(.rickFootnote).foregroundStyle(Color.rickTextTertiary) }
+                            }
+                        }
+                        if !skill.isBuiltIn {
+                            Button { pendingRemoval = skill.name } label: { Image(systemName: "trash") }
+                                .buttonStyle(.plain).help("Remove \(skill.name)")
+                        }
+                    }.padding(10).background(RoundedRectangle(cornerRadius: 10).fill(Color.rickSurface))
+                }
+                HStack {
+                    Button("Open skills folder") {
+                        let url = core.skillLibrary.directory
+                        do { try FileManager.default.createDirectory(at: url, withIntermediateDirectories: true); NSWorkspace.shared.open(url) }
+                        catch { self.error = error.localizedDescription }
+                    }
+                    Button("Refresh") { Task { await core.refreshSkills() } }
+                }.font(.rickCaption)
+                Text("Import a folder containing SKILL.md or select SKILL.md itself. Text references are supported; scripts are not run automatically.")
+                    .font(.rickFootnote).foregroundStyle(Color.rickTextTertiary)
+            }
+            VStack(alignment: .leading, spacing: 10) {
+                RickSectionHeader(title: "MCP connections", actionTitle: "Add…") { showMCPImport.toggle() }
+                Text("Connect external tools while keeping AI inference local. Local stdio servers run installed commands; remote servers receive tool arguments. Each tool call is reviewable before it is sent.")
+                    .font(.rickFootnote).foregroundStyle(Color.rickTextSecondary)
+                if core.mcpServers.isEmpty { Text("No MCP servers added").font(.rickCaption).foregroundStyle(Color.rickTextTertiary) }
+                ForEach(core.mcpServers) { server in
+                    VStack(alignment: .leading, spacing: 6) {
+                        HStack {
+                            Toggle(server.name, isOn: Binding(get: { server.enabled }, set: { value in perform { try await core.setMCPEnabled(server.name, value) } }))
+                                .font(.rickCaption.weight(.semibold))
+                            Button(testing.contains(server.name) ? "Testing…" : "Test") {
+                                testing.insert(server.name)
+                                Task { await core.testMCP(server.name); testing.remove(server.name) }
+                            }.disabled(!server.enabled || testing.contains(server.name))
+                            Button { perform { try await core.removeMCP(server.name) } } label: { Image(systemName: "trash") }
+                                .buttonStyle(.plain).help("Remove connection")
+                        }
+                        Text("\(server.transport.rawValue) · MCP \(server.protocolVersion)").font(.rickFootnote).foregroundStyle(Color.rickTextTertiary)
+                        if let status = core.mcpStatus[server.name] { Text(status).font(.rickFootnote).textSelection(.enabled) }
+                    }.padding(10).background(RoundedRectangle(cornerRadius: 10).fill(Color.rickSurface))
+                }
+                if showMCPImport {
+                    Text("Paste an mcpServers JSON configuration").font(.rickCaption)
+                    TextEditor(text: $mcpJSON).font(.system(size: 11, design: .monospaced)).frame(height: 135)
+                        .scrollContentBackground(.hidden).padding(8).background(RoundedRectangle(cornerRadius: 8).fill(Color.rickSurface))
+                    HStack {
+                        Button("Example") { mcpJSON = "{\n  \"mcpServers\": {\n    \"my-server\": {\n      \"command\": \"/absolute/path/to/server\",\n      \"args\": [],\n      \"protocolVersion\": \"2025-11-25\"\n    }\n  }\n}" }
+                        Button("Add servers") { perform { try await core.addMCPs(mcpJSON); mcpJSON = ""; showMCPImport = false } }.disabled(mcpJSON.isEmpty)
+                    }
+                    Text("Use command/args/env for stdio, or url/headers for Streamable HTTP. protocolVersion defaults to 2025-11-25; 2026-07-28 is also supported. Values are saved locally, not encrypted. Use ${ENV_VAR} references for secrets available in Rick’s launch environment. OAuth sign-in, resources, prompts, and elicitation are not supported yet.")
+                        .font(.rickFootnote).foregroundStyle(Color.rickTextTertiary)
+                }
+            }
+            if let message = error ?? core.extensionError {
+                HStack(alignment: .top) {
+                    Text(message).font(.rickCaption).foregroundStyle(Color.rickError).textSelection(.enabled)
+                    Spacer()
+                    Button("Dismiss") { error = nil; core.extensionError = nil }.font(.rickCaption)
+                }
+            }
+        }
+        .task { await core.refreshSkills() }
+        .confirmationDialog("Remove this imported skill?", isPresented: Binding(get: { pendingRemoval != nil }, set: { if !$0 { pendingRemoval = nil } })) {
+            if let name = pendingRemoval { Button("Remove \(name)", role: .destructive) { perform { try await core.removeSkill(name) }; pendingRemoval = nil } }
+            Button("Cancel", role: .cancel) { pendingRemoval = nil }
+        }
+    }
+    private func perform(_ operation: @escaping @MainActor () async throws -> Void) {
+        Task { do { try await operation(); error = nil } catch { self.error = error.localizedDescription } }
+    }
+    private func chooseSkill() {
+        let panel = NSOpenPanel()
+        panel.canChooseDirectories = true; panel.canChooseFiles = true; panel.allowsMultipleSelection = false
+        panel.message = "Choose a skill folder or its SKILL.md file."
+        panel.begin { response in
+            guard response == .OK, let url = panel.url else { return }
+            Task { @MainActor in
+                let access = url.startAccessingSecurityScopedResource()
+                defer { if access { url.stopAccessingSecurityScopedResource() } }
+                do { try await core.importSkill(url); error = nil } catch { self.error = error.localizedDescription }
+            }
+        }
     }
 }
 

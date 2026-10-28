@@ -1,8 +1,8 @@
 import AppKit
 import SwiftUI
 
-/// Owns one notch panel per display. The notch is visible on every screen but
-/// only the panel under the mouse ever expands.
+/// Owns one panel per display. Only external fullscreen displays use compact resting handles;
+/// physical notches and explicitly opened panels remain available.
 @MainActor
 final class NotchScreenManager {
     private struct Panel {
@@ -13,6 +13,9 @@ final class NotchScreenManager {
     private var panels: [CGDirectDisplayID: Panel] = [:]
     private var screenObserver: NSObjectProtocol?
     private var appActivationObserver: NSObjectProtocol?
+    private var spaceObserver: NSObjectProtocol?
+    private var presentationObserver: NSKeyValueObservation?
+    private var visibilityTask: Task<Void, Never>?
     private var rebuildTask: Task<Void, Never>?
     private var mouseMonitors: [Any] = []
     /// Per-panel timestamp of when the pointer first left its close zone; reset
@@ -87,17 +90,26 @@ final class NotchScreenManager {
                 for (_, panel) in self.panels {
                     panel.window.setYieldsToSystemDialog(yields)
                 }
+                self.refreshNotchVisibility()
             }
         }
 
-        // Pointer monitors are installed lazily (see updateMouseMonitors): while
-        // the notch is closed there is nothing to auto-close, so nothing tracks
-        // the mouse and idle CPU stays at ~0%.
+        spaceObserver = NSWorkspace.shared.notificationCenter.addObserver(
+            forName: NSWorkspace.activeSpaceDidChangeNotification, object: nil, queue: .main
+        ) { [weak self] _ in
+            Task { @MainActor in self?.refreshNotchVisibility() }
+        }
+        presentationObserver = NSApp.observe(\.currentSystemPresentationOptions) { [weak self] _, _ in
+            Task { @MainActor in self?.refreshNotchVisibility() }
+        }
+
+        // Mouse tracking is needed only while expanded. Virtual-notch visibility
+        // has its own geometry check. Compact handles use their actual tiny window bounds.
     }
 
     /// The pointer monitors drive ONE thing — auto-close — which only matters
     /// while a panel is open. Hover-to-open is handled by SwiftUI, so closed =
-    /// no mouse tracking = ~0% idle CPU. Installed on the first open, removed
+    /// no mouse tracking. Installed on the first open, removed
     /// when the last panel closes (via each view-model's onStateChange).
     private func installMouseMonitors() {
         guard mouseMonitors.isEmpty else { return }
@@ -172,18 +184,22 @@ final class NotchScreenManager {
     }
 
     func openChat() {
-        let panel = panels[CGMainDisplayID()] ?? panels.values.first
+        let panel = preferredPanel
         panel?.vm.selectedTab = .home
         panel?.vm.open()
     }
 
     func openSettings() {
-        let panel = panels[CGMainDisplayID()] ?? panels.values.first
+        let panel = preferredPanel
         panel?.vm.selectedTab = .settings
         panel?.vm.open()
     }
 
     func stop() {
+        presentationObserver?.invalidate()
+        presentationObserver = nil
+        visibilityTask?.cancel()
+        visibilityTask = nil
         rebuildTask?.cancel()
         outsideRecheckTask?.cancel()
         if let screenObserver {
@@ -191,6 +207,9 @@ final class NotchScreenManager {
         }
         if let appActivationObserver {
             NSWorkspace.shared.notificationCenter.removeObserver(appActivationObserver)
+        }
+        if let spaceObserver {
+            NSWorkspace.shared.notificationCenter.removeObserver(spaceObserver)
         }
         for monitor in mouseMonitors {
             NSEvent.removeMonitor(monitor)
@@ -231,6 +250,8 @@ final class NotchScreenManager {
             panels.removeValue(forKey: id)
             outsideSince.removeValue(forKey: id)
         }
+        updateVisibilityMonitoring()
+        refreshNotchVisibility()
     }
 
     private func makePanel(for screen: NSScreen) -> Panel {
@@ -244,9 +265,69 @@ final class NotchScreenManager {
         let root = NotchView(vm: vm, core: core, chat: chat)
         window.contentView = NotchHostingView(rootView: root)
         vm.attach(window: window)
-        vm.onStateChange = { [weak self] in self?.updateMouseMonitors() }
-        window.orderFrontRegardless()
+        vm.onStateChange = { [weak self] in
+            self?.updateMouseMonitors()
+            self?.refreshNotchVisibility()
+        }
         return Panel(window: window, vm: vm)
+    }
+
+    /// Menu actions open Rick on the display where the user invoked them.
+    private var preferredPanel: Panel? {
+        let pointer = NSEvent.mouseLocation
+        return panels.values.first { $0.vm.screenFrame.contains(pointer) }
+            ?? panels[CGMainDisplayID()] ?? panels.values.first
+    }
+
+    private func updateVisibilityMonitoring() {
+        guard panels.values.contains(where: { $0.vm.isExternalDisplay && !$0.vm.hasPhysicalNotch }) else {
+            visibilityTask?.cancel()
+            visibilityTask = nil
+            return
+        }
+        guard visibilityTask == nil else { return }
+        // Space/app notifications handle common transitions immediately. This
+        // low-frequency check also catches same-app fullscreen and window moves.
+        visibilityTask = Task { [weak self] in
+            while !Task.isCancelled {
+                self?.refreshNotchVisibility()
+                do { try await Task.sleep(for: .seconds(1)) } catch { return }
+            }
+        }
+    }
+
+    private func refreshNotchVisibility() {
+        let fullscreen = NSApp.currentSystemPresentationOptions.contains(.fullScreen)
+        let needsSnapshot = fullscreen && panels.values.contains { $0.vm.isExternalDisplay && !$0.vm.hasPhysicalNotch }
+        // Read geometry only. No window names, image capture, Accessibility
+        // control, or Screen Recording permission is needed for these fields.
+        let snapshot = needsSnapshot
+            ? CGWindowListCopyWindowInfo([.optionOnScreenOnly, .excludeDesktopElements], kCGNullWindowID) as? [[String: Any]]
+            : []
+        let windows = snapshot?.compactMap { item -> NotchVisibilityPolicy.Window? in
+            guard let bounds = item[kCGWindowBounds as String] as? NSDictionary,
+                  let frame = CGRect(dictionaryRepresentation: bounds),
+                  let layer = item[kCGWindowLayer as String] as? Int,
+                  let pid = item[kCGWindowOwnerPID as String] as? Int32 else { return nil }
+            return .init(bounds: frame, layer: layer, ownerPID: pid,
+                         alpha: item[kCGWindowAlpha as String] as? Double ?? 1)
+        } ?? []
+        let primaryTop = NSScreen.screens.first?.frame.maxY ?? 0
+        for panel in panels.values {
+            let screenFrame = NotchVisibilityPolicy.quartzFrame(panel.vm.screenFrame,
+                                                               primaryScreenTop: primaryTop)
+            // Update even while expanded: leaving fullscreen must restore normal
+            // resting geometry before the next close. Missing metadata keeps the
+            // normal mode; overlap alone is never enough to select compact mode.
+            let compact = NotchVisibilityPolicy.shouldCompact(isExternalDisplay: panel.vm.isExternalDisplay,
+                                                              hasPhysicalNotch: panel.vm.hasPhysicalNotch,
+                                                              hasFullscreenPresentation: fullscreen,
+                                                              screenFrame: screenFrame, windows: windows,
+                                                              ownPID: ProcessInfo.processInfo.processIdentifier)
+            panel.vm.setCompactResting(compact)
+            if !panel.window.isVisible { panel.window.orderFrontRegardless() }
+
+        }
     }
 
     /// The single auto-close authority. The close zone is the SOLID region from
