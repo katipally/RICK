@@ -4,6 +4,7 @@ import RChat
 import RHome
 import RModels
 import RStore
+import RTools
 
 @MainActor @Observable
 final class RickCore {
@@ -12,6 +13,8 @@ final class RickCore {
     let settingsFile: ConfigFile<RickSettings>
     let mcpFile: ConfigFile<[MCPServerConfig]>
     let skillLibrary: SkillLibrary
+    let approver: Approver
+    let toolSystem: ToolSystem
     let models: ModelLibrary
     let runtime: ModelRuntime
     let mcp = MCPRegistry()
@@ -40,7 +43,10 @@ final class RickCore {
     init(database: RickDatabase, home: RickHome) {
         self.database = database
         self.home = home
-        settingsFile = ConfigFile(url: home.settings, fallback: RickSettings(), decode: RickSettings.decode, encode: { try $0.encoded() })
+        let settings = ConfigFile(url: home.settings, fallback: RickSettings(), decode: RickSettings.decode, encode: { try $0.encoded() })
+        settingsFile = settings
+        approver = Approver(settings: settings, presenter: AlertApprovalPresenter())
+        toolSystem = .live(rickHome: home)
         mcpFile = ConfigFile(url: home.mcp, fallback: [], decode: MCPServerConfig.decodeFile, encode: MCPServerConfig.fileData)
         skillLibrary = SkillLibrary(directory: home.skills)
         models = ModelLibrary(folders: ModelFolders(root: home.models))

@@ -1,0 +1,198 @@
+import Foundation
+import FoundationModels
+import os
+@testable import RChat
+import RHome
+@testable import RTools
+
+@MainActor final class ScriptedPresenter: ApprovalPresenter {
+    var decisions: [ApprovalDecision]
+    private(set) var asked: [ApprovalRequest] = []
+    init(_ decisions: [ApprovalDecision] = []) { self.decisions = decisions }
+    func present(_ request: ApprovalRequest) async -> ApprovalDecision {
+        asked.append(request)
+        return decisions.isEmpty ? .allowOnce : decisions.removeFirst()
+    }
+}
+
+final class TraceLog: Sendable {
+    private let events = OSAllocatedUnfairLock(initialState: [ToolStepEvent]())
+    func append(_ event: ToolStepEvent) { events.withLock { $0.append(event) } }
+    var all: [ToolStepEvent] { events.withLock { $0 } }
+    var statuses: [ToolStep.Status] { all.compactMap { if case .finished(_, let status, _, _) = $0 { status } else { nil } } }
+    var results: [String] { all.compactMap { if case .finished(_, _, let result, _) = $0 { result } else { nil } } }
+}
+
+/// Fixed clock and calendar: Wednesday 2026-10-28 14:30 in Los Angeles.
+func testCalendar(_ zone: String = "America/Los_Angeles") -> Calendar {
+    var calendar = Calendar(identifier: .gregorian)
+    calendar.timeZone = TimeZone(identifier: zone)!
+    calendar.locale = Locale(identifier: "en_US")
+    calendar.firstWeekday = 1
+    return calendar
+}
+func testNow(_ calendar: Calendar = testCalendar()) -> Date {
+    calendar.date(from: DateComponents(year: 2026, month: 10, day: 28, hour: 14, minute: 30))!
+}
+
+@MainActor struct Harness {
+    let root: URL
+    let presenter: ScriptedPresenter
+    let settings: ConfigFile<RickSettings>
+    let approver: Approver
+    let trace = ToolTrace()
+    let log = TraceLog()
+    var system = ToolSystem()
+    let events = FakeEvents()
+    let contacts = FakeContacts()
+    let process = FakeProcess()
+    let fetcher = FakeFetcher()
+    let pasteboard = FakePasteboard()
+    let workspace = FakeWorkspace()
+    let notifier = FakeNotifier()
+
+    init(_ decisions: [ApprovalDecision] = []) {
+        root = FileManager.default.temporaryDirectory.appending(path: "rick-tools-\(UUID().uuidString)").resolvingSymlinksInPath()
+        try? FileManager.default.createDirectory(at: root.appending(path: "home"), withIntermediateDirectories: true)
+        presenter = ScriptedPresenter(decisions)
+        settings = ConfigFile(url: root.appending(path: "settings.json"), fallback: RickSettings(), decode: RickSettings.decode, encode: { try $0.encoded() })
+        approver = Approver(settings: settings, presenter: presenter)
+        let log = log
+        trace.attach { log.append($0) }
+        system.process = process; system.fetcher = fetcher; system.pasteboard = pasteboard; system.workspace = workspace
+        system.notifier = notifier; system.events = events; system.contacts = contacts
+        system.calendar = testCalendar(); system.now = { testNow() }
+        system.home = root.appending(path: "home")
+        system.protectedFolders = [root.appending(path: "home/.rick")]
+        system.scratch = root
+        system.ownPID = 1
+    }
+
+    var home: URL { system.home }
+    var gate: ToolGate { ToolGate(approver: approver, trace: trace) }
+    var paths: FilePaths { FilePaths(home: system.home, protected: system.protectedFolders) }
+    var tools: [any Tool] { RickTools.make(system, approver: approver, trace: trace) }
+    func cleanUp() { try? FileManager.default.removeItem(at: root) }
+
+    var calendarTool: CalendarTool { CalendarTool(gate: gate, store: events, calendar: system.calendar, now: system.now) }
+    var remindersTool: RemindersTool { RemindersTool(gate: gate, store: events, calendar: system.calendar, now: system.now) }
+    var filesTool: FilesTool { FilesTool(gate: gate, paths: paths, process: process, workspace: workspace) }
+    var shellTool: ShellTool { ShellTool(gate: gate, paths: paths, process: process) }
+    var webTool: WebTool { WebTool(gate: gate, fetcher: fetcher) }
+}
+
+actor FakeEvents: EventStoring {
+    var items: [EventItem] = []
+    var todos: [ReminderItem] = []
+    private(set) var calls: [String] = []
+    private var counter = 0
+
+    func seed(events: [EventItem] = [], reminders: [ReminderItem] = []) { items = events; todos = reminders }
+
+    func events(from: Date, to: Date) async throws -> [EventItem] {
+        calls.append("events"); return items.filter { $0.start < to && $0.end > from }.sorted { $0.start < $1.start }
+    }
+    func event(id: String) async throws -> EventItem {
+        guard let item = items.first(where: { $0.id == id }) else { throw ChatError.invalidRequest("No event with that id. List events again.") }
+        return item
+    }
+    func addEvent(_ c: EventChange) async throws -> EventItem {
+        counter += 1; calls.append("addEvent")
+        let item = EventItem(id: "e\(counter)", title: c.title ?? "", start: c.start!, end: c.end ?? c.start!, allDay: c.allDay ?? false, location: c.location ?? "", notes: c.notes ?? "", calendar: c.calendar ?? "Home")
+        items.append(item); return item
+    }
+    func editEvent(id: String, _ c: EventChange) async throws -> EventItem {
+        calls.append("editEvent")
+        let index = items.firstIndex { $0.id == id }!
+        if let v = c.title { items[index].title = v }
+        if let v = c.start { items[index].start = v }
+        if let v = c.end { items[index].end = v }
+        if let v = c.location { items[index].location = v }
+        return items[index]
+    }
+    func removeEvent(id: String) async throws { calls.append("removeEvent"); items.removeAll { $0.id == id } }
+
+    func reminders(includeDone: Bool) async throws -> [ReminderItem] { calls.append("reminders"); return todos.filter { includeDone || !$0.done } }
+    func reminder(id: String) async throws -> ReminderItem {
+        guard let item = todos.first(where: { $0.id == id }) else { throw ChatError.invalidRequest("No reminder with that id. List reminders again.") }
+        return item
+    }
+    func addReminder(_ c: ReminderChange) async throws -> ReminderItem {
+        counter += 1; calls.append("addReminder")
+        let item = ReminderItem(id: "r\(counter)", title: c.title ?? "", due: c.due, dueHasTime: c.dueHasTime ?? false, notes: c.notes ?? "", list: c.list ?? "Reminders")
+        todos.append(item); return item
+    }
+    func editReminder(id: String, _ c: ReminderChange) async throws -> ReminderItem {
+        calls.append("editReminder")
+        let index = todos.firstIndex { $0.id == id }!
+        if let v = c.title { todos[index].title = v }
+        if let v = c.done { todos[index].done = v }
+        if let v = c.due { todos[index].due = v; todos[index].dueHasTime = c.dueHasTime ?? false }
+        return todos[index]
+    }
+    func removeReminder(id: String) async throws { calls.append("removeReminder"); todos.removeAll { $0.id == id } }
+}
+
+actor FakeContacts: ContactSearching {
+    var people: [ContactItem] = []
+    func seed(_ people: [ContactItem]) { self.people = people }
+    func search(_ query: String, limit: Int) async throws -> [ContactItem] {
+        people.filter { $0.name.localizedCaseInsensitiveContains(query) }.prefix(limit).map { $0 }
+    }
+}
+
+final class FakeProcess: ProcessRunning {
+    private struct State: Sendable {
+        var specs: [ProcessSpec] = []
+        var handler: @Sendable (ProcessSpec) -> ProcessResult = { _ in ProcessResult() }
+    }
+    private let state = OSAllocatedUnfairLock(initialState: State())
+    var specs: [ProcessSpec] { state.withLock { $0.specs } }
+    func reply(_ handler: @escaping @Sendable (ProcessSpec) -> ProcessResult) { state.withLock { $0.handler = handler } }
+    func run(_ spec: ProcessSpec) async throws -> ProcessResult {
+        let handler = state.withLock { $0.specs.append(spec); return $0.handler }
+        return handler(spec)
+    }
+}
+
+final class FakeFetcher: Fetching {
+    private let state = OSAllocatedUnfairLock(initialState: (urls: [URL](), pages: [String: FetchedPage](), fallback: FetchedPage?.none))
+    var urls: [URL] { state.withLock { $0.urls } }
+    func serve(_ html: String, contentType: String = "text/html; charset=utf-8", status: Int = 200, truncated: Bool = false, for host: String? = nil) {
+        let page = FetchedPage(status: status, contentType: contentType, data: Data(html.utf8), truncated: truncated)
+        state.withLock { if let host { $0.pages[host] = page } else { $0.fallback = page } }
+    }
+    func fetch(_ url: URL, maxBytes: Int) async throws -> FetchedPage {
+        let page = state.withLock { state -> FetchedPage? in state.urls.append(url); return state.pages[url.host() ?? ""] ?? state.fallback }
+        guard let page else { throw ChatError.unavailable("No internet connection.") }
+        return page
+    }
+}
+
+final class FakePasteboard: Pasteboarding {
+    private let text = OSAllocatedUnfairLock<String?>(initialState: nil)
+    func read() -> String? { text.withLock { $0 } }
+    func write(_ value: String) { text.withLock { $0 = value } }
+}
+
+final class FakeWorkspace: Workspacing {
+    private let state = OSAllocatedUnfairLock(initialState: (apps: [AppInfo](), launched: [String](), terminated: [Int32](), opened: [URL](), trashed: [URL](), revealed: [URL]()))
+    var apps: [AppInfo] { get { state.withLock { $0.apps } } set { state.withLock { $0.apps = newValue } } }
+    var launched: [String] { state.withLock { $0.launched } }
+    var terminated: [Int32] { state.withLock { $0.terminated } }
+    var opened: [URL] { state.withLock { $0.opened } }
+    var trashed: [URL] { state.withLock { $0.trashed } }
+    var revealed: [URL] { state.withLock { $0.revealed } }
+    func runningApps() -> [AppInfo] { apps }
+    func launch(_ target: String) async throws -> String { state.withLock { $0.launched.append(target) }; return target }
+    func terminate(pid: Int32) -> Bool { state.withLock { $0.terminated.append(pid) }; return true }
+    func open(_ url: URL) async throws { state.withLock { $0.opened.append(url) } }
+    func trash(_ urls: [URL]) async throws { state.withLock { $0.trashed += urls } }
+    func reveal(_ url: URL) { state.withLock { $0.revealed.append(url) } }
+}
+
+final class FakeNotifier: Notifying {
+    private let posted = OSAllocatedUnfairLock(initialState: [String]())
+    var titles: [String] { posted.withLock { $0 } }
+    func post(title: String, body: String) async throws { posted.withLock { $0.append(title) } }
+}

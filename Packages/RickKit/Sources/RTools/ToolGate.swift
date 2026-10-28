@@ -1,0 +1,73 @@
+import Foundation
+import os
+import RChat
+
+/// One per turn. Every tool call goes through `run`: it is traced, approved when it
+/// changes something, and counted. Failures come back as short results so the model can
+/// recover; only cancellation propagates.
+public final class ToolGate: Sendable {
+    static let callLimit = 24
+    let approver: Approver
+    let trace: ToolTrace
+    private let calls = OSAllocatedUnfairLock(initialState: 0)
+
+    public init(approver: Approver, trace: ToolTrace) { self.approver = approver; self.trace = trace }
+
+    typealias Ask = (summary: String, risk: ApprovalRequest.Risk)
+
+    /// `ask` returns what to show the user, or nil when this call only reads.
+    func run(_ tool: String, _ action: String, _ detail: String = "",
+             ask: () async throws -> Ask? = { nil },
+             isolation: isolated (any Actor)? = #isolation,
+             _ body: () async throws -> String) async throws -> String {
+        do {
+            return try await trace.run(tool, [action, detail].filter { !$0.isEmpty }.joined(separator: " "), summary: { $0 }) {
+                try Task.checkCancellation()
+                guard calls.withLock({ $0 += 1; return $0 }) <= Self.callLimit else {
+                    throw ChatError.invalidRequest("Tool call limit for this turn reached. Summarize progress for the user.")
+                }
+                if let ask = try await ask() { try await approver.authorize(ApprovalRequest(tool: tool, action: action, summary: ask.summary, risk: ask.risk)) }
+                return try await body()
+            }
+        } catch is CancellationError {
+            throw CancellationError()
+        } catch {
+            return Page.clip(error.localizedDescription, 400)
+        }
+    }
+}
+
+enum Page {
+    static let characters = 6000
+
+    /// One window of `text`, with a hint when more follows.
+    static func text(_ text: String, offset: Int?, limit: Int = characters) -> String {
+        let start = max(offset ?? 0, 0)
+        guard start < text.count else { return text.isEmpty ? "(empty)" : "(no more text; length \(text.count))" }
+        let from = text.index(text.startIndex, offsetBy: start)
+        let to = text.index(from, offsetBy: limit, limitedBy: text.endIndex) ?? text.endIndex
+        let rest = text.distance(from: to, to: text.endIndex)
+        let window = String(text[from..<to])
+        return rest > 0 ? window + "\n[more available: \(rest) characters left. Call again with offset=\(start + window.count)]" : window
+    }
+
+    /// One window of lines, each bounded, with a hint when more follows.
+    static func lines(_ lines: [String], offset: Int?, size: Int = 40, empty: String = "No results.") -> String {
+        guard !lines.isEmpty else { return empty }
+        let start = max(offset ?? 0, 0)
+        guard start < lines.count else { return "No more results (total \(lines.count))." }
+        let end = min(start + size, lines.count)
+        let body = lines[start..<end].map { $0.count > 240 ? String($0.prefix(240)) + "…" : $0 }.joined(separator: "\n")
+        return end < lines.count ? body + "\n[showing \(start + 1)-\(end) of \(lines.count). More available: call again with offset=\(end)]" : body
+    }
+
+    static func clip(_ text: String, _ limit: Int) -> String { text.count > limit ? String(text.prefix(limit)) + "…" : text }
+}
+
+extension String {
+    var nonEmpty: String? { let trimmed = trimmingCharacters(in: .whitespacesAndNewlines); return trimmed.isEmpty ? nil : trimmed }
+}
+
+extension Optional where Wrapped == String {
+    var nonEmpty: String? { self?.nonEmpty }
+}

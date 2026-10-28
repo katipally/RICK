@@ -1,0 +1,118 @@
+import Foundation
+import Testing
+@testable import RChat
+import RHome
+@testable import RTools
+
+@MainActor
+struct ApprovalTests {
+    @Test func readsSkipApproval() async throws {
+        let h = Harness()
+        defer { h.cleanUp() }
+        await h.events.seed(events: [EventItem(id: "e1", title: "Standup", start: testNow(), end: testNow().addingTimeInterval(1800))])
+        let result = try await h.calendarTool.call(arguments: .init(action: .list, start: "today"))
+        #expect(result.contains("Standup"))
+        #expect(h.presenter.asked.isEmpty)
+        #expect(h.log.statuses == [.done])
+    }
+
+    @Test func writesAskWithToolActionSummaryAndRisk() async throws {
+        let h = Harness([.allowOnce])
+        defer { h.cleanUp() }
+        let result = try await h.calendarTool.call(arguments: .init(action: .create, start: "tomorrow 3pm", title: "Dentist"))
+        #expect(result.hasPrefix("Created:"))
+        let request = try #require(h.presenter.asked.first)
+        #expect(request.key == "calendar.create")
+        #expect(request.risk == .standard)
+        #expect(request.summary.contains("Dentist") && request.summary.contains("2026-10-29 15:00"))
+        #expect(await h.events.calls.contains("addEvent"))
+    }
+
+    @Test func alwaysAllowPersistsAndSkipsNextTime() async throws {
+        let h = Harness([.alwaysAllow])
+        defer { h.cleanUp() }
+        let args = CalendarArguments(action: .create, start: "tomorrow 3pm", title: "Dentist")
+        _ = try await h.calendarTool.call(arguments: args)
+        _ = try await h.calendarTool.call(arguments: args)
+        #expect(h.presenter.asked.count == 1)
+        let saved = try RickSettings.decode(Data(contentsOf: h.settings.url))
+        #expect(saved.alwaysAllow == ["calendar.create"])
+        let json = try #require(String(data: Data(contentsOf: h.settings.url), encoding: .utf8))
+        #expect(json.contains("\"always_allow\""))
+        // A fresh approver reading the same file also skips the prompt.
+        let fresh = ScriptedPresenter()
+        try await Approver(settings: h.settings, presenter: fresh).authorize(.init(tool: "calendar", action: "create", summary: "x"))
+        #expect(fresh.asked.isEmpty)
+    }
+
+    @Test func alwaysAllowIsPerAction() async throws {
+        let h = Harness([.alwaysAllow, .allowOnce])
+        defer { h.cleanUp() }
+        _ = try await h.calendarTool.call(arguments: .init(action: .create, start: "tomorrow 3pm", title: "A"))
+        await h.events.seed(events: [EventItem(id: "e9", title: "B", start: testNow(), end: testNow().addingTimeInterval(60))])
+        _ = try await h.calendarTool.call(arguments: .init(action: .delete, id: "e9"))
+        #expect(h.presenter.asked.map(\.key) == ["calendar.create", "calendar.delete"])
+    }
+
+    @Test func shellAndMessagesCanNeverBeAlwaysAllowed() async throws {
+        let h = Harness([.alwaysAllow, .alwaysAllow, .alwaysAllow, .alwaysAllow])
+        defer { h.cleanUp() }
+        h.process.reply { _ in ProcessResult(output: "ok") }
+        _ = try await h.shellTool.call(arguments: .init(command: "echo hi"))
+        _ = try await h.shellTool.call(arguments: .init(command: "echo hi"))
+        let messages = MessagesTool(gate: h.gate, script: AppleScript(process: h.process))
+        _ = try await messages.call(arguments: .init(to: "+15551234567", text: "hi"))
+        let mail = MailTool(gate: h.gate, script: AppleScript(process: h.process))
+        _ = try await mail.call(arguments: .init(action: .send, to: "a@b.co", subject: "s", body: "b"))
+        #expect(h.presenter.asked.map(\.key) == ["shell.run", "shell.run", "messages.send", "mail.send"])
+        #expect(h.presenter.asked.allSatisfy { $0.risk == .high && !$0.canRemember })
+        #expect(h.settings.value.alwaysAllow.isEmpty)
+    }
+
+    @Test func handEditedAllowListCannotUnlockHighRisk() async throws {
+        let h = Harness([.deny])
+        defer { h.cleanUp() }
+        try h.settings.update { $0.alwaysAllow = ["shell.run", "messages.send"] }
+        let result = try await h.shellTool.call(arguments: .init(command: "rm -rf x"))
+        #expect(h.presenter.asked.count == 1)
+        #expect(result.contains("Declined"))
+        #expect(h.process.specs.isEmpty)
+    }
+
+    @Test func denialGivesDeniedStepAndChangesNothing() async throws {
+        let h = Harness([.deny])
+        defer { h.cleanUp() }
+        let result = try await h.calendarTool.call(arguments: .init(action: .create, start: "tomorrow 3pm", title: "Dentist"))
+        #expect(result.contains("Declined"))
+        #expect(h.log.statuses == [.denied])
+        #expect(await h.events.items.isEmpty)
+    }
+
+    @Test func legacyApprovalAdapterRoutesThroughApprover() async throws {
+        let h = Harness([.deny, .alwaysAllow])
+        defer { h.cleanUp() }
+        let approve = h.approver.approval(tool: "mcp", action: "call", risk: .high)
+        #expect(await approve("Server: x") == false)
+        #expect(await approve("Server: x") == true)
+        #expect(h.presenter.asked.map(\.key) == ["mcp.call", "mcp.call"])
+        #expect(h.settings.value.alwaysAllow.isEmpty)
+    }
+
+    @Test func invalidArgumentsFailBeforeAnyPrompt() async throws {
+        let h = Harness()
+        defer { h.cleanUp() }
+        let result = try await h.calendarTool.call(arguments: .init(action: .create, start: "tomorrow 3pm"))
+        #expect(result.contains("title"))
+        #expect(h.presenter.asked.isEmpty)
+        #expect(h.log.statuses == [.failed])
+    }
+
+    @Test func turnCallLimitStopsRunaways() async throws {
+        let h = Harness()
+        defer { h.cleanUp() }
+        let gate = h.gate
+        var last = ""
+        for _ in 0...ToolGate.callLimit { last = try await gate.run("t", "a") { "ok" } }
+        #expect(last.contains("limit"))
+    }
+}
