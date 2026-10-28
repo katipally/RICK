@@ -18,7 +18,7 @@ final class RickCore {
     let models: ModelLibrary
     let runtime: ModelRuntime
     let mcp = MCPRegistry()
-    private(set) var skillCatalog: [RickSkill] = [.computer]
+    private(set) var skillCatalog: [RickSkill] = []
     private(set) var mcpStatus: [String: String] = [:]
     var extensionError: String?
     private(set) var modelStatus = AppleSystemModel.status
@@ -31,8 +31,6 @@ final class RickCore {
     var sessionGapMinutes: Int { settingsFile.value.sessionGapMinutes }
     var maxReplyTokens: Int { min(max(settingsFile.value.localReplyTokens, 128), 2048) }
     var customInstructions: String { settingsFile.value.customInstructions }
-    var computerUseEnabled: Bool { settingsFile.value.computerUseEnabled }
-    var visualComputerUseEnabled: Bool { settingsFile.value.visualComputerUseEnabled }
     var disabledSkills: [String] { settingsFile.value.disabledSkills }
     var mcpServers: [MCPServerConfig] { mcpFile.value }
     var configError: String? { settingsFile.error ?? mcpFile.error }
@@ -145,14 +143,10 @@ final class RickCore {
     }
     func setReplyTokens(_ tokens: Int) async throws { try settingsFile.update { $0.localReplyTokens = min(max(tokens, 128), 2048) } }
     func setInstructions(_ text: String) async throws { try settingsFile.update { $0.customInstructions = text } }
-    func setComputerUseEnabled(_ enabled: Bool) async throws { try settingsFile.update { $0.computerUseEnabled = enabled } }
-    func setVisualComputerUseEnabled(_ enabled: Bool) async throws { try settingsFile.update { $0.visualComputerUseEnabled = enabled } }
-    var enabledSkills: [RickSkill] {
-        skillCatalog.filter { !disabledSkills.contains($0.name) && ($0.name != RickSkill.computer.name || computerUseEnabled) }
-    }
+    var enabledSkills: [RickSkill] { skillCatalog.filter { !disabledSkills.contains($0.name) } }
     func refreshSkills() async {
         do {
-            skillCatalog = [.computer] + (try await skillLibrary.list())
+            skillCatalog = try await skillLibrary.list()
             let issues = try await skillLibrary.issues()
             extensionError = issues.isEmpty ? nil : issues.prefix(5).joined(separator: "\n")
         }
@@ -165,7 +159,6 @@ final class RickCore {
         await refreshSkills()
     }
     func setSkillEnabled(_ name: String, _ enabled: Bool) async throws {
-        if name == RickSkill.computer.name { try await setComputerUseEnabled(enabled); return }
         try settingsFile.update { $0.disabledSkills = $0.disabledSkills.filter { $0 != name } + (enabled ? [] : [name]) }
     }
     func addMCPs(_ json: String) async throws {

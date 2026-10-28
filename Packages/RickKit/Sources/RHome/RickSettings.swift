@@ -5,8 +5,6 @@ public struct RickSettings: Codable, Sendable, Equatable {
     public var sessionGapMinutes = 30
     public var localReplyTokens = 512
     public var customInstructions = ""
-    public var computerUseEnabled = false
-    public var visualComputerUseEnabled = false
     public var disabledSkills: [String] = []
     /// `tool.action` keys the user chose to stop being asked about.
     public var alwaysAllow: [String] = []
@@ -27,8 +25,6 @@ public struct RickSettings: Codable, Sendable, Equatable {
         sessionGapMinutes = try c.decodeIfPresent(Int.self, forKey: .sessionGapMinutes) ?? defaults.sessionGapMinutes
         localReplyTokens = try c.decodeIfPresent(Int.self, forKey: .localReplyTokens) ?? defaults.localReplyTokens
         customInstructions = try c.decodeIfPresent(String.self, forKey: .customInstructions) ?? defaults.customInstructions
-        computerUseEnabled = try c.decodeIfPresent(Bool.self, forKey: .computerUseEnabled) ?? defaults.computerUseEnabled
-        visualComputerUseEnabled = try c.decodeIfPresent(Bool.self, forKey: .visualComputerUseEnabled) ?? defaults.visualComputerUseEnabled
         disabledSkills = try c.decodeIfPresent([String].self, forKey: .disabledSkills) ?? defaults.disabledSkills
         alwaysAllow = try c.decodeIfPresent([String].self, forKey: .alwaysAllow) ?? defaults.alwaysAllow
         model = try c.decodeIfPresent(String.self, forKey: .model) ?? defaults.model

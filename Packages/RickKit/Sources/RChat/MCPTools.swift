@@ -145,37 +145,3 @@ public struct MCPCallTool: Tool {
         return limited + (text.count > 12000 ? "\n[Result truncated to fit the local model.]" : "")
     }
 }
-
-@Generable public struct ComputerSkillArguments: Sendable {
-    @Guide(description: "The complete user-authorized desktop task, including exact requested text, target apps, and success criteria") public var task: String
-}
-
-public actor ComputerSkillRun {
-    private var used = false
-    public init() {}
-    public func begin() throws {
-        guard !used else { throw ChatError.invalidRequest("Computer use already ran in this turn. Review its result before asking for another desktop task.") }
-        used = true
-    }
-}
-
-public struct ComputerSkillTool: Tool {
-    public let name = "computer_use"
-    public let description = "Use the optional computer-use skill for a user-requested task in Mac apps. Do not use for normal conversation, writing, or questions that need no app interaction. Requires task-scoped app consent. Returns the observed result."
-    private let run: ComputerSkillRun
-    private let execute: @Sendable (String) async throws -> String
-    private let trace: ToolTrace
-    public init(run: ComputerSkillRun, trace: ToolTrace = ToolTrace(), execute: @escaping @Sendable (String) async throws -> String) {
-        self.run = run; self.trace = trace; self.execute = execute
-    }
-    public func call(arguments: ComputerSkillArguments) async throws -> String {
-        try Task.checkCancellation()
-        guard !arguments.task.trimmingCharacters(in: .whitespacesAndNewlines).isEmpty, arguments.task.count <= 12000 else {
-            throw ChatError.invalidRequest("Provide a desktop task up to 12,000 characters.")
-        }
-        return try await trace.run(name, arguments.task, summary: { $0 }) {
-            try await run.begin()
-            return try await execute(arguments.task)
-        }
-    }
-}

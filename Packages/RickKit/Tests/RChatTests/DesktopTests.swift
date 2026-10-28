@@ -17,7 +17,7 @@ private final class FakeDesktop: DesktopDriving {
         listed.filter { bundleID.isEmpty || $0.bundleID == bundleID }
     }
     func launch(bundleID: String) async throws { launched.append(bundleID) }
-    func observe(_ window: DesktopWindow, fullDisplay: Bool = false) async throws -> DesktopObservation {
+    func observe(_ window: DesktopWindow, fullDisplay: Bool = false, maxPixels: Int = .max) async throws -> DesktopObservation {
         observations += 1
         if failCapture { throw ChatError.invalidRequest("Capture failed") }
         let context = CGContext(data: nil, width: 800, height: 600, bitsPerComponent: 8,
@@ -34,13 +34,16 @@ private final class FakeDesktop: DesktopDriving {
     func finish() { finished = true }
 }
 
-@MainActor private final class EnableState { var enabled = true }
+@MainActor
+private func consent(_ approve: @escaping ComputerUseSession.Approval = { _ in true }) -> AppConsent {
+    AppConsent(approveApp: approve, approveAction: approve)
+}
 
 @MainActor
 private func observedSession(driver: FakeDesktop,
                              approve: @escaping ComputerUseSession.Approval = { _ in true },
                              now: @escaping @MainActor () -> Date = { .now }) async throws -> DesktopSession {
-    let session = DesktopSession(driver: driver, isEnabled: { true }, approve: approve, now: now)
+    let session = DesktopSession(driver: driver, consent: consent(approve), maxPixels: .max, now: now)
     _ = try await session.execute(.init(operation: .windows))
     _ = try await session.execute(.init(operation: .observe, bundleID: "com.rick.fixture", windowID: 17))
     return session
@@ -93,7 +96,7 @@ private func observedSession(driver: FakeDesktop,
     let session = try await observedSession(driver: driver, approve: { _ in approvals += 1; return true })
     _ = try await session.execute(.init(operation: .observe, bundleID: "com.rick.fixture", windowID: 17))
     #expect(approvals == 1)
-    let denied = DesktopSession(driver: driver, isEnabled: { true }, approve: { _ in false })
+    let denied = DesktopSession(driver: driver, consent: consent { _ in false }, maxPixels: .max)
     _ = try await denied.execute(.init(operation: .windows))
     do {
         _ = try await denied.execute(.init(operation: .observe, bundleID: "com.rick.fixture", windowID: 17))
@@ -150,7 +153,7 @@ private func observedSession(driver: FakeDesktop,
 
 @Test @MainActor func localPlannerBindsOnlyToItsObservedSnapshotAndRequiresObservationFirst() async throws {
     let driver = FakeDesktop()
-    let session = DesktopSession(driver: driver, isEnabled: { true }, approve: { _ in true })
+    let session = DesktopSession(driver: driver, consent: consent(), maxPixels: .max)
     _ = try await session.execute(.init(operation: .windows))
     let first = try session.bindDecision(.init(operation: .typeText, bundleID: "com.rick.fixture", text: "hello"), to: nil)
     #expect(first.operation == .observe)
@@ -194,17 +197,10 @@ private func observedSession(driver: FakeDesktop,
     #expect(driver.performed == [.typeText])
 }
 
-@Test @MainActor func desktopRevocationAndFinishPreventFurtherInput() async throws {
+@Test @MainActor func desktopFinishPreventsFurtherInput() async throws {
     let driver = FakeDesktop()
-    let state = EnableState()
-    let session = DesktopSession(driver: driver, isEnabled: { state.enabled }, approve: { _ in true })
+    let session = DesktopSession(driver: driver, consent: consent(), maxPixels: .max)
     _ = try await session.execute(.init(operation: .windows))
-    state.enabled = false
-    do {
-        _ = try await session.execute(.init(operation: .launch, bundleID: "com.rick.fixture"))
-        Issue.record("Disabled session must fail")
-    } catch { #expect(driver.launched.isEmpty) }
-    state.enabled = true
     session.finish()
     #expect(driver.finished)
     do {
@@ -217,19 +213,26 @@ private struct RepeatingDecider: DesktopDeciding {
     func decide(request: ModelRequest, observation: Prompt, history: [String], screenMetadata: String?) async throws -> DesktopDecision {
         .action(.init(operation: .windows))
     }
+    func verify(request: ModelRequest, claim: String, observation: Prompt, screenMetadata: String?) async throws -> CompletionVerdict {
+        CompletionVerdict(satisfied: true, evidence: "")
+    }
 }
 
 private struct FixtureDecider: DesktopDeciding {
+    let inner = ModelDesktopDecider(backend: .apple)
     func decide(request: ModelRequest, observation: Prompt, history: [String], screenMetadata: String?) async throws -> DesktopDecision {
-        let decision = try await AppleDesktopDecider().decide(request: request, observation: observation, history: history, screenMetadata: screenMetadata)
+        let decision = try await inner.decide(request: request, observation: observation, history: history, screenMetadata: screenMetadata)
         print("Fixture decision: \(decision)")
         return decision
+    }
+    func verify(request: ModelRequest, claim: String, observation: Prompt, screenMetadata: String?) async throws -> CompletionVerdict {
+        try await inner.verify(request: request, claim: claim, observation: observation, screenMetadata: screenMetadata)
     }
 }
 
 @Test @MainActor func desktopAgentStopsAtItsStepBudget() async throws {
     let driver = FakeDesktop()
-    let session = DesktopSession(driver: driver, isEnabled: { true }, approve: { _ in true })
+    let session = DesktopSession(driver: driver, consent: consent(), maxPixels: .max)
     var failed = false
     do {
         for try await _ in LocalDesktopAgent(session: session, decider: RepeatingDecider())
@@ -310,10 +313,10 @@ private struct FixtureDecider: DesktopDeciding {
     let fixture = try await NSWorkspace.shared.openApplication(at: URL(fileURLWithPath: "/tmp/RickDesktopFixture.app"), configuration: .init())
     defer { fixture.terminate() }
     try await Task.sleep(for: .milliseconds(400))
-    let session = DesktopSession(driver: MacDesktopDriver(stop: {}), isEnabled: { true }, approve: { summary in
+    let session = DesktopSession(driver: MacDesktopDriver(stop: {}), consent: consent { summary in
         // No app except this disposable fixture can be approved by this test.
-        summary.hasPrefix("Allow Rick to see and control com.rick.desktop-fixture for")
-    }, trace: ToolTrace())
+        summary.hasPrefix("Allow Rick to control com.rick.desktop-fixture for this task?")
+    }, trace: ToolTrace(), maxPixels: ImageBudget.maxPixels(contextSize: 16_384))
     defer { session.finish() }
     var answer = ""
     for try await event in LocalDesktopAgent(session: session, decider: FixtureDecider()).stream(ModelRequest(
@@ -334,10 +337,167 @@ private struct FixtureDecider: DesktopDeciding {
     let perception = try await LanguageModelSession(instructions: "Describe the attached image. What is its solid background color? Answer directly.")
         .respond(to: prompt, options: GenerationOptions(maximumResponseTokens: 128))
     #expect(perception.content.localizedCaseInsensitiveContains("blue"), "Perception returned: \(perception.content)")
-    let decision = try await AppleDesktopDecider().decide(
+    let decision = try await ModelDesktopDecider(backend: .apple).decide(
         request: ModelRequest(messages: [.user("Look at the screenshot provided in the latest observation and tell me its solid background color. Answer directly without using any apps or clicking.")]),
         observation: prompt, history: [], screenMetadata: session.screenMetadata)
     #expect(decision.complete)
     #expect(decision.message.localizedCaseInsensitiveContains("blue"))
     #expect(driver.performed.isEmpty)
+}
+
+// MARK: - Set of Marks
+
+private func element(_ role: String, _ label: String, _ frame: CGRect, ref: String = "0.0~aaaa") -> DesktopElement {
+    DesktopElement(ref: ref, role: role, label: label, frame: frame)
+}
+
+private func ocr(_ text: String, _ rect: CGRect) -> DesktopText {
+    DesktopText(text: text, x: Int(rect.midX), y: Int(rect.midY), rect: rect)
+}
+
+@Test func marksComeFromElementsFirstThenUncoveredTextInReadingOrder() {
+    // A window at a negative origin, shown at half size.
+    let frame = CGRect(x: -1000, y: 200, width: 800, height: 600)
+    let size = CGSize(width: 400, height: 300)
+    let marks = SetOfMarks.build(
+        elements: [element("AXButton", "Save", CGRect(x: -900, y: 500, width: 100, height: 40)),
+                   element("AXTextField", "Name", CGRect(x: -900, y: 300, width: 200, height: 40)),
+                   element("AXGroup", "Everything", frame)],
+        texts: [ocr("Save", CGRect(x: 50, y: 150, width: 50, height: 20)),
+                ocr("Footer note", CGRect(x: 20, y: 270, width: 120, height: 14))],
+        captureFrame: frame, imageSize: size, maxMarks: 20)
+    #expect(marks.map(\.label) == ["Name", "Save", "Footer note"], "full-window group is dropped, covered OCR 'Save' is not duplicated")
+    #expect(marks.map(\.id) == [1, 2, 3])
+    #expect(marks[0].kind == "textfield" && marks[0].ref == "0.0~aaaa")
+    #expect(marks[2].kind == "text" && marks[2].ref == nil)
+    #expect(marks[1].rect == CGRect(x: 50, y: 150, width: 50, height: 20))
+}
+
+@Test func markNumbersMapToImagePixelsAndScreenPointsOnAnyDisplay() throws {
+    let frame = CGRect(x: -1600, y: -300, width: 1600, height: 1200)
+    let size = CGSize(width: 800, height: 600)
+    let marks = SetOfMarks.build(elements: [element("AXButton", "OK", CGRect(x: -800, y: 300, width: 200, height: 100))],
+                                 texts: [], captureFrame: frame, imageSize: size, maxMarks: 10)
+    let mark = try #require(marks.first)
+    #expect(mark.center == CGPoint(x: 450, y: 325))
+    let point = SetOfMarks.screenPoint(of: mark, captureFrame: frame, imageSize: size)
+    #expect(point == CGPoint(x: -700, y: 350))
+    let args = try DesktopSession.resolveMarks(.init(operation: .drag, bundleID: "b", mark: 1, endMark: 1), marks: marks)
+    #expect(args.x == 450 && args.y == 325 && args.endX == 450 && args.endY == 325)
+    let coordinates = DesktopCoordinates(frame: frame, width: 800, height: 600)
+    #expect(try coordinates.point(x: args.x, y: args.y) == point)
+    #expect(throws: ChatError.self) { try DesktopSession.resolveMarks(.init(operation: .click, bundleID: "b", mark: 9), marks: marks) }
+    #expect(try DesktopSession.resolveMarks(.init(operation: .click, bundleID: "b", x: 5, y: 6), marks: marks).x == 5)
+}
+
+@Test func marksAreCappedAndRenderingKeepsTheImageSize() throws {
+    let frame = CGRect(x: 0, y: 0, width: 1000, height: 1000)
+    let many = (0..<200).map { element("AXButton", "B\($0)", CGRect(x: CGFloat($0 % 20) * 50, y: CGFloat($0 / 20) * 50, width: 40, height: 40)) }
+    let marks = SetOfMarks.build(elements: many, texts: [], captureFrame: frame, imageSize: frame.size, maxMarks: 30)
+    #expect(marks.count == 30)
+    let context = try #require(CGContext(data: nil, width: 300, height: 200, bitsPerComponent: 8, bytesPerRow: 0,
+        space: CGColorSpaceCreateDeviceRGB(), bitmapInfo: CGImageAlphaInfo.premultipliedLast.rawValue))
+    let blank = try #require(context.makeImage())
+    let drawn = SetOfMarks.render(blank, marks: [Mark(id: 1, rect: CGRect(x: 20, y: 20, width: 100, height: 40), label: "x", kind: "button", ref: nil)])
+    #expect(drawn.width == 300 && drawn.height == 200)
+    #expect(drawn.dataProvider?.data != blank.dataProvider?.data)
+    #expect(SetOfMarks.render(blank, marks: []).width == 300)
+}
+
+@Test func screenshotsScaleToTheModelBudgetWithoutUpscaling() throws {
+    #expect(ImageBudget.maxPixels(contextSize: 16_384) > ImageBudget.maxPixels(contextSize: 4_096))
+    #expect(ImageBudget.maxPixels(contextSize: 0) > 0)
+    let fitted = ImageBudget.fit(width: 5_760, height: 3_240, maxPixels: 800_000)
+    #expect(fitted.width * fitted.height <= 800_000)
+    #expect(abs(Double(fitted.width) / Double(fitted.height) - 16.0 / 9.0) < 0.01)
+    #expect(ImageBudget.fit(width: 400, height: 300, maxPixels: 800_000) == (400, 300))
+    let context = try #require(CGContext(data: nil, width: 2_000, height: 1_000, bitsPerComponent: 8, bytesPerRow: 0,
+        space: CGColorSpaceCreateDeviceRGB(), bitmapInfo: CGImageAlphaInfo.premultipliedLast.rawValue))
+    let image = try #require(context.makeImage())
+    let small = ImageBudget.downscale(image, maxPixels: 200_000)
+    #expect(small.width * small.height <= 200_000 && small.width == small.height * 2)
+    #expect(ImageBudget.downscale(image, maxPixels: .max).width == 2_000)
+}
+
+// MARK: - Vision path selection
+
+@Test func visualPathUsesOneCallOnlyForVisionModelsThatAreNotTheAppleSystemModel() {
+    #expect(VisualPath.select(declaresVision: true, isAppleSystem: false, appleCanObserve: true) == .single)
+    #expect(VisualPath.select(declaresVision: true, isAppleSystem: false, appleCanObserve: false) == .single)
+    #expect(VisualPath.select(declaresVision: false, isAppleSystem: false, appleCanObserve: true) == .observerThenPlanner)
+    #expect(VisualPath.select(declaresVision: true, isAppleSystem: true, appleCanObserve: true) == .observerThenPlanner)
+    #expect(VisualPath.select(declaresVision: false, isAppleSystem: false, appleCanObserve: false) == nil)
+    #expect(VisualPath.select(declaresVision: true, isAppleSystem: true, appleCanObserve: false) == nil)
+}
+
+// MARK: - Visual verification and the completion check
+
+@Test func visualVerifierComparesScreensBeforeAndAfter() {
+    let before = VisualSnapshot(texts: ["Compose", "Inbox"], windows: [1])
+    let changed = VisualSnapshot(texts: ["Compose", "Inbox", "To:"], windows: [1, 2])
+    let same = before
+    let click = DesktopArguments(operation: .click, bundleID: "b")
+    #expect(VisualVerifier.check(click, before: before, after: changed)?.ok == true)
+    #expect(VisualVerifier.check(click, before: before, after: changed)?.text.contains("a window appeared") == true)
+    #expect(VisualVerifier.check(click, before: before, after: same)?.ok == false)
+    let typing = DesktopArguments(operation: .typeText, bundleID: "b", text: "Hello there")
+    #expect(VisualVerifier.check(typing, before: before, after: VisualSnapshot(texts: ["Hellothere body"], windows: [1]))?.ok == true)
+    #expect(VisualVerifier.check(typing, before: before, after: same)?.ok == false)
+    #expect(VisualVerifier.check(.init(operation: .wait, bundleID: "b"), before: before, after: same) == nil)
+}
+
+private final class ScriptedDecider: DesktopDeciding, @unchecked Sendable {
+    private let lock = NSLock()
+    private var decisions: [DesktopDecision]
+    private var verdicts: [CompletionVerdict]
+    private(set) var histories: [[String]] = []
+    private(set) var verifyCalls = 0
+    init(_ decisions: [DesktopDecision], verdicts: [CompletionVerdict] = []) { self.decisions = decisions; self.verdicts = verdicts }
+    func decide(request: ModelRequest, observation: Prompt, history: [String], screenMetadata: String?) async throws -> DesktopDecision {
+        lock.withLock { histories.append(history); return decisions.isEmpty ? .reply("out of script") : decisions.removeFirst() }
+    }
+    func verify(request: ModelRequest, claim: String, observation: Prompt, screenMetadata: String?) async throws -> CompletionVerdict {
+        lock.withLock { verifyCalls += 1; return verdicts.isEmpty ? CompletionVerdict(satisfied: true, evidence: "") : verdicts.removeFirst() }
+    }
+}
+
+@MainActor
+private func agentAnswer(_ decider: ScriptedDecider) async throws -> (String, FakeDesktop) {
+    let driver = FakeDesktop()
+    let session = DesktopSession(driver: driver, consent: consent(), maxPixels: .max)
+    var answer = ""
+    for try await event in LocalDesktopAgent(session: session, decider: decider).stream(ModelRequest(messages: [.user("Click it")])) {
+        if case .textSnapshot(let text) = event { answer = text }
+    }
+    return (answer, driver)
+}
+
+private let observeFixture = DesktopDecision.action(.init(operation: .observe, bundleID: "com.rick.fixture"))
+private let clickFixture = DesktopDecision.action(.init(operation: .click, bundleID: "com.rick.fixture", x: 20, y: 20))
+
+@Test @MainActor func failedVerificationFeedsIntoTheNextDecision() async throws {
+    let decider = ScriptedDecider([observeFixture, clickFixture, .reply("Clicked")])
+    let (answer, driver) = try await agentAnswer(decider)
+    #expect(driver.performed == [.click])
+    #expect(answer == "Clicked")
+    // The fake screen never changes, so the click cannot be verified, and the planner is told.
+    #expect(decider.histories[2].contains { $0.contains("NOT verified") })
+}
+
+@Test @MainActor func aClaimIsCheckedBeforeSuccessIsReported() async throws {
+    let rejecting = ScriptedDecider([observeFixture, clickFixture, .reply("Done"), .reply("Really done"), .reply("Surely done")],
+                                    verdicts: Array(repeating: CompletionVerdict(satisfied: false, evidence: "The dialog is still open."), count: 3))
+    let (answer, _) = try await agentAnswer(rejecting)
+    #expect(answer.hasPrefix("I could not confirm this finished."))
+    #expect(answer.contains("The dialog is still open."))
+    #expect(rejecting.verifyCalls == 3)
+    #expect(rejecting.histories.last?.contains { $0.contains("Completion check rejected") } == true)
+
+    let recovering = ScriptedDecider([observeFixture, clickFixture, .reply("Done"), .reply("Done for real")],
+                                     verdicts: [CompletionVerdict(satisfied: false, evidence: "Not yet."), CompletionVerdict(satisfied: true, evidence: "Visible.")])
+    #expect(try await agentAnswer(recovering).0 == "Done for real")
+
+    let reading = ScriptedDecider([observeFixture, .reply("The window is blue")])
+    #expect(try await agentAnswer(reading).0 == "The window is blue")
+    #expect(reading.verifyCalls == 0, "answering from the screen needs no proof")
 }
