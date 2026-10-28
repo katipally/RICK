@@ -8,6 +8,7 @@ public struct ChatEngine: Sendable {
     private let model: any ChatModel
     private let trace: ToolTrace
     private let received = OSAllocatedUnfairLock(initialState: (text: "", thinking: ""))
+    private let running = OSAllocatedUnfairLock<Task<Void, Never>?>(initialState: nil)
     /// The newest snapshot the model produced, delivered or not. It stays readable after
     /// the consumer cancels, when undelivered events are gone.
     public var latestText: String { received.withLock { $0.text } }
@@ -15,6 +16,26 @@ public struct ChatEngine: Sendable {
     public init(model: any ChatModel = FoundationChatModel(), trace: ToolTrace = ToolTrace()) {
         self.model = model; self.trace = trace
     }
+    /// Cancels the run and waits until the model's work has unwound. Returns false when `timeout` passes first,
+    /// so a stuck tool cannot hold the caller forever.
+    public func stop(timeout: Duration) async -> Bool {
+        guard let task = running.withLock({ $0 }) else { return true }
+        task.cancel()
+        return await withCheckedContinuation { continuation in
+            let resumed = OSAllocatedUnfairLock(initialState: false)
+            let resume: @Sendable (Bool) -> Void = { value in
+                if resumed.withLock({ defer { $0 = true }; return !$0 }) { continuation.resume(returning: value) }
+            }
+            let timer = Task { try? await Task.sleep(for: timeout); resume(false) }
+            Task { [model] in
+                await task.value
+                await model.finished()
+                timer.cancel()
+                resume(true)
+            }
+        }
+    }
+
     public func run(_ request: ModelRequest) -> AsyncStream<AgentEvent> {
         AsyncStream { continuation in
             let coalescer = SnapshotCoalescer(interval: .milliseconds(50)) { continuation.yield(.textSnapshot($0)) }
@@ -62,6 +83,7 @@ public struct ChatEngine: Sendable {
                 trace.attach(nil)
                 continuation.finish()
             }
+            running.withLock { $0 = task }
             continuation.onTermination = { _ in task.cancel() }
         }
     }

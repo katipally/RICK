@@ -26,6 +26,11 @@ public enum ModelStreamEvent: Sendable, Equatable {
 }
 public protocol ChatModel: Sendable {
     func stream(_ request: ModelRequest) -> AsyncThrowingStream<ModelStreamEvent, Error>
+    /// Returns once the work behind `stream` has unwound, which can lag a consumer that cancelled.
+    func finished() async
+}
+public extension ChatModel {
+    func finished() async {}
 }
 public enum ChatError: Error, LocalizedError, Equatable {
     case unavailable(String)

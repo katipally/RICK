@@ -1,5 +1,6 @@
 import Foundation
 import FoundationModels
+import os
 import Testing
 @testable import RChat
 
@@ -173,4 +174,57 @@ struct WaitingModel: ChatModel {
         try? await Task.sleep(for: .milliseconds(5))
     }
     #expect(await probe.cancelled)
+}
+
+/// Its stream ends as soon as the consumer cancels, but the work behind it keeps going for `duration`.
+struct LingeringModel: ChatModel {
+    let started: AsyncStream<Void>.Continuation
+    let unwound: OSAllocatedUnfairLock<Bool>
+    let duration: Duration
+    private let work = OSAllocatedUnfairLock<Task<Void, Never>?>(initialState: nil)
+    init(started: AsyncStream<Void>.Continuation, unwound: OSAllocatedUnfairLock<Bool>, duration: Duration) {
+        self.started = started; self.unwound = unwound; self.duration = duration
+    }
+    func stream(_ request: ModelRequest) -> AsyncThrowingStream<ModelStreamEvent, Error> {
+        AsyncThrowingStream { continuation in
+            let task = Task {
+                continuation.yield(.textSnapshot("partial"))
+                started.yield(())
+                try? await Task.sleep(for: .seconds(30))
+                await Task { try? await Task.sleep(for: duration) }.value
+                unwound.withLock { $0 = true }
+                continuation.finish()
+            }
+            work.withLock { $0 = task }
+            continuation.onTermination = { _ in task.cancel() }
+        }
+    }
+    func finished() async { await work.withLock { $0 }?.value }
+}
+
+private func runUntilStarted(_ engine: ChatEngine, _ started: AsyncStream<Void>) async {
+    let reader = Task { for await _ in engine.run(ModelRequest(messages: [.user("Hi")])) {} }
+    for await _ in started { break }
+    reader.cancel()
+    await reader.value
+}
+
+@Test(.timeLimit(.minutes(1))) func stopWaitsForTheModelWorkToUnwind() async {
+    let (started, continuation) = AsyncStream<Void>.makeStream()
+    let unwound = OSAllocatedUnfairLock(initialState: false)
+    let engine = ChatEngine(model: LingeringModel(started: continuation, unwound: unwound, duration: .milliseconds(300)))
+    await runUntilStarted(engine, started)
+    #expect(unwound.withLock { $0 } == false)
+    #expect(await engine.stop(timeout: .seconds(10)))
+    #expect(unwound.withLock { $0 })
+}
+
+@Test(.timeLimit(.minutes(1))) func stopGivesUpOnWorkThatNeverUnwinds() async {
+    let (started, continuation) = AsyncStream<Void>.makeStream()
+    let unwound = OSAllocatedUnfairLock(initialState: false)
+    let engine = ChatEngine(model: LingeringModel(started: continuation, unwound: unwound, duration: .seconds(3)))
+    await runUntilStarted(engine, started)
+    let begin = ContinuousClock.now
+    #expect(await engine.stop(timeout: .milliseconds(150)) == false)
+    #expect(ContinuousClock.now - begin < .seconds(2))
 }

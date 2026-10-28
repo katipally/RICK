@@ -2,6 +2,7 @@ import AppKit
 import FoundationModels
 import Observation
 import RChat
+import RHome
 import RStore
 import RTools
 import UniformTypeIdentifiers
@@ -236,6 +237,10 @@ final class ChatStore {
                 if !userPersisted { input = draft; attachments = pendingAttachments }
             }
             preparing?.cancel()
+            // Stop returns from the stream before the model or a tool has unwound; a new turn must not overlap it.
+            if let engine, !(await engine.stop(timeout: .seconds(5))) {
+                RickLog.error("The model was still running 5 seconds after the response ended; continuing without it.")
+            }
             computer?.finish()
             if activated { await core.finishModel() }
             // Stop cancels this task, so cancellation is read once, here.
