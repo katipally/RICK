@@ -23,15 +23,17 @@ Example name: `2027-01-15_1330_trip-to-lisbon__AAAAAAAA-0000-0000-0000-000000000
 
 ## Format
 
-UTF-8, one JSON object per line, keys sorted, no pretty-printing. Timestamps are ISO 8601 with the local time zone offset.
+UTF-8, one JSON object per line, keys sorted, no pretty-printing. Newlines, tabs, NUL and the Unicode line separators (U+2028, U+2029, U+0085) inside text are escaped, so splitting the file on any kind of line break gives exactly one object per line. Timestamps are ISO 8601 with the local time zone offset.
 
 Line 1 is the header:
 
 ```json
-{"created_at":"2027-01-15T13:30:00+05:30","id":"AAAAAAAA-0000-0000-0000-000000000001","message_count":2,"title":"Trip to Lisbon","type":"chat","updated_at":"2027-01-15T13:30:02+05:30","version":1}
+{"created_at":"2027-01-15T13:30:00+05:30","fingerprint":"2:96:1632","id":"AAAAAAAA-0000-0000-0000-000000000001","message_count":2,"title":"Trip to Lisbon","type":"chat","updated_at":"2027-01-15T13:30:02+05:30","version":2}
 ```
 
 `title` is the name History shows. `updated_at` is the chat's last activity. `message_count` is the number of message lines that follow.
+
+`fingerprint` is `count:size:signature`, computed by the database over the chat's active messages: how many there are, the total length of their stored content, and a sum that weighs each message's length and status by its position. It changes whenever a message is added, removed, reordered, changes status, or changes length, so Rick can tell a file is stale from this one line. It is not a hash of the text and you can ignore it. `version` is the file layout; a file with an older version is rewritten once.
 
 Then one line per active message, in order. Messages replaced by a retry are not listed.
 
@@ -56,7 +58,7 @@ Image bytes are never written to history files.
 
 ## When files change
 
-Every database write that changes a chat updates that chat's file only: a new message, a finished reply, a rename, a delete, a retry, and the one-time move of images out of the database. A reply that is still streaming is written at most once every 2 seconds, and its final state is always written. Writes happen in the background, never block a send, and cost time proportional to the messages in that chat. Rick also flushes pending writes when it quits.
+Every database write that changes a chat updates that chat's file only: a new message, a finished reply, a rename, a delete, a retry, and the one-time move of images out of the database. A reply that is still streaming is written at most once every 2 seconds, and its final state is always written. Writes happen in the background, never block a send, and cost time proportional to the messages in that chat. Rick also flushes pending writes when it quits, waiting at most 3 seconds so a stuck disk can never keep the app from closing.
 
 Each write goes to a hidden temp file in the same folder and is renamed over the old file, so a crash leaves either the old file or the new one, never half of one.
 
@@ -64,13 +66,14 @@ Each write goes to a hidden temp file in the same folder and is renamed over the
 
 On every launch, in the background, Rick compares the folder with the database:
 
-- A chat with no file, or whose file header differs from the database, is rewritten. This is also how the first launch after upgrading fills the folder with your existing chats.
+- A chat with no file, or whose file header (version and fingerprint included) differs from the database, is rewritten, so a change to a message is noticed even when the title, count and times are unchanged. This is also how the first launch after upgrading fills the folder with your existing chats.
 - A file whose chat no longer exists, or has no active messages, is deleted.
 - Two files for one chat (for example after a crash during a rename) collapse to one.
-- Files that are not named like the pattern above are never touched. Rick logs their names once per launch in `logs/rick.log`. Hidden files and temp files are ignored.
+- Only regular files named exactly like the pattern above (ASCII date, lowercase slug, uppercase UUID, `.jsonl`) are ever deleted, and only when their chat is gone. Anything else, including symlinks and folders, even ones named like the pattern, is never touched. Rick logs their names once per launch in `logs/rick.log`. Hidden files and temp files are ignored.
+- If the database cannot be read during this check, nothing is rewritten or deleted.
 
 After the image move, every file is rewritten once, because image blocks change from `inline` to `path`.
 
-This is safe to repeat: a folder that is already right costs one directory listing and one header read per chat, and writes nothing.
+This is safe to repeat: a folder that is already right writes nothing. With F files, S chats and M active messages, the check costs one directory listing (O(F)), one header-line read per chat (O(S)), and one SQL aggregate over the messages (a single scan of M rows inside SQLite that decodes nothing). No file is read in full.
 
 There is no setting for any of this.
