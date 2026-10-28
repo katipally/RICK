@@ -25,7 +25,7 @@ struct NotchView: View {
     /// A request arrived while the notch is closed: it pulses and shows a badge instead of opening over the user's work.
     private var needsAttention: Bool { vm.state == .closed && awaitingApproval }
     private var trayMode: NotchTrayMode {
-        if vm.selectedTab == .home, awaitingApproval { return .awaitingApproval }
+        if awaitingApproval { return .awaitingApproval }
         if vm.selectedTab == .home, homeScrolledUp { return .backToLatest }
         if chat?.phase == .responding { return .stop }
         if vm.selectedTab == .home { return .composer }
@@ -40,7 +40,7 @@ struct NotchView: View {
                     guard let id = historyOpenSegmentID else { return }
                     chat.continueConversation(segmentID: id)
                     vm.selectedTab = .home
-                }, onBackToLatest: { homeScrolledUp = false; latestTick += 1 })
+                }, onBackToLatest: { vm.selectedTab = .home; homeScrolledUp = false; latestTick += 1 })
                 .frame(width: min(size.width - 24, 380))
                 .offset(y: size.height + NotchMetrics.trayGap)
                 .transition(.move(edge: .top).combined(with: .opacity))
@@ -150,6 +150,7 @@ struct NotchView: View {
                 .fill(needsAttention ? Color.rickWarning : .white.opacity(hovering ? 0.85 : 0.6))
                 .frame(width: 28, height: 2)
                 .frame(width: size.width, height: size.height)
+                .background(Capsule().hitSurface())
                 .glassEffect(.regular, in: .capsule)
                 .contentShape(Capsule())
         }

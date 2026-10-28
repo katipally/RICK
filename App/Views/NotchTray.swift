@@ -38,8 +38,7 @@ struct NotchTray: View {
             case .stop: stopPill
             case .awaitingApproval: approvalPill
             case .continueChat:
-                actionPill(icon: "arrow.uturn.left", label: "Continue",
-                           action: onContinue)
+                actionPill(icon: "arrow.uturn.left", label: "Continue", action: onContinue)
             case .backToLatest: latestPill
             case .hidden: EmptyView()
             }
@@ -196,12 +195,11 @@ struct NotchTray: View {
             }
             .trayGlass()
         } else {
-            actionPill(icon: "arrow.down", label: "Latest", cancelShortcut: false, action: onBackToLatest)
+            actionPill(icon: "arrow.down", label: "Latest", action: onBackToLatest)
         }
     }
 
-    private func actionPill(icon: String, label: String, cancelShortcut: Bool = true,
-                            action: @escaping () -> Void) -> some View {
+    private func actionPill(icon: String, label: String, action: @escaping () -> Void) -> some View {
         Button(action: action) {
             HStack(spacing: 6) {
                 Image(systemName: icon)
@@ -217,7 +215,6 @@ struct NotchTray: View {
         }
         .buttonStyle(.plain)
         .pointerStyle(.link)
-        .keyboardShortcut(cancelShortcut ? .cancelAction : nil)
         .accessibilityLabel(label)
     }
 }
