@@ -55,8 +55,10 @@ public struct AttachmentStore: Sendable {
 
     /// One-time move of base64 images in saved messages into files. Safe to interrupt and to rerun: a file is written and
     /// verified before its message changes, and each message changes in one transaction. Returns how many messages moved.
+    /// Does nothing on the legacy fallback database, which Rick promised to leave untouched.
     @discardableResult
     public func moveInlineImages(from database: RickDatabase) async throws -> Int {
+        guard !database.isLegacyFallback else { return 0 }
         let ids = try await database.reader.read { db in
             try String.fetchAll(db, sql: #"SELECT id FROM message WHERE content_json LIKE '%"base64Data":"_%'"#)
         }
@@ -65,12 +67,9 @@ public struct AttachmentStore: Sendable {
             do { if try await moveInlineImages(in: id, database: database) { moved += 1 } }
             catch { RickLog.error("Could not move images of message \(id) out of the database: \(error.localizedDescription)") }
         }
-        if moved > 0 {
-            // Deleting base64 frees pages inside the file; only a rebuild returns them to the disk.
-            do { try await database.writer.barrierWriteWithoutTransaction { try $0.execute(sql: "VACUUM") } }
-            catch { RickLog.error("Could not compact the database after moving images: \(error.localizedDescription)") }
-            RickLog.info("Moved images of \(moved) messages to \(directory.path)")
-        }
+        // No VACUUM: it holds the only writer for the whole rebuild, so the first send would wait behind it on a large
+        // database. The freed pages are reused by later writes instead of returned to the disk.
+        if moved > 0 { RickLog.info("Moved images of \(moved) messages to \(directory.path)") }
         return moved
     }
 

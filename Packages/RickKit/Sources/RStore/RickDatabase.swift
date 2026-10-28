@@ -5,8 +5,11 @@ import RHome
 public final class RickDatabase: Sendable {
     public let writer: any DatabaseWriter
     public var reader: any DatabaseReader { writer }
+    /// True for the old `Application Support/Rick` database used when copying into `~/.rick` failed. Rick does not own it.
+    public let isLegacyFallback: Bool
     private init(writer: any DatabaseWriter, keepsSettingTable: Bool = false) throws {
         self.writer = writer
+        isLegacyFallback = keepsSettingTable
         try Self.migrator(keepsSettingTable: keepsSettingTable).migrate(writer)
     }
     /// `keepsSettingTable` leaves the legacy `setting` table in place for a database Rick does not own.
