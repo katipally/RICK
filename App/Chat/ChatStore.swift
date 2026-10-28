@@ -44,7 +44,6 @@ struct Attachment: Identifiable, Equatable {
     let filename: String
     var image: ImageSource?
     var text: String?
-    var isImage: Bool { image != nil }
 }
 
 @MainActor @Observable
@@ -64,7 +63,6 @@ final class ChatStore {
     @ObservationIgnored private var transcript: [NeutralMessage] = []
     @ObservationIgnored private var pendingSave: Task<Void, Never>?
     private(set) var activeSegmentID: String?
-    private var lastActivity = Date.distantPast
     private var lastPrompt: [ContentBlock]?
     private static let appleSkillTokens = 2_000
 
@@ -128,7 +126,7 @@ final class ChatStore {
         attachments = []
         task = Task { [weak self] in
             guard let self else { return }
-            defer { self.core.approvals.cancelAll(); self.phase = .idle; self.task = nil; self.lastActivity = .now }
+            defer { self.core.approvals.cancelAll(); self.phase = .idle; self.task = nil }
             var live: (id: String, index: Int)?
             var engine: ChatEngine?
             var reply = Reply()
@@ -214,7 +212,7 @@ final class ChatStore {
                 tools += turn.tools
                 let model = FoundationChatModel(backend: activation.backend, tools: tools, trace: trace)
                 var lastCheckpoint = ContinuousClock.now
-                let running = ChatEngine(model: model, trace: trace)
+                let running = ChatEngine(model: model)
                 engine = running
                 for await event in running.run(request) {
                     var stepBoundary = false
@@ -328,7 +326,7 @@ final class ChatStore {
             lastPrompt = transcript.last(where: { $0.role == .user })?.content
             lastSkillName = nil
             errorText = nil
-            contextNotice = nil; input = ""; attachments = []; lastActivity = .now
+            contextNotice = nil; input = ""; attachments = []
             phase = .idle; task = nil
         }
     }

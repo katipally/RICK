@@ -18,23 +18,23 @@ struct ScriptedModel: ChatModel {
 
 @Test func snapshotsReplaceRatherThanDuplicateText() async {
     let model = ScriptedModel(events: [.textSnapshot("Hel"), .textSnapshot("Hello"), .textSnapshot("Hello!"), .stop(.endTurn)])
-    var answer: NeutralMessage?
+    var reply = Reply()
     var completed = false
     for await event in ChatEngine(model: model).run(ModelRequest(messages: [.user("Hi")])) {
-        if case .assistantMessage(let message) = event { answer = message }
+        if case .textSnapshot(let text) = event { reply.apply(snapshot: text) }
         if case .completed = event { completed = true }
     }
-    #expect(answer?.plainText == "Hello!")
+    #expect(reply.text == "Hello!")
     #expect(completed)
 }
 
 @Test func snapshotCorrectionsArePreserved() async {
     let model = ScriptedModel(events: [.textSnapshot("A wrong word"), .textSnapshot("A corrected word"), .stop(.endTurn)])
-    var answer: String?
+    var reply = Reply()
     for await event in ChatEngine(model: model).run(ModelRequest(messages: [.user("Hi")])) {
-        if case .assistantMessage(let message) = event { answer = message.plainText }
+        if case .textSnapshot(let text) = event { reply.apply(snapshot: text) }
     }
-    #expect(answer == "A corrected word")
+    #expect(reply.text == "A corrected word")
 }
 
 @Test func unfinishedStreamReportsFailure() async {

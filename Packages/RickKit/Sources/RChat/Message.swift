@@ -28,8 +28,6 @@ public struct ImageSource: Sendable, Codable, Equatable {
         if file == nil { try values.encode(base64Data, forKey: .base64Data) }
         try values.encodeIfPresent(file, forKey: .file)
     }
-
-    public var dataURL: String { "data:\(mediaType);base64,\(base64Data)" }
 }
 
 /// Persisted conversation content. Thinking is retained for existing history.

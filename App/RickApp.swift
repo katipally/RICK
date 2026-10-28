@@ -55,10 +55,9 @@ final class AppDelegate: NSObject, NSApplicationDelegate, ObservableObject {
                 let history = database.isLegacyFallback ? nil : HistoryMirror(database: database, home: home)
                 let sessions = SessionManager(database: database, attachments: attachments, history: history)
                 Task.detached(priority: .utility) {
-                    var moved = 0
-                    do { moved = try await attachments.moveInlineImages(from: database) }
+                    do { try await attachments.moveInlineImages(from: database) }
                     catch { RickLog.error("Could not move saved images out of the database: \(error.localizedDescription)") }
-                    await history?.reconcile(force: moved > 0)
+                    await history?.reconcile()
                 }
                 core.onSessionGapChange = { minutes in Task { await sessions.setIdleGap(Double(minutes) * 60) } }
                 try await core.load()

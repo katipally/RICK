@@ -72,7 +72,7 @@ On every launch, in the background, Rick compares the folder with the database:
 - Only regular files named exactly like the pattern above (ASCII date, lowercase slug, uppercase UUID, `.jsonl`) are ever deleted, and only when their chat is gone. Anything else, including symlinks and folders, even ones named like the pattern, is never touched. Rick logs their names once per launch in `logs/rick.log`. Hidden files and temp files are ignored.
 - If the database cannot be read during this check, nothing is rewritten or deleted.
 
-After the image move, every file is rewritten once, because image blocks change from `inline` to `path`.
+After the image move, the files of chats whose images moved are rewritten once, because image blocks change from `inline` to `path` and that changes the fingerprint.
 
 This is safe to repeat: a folder that is already right writes nothing. With F files, S chats and M active messages, the check costs one directory listing (O(F)), one header-line read per chat (O(S)), and one SQL aggregate over the messages (a single scan of M rows inside SQLite that decodes nothing). No file is read in full.
 

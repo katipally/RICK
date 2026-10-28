@@ -160,8 +160,8 @@ public actor SessionManager {
 
     @discardableResult
     public func append(role: MessageRole, content: [ContentBlock], status: MessageRecord.Status,
-                runId: String? = nil, model: String? = nil, provider: String? = nil,
-                usage: Usage? = nil, kind: MessageRecord.Kind = .chat, now: Date = .now) async throws -> String {
+                model: String? = nil, provider: String? = nil,
+                kind: MessageRecord.Kind = .chat, now: Date = .now) async throws -> String {
         guard let segmentID else { throw ChatError.invalidRequest("no active segment") }
         let id = UUID().uuidString
         try await database.writer.write { [attachments] db in
@@ -176,8 +176,7 @@ public actor SessionManager {
                 id: id, segmentId: segmentID, seq: maxSeq + 1,
                 role: MessageRecord.Role(rawValue: role.rawValue) ?? .assistant,
                 status: status, contentJson: json,
-                runId: runId, model: model, provider: provider,
-                inputTokens: usage?.inputTokens, outputTokens: usage?.outputTokens, createdAt: now,
+                model: model, provider: provider, createdAt: now,
                 kind: kind
             )
             try record.insert(db)

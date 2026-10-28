@@ -6,7 +6,6 @@ public enum AgentEvent: Sendable {
     case thinkingSnapshot(String)
     case toolStep(ToolStepEvent)
     case contextTrimmed
-    case assistantMessage(NeutralMessage)
     case completed(StopReason)
     case failed(String)
 }

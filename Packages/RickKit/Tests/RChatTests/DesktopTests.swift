@@ -440,12 +440,10 @@ private func ocr(_ text: String, _ rect: CGRect) -> DesktopText {
                                  texts: [], captureFrame: frame, imageSize: size, maxMarks: 10)
     let mark = try #require(marks.first)
     #expect(mark.center == CGPoint(x: 450, y: 325))
-    let point = SetOfMarks.screenPoint(of: mark, captureFrame: frame, imageSize: size)
-    #expect(point == CGPoint(x: -700, y: 350))
     let args = try DesktopSession.resolveMarks(.init(operation: .drag, bundleID: "b", mark: 1, endMark: 1), marks: marks)
     #expect(args.x == 450 && args.y == 325 && args.endX == 450 && args.endY == 325)
     let coordinates = DesktopCoordinates(frame: frame, width: 800, height: 600)
-    #expect(try coordinates.point(x: args.x, y: args.y) == point)
+    #expect(try coordinates.point(x: args.x, y: args.y) == CGPoint(x: -700, y: 350))
     #expect(throws: ChatError.self) { try DesktopSession.resolveMarks(.init(operation: .click, bundleID: "b", mark: 9), marks: marks) }
     #expect(try DesktopSession.resolveMarks(.init(operation: .click, bundleID: "b", x: 5, y: 6), marks: marks).x == 5)
 }
