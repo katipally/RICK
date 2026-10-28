@@ -8,7 +8,7 @@ let package = Package(
     targets: [
         .target(name: "RHome"),
         .target(name: "RChat", dependencies: ["RHome"]),
-        .target(name: "RStore", dependencies: ["RHome", .product(name: "GRDB", package: "GRDB.swift")]),
+        .target(name: "RStore", dependencies: ["RHome", "RChat", .product(name: "GRDB", package: "GRDB.swift")]),
         .testTarget(name: "RHomeTests", dependencies: ["RHome"]),
         .testTarget(name: "RChatTests", dependencies: ["RChat", "RHome"]),
         .testTarget(name: "RStoreTests", dependencies: ["RStore", "RChat"])

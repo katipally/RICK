@@ -32,7 +32,8 @@ public enum LocalModelStatus: Sendable, Equatable {
 public struct AppleFoundationModel: ChatModel {
     public static let identifier = "apple.system.on-device"
     private let tools: [any Tool]
-    public init(tools: [any Tool] = []) { self.tools = tools }
+    private let trace: ToolTrace
+    public init(tools: [any Tool] = [], trace: ToolTrace = ToolTrace()) { self.tools = tools; self.trace = trace }
     public static var status: LocalModelStatus {
         switch SystemLanguageModel.default.availability {
         case .available: .available
@@ -51,6 +52,8 @@ public struct AppleFoundationModel: ChatModel {
 
     public func stream(_ request: ModelRequest) -> AsyncThrowingStream<ModelStreamEvent, Error> {
         AsyncThrowingStream { continuation in
+            // Steps ride the same stream as the text, so a step never overtakes the text before it.
+            trace.attach { continuation.yield(.toolStep($0)) }
             let task = Task {
                 var stage = "prepare the request"
                 do {
@@ -177,7 +180,7 @@ struct LocalTranscript {
             switch block {
             case .text(let text): return text.isEmpty ? nil : .text(.init(content: text))
             case .image(let source): return .attachment(.init(content: .image(.init(try image(source)))))
-            case .thinking: return nil
+            case .thinking, .tool, .failure: return nil
             }
         }
     }
@@ -186,7 +189,7 @@ struct LocalTranscript {
             switch block {
             case .text(let text): return Prompt(text)
             case .image(let source): return Prompt(FoundationModels.Attachment(try image(source)))
-            case .thinking: return nil
+            case .thinking, .tool, .failure: return nil
             }
         }
         guard !parts.isEmpty else { throw ChatError.invalidRequest("Enter a message or attach a file.") }

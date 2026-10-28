@@ -1,4 +1,5 @@
 import RChat
+import RStore
 import SwiftUI
 
 /// Full chat history: every past conversation (session segment) is one chat.

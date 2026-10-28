@@ -313,7 +313,7 @@ private struct FixtureDecider: DesktopDeciding {
     let session = DesktopSession(driver: MacDesktopDriver(stop: {}), isEnabled: { true }, approve: { summary in
         // No app except this disposable fixture can be approved by this test.
         summary.hasPrefix("Allow Rick to see and control com.rick.desktop-fixture for")
-    }, report: { print("Fixture agent: \($0)") })
+    }, trace: ToolTrace())
     defer { session.finish() }
     var answer = ""
     for try await event in LocalDesktopAgent(session: session, decider: FixtureDecider()).stream(ModelRequest(

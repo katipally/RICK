@@ -1,0 +1,56 @@
+import Foundation
+import os
+
+/// The single path every tool and desktop step reports through. Events reach the
+/// chat engine's stream, so they stay ordered with the model's text.
+public final class ToolTrace: Sendable {
+    private struct State {
+        var sink: (@Sendable (ToolStepEvent) -> Void)?
+        var started: [String: ContinuousClock.Instant] = [:]
+    }
+    private let state = OSAllocatedUnfairLock(initialState: State())
+
+    public init() {}
+
+    func attach(_ sink: (@Sendable (ToolStepEvent) -> Void)?) { state.withLock { $0.sink = sink } }
+
+    @discardableResult
+    public func begin(_ name: String, _ argument: String = "") -> String {
+        let id = UUID().uuidString
+        let sink = state.withLock { state in
+            state.started[id] = .now
+            return state.sink
+        }
+        sink?(.started(id: id, name: name, argument: Self.brief(argument)))
+        return id
+    }
+
+    public func end(_ id: String, _ status: ToolStep.Status = .done, _ result: String = "") {
+        let (sink, start) = state.withLock { ($0.sink, $0.started.removeValue(forKey: id)) }
+        let elapsed = start.map { ContinuousClock.now - $0 } ?? .zero
+        let seconds = Double(elapsed.components.seconds) + Double(elapsed.components.attoseconds) / 1e18
+        sink?(.finished(id: id, status: status, result: Self.brief(result), duration: seconds))
+    }
+
+    /// Runs `body` as one step. A declined action ends as denied, anything else thrown as failed.
+    public func run<T>(_ name: String, _ argument: String = "", summary: (T) -> String = { _ in "" },
+                       isolation: isolated (any Actor)? = #isolation,
+                       _ body: () async throws -> T) async throws -> T {
+        let id = begin(name, argument)
+        do {
+            let value = try await body()
+            end(id, .done, summary(value))
+            return value
+        } catch {
+            if case ChatError.declined = error { end(id, .denied, error.localizedDescription) }
+            else { end(id, .failed, error is CancellationError ? "Stopped" : error.localizedDescription) }
+            throw error
+        }
+    }
+
+    /// First line, bounded: a step row is a label, not a log.
+    static func brief(_ text: String) -> String {
+        let line = text.split(whereSeparator: \.isNewline).first.map(String.init)?.trimmingCharacters(in: .whitespaces) ?? ""
+        return line.count > 160 ? String(line.prefix(160)) + "…" : line
+    }
+}

@@ -157,7 +157,7 @@ struct NotchView: View {
                     chat.newSession()
                     vm.selectedTab = .home
                 }, openSegmentID: $historyOpenSegmentID)
-                    .disabled(chat.phase == .responding)
+                    .disabled(chat.phase != .idle)
             case .settings: SettingsView(core: core)
             }
         } else { ProgressView().controlSize(.small) }

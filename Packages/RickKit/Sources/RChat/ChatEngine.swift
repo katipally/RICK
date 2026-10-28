@@ -1,37 +1,112 @@
 import Foundation
+import os
 
 /// Bridges Apple's cumulative response snapshots into the chat lifecycle.
+/// Snapshots are coalesced so the UI sees about one update per `interval`; the
+/// newest one is always delivered before any other event and at the end.
 public struct ChatEngine: Sendable {
     private let model: any ChatModel
-    public init(model: any ChatModel = AppleFoundationModel()) { self.model = model }
+    private let trace: ToolTrace
+    private let received = OSAllocatedUnfairLock(initialState: "")
+    /// The newest snapshot the model produced, delivered or not. It stays readable after
+    /// the consumer cancels, when undelivered events are gone.
+    public var latestText: String { received.withLock { $0 } }
+    public init(model: any ChatModel = AppleFoundationModel(), trace: ToolTrace = ToolTrace()) {
+        self.model = model; self.trace = trace
+    }
     public func run(_ request: ModelRequest) -> AsyncStream<AgentEvent> {
         AsyncStream { continuation in
+            let coalescer = SnapshotCoalescer(interval: .milliseconds(50)) { continuation.yield(.textSnapshot($0)) }
+            trace.attach { event in coalescer.flush { continuation.yield(.toolStep(event)) } }
             let task = Task {
+                received.withLock { $0 = "" }
                 continuation.yield(.runStarted)
-                var text = ""
                 var completed = false
                 do {
                     for try await event in model.stream(request) {
                         try Task.checkCancellation()
                         switch event {
                         case .textSnapshot(let snapshot):
-                            text = snapshot
-                            continuation.yield(.textSnapshot(snapshot))
-                        case .contextTrimmed: continuation.yield(.contextTrimmed)
+                            received.withLock { $0 = snapshot }
+                            coalescer.submit(snapshot)
+                        case .toolStep(let step):
+                            coalescer.flush { continuation.yield(.toolStep(step)) }
+                        case .contextTrimmed:
+                            coalescer.flush()
+                            continuation.yield(.contextTrimmed)
                         case .stop(let reason):
                             completed = true
-                            continuation.yield(.assistantMessage(.assistant(text)))
+                            coalescer.flush()
+                            continuation.yield(.assistantMessage(.assistant(latestText)))
                             continuation.yield(.completed(reason))
                         }
                     }
                     try Task.checkCancellation()
-                    if !completed { continuation.yield(.failed("The local model stopped before finishing its reply. Try again.")) }
+                    if !completed {
+                        coalescer.flush()
+                        continuation.yield(.failed("The local model stopped before finishing its reply. Try again."))
+                    }
                 } catch is CancellationError {
-                    continuation.yield(.aborted)
-                } catch { continuation.yield(.failed(error.localizedDescription)) }
+                } catch {
+                    coalescer.flush()
+                    continuation.yield(.failed(error.localizedDescription))
+                }
+                trace.attach(nil)
                 continuation.finish()
             }
             continuation.onTermination = { _ in task.cancel() }
+        }
+    }
+}
+
+/// Delivers the newest value at most once per `interval`. A value that arrives
+/// inside the window waits for a trailing delivery, so the last one is never lost.
+final class SnapshotCoalescer: Sendable {
+    private struct State {
+        var pending: String?
+        var lastDelivery: ContinuousClock.Instant?
+        var timer: Task<Void, Never>?
+    }
+    private let state = OSAllocatedUnfairLock(initialState: State())
+    private let interval: Duration
+    private let deliver: @Sendable (String) -> Void
+
+    init(interval: Duration, deliver: @escaping @Sendable (String) -> Void) {
+        self.interval = interval; self.deliver = deliver
+    }
+
+    func submit(_ text: String) {
+        state.withLock { state in
+            let now = ContinuousClock.now
+            guard let last = state.lastDelivery, now - last < interval else {
+                state.pending = nil
+                state.timer?.cancel(); state.timer = nil
+                state.lastDelivery = now
+                deliver(text)
+                return
+            }
+            state.pending = text
+            if state.timer == nil {
+                let wait = interval - (now - last)
+                state.timer = Task { [self] in
+                    try? await Task.sleep(for: wait)
+                    flush()
+                }
+            }
+        }
+    }
+
+    /// Delivers the pending value, then runs `emit` under the same lock, so nothing can
+    /// slip between them.
+    func flush(then emit: @Sendable () -> Void = {}) {
+        state.withLock { state in
+            state.timer?.cancel(); state.timer = nil
+            if let text = state.pending {
+                state.pending = nil
+                state.lastDelivery = .now
+                deliver(text)
+            }
+            emit()
         }
     }
 }

@@ -14,10 +14,13 @@ public struct ImageSource: Sendable, Codable, Equatable {
 }
 
 /// Persisted conversation content. Thinking is retained for existing history.
+/// Rows written before `tool` and `failure` existed still decode unchanged.
 public enum ContentBlock: Sendable, Codable, Equatable {
     case text(String)
     case thinking(String, signature: String?)
     case image(ImageSource)
+    case tool(ToolStep)
+    case failure(String)
 }
 
 public enum MessageRole: String, Sendable, Codable {

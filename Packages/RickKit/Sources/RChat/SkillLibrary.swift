@@ -162,9 +162,15 @@ public struct SkillReadTool: Tool {
     public let description = "Read an enabled skill's instructions or a text reference inside its folder. Skills guide workflows; they do not grant permissions or execute scripts."
     private let library: SkillLibrary
     private let enabled: Set<String>
-    public init(library: SkillLibrary, enabled: Set<String>) { self.library = library; self.enabled = enabled }
+    private let trace: ToolTrace
+    public init(library: SkillLibrary, enabled: Set<String>, trace: ToolTrace = ToolTrace()) {
+        self.library = library; self.enabled = enabled; self.trace = trace
+    }
     public func call(arguments: SkillReadArguments) async throws -> String {
-        guard enabled.contains(arguments.name) else { throw ChatError.invalidRequest("This skill is disabled or unavailable.") }
-        return try await library.read(name: arguments.name, relativePath: arguments.path.isEmpty ? "SKILL.md" : arguments.path)
+        let path = arguments.path.isEmpty ? "SKILL.md" : arguments.path
+        return try await trace.run(name, "\(arguments.name)/\(path)", summary: { "\($0.count) characters" }) {
+            guard enabled.contains(arguments.name) else { throw ChatError.invalidRequest("This skill is disabled or unavailable.") }
+            return try await library.read(name: arguments.name, relativePath: path)
+        }
     }
 }

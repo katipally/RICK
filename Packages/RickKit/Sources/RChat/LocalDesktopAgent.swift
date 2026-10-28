@@ -104,14 +104,16 @@ public struct LocalDesktopAgent: ChatModel {
                     var screenMetadata: String?
                     var consecutiveErrors = 0
                     let started = ContinuousClock.now
-                    for _ in 0..<40 {
+                    for step in 0..<40 {
                         try Task.checkCancellation()
                         guard await session.canContinue else { throw ChatError.invalidRequest("Desktop task stopped or access was revoked.") }
                         guard ContinuousClock.now - started < .seconds(600) else {
                             throw ChatError.invalidRequest("Desktop task reached its ten-minute limit. Review progress before continuing.")
                         }
                         let binding = await session.binding
-                        let decision = try await decider.decide(request: request, observation: latest, history: history, screenMetadata: screenMetadata)
+                        let decision = try await session.trace.run("decide", "step \(step + 1)", summary: { $0.complete ? "Task complete" : $0.action.operation.rawValue }) {
+                            try await decider.decide(request: request, observation: latest, history: history, screenMetadata: screenMetadata)
+                        }
                         try Task.checkCancellation()
                         if decision.complete {
                             guard !decision.message.trimmingCharacters(in: .whitespacesAndNewlines).isEmpty else {

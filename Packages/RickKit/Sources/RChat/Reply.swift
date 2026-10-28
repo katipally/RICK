@@ -1,0 +1,113 @@
+import Foundation
+
+public struct ToolStep: Sendable, Codable, Equatable, Identifiable {
+    public enum Status: String, Sendable, Codable { case running, done, failed, denied }
+    public var id: String
+    public var name: String
+    public var argument: String
+    public var status: Status
+    public var result: String
+    public var duration: TimeInterval?
+
+    public init(id: String = UUID().uuidString, name: String, argument: String = "", status: Status = .running,
+                result: String = "", duration: TimeInterval? = nil) {
+        self.id = id; self.name = name; self.argument = argument
+        self.status = status; self.result = result; self.duration = duration
+    }
+}
+
+public enum ToolStepEvent: Sendable, Equatable {
+    case started(id: String, name: String, argument: String)
+    case finished(id: String, status: ToolStep.Status, result: String, duration: TimeInterval)
+}
+
+public enum ReplyPart: Sendable, Equatable {
+    case text(String)
+    case tool(ToolStep)
+}
+
+/// How a reply ended. `nil` on a `Reply` means it is still streaming.
+public enum ReplyEnd: Sendable, Equatable {
+    case complete, stopped, interrupted, cutOff
+    case failed(String)
+}
+
+/// An assistant reply as ordered text segments and tool steps. Model text arrives
+/// as cumulative snapshots; a tool step closes the text before it so later text
+/// lands after the step.
+public struct Reply: Sendable, Equatable {
+    public private(set) var parts: [ReplyPart] = []
+    public private(set) var end: ReplyEnd?
+    /// UTF-8 length of the newest snapshot, and the prefix of it that closed segments already hold.
+    private var seen = 0
+    private var committed = 0
+
+    public init() {}
+
+    public init(text: String) {
+        apply(snapshot: text)
+        end = .complete
+    }
+
+    public init(blocks: [ContentBlock], end: ReplyEnd?) {
+        for block in blocks {
+            switch block {
+            case .text(let text) where !text.isEmpty: parts.append(.text(text))
+            case .tool(let step): parts.append(.tool(step))
+            default: break
+            }
+        }
+        self.end = end
+    }
+
+    public var text: String {
+        parts.reduce(into: "") { if case .text(let text) = $1 { $0 += text } }
+    }
+
+    public var blocks: [ContentBlock] {
+        var blocks = parts.map { part -> ContentBlock in
+            switch part {
+            case .text(let text): .text(text)
+            case .tool(let step): .tool(step)
+            }
+        }
+        if case .failed(let message) = end { blocks.append(.failure(message)) }
+        return blocks
+    }
+
+    public mutating func apply(snapshot: String) {
+        seen = snapshot.utf8.count
+        let start = snapshot.utf8.index(snapshot.utf8.startIndex, offsetBy: min(committed, seen))
+        let live = String(snapshot[start...])
+        guard !live.isEmpty else { return }
+        if case .text = parts.last { parts[parts.count - 1] = .text(live) } else { parts.append(.text(live)) }
+    }
+
+    public mutating func apply(_ event: ToolStepEvent) {
+        switch event {
+        case .started(let id, let name, let argument):
+            committed = seen
+            parts.append(.tool(ToolStep(id: id, name: name, argument: argument)))
+        case .finished(let id, let status, let result, let duration):
+            guard let index = parts.lastIndex(where: { if case .tool(let step) = $0 { step.id == id } else { false } }),
+                  case .tool(var step) = parts[index] else { return }
+            step.status = status; step.result = result; step.duration = duration
+            parts[index] = .tool(step)
+        }
+    }
+
+    /// Closes the reply. A step still running can no longer finish, so it ends as failed.
+    public mutating func finish(_ end: ReplyEnd) {
+        let reason = switch end {
+        case .interrupted: "Interrupted"
+        case .stopped: "Stopped"
+        default: "Did not finish"
+        }
+        for index in parts.indices {
+            guard case .tool(var step) = parts[index], step.status == .running else { continue }
+            step.status = .failed; step.result = reason
+            parts[index] = .tool(step)
+        }
+        self.end = end
+    }
+}

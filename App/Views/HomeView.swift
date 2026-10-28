@@ -19,7 +19,7 @@ struct HomeView: View {
     @State private var currentTurnHeight: CGFloat = 0
     @State private var userIsScrolling = false
     @State private var isAtBottom = true
-    @State private var focusNewTurn = true
+    @State private var position = ScrollPosition(edge: .top)
     @State private var viewportHeight: CGFloat = 0
     @State private var accessoriesHeight: CGFloat = 0
     /// User browsing pauses automatic following, including during a response.
@@ -28,33 +28,8 @@ struct HomeView: View {
     /// Comfortable body height for the greeting (no conversation yet).
     private let greetingBaseHeight: CGFloat = 190
 
-    /// A transcript row that repeats the composer error banner verbatim is
-    /// suppressed so the failure renders on a single surface.
-    private var visibleMessages: [DisplayMessage] {
-        chat.messages.filter { !($0.isError && $0.text == chat.errorText) }
-    }
-
-    /// The latest user message — the anchor for the current turn. Streaming keeps
-    /// this pinned to the top so the answer grows DOWNWARD (only the bottom edge
-    /// moves) instead of scrolling the whole transcript up.
-    private var lastUserID: String? {
-        visibleMessages.last(where: { $0.role == .user })?.id
-    }
-
-    private var currentTurnStart: Int {
-        visibleMessages.lastIndex(where: { $0.role == .user }) ?? 0
-    }
-
-    private var earlierMessages: [DisplayMessage] {
-        Array(visibleMessages.prefix(currentTurnStart))
-    }
-
-    private var currentMessages: [DisplayMessage] {
-        Array(visibleMessages.dropFirst(currentTurnStart))
-    }
-
     private func reportBodyHeight() {
-        let content = visibleMessages.isEmpty ? greetingBaseHeight : max(100, currentTurnHeight)
+        let content = chat.messages.isEmpty ? greetingBaseHeight : max(100, currentTurnHeight)
         onBodyHeightChange(content + accessoriesHeight + 16)
     }
 
@@ -90,108 +65,95 @@ struct HomeView: View {
 
     /// Older turns stay above a viewport-sized current exchange. The trailing
     /// space lets even a short question/answer align at the top without history
-    /// sliding back into view when the response finishes.
+    /// sliding back into view when the response finishes. While the view sits at
+    /// the bottom, growth keeps it there; scrolling up pauses that.
     private var transcript: some View {
-        ScrollViewReader { proxy in
-            ScrollView {
-                VStack(alignment: .leading, spacing: 0) {
-                    if visibleMessages.isEmpty {
-                        GreetingView()
-                            .frame(height: max(0, viewportHeight - 14))
-                            .frame(maxWidth: .infinity)
-                    } else {
-                        if !earlierMessages.isEmpty {
-                            VStack(alignment: .leading, spacing: 14) {
-                                messageRows(earlierMessages)
-                            }
-                            .padding(.bottom, 14)
-                        }
-                        VStack(alignment: .leading, spacing: 14) {
-                            messageRows(currentMessages)
-                        }
-                        .fixedSize(horizontal: false, vertical: true)
-                        // Measure the exchange BEFORE adding trailing space. History
-                        // and the viewport filler must never drive panel height.
-                        .onGeometryChange(for: CGFloat.self) { $0.size.height } action: { height in
-                            currentTurnHeight = height
-                            reportBodyHeight()
-                        }
-                        .frame(maxWidth: .infinity,
-                               minHeight: max(0, viewportHeight - 14), alignment: .topLeading)
-                        .id("current-turn")
-                        Color.clear.frame(height: 0).id("bottom-anchor")
-                    }
-                }
-                .padding(.top, 4)
-                .padding(.bottom, 10)
-            }
-            .defaultScrollAnchor(.top)
-            .scrollBounceBehavior(.basedOnSize)
-            .scrollIndicators(.automatic)
-            .mask {
-                VStack(spacing: 0) {
-                    LinearGradient(colors: [.black.opacity(0.2), .black], startPoint: .top, endPoint: .bottom)
-                        .frame(height: 10)
-                    Rectangle()
-                    LinearGradient(colors: [.black, .black.opacity(0.2)], startPoint: .top, endPoint: .bottom)
-                        .frame(height: 8)
-                }
-            }
-            // One scroll operation after layout settles, never from a geometry
-            // callback. This prevents scrolling against an intermediate panel size.
-            .onChange(of: lastUserID, initial: true) { _, _ in
-                focusNewTurn = true
-                setBrowsing(false)
-                onScrolledUpChange(false)
-                reportBodyHeight()
-            }
-            .onScrollPhaseChange { _, phase in
-                let wasUserScrolling = userIsScrolling
-                userIsScrolling = phase == .tracking || phase == .interacting || phase == .decelerating
-                if userIsScrolling {
-                    // Pause as soon as a gesture starts, before geometry changes.
-                    // A response arriving in that same frame must not steal it.
-                    focusNewTurn = false
-                    setBrowsing(true)
-                } else if phase == .idle && wasUserScrolling {
-                    setBrowsing(!isAtBottom)
-                }
-            }
-            .onScrollGeometryChange(for: CGFloat.self) { $0.containerSize.height } action: { _, height in
-                viewportHeight = height
-            }
-            .onScrollGeometryChange(for: Bool.self) { geo in
-                let bottom = geo.contentOffset.y + geo.containerSize.height
-                return bottom >= geo.contentSize.height - 20
-            } action: { _, atBottom in
-                isAtBottom = atBottom
-                if userIsScrolling { setBrowsing(!atBottom) }
-            }
-            .onChange(of: scrollToLatestTick) { _, _ in
-                focusNewTurn = false
-                setBrowsing(false)
-                scrollToLatest(proxy)
-            }
-            .task(id: TranscriptLayout(turnID: lastUserID,
-                                       lastMessageID: visibleMessages.last?.id,
-                                       turnHeight: currentTurnHeight,
-                                       viewportHeight: viewportHeight)) {
-                // Yield to the layout pass that produced these measured heights.
-                await Task.yield()
-                guard !Task.isCancelled, !userIsScrolling, !scrolledUp,
-                      viewportHeight > 0, !visibleMessages.isEmpty else { return }
-                if focusNewTurn {
-                    focusNewTurn = false
-                    scrollWithoutAnimation(proxy, to: "current-turn", anchor: .top)
+        // The latest user message anchors the current turn; the answer grows below it.
+        let messages = chat.messages
+        let turnStart = messages.lastIndex(where: { $0.role == .user })
+        let lastUserID = turnStart.map { messages[$0].id }
+        let split = turnStart ?? 0
+        return ScrollView {
+            VStack(alignment: .leading, spacing: 0) {
+                if messages.isEmpty {
+                    GreetingView()
+                        .frame(height: max(0, viewportHeight - 14))
+                        .frame(maxWidth: .infinity)
                 } else {
-                    scrollToLatest(proxy)
+                    if split > 0 {
+                        VStack(alignment: .leading, spacing: 14) {
+                            messageRows(messages[..<split])
+                        }
+                        .padding(.bottom, 14)
+                    }
+                    VStack(alignment: .leading, spacing: 14) {
+                        messageRows(messages[split...])
+                    }
+                    .fixedSize(horizontal: false, vertical: true)
+                    // Measure the exchange BEFORE adding trailing space. History
+                    // and the viewport filler must never drive panel height.
+                    .onGeometryChange(for: CGFloat.self) { $0.size.height } action: { height in
+                        currentTurnHeight = height
+                        reportBodyHeight()
+                    }
+                    .frame(maxWidth: .infinity,
+                           minHeight: max(0, viewportHeight - 14), alignment: .topLeading)
+                    .id("current-turn")
                 }
             }
+            .scrollTargetLayout()
+            .padding(.top, 4)
+            .padding(.bottom, 10)
+        }
+        .scrollPosition($position)
+        .defaultScrollAnchor(.top, for: .initialOffset)
+        .defaultScrollAnchor(.bottom, for: .sizeChanges)
+        .scrollBounceBehavior(.basedOnSize)
+        .scrollIndicators(.automatic)
+        .mask {
+            VStack(spacing: 0) {
+                LinearGradient(colors: [.black.opacity(0.2), .black], startPoint: .top, endPoint: .bottom)
+                    .frame(height: 10)
+                Rectangle()
+                LinearGradient(colors: [.black, .black.opacity(0.2)], startPoint: .top, endPoint: .bottom)
+                    .frame(height: 8)
+            }
+        }
+        .onChange(of: lastUserID, initial: true) { _, _ in
+            setBrowsing(false)
+            onScrolledUpChange(false)
+            reportBodyHeight()
+            position.scrollTo(id: "current-turn", anchor: .top)
+        }
+        .onScrollPhaseChange { _, phase in
+            let wasUserScrolling = userIsScrolling
+            userIsScrolling = phase == .tracking || phase == .interacting || phase == .decelerating
+            if userIsScrolling {
+                // Pause as soon as a gesture starts, before geometry changes.
+                // A response arriving in that same frame must not steal it.
+                setBrowsing(true)
+            } else if phase == .idle && wasUserScrolling {
+                setBrowsing(!isAtBottom)
+            }
+        }
+        .onScrollGeometryChange(for: CGFloat.self) { $0.containerSize.height } action: { _, height in
+            viewportHeight = height
+        }
+        .onScrollGeometryChange(for: Bool.self) { geo in
+            let bottom = geo.contentOffset.y + geo.containerSize.height
+            return bottom >= geo.contentSize.height - 20
+        } action: { _, atBottom in
+            isAtBottom = atBottom
+            if userIsScrolling { setBrowsing(!atBottom) }
+        }
+        .onChange(of: scrollToLatestTick) { _, _ in
+            setBrowsing(false)
+            position.scrollTo(edge: .bottom)
         }
     }
 
     @ViewBuilder
-    private func messageRows(_ messages: [DisplayMessage]) -> some View {
+    private func messageRows(_ messages: ArraySlice<DisplayMessage>) -> some View {
         ForEach(messages) { message in
             MessageRow(message: message,
                        onRetry: (message.role == .assistant && chat.canRetry
@@ -202,31 +164,10 @@ struct HomeView: View {
         }
     }
 
-    private struct TranscriptLayout: Equatable {
-        var turnID: String?
-        var lastMessageID: String?
-        var turnHeight: CGFloat
-        var viewportHeight: CGFloat
-    }
-
     private func setBrowsing(_ browsing: Bool) {
         guard scrolledUp != browsing else { return }
         scrolledUp = browsing
         onScrolledUpChange(browsing)
-    }
-
-    private func scrollWithoutAnimation(_ proxy: ScrollViewProxy, to id: String, anchor: UnitPoint) {
-        var transaction = Transaction(animation: nil)
-        transaction.disablesAnimations = true
-        withTransaction(transaction) { proxy.scrollTo(id, anchor: anchor) }
-    }
-
-    private func scrollToLatest(_ proxy: ScrollViewProxy) {
-        if currentTurnHeight + 14 <= viewportHeight + 1 {
-            scrollWithoutAnimation(proxy, to: "current-turn", anchor: .top)
-        } else {
-            scrollWithoutAnimation(proxy, to: "bottom-anchor", anchor: .bottom)
-        }
     }
 
     /// Transient composing accessories shown at the bottom of the body: pending
@@ -346,6 +287,23 @@ struct MessageRow: View {
         NSPasteboard.general.setString(message.text, forType: .string)
     }
 
+    /// Streaming with nothing on screen, or only finished steps, means the model is still working.
+    private var showsThinkingDots: Bool {
+        guard message.isStreaming else { return false }
+        guard case .tool(let step) = message.reply.parts.last else { return message.reply.parts.isEmpty }
+        return step.status != .running
+    }
+
+    @ViewBuilder private var footer: some View {
+        switch message.reply.end {
+        case .stopped: ReplyNote("Stopped", symbol: "stop.circle")
+        case .interrupted: ReplyNote("Interrupted before the reply finished", symbol: "exclamationmark.circle")
+        case .cutOff: ReplyNote("Reply cut off at the length limit. Ask Rick to continue or raise the reply budget in Settings.", symbol: "scissors")
+        case .failed(let error): ReplyNote(error, symbol: "exclamationmark.triangle.fill", isError: true, onRetry: onRetry)
+        case .complete, nil: EmptyView()
+        }
+    }
+
     var body: some View {
         switch message.role {
         case .user:
@@ -354,8 +312,8 @@ struct MessageRow: View {
                 VStack(alignment: .trailing, spacing: 4) {
                     if !message.images.isEmpty {
                         HStack(spacing: 4) {
-                            ForEach(Array(message.images.enumerated()), id: \.offset) { _, image in
-                                ImageThumbnail(image: image, size: 44)
+                            ForEach(Array(message.images.enumerated()), id: \.offset) { index, image in
+                                ImageThumbnail(image: image, cacheKey: "\(message.id)#\(index)", size: 44)
                             }
                         }
                     }
@@ -378,54 +336,29 @@ struct MessageRow: View {
             }
         default:
             VStack(alignment: .leading, spacing: 6) {
-                if let activity = message.toolActivity.last {
-                    DisclosureGroup {
-                        Text(message.toolActivity.joined(separator: "\n"))
-                            .font(.rickCaption).textSelection(.enabled)
-                    } label: {
-                        Label(activity, systemImage: "computermouse")
-                            .font(.rickCaption).lineLimit(2)
-                    }
-                    .foregroundStyle(Color.rickTextSecondary)
-                }
                 if !message.thinking.isEmpty {
                     ThinkingDisclosure(text: message.thinking, duration: thinkingDuration)
                 }
-                if message.isError {
-                    Label(message.text, systemImage: "exclamationmark.triangle.fill")
-                        .symbolRenderingMode(.hierarchical)
-                        .font(.system(size: 12))
-                        .foregroundStyle(Color.rickError)
-                } else if message.isStreaming {
-                    // Lightweight plain text while streaming (no per-token Markdown
-                    // re-parse/reflow); swaps to full Markdown once the answer
-                    // settles below.
-                    if message.text.isEmpty {
-                        ThinkingDots()
-                    } else {
-                        Text(message.text)
-                            .font(.rickBody)
-                            .foregroundStyle(Color.rickTextPrimary)
+                // Parts only ever append, so position is a stable identity: a text
+                // segment keeps its Markdown view from the first token to restore.
+                ForEach(Array(message.reply.parts.enumerated()), id: \.offset) { _, part in
+                    switch part {
+                    case .text(let text):
+                        Markdown(text)
+                            .markdownTheme(.rick)
                             .textSelection(.enabled)
-                    }
-                } else if !message.text.isEmpty {
-                    Markdown(message.text)
-                        .markdownTheme(.rick)
-                        .textSelection(.enabled)
-                        .contextMenu {
-                            Button("Copy", action: copyText)
-                            if let onRetry {
-                                Button("Try again", action: onRetry)
+                            .contextMenu {
+                                Button("Copy", action: copyText)
+                                if let onRetry {
+                                    Button("Try again", action: onRetry)
+                                }
                             }
-                        }
+                    case .tool(let step):
+                        ToolStepRow(step: step)
+                    }
                 }
-                if message.isStopped {
-                    Label("Stopped", systemImage: "stop.circle")
-                        .font(.rickFootnote)
-                        .foregroundStyle(.white.opacity(0.4))
-                        .padding(.top, 2)
-                }
-
+                if showsThinkingDots { ThinkingDots() }
+                footer
             }
             .frame(maxWidth: .infinity, alignment: .leading)
             .onAppear {
@@ -443,13 +376,27 @@ struct MessageRow: View {
     }
 }
 
+/// Decoded thumbnails, so scrolling and streaming never re-decode base64 in `body`.
+@MainActor private enum ThumbnailCache {
+    static let images = NSCache<NSString, NSImage>()
+
+    static func image(for source: ImageSource, key: String) -> NSImage? {
+        if let cached = images.object(forKey: key as NSString) { return cached }
+        guard let data = Data(base64Encoded: source.base64Data), let image = NSImage(data: data) else { return nil }
+        images.setObject(image, forKey: key as NSString)
+        return image
+    }
+}
+
 /// Renders an ImageSource (base64) as a small rounded thumbnail.
 private struct ImageThumbnail: View {
     let image: ImageSource
+    /// Identifies the image in the decode cache, e.g. its message id and position.
+    let cacheKey: String
     var size: CGFloat = 28
 
     var body: some View {
-        if let data = Data(base64Encoded: image.base64Data), let nsImage = NSImage(data: data) {
+        if let nsImage = ThumbnailCache.image(for: image, key: cacheKey) {
             Image(nsImage: nsImage)
                 .resizable()
                 .aspectRatio(contentMode: .fill)
@@ -465,6 +412,105 @@ private struct ImageThumbnail: View {
     }
 }
 
+/// One tool or desktop step: a compact row that expands to its full argument and result.
+private struct ToolStepRow: View {
+    let step: ToolStep
+    @State private var expanded = false
+
+    private var symbol: String {
+        switch step.status {
+        case .running: ""
+        case .done: "checkmark.circle"
+        case .failed: "xmark.circle"
+        case .denied: "hand.raised"
+        }
+    }
+
+    private var tint: Color {
+        switch step.status {
+        case .running: .rickTextSecondary
+        case .done: .rickSuccess
+        case .failed: .rickError
+        case .denied: .rickWarning
+        }
+    }
+
+    var body: some View {
+        VStack(alignment: .leading, spacing: 3) {
+            Button {
+                withAnimation(.snappy(duration: 0.2)) { expanded.toggle() }
+            } label: {
+                HStack(spacing: 6) {
+                    if step.status == .running {
+                        ProgressView().controlSize(.mini)
+                    } else {
+                        Image(systemName: symbol).foregroundStyle(tint)
+                    }
+                    Text(step.name).font(.rickCaption.weight(.medium)).lineLimit(1)
+                    Text(step.argument)
+                        .foregroundStyle(Color.rickTextTertiary)
+                        .lineLimit(1).truncationMode(.middle)
+                    Spacer(minLength: 0)
+                    if let duration = step.duration {
+                        Text(Duration.seconds(duration), format: .units(allowed: [.minutes, .seconds], width: .narrow, fractionalPart: .show(length: 1)))
+                            .font(.rickFootnote).monospacedDigit()
+                            .foregroundStyle(Color.rickTextTertiary)
+                    }
+                    Image(systemName: "chevron.right")
+                        .font(.rickFootnote.weight(.semibold))
+                        .foregroundStyle(Color.rickTextTertiary)
+                        .rotationEffect(.degrees(expanded ? 90 : 0))
+                }
+                .font(.rickCaption)
+                .foregroundStyle(Color.rickTextSecondary)
+                .contentShape(Rectangle())
+            }
+            .buttonStyle(.plain)
+            .pointerStyle(.link)
+            .accessibilityLabel("\(step.name) \(step.argument)")
+            if expanded {
+                VStack(alignment: .leading, spacing: 2) {
+                    if !step.argument.isEmpty { Text(step.argument) }
+                    if !step.result.isEmpty { Text(step.result).foregroundStyle(tint == .rickTextSecondary ? Color.rickTextSecondary : tint) }
+                }
+                .font(.rickCaption)
+                .foregroundStyle(Color.rickTextSecondary)
+                .textSelection(.enabled)
+                .frame(maxWidth: .infinity, alignment: .leading)
+            }
+        }
+    }
+}
+
+/// Compact line under a reply that ended early or badly, identical live and restored.
+private struct ReplyNote: View {
+    let text: String
+    let symbol: String
+    var isError = false
+    var onRetry: (() -> Void)?
+
+    init(_ text: String, symbol: String, isError: Bool = false, onRetry: (() -> Void)? = nil) {
+        self.text = text; self.symbol = symbol; self.isError = isError; self.onRetry = onRetry
+    }
+
+    var body: some View {
+        HStack(alignment: .firstTextBaseline, spacing: 8) {
+            Label(text, systemImage: symbol)
+                .symbolRenderingMode(.hierarchical)
+                .font(.rickFootnote)
+                .foregroundStyle(isError ? Color.rickError : Color.rickTextTertiary)
+                .frame(maxWidth: .infinity, alignment: .leading)
+            if let onRetry {
+                Button("Retry", action: onRetry)
+                    .buttonStyle(.plain)
+                    .font(.rickFootnote.weight(.semibold))
+                    .foregroundStyle(Color.rickTextSecondary)
+            }
+        }
+        .padding(.top, 2)
+    }
+}
+
 private struct AttachmentChip: View {
     let attachment: Attachment
     let onRemove: () -> Void
@@ -472,7 +518,7 @@ private struct AttachmentChip: View {
     var body: some View {
         HStack(spacing: 5) {
             if let image = attachment.image {
-                ImageThumbnail(image: image, size: 22)
+                ImageThumbnail(image: image, cacheKey: attachment.id, size: 22)
             } else {
                 Image(systemName: "doc.text")
                     .font(.rickFootnote)

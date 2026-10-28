@@ -42,27 +42,30 @@ public final class ComputerUseSession {
     private var denied = false
     private let isEnabled: @MainActor @Sendable () -> Bool
     private let approve: Approval
-    private let report: @MainActor @Sendable (String) -> Void
+    private let trace: ToolTrace
 
     public init(isEnabled: @escaping @MainActor @Sendable () -> Bool,
                 approve: @escaping Approval,
-                report: @escaping @MainActor @Sendable (String) -> Void = { _ in }) {
+                trace: ToolTrace = ToolTrace()) {
         self.isEnabled = isEnabled
         self.approve = approve
-        self.report = report
+        self.trace = trace
     }
 
     public func execute(_ args: ComputerArguments) async throws -> String {
+        try await trace.run("computer", "\(args.operation) \(args.bundleID)", summary: { $0 }) { try await perform(args) }
+    }
+
+    private func perform(_ args: ComputerArguments) async throws -> String {
         try Task.checkCancellation()
         guard isEnabled() else { throw ChatError.invalidRequest("Computer use is off in Settings.") }
-        guard !denied else { throw ChatError.invalidRequest("Computer actions were declined for this turn.") }
+        guard !denied else { throw ChatError.declined("Computer actions were declined for this turn.") }
         guard remainingCalls > 0 else { throw ChatError.invalidRequest("Computer use reached its 12-call limit. Review progress before continuing.") }
         remainingCalls -= 1
         guard ["apps", "inspect", "press", "setValue"].contains(args.operation) else {
             return "Unsupported computer operation. Use apps, inspect, press, or setValue."
         }
         if args.operation == "apps" {
-            report("Listing running apps")
             return NSWorkspace.shared.runningApplications
                 .filter { $0.activationPolicy == .regular && $0.processIdentifier != ProcessInfo.processInfo.processIdentifier }
                 .prefix(50).map { "\($0.localizedName ?? "App") | \($0.bundleIdentifier ?? "unavailable")" }.joined(separator: "\n")
@@ -75,7 +78,6 @@ public final class ComputerUseSession {
             return "Choose a running app other than Rick using apps."
         }
         if args.operation == "inspect" {
-            report("Inspecting \(app.localizedName ?? args.bundleID)")
             return inspect(app)
         }
         guard args.text.count <= 2000 else { return "Replacement text exceeds 2,000 characters." }
@@ -85,11 +87,10 @@ public final class ComputerUseSession {
         }
         let summary = "\(args.operation == "press" ? "Press" : "Replace text in") \(target.role) “\(target.title)” in \(app.localizedName ?? args.bundleID)"
             + (args.operation == "setValue" ? "\n\nNew text:\n\(args.text)" : "")
-        report("Waiting for approval: \(summary)")
         guard await approve(summary) else {
             denied = true
             targets.removeAll()
-            throw ChatError.invalidRequest("Computer action declined. No further computer actions will run in this turn.")
+            throw ChatError.declined("Computer action declined. No further computer actions will run in this turn.")
         }
         try Task.checkCancellation()
         guard isEnabled(), AXIsProcessTrusted(), !app.isTerminated,
@@ -111,7 +112,6 @@ public final class ComputerUseSession {
             }
             result = AXUIElementSetAttributeValue(target.element, kAXValueAttribute as CFString, args.text as CFString)
         }
-        report("\(args.operation) returned \(result.rawValue)")
         return result == .success
             ? "Accessibility action accepted. Inspect again to verify the resulting state before claiming success."
             : "Accessibility action failed (\(result.rawValue)). Inspect again; do not assume it completed."
