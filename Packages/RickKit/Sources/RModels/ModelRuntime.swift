@@ -105,8 +105,17 @@ public actor ModelRuntime {
         await unloadNow()
     }
 
-    public func unload(_ spec: ModelSpec) async {
-        if loaded?.id == spec.id { await unload() }
+    /// Frees `spec` so its files can be deleted. Refuses while a reply is using it: deleting then would
+    /// evict the model mid-reply, and a deferred delete would show a model as gone that still answers.
+    /// Returns false when the model was kept; show `ModelError.inUse` and let the user retry.
+    @discardableResult
+    public func unload(_ spec: ModelSpec) async -> Bool {
+        await acquire()
+        defer { release() }
+        guard loaded?.id == spec.id else { return true }
+        guard inUse == 0 else { return false }
+        await unloadNow()
+        return true
     }
 
     /// Re-checks `inUse` once the lock is held, so a reply that started in the meantime keeps its model.

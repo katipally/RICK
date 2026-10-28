@@ -79,6 +79,20 @@ private final class LoadLog: @unchecked Sendable {
     #expect(await runtime.loadedModelID == nil)
 }
 
+@Test func unloadingAModelMidReplyIsRefusedUntilTheReplyEnds() async throws {
+    let (folders, root) = try temporaryFolders(downloaded: [ModelCatalog.standard, ModelCatalog.deep])
+    defer { try? FileManager.default.removeItem(at: root) }
+    let runtime = ModelRuntime(folders: folders, availableMemory: memory) { spec, _ in stubLoaded(spec) }
+    _ = await runtime.activate(requested: ModelCatalog.standard, contextTokens: nil, idleMinutes: 1)
+    #expect(await runtime.unload(ModelCatalog.standard) == false)
+    #expect(await runtime.loadedModelID == ModelCatalog.standard.id)
+    #expect(await runtime.unload(ModelCatalog.deep))
+    await runtime.finish()
+    #expect(await runtime.unload(ModelCatalog.standard))
+    #expect(await runtime.loadedModelID == nil)
+    #expect(ModelError.inUse("Qwen").errorDescription?.contains("Qwen") == true)
+}
+
 @Test func deepModelIsSkippedWhenMemoryIsShort() async throws {
     let (folders, root) = try temporaryFolders(downloaded: [ModelCatalog.standard, ModelCatalog.deep])
     defer { try? FileManager.default.removeItem(at: root) }

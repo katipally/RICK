@@ -25,6 +25,7 @@ public enum ModelError: LocalizedError, Equatable {
     case busy(String)
     case unsafePath(String)
     case corrupt(String)
+    case inUse(String)
     public var errorDescription: String? {
         switch self {
         case .notDownloaded(let name): "\(name) isn’t downloaded."
@@ -33,6 +34,7 @@ public enum ModelError: LocalizedError, Equatable {
         case .incomplete(let file): "The download of \(file) ended early. Try again to resume."
         case .busy(let name): "\(name) is already downloading. Wait for it to finish or cancel it first."
         case .unsafePath(let file): "The model lists a file outside its folder (\(file)), so Rick stopped the download."
+        case .inUse(let name): "\(name) is answering right now. Delete it when the reply ends."
         case .corrupt(let file): "\(file) didn’t match its checksum. Try again to download it fresh."
         }
     }
