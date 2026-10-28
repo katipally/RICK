@@ -42,6 +42,7 @@ struct NotchView: View {
                     if vm.state == .open {
                         header.frame(height: vm.closedNotchSize.height)
                         content
+                            .environment(\.attachmentStore, chat?.sessions.attachments)
                             .padding(.horizontal, 34).padding(.top, 8).padding(.bottom, 16)
                             .frame(maxWidth: .infinity, maxHeight: .infinity)
                             .clipped()

@@ -62,7 +62,7 @@ final class ChatStore {
     @ObservationIgnored private var task: Task<Void, Never>?
     @ObservationIgnored private var transcript: [NeutralMessage] = []
     @ObservationIgnored private var pendingSave: Task<Void, Never>?
-    private var activeSegmentID: String?
+    private(set) var activeSegmentID: String?
     private var lastActivity = Date.distantPast
     private var lastPrompt: [ContentBlock]?
 
@@ -327,7 +327,7 @@ final class ChatStore {
             catch { errorText = error.localizedDescription; return }
             let stored = await sessions.messages(inSegment: segmentID)
             messages = DisplayMessage.rows(from: stored)
-            transcript = stored.compactMap(\.transcriptMessage)
+            transcript = await sessions.modelTranscript(from: stored)
             activeSegmentID = segmentID
             lastPrompt = transcript.last(where: { $0.role == .user })?.content
             lastSkillName = nil

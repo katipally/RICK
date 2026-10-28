@@ -1,6 +1,7 @@
 import AppKit
 import RChat
 import MarkdownUI
+import RStore
 import SwiftUI
 
 struct HomeView: View {
@@ -21,6 +22,9 @@ struct HomeView: View {
     @State private var isAtBottom = true
     @State private var position = ScrollPosition(edge: .top)
     @State private var viewportHeight: CGFloat = 0
+    @State private var history: HistoryFeed?
+    @State private var currentStartedAt: Date?
+    @State private var keeper = PrependKeeper()
     @State private var accessoriesHeight: CGFloat = 0
     /// User browsing pauses automatic following, including during a response.
     @State private var scrolledUp = false
@@ -75,6 +79,7 @@ struct HomeView: View {
         let split = turnStart ?? 0
         return ScrollView {
             VStack(alignment: .leading, spacing: 0) {
+                earlierConversations(hasMessages: !messages.isEmpty)
                 if messages.isEmpty {
                     GreetingView()
                         .frame(height: max(0, viewportHeight - 14))
@@ -146,10 +151,38 @@ struct HomeView: View {
             isAtBottom = atBottom
             if userIsScrolling { setBrowsing(!atBottom) }
         }
+        .pagesAbove(keeper, hasMore: history?.hasOlder ?? false) {
+            history?.requestOlder(beforeInsert: keeper.willInsertAbove)
+        }
+        .task(id: chat.activeSegmentID) { await showEarlierConversations() }
         .onChange(of: scrollToLatestTick) { _, _ in
             setBrowsing(false)
             position.scrollTo(edge: .bottom)
         }
+    }
+
+    /// Conversations before the live one, read-only context above it. Rows are laid out lazily and arrive a page at a time
+    /// as the top nears; the keeper holds the rows on screen still while a page lands above them.
+    private func earlierConversations(hasMessages: Bool) -> some View {
+        let items = history?.items ?? []
+        return VStack(alignment: .leading, spacing: 0) {
+            HistoryRows(items: items)
+            if !items.isEmpty, hasMessages, let currentStartedAt {
+                SegmentDivider(date: currentStartedAt).padding(.top, 14)
+            }
+        }
+        .padding(.bottom, items.isEmpty ? 0 : 14)
+        .onGeometryChange(for: CGFloat.self) { $0.size.height } action: { height in
+            if let y = keeper.rowsResized(to: height) { position.scrollTo(y: y) }
+        }
+    }
+
+    private func showEarlierConversations() async {
+        let feed = history ?? HistoryFeed(sessions: chat.sessions)
+        history = feed
+        let current = chat.activeSegmentID
+        if let current { currentStartedAt = await chat.sessions.startedAt(ofSegment: current) } else { currentStartedAt = nil }
+        await feed.reset(.earlier(than: current), beforeInsert: keeper.willInsertAbove)
     }
 
     @ViewBuilder
@@ -403,39 +436,61 @@ struct MessageRow: View {
     }
 }
 
-/// Decoded thumbnails, so scrolling and streaming never re-decode base64 in `body`.
+/// Decoded thumbnails, so scrolling and streaming never decode an image in `body`.
 @MainActor private enum ThumbnailCache {
     static let images = NSCache<NSString, NSImage>()
 
-    static func image(for source: ImageSource, key: String) -> NSImage? {
-        if let cached = images.object(forKey: key as NSString) { return cached }
-        guard let data = Data(base64Encoded: source.base64Data), let image = NSImage(data: data) else { return nil }
+    static func cached(_ key: String) -> NSImage? { images.object(forKey: key as NSString) }
+
+    /// Reads and downsamples off the main thread; the result is cached by `key`.
+    static func thumbnail(_ source: ImageSource, key: String, pixels: CGFloat, store: AttachmentStore?) async -> NSImage? {
+        if let hit = cached(key) { return hit }
+        guard let decoded = await Task.detached(priority: .utility, operation: { decode(source, pixels: pixels, store: store) }).value else { return nil }
+        let image = NSImage(cgImage: decoded, size: .zero)
         images.setObject(image, forKey: key as NSString)
         return image
     }
+
+    nonisolated private static func decode(_ source: ImageSource, pixels: CGFloat, store: AttachmentStore?) -> CGImage? {
+        let origin: CGImageSource?
+        if let url = store?.url(for: source) { origin = CGImageSourceCreateWithURL(url as CFURL, nil) }
+        else if source.file == nil, let data = Data(base64Encoded: source.base64Data) { origin = CGImageSourceCreateWithData(data as CFData, nil) }
+        else { origin = nil }
+        let options: [CFString: Any] = [kCGImageSourceCreateThumbnailFromImageAlways: true, kCGImageSourceCreateThumbnailWithTransform: true,
+                                         kCGImageSourceThumbnailMaxPixelSize: pixels]
+        return origin.flatMap { CGImageSourceCreateThumbnailAtIndex($0, 0, options as CFDictionary) }
+    }
 }
 
-/// Renders an ImageSource (base64) as a small rounded thumbnail.
+/// Renders an ImageSource, inline or stored, as a small rounded thumbnail.
 private struct ImageThumbnail: View {
     let image: ImageSource
-    /// Identifies the image in the decode cache, e.g. its message id and position.
+    /// Identifies an inline image in the decode cache, e.g. its message id and position. Stored images are keyed by file.
     let cacheKey: String
     var size: CGFloat = 28
+    @Environment(\.attachmentStore) private var store
+    @Environment(\.displayScale) private var displayScale
+    @State private var loaded: NSImage?
+
+    private var key: String { "\(image.file ?? cacheKey)@\(Int(size * displayScale))" }
 
     var body: some View {
-        if let nsImage = ThumbnailCache.image(for: image, key: cacheKey) {
-            Image(nsImage: nsImage)
-                .resizable()
-                .aspectRatio(contentMode: .fill)
-                .frame(width: size, height: size)
-                .clipShape(RoundedRectangle(cornerRadius: 6, style: .continuous))
-        } else {
-            Image(systemName: "photo")
-                .font(.rickFootnote)
-                .foregroundStyle(.white.opacity(0.55))
-                .frame(width: size, height: size)
-                .background(RoundedRectangle(cornerRadius: 6, style: .continuous).fill(.white.opacity(0.08)))
+        Group {
+            if let thumbnail = loaded ?? ThumbnailCache.cached(key) {
+                Image(nsImage: thumbnail)
+                    .resizable()
+                    .aspectRatio(contentMode: .fill)
+                    .frame(width: size, height: size)
+                    .clipShape(RoundedRectangle(cornerRadius: 6, style: .continuous))
+            } else {
+                Image(systemName: "photo")
+                    .font(.rickFootnote)
+                    .foregroundStyle(.white.opacity(0.55))
+                    .frame(width: size, height: size)
+                    .background(RoundedRectangle(cornerRadius: 6, style: .continuous).fill(.white.opacity(0.08)))
+            }
         }
+        .task(id: key) { loaded = await ThumbnailCache.thumbnail(image, key: key, pixels: size * displayScale, store: store) }
     }
 }
 

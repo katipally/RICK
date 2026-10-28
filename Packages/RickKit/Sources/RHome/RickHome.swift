@@ -26,11 +26,12 @@ public struct RickHome: Sendable, Equatable {
     public var models: URL { root.appendingPathComponent("models", isDirectory: true) }
     public var logs: URL { root.appendingPathComponent("logs", isDirectory: true) }
     public var data: URL { root.appendingPathComponent("data", isDirectory: true) }
+    public var attachments: URL { data.appendingPathComponent("attachments", isDirectory: true) }
     public var logFile: URL { logs.appendingPathComponent("rick.log") }
     public var database: URL { data.appendingPathComponent(Self.databaseName) }
 
     public func prepare() throws {
-        for folder in [root, skills, memory, models, logs, data] {
+        for folder in [root, skills, memory, models, logs, data, attachments] {
             try FileManager.default.createDirectory(at: folder, withIntermediateDirectories: true)
         }
     }
