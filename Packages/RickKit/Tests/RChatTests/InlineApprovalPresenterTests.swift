@@ -126,6 +126,35 @@ struct InlineApprovalPresenterTests {
         #expect(await risky.value == .allowOnce)
     }
 
+    @Test func aCardCanOnlyAnswerItsOwnRequest() async {
+        let presenter = InlineApprovalPresenter(armingDelay: .zero)
+        let first = await ask(presenter, standard("a"))
+        let staleID = presenter.current!.id
+        let second = await ask(presenter, standard("b"))
+        presenter.decide(.allowOnce, for: staleID)
+        #expect(await first.value == .allowOnce)
+        presenter.decide(.allowOnce, for: staleID)
+        presenter.decide(.deny, for: UUID())
+        #expect(presenter.current?.request.tool == "b")
+        presenter.decide(.deny, for: presenter.current!.id)
+        #expect(await second.value == .deny)
+    }
+
+    @Test func aHighRiskCardRearmsWhenItReachesTheScreen() async {
+        let presenter = InlineApprovalPresenter(armingDelay: .milliseconds(250))
+        let risky = await ask(presenter, high())
+        await until { presenter.isArmed }
+        presenter.cardAppeared(UUID())
+        #expect(presenter.isArmed)
+        presenter.cardAppeared(presenter.current!.id)
+        #expect(!presenter.isArmed)
+        presenter.decide(.allowOnce)
+        #expect(presenter.current != nil)
+        await until { presenter.isArmed }
+        presenter.decide(.allowOnce)
+        #expect(await risky.value == .allowOnce)
+    }
+
     @Test func summaryIsSplitIntoHeadlineAndExactDetail() {
         #expect(high().headline == "Run in /tmp:")
         #expect(high().detail == "ls -la")

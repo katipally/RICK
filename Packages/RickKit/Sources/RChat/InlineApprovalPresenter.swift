@@ -43,11 +43,17 @@ public final class InlineApprovalPresenter: ApprovalPresenter {
     }
 
     /// Answers the request on screen. Allowing is ignored until armed; denying never waits.
-    public func decide(_ decision: ApprovalDecision) {
-        guard let head = queue.first else { return }
+    /// A card passes its own `id` so a click on one that is fading out cannot answer the next request.
+    public func decide(_ decision: ApprovalDecision, for id: UUID? = nil) {
+        guard let head = queue.first, id == nil || id == head.id else { return }
         if decision == .deny { resolve(head.id, .deny); return }
         guard isArmed else { return }
         resolve(head.id, decision == .alwaysAllow && !head.request.canRemember ? .allowOnce : decision)
+    }
+
+    /// Restarts the arming delay when a high-risk card actually reaches the screen, so a click that opened the notch cannot land on it.
+    public func cardAppeared(_ id: UUID) {
+        if queue.first?.id == id { arm() }
     }
 
     /// Denies everything waiting: Stop, a finished turn, or app quit.

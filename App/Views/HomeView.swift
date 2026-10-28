@@ -373,9 +373,10 @@ struct MessageRow: View {
         if message.isStreaming, let approvals, let pending = approvals.current {
             ApprovalCard(request: pending.request, total: approvals.queue.count, isArmed: approvals.isArmed,
                          detailHeight: approvalDetailHeight) { decision in
-                withAnimation(.snappy(duration: 0.2)) { approvals.decide(decision) }
+                withAnimation(.snappy(duration: 0.2)) { approvals.decide(decision, for: pending.id) }
             }
             .id(pending.id)
+            .onAppear { approvals.cardAppeared(pending.id) }
             .transition(.opacity)
         }
     }

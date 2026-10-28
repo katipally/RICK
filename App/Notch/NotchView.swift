@@ -90,7 +90,10 @@ struct NotchView: View {
         .frame(width: vm.windowSize.width, height: vm.windowSize.height, alignment: .top)
         .animation(nil, value: vm.windowSize)
         .onExitCommand {
-            if let approvals = core?.approvals, approvals.current != nil { approvals.decide(.deny) } else { vm.close() }
+            if vm.selectedTab == .home, let approvals = core?.approvals, approvals.current != nil { approvals.decide(.deny) } else { vm.close() }
+        }
+        .onChange(of: vm.state) { _, state in
+            if state == .open, awaitingApproval { vm.selectedTab = .home }
         }
         .onChange(of: core?.approvals.current?.id) { _, id in
             if id != nil, vm.state == .open { vm.selectedTab = .home }
@@ -133,7 +136,7 @@ struct NotchView: View {
     private var compactHandle: some View {
         Button { vm.open() } label: {
             Capsule()
-                .fill(.white.opacity(hovering ? 0.85 : 0.6))
+                .fill(needsAttention ? Color.rickWarning : .white.opacity(hovering ? 0.85 : 0.6))
                 .frame(width: 28, height: 2)
                 .frame(width: size.width, height: size.height)
                 .glassEffect(.regular, in: .capsule)
