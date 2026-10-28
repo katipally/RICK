@@ -162,6 +162,30 @@ private final class Memory: @unchecked Sendable {
     await runtime.unload()
 }
 
+@Test func choiceDuringALoadCountsTheLoadingModelAsResident() async throws {
+    let (folders, root) = try temporaryFolders(downloaded: [ModelCatalog.standard, ModelCatalog.deep])
+    defer { try? FileManager.default.removeItem(at: root) }
+    let free = Memory(16_000_000_000)
+    let loading = LoadLog()
+    let runtime = ModelRuntime(folders: folders, availableMemory: { free.value }) { spec, _ in
+        loading.record(spec.id)
+        // Loading the weights has already taken the memory the status poll would see.
+        free.value = 3_000_000_000
+        try await Task.sleep(for: .milliseconds(200))
+        return stubLoaded(spec)
+    }
+    let activation = Task { await runtime.activate(requested: ModelCatalog.deep, contextTokens: nil, idleMinutes: 1) }
+    while loading.loads.isEmpty { await Task.yield() }
+    let midLoad = await runtime.choice(for: ModelCatalog.deep)
+    #expect(midLoad.spec == ModelCatalog.deep && midLoad.problem == nil)
+    let done = await activation.value
+    await runtime.finish()
+    #expect(done.choice.spec == ModelCatalog.deep && done.choice.problem == nil)
+    #expect(await runtime.choice(for: ModelCatalog.deep).problem == nil)
+    await runtime.unload()
+    #expect(await runtime.choice(for: ModelCatalog.deep).problem == .lowMemory)
+}
+
 @Test func prewarmNeverEvictsAModelInUseAndSkipsOneAlreadyLoaded() async throws {
     let (folders, root) = try temporaryFolders(downloaded: [ModelCatalog.standard, ModelCatalog.deep])
     defer { try? FileManager.default.removeItem(at: root) }
