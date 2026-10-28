@@ -1,4 +1,5 @@
 import Foundation
+import os
 import Testing
 @testable import RChat
 @testable import RTools
@@ -189,6 +190,108 @@ struct WebSearchTests {
         h.fetcher.serve(ddgHTMLLive)
         _ = try await search(h, String(repeating: "word ", count: 300))
         #expect(body(h.fetcher.requests[0]).count < 700)
+    }
+}
+
+/// Serves one page per host. Requests to `gated` wait until `arrivals` of them are in flight.
+private final class HostFetcher: Fetching {
+    private let state = OSAllocatedUnfairLock(initialState: (requests: [URLRequest](), arrived: 0))
+    let pages: [String: FetchedPage]
+    let gated: (host: String, arrivals: Int)?
+    var requests: [URLRequest] { state.withLock { $0.requests } }
+
+    init(_ pages: [String: FetchedPage], gated: (host: String, arrivals: Int)? = nil) { self.pages = pages; self.gated = gated }
+
+    func fetch(_ request: URLRequest, maxBytes: Int) async throws -> FetchedPage {
+        let host = request.url?.host() ?? ""
+        state.withLock { $0.requests.append(request); if host == gated?.host { $0.arrived += 1 } }
+        if let gated, host == gated.host { for _ in 0..<100_000 where state.withLock({ $0.arrived }) < gated.arrivals { await Task.yield() } }
+        return pages[host] ?? FetchedPage(status: 503, data: Data())
+    }
+}
+
+private func page(_ body: String, status: Int = 200, type: String = "text/html") -> FetchedPage { FetchedPage(status: status, contentType: type, data: Data(body.utf8)) }
+
+struct WebSearchRobustnessTests {
+    private func clockedSearch() -> (TestClock, WebSearch) {
+        let clock = TestClock()
+        return (clock, WebSearch(now: { [clock] in clock.now() }, sleep: { [clock] in clock.sleep($0) }))
+    }
+
+    @Test func malformedMarkupIsParsedInLinearTime() throws {
+        let unterminated = String(repeating: "<a ", count: 130_000)
+        let unclosed = String(repeating: #"<a class="result__a" href="https://example.com/x">t "#, count: 8_000) + "</a>"
+        for hostile in [unterminated, unclosed] {
+            let start = ContinuousClock.now
+            _ = try? DuckDuckGo.parse(hostile)
+            #expect(ContinuousClock.now - start < .seconds(2))
+        }
+    }
+
+    @Test func titlesAndSnippetsAreCapped() async throws {
+        let long = String(repeating: "x", count: 5_000)
+        let html = #"<a class="result__a" href="https://example.com/a">\#(long)</a><a class="result__snippet">\#(long)</a>"#
+        let (_, search) = clockedSearch()
+        let text = try await search.search("long", page: 1, using: HostFetcher(["html.duckduckgo.com": page(html)]))
+        #expect(text.count < 500)
+    }
+
+    @Test func bannerWordsInsideRealResultsAreNotABotCheck() throws {
+        #expect(try DuckDuckGo.parse(ddgHTMLLive + "<p>challenge-form anomaly-modal</p>").results.count == 3)
+        #expect(throws: SearchFailure.self) { try DuckDuckGo.parse(ddgChallenge) }
+    }
+
+    @Test func aBurstOfBlockedCallsCountsAsOneStrike() async throws {
+        let (clock, search) = clockedSearch()
+        let fetcher = HostFetcher(["html.duckduckgo.com": page(ddgChallenge, status: 202), "lite.duckduckgo.com": page(ddgLiteLive)], gated: ("html.duckduckgo.com", 3))
+        await withTaskGroup(of: Void.self) { group in
+            for query in ["a", "b", "c"] { group.addTask { _ = try? await search.search(query, page: 1, using: fetcher) } }
+        }
+        clock.advance(301)
+        _ = try await search.search("d", page: 1, using: fetcher)
+        #expect(fetcher.requests.last?.url?.host() == "lite.duckduckgo.com" && fetcher.requests.dropLast().contains { $0.url?.host() == "html.duckduckgo.com" })
+        #expect(fetcher.requests.filter { $0.url?.host() == "html.duckduckgo.com" }.count == 4, "one pause of five minutes, not three strikes")
+    }
+
+    @Test func aQueueOfSearchesNeverSleepsLongerThanTheCap() async throws {
+        let sleeps = OSAllocatedUnfairLock(initialState: [Double]())
+        let frozen = testNow()
+        let search = WebSearch(now: { frozen }, sleep: { d in sleeps.withLock { $0.append(Double(d.components.seconds) + Double(d.components.attoseconds) / 1e18) } })
+        let fetcher = HostFetcher(["html.duckduckgo.com": page(ddgHTMLLive), "lite.duckduckgo.com": page(ddgLiteLive), "en.wikipedia.org": page(wikipediaLive, type: "application/json")])
+        for n in 1...10 { _ = try await search.search("query \(n)", page: 1, using: fetcher) }
+        #expect((sleeps.withLock { $0.max() } ?? 0) <= 5)
+        #expect(fetcher.requests.count == 10)
+    }
+
+    @Test func aCancelledWaitGivesItsSlotBack() async throws {
+        let cancelNext = OSAllocatedUnfairLock(initialState: false)
+        let sleeps = OSAllocatedUnfairLock(initialState: [Double]())
+        let frozen = testNow()
+        let search = WebSearch(now: { frozen }, sleep: { d in
+            if cancelNext.withLock({ $0 }) { throw CancellationError() }
+            sleeps.withLock { $0.append(Double(d.components.seconds) + Double(d.components.attoseconds) / 1e18) }
+        })
+        let fetcher = HostFetcher(["html.duckduckgo.com": page(ddgHTMLLive)])
+        _ = try await search.search("one", page: 1, using: fetcher)
+        cancelNext.withLock { $0 = true }
+        await #expect(throws: CancellationError.self) { try await search.search("two", page: 1, using: fetcher) }
+        cancelNext.withLock { $0 = false }
+        _ = try await search.search("three", page: 1, using: fetcher)
+        #expect(sleeps.withLock { $0 } == [1.5], "the cancelled call left no gap in the queue")
+    }
+
+    @Test func aTokenBelongsToOneProviderAndOneQuery() async throws {
+        let (clock, search) = clockedSearch()
+        let htmlPage = ddgHTMLLive.replacingOccurrences(of: "4-100000000000000000000000000000000000000", with: "4-HTMLTOKEN")
+        let first = HostFetcher(["html.duckduckgo.com": page(htmlPage)])
+        _ = try await search.search("Swift", page: 1, using: first)
+        clock.advance(1)
+        let second = HostFetcher(["html.duckduckgo.com": page("down", status: 503), "lite.duckduckgo.com": page(ddgLiteLive)])
+        _ = try await search.search("Swift", page: 2, using: second)
+        let sentToLite = second.requests.filter { $0.url?.host() == "lite.duckduckgo.com" }.compactMap { $0.httpBody.flatMap { String(data: $0, encoding: .utf8) } }
+        #expect(sentToLite.count == 2 && !sentToLite.contains { $0.contains("HTMLTOKEN") })
+        _ = try await search.search("swift", page: 3, using: first)
+        #expect(first.requests.count == 3, "another spelling of the query has no token yet: page one is fetched first")
     }
 }
 

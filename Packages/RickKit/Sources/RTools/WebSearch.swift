@@ -6,13 +6,14 @@ struct SearchResult: Equatable { var title: String, url: String, snippet: String
 
 /// Why one provider gave nothing. The chain moves on to the next provider.
 enum SearchFailure: Error {
-    case blocked, unreadable, unreachable
+    case blocked, unreadable, unreachable, busy
 
     var reason: String {
         switch self {
         case .blocked: "bot check"
         case .unreadable: "page format may have changed"
         case .unreachable: "no answer"
+        case .busy: "too many searches queued"
         }
     }
 }
@@ -82,6 +83,8 @@ public final class WebSearch: Sendable {
     static let firstPause: TimeInterval = 300
     static let longestPause: TimeInterval = 3600
     static let attempts = 2
+    /// A call that would wait longer than this for its slot skips the provider instead.
+    static let longestWait: TimeInterval = 5
 
     private struct Cached { var text: String, expires: Date }
     private struct State {
@@ -104,14 +107,13 @@ public final class WebSearch: Sendable {
     func search(_ rawQuery: String, page: Int, using fetcher: any Fetching) async throws -> String {
         // DuckDuckGo refuses very long queries.
         let query = String(rawQuery.split(whereSeparator: \.isWhitespace).joined(separator: " ").prefix(400))
-        let key = query.lowercased()
-        let cacheKey = "\(key)\n\(page)"
+        let cacheKey = "\(query.lowercased())\n\(page)"
         if let hit = state.withLock({ $0.cache[cacheKey] }), hit.expires > now() { return hit.text }
         var problems: [String] = [], sawEmpty = false
         for provider in SearchProvider.chain {
             if state.withLock({ ($0.pausedUntil[provider.name] ?? .distantPast) > now() }) { problems.append("\(provider.name): paused after a failure"); continue }
             do {
-                let results = try await results(from: provider, query: query, key: key, page: page, fetcher: fetcher)
+                let results = try await results(from: provider, query: query, page: page, fetcher: fetcher)
                 guard !results.isEmpty else { sawEmpty = true; continue }
                 let text = Self.format(results, provider: provider.name, page: page)
                 remember(text, as: cacheKey)
@@ -124,7 +126,9 @@ public final class WebSearch: Sendable {
         throw ChatError.unavailable("Search failed (\(problems.joined(separator: "; "))). Try again in a few minutes, or fetch a specific site.")
     }
 
-    private func results(from provider: SearchProvider, query: String, key: String, page: Int, fetcher: any Fetching) async throws -> [SearchResult] {
+    private func results(from provider: SearchProvider, query: String, page: Int, fetcher: any Fetching) async throws -> [SearchResult] {
+        // A token is only good for the provider and the exact query that handed it out.
+        let key = provider.name + "\n" + query
         var token: String?
         if provider.pagedByToken && page > 1 {
             token = state.withLock { $0.tokens[key] }
@@ -166,18 +170,26 @@ public final class WebSearch: Sendable {
     }
 
     /// Claims the next free slot for the provider, so concurrent or rapid calls queue instead of piling on.
+    /// The queue stays short: a call that would wait past `longestWait` fails fast, and a cancelled wait hands its slot back.
     private func throttle(_ provider: SearchProvider) async throws {
-        let wait = state.withLock { state -> TimeInterval in
+        let (slot, wait) = try state.withLock { state -> (Date, TimeInterval) in
             let current = now()
             let slot = max(state.nextSlot[provider.name] ?? current, current)
+            guard slot.timeIntervalSince(current) <= Self.longestWait else { throw SearchFailure.busy }
             state.nextSlot[provider.name] = slot.addingTimeInterval(provider.gap)
-            return slot.timeIntervalSince(current)
+            return (slot, slot.timeIntervalSince(current))
         }
-        if wait > 0 { try await sleep(.seconds(wait)) }
+        guard wait > 0 else { return }
+        do { try await sleep(.seconds(wait)) } catch {
+            state.withLock { if $0.nextSlot[provider.name] == slot.addingTimeInterval(provider.gap) { $0.nextSlot[provider.name] = slot } }
+            throw error
+        }
     }
 
     private func pause(_ provider: SearchProvider) {
         state.withLock { state in
+            // Calls already in flight when the first one hit the wall are one strike, not several.
+            guard (state.pausedUntil[provider.name] ?? .distantPast) <= now() else { return }
             let strikes = (state.strikes[provider.name] ?? 0) + 1
             state.strikes[provider.name] = strikes
             state.pausedUntil[provider.name] = now().addingTimeInterval(min(Self.firstPause * pow(2, Double(strikes - 1)), Self.longestPause))
@@ -198,7 +210,7 @@ public final class WebSearch: Sendable {
     static func format(_ results: [SearchResult], provider: String, page: Int) -> String {
         let first = (page - 1) * resultLimit
         let body = results.prefix(resultLimit).enumerated().map { index, r in
-            "\(first + index + 1). \(r.title)\n   \(r.url)" + (r.snippet.isEmpty ? "" : "\n   " + Page.clip(r.snippet, 160))
+            "\(first + index + 1). \(Page.clip(r.title, 200))\n   \(r.url)" + (r.snippet.isEmpty ? "" : "\n   " + Page.clip(r.snippet, 160))
         }.joined(separator: "\n")
         return "Results from \(provider), page \(page):\n" + body + (results.count >= 5 ? "\n[more: call again with page=\(page + 1)]" : "")
     }
@@ -216,16 +228,21 @@ public final class WebSearch: Sendable {
 }
 
 enum DuckDuckGo {
+    static let maxResults = 50
+    /// Longest stretch searched for a closing tag, so unclosed markup costs a window per result, not a page.
+    static let window = 3000
+
     /// Reads both front ends. Only the result classes matter, so layout changes around them do not break it.
+    /// Linear in the page: a tag cannot span another `<`, and each result reads at most `window` characters.
     static func parse(_ html: String) throws -> SearchProvider.Parsed {
-        if html.contains("anomaly-modal") || html.contains("challenge-form") { throw SearchFailure.blocked }
-        let tags = html.matches(of: /<(a|div|td|span|h2)\b[^>]*\b(result__a|result__snippet|result-link|result-snippet)\b[^>]*>/.ignoresCase())
+        let tags = html.matches(of: /<(a|div|td|span|h2)\b[^<>]*\b(result__a|result__snippet|result-link|result-snippet)\b[^<>]*>/.ignoresCase())
         var results: [SearchResult] = []
         var open: Int?
         for tag in tags {
             let isLink = tag.1.lowercased() == "a" && ["result__a", "result-link"].contains(tag.2.lowercased())
             if isLink {
                 open = nil
+                if results.count >= maxResults { break }
                 guard let link = href(in: String(tag.0)), let url = target(link) else { continue }
                 let title = HTMLText.inline(inner(html, after: tag.1, tag.range))
                 guard !title.isEmpty else { continue }
@@ -235,13 +252,16 @@ enum DuckDuckGo {
                 results[index].snippet = HTMLText.inline(inner(html, after: tag.1, tag.range))
             }
         }
-        if results.isEmpty, !html.contains("no-results") { throw SearchFailure.unreadable }
+        if results.isEmpty {
+            if html.contains("anomaly-modal") || html.contains("challenge-form") { throw SearchFailure.blocked }
+            if !html.contains("no-results") { throw SearchFailure.unreadable }
+        }
         let token = html.firstMatch(of: /name=["']vqd["'][^>]*?value=["']([^"']+)["']/).map { String($0.1) }
         return (results, token)
     }
 
     private static func inner(_ html: String, after name: Substring, _ range: Range<String.Index>) -> String {
-        let rest = html[range.upperBound...]
+        let rest = html[range.upperBound...].prefix(window)
         guard let close = rest.range(of: "</\(name.lowercased())>", options: .caseInsensitive) else { return String(rest.prefix(400)) }
         return String(rest[..<close.lowerBound])
     }
