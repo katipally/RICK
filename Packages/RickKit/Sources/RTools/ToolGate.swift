@@ -9,9 +9,15 @@ public final class ToolGate: Sendable {
     static let callLimit = 24
     let approver: Approver
     let trace: ToolTrace
+    let results: ResultBudget
     private let calls = OSAllocatedUnfairLock(initialState: 0)
 
-    public init(approver: Approver, trace: ToolTrace) { self.approver = approver; self.trace = trace }
+    public init(approver: Approver, trace: ToolTrace, results: ResultBudget = .fallback) {
+        self.approver = approver; self.trace = trace; self.results = results
+    }
+
+    /// One page of text: the usual page, or less in a small context, leaving room for the paging hint.
+    var window: Int { max(min(Page.characters, results.characters - 200), 400) }
 
     typealias Ask = (summary: String, risk: ApprovalRequest.Risk)
 
@@ -27,7 +33,7 @@ public final class ToolGate: Sendable {
                     throw ChatError.invalidRequest("Tool call limit for this turn reached. Summarize progress for the user.")
                 }
                 if let ask = try await ask() { try await approver.authorize(ApprovalRequest(tool: tool, action: action, summary: ask.summary, risk: ask.risk)) }
-                return try await body()
+                return results.cap(try await body())
             }
         } catch is CancellationError {
             throw CancellationError()

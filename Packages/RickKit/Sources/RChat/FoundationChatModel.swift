@@ -146,7 +146,8 @@ public struct FoundationChatModel: ChatModel {
                             continuation.yield(.stop(outputTokens >= replyBudget ? .maxTokens : .endTurn))
                             break
                         } catch LanguageModelError.contextSizeExceeded {
-                            guard !emittedText, !toolStarted.withLock({ $0 }), !history.isEmpty else { throw ChatError.contextTooLarge }
+                            if toolStarted.withLock({ $0 }) { throw ChatError.contextExhaustedMidTask }
+                            guard !emittedText, !history.isEmpty else { throw ChatError.contextTooLarge }
                             history = LocalTranscript.droppingOldestTurn(history)
                             continuation.yield(.contextTrimmed)
                         }

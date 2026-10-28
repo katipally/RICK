@@ -10,6 +10,8 @@ struct ScriptedLanguageModel: LanguageModel {
     /// Requests whose transcript holds more entries than this fail with a context overflow.
     var entryLimit = Int.max
     var capabilities = LanguageModelCapabilities([.reasoning])
+    /// Runs just before an overflow is thrown, so a test can report a tool step first.
+    var beforeOverflow: (@Sendable () -> Void)?
     var executorConfiguration: Executor.Configuration { .init(script: script, entryLimit: entryLimit) }
 
     struct Executor: LanguageModelExecutor {
@@ -19,6 +21,7 @@ struct ScriptedLanguageModel: LanguageModel {
         init(configuration: Configuration) throws { self.configuration = configuration }
         func respond(to request: LanguageModelExecutorGenerationRequest, model: ScriptedLanguageModel, streamingInto channel: LanguageModelExecutorGenerationChannel) async throws {
             if request.transcript.count > configuration.entryLimit {
+                model.beforeOverflow?()
                 throw LanguageModelError.contextSizeExceeded(.init(contextSize: 100, tokenCount: 200, debugDescription: "test overflow"))
             }
             let reasoningID = UUID().uuidString, responseID = UUID().uuidString
@@ -183,4 +186,27 @@ private func countedTrim(turns: Int, tokens: @escaping @Sendable ([Transcript.En
     await #expect(throws: ChatError.contextTooLarge) {
         _ = try await LocalTranscript.fitting(history, limit: 4) { 5 + $0.count * 10 }
     }
+}
+
+@Test func overflowAfterAToolStartedIsMidTaskAndNeverRetried() async {
+    let trace = ToolTrace()
+    var scripted = ScriptedLanguageModel(script: [.say("ok")], entryLimit: 2)
+    scripted.beforeOverflow = { trace.begin("files", "read") }
+    let request = ModelRequest(messages: [.user("one"), .assistant("a1"), .user("two"), .assistant("a2"), .user("three")])
+    await #expect(throws: ChatError.contextExhaustedMidTask) {
+        _ = try await collect(FoundationChatModel(backend: backend(scripted), trace: trace), request)
+    }
+    #expect(ChatError.contextExhaustedMidTask.errorDescription?.contains("new chat") == true)
+    #expect(ChatError.contextTooLarge.errorDescription != ChatError.contextExhaustedMidTask.errorDescription)
+}
+
+@Test func resultBudgetIsAnEighthOfTheContextAtThreeAndAHalfCharactersPerToken() {
+    #expect(ResultBudget(contextTokens: 8_192).characters == 3_584)
+    #expect(ResultBudget(contextTokens: 16_384).characters == 7_168)
+    #expect(ResultBudget(contextTokens: 0).characters >= 1_000)
+    let budget = ResultBudget(contextTokens: 8_192)
+    #expect(budget.cap("short") == "short")
+    let capped = budget.cap(String(repeating: "x", count: 10_000))
+    #expect(capped.hasPrefix(String(repeating: "x", count: 3_584)) && capped.contains("6416 characters left"))
+    #expect(budget.cap(String(repeating: "x", count: 600), ceiling: 500).contains("100 characters left"))
 }

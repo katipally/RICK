@@ -89,6 +89,19 @@ struct FilesTests {
         #expect(try await h.filesTool.call(arguments: .init(action: .read, path: "~/big.txt")).contains("bytes 0-"))
     }
 
+    @Test func readWindowShrinksWithTheModelsContext() async throws {
+        let h = Harness()
+        defer { h.cleanUp() }
+        let original = String(repeating: "line of text\n", count: 1500)
+        _ = try make(h, "big.txt", original)
+        let budget = ResultBudget(contextTokens: 2048)
+        let gate = ToolGate(approver: h.approver, trace: h.trace, results: budget)
+        let tool = FilesTool(gate: gate, paths: h.paths, process: h.process, workspace: h.workspace)
+        let page = try await tool.call(arguments: .init(action: .read, path: "~/big.txt"))
+        #expect(page.count <= budget.characters && page.contains("[more available:") && !page.contains("[Result cut"))
+        #expect(page.count < Page.characters / 2)
+    }
+
     @Test func readRejectsBinaryFoldersAndMissing() async throws {
         let h = Harness()
         defer { h.cleanUp() }

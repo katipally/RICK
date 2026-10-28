@@ -39,7 +39,7 @@ public final class ComputerTurn {
         self.backend = backend; self.trace = trace; self.instructions = instructions; self.maxTokens = maxTokens; self.stop = stop
         consent = AppConsent(approveApp: approver.approval(tool: "computer", action: "app", risk: .high),
                              approveAction: approver.approval(tool: "computer", action: "act", risk: .high))
-        access = ComputerUseSession(consent: consent, budget: budget, trace: trace)
+        access = ComputerUseSession(consent: consent, budget: budget, trace: trace, results: ResultBudget(contextTokens: backend.contextSize))
     }
 
     public var tools: [any Tool] { [ComputerUseTool(session: access), ComputerVisualTool(turn: self)] }

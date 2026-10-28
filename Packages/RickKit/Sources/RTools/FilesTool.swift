@@ -173,12 +173,12 @@ public struct FilesTool: Tool {
         let total = Int((try? handle.seekToEnd()) ?? 0)
         var start = min(max(offset ?? 0, 0), total)
         try handle.seek(toOffset: UInt64(start))
-        var data = (try handle.read(upToCount: Page.characters + 4)) ?? Data()
+        var data = (try handle.read(upToCount: gate.window + 4)) ?? Data()
         // An offset inside a UTF-8 character starts at the next whole one.
         let skipped = data.prefix(3).prefix { $0 & 0xC0 == 0x80 }.count
         data = data.dropFirst(skipped); start += skipped
         guard !data.contains(0) else { throw ChatError.invalidRequest("Binary file (\(Self.size(total))). Only text can be read.") }
-        var window = data.prefix(Page.characters)
+        var window = data.prefix(gate.window)
         // Drop a character cut by the byte cap; a file that still isn't UTF-8 is not text.
         var text = String(data: window, encoding: .utf8)
         var trim = 0

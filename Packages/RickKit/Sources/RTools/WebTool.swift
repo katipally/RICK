@@ -37,7 +37,7 @@ public struct WebTool: Tool {
         guard let text = a.url.nonEmpty, let url = URL(string: text.contains("://") ? text : "https://" + text), WebGuard.allows(url) else {
             throw ChatError.invalidRequest("Provide a public http or https url.")
         }
-        if let cached = cache.withLock({ $0 }), cached.url == url { return Page.text(cached.text, offset: a.offset) }
+        if let cached = cache.withLock({ $0 }), cached.url == url { return Page.text(cached.text, offset: a.offset, limit: gate.window) }
         let page = try await fetcher.fetch(url, maxBytes: Self.pageBytes)
         guard page.status < 300 else {
             throw ChatError.invalidRequest(page.status < 400 ? "The site redirected somewhere Rick will not open." : "The site answered HTTP \(page.status).")
@@ -51,7 +51,7 @@ public struct WebTool: Tool {
         let body = (readable.title.isEmpty ? "" : readable.title + "\n") + url.absoluteString + "\n\n" + readable.text
             + (page.truncated ? "\n[page cut at \(Self.pageBytes / 1000) KB]" : "")
         cache.withLock { $0 = (url, body) }
-        return Page.text(body, offset: a.offset)
+        return Page.text(body, offset: a.offset, limit: gate.window)
     }
 
     private func search(_ a: WebArguments) async throws -> String {

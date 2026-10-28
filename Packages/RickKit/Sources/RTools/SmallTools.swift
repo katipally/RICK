@@ -25,7 +25,7 @@ public struct ClipboardTool: Tool {
             switch a.action {
             case .read:
                 guard let text = pasteboard.read(), !text.isEmpty else { return "The clipboard has no text." }
-                return Page.text(text, offset: a.offset)
+                return Page.text(text, offset: a.offset, limit: gate.window)
             case .write:
                 let text = try text(a)
                 pasteboard.write(text)
@@ -196,7 +196,7 @@ public struct ShortcutsTool: Tool {
                 let result = try await process.run(ProcessSpec("/usr/bin/shortcuts", arguments, timeout: .seconds(120)))
                 guard result.status == 0 else { throw ChatError.invalidRequest("Shortcut failed: " + Page.clip(result.output.nonEmpty ?? "exit \(result.status)", 300)) }
                 let text = (try? String(contentsOf: output, encoding: .utf8)) ?? result.output
-                return text.nonEmpty.map { Page.text($0, offset: nil) } ?? "Shortcut ran. It returned no text."
+                return text.nonEmpty.map { Page.text($0, offset: nil, limit: gate.window) } ?? "Shortcut ran. It returned no text."
             }
         }
     }
