@@ -33,14 +33,14 @@ public struct CalendarTool: Tool {
             switch a.action {
             case .list:
                 let range = try dates.window(start: a.start, end: a.end)
-                return Page.lines(try await store.events(from: range.from, to: range.to).map(line), offset: a.offset, empty: "No events in that range.")
+                return Page.lines(try await store.events(from: range.from, to: range.to).map(line), offset: a.offset, empty: "No events in that range.", limit: gate.window)
             case .search:
                 guard let query = a.query.nonEmpty else { throw ChatError.invalidRequest("Provide query.") }
                 let range = a.start.nonEmpty == nil ? (from: now().addingTimeInterval(-30 * 86_400), to: now().addingTimeInterval(365 * 86_400)) : try dates.window(start: a.start, end: a.end)
                 let found = try await store.events(from: range.from, to: range.to).filter {
                     [$0.title, $0.location, $0.notes].contains { $0.localizedCaseInsensitiveContains(query) }
                 }
-                return Page.lines(found.map(line), offset: a.offset, empty: "No matching events.")
+                return Page.lines(found.map(line), offset: a.offset, empty: "No matching events.", limit: gate.window)
             case .create:
                 return "Created: " + line(try await store.addEvent(try createChange(a, dates)))
             case .update:
@@ -150,7 +150,7 @@ public struct RemindersTool: Tool {
                 }
                 // Dated first, soonest first; undated last. O(n log n).
                 let sorted = found.sorted { ($0.due ?? .distantFuture) < ($1.due ?? .distantFuture) }
-                return Page.lines(sorted.map(line), offset: a.offset, empty: "No reminders.")
+                return Page.lines(sorted.map(line), offset: a.offset, empty: "No reminders.", limit: gate.window)
             case .create:
                 return "Created: " + line(try await store.addReminder(try create(a, dates)))
             case .update:

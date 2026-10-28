@@ -57,7 +57,8 @@ for line in sys.stdin:
         result = {'tools': tools}
     elif method == 'tools/call':
         with open(os.environ['RICK_MCP_STATE_FILE'],'a') as f: f.write(json.dumps({'tool':params['name'],'arguments':params['arguments']}) + '\n')
-        result = {'content':[{'type':'text','text':'ok ' + params['name']}]}
+        text = 'r' * params['arguments']['limit'] if 'limit' in params['arguments'] else 'ok ' + params['name']
+        result = {'content':[{'type':'text','text':text}]}
     else: result = {}
     sys.stdout.write(json.dumps({'jsonrpc':'2.0','id':msg['id'],'result':result}) + '\n'); sys.stdout.flush()
 """#
@@ -231,6 +232,17 @@ private func json(_ text: String) throws -> JSONValue { try JSONDecoder().decode
 }
 
 // MARK: Direct tools
+
+@Test @MainActor func directToolResultsAreCappedToTheActiveModelsContext() async throws {
+    let fixture = await Fixture.make().start()
+    defer { try? FileManager.default.removeItem(at: fixture.state) }
+    let plan = await fixture.registry.prepare([MCPDependency(server: "files", tools: ["read_file"])])
+    let budget = ResultBudget(contextTokens: 2_048)
+    let read = try #require(plan.directTools(registry: fixture.registry, budget: MCPCallBudget(), approve: { _ in true }, trace: ToolTrace(), results: budget).first)
+    let text = try await read.call(arguments: content(#"{"path":"/tmp/x","limit":5000}"#))
+    #expect(text.hasPrefix(String(repeating: "r", count: budget.characters)) && text.contains("Result cut") && text.count < budget.characters + 200)
+    await fixture.registry.closeAll()
+}
 
 @Test @MainActor func directToolRoundTripValidatesSendsAndReportsTheStep() async throws {
     let fixture = await Fixture.make().start()

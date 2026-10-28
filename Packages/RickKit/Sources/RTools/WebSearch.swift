@@ -104,10 +104,10 @@ public final class WebSearch: Sendable {
         self.sleep = sleep
     }
 
-    func search(_ rawQuery: String, page: Int, using fetcher: any Fetching) async throws -> String {
+    func search(_ rawQuery: String, page: Int, characters: Int = .max, using fetcher: any Fetching) async throws -> String {
         // DuckDuckGo refuses very long queries.
         let query = String(rawQuery.split(whereSeparator: \.isWhitespace).joined(separator: " ").prefix(400))
-        let cacheKey = "\(query.lowercased())\n\(page)"
+        let cacheKey = "\(query.lowercased())\n\(page)\n\(characters)"
         if let hit = state.withLock({ $0.cache[cacheKey] }), hit.expires > now() { return hit.text }
         var problems: [String] = [], sawEmpty = false
         for provider in SearchProvider.chain {
@@ -115,7 +115,7 @@ public final class WebSearch: Sendable {
             do {
                 let results = try await results(from: provider, query: query, page: page, fetcher: fetcher)
                 guard !results.isEmpty else { sawEmpty = true; continue }
-                let text = Self.format(results, provider: provider.name, page: page)
+                let text = Self.format(results, provider: provider.name, page: page, characters: characters)
                 remember(text, as: cacheKey)
                 return text
             } catch let failure as SearchFailure {
@@ -209,10 +209,16 @@ public final class WebSearch: Sendable {
         }
     }
 
-    static func format(_ results: [SearchResult], provider: String, page: Int) -> String {
+    /// Pages are numbered, so no result may be dropped for the next page to follow on; a small context shortens each one.
+    static func format(_ results: [SearchResult], provider: String, page: Int, characters: Int = .max) -> String {
         let first = (page - 1) * resultLimit
-        let body = results.prefix(resultLimit).enumerated().map { index, r in
-            "\(first + index + 1). \(Page.clip(r.title, 200))\n   \(r.url)" + (r.snippet.isEmpty ? "" : "\n   " + Page.clip(r.snippet, 160))
+        let shown = results.prefix(resultLimit)
+        let share = (characters - 120) / max(shown.count, 1)
+        let body = shown.enumerated().map { index, r in
+            let room = min(max(share - r.url.count - 12, 0), 1_000)
+            let snippetLimit = min(160, room * 3 / 5)
+            return "\(first + index + 1). \(Page.clip(r.title, min(200, max(room * 2 / 5, 20))))\n   \(r.url)"
+                + (r.snippet.isEmpty || snippetLimit < 20 ? "" : "\n   " + Page.clip(r.snippet, snippetLimit))
         }.joined(separator: "\n")
         return "Results from \(provider), page \(page):\n" + body + (results.count >= 5 ? "\n[more: call again with page=\(page + 1)]" : "")
     }

@@ -22,8 +22,8 @@ public struct ShellTool: Tool {
             ("Run in \(try folder(a).path):\n\(a.command)", .high)
         }) {
             let seconds = min(max(a.timeout ?? 30, 1), 300)
-            let result = try await process.run(ProcessSpec("/bin/zsh", ["-lc", a.command], directory: try folder(a), timeout: .seconds(seconds), maxBytes: 4 * Page.characters))
-            let shown = String(result.output.prefix(Page.characters))
+            let result = try await process.run(ProcessSpec("/bin/zsh", ["-lc", a.command], directory: try folder(a), timeout: .seconds(seconds), maxBytes: 4 * gate.window))
+            let shown = String(result.output.prefix(gate.window))
             let omitted = result.droppedBytes + max(result.output.utf8.count - shown.utf8.count, 0)
             return (result.timedOut ? "Timed out after \(seconds)s and was killed.\n" : "exit \(result.status)\n") + shown
                 + (omitted > 0 ? "\n[output truncated: \(omitted) more bytes. Narrow it with grep, head or tail]" : "")

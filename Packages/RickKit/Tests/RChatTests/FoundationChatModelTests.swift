@@ -10,6 +10,8 @@ struct ScriptedLanguageModel: LanguageModel {
     /// Requests whose transcript holds more entries than this fail with a context overflow.
     var entryLimit = Int.max
     var capabilities = LanguageModelCapabilities([.reasoning])
+    /// Runs just before an overflow is thrown, so a test can report a tool step first.
+    var beforeOverflow: (@Sendable () -> Void)?
     var executorConfiguration: Executor.Configuration { .init(script: script, entryLimit: entryLimit) }
 
     struct Executor: LanguageModelExecutor {
@@ -19,6 +21,7 @@ struct ScriptedLanguageModel: LanguageModel {
         init(configuration: Configuration) throws { self.configuration = configuration }
         func respond(to request: LanguageModelExecutorGenerationRequest, model: ScriptedLanguageModel, streamingInto channel: LanguageModelExecutorGenerationChannel) async throws {
             if request.transcript.count > configuration.entryLimit {
+                model.beforeOverflow?()
                 throw LanguageModelError.contextSizeExceeded(.init(contextSize: 100, tokenCount: 200, debugDescription: "test overflow"))
             }
             let reasoningID = UUID().uuidString, responseID = UUID().uuidString
@@ -122,4 +125,111 @@ private struct OverflowProbeTool: Tool {
         if case .thinkingSnapshot(let text) = event { thinking = text }
     }
     #expect(thinking == "ab")
+}
+
+private final class CountCalls: @unchecked Sendable {
+    private let lock = NSLock()
+    private var calls = 0
+    func hit() { lock.withLock { calls += 1 } }
+    var value: Int { lock.withLock { calls } }
+}
+
+private func longConversation(turns: Int) -> ModelRequest {
+    var messages: [NeutralMessage] = []
+    for turn in 0..<turns {
+        messages.append(.user("question \(turn) " + String(repeating: "q", count: 40 + turn % 7 * 30)))
+        messages.append(.assistant("answer \(turn) " + String(repeating: "a", count: 80 + turn % 5 * 60)))
+    }
+    messages.append(.user("latest"))
+    return ModelRequest(messages: messages, maxTokens: 128)
+}
+
+private func countedTrim(turns: Int, tokens: @escaping @Sendable ([Transcript.Entry]) -> Int) async throws -> (calls: Int, kept: Int, fits: Bool) {
+    let calls = CountCalls()
+    let limit = 3_000
+    let backend = LocalBackend(model: ScriptedLanguageModel(script: [.say("ok")]), contextSize: limit + 128 + 64 + 2048) { entries, _ in
+        calls.hit()
+        return tokens(entries)
+    }
+    let request = longConversation(turns: turns)
+    let prepared = try LocalTranscript.prepare(request)
+    let kept = try await LocalTranscript.fitting(prepared.history, limit: limit) { try await backend.tokenCount($0, []) }
+    let fits = tokens(kept) <= limit
+    let events = try await collect(FoundationChatModel(backend: backend), request)
+    #expect(events.contains(.contextTrimmed))
+    return (calls.value, kept.count, fits)
+}
+
+@Test func trimmingCountsOnlyLogarithmicallyManyTimes() async throws {
+    // Roughly four characters per token, so the length-based estimate is close but not exact.
+    let tokens: @Sendable ([Transcript.Entry]) -> Int = { entries in entries.reduce(0) { $0 + "\($1)".count / 3 } }
+    for turns in [100, 200] {
+        let run = try await countedTrim(turns: turns, tokens: tokens)
+        print("TRIM turns=\(turns) kept=\(run.kept) countCalls(direct+stream)=\(run.calls)")
+        #expect(run.fits && run.kept > 0 && run.kept < turns * 2)
+        // A direct trim plus one through the stream, each: 3 counts plus at most log2(turns) more when the estimate misses.
+        #expect(run.calls <= 2 * (3 + Int(log2(Double(turns)).rounded(.up))))
+    }
+}
+
+@Test func trimmingKeepsTurnsWholeAndFailsWhenTheFixedPartOverflows() async throws {
+    let history: [Transcript.Entry] = (0..<20).flatMap { turn -> [Transcript.Entry] in
+        [.prompt(.init(segments: [.text(.init(content: "q\(turn)"))])), .response(.init(segments: [.text(.init(content: "a\(turn)"))]))]
+    }
+    // The newest four entries cost 100 tokens each, far more than their text suggests, so the estimate misses.
+    let skewed: ([Transcript.Entry]) async throws -> Int = { entries in
+        5 + entries.indices.reduce(0) { $0 + (entries.count - $1 <= 4 ? 100 : 10) }
+    }
+    let kept = try await LocalTranscript.fitting(history, limit: 205, count: skewed)
+    #expect(kept.count == 2)
+    if case .prompt? = kept.first {} else { Issue.record("The kept history must start at a user turn") }
+    await #expect(throws: ChatError.contextTooLarge) {
+        _ = try await LocalTranscript.fitting(history, limit: 4) { 5 + $0.count * 10 }
+    }
+}
+
+@Test func overflowAfterAToolStartedIsMidTaskAndNeverRetried() async {
+    let trace = ToolTrace()
+    var scripted = ScriptedLanguageModel(script: [.say("ok")], entryLimit: 2)
+    scripted.beforeOverflow = { trace.begin("files", "read") }
+    let request = ModelRequest(messages: [.user("one"), .assistant("a1"), .user("two"), .assistant("a2"), .user("three")])
+    await #expect(throws: ChatError.contextExhaustedMidTask) {
+        _ = try await collect(FoundationChatModel(backend: backend(scripted), trace: trace), request)
+    }
+    #expect(ChatError.contextExhaustedMidTask.errorDescription?.contains("new chat") == true)
+    #expect(ChatError.contextTooLarge.errorDescription != ChatError.contextExhaustedMidTask.errorDescription)
+}
+
+@Test func resultBudgetIsAnEighthOfTheContextAtThreeAndAHalfCharactersPerToken() {
+    #expect(ResultBudget(contextTokens: 8_192).characters == 3_584)
+    #expect(ResultBudget(contextTokens: 16_384).characters == 7_168)
+    #expect(ResultBudget(contextTokens: 0).characters >= 1_000)
+    let budget = ResultBudget(contextTokens: 8_192)
+    #expect(budget.cap("short") == "short")
+    let capped = budget.cap(String(repeating: "x", count: 10_000))
+    #expect(capped.hasPrefix(String(repeating: "x", count: 3_584)) && capped.contains("6416 characters left"))
+    #expect(budget.cap(String(repeating: "x", count: 600), ceiling: 500).contains("100 characters left"))
+}
+
+@Test func toolDefinitionsAreCountedOnceWhileTrimming() async throws {
+    let toolCounts = CountCalls()
+    let limit = 3_000
+    var scripted = ScriptedLanguageModel(script: [.say("ok")])
+    scripted.capabilities = LanguageModelCapabilities([.toolCalling])
+    let backend = LocalBackend(model: scripted, contextSize: limit + 128 + 64 + 2048) { entries, tools in
+        if !tools.isEmpty { toolCounts.hit() }
+        return entries.reduce(0) { $0 + "\($1)".count / 3 } + tools.count * 500
+    }
+    let events = try await collect(FoundationChatModel(backend: backend, tools: [OverflowProbeTool()]), longConversation(turns: 150))
+    #expect(events.contains(.contextTrimmed))
+    #expect(toolCounts.value == 1)
+}
+
+@Test func resultCapNeverSplitsAGrapheme() {
+    let family = "👨‍👩‍👧‍👦", accented = "e\u{301}"
+    for unit in [family, accented, "🇯🇵"] {
+        let capped = ResultBudget(contextTokens: 8_192).cap(String(repeating: unit, count: 5_000))
+        let kept = capped.components(separatedBy: "\n[Result cut").first!
+        #expect(kept == String(repeating: unit, count: 3_584) && kept.unicodeScalars.count == 3_584 * unit.unicodeScalars.count)
+    }
 }

@@ -124,21 +124,22 @@ public struct DirectMCPTool: Tool {
     private let budget: MCPCallBudget
     private let approve: ComputerUseSession.Approval
     private let trace: ToolTrace
+    private let results: ResultBudget
 
     /// Nil when the tool's schema cannot be expressed; it stays reachable through the meta-tools.
     init?(name: String, server: String, info: MCPToolInfo, registry: MCPRegistry, budget: MCPCallBudget,
-          approve: @escaping ComputerUseSession.Approval, trace: ToolTrace) {
+          approve: @escaping ComputerUseSession.Approval, trace: ToolTrace, results: ResultBudget = .fallback) {
         guard let parameters = try? MCPSchema.generationSchema(name: name, schema: info.schema) else { return nil }
         self.name = name; self.server = server; self.info = info; self.parameters = parameters
         self.description = "[\(server)] " + MCPText.line(info.description, limit: MCPSchema.maxNote)
-        self.registry = registry; self.budget = budget; self.approve = approve; self.trace = trace
+        self.registry = registry; self.budget = budget; self.approve = approve; self.trace = trace; self.results = results
     }
 
     public func call(arguments: GeneratedContent) async throws -> String {
         try await trace.run(name, "\(server)/\(info.name)", summary: { $0 }) {
             try Task.checkCancellation(); try await budget.consume()
             let value = try MCPSchema.arguments(from: arguments, schema: info.schema)
-            return try await callMCP(registry: registry, approve: approve, server: server, tool: info.name, arguments: value, display: value.json)
+            return try await callMCP(registry: registry, approve: approve, server: server, tool: info.name, arguments: value, display: value.json, results: results)
         }
     }
 }
@@ -146,13 +147,13 @@ public struct DirectMCPTool: Tool {
 extension SkillMCPPlan {
     /// Collisions after sanitizing get a numeric suffix. The `mcp_` prefix keeps names clear of built-in tools.
     public func directTools(registry: MCPRegistry, budget: MCPCallBudget, approve: @escaping ComputerUseSession.Approval,
-                            trace: ToolTrace) -> [DirectMCPTool] {
+                            trace: ToolTrace, results: ResultBudget = .fallback) -> [DirectMCPTool] {
         var used: Set<String> = []
         return tools.compactMap { selection in
             let base = String("mcp_\(selection.server)_\(selection.info.name)".map { $0.isASCII && ($0.isLetter || $0.isNumber) || $0 == "_" ? $0 : "_" }.prefix(60))
             var name = base; var n = 2
             while !used.insert(name).inserted { name = "\(base)_\(n)"; n += 1 }
-            return DirectMCPTool(name: name, server: selection.server, info: selection.info, registry: registry, budget: budget, approve: approve, trace: trace)
+            return DirectMCPTool(name: name, server: selection.server, info: selection.info, registry: registry, budget: budget, approve: approve, trace: trace, results: results)
         }
     }
 }

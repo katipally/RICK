@@ -174,6 +174,20 @@ private func stdioConfig(version: String = "2025-11-25") -> MCPServerConfig {
     await registry.closeAll()
 }
 
+@Test @MainActor func mcpResultIsCappedToTheActiveModelsContext() async throws {
+    let registry = MCPRegistry()
+    await registry.configure([stdioConfig()])
+    let big = String(repeating: "r", count: 6_000)
+    let json = #"{"value":"\#(big)"}"#
+    for (context, expected) in [(2_048, ResultBudget(contextTokens: 2_048).characters), (16_384, 6_000)] {
+        let tool = MCPCallTool(registry: registry, budget: .init(), approve: { _ in true }, results: ResultBudget(contextTokens: context))
+        let text = try await tool.call(arguments: .init(server: "fixture", tool: "echo", argumentsJSON: json))
+        #expect(text.hasPrefix(String(repeating: "r", count: expected)))
+        #expect(text.contains("Result cut") == (expected < 6_000))
+    }
+    await registry.closeAll()
+}
+
 @Test func mcpArgumentsRejectMissingRequiredFieldsAndWrongTypes() throws {
     let schema = try JSONDecoder().decode(JSONValue.self, from: Data(#"{"type":"object","properties":{"value":{"type":"string"}},"required":["value"],"additionalProperties":false}"#.utf8))
     try MCPInput.validate(.object(["value": .string("valid")]), schema: schema)

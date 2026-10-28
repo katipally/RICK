@@ -32,8 +32,8 @@ public struct ToolSystem: Sendable {
 
 public enum RickTools {
     /// One tool per domain, built for a single chat turn.
-    public static func make(_ system: ToolSystem, approver: Approver, trace: ToolTrace) -> [any Tool] {
-        let gate = ToolGate(approver: approver, trace: trace)
+    public static func make(_ system: ToolSystem, approver: Approver, trace: ToolTrace, results: ResultBudget = .fallback) -> [any Tool] {
+        let gate = ToolGate(approver: approver, trace: trace, results: results)
         let paths = FilePaths(home: system.home, protected: system.protectedFolders)
         let script = AppleScript(process: system.process)
         return [

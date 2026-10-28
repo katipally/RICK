@@ -71,9 +71,10 @@ func testNow(_ calendar: Calendar = testCalendar()) -> Date {
     }
 
     var home: URL { system.home }
-    var gate: ToolGate { ToolGate(approver: approver, trace: trace) }
+    /// A 16K context, so a full page is still 6000 characters.
+    var gate: ToolGate { ToolGate(approver: approver, trace: trace, results: ResultBudget(contextTokens: 16_384)) }
     var paths: FilePaths { FilePaths(home: system.home, protected: system.protectedFolders) }
-    var tools: [any Tool] { RickTools.make(system, approver: approver, trace: trace) }
+    var tools: [any Tool] { RickTools.make(system, approver: approver, trace: trace, results: ResultBudget(contextTokens: 16_384)) }
     func cleanUp() { try? FileManager.default.removeItem(at: root) }
 
     var calendarTool: CalendarTool { CalendarTool(gate: gate, store: events, calendar: system.calendar, now: system.now) }

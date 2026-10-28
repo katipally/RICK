@@ -81,8 +81,9 @@ public struct MCPFindTool: Tool {
     private let registry: MCPRegistry
     private let budget: MCPCallBudget
     private let trace: ToolTrace
-    public init(registry: MCPRegistry, budget: MCPCallBudget, trace: ToolTrace = ToolTrace()) {
-        self.registry = registry; self.budget = budget; self.trace = trace
+    private let results: ResultBudget
+    public init(registry: MCPRegistry, budget: MCPCallBudget, trace: ToolTrace = ToolTrace(), results: ResultBudget = .fallback) {
+        self.registry = registry; self.budget = budget; self.trace = trace; self.results = results
     }
     public func call(arguments: MCPFindArguments) async throws -> String {
         try await trace.run(name, [arguments.server, arguments.query].filter { !$0.isEmpty }.joined(separator: " · "), summary: { $0 }) {
@@ -97,10 +98,11 @@ public struct MCPFindTool: Tool {
         guard arguments.offset >= 0, arguments.offset <= tools.count else { throw ChatError.invalidRequest("Invalid tool-list offset.") }
         var output = "\(tools.count) matching tools. Offset \(arguments.offset).\n"
         var consumed = 0
+        let limit = min(16000, results.characters)
         for tool in tools.dropFirst(arguments.offset).prefix(5) {
             let entry = "\nname: \(tool.name)\ndescription: \(tool.description)\ninputSchema: \(tool.schema.json)\n"
             guard entry.utf8.count < 16000 else { throw ChatError.invalidRequest("This tool schema is too large for the local adapter.") }
-            if output.utf8.count + entry.utf8.count > 16000 { break }
+            if consumed > 0, output.utf8.count + entry.utf8.count > limit { break }
             output += entry; consumed += 1
         }
         output += "\nNext offset: \(arguments.offset + consumed). End: \(arguments.offset + consumed >= tools.count)."
@@ -121,9 +123,10 @@ public struct MCPCallTool: Tool {
     private let budget: MCPCallBudget
     private let approve: ComputerUseSession.Approval
     private let trace: ToolTrace
+    private let results: ResultBudget
     public init(registry: MCPRegistry, budget: MCPCallBudget, approve: @escaping ComputerUseSession.Approval,
-                trace: ToolTrace = ToolTrace()) {
-        self.registry = registry; self.budget = budget; self.approve = approve; self.trace = trace
+                trace: ToolTrace = ToolTrace(), results: ResultBudget = .fallback) {
+        self.registry = registry; self.budget = budget; self.approve = approve; self.trace = trace; self.results = results
     }
     public func call(arguments: MCPCallArguments) async throws -> String {
         try await trace.run(name, "\(arguments.server)/\(arguments.tool)", summary: { $0 }) { try await invoke(arguments) }
@@ -135,13 +138,13 @@ public struct MCPCallTool: Tool {
               let value = try? JSONDecoder().decode(JSONValue.self, from: data), value.object != nil else {
             throw ChatError.invalidRequest("MCP arguments must be a JSON object up to 8 KB.")
         }
-        return try await callMCP(registry: registry, approve: approve, server: arguments.server, tool: arguments.tool, arguments: value, display: arguments.argumentsJSON)
+        return try await callMCP(registry: registry, approve: approve, server: arguments.server, tool: arguments.tool, arguments: value, display: arguments.argumentsJSON, results: results)
     }
 }
 
 /// The path both call tools share: validate against the live schema, ask the user, send, and bound the result.
 func callMCP(registry: MCPRegistry, approve: ComputerUseSession.Approval, server: String, tool: String,
-             arguments value: JSONValue, display: String) async throws -> String {
+             arguments value: JSONValue, display: String, results: ResultBudget = .fallback) async throws -> String {
     guard value.json.utf8.count <= 8192 else { throw ChatError.invalidRequest("MCP arguments must be a JSON object up to 8 KB.") }
     guard MCPText.isPlain(tool) else { throw ChatError.invalidRequest("This tool's name contains control characters, so it cannot be shown for approval.") }
     let config = try await registry.configuration(server)
@@ -159,7 +162,6 @@ func callMCP(registry: MCPRegistry, approve: ComputerUseSession.Approval, server
         return "[Non-text MCP content: \(item["type"]?.string ?? "unknown")]"
     }.joined(separator: "\n") ?? ""
     let text = content.isEmpty ? (result["structuredContent"]?.json ?? result.json) : content
-    if result["isError"] == .bool(true) { throw ChatError.invalidRequest("MCP tool reported an error: \(String(text.prefix(3000)))") }
-    let limited = String(text.prefix(12000))
-    return limited + (text.count > 12000 ? "\n[Result truncated to fit the local model.]" : "")
+    if result["isError"] == .bool(true) { throw ChatError.invalidRequest("MCP tool reported an error: \(results.cap(text, ceiling: 3000))") }
+    return results.cap(text, ceiling: 12000)
 }

@@ -267,6 +267,33 @@ private func makeLegacyDatabase(in directory: URL, conversations: Int) throws ->
     #expect(try await hits(sessions, "zebras").count == 60)
 }
 
+@Test func movingLargeImagesLeavesFreePagesInsteadOfRebuildingTheFile() async throws {
+    let directory = tempDirectory()
+    defer { try? FileManager.default.removeItem(at: directory) }
+    _ = try makeLegacyDatabase(in: directory, conversations: 3)
+    let database = try RickDatabase.open(directory: directory)
+    let big = legacyContent("big", image: image(1, size: 300_000))
+    try await database.writer.write { try $0.execute(sql: "UPDATE message SET content_json = ? WHERE id = 'm0-0'", arguments: [big]) }
+    #expect(try await AttachmentStore(directory: directory.appendingPathComponent("attachments")).moveInlineImages(from: database) == 1)
+    // A VACUUM would hold the only writer through a rebuild and leave nothing free.
+    #expect(try await database.reader.read { try Int.fetchOne($0, sql: "PRAGMA freelist_count") } ?? 0 > 0)
+}
+
+@Test func theLegacyFallbackDatabaseIsNeverEditedByTheImageMove() async throws {
+    let directory = tempDirectory()
+    defer { try? FileManager.default.removeItem(at: directory) }
+    _ = try makeLegacyDatabase(in: directory, conversations: 6)
+    let database = try RickDatabase.open(directory: directory, keepsSettingTable: true)
+    #expect(database.isLegacyFallback)
+    let attachments = directory.appendingPathComponent("attachments")
+    let store = AttachmentStore(directory: attachments)
+    let before = try await database.reader.read { try String.fetchAll($0, sql: "SELECT content_json FROM message ORDER BY id") }
+    #expect(try await store.moveInlineImages(from: database) == 0)
+    #expect(try await database.reader.read { try String.fetchAll($0, sql: "SELECT content_json FROM message ORDER BY id") } == before)
+    #expect(!FileManager.default.fileExists(atPath: attachments.path))
+    #expect(try !RickDatabase.open(directory: tempDirectory()).isLegacyFallback)
+}
+
 @Test func interruptedOrFailingMovesLoseNothingAndFinishOnTheNextRun() async throws {
     let directory = tempDirectory()
     defer { try? FileManager.default.removeItem(at: directory) }

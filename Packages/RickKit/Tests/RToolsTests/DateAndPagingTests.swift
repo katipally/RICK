@@ -84,6 +84,28 @@ struct DateAndPagingTests {
         #expect(Page.lines(["x" + String(repeating: "y", count: 1000)], offset: nil).count < 300)
     }
 
+    @Test func linesStopAtTheCharacterLimitAndResumeWithoutGaps() {
+        let all = (1...60).map { "event \($0) " + String(repeating: "x", count: 90) }
+        var seen: [String] = [], offset: Int? = 0
+        while let current = offset {
+            let page = Page.lines(all, offset: current, limit: 700)
+            #expect(page.count <= 700 + 80)
+            let body = page.components(separatedBy: "\n").filter { $0.hasPrefix("event ") }
+            #expect(!body.isEmpty && body.count < 40)
+            seen += body
+            offset = page.range(of: "offset=").flatMap { Int(page[$0.upperBound...].dropLast()) }
+        }
+        #expect(seen == all)
+    }
+
+    @Test func searchResultsShrinkTogetherInsteadOfDroppingTheLastOnes() {
+        let results = (1...10).map { SearchResult(title: String(repeating: "t", count: 180), url: "https://example.com/\($0)", snippet: String(repeating: "s", count: 150)) }
+        let roomy = WebSearch.format(results, provider: "x", page: 1)
+        let tight = WebSearch.format(results, provider: "x", page: 1, characters: 1_600)
+        #expect(roomy.count > 3_000 && tight.count <= 1_600)
+        #expect(tight.contains("10. ") && tight.hasSuffix("[more: call again with page=2]"))
+    }
+
     @Test func textPagesReassembleExactly() {
         let original = String((0..<15_500).map { index in "aé😀z".dropFirst(index % 4).first! })
         var rebuilt = "", offset: Int? = 0

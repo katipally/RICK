@@ -16,6 +16,7 @@ public actor ModelRuntime {
     private let availableMemory: @Sendable () -> Int64
     private let loadModel: @Sendable (ModelSpec, URL) async throws -> MLXBackend.Loaded
     private var loaded: (id: String, model: MLXBackend.Loaded)?
+    private var loadingID: String?
     private var failures: [String: String] = [:]
     private var inUse = 0
     private var idleLimit = Duration.seconds(600)
@@ -36,8 +37,8 @@ public actor ModelRuntime {
 
     /// What would answer right now, without loading anything.
     public func choice(for requested: ModelSpec) -> ModelChoice {
-        // A resident model is already counted out of free memory, and it is evicted before any other loads.
-        let resident = loaded.flatMap { ModelCatalog.spec(id: $0.id)?.memoryBytes } ?? 0
+        // A resident model, or one still loading, is already counted out of free memory, and it is evicted before any other loads.
+        let resident = (loaded?.id ?? loadingID).flatMap { ModelCatalog.spec(id: $0)?.memoryBytes } ?? 0
         return ModelSelection.choose(requested: requested, isDownloaded: folders.isDownloaded, availableMemory: availableMemory() + resident, failures: failures)
     }
 
@@ -61,11 +62,17 @@ public actor ModelRuntime {
             do {
                 if loaded?.id != choice.spec.id {
                     await unloadNow()
+                    loadingID = choice.spec.id
+                    defer { loadingID = nil }
                     loaded = (choice.spec.id, try await loadModel(choice.spec, directory))
                     armPressureSource()
                 }
                 return Activation(choice: choice, backend: loaded!.model.backend(contextSize: context))
             } catch {
+                // Stop during a load says nothing about the model; the caller sees its own task is cancelled.
+                if error is CancellationError || Task.isCancelled {
+                    return Activation(choice: ModelChoice(spec: ModelCatalog.apple, requested: requested, problem: nil), backend: .apple)
+                }
                 RickLog.error("Could not load \(choice.spec.displayName): \(error.localizedDescription)")
                 failures[choice.spec.id] = error.localizedDescription
             }
@@ -105,8 +112,17 @@ public actor ModelRuntime {
         await unloadNow()
     }
 
-    public func unload(_ spec: ModelSpec) async {
-        if loaded?.id == spec.id { await unload() }
+    /// Frees `spec` so its files can be deleted. Refuses while a reply is using it: deleting then would
+    /// evict the model mid-reply, and a deferred delete would show a model as gone that still answers.
+    /// Returns false when the model was kept; show `ModelError.inUse` and let the user retry.
+    @discardableResult
+    public func unload(_ spec: ModelSpec) async -> Bool {
+        await acquire()
+        defer { release() }
+        guard loaded?.id == spec.id else { return true }
+        guard inUse == 0 else { return false }
+        await unloadNow()
+        return true
     }
 
     /// Re-checks `inUse` once the lock is held, so a reply that started in the meantime keeps its model.

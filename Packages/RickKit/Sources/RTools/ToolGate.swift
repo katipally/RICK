@@ -9,9 +9,18 @@ public final class ToolGate: Sendable {
     static let callLimit = 24
     let approver: Approver
     let trace: ToolTrace
+    let results: ResultBudget
     private let calls = OSAllocatedUnfairLock(initialState: 0)
 
-    public init(approver: Approver, trace: ToolTrace) { self.approver = approver; self.trace = trace }
+    public init(approver: Approver, trace: ToolTrace, results: ResultBudget = .fallback) {
+        self.approver = approver; self.trace = trace; self.results = results
+    }
+
+    /// One page of text: the usual page, or less in a small context, leaving room for the paging hint.
+    var window: Int { window(after: "") }
+
+    /// `window` less a heading such as the file path, which the model also pays for.
+    func window(after heading: String) -> Int { max(min(Page.characters, results.characters - 200) - heading.count, 200) }
 
     typealias Ask = (summary: String, risk: ApprovalRequest.Risk)
 
@@ -27,7 +36,7 @@ public final class ToolGate: Sendable {
                     throw ChatError.invalidRequest("Tool call limit for this turn reached. Summarize progress for the user.")
                 }
                 if let ask = try await ask() { try await approver.authorize(ApprovalRequest(tool: tool, action: action, summary: ask.summary, risk: ask.risk)) }
-                return try await body()
+                return results.cap(try await body())
             }
         } catch is CancellationError {
             throw CancellationError()
@@ -52,12 +61,20 @@ enum Page {
     }
 
     /// One window of lines, each bounded, with a hint when more follows.
-    static func lines(_ lines: [String], offset: Int?, size: Int = 40, empty: String = "No results.") -> String {
+    static func lines(_ lines: [String], offset: Int?, size: Int = 40, empty: String = "No results.", limit: Int = characters) -> String {
         guard !lines.isEmpty else { return empty }
         let start = max(offset ?? 0, 0)
         guard start < lines.count else { return "No more results (total \(lines.count))." }
-        let end = min(start + size, lines.count)
-        let body = lines[start..<end].map { $0.count > 240 ? String($0.prefix(240)) + "…" : $0 }.joined(separator: "\n")
+        // Stops at the character limit, and the hint resumes after the last line shown, so no line is skipped.
+        var rows: [String] = []
+        var used = 0
+        for line in lines[start..<min(start + size, lines.count)] {
+            let row = line.count > 240 ? String(line.prefix(240)) + "…" : line
+            if !rows.isEmpty, used + row.count + 1 > limit { break }
+            rows.append(row); used += row.count + 1
+        }
+        let end = start + rows.count
+        let body = rows.joined(separator: "\n")
         return end < lines.count ? body + "\n[showing \(start + 1)-\(end) of \(lines.count). More available: call again with offset=\(end)]" : body
     }
 
