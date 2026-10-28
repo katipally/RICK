@@ -1,0 +1,44 @@
+import Foundation
+
+public struct ModelRequest: Sendable {
+    public var system: String
+    public var messages: [NeutralMessage]
+    public var maxTokens: Int
+    public init(system: String = "", messages: [NeutralMessage], maxTokens: Int = 512) {
+        self.system = system; self.messages = messages; self.maxTokens = maxTokens
+    }
+}
+
+public struct Usage: Sendable {
+    public var inputTokens: Int
+    public var outputTokens: Int
+    public init(inputTokens: Int = 0, outputTokens: Int = 0) {
+        self.inputTokens = inputTokens; self.outputTokens = outputTokens
+    }
+}
+public enum StopReason: Sendable, Equatable { case endTurn, maxTokens }
+public enum ModelStreamEvent: Sendable, Equatable {
+    case textSnapshot(String)
+    case contextTrimmed
+    case stop(StopReason)
+}
+public protocol ChatModel: Sendable {
+    func stream(_ request: ModelRequest) -> AsyncThrowingStream<ModelStreamEvent, Error>
+}
+public enum ChatError: Error, LocalizedError, Equatable {
+    case unavailable(String)
+    case invalidRequest(String)
+    case contextTooLarge
+    case systemFailure(stage: String, detail: String)
+    case imagesUnavailable
+    case invalidImage
+    public var errorDescription: String? {
+        switch self {
+        case .unavailable(let reason), .invalidRequest(let reason): return reason
+        case .contextTooLarge: return "This message, its attachments, or your custom instructions exceed Apple’s local context window. Shorten them and try again."
+        case .systemFailure(let stage, let detail): return "Apple’s local model couldn’t \(stage). \(detail) Try again or start a new conversation."
+        case .imagesUnavailable: return "The Apple model currently installed on this Mac does not support image input. You can still chat and attach text files."
+        case .invalidImage: return "Rick couldn’t decode an attached image. Remove it and attach it again."
+        }
+    }
+}

@@ -1,0 +1,44 @@
+name: Rick
+options:
+  bundleIdPrefix: com.rick
+  deploymentTarget:
+    macOS: "27.0"
+packages:
+  RickKit:
+    path: Packages/RickKit
+  MarkdownUI:
+    url: https://github.com/gonzalezreal/swift-markdown-ui
+    from: "2.4.0"
+targets:
+  Rick:
+    type: application
+    platform: macOS
+    deploymentTarget: "27.0"
+    sources:
+      - path: App
+    dependencies:
+      - package: RickKit
+        products: [RChat, RStore]
+      - package: MarkdownUI
+        products: [MarkdownUI]
+    settings:
+      base:
+        PRODUCT_NAME: Rick
+        PRODUCT_BUNDLE_IDENTIFIER: com.rick.app
+        GENERATE_INFOPLIST_FILE: YES
+        INFOPLIST_KEY_CFBundleDisplayName: Rick
+        INFOPLIST_KEY_LSUIElement: YES
+        INFOPLIST_KEY_LSApplicationCategoryType: public.app-category.productivity
+        INFOPLIST_KEY_NSPrincipalClass: NSApplication
+        MARKETING_VERSION: "0.2.0"
+        CURRENT_PROJECT_VERSION: "2"
+        SWIFT_VERSION: "6.0"
+        CODE_SIGN_STYLE: Automatic
+        ENABLE_HARDENED_RUNTIME: YES
+schemes:
+  Rick:
+    build:
+      targets:
+        Rick: all
+    run:
+      config: Debug

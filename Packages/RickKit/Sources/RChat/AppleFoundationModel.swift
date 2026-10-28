@@ -1,0 +1,191 @@
+import Foundation
+import FoundationModels
+import ImageIO
+
+public enum LocalModelStatus: Sendable, Equatable {
+    case available
+    case deviceNotEligible
+    case appleIntelligenceNotEnabled
+    case modelNotReady
+    case unavailable
+    public var isAvailable: Bool { self == .available }
+    public var title: String {
+        switch self {
+        case .available: "Ready on this Mac"
+        case .deviceNotEligible: "Apple Intelligence isn’t supported on this Mac"
+        case .appleIntelligenceNotEnabled: "Turn on Apple Intelligence"
+        case .modelNotReady: "Apple’s local model isn’t ready"
+        case .unavailable: "Apple’s local model is unavailable"
+        }
+    }
+    public var detail: String {
+        switch self {
+        case .available: "Rick uses Apple’s on-device model. No API key or cloud provider is needed."
+        case .deviceNotEligible: "Rick requires an Apple Intelligence compatible Mac. macOS 27 alone does not make a Mac eligible."
+        case .appleIntelligenceNotEnabled: "Enable Apple Intelligence in System Settings → Apple Intelligence & Siri, then check again."
+        case .modelNotReady: "Apple may still be downloading or preparing the model. Check Apple Intelligence in System Settings, then try again."
+        case .unavailable: "Check Apple Intelligence in System Settings and try again."
+        }
+    }
+}
+
+public struct AppleFoundationModel: ChatModel {
+    public static let identifier = "apple.system.on-device"
+    public init() {}
+    public static var status: LocalModelStatus {
+        switch SystemLanguageModel.default.availability {
+        case .available: .available
+        case .unavailable(let reason):
+            switch reason {
+            case .deviceNotEligible: .deviceNotEligible
+            case .appleIntelligenceNotEnabled: .appleIntelligenceNotEnabled
+            case .modelNotReady: .modelNotReady
+            @unknown default: .unavailable
+            }
+        }
+    }
+    public static var supportsImages: Bool { SystemLanguageModel.default.capabilities.contains(.vision) }
+    public static var modelName: String { SystemLanguageModel.default.variant.displayName }
+    public static var contextSize: Int { SystemLanguageModel.default.contextSize }
+
+    public func stream(_ request: ModelRequest) -> AsyncThrowingStream<ModelStreamEvent, Error> {
+        AsyncThrowingStream { continuation in
+            let task = Task {
+                var stage = "prepare the request"
+                do {
+                    let status = Self.status
+                    guard status.isAvailable else { throw ChatError.unavailable(status.detail) }
+                    let model = SystemLanguageModel.default
+                    let hasImages = request.messages.contains { $0.content.contains { if case .image = $0 { true } else { false } } }
+                    if hasImages && !Self.supportsImages { throw ChatError.imagesUnavailable }
+                    guard model.contextSize > 128 else {
+                        throw ChatError.unavailable("Apple’s local model couldn’t report its context size. Check Apple Intelligence in System Settings and try again.")
+                    }
+                    let prepared = try LocalTranscript.prepare(request)
+                    var history = prepared.history
+                    let replyBudget = Self.replyBudget(requested: request.maxTokens, contextSize: model.contextSize)
+                    var trimmed = false
+                    do {
+                        stage = "measure the current message and attachments"
+                        let promptTokens = try await model.tokenCount(for: prepared.prompt)
+                        while true {
+                            try Task.checkCancellation()
+                            stage = "measure the conversation history"
+                            let historyTokens = try await model.tokenCount(for: prepared.instructions + history)
+                            if historyTokens + promptTokens + replyBudget + 64 <= model.contextSize { break }
+                            guard !history.isEmpty else { throw ChatError.contextTooLarge }
+                            history = LocalTranscript.droppingOldestTurn(history)
+                            trimmed = true
+                        }
+                    } catch is CancellationError { throw CancellationError() }
+                    catch let error as ChatError { throw error }
+                    catch {
+                        // Some macOS 27 builds advertise vision but fail when tokenizing
+                        // image prompts. Let native generation enforce its exact context
+                        // limit instead. No alternate model or estimated token count.
+                        guard hasImages else { throw error }
+                    }
+                    if trimmed { continuation.yield(.contextTrimmed) }
+                    let options = GenerationOptions(maximumResponseTokens: replyBudget)
+                    while true {
+                        try Task.checkCancellation()
+                        let session = LanguageModelSession(model: model, transcript: Transcript(entries: prepared.instructions + history))
+                        var outputTokens = 0
+                        var emittedText = false
+                        stage = "generate a response"
+                        do {
+                            for try await snapshot in session.streamResponse(to: prepared.prompt, options: options) {
+                                try Task.checkCancellation()
+                                continuation.yield(.textSnapshot(snapshot.content))
+                                emittedText = emittedText || !snapshot.content.isEmpty
+                                outputTokens = snapshot.usage.output.totalTokenCount
+                            }
+                            try Task.checkCancellation()
+                            continuation.yield(.stop(outputTokens >= replyBudget ? .maxTokens : .endTurn))
+                            break
+                        } catch LanguageModelError.contextSizeExceeded {
+                            guard !emittedText else { throw ChatError.contextTooLarge }
+                            guard !history.isEmpty else { throw ChatError.contextTooLarge }
+                            history = LocalTranscript.droppingOldestTurn(history)
+                            continuation.yield(.contextTrimmed)
+                        }
+                    }
+                    continuation.finish()
+                } catch is CancellationError { continuation.finish(throwing: CancellationError()) }
+                catch let error as ChatError { continuation.finish(throwing: error) }
+                catch { continuation.finish(throwing: ChatError.systemFailure(stage: stage, detail: error.localizedDescription)) }
+            }
+            continuation.onTermination = { _ in task.cancel() }
+        }
+    }
+
+    static func replyBudget(requested: Int, contextSize: Int) -> Int {
+        min(max(128, requested), max(128, contextSize / 2))
+    }
+}
+
+/// Rebuild typed roles and multimodal prompts when continuing or retrying history.
+/// Never concatenate previous turns into the instruction channel.
+struct LocalTranscript {
+    let instructions: [Transcript.Entry]
+    let history: [Transcript.Entry]
+    let prompt: Prompt
+
+    static func prepare(_ request: ModelRequest) throws -> LocalTranscript {
+        guard let latest = request.messages.last, latest.role == .user else {
+            throw ChatError.invalidRequest("A local chat request must end with your message.")
+        }
+        let instructions: [Transcript.Entry] = request.system.isEmpty ? [] : [
+            .instructions(.init(segments: [.text(.init(content: request.system))], toolDefinitions: []))
+        ]
+        var history: [Transcript.Entry] = []
+        for message in request.messages.dropLast() {
+            let segments = try segments(for: message.content)
+            guard !segments.isEmpty else { continue }
+            switch message.role {
+            case .user: history.append(.prompt(.init(segments: segments)))
+            case .assistant: history.append(.response(.init(segments: segments)))
+            case .system, .tool: continue
+            }
+        }
+        let prompt = try prompt(for: latest.content)
+        return LocalTranscript(instructions: instructions, history: history, prompt: prompt)
+    }
+
+    static func droppingOldestTurn(_ entries: [Transcript.Entry]) -> [Transcript.Entry] {
+        guard !entries.isEmpty else { return [] }
+        // Remove the earliest prompt and its answer together; retain a user-led suffix.
+        var index = 1
+        while index < entries.count {
+            if case .prompt = entries[index] { break }
+            index += 1
+        }
+        return Array(entries.dropFirst(index))
+    }
+    static func image(_ source: ImageSource) throws -> CGImage {
+        guard let data = Data(base64Encoded: source.base64Data),
+              let source = CGImageSourceCreateWithData(data as CFData, nil),
+              let image = CGImageSourceCreateImageAtIndex(source, 0, nil) else { throw ChatError.invalidImage }
+        return image
+    }
+    static func segments(for content: [ContentBlock]) throws -> [Transcript.Segment] {
+        try content.compactMap { block in
+            switch block {
+            case .text(let text): return text.isEmpty ? nil : .text(.init(content: text))
+            case .image(let source): return .attachment(.init(content: .image(.init(try image(source)))))
+            case .thinking: return nil
+            }
+        }
+    }
+    static func prompt(for content: [ContentBlock]) throws -> Prompt {
+        let parts: [Prompt] = try content.compactMap { block in
+            switch block {
+            case .text(let text): return Prompt(text)
+            case .image(let source): return Prompt(FoundationModels.Attachment(try image(source)))
+            case .thinking: return nil
+            }
+        }
+        guard !parts.isEmpty else { throw ChatError.invalidRequest("Enter a message or attach a file.") }
+        return Prompt(parts)
+    }
+}

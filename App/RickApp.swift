@@ -1,0 +1,66 @@
+import AppKit
+import SwiftUI
+import RStore
+
+@main
+struct RickApp: App {
+    @NSApplicationDelegateAdaptor(AppDelegate.self) private var delegate
+    var body: some Scene { Settings { EmptyView() } }
+}
+
+@MainActor
+final class AppDelegate: NSObject, NSApplicationDelegate {
+    private var manager: NotchScreenManager?
+    private var chat: ChatStore?
+    private var item: NSStatusItem?
+
+    func applicationDidFinishLaunching(_ notification: Notification) {
+        NSApp.setActivationPolicy(.accessory)
+        let status = NSStatusBar.system.statusItem(withLength: NSStatusItem.variableLength)
+        status.button?.title = "Rick"
+        let menu = NSMenu()
+        menu.addItem(withTitle: "Open Rick", action: #selector(openRick), keyEquivalent: "")
+        menu.addItem(withTitle: "Settings…", action: #selector(openSettings), keyEquivalent: ",")
+        menu.addItem(.separator())
+        menu.addItem(withTitle: "Quit Rick", action: #selector(quit), keyEquivalent: "q")
+        for entry in menu.items { entry.target = self }
+        status.menu = menu; item = status
+        Task {
+            do {
+                let support = try FileManager.default.url(for: .applicationSupportDirectory, in: .userDomainMask,
+                    appropriateFor: nil, create: true).appendingPathComponent("Rick", isDirectory: true)
+                let database = try RickDatabase.open(directory: support)
+                let core = RickCore(database: database)
+                let sessions = SessionManager(database: database)
+                core.onSessionGapChange = { minutes in Task { await sessions.setIdleGap(Double(minutes) * 60) } }
+                try await core.load()
+                try await sessions.recoverOrphanedSegments()
+                let chat = ChatStore(core: core, sessions: sessions)
+                self.chat = chat
+                let manager = NotchScreenManager()
+                self.manager = manager
+                manager.start(core: core, chat: chat)
+                manager.openChat()
+            } catch {
+                let alert = NSAlert()
+                alert.messageText = "Rick couldn’t start"
+                alert.informativeText = error.localizedDescription
+                alert.runModal()
+            }
+        }
+    }
+    @objc private func openRick() { manager?.openChat() }
+    @objc private func openSettings() { manager?.openSettings() }
+    @objc private func quit() { NSApp.terminate(nil) }
+    func applicationShouldTerminate(_ sender: NSApplication) -> NSApplication.TerminateReply {
+        guard let chat else { return .terminateNow }
+        chat.interrupt()
+        Task {
+            await chat.finishPendingResponse()
+            try? await chat.sessions.closeCurrentSegment()
+            manager?.stop()
+            sender.reply(toApplicationShouldTerminate: true)
+        }
+        return .terminateLater
+    }
+}
