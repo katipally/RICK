@@ -164,6 +164,13 @@ struct HomeView: View {
             setBrowsing(false)
             position.scrollTo(edge: .bottom)
         }
+        // A request that arrived while another tab was showing, or that the tray pill asked for.
+        .task {
+            guard chat.core.approvals.current != nil else { return }
+            await Task.yield()
+            setBrowsing(false)
+            position.scrollTo(edge: .bottom)
+        }
     }
 
     /// Conversations before the live one, read-only context above it. Rows are laid out lazily and arrive a page at a time
@@ -346,7 +353,7 @@ struct MessageRow: View {
     let message: DisplayMessage
     /// "Try again" — re-sends the exchange; only set on Home's last assistant row.
     var onRetry: (() -> Void)? = nil
-    /// Set on the live row only: the queue whose first request waits under the running step.
+    /// Set on the live row only: the queue whose first request waits at the end of the reply.
     var approvals: InlineApprovalPresenter? = nil
     var approvalDetailHeight: CGFloat = 120
 
@@ -365,10 +372,6 @@ struct MessageRow: View {
         guard message.isStreaming else { return false }
         guard case .tool(let step) = message.reply.parts.last else { return message.reply.parts.isEmpty }
         return step.status != .running
-    }
-
-    private var waitingStepIndex: Int? {
-        message.reply.parts.lastIndex { if case .tool(let step) = $0 { step.status == .running } else { false } }
     }
 
     @ViewBuilder private var approvalCard: some View {
@@ -430,7 +433,7 @@ struct MessageRow: View {
                 }
                 // Parts only ever append, so position is a stable identity: a text
                 // segment keeps its Markdown view from the first token to restore.
-                ForEach(Array(message.reply.parts.enumerated()), id: \.offset) { index, part in
+                ForEach(Array(message.reply.parts.enumerated()), id: \.offset) { _, part in
                     switch part {
                     case .text(let text):
                         Markdown(text)
@@ -444,10 +447,9 @@ struct MessageRow: View {
                             }
                     case .tool(let step):
                         ToolStepRow(step: step)
-                        if index == waitingStepIndex { approvalCard }
                     }
                 }
-                if waitingStepIndex == nil { approvalCard }
+                approvalCard
                 if showsThinkingDots { ThinkingDots() }
                 footer
             }
