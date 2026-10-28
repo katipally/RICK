@@ -14,6 +14,8 @@ public struct ShellTool: Tool {
     let gate: ToolGate
     let paths: FilePaths
     let process: any ProcessRunning
+    static let reviewableCharacters = 2000
+    static let reviewableLines = 30
 
     public func call(arguments a: ShellArguments) async throws -> String {
         try await gate.run(name, "run", a.command, ask: {
@@ -30,6 +32,9 @@ public struct ShellTool: Tool {
 
     private func folder(_ a: ShellArguments) throws -> URL {
         guard a.command.nonEmpty != nil else { throw ChatError.invalidRequest("Provide command.") }
+        guard a.command.count <= Self.reviewableCharacters, a.command.split(separator: "\n", omittingEmptySubsequences: false).count <= Self.reviewableLines else {
+            throw ChatError.invalidRequest("Command is too long for the user to review (max \(Self.reviewableCharacters) characters, \(Self.reviewableLines) lines). Split it up.")
+        }
         let url = a.directory.nonEmpty == nil ? paths.home : try paths.resolve(a.directory)
         var isFolder: ObjCBool = false
         guard FileManager.default.fileExists(atPath: url.path, isDirectory: &isFolder), isFolder.boolValue else {

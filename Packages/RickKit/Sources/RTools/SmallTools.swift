@@ -1,6 +1,7 @@
 import Foundation
 import FoundationModels
 import RChat
+import UniformTypeIdentifiers
 
 @Generable public enum ClipboardAction: String, Sendable { case read, write }
 
@@ -101,7 +102,9 @@ public struct AppsTool: Tool {
         try await gate.run(name, a.action.rawValue, a.target ?? "", ask: {
             guard a.action != .list else { return nil }
             let target = try requireTarget(a)
-            return (a.action == .quit ? "Quit \(target)" : a.action == .open ? "Open \(target)" : "Open \(try openable(target).absoluteString) in its default app", .standard)
+            guard a.action == .openURL else { return (a.action == .quit ? "Quit \(target)" : "Open \(target)", .standard) }
+            let url = try openable(target)
+            return ("Open \(url.absoluteString) in its default app", url.isFileURL && runsCode(url) ? .high : .standard)
         }) {
             switch a.action {
             case .list:
@@ -124,6 +127,17 @@ public struct AppsTool: Tool {
     private func requireTarget(_ a: AppsArguments) throws -> String {
         guard let target = a.target.nonEmpty else { throw ChatError.invalidRequest("Provide target.") }
         return target
+    }
+
+    private static let launchable: Set<String> = ["workflow", "action", "pkg", "mpkg", "dmg", "terminal", "jar", "saver", "prefpane", "kext", "plugin", "scptd", "webloc", "inetloc", "fileloc"]
+
+    /// Opening an app, script or installer runs it, so that is never remembered.
+    private func runsCode(_ url: URL) -> Bool {
+        let type = UTType(filenameExtension: url.pathExtension)
+        var isFolder: ObjCBool = false
+        let exists = FileManager.default.fileExists(atPath: url.path, isDirectory: &isFolder)
+        return Self.launchable.contains(url.pathExtension.lowercased()) || type?.conforms(to: .application) == true || type?.conforms(to: .executable) == true
+            || type?.conforms(to: .script) == true || (exists && !isFolder.boolValue && FileManager.default.isExecutableFile(atPath: url.path))
     }
 
     private func openable(_ target: String) throws -> URL {
@@ -188,7 +202,7 @@ public struct ShortcutsTool: Tool {
     }
 
     private func shortcut(_ a: ShortcutsArguments) throws -> String {
-        guard let name = a.name.nonEmpty else { throw ChatError.invalidRequest("Provide name.") }
+        guard let name = a.name.nonEmpty, !name.hasPrefix("-") else { throw ChatError.invalidRequest("Provide name.") }
         return name
     }
 }

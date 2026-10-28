@@ -184,4 +184,62 @@ struct FilesTests {
         h.process.reply { _ in ProcessResult(status: 1) }
         #expect(try await h.filesTool.call(arguments: .init(action: .search, query: "x")).contains("Spotlight"))
     }
+
+    @Test func newFilesUnderASymlinkedFolderAreJudgedByWhereTheyLand() async throws {
+        let h = Harness([.allowOnce])
+        defer { h.cleanUp() }
+        let outside = h.root.appending(path: "outside")
+        try FileManager.default.createDirectory(at: outside, withIntermediateDirectories: true)
+        try FileManager.default.createSymbolicLink(at: h.home.appending(path: "link"), withDestinationURL: outside)
+        let result = try await h.filesTool.call(arguments: .init(action: .write, path: "~/link/new.txt", text: "x"))
+        #expect(result.contains("only changes files inside") && !FileManager.default.fileExists(atPath: outside.appending(path: "new.txt").path))
+        try FileManager.default.createDirectory(at: h.home.appending(path: ".ssh"), withIntermediateDirectories: true)
+        try FileManager.default.createSymbolicLink(at: h.home.appending(path: "keys"), withDestinationURL: h.home.appending(path: ".ssh"))
+        #expect(try await h.filesTool.call(arguments: .init(action: .write, path: "~/keys/authorized_keys", text: "x")).contains("credential"))
+        #expect(h.presenter.asked.isEmpty)
+    }
+
+    @Test func protectedAndCredentialFoldersIgnoreCase() async throws {
+        let h = Harness([.allowOnce])
+        defer { h.cleanUp() }
+        _ = try make(h, ".ssh/id_rsa", "secret")
+        _ = try make(h, ".rick/settings.json", "{}")
+        for path in ["~/.SSH/id_rsa", "~/.Ssh"] {
+            #expect(try await h.filesTool.call(arguments: .init(action: .read, path: path)).contains("credential"), "\(path)")
+        }
+        #expect(try await h.filesTool.call(arguments: .init(action: .read, path: "~/.rick/settings.json")).contains("credential"))
+        #expect(try await h.filesTool.call(arguments: .init(action: .read, path: "~/.RICK/settings.json")).contains("credential"))
+        #expect(try await h.filesTool.call(arguments: .init(action: .write, path: "~/.RICK/settings.json", text: "{}")).contains("settings can’t be changed"))
+        #expect(try await h.filesTool.call(arguments: .init(action: .list, path: "~/.Rick")).contains("credential"))
+        #expect(h.presenter.asked.isEmpty)
+    }
+
+    @Test func changesToDotfilesAndLibraryCanNeverBeRemembered() async throws {
+        let h = Harness([.allowOnce, .allowOnce, .allowOnce, .allowOnce])
+        defer { h.cleanUp() }
+        _ = try await h.filesTool.call(arguments: .init(action: .write, path: "~/.zshrc", text: "x"))
+        _ = try await h.filesTool.call(arguments: .init(action: .write, path: "~/library/LaunchAgents/a.plist", text: "x"))
+        _ = try await h.filesTool.call(arguments: .init(action: .write, path: "~/Notes/a.txt", text: "x"))
+        _ = try make(h, "b.txt")
+        _ = try await h.filesTool.call(arguments: .init(action: .move, path: "~/b.txt", dest: "~/.profile"))
+        #expect(h.presenter.asked.map(\.risk) == [.high, .high, .standard, .high])
+        #expect(try await h.filesTool.call(arguments: .init(action: .write, path: "~/.aws/credentials", text: "x")).contains("credential"))
+    }
+
+    @Test func onlyRegularFilesAreRead() async throws {
+        let h = Harness()
+        defer { h.cleanUp() }
+        let fifo = h.home.appending(path: "pipe")
+        #expect(mkfifo(fifo.path, 0o600) == 0)
+        #expect(try await h.filesTool.call(arguments: .init(action: .read, path: "~/pipe")).contains("Not a regular file"))
+    }
+
+    @Test func searchWordsCannotBecomeSpotlightOptions() async throws {
+        let h = Harness()
+        defer { h.cleanUp() }
+        h.process.reply { _ in ProcessResult() }
+        _ = try await h.filesTool.call(arguments: .init(action: .search, query: "-onlyin /Users -attr kMDItemTextContent --live"))
+        let second = try #require(h.process.specs.last)
+        #expect(second.arguments == ["onlyin", "/Users", "attr", "kMDItemTextContent", "live"])
+    }
 }

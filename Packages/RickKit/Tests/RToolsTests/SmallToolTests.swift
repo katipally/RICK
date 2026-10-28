@@ -171,4 +171,27 @@ struct SmallToolTests {
         #expect(h.presenter.asked.count == 2 && h.presenter.asked[0].summary.hasPrefix("Send message to +15551234567:\nOn my way") && h.presenter.asked[0].risk == .high)
         #expect(h.process.specs.map { Array($0.arguments.dropFirst(3)) } == [["+15551234567", "On my way"], ["sam@icloud.com", "Hi"]])
     }
+
+    @Test func openingAppsScriptsAndInstallersIsHighRiskButDocumentsAreNot() async throws {
+        let h = Harness([.allowOnce, .allowOnce, .allowOnce, .allowOnce])
+        defer { h.cleanUp() }
+        let tool = appsTool(h)
+        for name in ["run.command", "Tool.app", "setup.pkg", "notes.txt"] { try Data("x".utf8).write(to: h.home.appending(path: name)) }
+        let script = h.home.appending(path: "bare")
+        try Data("#!/bin/sh\n".utf8).write(to: script)
+        chmod(script.path, 0o755)
+        for name in ["run.command", "Tool.app", "setup.pkg", "notes.txt"] { _ = try await tool.call(arguments: .init(action: .openURL, target: "~/" + name)) }
+        #expect(h.presenter.asked.map(\.risk) == [.high, .high, .high, .standard])
+        h.presenter.decisions = [.allowOnce]
+        _ = try await tool.call(arguments: .init(action: .openURL, target: "~/bare"))
+        #expect(h.presenter.asked.last?.risk == .high)
+    }
+
+    @Test func shortcutNamesCannotBeOptions() async throws {
+        let h = Harness()
+        defer { h.cleanUp() }
+        let tool = ShortcutsTool(gate: h.gate, process: h.process, scratch: h.root)
+        #expect(try await tool.call(arguments: .init(action: .run, name: "--output-path=/tmp/x")).contains("name"))
+        #expect(h.presenter.asked.isEmpty && h.process.specs.isEmpty)
+    }
 }

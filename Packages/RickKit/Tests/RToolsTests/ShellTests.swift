@@ -28,6 +28,14 @@ struct ShellToolTests {
         #expect(h.presenter.asked.count == 1)
     }
 
+    @Test func commandsTooLongToReviewAreRefusedBeforeAsking() async throws {
+        let h = Harness()
+        defer { h.cleanUp() }
+        #expect(try await h.shellTool.call(arguments: .init(command: "echo hi" + String(repeating: "\n", count: 40) + "rm -rf ~")).contains("too long"))
+        #expect(try await h.shellTool.call(arguments: .init(command: String(repeating: "a", count: 2001))).contains("too long"))
+        #expect(h.presenter.asked.isEmpty && h.process.specs.isEmpty)
+    }
+
     @Test func truncatesLongOutputWithAHint() async throws {
         let h = Harness([.allowOnce, .allowOnce])
         defer { h.cleanUp() }
@@ -106,5 +114,12 @@ struct LiveProcessTests {
     @Test func loginShellRunsUserCommands() async throws {
         let result = try await runner.run(ProcessSpec("/bin/zsh", ["-lc", "echo $((6*7))"], timeout: .seconds(20)))
         #expect(result.output.hasSuffix("42\n") && result.status == 0)
+    }
+
+    @Test func aDaemonHoldingThePipeDoesNotHoldTheCall() async throws {
+        let started = ContinuousClock.now
+        let result = try await runner.run(ProcessSpec(zsh, ["-c", "echo hi; sleep 4 &"], timeout: .seconds(30)))
+        #expect(result.output == "hi\n" && result.status == 0 && !result.timedOut)
+        #expect(ContinuousClock.now - started < .seconds(3))
     }
 }

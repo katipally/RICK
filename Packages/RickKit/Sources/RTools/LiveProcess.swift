@@ -67,17 +67,29 @@ private final class Child: Sendable {
         reaped.withLock { if !$0 { killpg(pid, SIGKILL) } }
     }
 
-    /// Blocks until the output closes and the child exits.
+    /// Blocks until the output closes or the child exits, whichever is first: a daemon that kept the pipe open must not hold the call forever.
     func collect(maxBytes: Int) -> (status: Int32, output: Data, dropped: Int) {
         var output = Data(), dropped = 0
         var buffer = [UInt8](repeating: 0, count: 16 * 1024)
+        _ = fcntl(readEnd, F_SETFL, fcntl(readEnd, F_GETFL) | O_NONBLOCK)
+        var exited = false
         while true {
             let count = read(readEnd, &buffer, buffer.count)
             if count > 0 {
                 let room = max(maxBytes - output.count, 0)
                 output.append(contentsOf: buffer[0..<min(count, room)])
                 dropped += max(count - room, 0)
-            } else if count < 0 && errno == EINTR { continue } else { break }
+            } else if count == 0 {
+                break
+            } else if errno == EAGAIN {
+                if exited { break }
+                var watched = pollfd(fd: readEnd, events: Int16(POLLIN), revents: 0)
+                poll(&watched, 1, 50)
+                var info = siginfo_t()
+                exited = waitid(P_PID, id_t(pid), &info, WEXITED | WNOHANG | WNOWAIT) == 0 && info.si_pid != 0
+            } else if errno != EINTR {
+                break
+            }
         }
         close(readEnd)
         // Wait without reaping, then reap under the lock so kill() never targets a recycled pid.

@@ -40,7 +40,9 @@ public struct WebTool: Tool {
         }
         if let cached = cache.withLock({ $0 }), cached.url == url { return Page.text(cached.text, offset: a.offset) }
         let page = try await fetcher.fetch(url, maxBytes: Self.pageBytes)
-        guard page.status < 400 else { throw ChatError.invalidRequest("The site answered HTTP \(page.status).") }
+        guard page.status < 300 else {
+            throw ChatError.invalidRequest(page.status < 400 ? "The site redirected somewhere Rick will not open." : "The site answered HTTP \(page.status).")
+        }
         let type = page.contentType.lowercased()
         guard type.isEmpty || type.contains("html") || type.hasPrefix("text/") || type.contains("json") || type.contains("xml") else {
             throw ChatError.invalidRequest("Not a text page (\(page.contentType)).")
@@ -76,15 +78,66 @@ public struct WebTool: Tool {
 
 enum WebGuard {
     /// Public web only: a prompt-injected page must not reach the router, a local server or a LAN device.
+    /// Numeric hosts are judged by what the system resolver makes of them (`127.1`, `0x7f.1` and `2130706433` are all loopback).
     static func allows(_ url: URL) -> Bool {
-        guard let scheme = url.scheme?.lowercased(), scheme == "http" || scheme == "https", var host = url.host(percentEncoded: false)?.lowercased(), !host.isEmpty else { return false }
-        if host.hasPrefix("[") { host = String(host.dropFirst().dropLast()) }
+        guard let scheme = url.scheme?.lowercased(), scheme == "http" || scheme == "https", let host = hostName(url) else { return false }
         if host == "localhost" || [".local", ".localhost", ".internal", ".lan", ".home", ".localdomain"].contains(where: host.hasSuffix) { return false }
-        if host.contains(":") { return !(host == "::1" || host == "::" || host.hasPrefix("fc") || host.hasPrefix("fd") || host.hasPrefix("fe80") || host.hasPrefix("::ffff:")) }
-        let parts = host.split(separator: ".").compactMap { Int($0) }
-        guard parts.count == 4, host.split(separator: ".").count == 4 else { return !host.allSatisfy { $0.isNumber } }
-        let (a, b) = (parts[0], parts[1])
-        return !(a == 0 || a == 10 || a == 127 || (a == 169 && b == 254) || (a == 172 && (16...31).contains(b)) || (a == 192 && b == 168) || a >= 224 || (a == 100 && (64...127).contains(b)))
+        return addresses(of: host, numericOnly: true).map { !$0.isEmpty && $0.allSatisfy(isPublic) } ?? true
+    }
+
+    /// Whether every address the name resolves to is public, so a public-looking name cannot point inside the network.
+    /// The request resolves again, so a resolver that changes its answer between the two lookups is not caught.
+    static func resolvesPublic(_ url: URL) async -> Bool {
+        guard let host = hostName(url) else { return false }
+        return await withCheckedContinuation { continuation in
+            DispatchQueue.global().async {
+                // An unresolvable name fails in the request itself, with a clearer error.
+                continuation.resume(returning: addresses(of: host, numericOnly: false).map { !$0.isEmpty && $0.allSatisfy(isPublic) } ?? true)
+            }
+        }
+    }
+
+    private static func hostName(_ url: URL) -> String? {
+        guard var host = url.host(percentEncoded: false)?.lowercased() else { return nil }
+        if host.hasPrefix("[") { host = String(host.dropFirst().dropLast()) }
+        while host.hasSuffix(".") { host.removeLast() }
+        return host.isEmpty ? nil : host
+    }
+
+    /// Raw IPv4 (4 bytes) and IPv6 (16 bytes) addresses, or nil when the system cannot resolve `host`.
+    private static func addresses(of host: String, numericOnly: Bool) -> [[UInt8]]? {
+        var hints = addrinfo()
+        hints.ai_socktype = SOCK_STREAM
+        hints.ai_flags = numericOnly ? AI_NUMERICHOST : 0
+        var list: UnsafeMutablePointer<addrinfo>?
+        guard getaddrinfo(host, nil, &hints, &list) == 0 else { return nil }
+        defer { freeaddrinfo(list) }
+        var found: [[UInt8]] = []
+        var cursor = list
+        while let info = cursor?.pointee {
+            if let address = info.ai_addr {
+                switch Int32(address.pointee.sa_family) {
+                case AF_INET: found.append(withUnsafeBytes(of: UnsafeRawPointer(address).load(as: sockaddr_in.self).sin_addr) { Array($0) })
+                case AF_INET6: found.append(withUnsafeBytes(of: UnsafeRawPointer(address).load(as: sockaddr_in6.self).sin6_addr) { Array($0) })
+                default: break
+                }
+            }
+            cursor = info.ai_next
+        }
+        return found
+    }
+
+    private static func isPublic(_ b: [UInt8]) -> Bool {
+        if b.count == 4 {
+            return !(b[0] == 0 || b[0] == 10 || b[0] == 127 || b[0] >= 224 || (b[0] == 100 && (64...127).contains(b[1])) || (b[0] == 169 && b[1] == 254)
+                || (b[0] == 172 && (16...31).contains(b[1])) || (b[0] == 192 && (b[1] == 168 || (b[1] == 0 && b[2] == 0))) || (b[0] == 198 && (18...19).contains(b[1])))
+        }
+        if b[0] == 0xff || b[0] & 0xfe == 0xfc || (b[0] == 0xfe && b[1] >= 0x80) { return false }
+        let mapped = b[0..<10].allSatisfy { $0 == 0 } && ((b[10] == 0xff && b[11] == 0xff) || (b[10] == 0 && b[11] == 0))
+        let nat64 = b[0] == 0 && b[1] == 0x64 && b[2] == 0xff && b[3] == 0x9b && b[4..<12].allSatisfy { $0 == 0 }
+        if mapped || nat64 { return isPublic(Array(b[12...])) }
+        if b[0] == 0x20, b[1] == 0x02 { return isPublic(Array(b[2..<6])) }
+        return true
     }
 }
 

@@ -19,24 +19,41 @@ struct FilePaths: Sendable {
     /// Files Rick must not change through a tool, such as its own settings.
     var protected: [URL] = []
     var extraWritable: [URL] = [URL(fileURLWithPath: "/private/tmp"), URL(fileURLWithPath: "/Volumes")]
-    static let secretFolders = [".ssh", ".gnupg", ".aws", "Library/Keychains"]
+    static let secretFolders = [".ssh", ".gnupg", ".aws", ".netrc", ".npmrc", ".docker", ".kube", ".config/gh", ".config/gcloud", "Library/Keychains"]
 
     func resolve(_ raw: String?) throws -> URL {
         guard var path = raw.nonEmpty else { throw ChatError.invalidRequest("Provide path.") }
         if path == "~" || path.hasPrefix("~/") { path = home.path + String(path.dropFirst()) }
-        let url = URL(fileURLWithPath: path.hasPrefix("/") ? path : home.path + "/" + path)
-        return url.standardizedFileURL.resolvingSymlinksInPath()
+        return Self.canonical(URL(fileURLWithPath: path.hasPrefix("/") ? path : home.path + "/" + path))
     }
 
-    func inside(_ url: URL, _ root: URL) -> Bool {
-        let path = url.standardizedFileURL.resolvingSymlinksInPath().path, base = root.standardizedFileURL.resolvingSymlinksInPath().path
+    /// Symlinks are resolved through the deepest part that exists, so a new file under a symlinked folder lands where it really goes.
+    static func canonical(_ url: URL) -> URL {
+        var head = url.standardizedFileURL, tail: [String] = []
+        while head.path != "/", !FileManager.default.fileExists(atPath: head.path) { tail.append(head.lastPathComponent); head.deleteLastPathComponent() }
+        return tail.reversed().reduce(head.resolvingSymlinksInPath()) { $0.appending(path: $1) }
+    }
+
+    /// Denylists pass `ignoringCase`: APFS volumes are usually case-insensitive, so `~/.SSH` is `~/.ssh`.
+    func inside(_ url: URL, _ root: URL, ignoringCase: Bool = false) -> Bool {
+        var path = Self.canonical(url).path, base = Self.canonical(root).path
+        if ignoringCase { path = path.lowercased(); base = base.lowercased() }
         return path == base || path.hasPrefix(base.hasSuffix("/") ? base : base + "/")
     }
 
+    private func isSecret(_ url: URL) -> Bool { Self.secretFolders.contains { inside(url, home.appending(path: $0), ignoringCase: true) } }
+    private func isProtected(_ url: URL) -> Bool { protected.contains { inside(url, $0, ignoringCase: true) } }
+
     func checkReadable(_ url: URL) throws {
-        if Self.secretFolders.contains(where: { inside(url, home.appending(path: $0)) }) {
-            throw ChatError.invalidRequest("Rick does not read credential folders.")
-        }
+        if isSecret(url) || isProtected(url) { throw ChatError.invalidRequest("Rick does not read credential folders or its own settings.") }
+    }
+
+    /// Shell startup files, launch agents and other dotfiles can run code later, so changing them is never remembered.
+    func changeRisk(_ url: URL) -> ApprovalRequest.Risk {
+        let base = Self.canonical(home).path.lowercased(), path = Self.canonical(url).path.lowercased()
+        guard path.hasPrefix(base + "/") else { return .standard }
+        let first = path.dropFirst(base.count + 1).prefix { $0 != "/" }
+        return first.hasPrefix(".") || first == "library" ? .high : .standard
     }
 
     /// Writes, moves and trashing stay in the user's home, /tmp and mounted volumes, and out of Rick's own config.
@@ -44,7 +61,8 @@ struct FilePaths: Sendable {
         guard url.path != home.path, ([home] + extraWritable).contains(where: { inside(url, $0) }) else {
             throw ChatError.invalidRequest("Rick only changes files inside your home folder, /tmp and /Volumes.")
         }
-        if protected.contains(where: { inside(url, $0) }) { throw ChatError.invalidRequest("Rick’s own settings can’t be changed with tools.") }
+        if isProtected(url) { throw ChatError.invalidRequest("Rick’s own settings can’t be changed with tools.") }
+        if isSecret(url) { throw ChatError.invalidRequest("Rick does not change credential folders.") }
     }
 }
 
@@ -97,14 +115,14 @@ public struct FilesTool: Tool {
             try paths.checkChangeable(url)
             let text = try writable(a)
             let existing = (try? FileManager.default.attributesOfItem(atPath: url.path))?[.size] as? Int
-            return ("Write \(text.count) characters to \(url.path)" + (existing.map { " (replaces existing \($0) bytes)" } ?? " (new file)") + "\n\n" + Page.clip(text, 300), .standard)
+            return ("Write \(text.count) characters to \(url.path)" + (existing.map { " (replaces existing \($0) bytes)" } ?? " (new file)") + "\n\n" + Page.clip(text, 300), paths.changeRisk(url))
         case .move:
             let (source, target) = try moveTargets(a)
-            return ("Move \(source.path)\nto \(target.path)", .standard)
+            return ("Move \(source.path)\nto \(target.path)", [paths.changeRisk(source), paths.changeRisk(target)].contains(.high) ? .high : .standard)
         case .trash:
             let url = try paths.resolve(a.path)
             try paths.checkChangeable(url)
-            return ("Move to Trash: \(url.path)", .standard)
+            return ("Move to Trash: \(url.path)", paths.changeRisk(url))
         }
     }
 
@@ -147,6 +165,7 @@ public struct FilesTool: Tool {
         var isFolder: ObjCBool = false
         guard FileManager.default.fileExists(atPath: url.path, isDirectory: &isFolder) else { throw ChatError.invalidRequest("Not found: \(url.path)") }
         guard !isFolder.boolValue else { throw ChatError.invalidRequest("This is a folder. Use list.") }
+        guard (try? url.resourceValues(forKeys: [.isRegularFileKey]))?.isRegularFile == true else { throw ChatError.invalidRequest("Not a regular file.") }
         let handle: FileHandle
         do { handle = try FileHandle(forReadingFrom: url) }
         catch { throw ChatError.invalidRequest("Can’t read this file. Allow Rick in System Settings > Privacy & Security > Files and Folders or Full Disk Access.") }
@@ -171,7 +190,7 @@ public struct FilesTool: Tool {
     }
 
     private func search(_ a: FilesArguments) async throws -> String {
-        let words = (a.query ?? "").split(whereSeparator: \.isWhitespace).map { String($0.filter { !"\"\\*".contains($0) }) }.filter { !$0.isEmpty }
+        let words = (a.query ?? "").split(whereSeparator: \.isWhitespace).map { String($0.filter { !"\"\\*".contains($0) }.drop { $0 == "-" }) }.filter { !$0.isEmpty }
         guard !words.isEmpty else { throw ChatError.invalidRequest("Provide query.") }
         let scope = try a.path.nonEmpty.map { _ in try paths.resolve(a.path) }
         try scope.map(paths.checkReadable)

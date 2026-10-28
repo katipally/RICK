@@ -99,4 +99,10 @@ struct DateAndPagingTests {
         #expect(rebuilt == original && pages == 3)
         #expect(Page.text("", offset: nil) == "(empty)")
     }
+
+    @Test func isoTimesOutOfRangeAreRejectedNotRolledOver() {
+        for text in ["2026-10-29T25:00", "2026-10-29T10:60", "2026-10-29 10:00:75"] {
+            #expect(throws: ChatError.self) { try parser.parse(text) }
+        }
+    }
 }

@@ -186,4 +186,29 @@ struct WebToolTests {
         #expect(headers.keys.allSatisfy { !["Cookie", "Authorization", "Referer", "X-Forwarded-For"].contains($0) })
         #expect(headers["User-Agent"]?.contains(NSUserName()) == false && headers["User-Agent"]?.contains(Host.current().localizedName ?? "~") == false)
     }
+
+    @Test func numericAndMappedAddressFormsAreJudgedByWhatTheyResolveTo() {
+        for url in ["http://127.1/", "http://0x7f.0.0.1/", "http://2130706433/", "http://017700000001/", "http://10.1/", "http://localhost./", "http://LOCALHOST/",
+                    "http://[::ffff:127.0.0.1]/", "http://[0:0:0:0:0:0:0:1]/", "http://[::127.0.0.1]/", "http://[::ffff:7f00:1]/", "http://[64:ff9b::a00:1]/",
+                    "http://[2002:c0a8:101::1]/", "http://[fe80::1]/", "http://[fd00::1]/", "http://[ff02::1]/", "http://100.64.0.1/", "http://0.0.0.0/"] {
+            #expect(!WebGuard.allows(URL(string: url)!), "\(url)")
+        }
+        for url in ["https://8.8.8.8/", "https://[2606:4700:4700::1111]/", "https://[2001:db8::1]/", "https://example.com./"] {
+            #expect(WebGuard.allows(URL(string: url)!), "\(url)")
+        }
+    }
+
+    @Test func namesThatResolveInsideTheNetworkAreRefused() async {
+        #expect(await !WebGuard.resolvesPublic(URL(string: "http://localhost/")!))
+        #expect(await !WebGuard.resolvesPublic(URL(string: "http://localhost./")!))
+        #expect(await !WebGuard.resolvesPublic(URL(string: "http://127.1/")!))
+        #expect(await WebGuard.resolvesPublic(URL(string: "https://8.8.8.8/")!))
+    }
+
+    @Test func aBlockedRedirectIsAnErrorNotAnEmptyPage() async throws {
+        let h = Harness()
+        defer { h.cleanUp() }
+        h.fetcher.serve("", status: 302)
+        #expect(try await h.webTool.call(arguments: .init(action: .fetch, url: "https://example.com")).contains("redirected somewhere"))
+    }
 }

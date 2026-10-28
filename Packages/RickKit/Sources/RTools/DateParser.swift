@@ -113,7 +113,9 @@ struct DateParser: Sendable {
         guard let hour = match.4.flatMap({ Int($0) }), let minute = match.5.flatMap({ Int($0) }) else {
             return Span(start: dayStart, end: calendar.date(byAdding: .day, value: 1, to: dayStart) ?? dayStart, hasTime: false)
         }
-        parts.hour = hour; parts.minute = minute; parts.second = match.6.flatMap { Int($0) } ?? 0
+        let second = match.6.flatMap { Int($0) } ?? 0
+        guard hour < 24, minute < 60, second < 60 else { return nil }
+        parts.hour = hour; parts.minute = minute; parts.second = second
         guard let moment = calendar.date(from: parts) else { return nil }
         return Span(start: moment, end: moment, hasTime: true)
     }

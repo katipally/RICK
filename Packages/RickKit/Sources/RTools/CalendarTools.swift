@@ -174,7 +174,8 @@ public struct RemindersTool: Tool {
         case .update:
             let current = try await store.reminder(id: try id(a))
             _ = try update(a, dates)
-            return ("Change reminder “\(current.title)”" + (a.done == true ? ": mark done" : ""), .standard)
+            let edits = [a.title.nonEmpty.map { "title “\($0)”" }, a.due.nonEmpty.map { "due \($0)" }, a.notes.map { _ in "notes" }, a.list.nonEmpty.map { "list \($0)" }, a.done.map { $0 ? "mark done" : "mark not done" }]
+            return ("Change reminder “\(current.title)”: " + edits.compactMap { $0 }.joined(separator: ", "), .standard)
         case .delete:
             return ("Delete reminder “\(try await store.reminder(id: try id(a)).title)”", .standard)
         }

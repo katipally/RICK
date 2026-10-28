@@ -83,7 +83,8 @@ public struct LiveNotifier: Notifying {
 public struct LiveFetcher: Fetching {
     private final class Guard: NSObject, URLSessionTaskDelegate, @unchecked Sendable {
         func urlSession(_ session: URLSession, task: URLSessionTask, willPerformHTTPRedirection response: HTTPURLResponse, newRequest request: URLRequest) async -> URLRequest? {
-            request.url.flatMap(WebGuard.allows) == true ? request : nil
+            guard let url = request.url, WebGuard.allows(url), await WebGuard.resolvesPublic(url) else { return nil }
+            return request
         }
     }
 
@@ -107,6 +108,7 @@ public struct LiveFetcher: Fetching {
     public init() {}
 
     public func fetch(_ url: URL, maxBytes: Int) async throws -> FetchedPage {
+        guard await WebGuard.resolvesPublic(url) else { throw ChatError.invalidRequest("That address is not on the public web.") }
         let session = URLSession(configuration: Self.configuration())
         defer { session.finishTasksAndInvalidate() }
         do {
