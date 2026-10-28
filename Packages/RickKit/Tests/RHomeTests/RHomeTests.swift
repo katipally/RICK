@@ -173,3 +173,13 @@ private func settingsFile(_ home: RickHome) -> ConfigFile<RickSettings> {
     try file.update { $0.model = "apple" }
     #expect((try JSONSerialization.jsonObject(with: Data(contentsOf: home.settings)) as? [String: Any])?["my_note"] as? String == "keep me")
 }
+
+@Test func keysThatDecodeToAKnownSettingAreNeverKeptBesideIt() throws {
+    let hand = #"{"SESSION_GAP_MINUTES": 7, "deep_mode_": true, "Model": "x"}"#
+    let settings = try RickSettings.decode(Data(hand.utf8))
+    #expect(settings.sessionGapMinutes == 7)
+    let written = try #require(try JSONSerialization.jsonObject(with: settings.encoded()) as? [String: Any])
+    // The first spelling is the same setting as session_gap_minutes; the other two are different keys the app does not read.
+    #expect(written["SESSION_GAP_MINUTES"] == nil && written["session_gap_minutes"] as? Int == 7)
+    #expect(written["deep_mode_"] as? Bool == true && written["Model"] as? String == "x")
+}

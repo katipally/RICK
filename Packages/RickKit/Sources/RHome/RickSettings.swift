@@ -47,15 +47,17 @@ public struct RickSettings: Codable, Sendable, Equatable {
         var settings = try decoder.decode(RickSettings.self, from: data)
         let known = Set(CodingKeys.allCases.map(\.rawValue)).union(retiredKeys)
         for (key, value) in (try? JSONSerialization.jsonObject(with: data) as? [String: Any]) ?? [:] where !known.contains(camelCased(key)) {
-            settings.unknown[key] = try? JSONSerialization.data(withJSONObject: value, options: .fragmentsAllowed)
+            settings.unknown[key] = try? JSONSerialization.data(withJSONObject: value, options: [.fragmentsAllowed, .sortedKeys])
         }
         return settings
     }
 
     /// The key as `convertFromSnakeCase` reads it, so `deep_mode` and `deepMode` are the same setting.
     private static func camelCased(_ key: String) -> String {
-        let parts = key.split(separator: "_", omittingEmptySubsequences: true)
-        return key.hasPrefix("_") || parts.count < 2 ? key : parts[0] + parts.dropFirst().map(\.capitalized).joined()
+        guard let first = key.firstIndex(where: { $0 != "_" }), let last = key.lastIndex(where: { $0 != "_" }) else { return key }
+        let words = key[first...last].split(separator: "_")
+        guard words.count > 1 else { return key }
+        return key[..<first] + words[0].lowercased() + words.dropFirst().map(\.capitalized).joined() + key[key.index(after: last)...]
     }
 
     public func encoded() throws -> Data {
