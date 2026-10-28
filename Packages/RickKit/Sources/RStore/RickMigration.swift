@@ -3,12 +3,13 @@ import GRDB
 import RHome
 
 /// One-time move from `Application Support/Rick` into `~/.rick`. Safe to run on every launch.
-/// The old database, installed skills, and the `setting` table are left in place.
+/// The old database and installed skills are left in place. Settings are read before the new database's migrations drop the `setting` table.
 public enum RickMigration {
     /// Returns the live database. If copying fails, the old database stays in use so no chats are hidden.
     public static func run(home: RickHome, legacy: URL = RickHome.legacyDirectory) async throws -> RickDatabase {
         try home.prepare()
         var directory = home.data
+        var keepsSettingTable = false
         let source = legacy.appendingPathComponent(RickHome.databaseName)
         if !FileManager.default.fileExists(atPath: home.database.path), FileManager.default.fileExists(atPath: source.path) {
             do {
@@ -18,11 +19,11 @@ public enum RickMigration {
             } catch {
                 RickLog.error("Could not copy chats to \(home.database.path), continuing with \(source.path): \(error.localizedDescription)")
                 directory = legacy
+                keepsSettingTable = true
             }
         }
-        let database = try RickDatabase.open(directory: directory)
-        await importSettings(from: database, home: home)
-        return database
+        importSettings(from: directory.appendingPathComponent(RickHome.databaseName), home: home)
+        return try RickDatabase.open(directory: directory, keepsSettingTable: keepsSettingTable)
     }
 
     private static func copySkills(from source: URL, to destination: URL) {
@@ -49,12 +50,20 @@ public enum RickMigration {
         }
     }
 
-    private static func importSettings(from database: RickDatabase, home: RickHome) async {
+    private static func settingRows(in file: URL) throws -> [(key: String, valueJson: String)] {
+        guard FileManager.default.fileExists(atPath: file.path) else { return [] }
+        return try DatabaseQueue(path: file.path).read { db in
+            guard try db.tableExists("setting") else { return [] }
+            return try Row.fetchAll(db, sql: "SELECT key, value_json FROM setting").map { ($0["key"], $0["value_json"]) }
+        }
+    }
+
+    private static func importSettings(from file: URL, home: RickHome) {
         let needsSettings = !FileManager.default.fileExists(atPath: home.settings.path)
         let needsMCP = !FileManager.default.fileExists(atPath: home.mcp.path)
         guard needsSettings || needsMCP else { return }
         do {
-            let rows = try await database.reader.read { try Setting.fetchAll($0) }
+            let rows = try settingRows(in: file)
             if needsSettings, rows.contains(where: { $0.key != "mcp_servers" }) {
                 do {
                     let values = rows.filter { $0.key != "mcp_servers" }.compactMap { row in

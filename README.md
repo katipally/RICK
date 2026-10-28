@@ -43,7 +43,7 @@ Everything Rick keeps on disk lives in `~/.rick`. Set `RICK_HOME` to use another
 
 `settings.json` and `mcp.json` reload while Rick runs, including after an editor replaces the file. Missing keys use defaults and unknown keys are ignored. If an edit is not valid, Rick keeps the last good version, shows the error in Settings, and does not overwrite your file until it parses again. Per-device interface state (selected tab, chat height) stays in `UserDefaults`.
 
-On first launch after upgrading, Rick copies `~/Library/Application Support/Rick/rick.sqlite` into `~/.rick/data` using SQLite's online backup (so the write-ahead log is included), then writes the old `setting` rows to `settings.json` and `mcp.json`. It runs only for files that do not exist yet. The old folder and the `setting` table are left untouched; if the copy fails, Rick keeps using the old database and logs why. Remove the old folder yourself once you are happy with the new one.
+On first launch after upgrading, Rick copies `~/Library/Application Support/Rick/rick.sqlite` into `~/.rick/data` using SQLite's online backup (so the write-ahead log is included), then writes the old `setting` rows to `settings.json` and `mcp.json`. It runs only for files that do not exist yet, and only while the `setting` table exists: the new database drops that table right after the import, so deleting `settings.json` later resets to defaults. The old folder is left untouched; if the copy fails, Rick keeps using the old database (including its `setting` table) and logs why. Remove the old folder yourself once you are happy with the new one.
 
 ## Computer use (experimental, Apple-only)
 

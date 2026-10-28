@@ -5,16 +5,17 @@ import RHome
 public final class RickDatabase: Sendable {
     public let writer: any DatabaseWriter
     public var reader: any DatabaseReader { writer }
-    private init(writer: any DatabaseWriter) throws {
+    private init(writer: any DatabaseWriter, keepsSettingTable: Bool = false) throws {
         self.writer = writer
-        try Self.migrator.migrate(writer)
+        try Self.migrator(keepsSettingTable: keepsSettingTable).migrate(writer)
     }
-    public static func open(directory: URL) throws -> RickDatabase {
+    /// `keepsSettingTable` leaves the legacy `setting` table in place for a database Rick does not own.
+    public static func open(directory: URL, keepsSettingTable: Bool = false) throws -> RickDatabase {
         try FileManager.default.createDirectory(at: directory, withIntermediateDirectories: true)
-        return try RickDatabase(writer: DatabasePool(path: directory.appendingPathComponent(RickHome.databaseName).path))
+        return try RickDatabase(writer: DatabasePool(path: directory.appendingPathComponent(RickHome.databaseName).path), keepsSettingTable: keepsSettingTable)
     }
     public static func inMemory() throws -> RickDatabase { try RickDatabase(writer: DatabaseQueue()) }
-    private static var migrator: DatabaseMigrator {
+    private static func migrator(keepsSettingTable: Bool) -> DatabaseMigrator {
         var migrator = DatabaseMigrator()
         migrator.registerMigration("v1_chat") { db in
             try db.create(table: "session") { t in
@@ -59,6 +60,11 @@ public final class RickDatabase: Sendable {
         migrator.registerMigration("v2_apple_local_only") { db in
             try db.execute(sql: "DROP TABLE IF EXISTS provider_account")
             try db.execute(sql: "DELETE FROM setting WHERE key IN ('chat_model', 'role_assignments')")
+        }
+        if !keepsSettingTable {
+            migrator.registerMigration("v3_drop_setting") { db in
+                try db.execute(sql: "DROP TABLE IF EXISTS setting")
+            }
         }
         return migrator
     }

@@ -10,7 +10,7 @@ private let legacyServers = [
     MCPServerConfig(name: "remote", transport: .http, url: "https://example.com/mcp", headers: ["Authorization": "Bearer x"], protocolVersion: "2026-07-28")
 ]
 
-/// An old-layout database whose chats and settings live only in the -wal file while its connection is open.
+/// An old-layout database (with the `setting` table) whose chats and settings live only in the -wal file while its connection is open.
 private func makeLegacy(in root: URL) async throws -> (directory: URL, database: RickDatabase, segment: String) {
     let directory = root.appendingPathComponent("legacy", isDirectory: true)
     let database = try RickDatabase.open(directory: directory)
@@ -18,10 +18,12 @@ private func makeLegacy(in root: URL) async throws -> (directory: URL, database:
     try await database.writer.write { db in
         try session.insert(db); try segment.insert(db)
         try MessageRecord(segmentId: segment.id, seq: 0, role: .user, status: .complete, contentJson: "from the wal").insert(db)
+        try db.execute(sql: "CREATE TABLE setting (key TEXT PRIMARY KEY, value_json TEXT NOT NULL)")
+        try db.execute(sql: "DELETE FROM grdb_migrations WHERE identifier = 'v3_drop_setting'")
         for (key, json) in [("session_gap_minutes", "60"), ("local_reply_tokens", "1024"), ("custom_instructions", "\"be brief\""),
                             ("computer_use_enabled", "true"), ("disabled_skills", "[\"old\"]"), ("unknown_key", "1"),
                             ("mcp_servers", String(decoding: try JSONEncoder().encode(legacyServers), as: UTF8.self))] {
-            try Setting(key: key, valueJson: json).insert(db)
+            try db.execute(sql: "INSERT INTO setting VALUES (?, ?)", arguments: [key, json])
         }
     }
     let skill = directory.appendingPathComponent("Skills/greeter", isDirectory: true)
@@ -61,10 +63,15 @@ private func mainFileMessageCount(of url: URL) throws -> Int {
     #expect(settings.disabledSkills == ["old"])
     #expect(try MCPServerConfig.decodeFile(Data(contentsOf: home.mcp)) == legacyServers.sorted { $0.name < $1.name })
 
-    #expect(try await legacy.database.reader.read { try Setting.fetchCount($0) } == 7)
+    #expect(try await legacy.database.reader.read { try Int.fetchOne($0, sql: "SELECT COUNT(*) FROM setting") } == 7)
+    #expect(try await migrated.reader.read { try !$0.tableExists("setting") })
     #expect(try await legacy.database.reader.read { try MessageRecord.fetchCount($0) } == 1)
 
     try await migrated.writer.write { _ = try MessageRecord.deleteAll($0) }
+    let settingsBefore = try Data(contentsOf: home.settings)
+    let againUntouched = try await RickMigration.run(home: home, legacy: legacy.directory)
+    #expect(try Data(contentsOf: home.settings) == settingsBefore)
+    #expect(try await againUntouched.reader.read { try MessageRecord.fetchCount($0) } == 0)
     try Data(#"{"session_gap_minutes": 5}"#.utf8).write(to: home.settings)
     let mcpBefore = try Data(contentsOf: home.mcp)
     let again = try await RickMigration.run(home: home, legacy: legacy.directory)
@@ -72,6 +79,20 @@ private func mainFileMessageCount(of url: URL) throws -> Int {
     #expect(try RickSettings.decode(Data(contentsOf: home.settings)).sessionGapMinutes == 5)
     #expect(try Data(contentsOf: home.mcp) == mcpBefore)
     #expect(!FileManager.default.fileExists(atPath: home.database.appendingPathExtension("partial").path))
+}
+
+@Test func deletedSettingsFileResetsToDefaultsWithoutReimporting() async throws {
+    let root = FileManager.default.temporaryDirectory.appendingPathComponent("rick-migration-\(UUID().uuidString)", isDirectory: true)
+    defer { try? FileManager.default.removeItem(at: root) }
+    let legacy = try await makeLegacy(in: root)
+    let home = RickHome(root: root.appendingPathComponent("home", isDirectory: true))
+    _ = try await RickMigration.run(home: home, legacy: legacy.directory)
+    try FileManager.default.removeItem(at: home.settings)
+    try FileManager.default.removeItem(at: home.mcp)
+
+    _ = try await RickMigration.run(home: home, legacy: legacy.directory)
+    #expect(!FileManager.default.fileExists(atPath: home.settings.path))
+    #expect(!FileManager.default.fileExists(atPath: home.mcp.path))
 }
 
 @Test func failedCopyKeepsUsingTheOldDatabase() async throws {
@@ -86,6 +107,7 @@ private func mainFileMessageCount(of url: URL) throws -> Int {
     #expect(try await database.reader.read { try MessageRecord.fetchOne($0)?.contentJson } == "from the wal")
     #expect(!FileManager.default.fileExists(atPath: home.database.path))
     #expect(try RickSettings.decode(Data(contentsOf: home.settings)).sessionGapMinutes == 60)
+    #expect(try await database.reader.read { try Int.fetchOne($0, sql: "SELECT COUNT(*) FROM setting") } == 7)
 }
 
 @Test func freshInstallCreatesNoSettingsFilesAndAnEmptyDatabase() async throws {
