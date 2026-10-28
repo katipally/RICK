@@ -123,3 +123,64 @@ private struct OverflowProbeTool: Tool {
     }
     #expect(thinking == "ab")
 }
+
+private final class CountCalls: @unchecked Sendable {
+    private let lock = NSLock()
+    private var calls = 0
+    func hit() { lock.withLock { calls += 1 } }
+    var value: Int { lock.withLock { calls } }
+}
+
+private func longConversation(turns: Int) -> ModelRequest {
+    var messages: [NeutralMessage] = []
+    for turn in 0..<turns {
+        messages.append(.user("question \(turn) " + String(repeating: "q", count: 40 + turn % 7 * 30)))
+        messages.append(.assistant("answer \(turn) " + String(repeating: "a", count: 80 + turn % 5 * 60)))
+    }
+    messages.append(.user("latest"))
+    return ModelRequest(messages: messages, maxTokens: 128)
+}
+
+private func countedTrim(turns: Int, tokens: @escaping @Sendable ([Transcript.Entry]) -> Int) async throws -> (calls: Int, kept: Int, fits: Bool) {
+    let calls = CountCalls()
+    let limit = 3_000
+    let backend = LocalBackend(model: ScriptedLanguageModel(script: [.say("ok")]), contextSize: limit + 128 + 64 + 2048) { entries, _ in
+        calls.hit()
+        return tokens(entries)
+    }
+    let request = longConversation(turns: turns)
+    let prepared = try LocalTranscript.prepare(request)
+    let kept = try await LocalTranscript.fitting(prepared.history, limit: limit) { try await backend.tokenCount($0, []) }
+    let fits = tokens(kept) <= limit
+    let events = try await collect(FoundationChatModel(backend: backend), request)
+    #expect(events.contains(.contextTrimmed))
+    return (calls.value, kept.count, fits)
+}
+
+@Test func trimmingCountsOnlyLogarithmicallyManyTimes() async throws {
+    // Roughly four characters per token, so the length-based estimate is close but not exact.
+    let tokens: @Sendable ([Transcript.Entry]) -> Int = { entries in entries.reduce(0) { $0 + "\($1)".count / 3 } }
+    for turns in [100, 200] {
+        let run = try await countedTrim(turns: turns, tokens: tokens)
+        print("TRIM turns=\(turns) kept=\(run.kept) countCalls(direct+stream)=\(run.calls)")
+        #expect(run.fits && run.kept > 0 && run.kept < turns * 2)
+        // A direct trim plus one through the stream, each: 3 counts plus at most log2(turns) more when the estimate misses.
+        #expect(run.calls <= 2 * (3 + Int(log2(Double(turns)).rounded(.up))))
+    }
+}
+
+@Test func trimmingKeepsTurnsWholeAndFailsWhenTheFixedPartOverflows() async throws {
+    let history: [Transcript.Entry] = (0..<20).flatMap { turn -> [Transcript.Entry] in
+        [.prompt(.init(segments: [.text(.init(content: "q\(turn)"))])), .response(.init(segments: [.text(.init(content: "a\(turn)"))]))]
+    }
+    // The newest four entries cost 100 tokens each, far more than their text suggests, so the estimate misses.
+    let skewed: ([Transcript.Entry]) async throws -> Int = { entries in
+        5 + entries.indices.reduce(0) { $0 + (entries.count - $1 <= 4 ? 100 : 10) }
+    }
+    let kept = try await LocalTranscript.fitting(history, limit: 205, count: skewed)
+    #expect(kept.count == 2)
+    if case .prompt? = kept.first {} else { Issue.record("The kept history must start at a user turn") }
+    await #expect(throws: ChatError.contextTooLarge) {
+        _ = try await LocalTranscript.fitting(history, limit: 4) { 5 + $0.count * 10 }
+    }
+}

@@ -107,15 +107,13 @@ public struct FoundationChatModel: ChatModel {
                     let replyBudget = Self.replyBudget(requested: request.maxTokens + (backend.reasons ? Self.reasoningAllowance : 0), contextSize: backend.contextSize)
                     var trimmed = false
                     do {
-                        while true {
+                        stage = "measure the conversation"
+                        let fitted = try await LocalTranscript.fitting(history, limit: backend.contextSize - replyBudget - 64) { kept in
                             try Task.checkCancellation()
-                            stage = "measure the conversation"
-                            let tokens = try await backend.tokenCount(prepared.instructions + history + [prepared.promptEntry], tools)
-                            if tokens + replyBudget + 64 <= backend.contextSize { break }
-                            guard !history.isEmpty else { throw ChatError.contextTooLarge }
-                            history = LocalTranscript.droppingOldestTurn(history)
-                            trimmed = true
+                            return try await backend.tokenCount(prepared.instructions + kept + [prepared.promptEntry], tools)
                         }
+                        trimmed = fitted.count < history.count
+                        history = fitted
                     } catch is CancellationError { throw CancellationError() }
                     catch let error as ChatError { throw error }
                     catch {
@@ -207,6 +205,52 @@ struct LocalTranscript {
             let text = reasoning.segments.compactMap { if case .text(let text) = $0 { text.content } else { nil } }.joined()
             return text.isEmpty ? nil : text
         }.joined(separator: "\n\n")
+    }
+
+    /// The longest suffix of `history`, starting at a user turn, whose `count` is within `limit` tokens.
+    /// Counting is slow, so sizes are estimated: one count of everything, one of nothing, then a binary
+    /// search over turn starts with each turn weighted by its text length. One count checks the estimate,
+    /// and a miss falls back to a binary search on real counts. O(n) to weigh, O(log n) counts.
+    static func fitting(_ history: [Transcript.Entry], limit: Int,
+                        count: ([Transcript.Entry]) async throws -> Int) async throws -> [Transcript.Entry] {
+        let everything = try await count(history)
+        if everything <= limit { return history }
+        guard !history.isEmpty else { throw ChatError.contextTooLarge }
+        let fixed = try await count([])
+        guard fixed <= limit else { throw ChatError.contextTooLarge }
+        // Cut points: the start of each later user turn, then the end (drop everything).
+        let cuts = history.indices.dropFirst().filter { if case .prompt = history[$0] { true } else { false } } + [history.count]
+        var suffixWeight = [Int](repeating: 0, count: history.count + 1)
+        for index in history.indices.reversed() { suffixWeight[index] = suffixWeight[index + 1] + weight(history[index]) }
+        let share = Double(everything - fixed) / Double(suffixWeight[0])
+        var (low, high) = (0, cuts.count - 1)
+        while low < high {
+            let mid = (low + high) / 2
+            if fixed + Int(share * Double(suffixWeight[cuts[mid]])) <= limit { high = mid } else { low = mid + 1 }
+        }
+        let estimated = Array(history[cuts[high]...])
+        if estimated.isEmpty { return estimated }
+        if try await count(estimated) <= limit { return estimated }
+        low = high
+        high = cuts.count - 1
+        while high - low > 1 {
+            let mid = (low + high) / 2
+            if try await count(Array(history[cuts[mid]...])) <= limit { high = mid } else { low = mid }
+        }
+        return Array(history[cuts[high]...])
+    }
+
+    /// Characters stand in for tokens; an attachment weighs about as much as a long paragraph.
+    private static func weight(_ entry: Transcript.Entry) -> Int {
+        let segments: [Transcript.Segment]
+        switch entry {
+        case .prompt(let prompt): segments = prompt.segments
+        case .response(let response): segments = response.segments
+        default: return 16
+        }
+        return segments.reduce(16) { total, segment in
+            if case .text(let text) = segment { total + text.content.utf8.count } else { total + 3000 }
+        }
     }
 
     static func droppingOldestTurn(_ entries: [Transcript.Entry]) -> [Transcript.Entry] {
