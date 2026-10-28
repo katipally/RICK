@@ -61,7 +61,7 @@ The Qwen weights are community MLX conversions served from Hugging Face; the onl
 
 ## Computer use (experimental)
 
-Rick remains a general chat assistant. Enable **Settings → Skills → computer-use**, then expand **Computer-use skill permissions** to configure it. Select it beside the composer, invoke it with **$computer-use**, or request a task in apps. Normal messages keep the regular chat model; enabling this skill alone never starts a desktop session. Manually grant Rick Accessibility when using app control. The setting defaults to off and persists locally.
+Rick remains a general chat assistant. Enable **Settings → Skills → computer-use**, then expand **Computer-use skill permissions** to configure it. Invoke it with **$computer-use**, or request a task in apps. Normal messages keep the regular chat model; enabling this skill alone never starts a desktop session. Manually grant Rick Accessibility when using app control. The setting defaults to off and persists locally.
 
 Import and manage other SKILL.md folders and add local/remote MCP servers in Settings. See [Skills and MCP](docs/skills-and-mcp.md) for formats, examples, limits, and supported protocol features. Skills provide instructions and text references; MCP supplies external tools. AI inference remains local, while MCP tools can contact external services.
 

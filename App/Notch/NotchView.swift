@@ -16,8 +16,9 @@ struct NotchView: View {
         vm.state == .open ? NotchMetrics.cornerOpen : NotchMetrics.cornerClosed
     }
     private var trayMode: NotchTrayMode {
+        if vm.selectedTab == .home, homeScrolledUp { return .backToLatest }
         if chat?.phase == .responding { return .stop }
-        if vm.selectedTab == .home { return homeScrolledUp ? .backToLatest : .composer }
+        if vm.selectedTab == .home { return .composer }
         if vm.selectedTab == .history, historyOpenSegmentID != nil { return .continueChat }
         return .hidden
     }
@@ -53,6 +54,7 @@ struct NotchView: View {
                                  topCornerRadius: corners.top, bottomCornerRadius: corners.bottom,
                                  cameraHeight: vm.closedNotchSize.height)
                 }
+                .background(NotchShape(topCornerRadius: corners.top, bottomCornerRadius: corners.bottom).hitSurface())
                 .clipShape(NotchShape(topCornerRadius: corners.top, bottomCornerRadius: corners.bottom))
                 .contentShape(NotchShape(topCornerRadius: corners.top, bottomCornerRadius: corners.bottom))
                 .shadow(color: (vm.state == .open || hovering) ? .black.opacity(0.7) : .clear, radius: 8)

@@ -233,7 +233,7 @@ private struct ExtensionsSettingsView: View {
         VStack(alignment: .leading, spacing: 18) {
             VStack(alignment: .leading, spacing: 10) {
                 RickSectionHeader(title: "Skills", actionTitle: "Import…") { chooseSkill() }
-                Text("Reusable workflows for writing, analysis, app tasks, and more. Choose a skill beside the composer or type $skill-name. Only relevant instructions are loaded.")
+                Text("Reusable workflows for writing, analysis, app tasks, and more. Type $skill-name in the composer. Only relevant instructions are loaded.")
                     .font(.rickFootnote).foregroundStyle(Color.rickTextSecondary)
                 ForEach(core.skillCatalog) { skill in
                     HStack(alignment: .top, spacing: 8) {

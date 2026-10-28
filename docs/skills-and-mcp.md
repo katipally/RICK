@@ -4,7 +4,7 @@ Rick is a general assistant with normal chat as its default. Enabling computer u
 
 ## Use a skill
 
-Open Settings → Skills → Import and choose a folder containing SKILL.md, or select that file. Enable the skill, then choose it from the sparkles menu beside the composer or begin a message with $skill-name. Selection applies to one message; Retry retains that turn's selection. The model can also read relevant enabled skill instructions using read_skill.
+Open Settings → Skills → Import and choose a folder containing SKILL.md, or select that file. Enable the skill, then begin a message with $skill-name. Retry retains that turn's skill. The model can also read relevant enabled skill instructions using read_skill.
 
 Example SKILL.md:
 

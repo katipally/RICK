@@ -50,24 +50,6 @@ struct NotchTray: View {
 
     private var composer: some View {
         HStack(alignment: .bottom, spacing: 10) {
-            Menu {
-                Button("Chat") { chat.selectedSkillName = nil }
-                Divider()
-                ForEach(chat.core.enabledSkills) { skill in
-                    Button(skill.name) { chat.selectedSkillName = skill.name }
-                }
-                if chat.core.enabledSkills.isEmpty { Text("Enable or import skills in Settings") }
-            } label: {
-                HStack(spacing: 4) {
-                    Image(systemName: "sparkles")
-                    if let selected = chat.selectedSkillName { Text(selected).font(.rickCaption).lineLimit(1).frame(maxWidth: 100) }
-                }
-                .foregroundStyle(chat.selectedSkillName == nil ? Color.primary : Color.rickAccent)
-                .frame(minWidth: 26, minHeight: 30)
-            }
-            .menuStyle(.borderlessButton).menuIndicator(.hidden)
-            .help(chat.selectedSkillName.map { "Selected skill: \($0)" } ?? "Choose a skill · Chat is the default")
-            .accessibilityLabel("Choose a skill")
             TextField(
                 "",
                 text: $chat.input,
@@ -177,7 +159,8 @@ private extension View {
     /// Let the native material supply the adaptive rim, lensing, and vibrancy.
     /// A fixed composer radius preserves comfortable text insets on multiple lines.
     func trayGlass(cornerRadius: CGFloat = 100) -> some View {
-        glassEffect(.regular, in: .rect(cornerRadius: cornerRadius))
+        background(RoundedRectangle(cornerRadius: cornerRadius).hitSurface())
+            .glassEffect(.regular, in: .rect(cornerRadius: cornerRadius))
             .shadow(color: .black.opacity(0.18), radius: 8, y: 3)
     }
 }
