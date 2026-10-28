@@ -72,6 +72,8 @@ final class ChatStore {
     var canSend: Bool { phase == .idle && (!input.trimmingCharacters(in: .whitespacesAndNewlines).isEmpty || !attachments.isEmpty) }
     var latestAssistant: DisplayMessage? { messages.last { $0.role == .assistant } }
     var canRetry: Bool { phase == .idle && lastPrompt != nil }
+    /// The error banner offers Retry only for this; other errors leave a good reply alone.
+    var newestReplyFailed: Bool { if case .failed = messages.last?.reply.end { true } else { false } }
 
     func addAttachment(_ attachment: Attachment) { if phase == .idle { attachments.append(attachment) } }
     func removeAttachment(_ id: String) { attachments.removeAll { $0.id == id } }

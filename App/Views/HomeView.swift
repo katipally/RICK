@@ -275,7 +275,7 @@ struct HomeView: View {
         }
     }
 
-    /// The single error surface: message + Retry + dismiss, above the composer.
+    /// The single error surface: message + dismiss, and Retry when the newest reply failed, above the composer.
     private func errorBanner(_ error: String) -> some View {
         HStack(spacing: 8) {
             Label(error, systemImage: "exclamationmark.triangle.fill")
@@ -284,10 +284,12 @@ struct HomeView: View {
                 .foregroundStyle(Color.rickError)
                 .lineLimit(2)
                 .frame(maxWidth: .infinity, alignment: .leading)
-            Button("Retry") { chat.retryLast() }
-                .buttonStyle(.plain)
-                .font(.rickCaption.weight(.semibold))
-                .foregroundStyle(.white.opacity(0.85))
+            if chat.canRetry && chat.newestReplyFailed {
+                Button("Retry") { chat.retryLast() }
+                    .buttonStyle(.plain)
+                    .font(.rickCaption.weight(.semibold))
+                    .foregroundStyle(.white.opacity(0.85))
+            }
             Button { chat.errorText = nil } label: {
                 Image(systemName: "xmark")
                     .font(.system(size: 9, weight: .bold))
