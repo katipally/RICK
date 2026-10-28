@@ -46,6 +46,14 @@ public struct TransientFetchError: Error, LocalizedError, Equatable {
     public var errorDescription: String? { message }
 }
 
+/// A host that could not be reached or trusted (DNS, TLS, anything else the network refused). Another host may still answer,
+/// unlike being offline or refused by the address guard, which stay `ChatError`.
+public struct HostUnreachableError: Error, LocalizedError, Equatable {
+    public var message: String
+    public init(_ message: String) { self.message = message }
+    public var errorDescription: String? { message }
+}
+
 public protocol Fetching: Sendable {
     func fetch(_ request: URLRequest, maxBytes: Int) async throws -> FetchedPage
 }

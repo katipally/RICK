@@ -126,7 +126,7 @@ public struct LiveFetcher: Fetching {
             case .timedOut: throw TransientFetchError("The site took too long to answer.")
             case .networkConnectionLost, .cannotConnectToHost: throw TransientFetchError("The connection dropped.")
             case .cancelled: throw CancellationError()
-            default: throw ChatError.unavailable("Could not load the page: \(error.localizedDescription)")
+            default: throw HostUnreachableError("Could not load the page: \(error.localizedDescription)")
             }
         }
     }

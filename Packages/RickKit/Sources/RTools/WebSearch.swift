@@ -120,6 +120,8 @@ public final class WebSearch: Sendable {
                 return text
             } catch let failure as SearchFailure {
                 problems.append("\(provider.name): \(failure.reason)")
+            } catch is HostUnreachableError {
+                problems.append("\(provider.name): connection failed")
             }
         }
         if sawEmpty { return page > 1 ? "No more results." : "No results." }

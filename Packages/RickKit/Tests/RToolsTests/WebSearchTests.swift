@@ -111,6 +111,65 @@ struct WebSearchTests {
         #expect(hosts(h).suffix(3) == [html, html, lite], "a server error is retried like a dropped connection, and never pauses the provider")
     }
 
+    @Test func aDNSFailureFallsThroughToLiteThenWikipedia() async throws {
+        let h = Harness()
+        defer { h.cleanUp() }
+        h.fetcher.serve(ddgLiteLive, for: lite)
+        h.fetcher.serve(wikipediaLive, contentType: "application/json", for: wiki)
+        h.fetcher.fail(HostUnreachableError("Could not load the page: A server with the specified hostname could not be found."), for: html)
+        #expect(try await search(h).hasPrefix("Results from DuckDuckGo Lite, page 1:"))
+        #expect(hosts(h) == [html, lite])
+        h.fetcher.fail(HostUnreachableError("Could not load the page: A server with the specified hostname could not be found."), for: html)
+        h.fetcher.fail(HostUnreachableError("Could not load the page: A server with the specified hostname could not be found."), for: lite)
+        #expect(try await search(h, "other").hasPrefix("Results from Wikipedia, page 1:"))
+        #expect(hosts(h).suffix(3) == [html, lite, wiki])
+    }
+
+    @Test func aTLSFailureFallsThroughAndNetworkErrorsNeverTripTheBreaker() async throws {
+        let h = Harness()
+        defer { h.cleanUp() }
+        h.fetcher.serve(ddgHTMLLive, for: html)
+        h.fetcher.serve(ddgLiteLive, for: lite)
+        h.fetcher.fail(HostUnreachableError("Could not load the page: A TLS error caused the secure connection to fail."), for: html)
+        #expect(try await search(h, "one").hasPrefix("Results from DuckDuckGo Lite, page 1:"))
+        #expect(try await search(h, "two").hasPrefix("Results from DuckDuckGo, page 1:"), "no pause after a network error")
+        #expect(hosts(h) == [html, lite, html])
+    }
+
+    @Test func whenEveryProviderIsUnreachableTheLineNamesEach() async throws {
+        let h = Harness()
+        defer { h.cleanUp() }
+        for host in [html, lite, wiki] { h.fetcher.fail(HostUnreachableError("TLS"), for: host) }
+        #expect(try await search(h) == "Search failed (DuckDuckGo: connection failed; DuckDuckGo Lite: connection failed; Wikipedia: connection failed). Try again in a few minutes, or fetch a specific site.")
+    }
+
+    @Test func offlineAbortsWithoutTryingOtherProviders() async throws {
+        let h = Harness()
+        defer { h.cleanUp() }
+        h.fetcher.serve(ddgLiteLive, for: lite)
+        h.fetcher.fail(ChatError.unavailable("No internet connection."), for: html)
+        #expect(try await search(h) == "No internet connection.")
+        #expect(hosts(h) == [html])
+    }
+
+    @Test func anAddressGuardRefusalAbortsTheChain() async throws {
+        let h = Harness()
+        defer { h.cleanUp() }
+        h.fetcher.serve(ddgLiteLive, for: lite)
+        h.fetcher.fail(ChatError.invalidRequest("That address is not on the public web."), for: html)
+        #expect(try await search(h) == "That address is not on the public web.")
+        #expect(hosts(h) == [html])
+    }
+
+    @Test func cancellationPropagatesOutOfTheChain() async throws {
+        let h = Harness()
+        defer { h.cleanUp() }
+        h.fetcher.serve(ddgLiteLive, for: lite)
+        h.fetcher.fail(CancellationError(), for: html)
+        await #expect(throws: CancellationError.self) { try await search(h) }
+        #expect(hosts(h) == [html])
+    }
+
     @Test func repeatedQueriesComeFromTheCacheForTenMinutes() async throws {
         let h = Harness()
         defer { h.cleanUp() }
