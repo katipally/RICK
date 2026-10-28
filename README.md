@@ -19,6 +19,7 @@ The Foundation Models framework first shipped in macOS 26. This app targets macO
 - Images and UTF-8 text/source files through the paperclip or drag and drop. Images use macOS 27's native multimodal attachments; no external vision service or OCR fallback is used. Images are resized to bound token use and latency. Image files may be up to 20 MB; text files up to 200 KB. PDF and other binary documents are not supported.
 - Local conversation history with a separate **New Chat** action, plus rename, delete, and continue. Retry replaces the previous assistant response in visible history. Instructions, user prompts, and assistant answers retain their distinct roles when rebuilding a local session.
 - Apple Intelligence availability and current context size, the **Models** section (below), session timeout, local reply token budget, and custom instructions. No reasoning selector is shown; a reasoning model thinks by default.
+- Chat history files: every chat is also written to `~/.rick/history/` as one readable JSONL file. The database stays the source of truth and Rick never reads these files back, so edits to them are overwritten. Format and repair rules: [Chat history files](docs/history-mirror.md).
 - Local database: `~/.rick/data/rick.sqlite`. Upgrading removes legacy provider metadata and selection settings while preserving conversations. Rick no longer accesses Keychain.
 - Settings live in `~/.rick/settings.json` and MCP servers in `~/.rick/mcp.json` (see below). **Open ~/.rick in Finder** in Settings reveals the folder.
 
@@ -39,6 +40,8 @@ Everything Rick keeps on disk lives in `~/.rick`. Set `RICK_HOME` to use another
   models/<org>--<name>/  downloaded models (<org>--<name>.partial while a download is unfinished)
   logs/                rick.log (rotates to rick.log.1 past about 5 MB)
   data/rick.sqlite     conversations
+  data/attachments/    images from chats, named by SHA-256
+  history/             readable JSONL copy of every chat, one file per chat (read-only output)
 ```
 
 `settings.json` keys for models: `model` (`apple` or `qwen3.5-4b`), `deep_mode` (true uses Qwen3.5 9B when memory allows), `context_tokens` (overrides the 16,384-token default for downloaded models), and `model_idle_minutes` (10 by default). `settings.json` and `mcp.json` reload while Rick runs, including after an editor replaces the file. Missing keys use defaults and unknown top-level keys are preserved when Rick rewrites the file. The custom instructions editor in Settings follows hand edits; with unsaved changes it shows a **Reload** notice instead. Only `model`, `deep_mode` and `context_tokens` changes reset model load failures and the dismissed model notice. If an edit is not valid, Rick keeps the last good version, shows the error in Settings, and does not overwrite your file until it parses again. Per-device interface state (selected tab, chat height) stays in `UserDefaults`.
