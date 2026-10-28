@@ -15,11 +15,33 @@ Example SKILL.md:
     Edit the user's text for clarity. Prefer plain words.
     Consult references/style.txt when more guidance is needed.
 
-The parser supports flat name/description frontmatter, quoted scalars, and folded/literal multiline descriptions. It is not a general YAML engine. Names use lowercase letters, numbers, and single hyphens, up to 64 characters. The body is required. Definition/reference files must be UTF-8 text up to 32 KB. Imports copy up to 100 files and 2 MB, reject symbolic links, and cannot overwrite an installed skill. Supporting text paths must remain inside the installed folder. Scripts/assets can be stored but are not executed or interpreted automatically.
+The parser supports flat name/description/mcp frontmatter, quoted scalars, and folded/literal multiline descriptions. It is not a general YAML engine. Names use lowercase letters, numbers, and single hyphens, up to 64 characters. The body is required. Definition/reference files must be UTF-8 text up to 32 KB. Imports copy up to 100 files and 2 MB, reject symbolic links, and cannot overwrite an installed skill. Supporting text paths must remain inside the installed folder. Scripts/assets can be stored but are not executed or interpreted automatically.
 
 Installed skills live in ~/.rick/skills/<name>/SKILL.md. Use Open skills folder and Refresh after manual edits. Disable a skill without deleting it. Remove imports through Settings; keep the original folder to reimport later.
 
-Only a bounded metadata catalog and explicitly selected instructions enter the initial model context. Other instructions/references load through read_skill. The local context window still limits large skills. Skills guide workflows and never create tools or grant OS permissions.
+Only a bounded metadata catalog and explicitly selected instructions enter the initial model context. Other instructions/references load through read_skill. The local context window still limits large skills. Skills guide workflows and never create tools or grant OS permissions. A skill's `mcp:` line only chooses which already-configured MCP tools to offer.
+
+## Skills that use MCP tools
+
+A skill can name the MCP servers it depends on with one optional frontmatter line:
+
+    ---
+    name: folder-notes
+    description: Summarize or search the text files in a folder.
+    mcp: [filesystem/list_directory, filesystem/read_text_file]
+    ---
+
+`mcp:` takes an inline list (`[a, b]`) or a comma-separated value (`a, b`). Each entry is a server name from mcp.json (letters, numbers, `_`, `-`), or `server/tool` to narrow that server to specific tools. A bare server name beats `server/tool` entries for the same server. Up to 16 servers. A multiline `- item` list is not supported, and an invalid entry makes Settings report the skill as invalid. Other unknown keys are still ignored. `examples/skills/folder-notes` is a working example; it assumes a server named "filesystem" and its tool names, which depend on the server you installed, so adjust them.
+
+When the skill is active, Rick connects its servers at once, in parallel with loading the model, and gives the model those tools as direct tools named `mcp_<server>_<tool>`. A direct tool has the real argument fields (strings, numbers, integers, booleans, enums, arrays, nested objects, required versus optional) instead of a JSON string, which small local models fill in far more reliably. Schema parts Rick cannot express (free-form objects, `oneOf`, mixed types, nesting deeper than 6 levels, objects over 24 fields, enums over 32 values) become a text field the model fills with JSON, which Rick parses back before sending. At most 8 direct tools are offered per turn, taken in the order the skill lists them. `find_mcp_tools` and `call_mcp_tool` stay available for every other tool and server.
+
+Direct tools use the same safeguards as `call_mcp_tool`: arguments are checked against the server's schema, every call shows the server, tool and arguments for a single-use approval (never remembered), the turn shares the 16-operation budget, and each call appears as a step. Server tool and field descriptions are flattened to one line of at most 200 characters and are untrusted. A tool whose top-level fields cannot be listed this way, or whose name contains control characters, stays on `call_mcp_tool`. Arguments over 8 KB are refused before approval.
+
+"Active" means you started the message with `$skill-name`. If the model instead loads a skill with `read_skill`, its servers connect and the model is pointed to `find_mcp_tools`; direct tools cannot be added once a reply has started.
+
+If a declared server is not in mcp.json, is disabled, or does not connect within 15 seconds, the turn continues and the model is told in one line which servers are unavailable, so it does not invent their tools. Settings → Skills lists each dependency with its state: configured (in mcp.json, not connected yet), connected, missing, disabled, or error with the reason.
+
+`call_mcp_tool` keeps `argumentsJSON` as a string. A free-form `arguments` object is not possible there: a runtime schema can only describe known fields, and the tool is the same for every server.
 
 ## Computer use is built in
 
@@ -62,7 +84,7 @@ For secrets, a header or env value can contain an environment reference in the f
 
 Configuration values, including literal headers/env, are stored unencrypted in ~/.rick/mcp.json. Rick does not provide OAuth sign-in or Keychain token management. Use an absolute executable path for local servers; command and args are passed directly to Process without a shell. Programs invoked through env or a script's shebang must also be discoverable in the configured PATH.
 
-The chat model discovers tools and their JSON schemas through find_mcp_tools, then calls call_mcp_tool. Every call shows the server, exact tool, and argument JSON for approval. Catalog discovery itself may launch the configured server. Tools can send their arguments to external services. The model is instructed to treat server descriptions/results as untrusted content.
+Without a skill, the chat model discovers tools and their JSON schemas through find_mcp_tools, then calls call_mcp_tool (a skill can offer tools directly, see above). Every call shows the server, exact tool, and argument JSON for approval. Catalog discovery itself may launch the configured server. Tools can send their arguments to external services. The model is instructed to treat server descriptions/results as untrusted content.
 
 ## Supported MCP features and boundaries
 

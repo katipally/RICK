@@ -2,12 +2,47 @@ import Foundation
 import FoundationModels
 import Darwin
 
+/// One MCP server a skill relies on. An empty `tools` list means every tool the server offers.
+public struct MCPDependency: Sendable, Equatable {
+    public let server: String
+    public let tools: [String]
+
+    /// Parses `[a, b/tool]` or `a, b/tool`. A bare server name wins over `server/tool` entries for the same server.
+    /// O(n) in the number of entries.
+    static func parse(_ value: String) throws -> [MCPDependency] {
+        var text = value.trimmingCharacters(in: .whitespaces)
+        if text.hasPrefix("[") || text.hasSuffix("]") {
+            guard text.hasPrefix("["), text.hasSuffix("]") else { throw ChatError.invalidRequest("The mcp list needs both brackets: [server, server/tool].") }
+            text = String(text.dropFirst().dropLast())
+        }
+        var order: [String] = []
+        var tools: [String: [String]] = [:]
+        var whole: Set<String> = []
+        for raw in text.split(separator: ",", omittingEmptySubsequences: true) {
+            var entry = raw.trimmingCharacters(in: .whitespaces)
+            if entry.isEmpty { continue }
+            if entry.count >= 2, let quote = entry.first, quote == entry.last, quote == "\"" || quote == "'" { entry = String(entry.dropFirst().dropLast()) }
+            let parts = entry.split(separator: "/", maxSplits: 1, omittingEmptySubsequences: false).map(String.init)
+            guard parts[0].range(of: "^[A-Za-z0-9_-]{1,64}$", options: .regularExpression) != nil,
+                  parts.count == 1 || parts[1].range(of: "^[A-Za-z0-9_.-]{1,128}$", options: .regularExpression) != nil else {
+                throw ChatError.invalidRequest("Invalid mcp entry ‘\(entry)’. Use a server name from mcp.json, or server/tool.")
+            }
+            if tools[parts[0]] == nil { order.append(parts[0]); tools[parts[0]] = [] }
+            if parts.count == 1 { whole.insert(parts[0]) }
+            else if !tools[parts[0]]!.contains(parts[1]) { tools[parts[0]]!.append(parts[1]) }
+        }
+        guard order.count <= 16 else { throw ChatError.invalidRequest("A skill can declare at most 16 MCP servers.") }
+        return order.map { MCPDependency(server: $0, tools: whole.contains($0) ? [] : tools[$0]!) }
+    }
+}
+
 public struct RickSkill: Identifiable, Sendable, Equatable {
     public var id: String { name }
     public let name: String
     public let description: String
     public let instructions: String
     public let directory: URL?
+    public let mcp: [MCPDependency]
 
     public static func invocation(in text: String) -> String? {
         guard let word = text.split(whereSeparator: \.isWhitespace).first,
@@ -28,6 +63,9 @@ public struct RickSkill: Identifiable, Sendable, Equatable {
             guard !line.hasPrefix(" "), let colon = line.firstIndex(of: ":") else { index += 1; continue }
             let key = String(line[..<colon])
             var value = String(line[line.index(after: colon)...]).trimmingCharacters(in: .whitespaces)
+            if key == "mcp", value.isEmpty, index + 1 < end, lines[index + 1].trimmingCharacters(in: .whitespaces).hasPrefix("-") {
+                throw ChatError.invalidRequest("Write the mcp list on one line: mcp: [server, server/tool].")
+            }
             if ["|", ">", "|-", ">-"].contains(value) {
                 var parts: [String] = []; index += 1
                 while index < end && (lines[index].hasPrefix(" ") || lines[index].isEmpty) {
@@ -44,7 +82,7 @@ public struct RickSkill: Identifiable, Sendable, Equatable {
         }
         let instructions = lines.dropFirst(end + 1).joined(separator: "\n").trimmingCharacters(in: .whitespacesAndNewlines)
         guard !instructions.isEmpty else { throw ChatError.invalidRequest("The skill needs instructions below its frontmatter.") }
-        return RickSkill(name: name, description: description, instructions: instructions, directory: directory)
+        return RickSkill(name: name, description: description, instructions: instructions, directory: directory, mcp: try MCPDependency.parse(fields["mcp"] ?? ""))
     }
 }
 
@@ -158,14 +196,24 @@ public struct SkillReadTool: Tool {
     private let library: SkillLibrary
     private let enabled: Set<String>
     private let trace: ToolTrace
-    public init(library: SkillLibrary, enabled: Set<String>, trace: ToolTrace = ToolTrace()) {
+    private let registry: MCPRegistry?
+    private let dependencies: [String: [MCPDependency]]
+    /// A session's tools are fixed once it starts, so a skill read mid-turn cannot add direct tools.
+    /// It connects its servers and points the model at the meta-tools instead.
+    public init(library: SkillLibrary, enabled: Set<String>, registry: MCPRegistry? = nil,
+                dependencies: [String: [MCPDependency]] = [:], trace: ToolTrace = ToolTrace()) {
         self.library = library; self.enabled = enabled; self.trace = trace
+        self.registry = registry; self.dependencies = dependencies
     }
     public func call(arguments: SkillReadArguments) async throws -> String {
         let path = arguments.path.isEmpty ? "SKILL.md" : arguments.path
         return try await trace.run(name, "\(arguments.name)/\(path)", summary: { "\($0.count) characters" }) {
             guard enabled.contains(arguments.name) else { throw ChatError.invalidRequest("This skill is disabled or unavailable.") }
-            return try await library.read(name: arguments.name, relativePath: path)
+            let text = try await library.read(name: arguments.name, relativePath: path)
+            guard path == "SKILL.md", let registry, let needed = dependencies[arguments.name], !needed.isEmpty else { return text }
+            let plan = await registry.prepare(needed)
+            return text + "\n\nThis skill uses MCP servers \(needed.map(\.server).joined(separator: ", ")). Find their tools with find_mcp_tools."
+                + (plan.unavailableLine.map { "\n" + $0 } ?? "")
         }
     }
 }

@@ -9,6 +9,7 @@ struct LocalModelIntegrationTests {
     @Test func realAppleLocalToolCalling() async throws { try await checkAppleLocalToolCalling() }
     @Test func normalChatLeavesComputerSkillUnused() async throws { try await checkNormalChatLeavesComputerSkillUnused() }
     @Test @MainActor func localModelUsesMCPBridge() async throws { try await checkLocalModelUsesMCPBridge() }
+    @Test @MainActor func localModelUsesDirectMCPTool() async throws { try await checkLocalModelUsesDirectMCPTool() }
     @Test func computerSkillSupportsNestedLocalInference() async throws { try await checkComputerSkillSupportsNestedLocalInference() }
     @Test @MainActor func realAppleDesktopDecisionSeesScreenshot() async throws {
         try await checkAppleDesktopDecisionSeesScreenshot()

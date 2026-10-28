@@ -63,7 +63,7 @@ The Qwen weights are community MLX conversions served from Hugging Face; the onl
 
 Computer use is part of Rick, not an option. The `computer` and `computer_use` tools are in every turn's tool list, there are no switches, and old `computer_use_enabled` / `visual_computer_use_enabled` keys in `~/.rick/settings.json` are ignored. **Settings → Permissions** shows live Accessibility and Screen Recording status with buttons that open the right Privacy panes. When a call needs a grant that is missing, the tool returns one short, actionable message instead of waiting. Normal chat is unaffected: the tools are only used when you ask for something in an app.
 
-Import and manage other SKILL.md folders and add local/remote MCP servers in Settings. See [Skills and MCP](docs/skills-and-mcp.md) for formats, examples, limits, and supported protocol features. AI inference remains local, while MCP tools can contact external services.
+Import and manage other SKILL.md folders and add local/remote MCP servers in Settings. See [Skills and MCP](docs/skills-and-mcp.md) for formats, examples, limits, and supported protocol features. AI inference remains local, while MCP tools can contact external services. A skill can list the MCP servers it needs with `mcp: [server, server/tool]`; its tools are then offered to the model as direct tools with real argument fields, and Settings → Skills shows each dependency's status. `examples/skills/folder-notes` shows the format and assumes a server named `filesystem`.
 
 ### Accessibility engine (`computer`)
 
