@@ -228,3 +228,13 @@ private func runUntilStarted(_ engine: ChatEngine, _ started: AsyncStream<Void>)
     #expect(await engine.stop(timeout: .milliseconds(150)) == false)
     #expect(ContinuousClock.now - begin < .seconds(2))
 }
+
+@Test(.timeLimit(.minutes(1))) func stopReportsSuccessWhenTheWorkUnwindsInTime() async {
+    for _ in 0..<50 {
+        let (started, continuation) = AsyncStream<Void>.makeStream()
+        let unwound = OSAllocatedUnfairLock(initialState: false)
+        let engine = ChatEngine(model: LingeringModel(started: continuation, unwound: unwound, duration: .zero))
+        await runUntilStarted(engine, started)
+        #expect(await engine.stop(timeout: .seconds(10)))
+    }
+}

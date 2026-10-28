@@ -26,7 +26,7 @@ public struct ChatEngine: Sendable {
             let resume: @Sendable (Bool) -> Void = { value in
                 if resumed.withLock({ defer { $0 = true }; return !$0 }) { continuation.resume(returning: value) }
             }
-            let timer = Task { try? await Task.sleep(for: timeout); resume(false) }
+            let timer = Task { do { try await Task.sleep(for: timeout) } catch { return }; resume(false) }
             Task { [model] in
                 await task.value
                 await model.finished()
