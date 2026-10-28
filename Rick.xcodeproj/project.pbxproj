@@ -12,7 +12,6 @@
 		0C50B250C0A0C08BEEB4F624 /* HistoryView.swift in Sources */ = {isa = PBXBuildFile; fileRef = 2F5E237B903A0D8ABA7C314E /* HistoryView.swift */; };
 		19C14E81000693C88E557B77 /* NotchShape.swift in Sources */ = {isa = PBXBuildFile; fileRef = D4AF1DBFB1948959D0C16657 /* NotchShape.swift */; };
 		1DB8E4E3DBEE1D6C9228E5C6 /* RHome in Frameworks */ = {isa = PBXBuildFile; productRef = D8E0F95B8515EAB9B29EEACF /* RHome */; };
-		25FEA05595EA191FE3BBD6C5 /* AlertApprovalPresenter.swift in Sources */ = {isa = PBXBuildFile; fileRef = CF0F1431F714D2EE25E7CC27 /* AlertApprovalPresenter.swift */; };
 		4C5A8FDF41666593F56BA933 /* NotchSurface.swift in Sources */ = {isa = PBXBuildFile; fileRef = 8A60C7BFE7908152E74BCD68 /* NotchSurface.swift */; };
 		4E7DF8735A39CAA76E559239 /* NotchGlow.swift in Sources */ = {isa = PBXBuildFile; fileRef = 60F9F0EF291539E756A57FD5 /* NotchGlow.swift */; };
 		56DFF4B6DD52466904200385 /* RModels in Frameworks */ = {isa = PBXBuildFile; productRef = 73DF34F5B2FB27A19F054E37 /* RModels */; };
@@ -28,6 +27,7 @@
 		C2D987CAEAAE74816A637272 /* AttachmentLoader.swift in Sources */ = {isa = PBXBuildFile; fileRef = EF22B2EA58DA831B4A61D2F4 /* AttachmentLoader.swift */; };
 		C6F64EBFA000DE2E6416AB4D /* NotchVisibilityPolicy.swift in Sources */ = {isa = PBXBuildFile; fileRef = 9AE7DB2A3FE00FF5969A091C /* NotchVisibilityPolicy.swift */; };
 		C755AB06489667EA8BD69264 /* HomeView.swift in Sources */ = {isa = PBXBuildFile; fileRef = 64F6DE75BCA338373E1F75E5 /* HomeView.swift */; };
+		CA2FCE8CAA23AAC69DD36245 /* ApprovalCard.swift in Sources */ = {isa = PBXBuildFile; fileRef = D1BB3A5A0B13EA92FF3FFDBF /* ApprovalCard.swift */; };
 		CFC5E1986D0FF0901AF7886E /* RTools in Frameworks */ = {isa = PBXBuildFile; productRef = 14B556FD3ED099A0D49CBCFC /* RTools */; };
 		CFFF6E0483A986531D39C4D9 /* NotchWindow.swift in Sources */ = {isa = PBXBuildFile; fileRef = F73E6BE3287FBD7AF0A8FEEF /* NotchWindow.swift */; };
 		D94DFB401BE9B4A376668135 /* RickCore.swift in Sources */ = {isa = PBXBuildFile; fileRef = EAB82045B25F6207F33309A2 /* RickCore.swift */; };
@@ -55,7 +55,7 @@
 		BF4527E5616339BF35913E64 /* HistoryBrowser.swift */ = {isa = PBXFileReference; lastKnownFileType = sourcecode.swift; path = HistoryBrowser.swift; sourceTree = "<group>"; };
 		C094BC3782F708DDE2E70666 /* HistoryRows.swift */ = {isa = PBXFileReference; lastKnownFileType = sourcecode.swift; path = HistoryRows.swift; sourceTree = "<group>"; };
 		CE320C0716987DA375CA8353 /* MarkdownTheme.swift */ = {isa = PBXFileReference; lastKnownFileType = sourcecode.swift; path = MarkdownTheme.swift; sourceTree = "<group>"; };
-		CF0F1431F714D2EE25E7CC27 /* AlertApprovalPresenter.swift */ = {isa = PBXFileReference; lastKnownFileType = sourcecode.swift; path = AlertApprovalPresenter.swift; sourceTree = "<group>"; };
+		D1BB3A5A0B13EA92FF3FFDBF /* ApprovalCard.swift */ = {isa = PBXFileReference; lastKnownFileType = sourcecode.swift; path = ApprovalCard.swift; sourceTree = "<group>"; };
 		D4AF1DBFB1948959D0C16657 /* NotchShape.swift */ = {isa = PBXFileReference; lastKnownFileType = sourcecode.swift; path = NotchShape.swift; sourceTree = "<group>"; };
 		DA5693752F60B4E7A3C1D050 /* NotchTray.swift */ = {isa = PBXFileReference; lastKnownFileType = sourcecode.swift; path = NotchTray.swift; sourceTree = "<group>"; };
 		DE4A9337CFC8B78F34B9D51F /* Rick.entitlements */ = {isa = PBXFileReference; lastKnownFileType = text.plist.entitlements; path = Rick.entitlements; sourceTree = "<group>"; };
@@ -85,6 +85,7 @@
 		1B901BC61F9BB610924E6AA3 /* Views */ = {
 			isa = PBXGroup;
 			children = (
+				D1BB3A5A0B13EA92FF3FFDBF /* ApprovalCard.swift */,
 				C094BC3782F708DDE2E70666 /* HistoryRows.swift */,
 				2F5E237B903A0D8ABA7C314E /* HistoryView.swift */,
 				64F6DE75BCA338373E1F75E5 /* HomeView.swift */,
@@ -147,7 +148,6 @@
 		C50316F799FBBCECC6291B25 /* Chat */ = {
 			isa = PBXGroup;
 			children = (
-				CF0F1431F714D2EE25E7CC27 /* AlertApprovalPresenter.swift */,
 				EF22B2EA58DA831B4A61D2F4 /* AttachmentLoader.swift */,
 				9EC3F90773F7BCC4C0580722 /* ChatStore.swift */,
 				BF4527E5616339BF35913E64 /* HistoryBrowser.swift */,
@@ -238,7 +238,7 @@
 			isa = PBXSourcesBuildPhase;
 			buildActionMask = 2147483647;
 			files = (
-				25FEA05595EA191FE3BBD6C5 /* AlertApprovalPresenter.swift in Sources */,
+				CA2FCE8CAA23AAC69DD36245 /* ApprovalCard.swift in Sources */,
 				C2D987CAEAAE74816A637272 /* AttachmentLoader.swift in Sources */,
 				9ED8396B8157DA246302353E /* ChatStore.swift in Sources */,
 				9966291996A86B8AFC29D81E /* HistoryBrowser.swift in Sources */,

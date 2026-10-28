@@ -8,6 +8,7 @@ struct NotchView: View {
     @State private var homeScrolledUp = false
     @State private var latestTick = 0
     @State private var hovering = false
+    @State private var pulse = false
     @Namespace private var tabs
     @Environment(\.accessibilityReduceMotion) private var reduceMotion
 
@@ -15,7 +16,11 @@ struct NotchView: View {
     private var corners: (top: CGFloat, bottom: CGFloat) {
         vm.state == .open ? NotchMetrics.cornerOpen : NotchMetrics.cornerClosed
     }
+    private var awaitingApproval: Bool { core?.approvals.current != nil }
+    /// A request arrived while the notch is closed: it pulses and shows a badge instead of opening over the user's work.
+    private var needsAttention: Bool { vm.state == .closed && awaitingApproval }
     private var trayMode: NotchTrayMode {
+        if vm.selectedTab == .home, awaitingApproval { return .awaitingApproval }
         if vm.selectedTab == .home, homeScrolledUp { return .backToLatest }
         if chat?.phase == .responding { return .stop }
         if vm.selectedTab == .home { return .composer }
@@ -35,6 +40,7 @@ struct NotchView: View {
                 .offset(y: size.height + NotchMetrics.trayGap)
                 .transition(.move(edge: .top).combined(with: .opacity))
             }
+            if needsAttention { attentionBadge }
             if vm.state == .closed && vm.isCompactResting {
                 compactHandle
             } else {
@@ -59,6 +65,7 @@ struct NotchView: View {
                 .clipShape(NotchShape(topCornerRadius: corners.top, bottomCornerRadius: corners.bottom))
                 .contentShape(NotchShape(topCornerRadius: corners.top, bottomCornerRadius: corners.bottom))
                 .shadow(color: (vm.state == .open || hovering) ? .black.opacity(0.7) : .clear, radius: 8)
+                .shadow(color: needsAttention ? Color.rickWarning.opacity(pulse ? 0.7 : 0.2) : .clear, radius: 10)
                 .onHover { value in
                     hovering = value
                     if value { vm.hoverEntered() } else { vm.hoverExited() }
@@ -82,7 +89,20 @@ struct NotchView: View {
         .animation(reduceMotion ? .easeInOut(duration: 0.2) : NotchAnimation.tab, value: vm.selectedTab)
         .frame(width: vm.windowSize.width, height: vm.windowSize.height, alignment: .top)
         .animation(nil, value: vm.windowSize)
-        .onExitCommand { vm.close() }
+        .onExitCommand {
+            if vm.selectedTab == .home, let approvals = core?.approvals, approvals.current != nil { approvals.decide(.deny) } else { vm.close() }
+        }
+        .onChange(of: vm.state) { _, state in
+            if state == .open, awaitingApproval { vm.selectedTab = .home }
+        }
+        .onChange(of: core?.approvals.current?.id) { _, id in
+            if id != nil, vm.state == .open { vm.selectedTab = .home }
+        }
+        .onChange(of: needsAttention, initial: true) { _, attention in
+            pulse = false
+            guard attention, !reduceMotion else { return }
+            withAnimation(.easeInOut(duration: 1.1).repeatForever(autoreverses: true)) { pulse = true }
+        }
         .task {
             while !Task.isCancelled {
                 core?.refreshModelStatus()
@@ -91,10 +111,32 @@ struct NotchView: View {
         }
     }
 
+    private var attentionBadge: some View {
+        Button { vm.open() } label: {
+            HStack(spacing: 4) {
+                Image(systemName: "hand.raised.fill")
+                if let count = core?.approvals.queue.count, count > 1 { Text("\(count)").monospacedDigit() }
+            }
+            .font(.rickFootnote.weight(.bold))
+            .foregroundStyle(.black)
+            .padding(.horizontal, 9).padding(.vertical, 4)
+            .background(Capsule().fill(Color.rickWarning))
+            .scaleEffect(pulse ? 1.08 : 1)
+            .contentShape(Capsule())
+        }
+        .buttonStyle(.plain)
+        .offset(y: size.height + 6)
+        .onHover { value in
+            if value { vm.hoverEntered() } else { vm.hoverExited() }
+        }
+        .accessibilityLabel("Rick needs your approval")
+        .accessibilityHint("Opens Rick")
+    }
+
     private var compactHandle: some View {
         Button { vm.open() } label: {
             Capsule()
-                .fill(.white.opacity(hovering ? 0.85 : 0.6))
+                .fill(needsAttention ? Color.rickWarning : .white.opacity(hovering ? 0.85 : 0.6))
                 .frame(width: 28, height: 2)
                 .frame(width: size.width, height: size.height)
                 .glassEffect(.regular, in: .capsule)

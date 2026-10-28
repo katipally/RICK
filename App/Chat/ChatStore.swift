@@ -124,7 +124,7 @@ final class ChatStore {
         attachments = []
         task = Task { [weak self] in
             guard let self else { return }
-            defer { self.phase = .idle; self.task = nil; self.lastActivity = .now }
+            defer { self.core.approvals.cancelAll(); self.phase = .idle; self.task = nil; self.lastActivity = .now }
             var live: (id: String, index: Int)?
             var engine: ChatEngine?
             var reply = Reply()
@@ -260,7 +260,7 @@ final class ChatStore {
         }
     }
 
-    func interrupt() { task?.cancel() }
+    func interrupt() { task?.cancel(); core.approvals.cancelAll() }
     func finishPendingResponse() async { await task?.value }
     func retryLast() {
         guard canRetry, let content = lastPrompt else { return }
