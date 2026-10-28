@@ -1,6 +1,6 @@
 # Rick: local-only computer-use roadmap
 
-The selected constraint is on-device inference only: Apple’s `SystemLanguageModel`, or an open MLX model running through Foundation Models. Visual desktop tasks still use Apple’s model. Keep inference local. Model capability and context limits remain real constraints; adding tools does not establish parity with Codex. Evaluate completed tasks rather than counting tools.
+The constraint is on-device inference only: Apple's `SystemLanguageModel`, or an open MLX model (Qwen3.5) running through Foundation Models. Computer use is always on and is a core part of Rick. Model capability and context limits remain real constraints; adding tools does not establish parity with Codex. Evaluate completed tasks rather than counting tools.
 
 ## Capability comparison
 
@@ -8,37 +8,41 @@ The Codex session used for this review exposes terminal/file tools, browser/nati
 
 | Capability | Rick now | Next local implementation |
 | --- | --- | --- |
-| Tool execution | Native tool calling for accessibility; bounded local visual-agent loop | Unified tool registry, capability discovery, and common result/error envelopes |
-| Native app observation | Accessibility trees, window IDs, app-filtered screenshots, local OCR | Accessibility pagination/search, app-state assertions, richer visual targeting |
-| Native actions | App launch, press/text replacement, mouse movement/clicks/drag/scroll, Unicode typing and shortcuts | Wider app-specific validation and recovery |
-| Browser automation | Visual control and accessibility | Local browser extension with tab identity, DOM targets, and host permissions |
-| Visual control | ScreenCaptureKit, cyan Rick cursor, foreground driver, local image observer and typed planner | More robust grounding, preview UI, broad app evaluation |
+| Tool execution | `computer` (accessibility) and `computer_use` (visual) are in every turn; shared per-turn approvals, budgets and trace | Unified registry with capability discovery and common result envelopes |
+| Native app observation | Ranked, paged element search over a whole app or one window, stable refs, window lists, menu bar access; per-action app digests | App-state assertions authored per task; web content through a browser extension |
+| Native actions | Press, set value, type, focus, scroll, menu by path, shortcut, open, raise, close, all without moving the pointer; visual click/drag/scroll/type for the rest | Wider app-specific validation and recovery |
+| Browser automation | Accessibility and visual control | Local browser extension with tab identity, DOM targets, and host permissions |
+| Visual control | ScreenCaptureKit at native density, OCR at full resolution, Set-of-Marks boxes from AX and OCR, one planner call with an image attachment on vision models, observer fallback for Apple's model | Drive marks that carry an AX ref through AX press instead of a synthetic click; real multi-display and Spaces evaluation |
 | Files and code | Attached text files only | User-selected workspace roots, bounded reads/search, reviewable patches, sandboxed subprocesses |
-| Long tasks | Up to 40 decisions per turn; latest screen plus ten action summaries; cancellation and takeover | Persistent task state and resumable checkpoints |
-| Skills | Imported SKILL.md workflows and text references; composer selection and read-on-demand tool; computer use is optional | Script execution policies and declared tool dependencies |
-| Approvals | Per-change accessibility approval; per-app visual approval for the current turn | Persistent app policy controls and action previews for consequential changes |
-| Evidence | Live activity, mandatory post-action screenshots, fixture state assertions | Persistent call/result records and general task-level outcome assertions |
+| Long tasks | 40 decisions per visual run, 60 visual calls, 40 accessibility calls, ten minutes per turn | Persistent task state and resumable checkpoints |
+| Skills | Imported SKILL.md workflows and text references; computer use is not a skill | Script execution policies and declared tool dependencies |
+| Approvals | First action per app per task; destructive targets and password-like fields always ask with the exact target; secure fields refused | Persistent app policy controls and action previews for consequential changes |
+| Evidence | Live act/verify steps, per-action verification, a separate completion check on the visual path, fixture assertions | Persistent call/result records and general task-level outcome assertions |
 
 ## Build order
 
-1. **Strengthen task completion checks.** The driver now requires screen evidence before input, invalidates it before dispatch, and captures afterward. The planner uses a fresh local session per decision, separate image perception, and local OCR. Model-directed interpretation can still be wrong. Add task-specific assertions and independent verification before accepting completion for important work.
-2. **Improve accessibility coverage.** Add window selection, element search, and pagination before expanding the action set. Fixed tree truncation can miss the control a task needs. Keep UI text out of instruction channels and avoid exposing secure field descendants.
-3. **Persist tool evidence and task state.** Save tool calls/results separately from assistant prose, with parent turn IDs and timestamps. Redact sensitive values. Resume by observing current state; never replay stored actions automatically. Keep recent observations in the small local context and retain the full audit locally.
-4. **Add a local browser extension.** DOM targeting should precede coordinate clicking for browser tasks. Maintain tab identity and reject stale document/element IDs. Test navigation, rerenders, browser restart, and prompt injection from page content.
-5. **Expand visual validation.** Screen capture and foreground input now exist, including negative-origin/scaled-coordinate tests and a native fixture. Test real multi-display layouts, complex menus/dialogs, drag destinations, custom-rendered controls, and permission revocation. Public CGEvent injection shares the foreground desktop; the Rick cursor is an identifying overlay, not an isolated background session.
-6. **Add workspace tools and skills.** Start with selected-root file search/read and patch previews. Use a constrained process runner with timeouts, bounded output, and cancellation if shell execution is added. Start skills with common Mac tasks; load only relevant instructions and tool schemas into context.
-7. **Evaluate autonomy across tasks.** Measure completion rate, incorrect actions, tool calls, latency, context failures, and user interventions. Keep fixture-state assertions rather than accepting a model's success claim. Include malicious UI instructions, stale controls, wrong-window selection, and failed writes. Publish results for the actual installed Apple model. Per-app consent currently covers one visual turn; it is not permanent authorization.
+1. **Strengthen task completion checks. Done for the visual agent, partial for accessibility.** Every action is followed by an observation and a verdict (value read back, focus, window set, new text, control state, scroll position; visual: OCR text and window list before and after). A failed verdict is shown in the chat and fed into the next decision. The visual agent must pass an independent look at the current screen before it reports success, and says it could not confirm after two rejections. Left: task-specific end-state assertions for important work, and a completion check for tasks the main model finishes with the `computer` tool alone (today it relies on the per-action verdicts).
+2. **Improve accessibility coverage. Done.** Find by role and text with ranking and paging, window scoping, stable fingerprinted refs that re-resolve, menu paths, scroll, focus, shortcuts, window raise and close. Secure fields are never read or written. Left: web areas in browsers are searchable but large; consider role-aware pruning. Lazily populated menus can appear empty until opened.
+3. **Persist tool evidence and task state. Not started.** Save tool calls/results separately from assistant prose, with parent turn IDs and timestamps. Redact sensitive values. Resume by observing current state; never replay stored actions automatically.
+4. **Add a local browser extension. Not started.** DOM targeting should precede coordinate clicking for browser tasks. Maintain tab identity and reject stale document/element IDs. Test navigation, rerenders, browser restart, and prompt injection from page content.
+5. **Expand visual validation. Partly done.** Marks, adaptive scaling, negative-origin and Retina mapping are covered by tests, and the capture follows the window's display. Left: test real multi-display layouts and Spaces (a window on another Space is reported as missing), complex menus/dialogs, drag destinations, custom-rendered controls, and permission revocation mid-task. Public CGEvent injection shares the foreground desktop; the Rick cursor is an identifying overlay, not an isolated background session.
+6. **Add workspace tools and skills. Not started.** Start with selected-root file search/read and patch previews. Use a constrained process runner with timeouts, bounded output, and cancellation if shell execution is added.
+7. **Evaluate autonomy across tasks. Not started.** Measure completion rate, incorrect actions, tool calls, latency, context failures, and user interventions on the installed models, including Qwen3.5 through the single-call vision path, which has only been exercised against fakes. Include malicious UI instructions, stale controls, wrong-window selection, and failed writes. Per-app consent covers one turn; it is not permanent authorization.
 
-## Manual acceptance task for the current slice
+## Manual acceptance script
 
-1. Launch the new build and keep computer use off. Chat should behave as before without requesting Accessibility access.
-2. Enable computer use, grant Accessibility to that build, and open a disposable TextEdit document.
-3. Ask Rick to inspect TextEdit. Confirm the activity row names the app and the model reports only observed information.
-4. Ask Rick to replace document text with a harmless sentence. Verify the approval identifies TextEdit, the target, and exact text. Cancel: no change should occur and the turn should stop using the computer tool.
-5. Repeat and approve once. Inspect the document yourself and confirm Rick reinspects before reporting completion. Unsupported TextEdit accessibility behavior should produce a failure rather than simulated success.
-6. Leave an approval pending longer than 30 seconds; approving should require a fresh observation. Test Stop while approval is pending, disabling computer use between turns, and revoking Accessibility.
+Grant Rick Accessibility and Screen Recording in Settings → Permissions first (its status updates live). Use a disposable account or document, and watch the activity rows: `observe`, `act` and `verify` steps stream as they happen.
 
-For visual mode, enable the additional switch and grant Screen Recording. Test the floating Stop panel, human mouse/keyboard takeover, screenshot cropping, full-display menu view, and approval when switching apps. Native input tests use only `scripts/desktop-fixture.swift`; see README for opt-in commands. The ordinary local lookup-tool probe proves adapter integration only. The screenshot probe measures local perception/planning; native event-delivery and complete task tests are separate so failures cannot be hidden behind a model's prose.
+1. In Notes, create a note titled `Rick test` with the text `Hello from Rick`. Expect one "Allow Rick to control Notes for this task?" prompt and no pointer movement. Check the note yourself.
+2. In System Settings, turn on Dark Mode. Expect `find`, a press, and a verified step. Turn it back off afterwards.
+3. In Safari, open apple.com and click Support. This uses `computer`; if the page is not reachable that way, Rick should say so and use `computer_use` (Rick cursor, Stop panel, numbered marks).
+4. In Finder, make a folder on the Desktop named `Rick Z`. Check for exactly one folder.
+5. Destructive check: ask Rick to delete the note from step 1 in Notes. A second prompt must name the exact control (for example `button “Delete”`) even though Notes is already allowed. Deny it: nothing changes and Rick stops using the computer for that turn.
+6. Secure fields: ask Rick to type a password into a login sheet. It must refuse; a field merely titled like a password asks with the field name and a character count.
+7. Revoke Accessibility in System Settings mid-conversation and repeat step 1. The answer should be one short message pointing at Settings → Permissions, with no hang.
+8. Stop and takeover: start a visual task, then move the mouse. It must end. Repeat with Control–Option–Escape and with Stop in the chat.
+
+Opt-in automated checks use only `scripts/desktop-fixture.swift`; see the README for the commands (`RICK_RUN_COMPUTER_TESTS`, `RICK_RUN_DESKTOP_TESTS`, `RICK_RUN_AGENT_DESKTOP_TESTS`). The ordinary local lookup-tool probe proves adapter integration only.
 
 ## References
 
