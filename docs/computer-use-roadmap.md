@@ -14,7 +14,7 @@ The Codex session used for this review exposes terminal/file tools, browser/nati
 | Browser automation | Accessibility and visual control | Local browser extension with tab identity, DOM targets, and host permissions |
 | Visual control | ScreenCaptureKit at native density, OCR at full resolution, Set-of-Marks boxes from AX and OCR, one planner call with an image attachment on vision models, observer fallback for Apple's model | Drive marks that carry an AX ref through AX press instead of a synthetic click; real multi-display and Spaces evaluation |
 | Files and code | Attached text files only | User-selected workspace roots, bounded reads/search, reviewable patches, sandboxed subprocesses |
-| Long tasks | 40 decisions per visual run, 60 visual calls, 40 accessibility calls, ten minutes per turn | Persistent task state and resumable checkpoints |
+| Long tasks | 40 decisions per visual run, one shared 40-call budget for both tools, ten minutes per turn | Persistent task state and resumable checkpoints |
 | Skills | Imported SKILL.md workflows and text references; computer use is not a skill | Script execution policies and declared tool dependencies |
 | Approvals | First action per app per task; destructive targets and password-like fields always ask with the exact target; secure fields refused | Persistent app policy controls and action previews for consequential changes |
 | Evidence | Live act/verify steps, per-action verification, a separate completion check on the visual path, fixture assertions | Persistent call/result records and general task-level outcome assertions |

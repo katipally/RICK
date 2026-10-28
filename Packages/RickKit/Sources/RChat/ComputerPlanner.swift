@@ -75,7 +75,9 @@ enum ComputerPlanner {
             let target = try resolve()
             let node = target.node
             guard node.enabled else { throw SoftFailure("\(describe(node)) is disabled.") }
-            let destructive = ComputerSafety.isDestructive(node.title, node.desc)
+            // A button without a title often carries its caption in a child, or only in its identifier.
+            let captions = target.element.children().prefix(8).map { $0.node() }.flatMap { [$0.title, $0.desc, $0.value] }
+            let destructive = ComputerSafety.isDestructive([node.title, node.desc, node.identifier] + captions)
             return ActionPlan(summary: "press \(describe(node))", destructiveTarget: destructive ? describe(node) : nil) {
                 guard let live = try? resolve() else { return Attempt(failure: "The control disappeared. Run find again.") }
                 let before = digest()
@@ -95,9 +97,15 @@ enum ComputerPlanner {
             guard let focusNode else { throw SoftFailure("Nothing is focused. Pass the ref of a text field from find.") }
             guard !focusNode.isSecure else { throw SoftFailure("Rick never types into secure fields. Ask the user to enter it themselves.") }
             let password = ComputerSafety.isPasswordLike(focusNode)
+            let shell = ComputerSafety.isShellInput(bundleID: app.bundleID, node: focusNode)
+            let textual = [kAXTextFieldRole, kAXTextAreaRole, kAXComboBoxRole].contains(focusNode.role)
+            // Setting a checkbox or switch is a press by another name.
+            let switches = !textual && ComputerSafety.isDestructive([focusNode.title, focusNode.desc, focusNode.identifier])
             let verb = operation == .setValue ? "replace text in" : "type into"
-            return ActionPlan(summary: "\(verb) \(describe(focusNode))", destructiveTarget: password ? "\(describe(focusNode)) (\(content.count) characters)" : nil,
-                              detail: password ? "" : "Text: \(content.brief(300))") {
+            let risk: String? = password ? "\(describe(focusNode)) (\(content.count) characters)" : (shell || switches ? describe(focusNode) : nil)
+            let detail = password ? "" : (shell ? "Typing into a terminal can run commands, and a new line runs them. Exact text:\n\(content)" : "Text: \(content.brief(300))")
+            let planned = target == nil ? backend.focused(pid: app.pid) : nil
+            return ActionPlan(summary: "\(verb) \(describe(focusNode))", destructiveTarget: risk, detail: detail) {
                 let before = digest()
                 if operation == .setValue {
                     guard let live = try? resolve() else { return Attempt(failure: "The field disappeared. Run find again.") }
@@ -122,6 +130,7 @@ enum ComputerPlanner {
                 guard let focused = backend.focused(pid: app.pid), !focused.node().isSecure else {
                     return Attempt(failure: "Rick never types into secure fields. Ask the user to enter it themselves.")
                 }
+                if let planned, !focused.isSame(as: planned) { return Attempt(failure: "Focus moved before the text was typed. Check the focused field, then try again.") }
                 let oldValue = focused.node().value
                 do { try backend.type(content, to: app.pid) } catch { return Attempt(failure: error.localizedDescription) }
                 return Attempt(failure: nil) {
@@ -192,7 +201,7 @@ enum ComputerPlanner {
                 let full = resolved.joined(separator: " > ")
                 return ActionPlan(summary: "choose menu \(full)", destructiveTarget: ComputerSafety.isDestructive(resolved.joined(separator: " ")) ? "menu \(full)" : nil) {
                     // Menus can rebuild when other windows change, so select again at run time.
-                    guard let menuBar = root.related(kAXMenuBarAttribute), case .found(let item, _, _) = MenuPath.select(path, menuBar: menuBar) else {
+                    guard let menuBar = root.related(kAXMenuBarAttribute), case .found(let item, _, let again) = MenuPath.select(path, menuBar: menuBar), again == resolved else {
                         return Attempt(failure: "The menu changed. Try menu again.")
                     }
                     let before = digest()
@@ -205,7 +214,21 @@ enum ComputerPlanner {
             let chord = args.query
             let key: DesktopKey
             do { key = try DesktopKey.parse(chord) } catch { throw SoftFailure(error.localizedDescription) }
-            return ActionPlan(summary: "send shortcut \(chord.uppercased())", destructiveTarget: ComputerSafety.isDestructiveChord(chord) ? "shortcut \(chord.uppercased())" : nil) {
+            let focus = backend.focused(pid: app.pid)?.node()
+            if focus?.isSecure == true { throw SoftFailure("Rick never types into secure fields. Ask the user to enter it themselves.") }
+            // Return and Space press the focused control, or the dialog's default button.
+            var armed: [String] = []
+            if ComputerSafety.activatesFocus(chord) {
+                let defaultButton = root.related(kAXFocusedWindowAttribute)?.related("AXDefaultButton")?.node()
+                armed = [focus, defaultButton].compactMap { $0 }.flatMap { [$0.title, $0.desc, $0.identifier] }
+            }
+            let shell = ComputerSafety.isShellInput(bundleID: app.bundleID, node: focus)
+            let risky = ComputerSafety.isDestructiveChord(chord) || ComputerSafety.isDestructive(armed)
+            return ActionPlan(summary: "send shortcut \(chord.uppercased())", destructiveTarget: risky || shell ? "shortcut \(chord.uppercased())" : nil,
+                              detail: shell ? "Keys sent to a terminal can run commands. Return runs the current line." : "") {
+                guard backend.focused(pid: app.pid)?.node().isSecure != true else {
+                    return Attempt(failure: "Rick never types into secure fields. Ask the user to enter it themselves.")
+                }
                 let before = digest()
                 do { try backend.send(key: key, to: app.pid) } catch { return Attempt(failure: error.localizedDescription) }
                 return Attempt(failure: nil) { observed(before) }

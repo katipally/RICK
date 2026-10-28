@@ -10,6 +10,7 @@ struct UINode: Sendable, Equatable {
     var value = ""
     var desc = ""
     var identifier = ""
+    var placeholder = ""
     var enabled = true
     var focused = false
     var frame: CGRect?
@@ -60,7 +61,7 @@ struct WalkBudget: Sendable {
 }
 
 /// Stable element reference: child indices from the app element plus a short fingerprint of
-/// role and label, e.g. `0.3.1~9f2c`. The fingerprint lets a ref survive siblings shifting.
+/// role and label, e.g. `0.3.1~1c9f9f2c`. The fingerprint lets a ref survive siblings shifting.
 struct ElementRef: Equatable, Sendable {
     var path: [Int]
     var fingerprint: String
@@ -81,7 +82,7 @@ struct ElementRef: Equatable, Sendable {
     static func fingerprint(_ node: UINode) -> String {
         var hash: UInt32 = 2_166_136_261
         for byte in "\(node.role)|\(node.label.folded)".utf8 { hash = (hash ^ UInt32(byte)) &* 16_777_619 }
-        return String(hash & 0xFFFF, radix: 16).leftPadded(to: 4)
+        return String(hash, radix: 16).leftPadded(to: 8)
     }
 }
 
@@ -189,10 +190,12 @@ struct RoleFilter {
 enum ElementError: Error, Equatable, LocalizedError {
     case malformed(String)
     case gone(String)
+    case ambiguous(String)
     var errorDescription: String? {
         switch self {
         case .malformed(let text): "‘\(text)’ is not an element ref. Use a ref exactly as returned by find or windows."
         case .gone(let text): "Element \(text) is gone or changed. Run find again for a fresh ref."
+        case .ambiguous(let text): "Element \(text) moved and several controls look identical now, so Rick will not guess. Run find again for a fresh ref."
         }
     }
 }
@@ -223,8 +226,8 @@ enum ElementResolver {
         return result
     }
 
-    /// Follows the path and checks the fingerprint. When siblings shifted, takes the closest sibling with
-    /// the same fingerprint, then falls back to a bounded search below the parent.
+    /// Follows the path and checks the fingerprint. When siblings shifted, takes the one sibling with the
+    /// same fingerprint, then falls back to a bounded search below the parent. Several candidates are refused.
     static func resolve(_ text: String, root: any UIElementRef, budget: inout WalkBudget) throws -> Resolved {
         guard let ref = ElementRef(text) else { throw ElementError.malformed(text) }
         if let exact = try? descend(root, ref.path) {
@@ -237,16 +240,18 @@ enum ElementResolver {
             let node = child.node()
             return ElementRef.fingerprint(node) == ref.fingerprint ? (index, child, node) : nil
         }
-        if let nearest = siblings.min(by: { abs($0.0 - last) < abs($1.0 - last) }) {
-            return Resolved(element: nearest.1, node: nearest.2, ref: ElementRef(path: parentPath + [nearest.0], node: nearest.2), moved: true)
+        if siblings.count > 1 { throw ElementError.ambiguous(text) }
+        if let only = siblings.first {
+            return Resolved(element: only.1, node: only.2, ref: ElementRef(path: parentPath + [only.0], node: only.2), moved: true)
         }
-        var hit: Resolved?
+        var hits: [Resolved] = []
         ElementSearch.walk(parent, path: parentPath, budget: &budget) { element, path, node in
-            if hit == nil, path != parentPath, ElementRef.fingerprint(node) == ref.fingerprint {
-                hit = Resolved(element: element, node: node, ref: ElementRef(path: path, node: node), moved: true)
+            if hits.count < 2, path != parentPath, ElementRef.fingerprint(node) == ref.fingerprint {
+                hits.append(Resolved(element: element, node: node, ref: ElementRef(path: path, node: node), moved: true))
             }
         }
-        if let hit { return hit }
+        if hits.count > 1 { throw ElementError.ambiguous(text) }
+        if let hit = hits.first { return hit }
         throw ElementError.gone(text)
     }
 }

@@ -27,7 +27,7 @@ struct AXElement: UIElementRef, @unchecked Sendable {
     let element: AXUIElement
     private static let attributes = [kAXRoleAttribute, kAXSubroleAttribute, kAXTitleAttribute, kAXValueAttribute,
         kAXDescriptionAttribute, kAXIdentifierAttribute, kAXEnabledAttribute, kAXFocusedAttribute,
-        kAXPositionAttribute, kAXSizeAttribute]
+        kAXPositionAttribute, kAXSizeAttribute, kAXPlaceholderValueAttribute]
 
     func node() -> UINode {
         var values: CFArray?
@@ -41,6 +41,7 @@ struct AXElement: UIElementRef, @unchecked Sendable {
         }
         var node = UINode(role: text(0), subrole: text(1), title: text(2), value: text(3), desc: text(4), identifier: text(5),
                           enabled: (list[6] as? Bool) ?? true, focused: (list[7] as? Bool) ?? false)
+        node.placeholder = text(10)
         if node.isSecure { node.value = "" }
         node.value = String(node.value.prefix(400))
         var origin = CGPoint.zero, size = CGSize.zero
@@ -166,15 +167,69 @@ struct SystemComputerBackend: ComputerBackend {
     }
 }
 
-/// Runs blocking work off the caller and gives up after `seconds`. A call stuck inside another app's
-/// process cannot be cancelled, so the caller is released and the straggler finishes on its own.
-func bounded<T: Sendable>(_ seconds: Double, _ body: @escaping @Sendable () -> T) async -> T? {
-    await withCheckedContinuation { continuation in
-        let finished = OSAllocatedUnfairLock(initialState: false)
-        @Sendable func finish(_ value: T?) {
-            if finished.withLock({ let was = $0; $0 = true; return !was }) { continuation.resume(returning: value) }
+/// Counts bodies still running after their caller gave up. Each holds a thread, so `limit` is the most
+/// threads a hung app can pin.
+final class BoundedPool: Sendable {
+    static let shared = BoundedPool(limit: 8)
+    let limit: Int
+    private let stragglers = OSAllocatedUnfairLock(initialState: 0)
+    init(limit: Int) { self.limit = limit }
+    var hasRoom: Bool { stragglers.withLock { $0 < limit } }
+    func add() { stragglers.withLock { $0 += 1 } }
+    func remove() { stragglers.withLock { $0 -= 1 } }
+}
+
+private struct BoundedState<T: Sendable>: Sendable {
+    var finished = false
+    var started = false
+    var bodyDone = false
+    var continuation: CheckedContinuation<T?, Never>?
+}
+
+/// Runs blocking work off the caller and gives up after `seconds`, or at once when the task is cancelled. A
+/// call stuck inside another app's process cannot be cancelled, so the caller is released and the straggler
+/// finishes on its own. Once `pool.limit` stragglers are stuck, calls return nil immediately instead of
+/// starting another thread.
+func bounded<T: Sendable>(_ seconds: Double, pool: BoundedPool = .shared, _ body: @escaping @Sendable () -> T) async throws -> T? {
+    try Task.checkCancellation()
+    guard pool.hasRoom else { return nil }
+    let slot = OSAllocatedUnfairLock(initialState: BoundedState<T>())
+    @Sendable func finish(_ value: T?) {
+        let waiting = slot.withLock { state -> CheckedContinuation<T?, Never>? in
+            guard !state.finished else { return nil }
+            state.finished = true
+            if state.started && !state.bodyDone { pool.add() }
+            defer { state.continuation = nil }
+            return state.continuation
         }
-        DispatchQueue.global(qos: .userInitiated).async { finish(body()) }
-        DispatchQueue.global(qos: .utility).asyncAfter(deadline: .now() + seconds) { finish(nil) }
+        waiting?.resume(returning: value)
     }
+    let value = await withTaskCancellationHandler {
+        await withCheckedContinuation { (continuation: CheckedContinuation<T?, Never>) in
+            let cancelledEarly = slot.withLock { state -> Bool in
+                if state.finished { return true }
+                state.continuation = continuation
+                state.started = true
+                return false
+            }
+            if cancelledEarly { continuation.resume(returning: nil); return }
+            // Own threads, not the shared pool: stuck bodies must never starve the timer that releases their caller.
+            let done = DispatchSemaphore(value: 0)
+            Thread.detachNewThread {
+                let result = body()
+                done.signal()
+                let waiting = slot.withLock { state -> CheckedContinuation<T?, Never>? in
+                    state.bodyDone = true
+                    if state.finished { pool.remove(); return nil }
+                    state.finished = true
+                    defer { state.continuation = nil }
+                    return state.continuation
+                }
+                waiting?.resume(returning: result)
+            }
+            Thread.detachNewThread { if done.wait(timeout: .now() + seconds) == .timedOut { finish(nil) } }
+        }
+    } onCancel: { finish(nil) }
+    try Task.checkCancellation()
+    return value
 }

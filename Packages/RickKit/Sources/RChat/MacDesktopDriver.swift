@@ -166,7 +166,7 @@ final class MacDesktopDriver: DesktopDriving {
         overlay.show(app: NSRunningApplication(processIdentifier: window.pid)?.localizedName ?? window.bundleID)
         beginMonitoring()
         let area = captureFrame
-        let elements = await bounded(1.2) { () -> [DesktopElement] in
+        let elements = try await bounded(1.2) { () -> [DesktopElement] in
             var budget = WalkBudget(seconds: 0.8, maxNodes: 1500)
             return ElementSearch.screenElements(root: SystemComputerBackend().root(pid: window.pid), within: area, budget: &budget)
         } ?? []

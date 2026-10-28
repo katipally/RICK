@@ -147,7 +147,7 @@ public final class DesktopSession {
     let trace: ToolTrace
     private let now: @MainActor () -> Date
     private let maxPixels: Int
-    private let deadline = ContinuousClock.now + .seconds(600)
+    private let budget: ComputerBudget
     private var knownWindows: [Int: DesktopWindow] = [:]
     private var latest: DesktopObservation?
     private(set) var snapshotID = ""
@@ -157,7 +157,6 @@ public final class DesktopSession {
     private(set) var marks: [Mark] = []
     private var observedAt = Date.distantPast
     private var stopped = false
-    private var calls = 0
     private var busy = false
     private var observationNeeded = false
     private var fullDisplay = false
@@ -166,15 +165,15 @@ public final class DesktopSession {
     private var pending: (args: DesktopArguments, before: VisualSnapshot)?
     private var sentInputs: [(args: DesktopArguments, label: String)] = []
 
-    public convenience init(consent: AppConsent, trace: ToolTrace = ToolTrace(), contextSize: Int,
+    public convenience init(consent: AppConsent, budget: ComputerBudget = ComputerBudget(), trace: ToolTrace = ToolTrace(), contextSize: Int,
                             stop: @escaping @MainActor @Sendable () -> Void) {
-        self.init(driver: MacDesktopDriver(stop: stop), consent: consent, trace: trace,
+        self.init(driver: MacDesktopDriver(stop: stop), consent: consent, budget: budget, trace: trace,
                   maxPixels: ImageBudget.maxPixels(contextSize: contextSize))
     }
 
-    init(driver: any DesktopDriving, consent: AppConsent, trace: ToolTrace = ToolTrace(), maxPixels: Int,
-         now: @escaping @MainActor () -> Date = { .now }) {
-        self.driver = driver; self.consent = consent; self.trace = trace; self.maxPixels = maxPixels; self.now = now
+    init(driver: any DesktopDriving, consent: AppConsent, budget: ComputerBudget = ComputerBudget(), trace: ToolTrace = ToolTrace(),
+         maxPixels: Int, now: @escaping @MainActor () -> Date = { .now }) {
+        self.driver = driver; self.consent = consent; self.budget = budget; self.trace = trace; self.maxPixels = maxPixels; self.now = now
     }
 
     public func finish() {
@@ -188,12 +187,12 @@ public final class DesktopSession {
         try Task.checkCancellation()
         guard !stopped else { throw ChatError.invalidRequest("Desktop session stopped.") }
         guard !consent.denied else { throw ChatError.declined("App access was declined for this task.") }
-        guard ContinuousClock.now < deadline else {
-            throw ChatError.invalidRequest("Desktop task reached its ten-minute limit. Review progress before continuing.")
+        guard !budget.exhausted else {
+            throw ChatError.invalidRequest("Computer use reached its limit for this turn. Review progress before continuing.")
         }
     }
 
-    var canContinue: Bool { !stopped && !consent.denied && ContinuousClock.now < deadline }
+    var canContinue: Bool { !stopped && !consent.denied && !budget.exhausted }
     var hasSentInput: Bool { !sentInputs.isEmpty }
 
     var binding: DesktopBinding? {
@@ -280,13 +279,41 @@ public final class DesktopSession {
         }
     }
 
-    /// Exact target when the action looks destructive, nil otherwise.
-    private func destructiveTarget(_ args: DesktopArguments, label: String) -> String? {
+    /// Everything a point on the screenshot lands on: the smallest mark under it, the text read inside that
+    /// mark (an unlabelled button still shows its caption), and the text directly under the point.
+    nonisolated static func landing(at point: CGPoint, marks: [Mark], text: [DesktopText], imageArea: CGFloat) -> [String] {
+        var result: [String] = []
+        if let under = marks.filter({ $0.rect.contains(point) }).min(by: { $0.rect.width * $0.rect.height < $1.rect.width * $1.rect.height }) {
+            result.append(under.label)
+            if under.rect.width * under.rect.height < imageArea * 0.05 {
+                result += text.filter { under.rect.contains(CGPoint(x: $0.rect.midX, y: $0.rect.midY)) }.map(\.text)
+            }
+        }
+        return result + text.filter { $0.rect.insetBy(dx: -4, dy: -4).contains(point) }.map(\.text)
+    }
+
+    /// The target to show and any extra detail when the action looks destructive, can run a command, or
+    /// types into a password field; nil otherwise.
+    private func review(_ args: DesktopArguments, label: String, image: CGImage) -> (target: String, detail: String)? {
         let kind = marks.first(where: { $0.id == args.mark })?.kind ?? "control"
+        let area = CGFloat(image.width * image.height)
+        func landing(_ x: Int, _ y: Int) -> [String] { Self.landing(at: CGPoint(x: x, y: y), marks: marks, text: texts, imageArea: area) }
+        let shell = ComputerSafety.isShellApp(args.bundleID)
         switch args.operation {
-        case .click, .doubleClick: return ComputerSafety.isDestructive(label) ? "\(kind) “\(label.brief(60))”" : nil
-        case .typeText: return ComputerSafety.isPasswordLike(text: label) ? "\(kind) “\(label.brief(60))” (\(args.text.count) characters)" : nil
-        case .key: return ComputerSafety.isDestructiveChord(args.text) ? "shortcut \(args.text.uppercased())" : nil
+        case .click, .doubleClick, .drag:
+            let touched = [label] + landing(args.x, args.y) + (args.operation == .drag ? landing(args.endX, args.endY) : [])
+            return touched.first(where: { ComputerSafety.isDestructive($0) }).map { ("\(kind) “\($0.brief(60))”", "") }
+        case .typeText:
+            if shell { return ("text in \(appName(args.bundleID))", "Typing into a terminal can run commands. Exact text:\n\(args.text)") }
+            let named = ([label] + (args.x != 0 || args.y != 0 ? landing(args.x, args.y) : [])).first(where: { ComputerSafety.isPasswordLike(text: $0) })
+            return named.map { ("\(kind) “\($0.brief(60))” (\(args.text.count) characters)", "") }
+        case .key:
+            if shell { return ("shortcut \(args.text.uppercased())", "Keys sent to a terminal can run commands. Return runs the current line.") }
+            if ComputerSafety.isDestructiveChord(args.text) { return ("shortcut \(args.text.uppercased())", "") }
+            if ComputerSafety.activatesFocus(args.text), let button = marks.first(where: { $0.kind == "button" && ComputerSafety.isDestructive($0.label) }) {
+                return ("shortcut \(args.text.uppercased()) may press button “\(button.label.brief(60))”", "")
+            }
+            return nil
         default: return nil
         }
     }
@@ -295,8 +322,8 @@ public final class DesktopSession {
         var args = input
         try check()
         guard !busy else { throw ChatError.invalidRequest("Wait for the current desktop operation to finish.") }
-        guard calls < 60 else { throw ChatError.invalidRequest("Desktop reached its 60-call limit. Review progress before continuing.") }
-        busy = true; calls += 1
+        try budget.spend()
+        busy = true
         defer { busy = false }
         if args.operation == .windows {
             screenMetadata = nil
@@ -335,9 +362,10 @@ public final class DesktopSession {
               !args.snapshotID.isEmpty, args.snapshotID == snapshotID else { throw stale }
         args = try Self.resolveMarks(args, marks: marks)
         let label = targetLabel(args)
-        if let danger = destructiveTarget(args, label: label) {
+        if let danger = review(args, label: label, image: observation.image) {
             driver.pauseForApproval()
-            try await consent.authorize(bundleID: args.bundleID, appName: appName(args.bundleID), action: actionSummary(args), destructiveTarget: danger)
+            try await consent.authorize(bundleID: args.bundleID, appName: appName(args.bundleID), action: actionSummary(args),
+                                        destructiveTarget: danger.target, detail: danger.detail)
             try check()
         }
         // An approval can take minutes; the screen it was shown against may be gone.

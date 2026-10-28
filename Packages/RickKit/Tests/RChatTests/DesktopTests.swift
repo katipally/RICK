@@ -13,6 +13,7 @@ private final class FakeDesktop: DesktopDriving {
     var failInput = false
     var finished = false
     var launched: [String] = []
+    var elements: [DesktopElement] = []
     func windows(bundleID: String) async throws -> [DesktopWindow] {
         listed.filter { bundleID.isEmpty || $0.bundleID == bundleID }
     }
@@ -25,7 +26,7 @@ private final class FakeDesktop: DesktopDriving {
                                 bitmapInfo: CGImageAlphaInfo.premultipliedLast.rawValue)!
         context.setFillColor(CGColor(red: 0, green: 0, blue: 1, alpha: 1))
         context.fill(CGRect(x: 0, y: 0, width: 800, height: 600))
-        return DesktopObservation(window: window, image: context.makeImage()!)
+        return DesktopObservation(window: window, image: context.makeImage()!, elements: elements)
     }
     func perform(_ args: DesktopArguments, observation: DesktopObservation) async throws {
         performed.append(args.operation)
@@ -232,7 +233,7 @@ private struct FixtureDecider: DesktopDeciding {
 
 @Test @MainActor func desktopAgentStopsAtItsStepBudget() async throws {
     let driver = FakeDesktop()
-    let session = DesktopSession(driver: driver, consent: consent(), maxPixels: .max)
+    let session = DesktopSession(driver: driver, consent: consent(), budget: ComputerBudget(calls: 100), maxPixels: .max)
     var failed = false
     do {
         for try await _ in LocalDesktopAgent(session: session, decider: RepeatingDecider())
@@ -240,6 +241,65 @@ private struct FixtureDecider: DesktopDeciding {
     } catch { failed = error.localizedDescription.contains("40-step") }
     #expect(failed)
     #expect(driver.performed.isEmpty)
+}
+
+@MainActor private final class Asked {
+    var actions: [String] = []
+    func consent() -> AppConsent {
+        AppConsent(approveApp: { _ in true }, approveAction: { [self] text in actions.append(text); return true })
+    }
+}
+
+private let terminal = DesktopWindow(id: 29, bundleID: "com.apple.Terminal", pid: 4712, title: "bash", frame: CGRect(x: 0, y: 0, width: 800, height: 600))
+
+@Test @MainActor func aClickOnAnAccessibilityDeleteButtonAsksEvenWithRawCoordinates() async throws {
+    let driver = FakeDesktop()
+    driver.elements = [element("AXButton", "Delete", CGRect(x: -1100, y: 200, width: 80, height: 30))]
+    let asked = Asked()
+    let session = DesktopSession(driver: driver, consent: asked.consent(), maxPixels: .max)
+    _ = try await session.execute(.init(operation: .windows))
+    _ = try await session.execute(.init(operation: .observe, bundleID: "com.rick.fixture", windowID: 17))
+    _ = try await session.execute(.init(operation: .click, bundleID: "com.rick.fixture", windowID: 17, snapshotID: session.snapshotID, x: 140, y: 115))
+    #expect(asked.actions.count == 1 && asked.actions[0].contains("Delete"))
+    _ = try await session.execute(.init(operation: .observe, bundleID: "com.rick.fixture", windowID: 17))
+    _ = try await session.execute(.init(operation: .click, bundleID: "com.rick.fixture", windowID: 17, snapshotID: session.snapshotID, x: 700, y: 500))
+    #expect(asked.actions.count == 1, "a click elsewhere does not ask")
+}
+
+@Test func aPointLandsOnTheCaptionOfAnUnlabelledButton() {
+    let button = Mark(id: 1, rect: CGRect(x: 100, y: 100, width: 200, height: 40), label: "", kind: "button", ref: nil)
+    let caption = DesktopText(text: "Delete account", x: 130, y: 120, rect: CGRect(x: 110, y: 110, width: 60, height: 20))
+    let far = DesktopText(text: "Delete everything", x: 600, y: 500, rect: CGRect(x: 580, y: 490, width: 80, height: 20))
+    let texts = DesktopSession.landing(at: CGPoint(x: 250, y: 120), marks: [button], text: [caption, far], imageArea: 480_000)
+    #expect(ComputerSafety.isDestructive(texts))
+    #expect(!texts.contains("Delete everything"))
+    #expect(!ComputerSafety.isDestructive(DesktopSession.landing(at: CGPoint(x: 700, y: 20), marks: [button], text: [caption, far], imageArea: 480_000)))
+}
+
+@Test @MainActor func visualTypingAndKeysIntoATerminalAskWithTheExactText() async throws {
+    let driver = FakeDesktop()
+    driver.listed.append(terminal)
+    let asked = Asked()
+    let session = DesktopSession(driver: driver, consent: asked.consent(), maxPixels: .max)
+    _ = try await session.execute(.init(operation: .windows))
+    _ = try await session.execute(.init(operation: .observe, bundleID: "com.apple.Terminal", windowID: 29))
+    _ = try await session.execute(.init(operation: .typeText, bundleID: "com.apple.Terminal", windowID: 29, snapshotID: session.snapshotID, text: "rm -rf ~/Documents\n"))
+    #expect(asked.actions.count == 1 && asked.actions[0].contains("rm -rf ~/Documents"))
+    _ = try await session.execute(.init(operation: .key, bundleID: "com.apple.Terminal", windowID: 29, snapshotID: session.snapshotID, text: "RETURN"))
+    #expect(asked.actions.count == 2)
+    #expect(driver.performed == [.typeText, .key])
+}
+
+@Test @MainActor func oneBudgetCoversBothTools() async throws {
+    let budget = ComputerBudget(calls: 2)
+    let fixture = FakeDesktop()
+    let session = DesktopSession(driver: fixture, consent: consent(), budget: budget, maxPixels: .max)
+    _ = try await session.execute(.init(operation: .windows))
+    try budget.spend()
+    do { _ = try await session.execute(.init(operation: .windows)); Issue.record("The shared budget is spent") }
+    catch { #expect(error.localizedDescription.contains("limit")); #expect(!session.canContinue) }
+    let expired = ComputerBudget(calls: 10, time: .zero)
+    #expect(expired.exhausted)
 }
 
 /// Runs only against scripts/desktop-fixture.swift, never a user's document.

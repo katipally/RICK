@@ -46,23 +46,21 @@ public final class ComputerUseSession {
         case apps, windows, find, inspect, press, setValue, type, focus, scroll, menu, key, open, raise, close
     }
 
-    static let callLimit = 40
-    static let timeLimit = Duration.seconds(600)
+    static let callLimit = ComputerBudget.callLimit
 
     private let backend: any ComputerBackend
     private let consent: AppConsent
     private let trace: ToolTrace
     private let settle: Double
-    private var remainingCalls = ComputerUseSession.callLimit
-    private let deadline = ContinuousClock.now + ComputerUseSession.timeLimit
+    private let budget: ComputerBudget
     private var lastFind: (key: String, result: FindResult, at: ContinuousClock.Instant)?
 
-    public convenience init(consent: AppConsent, trace: ToolTrace = ToolTrace()) {
-        self.init(backend: SystemComputerBackend(), consent: consent, trace: trace)
+    public convenience init(consent: AppConsent, budget: ComputerBudget = ComputerBudget(), trace: ToolTrace = ToolTrace()) {
+        self.init(backend: SystemComputerBackend(), consent: consent, budget: budget, trace: trace)
     }
 
-    init(backend: any ComputerBackend, consent: AppConsent, trace: ToolTrace = ToolTrace(), settle: Double = 0.8) {
-        self.backend = backend; self.consent = consent; self.trace = trace; self.settle = settle
+    init(backend: any ComputerBackend, consent: AppConsent, budget: ComputerBudget = ComputerBudget(), trace: ToolTrace = ToolTrace(), settle: Double = 0.8) {
+        self.backend = backend; self.consent = consent; self.budget = budget; self.trace = trace; self.settle = settle
     }
 
     /// Failures come back as short results so the model can recover; only cancellation propagates.
@@ -75,10 +73,7 @@ public final class ComputerUseSession {
 
     private func perform(_ args: ComputerArguments) async throws -> String {
         guard !consent.denied else { throw ChatError.declined("Computer actions were declined for this task. Do not retry unless the user asks.") }
-        guard remainingCalls > 0, ContinuousClock.now < deadline else {
-            throw ChatError.invalidRequest("Computer use reached its limit for this task (\(Self.callLimit) calls or 10 minutes). Report progress to the user.")
-        }
-        remainingCalls -= 1
+        try budget.spend()
         guard let operation = Operation(rawValue: args.operation) else {
             return "Unsupported operation. Use apps, windows, find, inspect, press, setValue, type, focus, scroll, menu, key, open, raise or close."
         }
@@ -115,7 +110,7 @@ public final class ComputerUseSession {
 
     private func windows(_ app: RunningApp) async throws -> String {
         let backend = backend
-        let lines = await bounded(3) { () -> [String] in
+        let lines = try await bounded(3) { () -> [String] in
             backend.root(pid: app.pid).children().enumerated().compactMap { index, child in
                 let node = child.node()
                 guard node.role == kAXWindowRole || node.role == kAXSheetRole else { return nil }
@@ -136,7 +131,7 @@ public final class ComputerUseSession {
             result = cached.result
         } else {
             let backend = backend
-            let outcome = await bounded(3.5) { () -> Result<FindResult, SoftFailure> in
+            let outcome = try await bounded(3.5) { () -> Result<FindResult, SoftFailure> in
                 let root = backend.root(pid: app.pid)
                 var budget = WalkBudget(seconds: 2)
                 var scope: [Int] = []
@@ -193,7 +188,7 @@ public final class ComputerUseSession {
 
     private func act(_ operation: Operation, _ args: ComputerArguments, _ app: RunningApp) async throws -> String {
         let backend = backend, settle = settle
-        let planned = await bounded(4) { () -> Result<ActionPlan, SoftFailure> in
+        let planned = try await bounded(4) { () -> Result<ActionPlan, SoftFailure> in
             do { return .success(try ComputerPlanner.plan(operation, args, app: app, backend: backend, settle: settle)) }
             catch let failure as SoftFailure { return .failure(failure) }
             catch { return .failure(SoftFailure(error.localizedDescription)) }
@@ -207,11 +202,13 @@ public final class ComputerUseSession {
             throw failure
         }
 
+        // Anything that is not a harmless move inside a terminal can run a command.
+        let inShell = ComputerSafety.isShellApp(app.bundleID) && ![.focus, .scroll, .raise].contains(operation)
         try await consent.authorize(bundleID: app.bundleID, appName: app.name, action: plan.summary,
-                                    destructiveTarget: plan.destructiveTarget, detail: plan.detail)
+                                    destructiveTarget: plan.destructiveTarget ?? (inShell ? plan.summary : nil), detail: plan.detail)
         let label = "\(plan.summary.prefix(1).uppercased())\(plan.summary.dropFirst()) · \(app.name)"
         let actionID = trace.begin("act", label)
-        let attempt = await bounded(5) { plan.run() }
+        let attempt = try await bounded(5) { plan.run() }
         guard let attempt else {
             trace.end(actionID, .failed, "\(app.name) did not answer in time")
             throw SoftFailure("\(app.name) did not answer in time. The action may or may not have run: find again before retrying.")
@@ -223,7 +220,7 @@ public final class ComputerUseSession {
         }
         trace.end(actionID, .done)
         let check = attempt.check
-        let verdict = await bounded(settle + 4) { check() } ?? Verdict(ok: false, text: "\(app.name) stopped answering while checking")
+        let verdict = try await bounded(settle + 4) { check() } ?? Verdict(ok: false, text: "\(app.name) stopped answering while checking")
         return try await verify(label, verdict, done: "Done: \(plan.summary).")
     }
 
