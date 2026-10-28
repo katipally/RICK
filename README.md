@@ -19,11 +19,31 @@ The Foundation Models framework first shipped in macOS 26. This app targets macO
 - Images and UTF-8 text/source files through the paperclip or drag and drop. Images use macOS 27's native multimodal attachments; no external vision service or OCR fallback is used. Images are resized to bound token use and latency. Image files may be up to 20 MB; text files up to 200 KB. PDF and other binary documents are not supported.
 - Local conversation history with a separate **New Chat** action, plus rename, delete, and continue. Retry replaces the previous assistant response in visible history. Instructions, user prompts, and assistant answers retain their distinct roles when rebuilding a local session.
 - Apple Intelligence availability and current context size, session timeout, local reply token budget, and custom instructions. No unsupported reasoning selector is shown.
-- Local database: `~/Library/Application Support/Rick/rick.sqlite`. Upgrading removes legacy provider metadata and selection settings while preserving conversations. Rick no longer accesses Keychain.
+- Local database: `~/.rick/data/rick.sqlite`. Upgrading removes legacy provider metadata and selection settings while preserving conversations. Rick no longer accesses Keychain.
+- Settings live in `~/.rick/settings.json` and MCP servers in `~/.rick/mcp.json` (see below). **Open ~/.rick in Finder** in Settings reveals the folder.
 
 Rick counts tokens using the on-device model's APIs and its reported context size. As a chat grows, the oldest turns are omitted from the next inference request, with a visible notice; the full transcript stays in History. An individual prompt, image, or instruction that cannot fit produces an actionable error. The requested reply budget is capped at half the reported context size. On macOS builds where Apple’s token-counting service rejects image prompts, Rick lets native generation enforce the context limit and retries with older turns removed only if the framework reports a context overflow before output begins. This stays on the same local model.
 
 Voice, memory graphs, scheduled tasks, and background agents are excluded. Experimental accessibility and visual desktop control are available as opt-ins (below). Inference and screenshot interpretation run locally. Markdown links remain normal links; externally hosted Markdown images can still be loaded by the renderer.
+
+## Rick home
+
+Everything Rick keeps on disk lives in `~/.rick`. Set `RICK_HOME` to use another folder (the tests do).
+
+```
+~/.rick/
+  settings.json        preferences (pretty-printed, sorted keys, hand-editable)
+  mcp.json             {"mcpServers": {...}}, same shape as Claude Desktop and Claude Code
+  skills/<name>/SKILL.md
+  memory/              reserved
+  models/              reserved
+  logs/                rick.log (rotates to rick.log.1 past about 5 MB)
+  data/rick.sqlite     conversations
+```
+
+`settings.json` and `mcp.json` reload while Rick runs, including after an editor replaces the file. Missing keys use defaults and unknown keys are ignored. If an edit is not valid, Rick keeps the last good version, shows the error in Settings, and does not overwrite your file until it parses again. Per-device interface state (selected tab, chat height) stays in `UserDefaults`.
+
+On first launch after upgrading, Rick copies `~/Library/Application Support/Rick/rick.sqlite` into `~/.rick/data` using SQLite's online backup (so the write-ahead log is included), then writes the old `setting` rows to `settings.json` and `mcp.json`. It runs only for files that do not exist yet. The old folder and the `setting` table are left untouched; if the copy fails, Rick keeps using the old database and logs why. Remove the old folder yourself once you are happy with the new one.
 
 ## Computer use (experimental, Apple-only)
 

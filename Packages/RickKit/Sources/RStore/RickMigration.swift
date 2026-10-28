@@ -1,0 +1,89 @@
+import Foundation
+import GRDB
+import RHome
+
+/// One-time move from `Application Support/Rick` into `~/.rick`. Safe to run on every launch.
+/// The old database, installed skills, and the `setting` table are left in place.
+public enum RickMigration {
+    /// Returns the live database. If copying fails, the old database stays in use so no chats are hidden.
+    public static func run(home: RickHome, legacy: URL = RickHome.legacyDirectory) async throws -> RickDatabase {
+        try home.prepare()
+        var directory = home.data
+        let source = legacy.appendingPathComponent(RickHome.databaseName)
+        if !FileManager.default.fileExists(atPath: home.database.path), FileManager.default.fileExists(atPath: source.path) {
+            do {
+                try copyDatabase(from: source, to: home.database)
+                RickLog.info("Copied chats from \(source.path) to \(home.database.path)")
+                copySkills(from: legacy.appendingPathComponent("Skills", isDirectory: true), to: home.skills)
+            } catch {
+                RickLog.error("Could not copy chats to \(home.database.path), continuing with \(source.path): \(error.localizedDescription)")
+                directory = legacy
+            }
+        }
+        let database = try RickDatabase.open(directory: directory)
+        await importSettings(from: database, home: home)
+        return database
+    }
+
+    private static func copySkills(from source: URL, to destination: URL) {
+        let fm = FileManager.default
+        for skill in (try? fm.contentsOfDirectory(at: source, includingPropertiesForKeys: nil)) ?? [] where !fm.fileExists(atPath: destination.appendingPathComponent(skill.lastPathComponent).path) {
+            do { try fm.copyItem(at: skill, to: destination.appendingPathComponent(skill.lastPathComponent)) }
+            catch { RickLog.error("Could not copy skill \(skill.lastPathComponent): \(error.localizedDescription)") }
+        }
+    }
+
+    /// SQLite online backup includes WAL contents; the copy becomes visible only once complete.
+    private static func copyDatabase(from source: URL, to destination: URL) throws {
+        let partial = destination.appendingPathExtension("partial")
+        let fm = FileManager.default
+        for suffix in ["", "-wal", "-shm"] { try? fm.removeItem(atPath: partial.path + suffix) }
+        do {
+            var configuration = Configuration()
+            configuration.readonly = true
+            try DatabaseQueue(path: source.path, configuration: configuration).backup(to: DatabaseQueue(path: partial.path))
+            try fm.moveItem(at: partial, to: destination)
+        } catch {
+            for suffix in ["", "-wal", "-shm"] { try? fm.removeItem(atPath: partial.path + suffix) }
+            throw error
+        }
+    }
+
+    private static func importSettings(from database: RickDatabase, home: RickHome) async {
+        let needsSettings = !FileManager.default.fileExists(atPath: home.settings.path)
+        let needsMCP = !FileManager.default.fileExists(atPath: home.mcp.path)
+        guard needsSettings || needsMCP else { return }
+        do {
+            let rows = try await database.reader.read { try Setting.fetchAll($0) }
+            if needsSettings, rows.contains(where: { $0.key != "mcp_servers" }) {
+                do {
+                    let values = rows.filter { $0.key != "mcp_servers" }.compactMap { row in
+                        (try? JSONSerialization.jsonObject(with: Data(row.valueJson.utf8), options: .fragmentsAllowed)).map { (row.key, $0) }
+                    }
+                    let settings = try RickSettings.decode(JSONSerialization.data(withJSONObject: Dictionary(uniqueKeysWithValues: values)))
+                    try settings.encoded().write(to: home.settings, options: .atomic)
+                    RickLog.info("Moved settings to \(home.settings.path)")
+                } catch { RickLog.error("Could not move settings to \(home.settings.path): \(error.localizedDescription)") }
+            }
+            if needsMCP, let row = rows.first(where: { $0.key == "mcp_servers" }) {
+                do {
+                    let legacy = try JSONSerialization.jsonObject(with: Data(row.valueJson.utf8)) as? [[String: Any]] ?? []
+                    var servers: [String: Any] = [:]
+                    for var entry in legacy {
+                        guard let name = entry.removeValue(forKey: "name") as? String else { continue }
+                        entry["transport"] = nil
+                        if entry["enabled"] as? Bool == true { entry["enabled"] = nil }
+                        servers[name] = entry.filter { !isEmpty($0.value) }
+                    }
+                    try JSONSerialization.data(withJSONObject: ["mcpServers": servers], options: [.prettyPrinted, .sortedKeys, .withoutEscapingSlashes])
+                        .write(to: home.mcp, options: .atomic)
+                    RickLog.info("Moved \(servers.count) MCP servers to \(home.mcp.path)")
+                } catch { RickLog.error("Could not move MCP servers to \(home.mcp.path): \(error.localizedDescription)") }
+            }
+        } catch { RickLog.error("Could not read old settings: \(error.localizedDescription)") }
+    }
+
+    private static func isEmpty(_ value: Any) -> Bool {
+        (value as? String)?.isEmpty == true || (value as? [Any])?.isEmpty == true || (value as? [String: Any])?.isEmpty == true
+    }
+}

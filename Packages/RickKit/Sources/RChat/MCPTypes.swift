@@ -66,10 +66,10 @@ public struct MCPServerConfig: Codable, Sendable, Equatable, Identifiable {
     }
 
     /// Accept common mcpServers JSON without shell-parsing command strings.
-    public static func importJSON(_ text: String) throws -> [MCPServerConfig] {
+    public static func importJSON(_ text: String, allowEmpty: Bool = false) throws -> [MCPServerConfig] {
         guard text.utf8.count <= 131072, let data = text.data(using: .utf8),
               let servers = try JSONDecoder().decode(JSONValue.self, from: data)["mcpServers"]?.object,
-              !servers.isEmpty, servers.count <= 30 else { throw ChatError.invalidRequest("Paste a JSON object containing 1–30 mcpServers entries.") }
+              !servers.isEmpty || allowEmpty, servers.count <= 30 else { throw ChatError.invalidRequest("Paste a JSON object containing 1–30 mcpServers entries.") }
         return try servers.sorted { $0.key < $1.key }.map { name, entry in
             func strings(_ key: String) throws -> [String: String] {
                 guard let raw = entry[key] else { return [:] }
@@ -89,6 +89,32 @@ public struct MCPServerConfig: Codable, Sendable, Equatable, Identifiable {
             try server.validate()
             return server
         }
+    }
+}
+
+extension MCPServerConfig {
+    /// The `mcp.json` document: the `mcpServers` shape that `importJSON` accepts.
+    public static func fileData(_ servers: [MCPServerConfig]) throws -> Data {
+        let entries = Dictionary(uniqueKeysWithValues: servers.map { server -> (String, JSONValue) in
+            var entry: [String: JSONValue] = ["protocolVersion": .string(server.protocolVersion)]
+            if server.transport == .stdio {
+                entry["command"] = .string(server.command)
+                if !server.args.isEmpty { entry["args"] = .array(server.args.map { .string($0) }) }
+                if !server.env.isEmpty { entry["env"] = .object(server.env.mapValues { .string($0) }) }
+            } else {
+                entry["url"] = .string(server.url)
+                if !server.headers.isEmpty { entry["headers"] = .object(server.headers.mapValues { .string($0) }) }
+            }
+            if !server.enabled { entry["enabled"] = .bool(false) }
+            return (server.name, .object(entry))
+        })
+        let encoder = JSONEncoder()
+        encoder.outputFormatting = [.prettyPrinted, .sortedKeys, .withoutEscapingSlashes]
+        return try encoder.encode(JSONValue.object(["mcpServers": .object(entries)]))
+    }
+
+    public static func decodeFile(_ data: Data) throws -> [MCPServerConfig] {
+        try importJSON(String(decoding: data, as: UTF8.self), allowEmpty: true)
     }
 }
 

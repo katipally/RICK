@@ -40,7 +40,7 @@ struct SettingsView: View {
                     Text("AI inference runs on this Mac. Rick has no cloud model, API key, or provider account.")
                         .font(.rickFootnote).foregroundStyle(Color.rickTextTertiary)
                 }
-                if let error { Text(error).font(.rickCaption).foregroundStyle(Color.rickError).textSelection(.enabled) }
+                if let message = error ?? core.configError { Text(message).font(.rickCaption).foregroundStyle(Color.rickError).textSelection(.enabled) }
                 ExtensionsSettingsView(core: core)
                 DisclosureGroup("Computer-use skill permissions") {
                 VStack(alignment: .leading, spacing: 12) {
@@ -97,6 +97,12 @@ struct SettingsView: View {
                         Button("Save instructions") { perform { try await core.setInstructions(instructions) } }
                             .disabled(instructions == core.customInstructions)
                     }
+                    HStack {
+                        Button("Open ~/.rick in Finder") { NSWorkspace.shared.open(core.home.root) }
+                        Spacer(minLength: 0)
+                    }
+                    Text("settings.json and mcp.json can be edited by hand; changes apply while Rick is running.")
+                        .font(.rickFootnote).foregroundStyle(Color.rickTextTertiary)
                     Text("Rick · 0.2.0").font(.rickFootnote).foregroundStyle(Color.rickTextTertiary).padding(.top, 8)
                 }.font(.rickBody)
             }.padding(.vertical, 12)
@@ -184,7 +190,7 @@ private struct ExtensionsSettingsView: View {
                         Button("Example") { mcpJSON = "{\n  \"mcpServers\": {\n    \"my-server\": {\n      \"command\": \"/absolute/path/to/server\",\n      \"args\": [],\n      \"protocolVersion\": \"2025-11-25\"\n    }\n  }\n}" }
                         Button("Add servers") { perform { try await core.addMCPs(mcpJSON); mcpJSON = ""; showMCPImport = false } }.disabled(mcpJSON.isEmpty)
                     }
-                    Text("Use command/args/env for stdio, or url/headers for Streamable HTTP. protocolVersion defaults to 2025-11-25; 2026-07-28 is also supported. Values are saved locally, not encrypted. Use ${ENV_VAR} references for secrets available in Rick’s launch environment. OAuth sign-in, resources, prompts, and elicitation are not supported yet.")
+                    Text("Use command/args/env for stdio, or url/headers for Streamable HTTP. protocolVersion defaults to 2025-11-25; 2026-07-28 is also supported. Values are saved in ~/.rick/mcp.json, not encrypted. Use ${ENV_VAR} references for secrets available in Rick’s launch environment. OAuth sign-in, resources, prompts, and elicitation are not supported yet.")
                         .font(.rickFootnote).foregroundStyle(Color.rickTextTertiary)
                 }
             }

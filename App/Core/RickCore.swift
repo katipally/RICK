@@ -1,45 +1,46 @@
 import Foundation
 import Observation
 import RChat
+import RHome
 import RStore
 
 @MainActor @Observable
 final class RickCore {
     let database: RickDatabase
-    let settings: SettingsStore
+    let home: RickHome
+    let settingsFile: ConfigFile<RickSettings>
+    let mcpFile: ConfigFile<[MCPServerConfig]>
     let skillLibrary: SkillLibrary
     let mcp = MCPRegistry()
     private(set) var skillCatalog: [RickSkill] = [.computer]
-    private(set) var disabledSkills: [String] = []
-    private(set) var mcpServers: [MCPServerConfig] = []
     private(set) var mcpStatus: [String: String] = [:]
     var extensionError: String?
     private(set) var modelStatus = AppleFoundationModel.status
     private(set) var modelName = "Apple on-device model"
     private(set) var supportsImages = false
     private(set) var contextSize: Int?
-    private(set) var sessionGapMinutes = 30
-    private(set) var maxReplyTokens = 512
-    private(set) var customInstructions = ""
-    private(set) var computerUseEnabled = false
-    private(set) var visualComputerUseEnabled = false
+    var sessionGapMinutes: Int { settingsFile.value.sessionGapMinutes }
+    var maxReplyTokens: Int { min(max(settingsFile.value.localReplyTokens, 128), 2048) }
+    var customInstructions: String { settingsFile.value.customInstructions }
+    var computerUseEnabled: Bool { settingsFile.value.computerUseEnabled }
+    var visualComputerUseEnabled: Bool { settingsFile.value.visualComputerUseEnabled }
+    var disabledSkills: [String] { settingsFile.value.disabledSkills }
+    var mcpServers: [MCPServerConfig] { mcpFile.value }
+    var configError: String? { settingsFile.error ?? mcpFile.error }
     var onSessionGapChange: ((Int) -> Void)?
 
-    init(database: RickDatabase) {
+    init(database: RickDatabase, home: RickHome) {
         self.database = database
-        settings = SettingsStore(db: database)
-        skillLibrary = SkillLibrary(directory: FileManager.default.urls(for: .applicationSupportDirectory, in: .userDomainMask)[0]
-            .appendingPathComponent("Rick/Skills", isDirectory: true))
+        self.home = home
+        settingsFile = ConfigFile(url: home.settings, fallback: RickSettings(), decode: RickSettings.decode, encode: { try $0.encoded() })
+        mcpFile = ConfigFile(url: home.mcp, fallback: [], decode: MCPServerConfig.decodeFile, encode: MCPServerConfig.fileData)
+        skillLibrary = SkillLibrary(directory: home.skills)
+        settingsFile.onChange = { [unowned self] settings in onSessionGapChange?(settings.sessionGapMinutes) }
+        mcpFile.onChange = { [unowned self] _ in Task { await mcp.configure(mcpServers) } }
     }
     func load() async throws {
-        sessionGapMinutes = try await settings.get("session_gap_minutes", as: Int.self) ?? 30
-        let storedTokens = try await settings.get("local_reply_tokens", as: Int.self) ?? 512
-        maxReplyTokens = min(max(storedTokens, 128), 2048)
-        customInstructions = try await settings.get("custom_instructions", as: String.self) ?? ""
-        computerUseEnabled = try await settings.get("computer_use_enabled", as: Bool.self) ?? false
-        visualComputerUseEnabled = try await settings.get("visual_computer_use_enabled", as: Bool.self) ?? false
-        disabledSkills = try await settings.get("disabled_skills", as: [String].self) ?? []
-        mcpServers = try await settings.get("mcp_servers", as: [MCPServerConfig].self) ?? []
+        settingsFile.start()
+        mcpFile.start()
         await mcp.configure(mcpServers)
         await refreshSkills()
         onSessionGapChange?(sessionGapMinutes)
@@ -52,27 +53,13 @@ final class RickCore {
         supportsImages = modelStatus.isAvailable && AppleFoundationModel.supportsImages
     }
     func setSessionGap(_ minutes: Int) async throws {
-        try await settings.set("session_gap_minutes", to: minutes)
-        sessionGapMinutes = minutes
+        try settingsFile.update { $0.sessionGapMinutes = minutes }
         onSessionGapChange?(minutes)
     }
-    func setReplyTokens(_ tokens: Int) async throws {
-        let value = min(max(tokens, 128), 2048)
-        try await settings.set("local_reply_tokens", to: value)
-        maxReplyTokens = value
-    }
-    func setInstructions(_ text: String) async throws {
-        try await settings.set("custom_instructions", to: text)
-        customInstructions = text
-    }
-    func setComputerUseEnabled(_ enabled: Bool) async throws {
-        try await settings.set("computer_use_enabled", to: enabled)
-        computerUseEnabled = enabled
-    }
-    func setVisualComputerUseEnabled(_ enabled: Bool) async throws {
-        try await settings.set("visual_computer_use_enabled", to: enabled)
-        visualComputerUseEnabled = enabled
-    }
+    func setReplyTokens(_ tokens: Int) async throws { try settingsFile.update { $0.localReplyTokens = min(max(tokens, 128), 2048) } }
+    func setInstructions(_ text: String) async throws { try settingsFile.update { $0.customInstructions = text } }
+    func setComputerUseEnabled(_ enabled: Bool) async throws { try settingsFile.update { $0.computerUseEnabled = enabled } }
+    func setVisualComputerUseEnabled(_ enabled: Bool) async throws { try settingsFile.update { $0.visualComputerUseEnabled = enabled } }
     var enabledSkills: [RickSkill] {
         skillCatalog.filter { !disabledSkills.contains($0.name) && ($0.name != RickSkill.computer.name || computerUseEnabled) }
     }
@@ -87,14 +74,12 @@ final class RickCore {
     func importSkill(_ url: URL) async throws { _ = try await skillLibrary.install(from: url); await refreshSkills() }
     func removeSkill(_ name: String) async throws {
         try await skillLibrary.remove(name: name)
-        let next = disabledSkills.filter { $0 != name }
-        try await settings.set("disabled_skills", to: next); disabledSkills = next
+        try settingsFile.update { $0.disabledSkills.removeAll { $0 == name } }
         await refreshSkills()
     }
     func setSkillEnabled(_ name: String, _ enabled: Bool) async throws {
         if name == RickSkill.computer.name { try await setComputerUseEnabled(enabled); return }
-        let next = disabledSkills.filter { $0 != name } + (enabled ? [] : [name])
-        try await settings.set("disabled_skills", to: next); disabledSkills = next
+        try settingsFile.update { $0.disabledSkills = $0.disabledSkills.filter { $0 != name } + (enabled ? [] : [name]) }
     }
     func addMCPs(_ json: String) async throws {
         let imported = try MCPServerConfig.importJSON(json)
@@ -109,8 +94,8 @@ final class RickCore {
     }
     func removeMCP(_ name: String) async throws { try await saveMCPs(mcpServers.filter { $0.name != name }); mcpStatus.removeValue(forKey: name) }
     private func saveMCPs(_ next: [MCPServerConfig]) async throws {
-        try await settings.set("mcp_servers", to: next)
-        mcpServers = next; await mcp.configure(next)
+        try mcpFile.update { $0 = next }
+        await mcp.configure(next)
     }
     func testMCP(_ name: String) async {
         mcpStatus[name] = "Connecting…"

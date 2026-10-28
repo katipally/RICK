@@ -1,5 +1,6 @@
 import AppKit
 import SwiftUI
+import RHome
 import RStore
 
 @main
@@ -44,10 +45,11 @@ final class AppDelegate: NSObject, NSApplicationDelegate, ObservableObject {
         status.menu = menu; item = status
         Task {
             do {
-                let support = try FileManager.default.url(for: .applicationSupportDirectory, in: .userDomainMask,
-                    appropriateFor: nil, create: true).appendingPathComponent("Rick", isDirectory: true)
-                let database = try RickDatabase.open(directory: support)
-                let core = RickCore(database: database)
+                let home = RickHome.resolved()
+                try home.prepare()
+                RickLog.use(file: home.logFile)
+                let database = try await RickMigration.run(home: home)
+                let core = RickCore(database: database, home: home)
                 let sessions = SessionManager(database: database)
                 core.onSessionGapChange = { minutes in Task { await sessions.setIdleGap(Double(minutes) * 60) } }
                 try await core.load()

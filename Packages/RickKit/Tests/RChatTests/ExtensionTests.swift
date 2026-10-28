@@ -229,3 +229,16 @@ func checkNormalChatLeavesComputerSkillUnused() async throws {
     #expect(view.bounds.contains(RickCursorView.tip))
     #expect(png.count > 1000)
 }
+
+@Test func mcpFileRoundTripsServersAndAcceptsAnEmptyDocument() throws {
+    let servers = [
+        MCPServerConfig(name: "files", transport: .stdio, command: "/usr/local/bin/files", args: ["--stdio"], env: ["TOKEN": "${TOKEN}"], enabled: false),
+        MCPServerConfig(name: "remote", transport: .http, url: "https://example.com/mcp", headers: ["Authorization": "Bearer x"], protocolVersion: "2026-07-28")
+    ]
+    let data = try MCPServerConfig.fileData(servers)
+    #expect(try MCPServerConfig.decodeFile(data) == servers)
+    #expect(try MCPServerConfig.importJSON(String(decoding: data, as: UTF8.self)) == servers)
+    #expect(try MCPServerConfig.decodeFile(MCPServerConfig.fileData([])) == [])
+    #expect(throws: (any Error).self) { try MCPServerConfig.importJSON(#"{"mcpServers": {}}"#) }
+    #expect(throws: (any Error).self) { try MCPServerConfig.decodeFile(Data("{ broken".utf8)) }
+}

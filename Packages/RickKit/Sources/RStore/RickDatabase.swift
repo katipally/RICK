@@ -1,5 +1,6 @@
 import Foundation
 import GRDB
+import RHome
 
 public final class RickDatabase: Sendable {
     public let writer: any DatabaseWriter
@@ -10,7 +11,7 @@ public final class RickDatabase: Sendable {
     }
     public static func open(directory: URL) throws -> RickDatabase {
         try FileManager.default.createDirectory(at: directory, withIntermediateDirectories: true)
-        return try RickDatabase(writer: DatabasePool(path: directory.appendingPathComponent("rick.sqlite").path))
+        return try RickDatabase(writer: DatabasePool(path: directory.appendingPathComponent(RickHome.databaseName).path))
     }
     public static func inMemory() throws -> RickDatabase { try RickDatabase(writer: DatabaseQueue()) }
     private static var migrator: DatabaseMigrator {

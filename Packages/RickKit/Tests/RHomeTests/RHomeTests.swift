@@ -1,0 +1,131 @@
+import Foundation
+import Testing
+@testable import RHome
+
+private func tempHome() -> RickHome {
+    RickHome(root: FileManager.default.temporaryDirectory.appendingPathComponent("rick-home-\(UUID().uuidString)", isDirectory: true))
+}
+
+@MainActor
+private func settingsFile(_ home: RickHome) -> ConfigFile<RickSettings> {
+    ConfigFile(url: home.settings, fallback: RickSettings(), decode: RickSettings.decode, encode: { try $0.encoded() })
+}
+
+@Test func prepareCreatesEveryFolderAndEnvironmentOverridesRoot() throws {
+    let home = tempHome()
+    defer { try? FileManager.default.removeItem(at: home.root) }
+    try home.prepare()
+    try home.prepare()
+    for folder in [home.skills, home.memory, home.models, home.logs, home.data] {
+        var isDirectory: ObjCBool = false
+        #expect(FileManager.default.fileExists(atPath: folder.path, isDirectory: &isDirectory) && isDirectory.boolValue)
+    }
+    #expect(RickHome.resolved(environment: ["RICK_HOME": home.root.path]) == home)
+    #expect(RickHome.resolved(environment: [:]).root.path == NSHomeDirectory() + "/.rick")
+    #expect(RickHome.resolved(environment: ["RICK_HOME": "~/elsewhere"]).root.path == NSHomeDirectory() + "/elsewhere")
+}
+
+@Test func settingsDecodeUsesDefaultsForMissingKeysAndIgnoresUnknownOnes() throws {
+    let partial = try RickSettings.decode(Data(#"{"session_gap_minutes": 5, "future_key": {"a": 1}}"#.utf8))
+    var expected = RickSettings()
+    expected.sessionGapMinutes = 5
+    #expect(partial == expected)
+    #expect(try RickSettings.decode(Data("{}".utf8)) == RickSettings())
+    #expect(throws: DecodingError.self) { try RickSettings.decode(Data(#"{"session_gap_minutes": "soon"}"#.utf8)) }
+}
+
+@MainActor @Test func atomicWriteRoundTripsAndLeavesNoTemporaryFiles() throws {
+    let home = tempHome()
+    defer { try? FileManager.default.removeItem(at: home.root) }
+    try home.prepare()
+    let file = settingsFile(home)
+    file.start()
+    try file.update { $0.customInstructions = "be brief"; $0.disabledSkills = ["a", "b"] }
+    let reopened = settingsFile(home)
+    reopened.reload()
+    #expect(reopened.value == file.value)
+    #expect(reopened.value.customInstructions == "be brief")
+    let text = try String(contentsOf: home.settings, encoding: .utf8)
+    #expect(text.contains("\n  \"custom_instructions\" : \"be brief\""))
+    #expect(try FileManager.default.contentsOfDirectory(atPath: home.root.path).filter { $0.hasPrefix("settings.json") } == ["settings.json"])
+}
+
+@MainActor @Test func invalidJSONKeepsLastGoodValueAndLeavesTheFileAlone() throws {
+    let home = tempHome()
+    defer { try? FileManager.default.removeItem(at: home.root) }
+    try home.prepare()
+    let file = settingsFile(home)
+    file.start()
+    try file.update { $0.sessionGapMinutes = 15 }
+    try "{ broken".write(to: home.settings, atomically: true, encoding: .utf8)
+    file.reload()
+    #expect(file.value.sessionGapMinutes == 15)
+    #expect(file.error?.contains("settings.json") == true)
+    #expect(throws: (any Error).self) { try file.update { $0.sessionGapMinutes = 60 } }
+    #expect(try String(contentsOf: home.settings, encoding: .utf8) == "{ broken")
+    try #"{"session_gap_minutes": 240}"#.write(to: home.settings, atomically: true, encoding: .utf8)
+    file.reload()
+    #expect(file.error == nil)
+    #expect(file.value.sessionGapMinutes == 240)
+}
+
+@MainActor @Test func editorStyleReplacementReloadsLiveState() async throws {
+    let home = tempHome()
+    defer { try? FileManager.default.removeItem(at: home.root) }
+    try home.prepare()
+    let file = settingsFile(home)
+    var seen: [Int] = []
+    file.onChange = { seen.append($0.sessionGapMinutes) }
+    file.start()
+    for minutes in [5, 60] {
+        let staged = home.root.appendingPathComponent("staged.json")
+        try Data(#"{"session_gap_minutes": \#(minutes)}"#.utf8).write(to: staged)
+        _ = try FileManager.default.replaceItemAt(home.settings, withItemAt: staged)
+        for _ in 0..<100 where file.value.sessionGapMinutes != minutes { try await Task.sleep(for: .milliseconds(50)) }
+        #expect(file.value.sessionGapMinutes == minutes)
+    }
+    try FileManager.default.removeItem(at: home.settings)
+    try Data(#"{"session_gap_minutes": 15}"#.utf8).write(to: home.settings)
+    for _ in 0..<100 where file.value.sessionGapMinutes != 15 { try await Task.sleep(for: .milliseconds(50)) }
+    #expect(seen == [5, 60, 15])
+}
+
+@Test func logRotatesPastTheLimit() throws {
+    let folder = FileManager.default.temporaryDirectory.appendingPathComponent("rick-log-\(UUID().uuidString)", isDirectory: true)
+    defer { try? FileManager.default.removeItem(at: folder) }
+    try FileManager.default.createDirectory(at: folder, withIntermediateDirectories: true)
+    let log = folder.appendingPathComponent("rick.log")
+    RickLog.append("first\n", to: log, limit: 10)
+    RickLog.append("second\n", to: log, limit: 10)
+    RickLog.append("third\n", to: log, limit: 10)
+    #expect(try String(contentsOf: log, encoding: .utf8) == "third\n")
+    #expect(try String(contentsOf: folder.appendingPathComponent("rick.log.1"), encoding: .utf8) == "first\nsecond\n")
+}
+
+@Test func concurrentLoggingLosesNoLines() async throws {
+    let folder = FileManager.default.temporaryDirectory.appendingPathComponent("rick-log-\(UUID().uuidString)", isDirectory: true)
+    defer { try? FileManager.default.removeItem(at: folder) }
+    try FileManager.default.createDirectory(at: folder, withIntermediateDirectories: true)
+    let log = folder.appendingPathComponent("rick.log")
+    RickLog.use(file: log)
+    await withTaskGroup(of: Void.self) { group in
+        for worker in 0..<8 { group.addTask { for n in 0..<200 { RickLog.info("w\(worker) n\(n)") } } }
+    }
+    #expect(try String(contentsOf: log, encoding: .utf8).split(separator: "\n").filter { $0.contains(" INFO w") }.count == 1600)
+}
+
+@MainActor @Test func deletingAnInvalidFileClearsTheErrorSoTheAppCanRecreateIt() throws {
+    let home = tempHome()
+    defer { try? FileManager.default.removeItem(at: home.root) }
+    try home.prepare()
+    let file = settingsFile(home)
+    file.start()
+    try "{ broken".write(to: home.settings, atomically: true, encoding: .utf8)
+    file.reload()
+    #expect(file.error != nil)
+    try FileManager.default.removeItem(at: home.settings)
+    file.reload()
+    #expect(file.error == nil)
+    try file.update { $0.sessionGapMinutes = 7 }
+    #expect(try RickSettings.decode(Data(contentsOf: home.settings)).sessionGapMinutes == 7)
+}

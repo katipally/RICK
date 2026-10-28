@@ -1,0 +1,37 @@
+import Foundation
+
+/// Every on-disk location Rick uses lives under one folder, `~/.rick` unless `RICK_HOME` overrides it.
+public struct RickHome: Sendable, Equatable {
+    public static let databaseName = "rick.sqlite"
+    public let root: URL
+
+    public init(root: URL) { self.root = root }
+
+    public static func resolved(environment: [String: String] = ProcessInfo.processInfo.environment) -> RickHome {
+        if let override = environment["RICK_HOME"], !override.isEmpty {
+            return RickHome(root: URL(fileURLWithPath: (override as NSString).expandingTildeInPath, isDirectory: true))
+        }
+        return RickHome(root: FileManager.default.homeDirectoryForCurrentUser.appendingPathComponent(".rick", isDirectory: true))
+    }
+
+    /// Pre-`~/.rick` location, read only by the one-time migration.
+    public static var legacyDirectory: URL {
+        FileManager.default.urls(for: .applicationSupportDirectory, in: .userDomainMask)[0].appendingPathComponent("Rick", isDirectory: true)
+    }
+
+    public var settings: URL { root.appendingPathComponent("settings.json") }
+    public var mcp: URL { root.appendingPathComponent("mcp.json") }
+    public var skills: URL { root.appendingPathComponent("skills", isDirectory: true) }
+    public var memory: URL { root.appendingPathComponent("memory", isDirectory: true) }
+    public var models: URL { root.appendingPathComponent("models", isDirectory: true) }
+    public var logs: URL { root.appendingPathComponent("logs", isDirectory: true) }
+    public var data: URL { root.appendingPathComponent("data", isDirectory: true) }
+    public var logFile: URL { logs.appendingPathComponent("rick.log") }
+    public var database: URL { data.appendingPathComponent(Self.databaseName) }
+
+    public func prepare() throws {
+        for folder in [root, skills, memory, models, logs, data] {
+            try FileManager.default.createDirectory(at: folder, withIntermediateDirectories: true)
+        }
+    }
+}

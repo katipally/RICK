@@ -1,5 +1,6 @@
 import Foundation
 import FoundationModels
+import RHome
 
 public actor MCPRegistry {
     private var configs: [String: MCPServerConfig] = [:]
@@ -34,7 +35,10 @@ public actor MCPRegistry {
             guard configs[server] == config, connections[server] === connection else { throw ChatError.invalidRequest("MCP configuration changed while connecting.") }
             catalogs[server] = tools
             return tools
-        } catch { if connections[server] === connection { await disconnect(server) } else { await connection.close() }; throw error }
+        } catch {
+            RickLog.error("MCP \(server) failed to list tools: \(error.localizedDescription)")
+            if connections[server] === connection { await disconnect(server) } else { await connection.close() }; throw error
+        }
     }
     public func call(server: String, tool: String, arguments: JSONValue, expected: MCPServerConfig) async throws -> JSONValue {
         guard try configuration(server) == expected else { throw ChatError.invalidRequest("MCP configuration changed after approval. Review the new connection before calling it.") }
@@ -42,7 +46,7 @@ public actor MCPRegistry {
         guard catalog.contains(where: { $0.name == tool }) else { throw ChatError.invalidRequest("Unknown MCP tool. Discover its exact name and schema first.") }
         guard try configuration(server) == expected, let connection = connections[server] else { throw ChatError.invalidRequest("MCP configuration changed.") }
         do { return try await connection.callTool(name: tool, arguments: arguments) }
-        catch { if connections[server] === connection { await disconnect(server) } else { await connection.close() }; throw error }
+        catch { RickLog.error("MCP \(server) call to \(tool) failed: \(error.localizedDescription)"); if connections[server] === connection { await disconnect(server) } else { await connection.close() }; throw error }
     }
 }
 
