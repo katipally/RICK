@@ -3,14 +3,27 @@ import PackageDescription
 let package = Package(
     name: "RickKit",
     platforms: [.macOS("27.0")],
-    products: [.library(name: "RHome", targets: ["RHome"]), .library(name: "RChat", targets: ["RChat"]), .library(name: "RStore", targets: ["RStore"])],
-    dependencies: [.package(url: "https://github.com/groue/GRDB.swift.git", from: "7.0.0")],
+    products: [.library(name: "RHome", targets: ["RHome"]), .library(name: "RChat", targets: ["RChat"]), .library(name: "RStore", targets: ["RStore"]), .library(name: "RModels", targets: ["RModels"])],
+    dependencies: [
+        .package(url: "https://github.com/groue/GRDB.swift.git", from: "7.0.0"),
+        .package(url: "https://github.com/ml-explore/mlx-swift-lm.git", .upToNextMinor(from: "3.32.3")),
+        .package(url: "https://github.com/huggingface/swift-transformers.git", .upToNextMinor(from: "1.3.5"))
+    ],
     targets: [
         .target(name: "RHome"),
         .target(name: "RChat", dependencies: ["RHome"]),
+        .target(name: "RModels", dependencies: [
+            "RHome", "RChat",
+            .product(name: "MLXLLM", package: "mlx-swift-lm"),
+            .product(name: "MLXVLM", package: "mlx-swift-lm"),
+            .product(name: "MLXLMCommon", package: "mlx-swift-lm"),
+            .product(name: "MLXFoundationModels", package: "mlx-swift-lm"),
+            .product(name: "Tokenizers", package: "swift-transformers")
+        ]),
         .target(name: "RStore", dependencies: ["RHome", "RChat", .product(name: "GRDB", package: "GRDB.swift")]),
         .testTarget(name: "RHomeTests", dependencies: ["RHome"]),
         .testTarget(name: "RChatTests", dependencies: ["RChat", "RHome"]),
+        .testTarget(name: "RModelsTests", dependencies: ["RModels", "RChat", "RHome"]),
         .testTarget(name: "RStoreTests", dependencies: ["RStore", "RChat"])
     ]
 )

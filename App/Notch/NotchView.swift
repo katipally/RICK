@@ -137,7 +137,7 @@ struct NotchView: View {
         if let core, let chat {
             switch vm.selectedTab {
             case .home:
-                if !core.modelStatus.isAvailable && chat.messages.isEmpty {
+                if !core.canChat && chat.messages.isEmpty {
                     RickEmptyState(symbol: "bubble.left.and.text.bubble.right", title: core.modelStatus.title,
                         message: core.modelStatus.detail,
                         actionTitle: "Apple Intelligence", action: { vm.selectedTab = .settings })

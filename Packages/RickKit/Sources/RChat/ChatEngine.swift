@@ -1,25 +1,27 @@
 import Foundation
 import os
 
-/// Bridges Apple's cumulative response snapshots into the chat lifecycle.
+/// Bridges the model's cumulative response snapshots into the chat lifecycle.
 /// Snapshots are coalesced so the UI sees about one update per `interval`; the
 /// newest one is always delivered before any other event and at the end.
 public struct ChatEngine: Sendable {
     private let model: any ChatModel
     private let trace: ToolTrace
-    private let received = OSAllocatedUnfairLock(initialState: "")
+    private let received = OSAllocatedUnfairLock(initialState: (text: "", thinking: ""))
     /// The newest snapshot the model produced, delivered or not. It stays readable after
     /// the consumer cancels, when undelivered events are gone.
-    public var latestText: String { received.withLock { $0 } }
-    public init(model: any ChatModel = AppleFoundationModel(), trace: ToolTrace = ToolTrace()) {
+    public var latestText: String { received.withLock { $0.text } }
+    public var latestThinking: String { received.withLock { $0.thinking } }
+    public init(model: any ChatModel = FoundationChatModel(), trace: ToolTrace = ToolTrace()) {
         self.model = model; self.trace = trace
     }
     public func run(_ request: ModelRequest) -> AsyncStream<AgentEvent> {
         AsyncStream { continuation in
             let coalescer = SnapshotCoalescer(interval: .milliseconds(50)) { continuation.yield(.textSnapshot($0)) }
+            let thinking = SnapshotCoalescer(interval: .milliseconds(50)) { continuation.yield(.thinkingSnapshot($0)) }
             trace.attach { event in coalescer.flush { continuation.yield(.toolStep(event)) } }
             let task = Task {
-                received.withLock { $0 = "" }
+                received.withLock { $0 = ("", "") }
                 continuation.yield(.runStarted)
                 var completed = false
                 do {
@@ -27,8 +29,11 @@ public struct ChatEngine: Sendable {
                         try Task.checkCancellation()
                         switch event {
                         case .textSnapshot(let snapshot):
-                            received.withLock { $0 = snapshot }
+                            received.withLock { $0.text = snapshot }
                             coalescer.submit(snapshot)
+                        case .thinkingSnapshot(let snapshot):
+                            received.withLock { $0.thinking = snapshot }
+                            thinking.submit(snapshot)
                         case .toolStep(let step):
                             coalescer.flush { continuation.yield(.toolStep(step)) }
                         case .contextTrimmed:
@@ -36,6 +41,7 @@ public struct ChatEngine: Sendable {
                             continuation.yield(.contextTrimmed)
                         case .stop(let reason):
                             completed = true
+                            thinking.flush()
                             coalescer.flush()
                             continuation.yield(.assistantMessage(.assistant(latestText)))
                             continuation.yield(.completed(reason))
@@ -43,11 +49,13 @@ public struct ChatEngine: Sendable {
                     }
                     try Task.checkCancellation()
                     if !completed {
+                        thinking.flush()
                         coalescer.flush()
                         continuation.yield(.failed("The local model stopped before finishing its reply. Try again."))
                     }
                 } catch is CancellationError {
                 } catch {
+                    thinking.flush()
                     coalescer.flush()
                     continuation.yield(.failed(error.localizedDescription))
                 }

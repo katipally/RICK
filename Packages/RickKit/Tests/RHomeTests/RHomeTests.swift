@@ -129,3 +129,13 @@ private func settingsFile(_ home: RickHome) -> ConfigFile<RickSettings> {
     try file.update { $0.sessionGapMinutes = 7 }
     #expect(try RickSettings.decode(Data(contentsOf: home.settings)).sessionGapMinutes == 7)
 }
+
+@Test func modelSettingsDecodeWithDefaultsAndOverrides() throws {
+    let defaults = try RickSettings.decode(Data("{}".utf8))
+    #expect(defaults.model == "qwen3.5-4b" && !defaults.deepMode && defaults.contextTokens == nil && defaults.modelIdleMinutes == 10)
+    let custom = try RickSettings.decode(Data(#"{"model": "apple", "deep_mode": true, "context_tokens": 8192, "model_idle_minutes": 3}"#.utf8))
+    #expect(custom.model == "apple" && custom.deepMode && custom.contextTokens == 8_192 && custom.modelIdleMinutes == 3)
+    let text = String(decoding: try custom.encoded(), as: UTF8.self)
+    #expect(text.contains("\"deep_mode\"") && text.contains("\"context_tokens\""))
+    #expect(try RickSettings.decode(Data(text.utf8)) == custom)
+}

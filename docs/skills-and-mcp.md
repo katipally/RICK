@@ -1,6 +1,6 @@
 # Skills and MCP
 
-Rick is a general assistant with normal chat as its default. Enabling computer use makes a skill available; it does not replace chat with desktop automation. All AI inference stays in Apple's on-device model. External MCP tools may run local programs or contact remote services.
+Rick is a general assistant with normal chat as its default. Enabling computer use makes a skill available; it does not replace chat with desktop automation. All AI inference stays on this Mac, in Apple's on-device model or a downloaded open model. External MCP tools may run local programs or contact remote services.
 
 ## Use a skill
 

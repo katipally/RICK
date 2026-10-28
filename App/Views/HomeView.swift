@@ -176,8 +176,12 @@ struct HomeView: View {
     /// and errors stay visually attached to the conversation.
     @ViewBuilder
     private var accessories: some View {
-        let hasContent = chat.errorText != nil || chat.contextNotice != nil || !chat.attachments.isEmpty
+        let banner = chat.core.modelBanner
+        let hasContent = chat.errorText != nil || chat.contextNotice != nil || banner != nil || !chat.attachments.isEmpty
         VStack(spacing: 8) {
+            if let banner {
+                modelBanner(banner.text, action: banner.action)
+            }
             if let notice = chat.contextNotice {
                 Label(notice, systemImage: "info.circle")
                     .font(.rickFootnote).foregroundStyle(Color.rickTextSecondary)
@@ -204,6 +208,29 @@ struct HomeView: View {
         .onGeometryChange(for: CGFloat.self) { $0.size.height } action: { height in
             accessoriesHeight = height
             reportBodyHeight()
+        }
+    }
+
+    private func modelBanner(_ text: String, action: RickCore.BannerAction?) -> some View {
+        HStack(spacing: 8) {
+            Label(text, systemImage: "arrow.down.circle")
+                .font(.rickFootnote).foregroundStyle(Color.rickTextSecondary)
+                .frame(maxWidth: .infinity, alignment: .leading)
+            if let action {
+                Button(action.title) { chat.core.perform(action) }
+                    .buttonStyle(.plain)
+                    .font(.rickCaption.weight(.semibold))
+                    .foregroundStyle(.white.opacity(0.85))
+            }
+            Button { chat.core.dismissBanner() } label: {
+                Image(systemName: "xmark")
+                    .font(.system(size: 9, weight: .bold))
+                    .foregroundStyle(.white.opacity(0.55))
+                    .frame(width: 20, height: 20)
+                    .contentShape(Circle())
+            }
+            .buttonStyle(.plain)
+            .accessibilityLabel("Dismiss model notice")
         }
     }
 
@@ -337,7 +364,7 @@ struct MessageRow: View {
         default:
             VStack(alignment: .leading, spacing: 6) {
                 if !message.thinking.isEmpty {
-                    ThinkingDisclosure(text: message.thinking, duration: thinkingDuration)
+                    ThinkingDisclosure(text: message.thinking, duration: thinkingDuration, isStreaming: message.isStreaming && message.text.isEmpty)
                 }
                 // Parts only ever append, so position is a stable identity: a text
                 // segment keeps its Markdown view from the first token to restore.
@@ -544,15 +571,16 @@ private struct AttachmentChip: View {
     }
 }
 
-/// Collapsed reasoning shown above an answer. `DisplayMessage.thinking` is
-/// captured while streaming but was never surfaced; this reveals it on demand.
+/// Collapsed reasoning shown above an answer. It streams live while open and is saved with the reply.
 private struct ThinkingDisclosure: View {
     let text: String
     var duration: TimeInterval?
+    var isStreaming = false
 
     @State private var expanded = false
 
     private var title: String {
+        if isStreaming { return "Thinking…" }
         if let duration, duration >= 0.5 {
             return "Thought for \(Int(duration.rounded()))s"
         }
@@ -568,6 +596,7 @@ private struct ThinkingDisclosure: View {
                     .textSelection(.enabled)
                     .frame(maxWidth: .infinity, alignment: .leading)
             }
+            .defaultScrollAnchor(isStreaming ? .bottom : .top, for: .sizeChanges)
             .frame(maxHeight: 160)
             .padding(.top, 4)
         } label: {

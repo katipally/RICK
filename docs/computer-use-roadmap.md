@@ -1,6 +1,6 @@
-# Rick: Apple-only computer-use roadmap
+# Rick: local-only computer-use roadmap
 
-The selected constraint is Apple’s on-device `SystemLanguageModel` only. Keep inference local. Model capability and context limits remain real constraints; adding tools does not establish parity with Codex. Evaluate completed tasks rather than counting tools.
+The selected constraint is on-device inference only: Apple’s `SystemLanguageModel`, or an open MLX model running through Foundation Models. Visual desktop tasks still use Apple’s model. Keep inference local. Model capability and context limits remain real constraints; adding tools does not establish parity with Codex. Evaluate completed tasks rather than counting tools.
 
 ## Capability comparison
 

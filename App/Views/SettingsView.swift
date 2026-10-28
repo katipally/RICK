@@ -1,5 +1,6 @@
 import AppKit
 import RChat
+import RModels
 import SwiftUI
 
 struct SettingsView: View {
@@ -41,6 +42,7 @@ struct SettingsView: View {
                         .font(.rickFootnote).foregroundStyle(Color.rickTextTertiary)
                 }
                 if let message = error ?? core.configError { Text(message).font(.rickCaption).foregroundStyle(Color.rickError).textSelection(.enabled) }
+                ModelsSettingsView(core: core)
                 ExtensionsSettingsView(core: core)
                 DisclosureGroup("Computer-use skill permissions") {
                 VStack(alignment: .leading, spacing: 12) {
@@ -48,7 +50,7 @@ struct SettingsView: View {
                     Toggle("Let Rick inspect and control accessible apps", isOn: Binding(
                         get: { core.computerUseEnabled },
                         set: { value in perform { try await core.setComputerUseEnabled(value) } }))
-                    Text("Accessibility mode uses Apple’s local model to read accessible app text, press controls, and replace text in non-password fields. Each change requires approval, with 12 tool calls per turn. App text may contain private information.")
+                    Text("Accessibility mode uses the selected local model to read accessible app text, press controls, and replace text in non-password fields. Each change requires approval, with 12 tool calls per turn. App text may contain private information.")
                         .font(.rickFootnote).foregroundStyle(Color.rickTextTertiary)
                     Button("Open Accessibility Settings") {
                         if let url = URL(string: "x-apple.systempreferences:com.apple.preference.security?Privacy_Accessibility") {
@@ -85,7 +87,7 @@ struct SettingsView: View {
                     })) {
                         ForEach([128, 256, 512, 1024, 2048], id: \.self) { Text("\($0)").tag($0) }
                     }
-                    Text("The reply budget is capped to fit Apple’s context window. Long chats use recent turns; the full conversation remains in History.")
+                    Text("The reply budget is capped to fit the model’s context window. Long chats use recent turns; the full conversation remains in History.")
                         .font(.rickFootnote).foregroundStyle(Color.rickTextTertiary)
                     Text("Custom instructions").font(.rickRow)
                     TextEditor(text: $instructions).font(.rickBody).frame(height: 90)
@@ -117,6 +119,105 @@ struct SettingsView: View {
     }
     private func perform(_ operation: @escaping @MainActor () async throws -> Void) {
         Task { do { try await operation(); error = nil } catch { self.error = error.localizedDescription } }
+    }
+}
+
+private struct ModelsSettingsView: View {
+    @Bindable var core: RickCore
+    @State private var error: String?
+    @State private var pendingDelete: ModelSpec?
+
+    private var standardChoices: [ModelSpec] { ModelCatalog.all.filter { !$0.isDeep } }
+
+    var body: some View {
+        VStack(alignment: .leading, spacing: 12) {
+            RickSectionHeader(title: "Models")
+            Picker("Chat model", selection: Binding(get: { ModelCatalog.requested(model: core.settingsFile.value.model, deepMode: false).id },
+                set: { id in perform { try await core.setModel(id) } })) {
+                ForEach(standardChoices) { Text($0.displayName).tag($0.id) }
+            }
+            Toggle("Deep mode", isOn: Binding(get: { core.settingsFile.value.deepMode }, set: { value in perform { try await core.setDeepMode(value) } }))
+            Text("Deep mode answers with \(ModelCatalog.deep.displayName) when it is downloaded and the Mac has enough free memory. Otherwise Rick uses the model above and says so.")
+                .font(.rickFootnote).foregroundStyle(Color.rickTextTertiary)
+            ForEach(ModelCatalog.all) { spec in row(spec) }
+            if let message = error {
+                Text(message).font(.rickCaption).foregroundStyle(Color.rickError).textSelection(.enabled)
+            }
+            Text("Models download only when you press Download, into ~/.rick/models, and run on this Mac. A model that is missing or cannot load falls back to the Apple on-device model, so Rick keeps working offline. Loaded models are released after \(core.settingsFile.value.modelIdleMinutes) idle minutes or when memory runs low. Edit context_tokens and model_idle_minutes in settings.json.")
+                .font(.rickFootnote).foregroundStyle(Color.rickTextTertiary)
+        }
+        .confirmationDialog("Delete this model?", isPresented: Binding(get: { pendingDelete != nil }, set: { if !$0 { pendingDelete = nil } })) {
+            if let spec = pendingDelete { Button("Delete \(spec.displayName)", role: .destructive) { perform { try await core.deleteModel(spec) }; pendingDelete = nil } }
+            Button("Cancel", role: .cancel) { pendingDelete = nil }
+        }
+    }
+
+    private func row(_ spec: ModelSpec) -> some View {
+        let status = core.status(of: spec)
+        return VStack(alignment: .leading, spacing: 6) {
+            HStack(alignment: .firstTextBaseline, spacing: 8) {
+                Text(spec.displayName).font(.rickCaption.weight(.semibold)).fixedSize(horizontal: false, vertical: true)
+                Spacer(minLength: 8)
+                Text(label(status)).font(.rickFootnote).foregroundStyle(color(status))
+            }
+            Text(details(spec)).font(.rickFootnote).foregroundStyle(Color.rickTextSecondary).fixedSize(horizontal: false, vertical: true)
+            if case .downloading(let fraction) = status { ProgressView(value: fraction) }
+            if let failure = core.models.failures[spec.id] {
+                Text(failure).font(.rickFootnote).foregroundStyle(Color.rickError).textSelection(.enabled).fixedSize(horizontal: false, vertical: true)
+            }
+            if spec.isDownloadable {
+                HStack {
+                    switch status {
+                    case .downloading: Button("Cancel") { core.models.cancel(spec) }
+                    case .ready, .loaded: Button("Delete…", role: .destructive) { pendingDelete = spec }
+                    default: Button(core.models.partialBytes(spec) > 0 ? "Resume download" : "Download") { core.models.download(spec) }
+                            .disabled(core.models.isBusy)
+                    }
+                    Spacer(minLength: 0)
+                }.font(.rickCaption)
+            }
+        }.padding(10).background(RoundedRectangle(cornerRadius: 10).fill(Color.rickSurface))
+    }
+
+    private func label(_ status: RickCore.ModelStatus) -> String {
+        switch status {
+        case .builtIn: "Built in"
+        case .notDownloaded: "Not downloaded"
+        case .downloading(let fraction): "Downloading \(fraction.formatted(.percent.precision(.fractionLength(0))))"
+        case .ready: "Ready"
+        case .loaded: "Loaded"
+        }
+    }
+
+    private func color(_ status: RickCore.ModelStatus) -> Color {
+        switch status {
+        case .ready, .loaded, .builtIn: .rickSuccess
+        case .downloading: .rickAccent
+        case .notDownloaded: .rickTextTertiary
+        }
+    }
+
+    private func details(_ spec: ModelSpec) -> String {
+        guard spec.isDownloadable else { return "No download. Ships with macOS and needs Apple Intelligence." }
+        let size = { (bytes: Int64) in bytes.formatted(.byteCount(style: .file)) }
+        let context = ModelCatalog.contextTokens(for: spec, override: core.settingsFile.value.contextTokens) ?? 0
+        let abilities = spec.capabilities.sorted { $0.rawValue < $1.rawValue }.map(\.title).joined(separator: ", ")
+        return "About \(size(spec.diskBytes)) download, \(size(spec.memoryBytes)) of memory, \(context.formatted()) token context. \(abilities)."
+    }
+
+    private func perform(_ operation: @escaping @MainActor () async throws -> Void) {
+        Task { do { try await operation(); error = nil } catch { self.error = error.localizedDescription } }
+    }
+}
+
+private extension ModelCapability {
+    var title: String {
+        switch self {
+        case .toolCalling: "Tools"
+        case .guidedGeneration: "Structured output"
+        case .reasoning: "Reasoning"
+        case .vision: "Images"
+        }
     }
 }
 

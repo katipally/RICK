@@ -19,6 +19,7 @@ public struct Usage: Sendable {
 public enum StopReason: Sendable, Equatable { case endTurn, maxTokens }
 public enum ModelStreamEvent: Sendable, Equatable {
     case textSnapshot(String)
+    case thinkingSnapshot(String)
     case toolStep(ToolStepEvent)
     case contextTrimmed
     case stop(StopReason)
@@ -37,9 +38,9 @@ public enum ChatError: Error, LocalizedError, Equatable {
     public var errorDescription: String? {
         switch self {
         case .unavailable(let reason), .invalidRequest(let reason), .declined(let reason): return reason
-        case .contextTooLarge: return "This message, its attachments, or your custom instructions exceed Apple’s local context window. Shorten them and try again."
-        case .systemFailure(let stage, let detail): return "Apple’s local model couldn’t \(stage). \(detail) Try again or start a new conversation."
-        case .imagesUnavailable: return "The Apple model currently installed on this Mac does not support image input. You can still chat and attach text files."
+        case .contextTooLarge: return "This message, its attachments, or your custom instructions exceed the local model’s context window. Shorten them and try again."
+        case .systemFailure(let stage, let detail): return "The local model couldn’t \(stage). \(detail) Try again or start a new conversation."
+        case .imagesUnavailable: return "The selected model does not support image input. You can still chat and attach text files."
         case .invalidImage: return "Rick couldn’t decode an attached image. Remove it and attach it again."
         }
     }

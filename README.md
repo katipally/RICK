@@ -1,6 +1,6 @@
 # Rick
 
-Rick is a native macOS 27+ notch chat app. Its only AI provider is Apple's on-device `SystemLanguageModel`, accessed directly through the Foundation Models framework. It has no cloud model adapter, API key field, provider account, or fallback to a hosted model.
+Rick is a native macOS 27+ notch chat app. All inference runs on this Mac through the Foundation Models framework: Apple's on-device `SystemLanguageModel`, or an open model (Qwen3.5) that runs on MLX behind the same `LanguageModel` interface. It has no cloud model adapter, API key field, provider account, or fallback to a hosted model.
 
 ## Requirements and launch
 
@@ -8,9 +8,9 @@ Open `dist/Rick.app`. Hover over or click the notch, or choose **Open Rick** fro
 
 On **external displays in native fullscreen**, the resting notch reduces to a neutral **48 × 6-point glass handle**. Compact mode requires both macOS's system fullscreen presentation flag and full-height window coverage of that display (including split fullscreen layouts); an ordinary overlapping or maximized desktop window is not enough. Built-in displays, including models without a physical notch, retain the normal notch. Normal open/close transitions keep the original fixed hosting window for unclipped animation. Only the external fullscreen handle shrinks the actual resting window, so content beside and below it remains interactive. Click the handle to open Rick, or hover for 0.65 seconds; Escape returns it to the compact state while fullscreen remains active. The handle itself receives clicks. Leaving fullscreen restores normal mode, including if Rick is expanded at the time. **Open Rick** in the menu bar also opens it on the display where the action was invoked. The app observes system presentation/Space changes and window bounds only, with a periodic recheck; it neither captures screen images nor moves other apps' windows. Rick cannot reserve a safe area inside another app's fullscreen content.
 
-Rick requires an Apple Intelligence compatible Mac, Apple Intelligence enabled in System Settings, and the on-device model ready. macOS 27 alone does not guarantee model availability. Rick checks availability at launch, before sending, and while the interface is open. Settings explains disabled, ineligible, downloading/preparing, and unknown availability states.
+Rick uses Apple's model when the Mac is Apple Intelligence compatible, Apple Intelligence is enabled, and the model is ready. macOS 27 alone does not guarantee that. Rick checks availability at launch, before sending, and while the interface is open, and Settings explains disabled, ineligible, downloading/preparing, and unknown states. A downloaded Qwen model works without Apple Intelligence.
 
-The Foundation Models framework first shipped in macOS 26. This app targets macOS 27 and uses the newer native image prompt, usage, context-size, and token-counting APIs. It uses the local `SystemLanguageModel`; Apple's Private Cloud Compute model is not enabled.
+The Foundation Models framework first shipped in macOS 26. This app targets macOS 27 and uses the newer `LanguageModel` protocol, native image prompts, usage, reasoning, context-size, and token-counting APIs. Apple's Private Cloud Compute model is not enabled.
 
 ## Chat and settings
 
@@ -18,11 +18,11 @@ The Foundation Models framework first shipped in macOS 26. This app targets macO
 - Streaming answers, Markdown, copy, stop, and retry. Apple's cumulative response snapshots replace the current answer instead of being appended twice.
 - Images and UTF-8 text/source files through the paperclip or drag and drop. Images use macOS 27's native multimodal attachments; no external vision service or OCR fallback is used. Images are resized to bound token use and latency. Image files may be up to 20 MB; text files up to 200 KB. PDF and other binary documents are not supported.
 - Local conversation history with a separate **New Chat** action, plus rename, delete, and continue. Retry replaces the previous assistant response in visible history. Instructions, user prompts, and assistant answers retain their distinct roles when rebuilding a local session.
-- Apple Intelligence availability and current context size, session timeout, local reply token budget, and custom instructions. No unsupported reasoning selector is shown.
+- Apple Intelligence availability and current context size, the **Models** section (below), session timeout, local reply token budget, and custom instructions. No reasoning selector is shown; a reasoning model thinks by default.
 - Local database: `~/.rick/data/rick.sqlite`. Upgrading removes legacy provider metadata and selection settings while preserving conversations. Rick no longer accesses Keychain.
 - Settings live in `~/.rick/settings.json` and MCP servers in `~/.rick/mcp.json` (see below). **Open ~/.rick in Finder** in Settings reveals the folder.
 
-Rick counts tokens using the on-device model's APIs and its reported context size. As a chat grows, the oldest turns are omitted from the next inference request, with a visible notice; the full transcript stays in History. An individual prompt, image, or instruction that cannot fit produces an actionable error. The requested reply budget is capped at half the reported context size. On macOS builds where Apple’s token-counting service rejects image prompts, Rick lets native generation enforce the context limit and retries with older turns removed only if the framework reports a context overflow before output begins. This stays on the same local model.
+Rick counts tokens with the selected model: Apple's token-counting API and reported context size for the system model, the model's own tokenizer and the configured context limit for MLX models (an attached image is counted as 1,024 tokens). As a chat grows, the oldest turns are omitted from the next inference request, with a visible notice; the full transcript stays in History. An individual prompt, image, or instruction that cannot fit produces an actionable error. The requested reply budget is capped at half the context size, and reasoning models get 2,048 extra tokens because thinking counts against the budget. On macOS builds where Apple’s token-counting service rejects image prompts, Rick lets native generation enforce the context limit. If the framework reports a context overflow before any text has streamed and before any tool has started, Rick drops the oldest turn and retries on the same model, with or without tools; once a tool has run it never retries, so actions are not replayed.
 
 Voice, memory graphs, scheduled tasks, and background agents are excluded. Experimental accessibility and visual desktop control are available as opt-ins (below). Inference and screenshot interpretation run locally. Markdown links remain normal links; externally hosted Markdown images can still be loaded by the renderer.
 
@@ -36,16 +36,30 @@ Everything Rick keeps on disk lives in `~/.rick`. Set `RICK_HOME` to use another
   mcp.json             {"mcpServers": {...}}, same shape as Claude Desktop and Claude Code
   skills/<name>/SKILL.md
   memory/              reserved
-  models/              reserved
+  models/<org>--<name>/  downloaded models (<org>--<name>.partial while a download is unfinished)
   logs/                rick.log (rotates to rick.log.1 past about 5 MB)
   data/rick.sqlite     conversations
 ```
 
-`settings.json` and `mcp.json` reload while Rick runs, including after an editor replaces the file. Missing keys use defaults and unknown keys are ignored. If an edit is not valid, Rick keeps the last good version, shows the error in Settings, and does not overwrite your file until it parses again. Per-device interface state (selected tab, chat height) stays in `UserDefaults`.
+`settings.json` keys for models: `model` (`apple` or `qwen3.5-4b`), `deep_mode` (true uses Qwen3.5 9B when memory allows), `context_tokens` (overrides the 16,384-token default for downloaded models), and `model_idle_minutes` (10 by default). `settings.json` and `mcp.json` reload while Rick runs, including after an editor replaces the file. Missing keys use defaults and unknown keys are ignored. If an edit is not valid, Rick keeps the last good version, shows the error in Settings, and does not overwrite your file until it parses again. Per-device interface state (selected tab, chat height) stays in `UserDefaults`.
 
 On first launch after upgrading, Rick copies `~/Library/Application Support/Rick/rick.sqlite` into `~/.rick/data` using SQLite's online backup (so the write-ahead log is included), then writes the old `setting` rows to `settings.json` and `mcp.json`. It runs only for files that do not exist yet, and only while the `setting` table exists: the new database drops that table right after the import, so deleting `settings.json` later resets to defaults. The old folder is left untouched; if the copy fails, Rick keeps using the old database (including its `setting` table) and logs why. Remove the old folder yourself once you are happy with the new one.
 
-## Computer use (experimental, Apple-only)
+## Local models
+
+| Model | Where | Download | Memory | Context | Abilities |
+| --- | --- | --- | --- | --- | --- |
+| Apple on-device model | macOS | none | system managed | reported by macOS | tools, structured output, images when supported |
+| Qwen3.5 4B (default) | `mlx-community/Qwen3.5-4B-4bit` | about 3.1 GB | about 4.5 GB | 16,384 | tools, structured output, reasoning, images |
+| Qwen3.5 9B (Deep) | `mlx-community/Qwen3.5-9B-4bit` | about 6.0 GB | about 7.5 GB | 16,384 | tools, structured output, reasoning, images |
+
+Settings → **Models** holds a model picker, the **Deep mode** switch, and one row per model with its state: not downloaded, downloading with a percentage, ready, or loaded. Nothing downloads until you press **Download**. Downloads run one at a time, resume after **Cancel** or a restart (`Resume download`), check free disk space first and fail with a clear message if there is not enough (a gigabyte of headroom is kept), and land in `~/.rick/models` only when complete. **Delete** removes a model and any partial files.
+
+At runtime Rick loads the selected model on first use and warms it when the notch panel opens, if it is already on disk. Only one MLX model is ever in memory. A model is released after the idle timeout, and when macOS reports memory pressure (once a reply in progress ends). Deep mode is memory gated: Qwen3.5 9B loads only when free plus reclaimable memory is at least its need plus a gigabyte, otherwise Rick uses Qwen3.5 4B and says so. If the selected model is not downloaded or fails to load, Rick answers with the Apple model and shows a short notice above the composer, with a **Download** button when the cause is a missing download. Rick therefore works on a cold start and offline. Models that reason stream their thinking into a collapsible **Thinking** section above the answer, which is saved with the reply. Reasoning text is not sent back to the model on later turns.
+
+The Qwen weights are community MLX conversions served from Hugging Face; the only network access Rick makes is the download you start. The `MLXLanguageModel` adapter and its executor come from [mlx-swift-lm](https://github.com/ml-explore/mlx-swift-lm) (pinned to 3.32.x) in the separate `RModels` target, so `RChat` has no MLX dependency.
+
+## Computer use (experimental)
 
 Rick remains a general chat assistant. Enable **Settings → Skills → computer-use**, then expand **Computer-use skill permissions** to configure it. Select it beside the composer, invoke it with **$computer-use**, or request a task in apps. Normal messages keep the regular chat model; enabling this skill alone never starts a desktop session. Manually grant Rick Accessibility when using app control. The setting defaults to off and persists locally.
 
@@ -61,7 +75,7 @@ An accepted accessibility action is not proof that the task succeeded. Rick is i
 
 Enable **Visual desktop tasks with Rick cursor** inside **Computer-use skill permissions**, then use **Request Screen Recording** and grant Rick Screen & System Audio Recording in System Settings. macOS may require restarting Rick. The installed Apple model must support native image input. Both computer-use switches default to off.
 
-Visual mode runs a separate local **observe → perceive → decide → act → capture** loop. It can open installed apps by bundle ID, list/select windows, see app-filtered screenshots, move/click/double-click/right-click, drag, scroll, type Unicode text without using the clipboard, send shortcuts, and wait for UI updates. Screenshots crop to the target app's visible windows for readability; the agent can request a full app-filtered display view for menu-bar navigation. Images are scaled to at most 1600 pixels on the longest edge. The app's menus and windows can contain sensitive information.
+Accessibility mode runs on the selected chat model. Visual mode needs Apple's model for screenshots and runs a separate local **observe → perceive → decide → act → capture** loop. It can open installed apps by bundle ID, list/select windows, see app-filtered screenshots, move/click/double-click/right-click, drag, scroll, type Unicode text without using the clipboard, send shortcuts, and wait for UI updates. Screenshots crop to the target app's visible windows for readability; the agent can request a full app-filtered display view for menu-bar navigation. Images are scaled to at most 1600 pixels on the longest edge. The app's menus and windows can contain sensitive information.
 
 Approve each app once per chat turn with **Allow app for this task**. Rick can then use that app for the requested task until the turn ends. An indigo pointer with white edging, click feedback, and a **Rick** badge shows action locations; a floating **Stop** panel identifies the app. This uses the shared foreground desktop: apps come forward and the system pointer may move too. It does not reproduce Codex's isolated macOS background control. Move your mouse, type, click Stop, use Chat Stop, or press **Control–Option–Escape** to take over after the first visual observation. User takeover ends that driver; automation must not steal focus back.
 
@@ -98,6 +112,12 @@ Automated checks cover chat/database behavior, local tool calling, screenshot co
 
 ```sh
 RICK_RUN_LOCAL_MODEL_TESTS=1 swift test --package-path Packages/RickKit
+```
+
+The MLX check loads a model that is already in `~/.rick/models` (or `RICK_HOME`) and never downloads one. Download Qwen3.5 4B from Settings first, then run:
+
+```sh
+RICK_RUN_MLX_TESTS=1 swift test --package-path Packages/RickKit --filter RealMLXModelTests
 ```
 
 Native event-delivery and complete agent-task checks use only the disposable app in `scripts/desktop-fixture.swift`. Prepare it, then run these separately so desktop tasks do not compete:

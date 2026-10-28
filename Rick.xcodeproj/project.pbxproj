@@ -13,7 +13,7 @@
 		1DB8E4E3DBEE1D6C9228E5C6 /* RHome in Frameworks */ = {isa = PBXBuildFile; productRef = D8E0F95B8515EAB9B29EEACF /* RHome */; };
 		4C5A8FDF41666593F56BA933 /* NotchSurface.swift in Sources */ = {isa = PBXBuildFile; fileRef = 8A60C7BFE7908152E74BCD68 /* NotchSurface.swift */; };
 		4E7DF8735A39CAA76E559239 /* NotchGlow.swift in Sources */ = {isa = PBXBuildFile; fileRef = 60F9F0EF291539E756A57FD5 /* NotchGlow.swift */; };
-		56DFF4B6DD52466904200385 /* RStore in Frameworks */ = {isa = PBXBuildFile; productRef = F04F97BF84C32E74EC047DCE /* RStore */; };
+		56DFF4B6DD52466904200385 /* RModels in Frameworks */ = {isa = PBXBuildFile; productRef = 73DF34F5B2FB27A19F054E37 /* RModels */; };
 		6D456D708C7E5E6E69D7939F /* NotchViewModel.swift in Sources */ = {isa = PBXBuildFile; fileRef = 67409B8EFEF5E4C86B877B74 /* NotchViewModel.swift */; };
 		7858A599B1571720A822CFD9 /* NotchTray.swift in Sources */ = {isa = PBXBuildFile; fileRef = DA5693752F60B4E7A3C1D050 /* NotchTray.swift */; };
 		7E7391CEA48182B8D5EC6AC3 /* NotchView.swift in Sources */ = {isa = PBXBuildFile; fileRef = A10E73A26E5AA7E6EA99814A /* NotchView.swift */; };
@@ -23,12 +23,13 @@
 		C2D987CAEAAE74816A637272 /* AttachmentLoader.swift in Sources */ = {isa = PBXBuildFile; fileRef = EF22B2EA58DA831B4A61D2F4 /* AttachmentLoader.swift */; };
 		C6F64EBFA000DE2E6416AB4D /* NotchVisibilityPolicy.swift in Sources */ = {isa = PBXBuildFile; fileRef = 9AE7DB2A3FE00FF5969A091C /* NotchVisibilityPolicy.swift */; };
 		C755AB06489667EA8BD69264 /* HomeView.swift in Sources */ = {isa = PBXBuildFile; fileRef = 64F6DE75BCA338373E1F75E5 /* HomeView.swift */; };
+		CFC5E1986D0FF0901AF7886E /* MarkdownUI in Frameworks */ = {isa = PBXBuildFile; productRef = DB8DAAC09E7903A635C231DB /* MarkdownUI */; };
 		CFFF6E0483A986531D39C4D9 /* NotchWindow.swift in Sources */ = {isa = PBXBuildFile; fileRef = F73E6BE3287FBD7AF0A8FEEF /* NotchWindow.swift */; };
 		D94DFB401BE9B4A376668135 /* RickCore.swift in Sources */ = {isa = PBXBuildFile; fileRef = EAB82045B25F6207F33309A2 /* RickCore.swift */; };
 		E0DDAE41FB7382766CCA39A1 /* Theme.swift in Sources */ = {isa = PBXBuildFile; fileRef = E05D8CC8D7941EA8A1D55FD4 /* Theme.swift */; };
 		E4B46F35DFE5A63786E865C5 /* RickApp.swift in Sources */ = {isa = PBXBuildFile; fileRef = 50A4A5B93CE6E663D6BBDFAE /* RickApp.swift */; };
 		FF52B61DDA04D6E39771036B /* NotchScreenManager.swift in Sources */ = {isa = PBXBuildFile; fileRef = 902BFFF86432490AE0E48B8A /* NotchScreenManager.swift */; };
-		FFF1EF38D4DFBA0AF98B1B7A /* MarkdownUI in Frameworks */ = {isa = PBXBuildFile; productRef = DB8DAAC09E7903A635C231DB /* MarkdownUI */; };
+		FFF1EF38D4DFBA0AF98B1B7A /* RStore in Frameworks */ = {isa = PBXBuildFile; productRef = F04F97BF84C32E74EC047DCE /* RStore */; };
 /* End PBXBuildFile section */
 
 /* Begin PBXFileReference section */
@@ -61,8 +62,9 @@
 			files = (
 				8D36325A7CD33393FC274DC9 /* RChat in Frameworks */,
 				1DB8E4E3DBEE1D6C9228E5C6 /* RHome in Frameworks */,
-				56DFF4B6DD52466904200385 /* RStore in Frameworks */,
-				FFF1EF38D4DFBA0AF98B1B7A /* MarkdownUI in Frameworks */,
+				56DFF4B6DD52466904200385 /* RModels in Frameworks */,
+				FFF1EF38D4DFBA0AF98B1B7A /* RStore in Frameworks */,
+				CFC5E1986D0FF0901AF7886E /* MarkdownUI in Frameworks */,
 			);
 			runOnlyForDeploymentPostprocessing = 0;
 		};
@@ -169,6 +171,7 @@
 			packageProductDependencies = (
 				25DA9A887BD61BED037C6CED /* RChat */,
 				D8E0F95B8515EAB9B29EEACF /* RHome */,
+				73DF34F5B2FB27A19F054E37 /* RModels */,
 				F04F97BF84C32E74EC047DCE /* RStore */,
 				DB8DAAC09E7903A635C231DB /* MarkdownUI */,
 			);
@@ -458,6 +461,10 @@
 		25DA9A887BD61BED037C6CED /* RChat */ = {
 			isa = XCSwiftPackageProductDependency;
 			productName = RChat;
+		};
+		73DF34F5B2FB27A19F054E37 /* RModels */ = {
+			isa = XCSwiftPackageProductDependency;
+			productName = RModels;
 		};
 		D8E0F95B8515EAB9B29EEACF /* RHome */ = {
 			isa = XCSwiftPackageProductDependency;

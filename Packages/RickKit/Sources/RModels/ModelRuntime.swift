@@ -1,0 +1,151 @@
+import Dispatch
+import Foundation
+import FoundationModels
+import MLXFoundationModels
+import RChat
+import RHome
+
+/// Owns the one loaded MLX model: loads it on demand, picks fallbacks, and releases it when idle or when memory runs short.
+public actor ModelRuntime {
+    public struct Activation: Sendable {
+        public let choice: ModelChoice
+        public let backend: LocalBackend
+    }
+
+    private let folders: ModelFolders
+    private let availableMemory: @Sendable () -> Int64
+    private let loadModel: @Sendable (ModelSpec, URL) async throws -> MLXBackend.Loaded
+    private var loaded: (id: String, model: MLXBackend.Loaded)?
+    private var failures: [String: String] = [:]
+    private var inUse = 0
+    private var idleLimit = Duration.seconds(600)
+    private var idleTask: Task<Void, Never>?
+    private var pressure: (any DispatchSourceMemoryPressure)?
+    private var releaseWhenIdle = false
+    private var busy = false
+    private var waiters: [CheckedContinuation<Void, Never>] = []
+
+    public init(folders: ModelFolders) { self.init(folders: folders, availableMemory: SystemMemory.availableBytes, load: MLXBackend.load) }
+
+    /// Tests swap the load step, which would otherwise start MLX and need the GPU library.
+    init(folders: ModelFolders, availableMemory: @escaping @Sendable () -> Int64, load: @escaping @Sendable (ModelSpec, URL) async throws -> MLXBackend.Loaded) {
+        self.folders = folders; self.availableMemory = availableMemory; loadModel = load
+    }
+
+    public var loadedModelID: String? { loaded?.id }
+
+    /// What would answer right now, without loading anything.
+    public func choice(for requested: ModelSpec) -> ModelChoice {
+        // A resident model is already counted out of free memory, and it is evicted before any other loads.
+        let resident = loaded.flatMap { ModelCatalog.spec(id: $0.id)?.memoryBytes } ?? 0
+        return ModelSelection.choose(requested: requested, isDownloaded: folders.isDownloaded, availableMemory: availableMemory() + resident, failures: failures)
+    }
+
+    /// Chooses the best usable model for `requested` and loads it. Pair with `finish()` once the reply ends.
+    /// Never downloads: a model that is not on disk falls back instead.
+    public func activate(requested: ModelSpec, contextTokens: Int?, idleMinutes: Int) async -> Activation {
+        await acquire()
+        defer { release() }
+        return await activateHoldingLock(requested: requested, contextTokens: contextTokens, idleMinutes: idleMinutes)
+    }
+
+    private func activateHoldingLock(requested: ModelSpec, contextTokens: Int?, idleMinutes: Int) async -> Activation {
+        inUse += 1
+        idleTask?.cancel()
+        idleLimit = .seconds(min(max(idleMinutes, 1), 10_080) * 60)
+        while true {
+            let choice = choice(for: requested)
+            guard let context = ModelCatalog.contextTokens(for: choice.spec, override: contextTokens), let directory = folders.directory(for: choice.spec) else {
+                return Activation(choice: choice, backend: .apple)
+            }
+            do {
+                if loaded?.id != choice.spec.id {
+                    await unloadNow()
+                    loaded = (choice.spec.id, try await loadModel(choice.spec, directory))
+                    armPressureSource()
+                }
+                return Activation(choice: choice, backend: loaded!.model.backend(contextSize: context))
+            } catch {
+                RickLog.error("Could not load \(choice.spec.displayName): \(error.localizedDescription)")
+                failures[choice.spec.id] = error.localizedDescription
+            }
+        }
+    }
+
+    /// Loads the model and compiles its GPU kernels ahead of the first message.
+    /// Does nothing when the model is already loaded or a reply is using the runtime, so it never evicts a model in use.
+    public func prewarm(requested: ModelSpec, contextTokens: Int?, idleMinutes: Int) async {
+        await acquire()
+        defer { release() }
+        guard inUse == 0, loaded?.id != choice(for: requested).spec.id else { return }
+        let activation = await activateHoldingLock(requested: requested, contextTokens: contextTokens, idleMinutes: idleMinutes)
+        if activation.choice.spec.isDownloadable { LanguageModelSession(model: activation.backend.model).prewarm() }
+        finish()
+    }
+
+    public func finish() {
+        inUse = max(inUse - 1, 0)
+        guard inUse == 0 else { return }
+        if releaseWhenIdle { Task { await unloadIfIdle() }; return }
+        idleTask?.cancel()
+        guard loaded != nil else { return }
+        let wait = idleLimit
+        idleTask = Task {
+            try? await Task.sleep(for: wait)
+            guard !Task.isCancelled else { return }
+            await unloadIfIdle()
+        }
+    }
+
+    public func clearFailures() { failures = [:] }
+
+    public func unload() async {
+        await acquire()
+        defer { release() }
+        await unloadNow()
+    }
+
+    public func unload(_ spec: ModelSpec) async {
+        if loaded?.id == spec.id { await unload() }
+    }
+
+    /// Re-checks `inUse` once the lock is held, so a reply that started in the meantime keeps its model.
+    private func unloadIfIdle() async {
+        await acquire()
+        defer { release() }
+        guard inUse == 0 else { return }
+        await unloadNow()
+    }
+
+    private func unloadNow() async {
+        idleTask?.cancel()
+        releaseWhenIdle = false
+        guard loaded != nil else { return }
+        loaded = nil
+        await MLXLanguageModel.evictAll()
+        RickLog.info("Released the local model")
+    }
+
+    /// A reply in flight keeps its weights until it ends, so an early release would free nothing.
+    private func handlePressure() async {
+        await acquire()
+        defer { release() }
+        if inUse > 0 { releaseWhenIdle = true } else { await unloadNow() }
+    }
+
+    private func armPressureSource() {
+        guard pressure == nil else { return }
+        let source = DispatchSource.makeMemoryPressureSource(eventMask: [.warning, .critical], queue: .global(qos: .utility))
+        source.setEventHandler { [weak self] in Task { await self?.handlePressure() } }
+        source.resume()
+        pressure = source
+    }
+
+    private func acquire() async {
+        if busy { await withCheckedContinuation { waiters.append($0) } } else { busy = true }
+    }
+
+    private func release() {
+        if waiters.isEmpty { busy = false } else { waiters.removeFirst().resume() }
+    }
+}

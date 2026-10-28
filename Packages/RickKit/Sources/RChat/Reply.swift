@@ -37,6 +37,8 @@ public enum ReplyEnd: Sendable, Equatable {
 /// lands after the step.
 public struct Reply: Sendable, Equatable {
     public private(set) var parts: [ReplyPart] = []
+    /// The model's reasoning, shown apart from the answer.
+    public private(set) var thinking = ""
     public private(set) var end: ReplyEnd?
     /// UTF-8 length of the newest snapshot, and the prefix of it that closed segments already hold.
     private var seen = 0
@@ -54,6 +56,7 @@ public struct Reply: Sendable, Equatable {
             switch block {
             case .text(let text) where !text.isEmpty: parts.append(.text(text))
             case .tool(let step): parts.append(.tool(step))
+            case .thinking(let text, _): thinking += text
             default: break
             }
         }
@@ -65,7 +68,8 @@ public struct Reply: Sendable, Equatable {
     }
 
     public var blocks: [ContentBlock] {
-        var blocks = parts.map { part -> ContentBlock in
+        var blocks: [ContentBlock] = thinking.isEmpty ? [] : [.thinking(thinking, signature: nil)]
+        blocks += parts.map { part -> ContentBlock in
             switch part {
             case .text(let text): .text(text)
             case .tool(let step): .tool(step)
@@ -82,6 +86,8 @@ public struct Reply: Sendable, Equatable {
         guard !live.isEmpty else { return }
         if case .text = parts.last { parts[parts.count - 1] = .text(live) } else { parts.append(.text(live)) }
     }
+
+    public mutating func apply(thinking snapshot: String) { thinking = snapshot }
 
     public mutating func apply(_ event: ToolStepEvent) {
         switch event {

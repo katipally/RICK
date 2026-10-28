@@ -22,7 +22,7 @@ private struct LocalProbeTool: Tool {
 /// Exercises the same adapter/tool injection as chat, without controlling any app.
 func checkAppleLocalToolCalling() async throws {
     let probe = ToolProbe()
-    let model = AppleFoundationModel(tools: [LocalProbeTool(probe: probe)])
+    let model = FoundationChatModel(tools: [LocalProbeTool(probe: probe)])
     var text = ""
     for try await event in model.stream(ModelRequest(
         system: "Use lookup_test_code to retrieve the code requested by the user. Report the returned code exactly.",

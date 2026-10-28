@@ -53,13 +53,13 @@ func checkComputerSkillSupportsNestedLocalInference() async throws {
     let tool = ComputerSkillTool(run: .init(), execute: { _ in
         await probe.call()
         var answer = ""
-        for try await event in AppleFoundationModel().stream(ModelRequest(messages: [.user("What is two plus two? Answer briefly.")], maxTokens: 128)) {
+        for try await event in FoundationChatModel().stream(ModelRequest(messages: [.user("What is two plus two? Answer briefly.")], maxTokens: 128)) {
             if case .textSnapshot(let text) = event { answer = text }
         }
         return "The fixture result is: " + answer
     })
     var answer = ""
-    for try await event in AppleFoundationModel(tools: [tool]).stream(ModelRequest(
+    for try await event in FoundationChatModel(tools: [tool]).stream(ModelRequest(
         system: "For this integration check, call computer_use for the user's fixture task, then report its result.",
         messages: [.user("Use computer_use to inspect the offline fixture app and report its result.")], maxTokens: 512)) {
         if case .textSnapshot(let text) = event { answer = text }
@@ -188,7 +188,7 @@ func checkNormalChatLeavesComputerSkillUnused() async throws {
     let probe = ComputerProbe()
     let tool = ComputerSkillTool(run: .init(), execute: { _ in await probe.call(); return "Unexpected desktop access" })
     var answer = ""
-    for try await event in AppleFoundationModel(tools: [tool]).stream(ModelRequest(
+    for try await event in FoundationChatModel(tools: [tool]).stream(ModelRequest(
         system: "Answer ordinary questions directly. Only use computer_use for an explicitly requested app task.",
         messages: [.user("What is two plus two? Answer briefly.")], maxTokens: 128)) {
         if case .textSnapshot(let text) = event { answer = text }
@@ -208,7 +208,7 @@ func checkNormalChatLeavesComputerSkillUnused() async throws {
         MCPCallTool(registry: registry, budget: budget, approve: { _ in true })]
     do {
         var answer = ""
-        for try await event in AppleFoundationModel(tools: tools).stream(ModelRequest(
+        for try await event in FoundationChatModel(tools: tools).stream(ModelRequest(
             system: "Use find_mcp_tools to discover fixture server tools. Then call its echo tool with value RICK-MCP-1982 using call_mcp_tool. Report the returned value.",
             messages: [.user("Use the fixture MCP echo tool with value RICK-MCP-1982 and tell me its result.")], maxTokens: 768)) {
             if case .textSnapshot(let text) = event { answer = text }

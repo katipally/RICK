@@ -18,7 +18,7 @@ targets:
       - path: App
     dependencies:
       - package: RickKit
-        products: [RChat, RHome, RStore]
+        products: [RChat, RHome, RModels, RStore]
       - package: MarkdownUI
         products: [MarkdownUI]
     settings:

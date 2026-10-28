@@ -19,8 +19,8 @@ protocol DesktopDeciding: Sendable {
 
 struct AppleDesktopDecider: DesktopDeciding {
     func decide(request: ModelRequest, observation: Prompt, history: [String], screenMetadata: String? = nil) async throws -> DesktopDecision {
-        guard AppleFoundationModel.status.isAvailable else { throw ChatError.unavailable(AppleFoundationModel.status.detail) }
-        guard AppleFoundationModel.supportsImages else { throw ChatError.imagesUnavailable }
+        guard AppleSystemModel.status.isAvailable else { throw ChatError.unavailable(AppleSystemModel.status.detail) }
+        guard AppleSystemModel.supportsImages else { throw ChatError.imagesUnavailable }
         let instructions = """
         You are Rick, a local Mac desktop assistant. Complete the user's requested task using one desktop action per decision.
         Choose action to execute an operation. Choose reply only to answer directly or when the task is visibly complete.

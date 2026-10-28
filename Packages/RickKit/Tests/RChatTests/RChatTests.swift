@@ -110,9 +110,9 @@ struct ScriptedModel: ChatModel {
 }
 
 @Test func replyBudgetFitsLocalContext() {
-    #expect(AppleFoundationModel.replyBudget(requested: 16384, contextSize: 4096) == 2048)
-    #expect(AppleFoundationModel.replyBudget(requested: 512, contextSize: 4096) == 512)
-    #expect(AppleFoundationModel.replyBudget(requested: -1, contextSize: 4096) == 128)
+    #expect(FoundationChatModel.replyBudget(requested: 16384, contextSize: 4096) == 2048)
+    #expect(FoundationChatModel.replyBudget(requested: 512, contextSize: 4096) == 512)
+    #expect(FoundationChatModel.replyBudget(requested: -1, contextSize: 4096) == 128)
 }
 
 @Test func unavailableStatesHaveActionableExplanations() {
@@ -125,9 +125,9 @@ struct ScriptedModel: ChatModel {
 }
 
 func checkAppleLocalGeneration() async throws {
-    #expect(AppleFoundationModel.status.isAvailable)
+    #expect(AppleSystemModel.status.isAvailable)
     var text = ""
-    for try await event in AppleFoundationModel().stream(ModelRequest(system: "Answer briefly.", messages: [.user("What is two plus two?")], maxTokens: 128)) {
+    for try await event in FoundationChatModel().stream(ModelRequest(system: "Answer briefly.", messages: [.user("What is two plus two?")], maxTokens: 128)) {
         if case .textSnapshot(let snapshot) = event { text = snapshot }
     }
     #expect(!text.isEmpty)

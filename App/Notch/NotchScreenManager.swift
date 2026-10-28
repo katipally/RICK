@@ -265,9 +265,10 @@ final class NotchScreenManager {
         let root = NotchView(vm: vm, core: core, chat: chat)
         window.contentView = NotchHostingView(rootView: root)
         vm.attach(window: window)
-        vm.onStateChange = { [weak self] in
+        vm.onStateChange = { [weak self, weak vm] in
             self?.updateMouseMonitors()
             self?.refreshNotchVisibility()
+            if vm?.state == .open { self?.core?.prewarmModel() }
         }
         return Panel(window: window, vm: vm)
     }
