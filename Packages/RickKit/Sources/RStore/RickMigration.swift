@@ -35,14 +35,13 @@ public enum RickMigration {
     }
 
     /// SQLite online backup includes WAL contents; the copy becomes visible only once complete.
+    /// The source is opened read-write because a read-only WAL connection cannot create a missing `-shm`; it is only read.
     private static func copyDatabase(from source: URL, to destination: URL) throws {
         let partial = destination.appendingPathExtension("partial")
         let fm = FileManager.default
         for suffix in ["", "-wal", "-shm"] { try? fm.removeItem(atPath: partial.path + suffix) }
         do {
-            var configuration = Configuration()
-            configuration.readonly = true
-            try DatabaseQueue(path: source.path, configuration: configuration).backup(to: DatabaseQueue(path: partial.path))
+            try DatabaseQueue(path: source.path).backup(to: DatabaseQueue(path: partial.path))
             try fm.moveItem(at: partial, to: destination)
         } catch {
             for suffix in ["", "-wal", "-shm"] { try? fm.removeItem(atPath: partial.path + suffix) }

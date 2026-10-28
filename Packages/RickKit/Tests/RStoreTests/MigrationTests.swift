@@ -81,6 +81,23 @@ private func mainFileMessageCount(of url: URL) throws -> Int {
     #expect(!FileManager.default.fileExists(atPath: home.database.appendingPathExtension("partial").path))
 }
 
+@Test func migrationCopiesCleanlyClosedWalDatabaseWithoutSidecars() async throws {
+    let root = FileManager.default.temporaryDirectory.appendingPathComponent("rick-migration-\(UUID().uuidString)", isDirectory: true)
+    defer { try? FileManager.default.removeItem(at: root) }
+    let legacy = try await makeLegacy(in: root)
+    try legacy.database.writer.close()
+    let oldFile = legacy.directory.appendingPathComponent(RickHome.databaseName)
+    try DatabaseQueue(path: oldFile.path).close()
+    for suffix in ["-wal", "-shm"] { try? FileManager.default.removeItem(atPath: oldFile.path + suffix) }
+    #expect(try mainFileMessageCount(of: oldFile) == 1)
+    let home = RickHome(root: root.appendingPathComponent("home", isDirectory: true))
+
+    let migrated = try await RickMigration.run(home: home, legacy: legacy.directory)
+    #expect(FileManager.default.fileExists(atPath: home.database.path))
+    #expect(try await migrated.reader.read { try MessageRecord.fetchOne($0)?.contentJson } == "from the wal")
+    #expect(try RickSettings.decode(Data(contentsOf: home.settings)).sessionGapMinutes == 60)
+}
+
 @Test func deletedSettingsFileResetsToDefaultsWithoutReimporting() async throws {
     let root = FileManager.default.temporaryDirectory.appendingPathComponent("rick-migration-\(UUID().uuidString)", isDirectory: true)
     defer { try? FileManager.default.removeItem(at: root) }
