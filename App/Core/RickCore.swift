@@ -27,6 +27,7 @@ final class RickCore {
     private(set) var modelChoice: ModelChoice
     private(set) var loadedModelID: String?
     private var dismissedBanner: String?
+    private var modelKeys = RickCore.modelKeys(of: RickSettings())
     private(set) var modelName = "Apple on-device model"
     private(set) var supportsImages = false
     private(set) var contextSize: Int?
@@ -54,7 +55,7 @@ final class RickCore {
         modelChoice = ModelSelection.choose(requested: ModelCatalog.standard, isDownloaded: models.folders.isDownloaded, availableMemory: SystemMemory.availableBytes())
         settingsFile.onChange = { [unowned self] settings in
             onSessionGapChange?(settings.sessionGapMinutes)
-            modelSelectionChanged()
+            if Self.modelKeys(of: settings) != modelKeys { modelSelectionChanged() }
         }
         models.onChange = { [unowned self] in modelSelectionChanged() }
         mcpFile.onChange = { [unowned self] _ in Task { await mcp.configure(mcpServers); await refreshDependencyStatus() } }
@@ -78,7 +79,12 @@ final class RickCore {
         }
     }
 
+    private static func modelKeys(of settings: RickSettings) -> (model: String, deepMode: Bool, contextTokens: Int?) {
+        (settings.model, settings.deepMode, settings.contextTokens)
+    }
+
     private func modelSelectionChanged() {
+        modelKeys = Self.modelKeys(of: settingsFile.value)
         dismissedBanner = nil
         Task { await runtime.clearFailures(); refreshModelStatus() }
     }
@@ -174,16 +180,18 @@ final class RickCore {
         guard imported.allSatisfy({ server in !mcpServers.contains(where: { $0.name == server.name }) }) else {
             throw ChatError.invalidRequest("A server with this name already exists. Remove it before adding a replacement.")
         }
-        try await saveMCPs(mcpServers + imported)
+        try await saveMCPs { $0 += imported }
     }
     func setMCPEnabled(_ name: String, _ enabled: Bool) async throws {
-        let next = mcpServers.map { server in var server = server; if server.name == name { server.enabled = enabled }; return server }
-        try await saveMCPs(next)
+        try await saveMCPs { servers in
+            for index in servers.indices where servers[index].name == name { servers[index].enabled = enabled }
+        }
     }
-    func removeMCP(_ name: String) async throws { try await saveMCPs(mcpServers.filter { $0.name != name }); mcpStatus.removeValue(forKey: name) }
-    private func saveMCPs(_ next: [MCPServerConfig]) async throws {
-        try mcpFile.update { $0 = next }
-        await mcp.configure(next)
+    func removeMCP(_ name: String) async throws { try await saveMCPs { $0.removeAll { $0.name == name } }; mcpStatus.removeValue(forKey: name) }
+    /// The change runs on the file's freshly reloaded value, so a hand edit made since the last read is kept.
+    private func saveMCPs(_ change: (inout [MCPServerConfig]) -> Void) async throws {
+        try mcpFile.update(change)
+        await mcp.configure(mcpServers)
         await refreshDependencyStatus()
     }
     func testMCP(_ name: String) async {
