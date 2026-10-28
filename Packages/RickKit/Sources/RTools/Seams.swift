@@ -39,8 +39,19 @@ public struct FetchedPage: Sendable, Equatable {
     }
 }
 
+/// A failure worth retrying: a timeout or a dropped connection, not a refusal.
+public struct TransientFetchError: Error, LocalizedError, Equatable {
+    public var message: String
+    public init(_ message: String) { self.message = message }
+    public var errorDescription: String? { message }
+}
+
 public protocol Fetching: Sendable {
-    func fetch(_ url: URL, maxBytes: Int) async throws -> FetchedPage
+    func fetch(_ request: URLRequest, maxBytes: Int) async throws -> FetchedPage
+}
+
+extension Fetching {
+    public func fetch(_ url: URL, maxBytes: Int) async throws -> FetchedPage { try await fetch(URLRequest(url: url), maxBytes: maxBytes) }
 }
 
 public protocol Pasteboarding: Sendable {

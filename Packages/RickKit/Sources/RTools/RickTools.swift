@@ -7,6 +7,7 @@ import RHome
 public struct ToolSystem: Sendable {
     public var process: any ProcessRunning = LiveProcessRunner()
     public var fetcher: any Fetching = LiveFetcher()
+    public var search = WebSearch()
     public var pasteboard: any Pasteboarding = LivePasteboard()
     public var workspace: any Workspacing = LiveWorkspace()
     public var notifier: any Notifying = LiveNotifier()
@@ -41,7 +42,7 @@ public enum RickTools {
             ContactsTool(gate: gate, store: system.contacts),
             FilesTool(gate: gate, paths: paths, process: system.process, workspace: system.workspace),
             ShellTool(gate: gate, paths: paths, process: system.process),
-            WebTool(gate: gate, fetcher: system.fetcher),
+            WebTool(gate: gate, fetcher: system.fetcher, searcher: system.search),
             ClipboardTool(gate: gate, pasteboard: system.pasteboard),
             NotifyTool(gate: gate, notifier: system.notifier),
             AppsTool(gate: gate, workspace: system.workspace, paths: paths, ownPID: system.ownPID),

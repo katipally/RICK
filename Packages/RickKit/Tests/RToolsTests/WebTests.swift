@@ -79,24 +79,51 @@ struct HTMLTextTests {
 
 struct SearchParsingTests {
     @Test func parsesTitlesLinksAndSnippetsSkippingAds() throws {
-        let results = try DuckDuckGo.parse(ddgHTML)
-        #expect(results == [
+        #expect(try DuckDuckGo.parse(ddgHTML).results == [
             SearchResult(title: "Swift Concurrency & Actors | Apple", url: "https://developer.apple.com/documentation/swift", snippet: "Write concurrent code \u{2014} with async/await."),
             SearchResult(title: "Swift.org Blog", url: "https://www.swift.org/blog/", snippet: ""),
             SearchResult(title: "Swift (programming language)", url: "https://en.wikipedia.org/wiki/Swift_(programming_language)", snippet: "General-purpose language by Apple.")
         ])
     }
 
-    @Test func aBotChallengeIsAClearError() {
-        let page = #"<div class="anomaly-modal__box"><form id="challenge-form"></form></div>"#
-        #expect(throws: ChatError.self) { try DuckDuckGo.parse(page) }
-        do { _ = try DuckDuckGo.parse(page) } catch { #expect(error.localizedDescription.contains("bot check")) }
+    @Test func aBotChallengeIsABlock() {
+        #expect(throws: SearchFailure.blocked) { try DuckDuckGo.parse(ddgChallenge) }
     }
 
     @Test func unknownMarkupFailsLoudlyAndNoResultsIsNotAnError() throws {
-        do { _ = try DuckDuckGo.parse("<html><body><div class='x'>Something else entirely</div></body></html>"); Issue.record("should throw") }
-        catch { #expect(error.localizedDescription.contains("format may have changed")) }
-        #expect(try DuckDuckGo.parse("<div class=\"no-results\">No results.</div>").isEmpty)
+        #expect(throws: SearchFailure.unreadable) { try DuckDuckGo.parse("<html><body><div class='x'>Something else entirely</div></body></html>") }
+        #expect(try DuckDuckGo.parse(ddgHTMLNoResults).results.isEmpty && DuckDuckGo.parse(ddgLiteNoResults).results.isEmpty)
+    }
+
+    @Test func parsesTheRealHTMLPage() throws {
+        let parsed = try DuckDuckGo.parse(ddgHTMLLive)
+        #expect(parsed.results.map(\.url) == [
+            "https://docs.swift.org/latest/documentation/the-swift-programming-language/concurrency/",
+            "https://developer.apple.com/documentation/swift/actor",
+            "https://www.hackingwithswift.com/quick-start/concurrency/what-is-an-actor-and-why-does-swift-have-them"
+        ])
+        #expect(parsed.results[0].title == "Concurrency - Documentation" && parsed.results[0].snippet.hasPrefix("You use actors and isolation"))
+        #expect(parsed.results.allSatisfy { !$0.snippet.isEmpty && !$0.snippet.contains("<") })
+        #expect(parsed.token?.hasPrefix("4-") == true)
+    }
+
+    @Test func parsesTheRealLitePage() throws {
+        let parsed = try DuckDuckGo.parse(ddgLiteLive)
+        #expect(parsed.results.count == 3 && parsed.results[1].title == "Actor | Apple Developer Documentation" && parsed.results[1].url == "https://developer.apple.com/documentation/swift/actor")
+        #expect(parsed.results.allSatisfy { !$0.snippet.isEmpty } && parsed.token != nil)
+    }
+
+    @Test func parsesWikipediaAndBuildsArticleLinks() throws {
+        let parsed = try Wikipedia.parse(wikipediaLive)
+        #expect(parsed.results.map(\.url) == ["https://en.wikipedia.org/wiki/Swift_(programming_language)", "https://en.wikipedia.org/wiki/List_of_C-family_programming_languages", "https://en.wikipedia.org/wiki/Mojo_(programming_language)"])
+        #expect(parsed.results[0].snippet.hasPrefix("Swift is a high-level") && !parsed.results[0].snippet.contains("<span"))
+        #expect(try Wikipedia.parse(#"{"query":{"search":[]}}"#).results.isEmpty)
+        #expect(throws: SearchFailure.unreadable) { try Wikipedia.parse(#"{"error":{"code":"x"}}"#) }
+        #expect(throws: SearchFailure.unreadable) { try Wikipedia.parse("<html>") }
+    }
+
+    @Test func formEncodingKeepsPlusAndAmpersandInsideTheQuery() {
+        #expect(SearchProvider.formEncoded([("q", "c++ & rust"), ("b", "")]) == "q=c%2B%2B%20%26%20rust&b=")
     }
 }
 
@@ -156,6 +183,7 @@ struct WebToolTests {
         h.fetcher.serve(ddgHTML)
         let result = try await h.webTool.call(arguments: .init(action: .search, query: "swift concurrency"))
         #expect(result == """
+        Results from DuckDuckGo, page 1:
         1. Swift Concurrency & Actors | Apple
            https://developer.apple.com/documentation/swift
            Write concurrent code \u{2014} with async/await.
@@ -165,8 +193,6 @@ struct WebToolTests {
            https://en.wikipedia.org/wiki/Swift_(programming_language)
            General-purpose language by Apple.
         """)
-        let url = try #require(h.fetcher.urls.first)
-        #expect(url.host() == "html.duckduckgo.com" && url.absoluteString.hasSuffix("q=swift%20concurrency") || url.absoluteString.hasSuffix("q=swift+concurrency"))
         #expect(try await h.webTool.call(arguments: .init(action: .search)).contains("query"))
     }
 
@@ -175,7 +201,8 @@ struct WebToolTests {
         defer { h.cleanUp() }
         #expect(try await h.webTool.call(arguments: .init(action: .search, query: "x")) == "No internet connection.")
         h.fetcher.serve("<html>layout changed</html>")
-        #expect(try await h.webTool.call(arguments: .init(action: .search, query: "x")).contains("format may have changed"))
+        let failure = try await h.webTool.call(arguments: .init(action: .search, query: "x"))
+        #expect(failure.contains("format may have changed") && !failure.contains("\n"))
         #expect(h.log.statuses == [.failed, .failed])
     }
 
