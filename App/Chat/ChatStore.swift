@@ -124,7 +124,7 @@ final class ChatStore {
         attachments = []
         task = Task { [weak self] in
             guard let self else { return }
-            defer { self.phase = .idle; self.task = nil; self.lastActivity = .now }
+            defer { self.core.approvals.cancelAll(); self.phase = .idle; self.task = nil; self.lastActivity = .now }
             var live: (id: String, index: Int)?
             var engine: ChatEngine?
             var reply = Reply()
@@ -265,7 +265,7 @@ final class ChatStore {
         }
     }
 
-    func interrupt() { task?.cancel() }
+    func interrupt() { task?.cancel(); core.approvals.cancelAll() }
     private func executeComputerSkill(goal: String, request: ModelRequest, trace: ToolTrace, backend: LocalBackend) async throws -> String {
         guard core.enabledSkills.contains(where: { $0.name == RickSkill.computer.name }) else { throw ChatError.invalidRequest("The computer-use skill is disabled.") }
         try Task.checkCancellation()

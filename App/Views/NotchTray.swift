@@ -2,12 +2,15 @@ import SwiftUI
 
 /// What the floating glass tray below the notch is showing. One slot, four
 /// contents: the Home composer, the "Back to latest" affordance while browsing
-/// history, the Stop control while the agent works, and "Continue" for an open
-/// History conversation.
+/// history, the Stop control while the agent works, the approval wait that
+/// replaces it while a card needs an answer, and "Continue" for an open History
+/// conversation.
 enum NotchTrayMode: Equatable {
     case hidden
     case composer
     case stop
+    /// A request is waiting on the user. Stop still works and counts as deny.
+    case awaitingApproval
     case continueChat
     /// Browsing up through the current session: the composer collapses into a
     /// "jump to newest" pill until the transcript is back at the bottom.
@@ -33,6 +36,7 @@ struct NotchTray: View {
             switch mode {
             case .composer: composer
             case .stop: stopPill
+            case .awaitingApproval: approvalPill
             case .continueChat:
                 actionPill(icon: "arrow.uturn.left", label: "Continue",
                            action: onContinue)
@@ -129,6 +133,42 @@ struct NotchTray: View {
                 stopDimmed = true
             }
         }
+    }
+
+    // MARK: - Awaiting approval
+
+    private var approvalPill: some View {
+        HStack(spacing: 2) {
+            Button(action: onBackToLatest) {
+                HStack(spacing: 6) {
+                    Image(systemName: "hand.raised.fill")
+                        .font(.system(size: 10, weight: .semibold))
+                        .foregroundStyle(Color.rickWarning)
+                    Text("Waiting for your approval")
+                        .font(.rickCaption.weight(.medium))
+                        .lineLimit(1)
+                }
+                .foregroundStyle(.primary)
+                .padding(.leading, 16).padding(.trailing, 8).padding(.vertical, 8)
+                .contentShape(Capsule())
+            }
+            .buttonStyle(.plain)
+            .pointerStyle(.link)
+            .accessibilityLabel("Waiting for your approval")
+            .accessibilityHint("Scrolls to the request")
+            Button { chat.interrupt() } label: {
+                Image(systemName: "stop.fill")
+                    .font(.system(size: 10, weight: .semibold))
+                    .foregroundStyle(.primary)
+                    .padding(.leading, 8).padding(.trailing, 14).padding(.vertical, 8)
+                    .contentShape(Capsule())
+            }
+            .buttonStyle(.plain)
+            .pointerStyle(.link)
+            .help("Stop and deny")
+            .accessibilityLabel("Stop and deny")
+        }
+        .trayGlass()
     }
 
     // MARK: - Action pills (Back to latest / Continue)

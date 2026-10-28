@@ -424,7 +424,7 @@ final class NotchScreenManager {
     /// mouse button (drag / text selection in progress).
     private func canAutoClose(_ panel: Panel, allowPressedButton: Bool = false) -> Bool {
         guard panel.vm.canAutoClose else { return false }
-        if chat?.phase == .responding { return false }
+        if chat?.phase == .responding || core?.approvals.current != nil { return false }
         // The pressed-button guard protects the HOVER path from closing mid-drag
         // or mid-text-selection. A deliberate click-away is itself a press, so
         // that path opts out — else it could never close (the bug: only the

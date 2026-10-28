@@ -14,6 +14,7 @@ final class RickCore {
     let mcpFile: ConfigFile<[MCPServerConfig]>
     let skillLibrary: SkillLibrary
     let approver: Approver
+    let approvals = InlineApprovalPresenter()
     let toolSystem: ToolSystem
     let models: ModelLibrary
     let runtime: ModelRuntime
@@ -45,7 +46,7 @@ final class RickCore {
         self.home = home
         let settings = ConfigFile(url: home.settings, fallback: RickSettings(), decode: RickSettings.decode, encode: { try $0.encoded() })
         settingsFile = settings
-        approver = Approver(settings: settings, presenter: AlertApprovalPresenter())
+        approver = Approver(settings: settings, presenter: approvals)
         toolSystem = .live(rickHome: home)
         mcpFile = ConfigFile(url: home.mcp, fallback: [], decode: MCPServerConfig.decodeFile, encode: MCPServerConfig.fileData)
         skillLibrary = SkillLibrary(directory: home.skills)

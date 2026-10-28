@@ -159,6 +159,11 @@ struct HomeView: View {
             setBrowsing(false)
             position.scrollTo(edge: .bottom)
         }
+        .onChange(of: chat.core.approvals.current?.id) { _, id in
+            guard id != nil else { return }
+            setBrowsing(false)
+            position.scrollTo(edge: .bottom)
+        }
     }
 
     /// Conversations before the live one, read-only context above it. Rows are laid out lazily and arrive a page at a time
@@ -187,11 +192,14 @@ struct HomeView: View {
 
     @ViewBuilder
     private func messageRows(_ messages: ArraySlice<DisplayMessage>) -> some View {
+        let latestID = chat.latestAssistant?.id
         ForEach(messages) { message in
             MessageRow(message: message,
                        onRetry: (message.role == .assistant && chat.canRetry
-                                 && message.id == chat.latestAssistant?.id)
-                           ? { chat.retryLast() } : nil)
+                                 && message.id == latestID)
+                           ? { chat.retryLast() } : nil,
+                       approvals: message.id == latestID ? chat.core.approvals : nil,
+                       approvalDetailHeight: max(72, viewportHeight * 0.4))
                 .fixedSize(horizontal: false, vertical: true)
                 .id(message.id)
         }
@@ -336,6 +344,9 @@ struct MessageRow: View {
     let message: DisplayMessage
     /// "Try again" — re-sends the exchange; only set on Home's last assistant row.
     var onRetry: (() -> Void)? = nil
+    /// Set on the live row only: the queue whose first request waits under the running step.
+    var approvals: InlineApprovalPresenter? = nil
+    var approvalDetailHeight: CGFloat = 120
 
     /// Reasoning timing, measured live from this row's stream (nil for restored
     /// history, where the elapsed time can't be reconstructed).
@@ -352,6 +363,21 @@ struct MessageRow: View {
         guard message.isStreaming else { return false }
         guard case .tool(let step) = message.reply.parts.last else { return message.reply.parts.isEmpty }
         return step.status != .running
+    }
+
+    private var waitingStepIndex: Int? {
+        message.reply.parts.lastIndex { if case .tool(let step) = $0 { step.status == .running } else { false } }
+    }
+
+    @ViewBuilder private var approvalCard: some View {
+        if message.isStreaming, let approvals, let pending = approvals.current {
+            ApprovalCard(request: pending.request, total: approvals.queue.count, isArmed: approvals.isArmed,
+                         detailHeight: approvalDetailHeight) { decision in
+                withAnimation(.snappy(duration: 0.2)) { approvals.decide(decision) }
+            }
+            .id(pending.id)
+            .transition(.opacity)
+        }
     }
 
     @ViewBuilder private var footer: some View {
@@ -401,7 +427,7 @@ struct MessageRow: View {
                 }
                 // Parts only ever append, so position is a stable identity: a text
                 // segment keeps its Markdown view from the first token to restore.
-                ForEach(Array(message.reply.parts.enumerated()), id: \.offset) { _, part in
+                ForEach(Array(message.reply.parts.enumerated()), id: \.offset) { index, part in
                     switch part {
                     case .text(let text):
                         Markdown(text)
@@ -415,8 +441,10 @@ struct MessageRow: View {
                             }
                     case .tool(let step):
                         ToolStepRow(step: step)
+                        if index == waitingStepIndex { approvalCard }
                     }
                 }
+                if waitingStepIndex == nil { approvalCard }
                 if showsThinkingDots { ThinkingDots() }
                 footer
             }
