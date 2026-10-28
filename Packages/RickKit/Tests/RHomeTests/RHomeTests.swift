@@ -25,8 +25,8 @@ private func settingsFile(_ home: RickHome) -> ConfigFile<RickSettings> {
     #expect(RickHome.resolved(environment: ["RICK_HOME": "~/elsewhere"]).root.path == NSHomeDirectory() + "/elsewhere")
 }
 
-@Test func settingsDecodeUsesDefaultsForMissingKeysAndIgnoresUnknownOnes() throws {
-    let partial = try RickSettings.decode(Data(#"{"session_gap_minutes": 5, "future_key": {"a": 1}}"#.utf8))
+@Test func settingsDecodeUsesDefaultsForMissingKeys() throws {
+    let partial = try RickSettings.decode(Data(#"{"session_gap_minutes": 5}"#.utf8))
     var expected = RickSettings()
     expected.sessionGapMinutes = 5
     #expect(partial == expected)
@@ -148,4 +148,28 @@ private func settingsFile(_ home: RickHome) -> ConfigFile<RickSettings> {
     let rewritten = String(decoding: try settings.encoded(), as: UTF8.self)
     #expect(!rewritten.contains("computer_use"))
     #expect(!rewritten.contains("visual"))
+}
+
+@MainActor @Test func unknownTopLevelKeysSurviveEditsFromTheApp() throws {
+    let home = tempHome()
+    defer { try? FileManager.default.removeItem(at: home.root) }
+    try home.prepare()
+    let hand = #"{"session_gap_minutes": 5, "context_tokens": 4096, "my_note": "keep me", "future": {"a": [1, 2.5, null], "b": true}, "deepMode": true, "computer_use_enabled": true}"#
+    try hand.write(to: home.settings, atomically: true, encoding: .utf8)
+    let file = settingsFile(home)
+    file.start()
+    try file.update { $0.sessionGapMinutes = 9; $0.contextTokens = nil }
+
+    let written = try #require(try JSONSerialization.jsonObject(with: Data(contentsOf: home.settings)) as? [String: Any])
+    #expect(written["my_note"] as? String == "keep me")
+    #expect((written["future"] as? [String: Any])?["b"] as? Bool == true)
+    #expect(((written["future"] as? [String: Any])?["a"] as? [Any])?.count == 3)
+    #expect(written["session_gap_minutes"] as? Int == 9)
+    // A known key cleared in the app stays cleared, a camelCase spelling is not kept beside its snake_case one,
+    // and a retired switch is dropped.
+    #expect(written["context_tokens"] == nil && written["deepMode"] == nil && written["computer_use_enabled"] == nil)
+    #expect(written["deep_mode"] as? Bool == true)
+
+    try file.update { $0.model = "apple" }
+    #expect((try JSONSerialization.jsonObject(with: Data(contentsOf: home.settings)) as? [String: Any])?["my_note"] as? String == "keep me")
 }
