@@ -49,7 +49,19 @@ public struct ModelFolders: Sendable {
     func staging(for spec: ModelSpec) -> URL? { spec.folderName.map { root.appendingPathComponent($0 + ".partial", isDirectory: true) } }
     public func isDownloaded(_ spec: ModelSpec) -> Bool {
         guard let directory = directory(for: spec) else { return true }
-        return FileManager.default.fileExists(atPath: directory.appendingPathComponent("config.json").path)
+        guard ModelLibrary.size(of: directory.appendingPathComponent("config.json")) > 0 else { return false }
+        let index = directory.appendingPathComponent("model.safetensors.index.json")
+        if FileManager.default.fileExists(atPath: index.path) {
+            struct WeightIndex: Decodable { let weight_map: [String: String] }
+            guard let data = try? Data(contentsOf: index), let manifest = try? JSONDecoder().decode(WeightIndex.self, from: data),
+                  !manifest.weight_map.isEmpty else { return false }
+            return Set(manifest.weight_map.values).allSatisfy {
+                ModelLibrary.isContained($0) && ModelLibrary.size(of: directory.appendingPathComponent($0)) > 0
+            }
+        }
+        return ((try? FileManager.default.contentsOfDirectory(atPath: directory.path)) ?? []).contains {
+            $0.hasSuffix(".safetensors") && ModelLibrary.size(of: directory.appendingPathComponent($0)) > 0
+        }
     }
 }
 
@@ -131,7 +143,17 @@ public final class ModelLibrary {
         guard let repo = spec.huggingFaceID, let staging = folders.staging(for: spec), let final = folders.directory(for: spec) else { return }
         let files = try await transport.listFiles(repo: repo)
         if let unsafe = files.first(where: { !Self.isContained($0.path) }) { throw ModelError.unsafePath(unsafe.path) }
-        let total = max(files.reduce(0) { $0 + $1.size }, 1)
+        guard files.contains(where: { $0.path == "config.json" }),
+              files.contains(where: { $0.path.hasSuffix(".safetensors") }),
+              Set(files.map(\.path)).count == files.count,
+              files.allSatisfy({ $0.size > 0 }) else { throw ModelError.incomplete("model file list") }
+        var sum: Int64 = 0
+        for file in files {
+            let (next, overflow) = sum.addingReportingOverflow(file.size)
+            guard !overflow, next <= Int64.max - Self.diskReserve else { throw ModelError.incomplete("model file sizes") }
+            sum = next
+        }
+        let total = sum
         let needed = total - partialBytes(spec) + Self.diskReserve
         try FileManager.default.createDirectory(at: folders.root, withIntermediateDirectories: true)
         if let free = freeBytes(folders.root), free < needed {
@@ -149,12 +171,20 @@ public final class ModelLibrary {
             let target = staging.appendingPathComponent(file.path)
             let part = target.appendingPathExtension("part")
             try FileManager.default.createDirectory(at: target.deletingLastPathComponent(), withIntermediateDirectories: true)
-            if Self.size(of: target) == file.size { finished += file.size; continue }
+            if Self.size(of: target) == file.size {
+                // A previous transfer may have completed before cancellation. Size alone
+                // cannot distinguish those bytes from a corrupt or replaced weight file.
+                if let expected = file.sha256, try await Self.sha256(of: target) != expected {
+                    try FileManager.default.removeItem(at: target)
+                } else { finished += file.size; continue }
+            }
             var resumed = Self.size(of: part)
             if resumed > file.size { try? FileManager.default.removeItem(at: part); resumed = 0 }
             let (offset, base) = (resumed, finished)
-            try await transport.fetch(repo: repo, file: file, offset: offset, into: part) { written in
-                report.yield(min(1, Double(base + offset + written) / Double(total)))
+            if offset < file.size {
+                try await transport.fetch(repo: repo, file: file, offset: offset, into: part) { written in
+                    report.yield(min(1, Double(base + offset + written) / Double(total)))
+                }
             }
             guard Self.size(of: part) == file.size else { throw ModelError.incomplete(file.path) }
             if let expected = file.sha256, try await Self.sha256(of: part) != expected {
@@ -165,7 +195,8 @@ public final class ModelLibrary {
             try FileManager.default.moveItem(at: part, to: target)
             finished += file.size
         }
-        try? FileManager.default.removeItem(at: final)
+        try Task.checkCancellation()
+        if FileManager.default.fileExists(atPath: final.path) { try FileManager.default.removeItem(at: final) }
         try FileManager.default.moveItem(at: staging, to: final)
     }
 

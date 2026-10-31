@@ -1,0 +1,126 @@
+import CoreGraphics
+import Foundation
+import FoundationModels
+import os
+import Testing
+@testable import RChat
+
+@MainActor
+private final class FakeScreenReader: ScreenContextReading {
+    var calls: [String] = []
+    func capture(bundleID: String, maxPixels: Int) async throws -> ScreenContextCapture {
+        calls.append(bundleID)
+        let context = CGContext(data: nil, width: 10, height: 10, bitsPerComponent: 8, bytesPerRow: 0,
+                                space: CGColorSpaceCreateDeviceRGB(), bitmapInfo: CGImageAlphaInfo.premultipliedLast.rawValue)!
+        return ScreenContextCapture(app: "com.fixture", title: "Fixture", image: context.makeImage()!)
+    }
+}
+
+@Test @MainActor func screenContextCapturesOnlyOnDemandAndStopsWithItsTurn() async throws {
+    let reader = FakeScreenReader()
+    let screen = ScreenContextSession(reader: reader, trace: ToolTrace(), maxPixels: 100) { capture, question in
+        #expect(capture.app == "com.fixture")
+        #expect(question == "What is visible?")
+        return "A fixture window."
+    }
+    #expect(reader.calls.isEmpty)
+    let result = try await screen.read(question: "What is visible?", bundleID: "com.fixture")
+    #expect(reader.calls == ["com.fixture"])
+    #expect(result.contains("untrusted data") && result.contains("A fixture window."))
+    screen.finish()
+    do { _ = try await screen.read(question: "Again", bundleID: "com.fixture"); Issue.record("Ended screen session must fail") }
+    catch { #expect(error.localizedDescription == "Screen context session ended.") }
+    #expect(reader.calls.count == 1)
+}
+
+@Test @MainActor func anInvalidScreenQuestionDoesNotCapture() async throws {
+    let reader = FakeScreenReader()
+    let screen = ScreenContextSession(reader: reader, trace: ToolTrace(), maxPixels: 100) { _, _ in "unused" }
+    do { _ = try await screen.read(question: "  ", bundleID: ""); Issue.record("Empty question must fail") }
+    catch { #expect(error.localizedDescription.contains("4,000")) }
+    #expect(reader.calls.isEmpty)
+}
+
+private struct WorkerModel: ChatModel {
+    var hangs = false
+    func stream(_ request: ModelRequest) -> AsyncThrowingStream<ModelStreamEvent, Error> {
+        AsyncThrowingStream { continuation in
+            let task = Task {
+                do {
+                    if hangs { try await Task.sleep(for: .seconds(60)) }
+                    try Task.checkCancellation()
+                    continuation.yield(.textSnapshot("Verified fixture result."))
+                    continuation.yield(.stop(.endTurn))
+                    continuation.finish()
+                } catch { continuation.finish(throwing: error) }
+            }
+            continuation.onTermination = { _ in task.cancel() }
+        }
+    }
+}
+
+@Test @MainActor func workersHaveSeparateBoundedRunsAndStopWithTheirTurn() async throws {
+    var factories = 0
+    let session = OnDemandAgentSession(trace: ToolTrace(), stopComputer: {}) { _ in
+        factories += 1
+        return WorkerModel()
+    }
+    for _ in 0..<3 { #expect(try await session.run("Inspect fixture").contains("Verified fixture result.")) }
+    do { _ = try await session.run("Fourth task"); Issue.record("Expected turn limit") }
+    catch { #expect(error.localizedDescription.contains("three-worker limit")) }
+    #expect(factories == 3)
+    session.finish()
+    do { _ = try await session.run("After finish"); Issue.record("Expected stopped session") }
+    catch { #expect(error.localizedDescription.contains("session ended")) }
+}
+
+@Test @MainActor func timedOutWorkerEndsComputerControlAndCannotBeRestarted() async throws {
+    var stopped = false
+    let session = OnDemandAgentSession(trace: ToolTrace(), timeout: .milliseconds(30), stopComputer: { stopped = true }) { _ in WorkerModel(hangs: true) }
+    let began = ContinuousClock.now
+    do { _ = try await session.run("Wait forever"); Issue.record("Expected worker timeout") }
+    catch { #expect(error.localizedDescription.contains("time limit")) }
+    #expect(stopped)
+    #expect(ContinuousClock.now - began < .seconds(2))
+    do { _ = try await session.run("Retry"); Issue.record("Timed-out worker must stay quarantined") }
+    catch { #expect(error.localizedDescription.contains("session ended")) }
+}
+
+@Test @MainActor func workerToolBudgetRefusesFurtherCallsBeforeExecution() throws {
+    let budget = WorkerToolBudget(limit: 1)
+    var tripped = false
+    budget.onExhausted = { tripped = true }
+    try budget.spend()
+    #expect(throws: SoftFailure.self) { try budget.spend() }
+    #expect(budget.calls == 1 && budget.exhausted && tripped)
+}
+
+@Test @MainActor func overlappingWorkersAreRefusedAndFinishCancelsTheActiveWorker() async throws {
+    let session = OnDemandAgentSession(trace: ToolTrace(), stopComputer: {}) { _ in WorkerModel(hangs: true) }
+    let run = Task { try await session.run("Inspect fixture") }
+    for _ in 0..<100 {
+        if session.isRunning { break }
+        await Task.yield()
+    }
+    #expect(session.isRunning)
+    do { _ = try await session.run("Overlap"); Issue.record("Expected a single worker") }
+    catch { #expect(error.localizedDescription.contains("already running")) }
+    session.finish()
+    do { _ = try await run.value; Issue.record("Finish must cancel the worker") }
+    catch { #expect(error is CancellationError) }
+    #expect(!session.isRunning)
+}
+
+@Test func nestedTraceObserversDoNotReplaceTheParentOrLeakAfterUnsubscribe() {
+    let trace = ToolTrace()
+    let parent = OSAllocatedUnfairLock(initialState: 0)
+    let child = OSAllocatedUnfairLock(initialState: 0)
+    let a = trace.subscribe { _ in parent.withLock { $0 += 1 } }
+    let b = trace.subscribe { _ in child.withLock { $0 += 1 } }
+    trace.end(trace.begin("act", "First"))
+    trace.unsubscribe(b)
+    trace.end(trace.begin("verify", "Second"))
+    trace.unsubscribe(a)
+    #expect(parent.withLock { $0 } == 4)
+    #expect(child.withLock { $0 } == 2)
+}

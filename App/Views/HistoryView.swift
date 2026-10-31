@@ -2,23 +2,29 @@ import RChat
 import RStore
 import SwiftUI
 
+/// History state that outlives the view, so a tab switch keeps the search, the open conversation and its place.
+/// `selected` is also what the tray reads to offer "Continue".
+@MainActor @Observable
+final class HistoryUIState {
+    var query = ""
+    var browser: HistoryBrowser?
+    var selected: SessionManager.SegmentSummary?
+    var detail: HistoryFeed?
+    var detailPosition = ScrollPosition(edge: .bottom)
+
+    func closeDetail() { selected = nil; detail = nil }
+}
+
 /// Full chat history: every past conversation (session segment) is one chat.
 /// The list pages in as it scrolls and searches message text; opening a conversation
 /// pages through its exchange with the same rows as the live transcript.
 struct HistoryView: View {
     let sessions: SessionManager
+    @Bindable var ui: HistoryUIState
     var onDelete: (String) -> Void = { _ in }
     /// "Continue this conversation" — reopens the segment in Home.
     var onContinue: ((String) -> Void)? = nil
     var onNewChat: () -> Void = {}
-    /// Mirrors which conversation (if any) is open in the detail view, so the
-    /// floating tray can host "Continue" below the notch's border.
-    @Binding var openSegmentID: String?
-    @State private var browser: HistoryBrowser?
-    @State private var query = ""
-    @State private var selected: SessionManager.SegmentSummary?
-    @State private var detail: HistoryFeed?
-    @State private var detailPosition = ScrollPosition(edge: .bottom)
     @State private var detailKeeper = PrependKeeper()
     /// The message a search result opened, scrolled into view once the page arrives.
     @State private var focusedMessageID: String?
@@ -42,37 +48,27 @@ struct HistoryView: View {
             .help("Start a new conversation (⌘N)")
 
             ZStack {
-                if let selected {
+                if let selected = ui.selected {
                     conversationDetail(selected)
-                        .transition(.asymmetric(
-                            insertion: .move(edge: .trailing).combined(with: .opacity),
-                            removal: .move(edge: .trailing).combined(with: .opacity)
-                        ))
+                        .transition(.opacity)
                 } else {
                     conversationList
-                        .transition(.asymmetric(
-                            insertion: .move(edge: .leading).combined(with: .opacity),
-                            removal: .move(edge: .leading).combined(with: .opacity)
-                        ))
+                        .transition(.opacity)
                 }
             }
         }
         .overlay(alignment: .bottom) {
-            if let error = operationError ?? browser?.failure ?? detail?.failure {
+            if let error = operationError ?? ui.browser?.failure ?? ui.detail?.failure {
                 Text(error).font(.rickCaption).foregroundStyle(Color.rickError).padding(8)
             }
         }
-        .animation(.snappy(duration: 0.3), value: selected?.id)
-        // Keep the tray's Continue slot in sync with the open conversation,
-        // including when the view is recreated after a tab switch.
-        .onChange(of: selected?.id) { _, id in openSegmentID = id }
-        .onAppear { openSegmentID = selected?.id }
-        .task(id: query) {
-            if !query.isEmpty { try? await Task.sleep(for: .milliseconds(250)) }
+        .rickAnimation(RickMotion.content, value: ui.selected?.id)
+        .task(id: ui.query) {
+            if !ui.query.isEmpty { try? await Task.sleep(for: .milliseconds(250)) }
             guard !Task.isCancelled else { return }
-            let browser = browser ?? HistoryBrowser(sessions: sessions)
-            self.browser = browser
-            await browser.show(query: query)
+            let browser = ui.browser ?? HistoryBrowser(sessions: sessions)
+            ui.browser = browser
+            await browser.show(query: ui.query)
         }
         .alert("Rename conversation", isPresented: Binding(
             get: { renaming != nil },
@@ -86,7 +82,7 @@ struct HistoryView: View {
                         do {
                             try await sessions.rename(segmentID: segment.id, title: title)
                             let trimmed = title.trimmingCharacters(in: .whitespacesAndNewlines)
-                            browser?.rename(segment.id, to: trimmed.isEmpty ? nil : trimmed)
+                            ui.browser?.rename(segment.id, to: trimmed.isEmpty ? nil : trimmed)
                         } catch { operationError = error.localizedDescription }
                     }
                 }
@@ -108,7 +104,7 @@ struct HistoryView: View {
                         do {
                             try await sessions.deleteSegment(segment.id)
                             onDelete(segment.id)
-                            browser?.remove(segment.id)
+                            ui.browser?.remove(segment.id)
                         } catch { operationError = error.localizedDescription }
                     }
                 }
@@ -129,12 +125,12 @@ struct HistoryView: View {
             Image(systemName: "magnifyingglass")
                 .font(.rickCaption)
                 .foregroundStyle(Color.rickTextTertiary)
-            TextField("Search conversations", text: $query)
+            TextField("Search conversations", text: $ui.query)
                 .textFieldStyle(.plain)
                 .font(.rickBody)
                 .foregroundStyle(Color.rickTextPrimary)
-            if !query.isEmpty {
-                Button { query = "" } label: {
+            if !ui.query.isEmpty {
+                Button { ui.query = "" } label: {
                     Image(systemName: "xmark.circle.fill")
                         .font(.rickCaption)
                         .foregroundStyle(Color.rickTextTertiary)
@@ -153,7 +149,7 @@ struct HistoryView: View {
     private var conversationList: some View {
         VStack(spacing: 12) {
             searchField
-            if let browser, browser.isLoaded {
+            if let browser = ui.browser, browser.isLoaded {
                 if browser.entries.isEmpty {
                     RickEmptyState(symbol: browser.isSearching ? "magnifyingglass" : "clock.arrow.circlepath",
                                    title: browser.isSearching ? "No matches" : "No conversations yet")
@@ -223,12 +219,11 @@ struct HistoryView: View {
 
     private func open(_ segment: SessionManager.SegmentSummary, focus hit: SessionManager.SearchHit? = nil) {
         let feed = HistoryFeed(sessions: sessions)
-        detail = feed
-        detailPosition = ScrollPosition(edge: .bottom)
+        ui.detail = feed
+        ui.detailPosition = ScrollPosition(edge: .bottom)
         detailKeeper = PrependKeeper()
         focusedMessageID = hit?.messageID
-        selected = segment
-        openSegmentID = segment.id
+        ui.selected = segment
         Task { await feed.reset(.segment(segment.id), focus: hit?.messageSeq) }
     }
 
@@ -238,8 +233,7 @@ struct HistoryView: View {
         VStack(spacing: 0) {
             HStack(spacing: 10) {
                 Button {
-                    selected = nil
-                    detail = nil
+                    ui.closeDetail()
                 } label: {
                     Image(systemName: "chevron.left")
                         .font(.system(size: 12, weight: .semibold))
@@ -269,7 +263,7 @@ struct HistoryView: View {
             }
             .padding(.bottom, 10)
 
-            if let detail, detail.isReady {
+            if let detail = ui.detail, detail.isReady {
                 if detail.items.isEmpty {
                     RickEmptyState(symbol: "bubble.left", title: "This conversation is empty")
                 } else {
@@ -277,7 +271,7 @@ struct HistoryView: View {
                         VStack(alignment: .leading, spacing: 0) {
                             HistoryRows(items: detail.items, showsDividers: false)
                                 .onGeometryChange(for: CGFloat.self) { $0.size.height } action: { height in
-                                    if let y = detailKeeper.rowsResized(to: height) { detailPosition.scrollTo(y: y) }
+                                    if let y = detailKeeper.rowsResized(to: height) { ui.detailPosition.scrollTo(y: y) }
                                 }
                             if detail.hasNewer {
                                 Color.clear.frame(height: 1).onAppear { detail.requestNewer() }
@@ -285,12 +279,12 @@ struct HistoryView: View {
                         }
                         .padding(.vertical, 6)
                     }
-                    .scrollPosition($detailPosition)
+                    .scrollPosition($ui.detailPosition)
                     .pagesAbove(detailKeeper, hasMore: detail.hasOlder) {
                         detail.requestOlder(beforeInsert: detailKeeper.willInsertAbove)
                     }
                     .task {
-                        if let focusedMessageID { detailPosition.scrollTo(id: focusedMessageID, anchor: .center) }
+                        if let focusedMessageID { ui.detailPosition.scrollTo(id: focusedMessageID, anchor: .center) }
                     }
                     .scrollIndicators(.hidden)
                     .mask {
@@ -397,7 +391,7 @@ private struct ConversationCard: View {
             Button("Delete", role: .destructive, action: delete)
         }
         .onHover { hovering in
-            withAnimation(.easeOut(duration: 0.15)) { isHovering = hovering }
+            withAnimation(RickMotion.micro) { isHovering = hovering }
         }
     }
 }

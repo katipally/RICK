@@ -211,6 +211,24 @@ func checkNormalChatLeavesComputerSkillUnused() async throws {
     #expect(await probe.calls == 0)
 }
 
+@Test @MainActor func malformedMCPArgumentsAreRecoverableBeforeApprovalOrDispatch() async throws {
+    let registry = MCPRegistry()
+    await registry.configure([stdioConfig()])
+    var approvals = 0
+    for invalid in ["not JSON", "[]", "null", #""{\"value\":\"text\"}""#, "```json\n{}\n```", String(repeating: " ", count: 8193)] {
+        let budget = MCPCallBudget()
+        for _ in 0..<15 { try await budget.consume() }
+        let tool = MCPCallTool(registry: registry, budget: budget, approve: { _ in approvals += 1; return true })
+        let result = try await tool.call(arguments: .init(server: "fixture", tool: "echo", argumentsJSON: invalid))
+        #expect(result.contains("validation_error") && result.contains("No approval or server request was sent"))
+        #expect(await registry.status(of: "fixture") == .configured)
+        do { _ = try await tool.call(arguments: .init(server: "fixture", tool: "echo", argumentsJSON: invalid)); Issue.record("Invalid attempts must consume the call budget") }
+        catch { #expect(error.localizedDescription.contains("limit")) }
+    }
+    #expect(approvals == 0)
+    await registry.closeAll()
+}
+
 @MainActor func checkLocalModelUsesMCPBridge() async throws {
     let root = try tempFolder()
     defer { try? FileManager.default.removeItem(at: root) }

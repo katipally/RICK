@@ -113,7 +113,7 @@ public struct MCPFindTool: Tool {
 @Generable public struct MCPCallArguments: Sendable {
     @Guide(description: "Exact enabled MCP server name") public var server: String
     @Guide(description: "Exact tool name from find_mcp_tools") public var tool: String
-    @Guide(description: "Arguments serialized as a JSON object. Include required schema properties AND the values requested by the user. Use {} only for tools with no input properties.") public var argumentsJSON: String
+    @Guide(description: "JSON object text, for example {\"value\":\"requested text\"}. No Markdown or extra quoting. Include required schema properties and user-requested values. Use {} only for tools with no inputs.") public var argumentsJSON: String
 }
 
 public struct MCPCallTool: Tool {
@@ -136,7 +136,9 @@ public struct MCPCallTool: Tool {
         guard arguments.argumentsJSON.utf8.count <= 8192,
               let data = arguments.argumentsJSON.data(using: .utf8),
               let value = try? JSONDecoder().decode(JSONValue.self, from: data), value.object != nil else {
-            throw ChatError.invalidRequest("MCP arguments must be a JSON object up to 8 KB.")
+            // Validation happens before discovery, approval or dispatch. Give the
+            // model a bounded correction opportunity without replaying any request.
+            return "MCP validation_error: argumentsJSON must contain a JSON object up to 8 KB, for example {\"value\":\"requested text\"}, without Markdown or extra quoting. No approval or server request was sent. Correct the arguments using the discovered schema and the user's original values."
         }
         return try await callMCP(registry: registry, approve: approve, server: arguments.server, tool: arguments.tool, arguments: value, display: arguments.argumentsJSON, results: results)
     }

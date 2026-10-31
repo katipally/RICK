@@ -50,15 +50,25 @@ extension ModelCapability {
 }
 
 enum MLXBackend {
-    /// Cost assumed for one attached image; the vision processor bounds its size.
+    /// Minimum reserve per image. Larger previews need more visual context.
     static let imageTokens = 1_024
+    static func imageTokenBudget(width: Int, height: Int) -> Int {
+        // Qwen's merged patches cover 28 x 28 pixels; include template overhead.
+        // This is a conservative fitting estimate, not a measured tokenizer count.
+        max(imageTokens, ((width + 27) / 28) * ((height + 27) / 28) + 256)
+    }
     /// Chat-template markup around each message.
     static let messageOverhead = 8
 
     struct Loaded: Sendable {
         let model: MLXLanguageModel
         let tokenCount: @Sendable ([Transcript.Entry], [any FoundationModels.Tool]) -> Int
-        func backend(contextSize: Int) -> LocalBackend { LocalBackend(model: model, contextSize: contextSize, tokenCount: tokenCount) }
+        func backend(contextSize: Int, spec: ModelSpec) -> LocalBackend {
+            LocalBackend(model: model, contextSize: contextSize,
+                generationOptions: GenerationOptions(samplingMode: .random(probabilityThreshold: 0.95),
+                    temperature: spec.temperature),
+                tokenCount: tokenCount)
+        }
     }
 
     /// Loads `spec` from `directory`. Throws when the files are missing or MLX cannot load them.
@@ -68,24 +78,28 @@ enum MLXBackend {
         _ = (VLMModelFactory.shared, LLMModelFactory.shared)
         let snapshot = LocalSnapshot(directory: directory, name: spec.displayName)
         let model = MLXLanguageModel(
-            configuration: ModelConfiguration(id: repo, extraEOSTokens: ["<|im_end|>"]),
+            configuration: ModelConfiguration(id: repo, extraEOSTokens: spec.extraEOSTokens),
             capabilities: spec.capabilities.map(\.foundation),
             weightsLocation: { _ in directory },
             load: { configuration, progress in
                 try await loadModelContainer(from: snapshot, using: TransformersTokenizerLoader(), configuration: configuration, progressHandler: progress)
             })
         let tokenizer = try await model.loadContainer().tokenizer
-        return Loaded(model: model) { entries, tools in tokenCount(entries, tools, tokenizer: tokenizer) }
+        let cache = TokenCountCache { tokenizer.encode(text: $0, addSpecialTokens: false).count }
+        return Loaded(model: model) { entries, tools in tokenCount(entries, tools, tokenizer: tokenizer, cache: cache) }
     }
 
-    static func tokenCount(_ entries: [Transcript.Entry], _ tools: [any FoundationModels.Tool], tokenizer: any MLXLMCommon.Tokenizer) -> Int {
-        func count(_ text: String) -> Int { tokenizer.encode(text: text, addSpecialTokens: false).count }
+    static func tokenCount(_ entries: [Transcript.Entry], _ tools: [any FoundationModels.Tool], tokenizer: any MLXLMCommon.Tokenizer, cache: TokenCountCache? = nil) -> Int {
+        func count(_ text: String) -> Int { cache?.count(text) ?? tokenizer.encode(text: text, addSpecialTokens: false).count }
         func count(_ segments: [Transcript.Segment]) -> Int {
             segments.reduce(0) { total, segment in
                 switch segment {
                 case .text(let text): total + count(text.content)
                 case .structure(let structure): total + count(structure.content.jsonString)
-                case .attachment: total + imageTokens
+                case .attachment(let attachment):
+                    if case .image(let image) = attachment.content {
+                        total + imageTokenBudget(width: image.cgImage.width, height: image.cgImage.height)
+                    } else { total + imageTokens }
                 @unknown default: total
                 }
             }

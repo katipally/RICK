@@ -95,17 +95,20 @@ public struct RickSkill: Identifiable, Sendable, Equatable {
 
 public actor SkillLibrary {
     public nonisolated let directory: URL
-    public init(directory: URL) { self.directory = directory }
+    private let builtins: [RickSkill]
+    public init(directory: URL, builtins: [RickSkill] = []) { self.directory = directory; self.builtins = builtins }
 
     public func list() throws -> [RickSkill] {
-        guard FileManager.default.fileExists(atPath: directory.path) else { return [] }
-        return try FileManager.default.contentsOfDirectory(at: directory, includingPropertiesForKeys: nil)
+        guard FileManager.default.fileExists(atPath: directory.path) else { return builtins }
+        let imported: [RickSkill] = try FileManager.default.contentsOfDirectory(at: directory, includingPropertiesForKeys: nil)
             .filter { !$0.lastPathComponent.hasPrefix(".") }
             .compactMap { url in
                 guard let data = try? safeRead(root: url, relativePath: "SKILL.md"),
                       let skill = try? RickSkill.parse(data, directory: url) else { return nil }
                 return skill
-            }.sorted { $0.name < $1.name }
+            }
+        // Built-in names are reserved; an imported definition cannot silently replace them.
+        return (builtins + imported.filter { item in !builtins.contains(where: { $0.name == item.name }) }).sorted { $0.name < $1.name }
     }
 
     public func issues() throws -> [String] {
@@ -122,6 +125,7 @@ public actor SkillLibrary {
     @discardableResult public func install(from source: URL) throws -> RickSkill {
         let root = (source.lastPathComponent == "SKILL.md" ? source.deletingLastPathComponent() : source).resolvingSymlinksInPath().standardizedFileURL
         let skill = try RickSkill.parse(safeRead(root: root, relativePath: "SKILL.md"))
+        guard !builtins.contains(where: { $0.name == skill.name }) else { throw ChatError.invalidRequest("This name belongs to a built-in skill. Choose another name for the import.") }
         let rootPath = try canonicalPath(root)
         let destination = directory.appendingPathComponent(skill.name, isDirectory: true)
         guard !FileManager.default.fileExists(atPath: destination.path) else { throw ChatError.invalidRequest("A skill named \(skill.name) is already installed. Remove it before importing a replacement.") }
@@ -163,6 +167,10 @@ public actor SkillLibrary {
     }
 
     public func read(name: String, relativePath: String = "SKILL.md") throws -> String {
+        if let builtin = builtins.first(where: { $0.name == name }) {
+            guard relativePath == "SKILL.md" else { throw ChatError.invalidRequest("This built-in skill has no text references.") }
+            return builtin.instructions
+        }
         guard let skill = try list().first(where: { $0.name == name }), let root = skill.directory else {
             throw ChatError.invalidRequest("Skill not found. Refresh the skills list.")
         }
@@ -192,7 +200,7 @@ public actor SkillLibrary {
     }
 }
 
-@Generable public struct SkillReadArguments {
+@Generable public struct SkillReadArguments: Sendable {
     @Guide(description: "Exact enabled skill name from the catalog") public var name: String
     @Guide(description: "Relative text reference path, or SKILL.md for instructions") public var path: String
 }

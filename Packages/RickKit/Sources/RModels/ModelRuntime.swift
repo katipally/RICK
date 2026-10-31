@@ -19,10 +19,12 @@ public actor ModelRuntime {
     private var loadingID: String?
     private var failures: [String: String] = [:]
     private var inUse = 0
+    private var waitingForIdle: CheckedContinuation<Void, Never>?
     private var idleLimit = Duration.seconds(600)
     private var idleTask: Task<Void, Never>?
     private var pressure: (any DispatchSourceMemoryPressure)?
     private var releaseWhenIdle = false
+    private var lastPressure: ContinuousClock.Instant?
     private var busy = false
     private var waiters: [CheckedContinuation<Void, Never>] = []
 
@@ -36,10 +38,10 @@ public actor ModelRuntime {
     public var loadedModelID: String? { loaded?.id }
 
     /// What would answer right now, without loading anything.
-    public func choice(for requested: ModelSpec) -> ModelChoice {
+    public func choice(for requested: ModelSpec, contextTokens: Int? = nil) -> ModelChoice {
         // A resident model, or one still loading, is already counted out of free memory, and it is evicted before any other loads.
         let resident = (loaded?.id ?? loadingID).flatMap { ModelCatalog.spec(id: $0)?.memoryBytes } ?? 0
-        return ModelSelection.choose(requested: requested, isDownloaded: folders.isDownloaded, availableMemory: availableMemory() + resident, failures: failures)
+        return ModelSelection.choose(requested: requested, isDownloaded: folders.isDownloaded, availableMemory: availableMemory() + resident, failures: failures, contextTokens: contextTokens)
     }
 
     /// Chooses the best usable model for `requested` and loads it. Pair with `finish()` once the reply ends.
@@ -51,11 +53,19 @@ public actor ModelRuntime {
     }
 
     private func activateHoldingLock(requested: ModelSpec, contextTokens: Int?, idleMinutes: Int) async -> Activation {
+        // Holding the load lock does not mean generation has ended. A second
+        // caller must not evict a model still answering for the first caller.
+        while inUse > 0, let resident = loaded, choice(for: requested, contextTokens: contextTokens).spec.id != resident.id {
+            await withCheckedContinuation { waitingForIdle = $0 }
+        }
         inUse += 1
         idleTask?.cancel()
         idleLimit = .seconds(min(max(idleMinutes, 1), 10_080) * 60)
+        if Task.isCancelled {
+            return Activation(choice: ModelChoice(spec: ModelCatalog.apple, requested: requested, problem: nil), backend: .apple)
+        }
         while true {
-            let choice = choice(for: requested)
+            let choice = choice(for: requested, contextTokens: contextTokens)
             guard let context = ModelCatalog.contextTokens(for: choice.spec, override: contextTokens), let directory = folders.directory(for: choice.spec) else {
                 return Activation(choice: choice, backend: .apple)
             }
@@ -67,7 +77,7 @@ public actor ModelRuntime {
                     loaded = (choice.spec.id, try await loadModel(choice.spec, directory))
                     armPressureSource()
                 }
-                return Activation(choice: choice, backend: loaded!.model.backend(contextSize: context))
+                return Activation(choice: choice, backend: loaded!.model.backend(contextSize: context, spec: choice.spec))
             } catch {
                 // Stop during a load says nothing about the model; the caller sees its own task is cancelled.
                 if error is CancellationError || Task.isCancelled {
@@ -80,11 +90,13 @@ public actor ModelRuntime {
     }
 
     /// Loads the model and compiles its GPU kernels ahead of the first message.
-    /// Does nothing when the model is already loaded or a reply is using the runtime, so it never evicts a model in use.
+    /// Does nothing when the model is already loaded, a reply is using the runtime, memory is short (`choice` falls back
+    /// to Apple's), or the system signalled memory pressure in the last ten minutes. It never evicts a model in use.
     public func prewarm(requested: ModelSpec, contextTokens: Int?, idleMinutes: Int) async {
         await acquire()
         defer { release() }
-        guard inUse == 0, loaded?.id != choice(for: requested).spec.id else { return }
+        let spec = choice(for: requested, contextTokens: contextTokens).spec
+        guard inUse == 0, spec.isDownloadable, loaded?.id != spec.id, lastPressure.map({ .now - $0 >= .seconds(600) }) ?? true else { return }
         let activation = await activateHoldingLock(requested: requested, contextTokens: contextTokens, idleMinutes: idleMinutes)
         if activation.choice.spec.isDownloadable { LanguageModelSession(model: activation.backend.model).prewarm() }
         finish()
@@ -93,6 +105,8 @@ public actor ModelRuntime {
     public func finish() {
         inUse = max(inUse - 1, 0)
         guard inUse == 0 else { return }
+        waitingForIdle?.resume()
+        waitingForIdle = nil
         if releaseWhenIdle { Task { await unloadIfIdle() }; return }
         idleTask?.cancel()
         guard loaded != nil else { return }
@@ -109,6 +123,7 @@ public actor ModelRuntime {
     public func unload() async {
         await acquire()
         defer { release() }
+        guard inUse == 0 else { releaseWhenIdle = true; return }
         await unloadNow()
     }
 
@@ -144,6 +159,7 @@ public actor ModelRuntime {
 
     /// A reply in flight keeps its weights until it ends, so an early release would free nothing.
     private func handlePressure() async {
+        lastPressure = .now
         await acquire()
         defer { release() }
         if inUse > 0 { releaseWhenIdle = true } else { await unloadNow() }

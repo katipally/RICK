@@ -14,6 +14,7 @@ private func temporaryFolders(downloaded: [ModelSpec]) throws -> (ModelFolders, 
         let folder = try #require(folders.directory(for: spec))
         try FileManager.default.createDirectory(at: folder, withIntermediateDirectories: true)
         try Data("{}".utf8).write(to: folder.appendingPathComponent("config.json"))
+        try Data([7]).write(to: folder.appendingPathComponent("model.safetensors"))
     }
     return (folders, root)
 }
@@ -79,7 +80,7 @@ private final class LoadLog: @unchecked Sendable {
 }
 
 @Test func onlyOneModelStaysLoadedAndRepeatUseReusesIt() async throws {
-    let (folders, root) = try temporaryFolders(downloaded: [ModelCatalog.standard, ModelCatalog.deep])
+    let (folders, root) = try temporaryFolders(downloaded: [ModelCatalog.standard, ModelCatalog.gemmaE4B])
     defer { try? FileManager.default.removeItem(at: root) }
     let log = LoadLog()
     let runtime = ModelRuntime(folders: folders, availableMemory: memory) { spec, _ in log.record(spec.id); return stubLoaded(spec) }
@@ -91,41 +92,41 @@ private final class LoadLog: @unchecked Sendable {
     await runtime.finish()
     #expect(log.loads == [ModelCatalog.standard.id])
 
-    let deep = await runtime.activate(requested: ModelCatalog.deep, contextTokens: nil, idleMinutes: 1)
+    let deep = await runtime.activate(requested: ModelCatalog.gemmaE4B, contextTokens: nil, idleMinutes: 1)
     await runtime.finish()
-    #expect(deep.choice.spec == ModelCatalog.deep && deep.backend.contextSize == 16_384)
-    #expect(await runtime.loadedModelID == ModelCatalog.deep.id)
-    #expect(log.loads == [ModelCatalog.standard.id, ModelCatalog.deep.id])
+    #expect(deep.choice.spec == ModelCatalog.gemmaE4B && deep.backend.contextSize == 16_384)
+    #expect(await runtime.loadedModelID == ModelCatalog.gemmaE4B.id)
+    #expect(log.loads == [ModelCatalog.standard.id, ModelCatalog.gemmaE4B.id])
 
     await runtime.unload(ModelCatalog.standard)
-    #expect(await runtime.loadedModelID == ModelCatalog.deep.id)
+    #expect(await runtime.loadedModelID == ModelCatalog.gemmaE4B.id)
     await runtime.unload()
     #expect(await runtime.loadedModelID == nil)
 }
 
 @Test func unloadingAModelMidReplyIsRefusedUntilTheReplyEnds() async throws {
-    let (folders, root) = try temporaryFolders(downloaded: [ModelCatalog.standard, ModelCatalog.deep])
+    let (folders, root) = try temporaryFolders(downloaded: [ModelCatalog.standard, ModelCatalog.gemmaE4B])
     defer { try? FileManager.default.removeItem(at: root) }
     let runtime = ModelRuntime(folders: folders, availableMemory: memory) { spec, _ in stubLoaded(spec) }
     _ = await runtime.activate(requested: ModelCatalog.standard, contextTokens: nil, idleMinutes: 1)
     #expect(await runtime.unload(ModelCatalog.standard) == false)
     #expect(await runtime.loadedModelID == ModelCatalog.standard.id)
-    #expect(await runtime.unload(ModelCatalog.deep))
+    #expect(await runtime.unload(ModelCatalog.gemmaE4B))
     await runtime.finish()
     #expect(await runtime.unload(ModelCatalog.standard))
     #expect(await runtime.loadedModelID == nil)
-    #expect(ModelError.inUse("Qwen").errorDescription?.contains("Qwen") == true)
+    #expect(ModelError.inUse("Gemma").errorDescription?.contains("Gemma") == true)
 }
 
-@Test func deepModelIsSkippedWhenMemoryIsShort() async throws {
-    let (folders, root) = try temporaryFolders(downloaded: [ModelCatalog.standard, ModelCatalog.deep])
+@Test func modelIsSkippedForAppleWhenMemoryIsShort() async throws {
+    let (folders, root) = try temporaryFolders(downloaded: [ModelCatalog.standard, ModelCatalog.gemmaE4B])
     defer { try? FileManager.default.removeItem(at: root) }
     let log = LoadLog()
-    let runtime = ModelRuntime(folders: folders, availableMemory: { 3_000_000_000 }) { spec, _ in log.record(spec.id); return stubLoaded(spec) }
-    let activation = await runtime.activate(requested: ModelCatalog.deep, contextTokens: nil, idleMinutes: 1)
+    let runtime = ModelRuntime(folders: folders, availableMemory: { 6_000_000_000 }) { spec, _ in log.record(spec.id); return stubLoaded(spec) }
+    let activation = await runtime.activate(requested: ModelCatalog.gemmaE4B, contextTokens: nil, idleMinutes: 1)
     await runtime.finish()
-    #expect(activation.choice.spec == ModelCatalog.standard && activation.choice.problem == .lowMemory)
-    #expect(log.loads == [ModelCatalog.standard.id])
+    #expect(activation.choice.spec == ModelCatalog.apple && activation.choice.problem == .lowMemory)
+    #expect(log.loads.isEmpty)
     await runtime.unload()
 }
 
@@ -133,9 +134,9 @@ private final class LoadLog: @unchecked Sendable {
     let root = FileManager.default.temporaryDirectory.appendingPathComponent("rick-runtime-\(UUID().uuidString)", isDirectory: true)
     let log = LoadLog()
     let runtime = ModelRuntime(folders: ModelFolders(root: root), availableMemory: memory) { spec, _ in log.record(spec.id); return stubLoaded(spec) }
-    let activation = await runtime.activate(requested: ModelCatalog.deep, contextTokens: nil, idleMinutes: 1)
+    let activation = await runtime.activate(requested: ModelCatalog.gemmaE4B, contextTokens: nil, idleMinutes: 1)
     await runtime.finish()
-    #expect(activation.choice.spec == ModelCatalog.apple && activation.choice.offeredDownload == ModelCatalog.deep)
+    #expect(activation.choice.spec == ModelCatalog.apple && activation.choice.offeredDownload == ModelCatalog.gemmaE4B)
     #expect(log.loads.isEmpty && !FileManager.default.fileExists(atPath: root.path))
 }
 
@@ -146,24 +147,24 @@ private final class Memory: @unchecked Sendable {
     var value: Int64 { get { lock.withLock { bytes } } set { lock.withLock { bytes = newValue } } }
 }
 
-@Test func loadedDeepModelIsNotDroppedForTheMemoryItOccupies() async throws {
-    let (folders, root) = try temporaryFolders(downloaded: [ModelCatalog.standard, ModelCatalog.deep])
+@Test func loadedModelIsNotDroppedForTheMemoryItOccupies() async throws {
+    let (folders, root) = try temporaryFolders(downloaded: [ModelCatalog.standard, ModelCatalog.gemmaE4B])
     defer { try? FileManager.default.removeItem(at: root) }
     let log = LoadLog()
     let free = Memory(16_000_000_000)
     let runtime = ModelRuntime(folders: folders, availableMemory: { free.value }) { spec, _ in log.record(spec.id); return stubLoaded(spec) }
-    _ = await runtime.activate(requested: ModelCatalog.deep, contextTokens: nil, idleMinutes: 1)
+    _ = await runtime.activate(requested: ModelCatalog.gemmaE4B, contextTokens: nil, idleMinutes: 1)
     await runtime.finish()
     free.value = 3_000_000_000
-    let again = await runtime.activate(requested: ModelCatalog.deep, contextTokens: nil, idleMinutes: 1)
+    let again = await runtime.activate(requested: ModelCatalog.gemmaE4B, contextTokens: nil, idleMinutes: 1)
     await runtime.finish()
-    #expect(again.choice.spec == ModelCatalog.deep && again.choice.problem == nil)
-    #expect(log.loads == [ModelCatalog.deep.id])
+    #expect(again.choice.spec == ModelCatalog.gemmaE4B && again.choice.problem == nil)
+    #expect(log.loads == [ModelCatalog.gemmaE4B.id])
     await runtime.unload()
 }
 
 @Test func choiceDuringALoadCountsTheLoadingModelAsResident() async throws {
-    let (folders, root) = try temporaryFolders(downloaded: [ModelCatalog.standard, ModelCatalog.deep])
+    let (folders, root) = try temporaryFolders(downloaded: [ModelCatalog.standard, ModelCatalog.gemmaE4B])
     defer { try? FileManager.default.removeItem(at: root) }
     let free = Memory(16_000_000_000)
     let loading = LoadLog()
@@ -174,25 +175,25 @@ private final class Memory: @unchecked Sendable {
         try await Task.sleep(for: .milliseconds(200))
         return stubLoaded(spec)
     }
-    let activation = Task { await runtime.activate(requested: ModelCatalog.deep, contextTokens: nil, idleMinutes: 1) }
+    let activation = Task { await runtime.activate(requested: ModelCatalog.gemmaE4B, contextTokens: nil, idleMinutes: 1) }
     while loading.loads.isEmpty { await Task.yield() }
-    let midLoad = await runtime.choice(for: ModelCatalog.deep)
-    #expect(midLoad.spec == ModelCatalog.deep && midLoad.problem == nil)
+    let midLoad = await runtime.choice(for: ModelCatalog.gemmaE4B)
+    #expect(midLoad.spec == ModelCatalog.gemmaE4B && midLoad.problem == nil)
     let done = await activation.value
     await runtime.finish()
-    #expect(done.choice.spec == ModelCatalog.deep && done.choice.problem == nil)
-    #expect(await runtime.choice(for: ModelCatalog.deep).problem == nil)
+    #expect(done.choice.spec == ModelCatalog.gemmaE4B && done.choice.problem == nil)
+    #expect(await runtime.choice(for: ModelCatalog.gemmaE4B).problem == nil)
     await runtime.unload()
-    #expect(await runtime.choice(for: ModelCatalog.deep).problem == .lowMemory)
+    #expect(await runtime.choice(for: ModelCatalog.gemmaE4B).problem == .lowMemory)
 }
 
 @Test func prewarmNeverEvictsAModelInUseAndSkipsOneAlreadyLoaded() async throws {
-    let (folders, root) = try temporaryFolders(downloaded: [ModelCatalog.standard, ModelCatalog.deep])
+    let (folders, root) = try temporaryFolders(downloaded: [ModelCatalog.standard, ModelCatalog.gemmaE4B])
     defer { try? FileManager.default.removeItem(at: root) }
     let log = LoadLog()
     let runtime = ModelRuntime(folders: folders, availableMemory: memory) { spec, _ in log.record(spec.id); return stubLoaded(spec) }
     _ = await runtime.activate(requested: ModelCatalog.standard, contextTokens: nil, idleMinutes: 1)
-    await runtime.prewarm(requested: ModelCatalog.deep, contextTokens: nil, idleMinutes: 1)
+    await runtime.prewarm(requested: ModelCatalog.gemmaE4B, contextTokens: nil, idleMinutes: 1)
     #expect(await runtime.loadedModelID == ModelCatalog.standard.id && log.loads == [ModelCatalog.standard.id])
     await runtime.finish()
     await runtime.prewarm(requested: ModelCatalog.standard, contextTokens: nil, idleMinutes: 1)
@@ -207,5 +208,71 @@ private final class Memory: @unchecked Sendable {
     let activation = await runtime.activate(requested: ModelCatalog.standard, contextTokens: nil, idleMinutes: Int.max)
     await runtime.finish()
     #expect(activation.choice.spec == ModelCatalog.standard)
+    await runtime.unload()
+}
+
+@Test func switchingModelsWaitsForTheActiveReply() async throws {
+    let (folders, root) = try temporaryFolders(downloaded: [ModelCatalog.standard, ModelCatalog.gemmaE4B])
+    defer { try? FileManager.default.removeItem(at: root) }
+    let log = LoadLog()
+    let runtime = ModelRuntime(folders: folders, availableMemory: memory) { spec, _ in
+        log.record(spec.id)
+        return stubLoaded(spec)
+    }
+    _ = await runtime.activate(requested: ModelCatalog.standard, contextTokens: nil, idleMinutes: 1)
+    let next = Task { await runtime.activate(requested: ModelCatalog.gemmaE4B, contextTokens: nil, idleMinutes: 1) }
+    try await Task.sleep(for: .milliseconds(50))
+    #expect(await runtime.loadedModelID == ModelCatalog.standard.id)
+    #expect(log.loads == [ModelCatalog.standard.id])
+    await runtime.finish()
+    let activation = await next.value
+    #expect(activation.choice.spec == ModelCatalog.gemmaE4B)
+    await runtime.finish()
+    await runtime.unload()
+}
+
+@Test func globalUnloadDefersUntilTheActiveReplyEnds() async throws {
+    let (folders, root) = try temporaryFolders(downloaded: [ModelCatalog.standard])
+    defer { try? FileManager.default.removeItem(at: root) }
+    let runtime = ModelRuntime(folders: folders, availableMemory: memory) { spec, _ in stubLoaded(spec) }
+    _ = await runtime.activate(requested: ModelCatalog.standard, contextTokens: nil, idleMinutes: 1)
+    await runtime.unload()
+    #expect(await runtime.loadedModelID == ModelCatalog.standard.id)
+    await runtime.finish()
+    // Explicitly await the deferred unload's lock so this check has no timing dependency.
+    await runtime.unload()
+    #expect(await runtime.loadedModelID == nil)
+}
+
+@Test func samplingDefaultsFollowTheActivatedModel() async throws {
+    let specs = [ModelCatalog.standard, ModelCatalog.gemmaE2B, ModelCatalog.gemmaE4B]
+    let (folders, root) = try temporaryFolders(downloaded: specs)
+    defer { try? FileManager.default.removeItem(at: root) }
+    let runtime = ModelRuntime(folders: folders, availableMemory: memory) { spec, _ in stubLoaded(spec) }
+    for spec in specs {
+        let activation = await runtime.activate(requested: spec, contextTokens: nil, idleMinutes: 1)
+        #expect(activation.choice.spec == spec)
+        #expect(activation.backend.generationOptions.temperature == spec.temperature)
+        #expect(activation.backend.generationOptions.samplingMode == .random(probabilityThreshold: 0.95))
+        await runtime.finish()
+    }
+    await runtime.unload()
+}
+
+@Test func oversizedContextFallsBackBeforeLoadingWeights() async throws {
+    let (folders, root) = try temporaryFolders(downloaded: [ModelCatalog.standard])
+    defer { try? FileManager.default.removeItem(at: root) }
+    let log = LoadLog()
+    let runtime = ModelRuntime(folders: folders, availableMemory: { 6_000_000_000 }) { spec, _ in
+        log.record(spec.id)
+        return stubLoaded(spec)
+    }
+    let large = await runtime.activate(requested: ModelCatalog.standard, contextTokens: 65_536, idleMinutes: 1)
+    #expect(large.choice.spec == ModelCatalog.apple && large.choice.problem == .lowMemory)
+    #expect(log.loads.isEmpty)
+    await runtime.finish()
+    let normal = await runtime.activate(requested: ModelCatalog.standard, contextTokens: nil, idleMinutes: 1)
+    #expect(normal.choice.spec == ModelCatalog.standard && normal.choice.problem == nil)
+    await runtime.finish()
     await runtime.unload()
 }

@@ -71,19 +71,34 @@ public actor SessionManager {
     /// History"): the current segment closes, the old one becomes active again,
     /// and future sends append to it.
     public func resumeSegment(_ id: String, now: Date = .now) async throws {
-        if let segmentID, segmentID != id {
-            try await closeSegment(segmentID, reason: .idle, at: now)
-        }
-        _ = try await database.writer.write { db in
+        _ = try await resumeConversation(id, now: now)
+    }
+
+    /// Validate, close the current conversation, reopen the destination and read
+    /// its active messages in one transaction. A missing chat or read failure
+    /// leaves the existing live conversation untouched.
+    public func resumeConversation(_ id: String, now: Date = .now) async throws -> [StoredMessage] {
+        let previousID = segmentID
+        let stored = try await database.writer.write { db -> [StoredMessage] in
             guard var segment = try Segment.fetchOne(db, key: id) else {
                 throw ChatError.invalidRequest("This conversation no longer exists.")
+            }
+            if let previousID, previousID != id, var previous = try Segment.fetchOne(db, key: previousID) {
+                previous.endedAt = now
+                previous.closeReason = Segment.CloseReason.idle.rawValue
+                try previous.update(db)
             }
             segment.endedAt = nil
             segment.closeReason = nil
             try segment.update(db)
+            return try MessageRecord.filter(Column("segment_id") == id)
+                .filter(Column("active") == true)
+                .order(Column("seq"))
+                .fetchAll(db).map(Self.stored)
         }
         segmentID = id
         lastActivity = now
+        return stored
     }
 
     /// Best-effort close of the live segment on app termination.

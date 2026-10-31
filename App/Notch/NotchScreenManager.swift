@@ -116,13 +116,13 @@ final class NotchScreenManager {
         // real pointer position is the authoritative close signal. Throttle
         // before the actor hop — this fires for every pointer move on screen.
         let throttle = PointerThrottle()
-        if let global = NSEvent.addGlobalMonitorForEvents(matching: .mouseMoved, handler: { [weak self] _ in
+        if let global = NSEvent.addGlobalMonitorForEvents(matching: .mouseMoved, handler: { @Sendable [weak self] _ in
             guard throttle.shouldFire() else { return }
             Task { @MainActor in self?.pointerMoved() }
         }) {
             mouseMonitors.append(global)
         }
-        if let local = NSEvent.addLocalMonitorForEvents(matching: .mouseMoved, handler: { [weak self] event in
+        if let local = NSEvent.addLocalMonitorForEvents(matching: .mouseMoved, handler: { @Sendable [weak self] event in
             // Hop off the handler stack: closing the last panel removes these
             // monitors synchronously, and removing a monitor from inside its own
             // handler is unsafe.
@@ -135,7 +135,7 @@ final class NotchScreenManager {
         // arrives as a GLOBAL mouseDown (clicks inside the panel are local and
         // never reach this). Closes the panel immediately — the deliberate
         // counterpart to the long mouse-leave grace.
-        if let clicks = NSEvent.addGlobalMonitorForEvents(matching: [.leftMouseDown, .rightMouseDown], handler: { [weak self] _ in
+        if let clicks = NSEvent.addGlobalMonitorForEvents(matching: [.leftMouseDown, .rightMouseDown], handler: { @Sendable [weak self] _ in
             Task { @MainActor in self?.pointerClickedOutside() }
         }) {
             mouseMonitors.append(clicks)
@@ -154,7 +154,7 @@ final class NotchScreenManager {
                 .insetBy(dx: -8, dy: -8)
             guard !zone.contains(pointer), canAutoClose(panel, allowPressedButton: true) else { continue }
             outsideSince[id] = nil
-            withAnimation(NotchAnimation.close) { panel.vm.close() }
+            panel.vm.close()
         }
     }
 
@@ -170,26 +170,22 @@ final class NotchScreenManager {
     /// hand the keyboard to whichever panel is open (composer typing) — releasing
     /// it back to the user's app when all panels close.
     private func updateMouseMonitors() {
-        if panels.values.contains(where: { $0.vm.state == .open || $0.vm.holdOpen }) {
+        if panels.values.contains(where: { $0.vm.state == .open }) {
             installMouseMonitors()
         } else {
             removeMouseMonitors()
         }
         for panel in panels.values {
-            panel.window.keyboardCaptureAllowed = (panel.vm.state == .open || panel.vm.holdOpen)
+            panel.window.keyboardCaptureAllowed = panel.vm.state == .open
         }
     }
 
     func openChat() {
-        let panel = preferredPanel
-        panel?.vm.selectedTab = .home
-        panel?.vm.open()
+        preferredPanel?.vm.open(on: .home)
     }
 
     func openSettings() {
-        let panel = preferredPanel
-        panel?.vm.selectedTab = .settings
-        panel?.vm.open()
+        preferredPanel?.vm.open(on: .settings)
     }
 
     func stop() {
@@ -260,7 +256,10 @@ final class NotchScreenManager {
             defer: false
         )
         let root = NotchView(vm: vm, core: core, chat: chat)
-        window.contentView = NotchHostingView(rootView: root)
+        let hosting = NotchHostingView(rootView: root)
+        // The view model owns the window frame; SwiftUI min/max sizes would clamp setFrame to the previous render.
+        hosting.sizingOptions = []
+        window.contentView = hosting
         vm.attach(window: window)
         vm.onStateChange = { [weak self, weak vm] in
             self?.updateMouseMonitors()
@@ -363,7 +362,7 @@ final class NotchScreenManager {
 
             if now.timeIntervalSince(since) >= Self.outsideGrace, canAutoClose(panel) {
                 outsideSince[id] = nil
-                withAnimation(NotchAnimation.close) { panel.vm.close() }
+                panel.vm.close()
             } else {
                 // Dwell not yet elapsed, or a guard is holding it open; the
                 // pointer may now be stationary, so re-check on a timer.
@@ -416,7 +415,7 @@ final class NotchScreenManager {
     }
 
     /// Pointer-tracking close is allowed only when the view-model's own grace
-    /// (state / holdOpen / 0.6s-since-open) passes AND nothing here demands the
+    /// (state / 0.6s-since-open) passes AND nothing here demands the
     /// panel stay up: an in-flight response, a pending approval, or a held
     /// mouse button (drag / text selection in progress).
     private func canAutoClose(_ panel: Panel, allowPressedButton: Bool = false) -> Bool {

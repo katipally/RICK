@@ -4,6 +4,8 @@ Rick is a general assistant with normal chat as its default. Computer use is bui
 
 ## Use a skill
 
+Rick ships with enter-text, rewrite-on-screen and move-items workflows. Both chat and delegated desktop workers can read enabled workflows when relevant; a $ invocation is optional. These built-ins are versioned with the app, can be disabled and cannot be overwritten by an import.
+
 Open Settings → Skills → Import and choose a folder containing SKILL.md, or select that file. Enable the skill, then begin a message with $skill-name. Retry retains that turn's skill. The model can also read relevant enabled skill instructions using read_skill.
 
 Example SKILL.md:
@@ -47,7 +49,13 @@ If a declared server is not in mcp.json, is disabled, or does not connect within
 
 Computer use is not a skill and has no switch. The `computer` (accessibility) and `computer_use` (visual fallback) tools are in every turn; Rick uses them only when a request needs an app. Settings → Permissions shows the Accessibility and Screen Recording grants. See the README for operations, approvals and limits.
 
-Visual mode has a gradient indigo pointer, white outline, click feedback, and a Rick badge. Its hotspot stays aligned to the actual input coordinate. It is a click-through overlay on the shared foreground desktop, not an independent background pointer. Stop/user-takeover behavior and mandatory screenshot boundaries remain in effect.
+Packaged Rick uses the signed CUA driver with background-only window input. Unsupported background routes refuse. The explicit native fixture driver remains a foreground test path. Stop and mandatory screenshot boundaries remain in effect.
+
+Explicit “read-only”, “draft only”, “show the draft”, or “do not change/edit/type” requests restrict that chat turn to screen/AX observation and enabled skill text. No input, clipboard, filesystem, MCP or delegation tools are registered. The observation wrapper rejects action operations even if the model calls them. This conservative phrase restriction can only remove capabilities; it does not understand every possible paraphrase or grant authorization. Worker budgets also block input for recognized explicit read-only goals.
+
+For an exactly labeled editable field, type_text resolves the unique target inside the host, uses normal app consent and revalidates it before single-line insertion. It rejects ambiguous/truncated discovery, disabled or credential-like targets, control characters and newlines, and never dispatches a submit key. It does not replace a whole field or submit a form. computer selection reads at most 4,000 characters of selected text from the exact running app, without clipboard access or input; unreadable, secure, credential-like or changing selections refuse. This supports drafting a rewrite without assuming the entire field is selected. Editing a selected range still depends on the app exposing suitable accessible actions; unavailable scope requires clarification.
+
+Worker skill reads share the tool ceiling and serial ownership. They cannot unlock observation-first checkpoint recovery, create completion evidence, start MCP servers, run scripts or expand the worker’s tool set.
 
 ## Add an MCP server
 

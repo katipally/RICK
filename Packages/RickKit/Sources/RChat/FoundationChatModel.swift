@@ -38,13 +38,22 @@ public struct LocalBackend: Sendable {
     public var unavailableReason: String?
     /// Tokens the model will see for these entries and tool definitions.
     public var tokenCount: @Sendable ([Transcript.Entry], [any Tool]) async throws -> Int
+    /// Provider-specific sampling defaults; Apple's backend keeps the OS defaults.
+    public var generationOptions: GenerationOptions
 
     public init(model: any LanguageModel, contextSize: Int, unavailableReason: String? = nil,
+                generationOptions: GenerationOptions = GenerationOptions(),
                 tokenCount: @escaping @Sendable ([Transcript.Entry], [any Tool]) async throws -> Int) {
         self.model = model; self.contextSize = contextSize; self.unavailableReason = unavailableReason; self.tokenCount = tokenCount
+        self.generationOptions = generationOptions
     }
     public var supportsImages: Bool { model.capabilities.contains(.vision) }
     public var reasons: Bool { model.capabilities.contains(.reasoning) }
+    public func options(maximumResponseTokens: Int) -> GenerationOptions {
+        var options = generationOptions
+        options.maximumResponseTokens = maximumResponseTokens
+        return options
+    }
 
     public static var apple: LocalBackend {
         let model = SystemLanguageModel.default
@@ -90,11 +99,12 @@ public struct FoundationChatModel: ChatModel {
             // Once a tool has run, a context retry would replay its side effects.
             let toolStarted = OSAllocatedUnfairLock(initialState: false)
             // Steps ride the same stream as the text, so a step never overtakes the text before it.
-            trace.attach { event in
+            let subscription = trace.subscribe { event in
                 if case .started = event { toolStarted.withLock { $0 = true } }
                 continuation.yield(.toolStep(event))
             }
             let task = Task {
+                defer { trace.unsubscribe(subscription) }
                 var stage = "prepare the request"
                 do {
                     if let reason = backend.unavailableReason { throw ChatError.unavailable(reason) }
@@ -105,19 +115,29 @@ public struct FoundationChatModel: ChatModel {
                     }
                     let prepared = try LocalTranscript.prepare(request)
                     var history = prepared.history
-                    let replyBudget = Self.replyBudget(requested: request.maxTokens + (backend.reasons ? Self.reasoningAllowance : 0), contextSize: backend.contextSize)
+                    let replyBudget = Self.replyBudget(requested: request.maxTokens, contextSize: backend.contextSize, reasoning: backend.reasons)
                     var trimmed = false
                     do {
                         stage = "measure the conversation"
-                        // Tool definitions cost the same in every count, and the Apple model re-counts them each time (1 to 2 s).
                         let fixed = prepared.instructions + [prepared.promptEntry]
-                        let toolTokens = tools.isEmpty ? 0 : try await max(backend.tokenCount(fixed, tools) - backend.tokenCount(fixed, []), 0)
-                        let fitted = try await LocalTranscript.fitting(history, limit: backend.contextSize - replyBudget - 64) { kept in
-                            try Task.checkCancellation()
-                            return try await backend.tokenCount(prepared.instructions + kept + [prepared.promptEntry], []) + toolTokens
+                        let limit = backend.contextSize - replyBudget - 64
+                        // The normal case needs one measurement, including tools. Only
+                        // split fixed/tool costs when the conversation actually needs trimming.
+                        let completeCount = try await backend.tokenCount(prepared.instructions + history + [prepared.promptEntry], tools)
+                        if completeCount > limit {
+                            guard !history.isEmpty else { throw ChatError.contextTooLarge }
+                            let originalCount = history.count
+                            let toolTokens = tools.isEmpty ? 0 : try await max(completeCount - backend.tokenCount(prepared.instructions + history + [prepared.promptEntry], []), 0)
+                            let fixedWithTools = try await backend.tokenCount(fixed, []) + toolTokens
+                            let fitted = try await LocalTranscript.fitting(history, limit: limit) { kept in
+                                try Task.checkCancellation()
+                                if kept.count == originalCount { return completeCount }
+                                if kept.isEmpty { return fixedWithTools }
+                                return try await backend.tokenCount(prepared.instructions + kept + [prepared.promptEntry], []) + toolTokens
+                            }
+                            trimmed = fitted.count < history.count
+                            history = fitted
                         }
-                        trimmed = fitted.count < history.count
-                        history = fitted
                     } catch is CancellationError { throw CancellationError() }
                     catch let error as ChatError { throw error }
                     catch {
@@ -127,13 +147,14 @@ public struct FoundationChatModel: ChatModel {
                         guard hasImages else { throw error }
                     }
                     if trimmed { continuation.yield(.contextTrimmed) }
-                    let options = GenerationOptions(maximumResponseTokens: replyBudget)
+                    let options = backend.options(maximumResponseTokens: replyBudget)
                     while true {
                         try Task.checkCancellation()
                         let session = LanguageModelSession(model: backend.model, tools: tools, transcript: Transcript(entries: prepared.instructions + history))
                         var outputTokens = 0
                         var emittedText = false
                         var thinking = ""
+                        var lastText = ""
                         stage = "generate a response"
                         do {
                             for try await snapshot in session.streamResponse(to: prepared.prompt, options: options) {
@@ -142,7 +163,10 @@ public struct FoundationChatModel: ChatModel {
                                     let latest = LocalTranscript.reasoning(in: snapshot.transcriptEntries)
                                     if latest != thinking { thinking = latest; continuation.yield(.thinkingSnapshot(latest)) }
                                 }
-                                continuation.yield(.textSnapshot(snapshot.content))
+                                if snapshot.content != lastText {
+                                    continuation.yield(.textSnapshot(snapshot.content))
+                                    lastText = snapshot.content
+                                }
                                 emittedText = emittedText || !snapshot.content.isEmpty
                                 outputTokens = snapshot.usage.output.totalTokenCount
                             }
@@ -159,7 +183,7 @@ public struct FoundationChatModel: ChatModel {
                     continuation.finish()
                 } catch is CancellationError { continuation.finish(throwing: CancellationError()) }
                 catch let error as ChatError { continuation.finish(throwing: error) }
-                catch { continuation.finish(throwing: ChatError.systemFailure(stage: stage, detail: error.localizedDescription)) }
+                catch { continuation.finish(throwing: ChatError.explaining(error, stage: stage)) }
             }
             generation.withLock { $0 = task }
             continuation.onTermination = { _ in task.cancel() }
@@ -171,8 +195,36 @@ public struct FoundationChatModel: ChatModel {
     /// Reasoning tokens count against the response budget, so thinking models get room for both.
     static let reasoningAllowance = 2048
 
-    static func replyBudget(requested: Int, contextSize: Int) -> Int {
-        min(max(128, requested), max(128, contextSize / 2))
+    static func replyBudget(requested: Int, contextSize: Int, reasoning: Bool = false) -> Int {
+        let limit = max(128, contextSize / 2)
+        let answer = min(max(128, requested), limit)
+        return answer + (reasoning ? min(reasoningAllowance, limit - answer) : 0)
+    }
+}
+
+extension ChatError {
+    /// Apple's typed failures as a next step the person can take. A tool's error arrives wrapped, so it is unwrapped first.
+    static func explaining(_ error: Error, stage: String) -> ChatError {
+        let call = error as? LanguageModelSession.ToolCallError
+        let cause = call?.underlyingError ?? error
+        if let chat = cause as? ChatError { return chat }
+        let source = call.map { "while using \($0.tool.name)" } ?? "for this request"
+        switch cause as? LanguageModelError {
+        case .guardrailViolation?:
+            return .modelDeclined("Apple’s on-device safety system blocked the content \(source). Rephrase the request, or try a different window or topic.")
+        case .refusal?:
+            return .modelDeclined("The local model declined to answer \(source). Rephrase the request or try a different topic.")
+        case .rateLimited?:
+            return .modelDeclined("The local model is rate limited right now. Wait a moment, then retry.")
+        case .timeout?:
+            return .modelDeclined("The local model took too long to respond. Retry, or shorten the request.")
+        case .unsupportedLanguageOrLocale?:
+            return .modelDeclined("The local model doesn’t support this language. Write in a supported language or change the language in System Settings → Apple Intelligence & Siri.")
+        case .contextSizeExceeded?:
+            return .contextTooLarge
+        default:
+            return .systemFailure(stage: stage, detail: cause.localizedDescription)
+        }
     }
 }
 
@@ -201,8 +253,9 @@ struct LocalTranscript {
             case .system, .tool: continue
             }
         }
-        let prompt = try prompt(for: latest.content)
-        let promptEntry = Transcript.Entry.prompt(.init(segments: try segments(for: latest.content)))
+        let latestSegments = try segments(for: latest.content)
+        let prompt = try prompt(forSegments: latestSegments)
+        let promptEntry = Transcript.Entry.prompt(.init(segments: latestSegments))
         return LocalTranscript(instructions: instructions, history: history, prompt: prompt, promptEntry: promptEntry)
     }
 
@@ -271,10 +324,22 @@ struct LocalTranscript {
         }
         return Array(entries.dropFirst(index))
     }
+    /// Bound decoded pixels before allocating a full-resolution camera image.
+    /// Stored attachments retain their original bytes; model input uses this preview.
+    static let maximumImageDimension = 2048
+
     static func image(_ source: ImageSource) throws -> CGImage {
         guard let data = Data(base64Encoded: source.base64Data),
-              let source = CGImageSourceCreateWithData(data as CFData, nil),
-              let image = CGImageSourceCreateImageAtIndex(source, 0, nil) else { throw ChatError.invalidImage }
+              let source = CGImageSourceCreateWithData(data as CFData, [kCGImageSourceShouldCache: false] as CFDictionary),
+              let properties = CGImageSourceCopyPropertiesAtIndex(source, 0, nil) as? [CFString: Any],
+              let width = properties[kCGImagePropertyPixelWidth] as? Int,
+              let height = properties[kCGImagePropertyPixelHeight] as? Int,
+              let image = CGImageSourceCreateThumbnailAtIndex(source, 0, [
+                kCGImageSourceCreateThumbnailFromImageAlways: true,
+                kCGImageSourceCreateThumbnailWithTransform: true,
+                kCGImageSourceThumbnailMaxPixelSize: min(max(width, height), maximumImageDimension),
+                kCGImageSourceShouldCacheImmediately: true
+              ] as CFDictionary) else { throw ChatError.invalidImage }
         return image
     }
     static func segments(for content: [ContentBlock]) throws -> [Transcript.Segment] {
@@ -287,11 +352,19 @@ struct LocalTranscript {
         }
     }
     static func prompt(for content: [ContentBlock]) throws -> Prompt {
-        let parts: [Prompt] = try content.compactMap { block in
-            switch block {
-            case .text(let text): return Prompt(text)
-            case .image(let source): return Prompt(FoundationModels.Attachment(try image(source)))
-            case .thinking, .tool, .failure: return nil
+        try prompt(forSegments: segments(for: content))
+    }
+
+    private static func prompt(forSegments segments: [Transcript.Segment]) throws -> Prompt {
+        let parts: [Prompt] = segments.compactMap { segment in
+            switch segment {
+            case .text(let text): return Prompt(text.content)
+            case .attachment(let attachment):
+                if case .image(let image) = attachment.content {
+                    return Prompt(FoundationModels.Attachment(image.cgImage, orientation: image.orientation))
+                }
+                return nil
+            default: return nil
             }
         }
         guard !parts.isEmpty else { throw ChatError.invalidRequest("Enter a message or attach a file.") }

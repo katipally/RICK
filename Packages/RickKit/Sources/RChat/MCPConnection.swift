@@ -14,6 +14,8 @@ private final class MCPRedirectPolicy: NSObject, URLSessionTaskDelegate, @unchec
 public actor MCPConnection {
     private let config: MCPServerConfig
     private let timeout: Duration
+    private let launchEnvironment: [String: String]?
+    private let responseLimit: Int
     private var process: Process?
     private var input: FileHandle?
     private var output: FileHandle?
@@ -29,8 +31,10 @@ public actor MCPConnection {
     private var busy = false
     private let network: URLSession
 
-    public init(config: MCPServerConfig, timeout: Duration = .seconds(30)) {
+    public init(config: MCPServerConfig, timeout: Duration = .seconds(30), launchEnvironment: [String: String]? = nil, responseLimit: Int = 1_048_576) {
         self.config = config; self.timeout = timeout
+        self.launchEnvironment = launchEnvironment
+        self.responseLimit = min(max(responseLimit, 1_048_576), 16_777_216)
         let settings = URLSessionConfiguration.ephemeral
         settings.timeoutIntervalForRequest = 30; settings.timeoutIntervalForResource = 35
         settings.httpShouldSetCookies = false; settings.urlCache = nil
@@ -44,11 +48,12 @@ public actor MCPConnection {
         try? input?.close(); try? output?.close(); try? errorOutput?.close()
         input = nil; output = nil; errorOutput = nil
         if let process, process.isRunning {
-            process.terminate()
+            let pid = process.processIdentifier
+            if pid > 0, pid != getpid() { kill(pid, SIGTERM) }
             // Kill only our own child if it ignores SIGTERM; do not orphan it.
             Task.detached {
                 try? await Task.sleep(for: .seconds(1))
-                if process.isRunning { kill(process.processIdentifier, SIGKILL) }
+                if process.isRunning, pid > 0, pid != getpid() { kill(pid, SIGKILL) }
             }
         }
         process = nil; buffer.removeAll()
@@ -110,12 +115,15 @@ public actor MCPConnection {
         let child = Process(); let stdin = Pipe(); let stdout = Pipe(); let stderr = Pipe()
         child.executableURL = config.command.hasPrefix("/") ? URL(fileURLWithPath: config.command) : URL(fileURLWithPath: "/usr/bin/env")
         child.arguments = (config.command.hasPrefix("/") ? [] : [config.command]) + config.args
-        var environment = ProcessInfo.processInfo.environment
+        var environment = launchEnvironment ?? ProcessInfo.processInfo.environment
         environment["PATH"] = environment["PATH"] ?? "/opt/homebrew/bin:/usr/local/bin:/usr/bin:/bin"
         for (key, value) in config.env { environment[key] = try Self.expand(value) }
         child.environment = environment
         child.standardInput = stdin; child.standardOutput = stdout; child.standardError = stderr
         input = stdin.fileHandleForWriting; output = stdout.fileHandleForReading; errorOutput = stderr.fileHandleForReading
+        // A helper can exit between readiness and write(). Treat EPIPE as a transport error,
+        // never as SIGPIPE terminating the entire app.
+        _ = fcntl(stdin.fileHandleForWriting.fileDescriptor, F_SETNOSIGPIPE, 1)
         let (chunks, continuation) = AsyncStream<Data>.makeStream(bufferingPolicy: .bufferingOldest(32))
         reader = Task { [weak self] in
             for await data in chunks { await self?.receive(data) }
@@ -144,7 +152,7 @@ public actor MCPConnection {
         guard !closed else { return }
         guard !data.isEmpty else { childExited(); return }
         buffer.append(data)
-        guard buffer.count <= 1_048_576 else { failAll("MCP output exceeded 1 MB."); return }
+        guard buffer.count <= responseLimit else { failAll("MCP output exceeded its response limit."); return }
         while let newline = buffer.firstIndex(of: 10) {
             let line = Data(buffer[..<newline]); buffer.removeSubrange(...newline)
             if line.isEmpty { continue }

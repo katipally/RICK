@@ -2,26 +2,23 @@ import AppKit
 import SwiftUI
 import RHome
 import RStore
+import RChat
 
 @main
 struct RickApp: App {
     @NSApplicationDelegateAdaptor(AppDelegate.self) private var delegate
     var body: some Scene {
-        Settings {
-            RickSettingsHost(delegate: delegate)
-        }
-    }
-}
-
-private struct RickSettingsHost: View {
-    @ObservedObject var delegate: AppDelegate
-    var body: some View {
-        Group {
-            if let core = delegate.core { SettingsView(core: core).padding(24) }
-            else { ProgressView("Starting Rick…") }
-        }
-        .frame(width: 560, height: 680)
-        .preferredColorScheme(.dark)
+        Window("Rick", id: "placeholder") { EmptyView() }
+            .defaultLaunchBehavior(.suppressed)
+            .commands {
+                CommandGroup(replacing: .appSettings) {
+                    Button("Settings…") { delegate.openSettings() }.keyboardShortcut(",")
+                }
+                CommandMenu("Rick Tools") {
+                    Button("Open Chat") { delegate.openRick() }
+                    Button("Check Computer Access…") { delegate.checkComputerAccess() }
+                }
+            }
     }
 }
 
@@ -33,6 +30,7 @@ final class AppDelegate: NSObject, NSApplicationDelegate, ObservableObject {
     private var item: NSStatusItem?
 
     func applicationDidFinishLaunching(_ notification: Notification) {
+        ScreenContextMonitor.shared.start()
         NSApp.setActivationPolicy(.accessory)
         let status = NSStatusBar.system.statusItem(withLength: NSStatusItem.variableLength)
         status.button?.title = "Rick"
@@ -54,7 +52,7 @@ final class AppDelegate: NSObject, NSApplicationDelegate, ObservableObject {
                 // A database Rick fell back to is not the one ~/.rick/history may describe.
                 let history = database.isLegacyFallback ? nil : HistoryMirror(database: database, home: home)
                 let sessions = SessionManager(database: database, attachments: attachments, history: history)
-                Task.detached(priority: .utility) {
+                Task.detached(priority: .userInitiated) {
                     do { try await attachments.moveInlineImages(from: database) }
                     catch { RickLog.error("Could not move saved images out of the database: \(error.localizedDescription)") }
                     await history?.reconcile()
@@ -77,8 +75,17 @@ final class AppDelegate: NSObject, NSApplicationDelegate, ObservableObject {
             }
         }
     }
-    @objc private func openRick() { manager?.openChat() }
-    @objc private func openSettings() { manager?.openSettings() }
+    @objc fileprivate func openRick() { manager?.openChat() }
+    @objc fileprivate func openSettings() { manager?.openSettings() }
+    fileprivate func checkComputerAccess() {
+        Task {
+            let result = await ComputerDriverDiagnostics.check()
+            let alert = NSAlert()
+            alert.messageText = "Computer access"
+            alert.informativeText = result
+            alert.runModal()
+        }
+    }
     @objc private func quit() { NSApp.terminate(nil) }
     func applicationShouldTerminate(_ sender: NSApplication) -> NSApplication.TerminateReply {
         guard let chat else { return .terminateNow }
@@ -93,4 +100,5 @@ final class AppDelegate: NSObject, NSApplicationDelegate, ObservableObject {
         }
         return .terminateLater
     }
+    func applicationShouldTerminateAfterLastWindowClosed(_ sender: NSApplication) -> Bool { false }
 }

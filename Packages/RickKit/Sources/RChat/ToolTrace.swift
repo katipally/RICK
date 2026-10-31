@@ -6,6 +6,7 @@ import os
 public final class ToolTrace: Sendable {
     private struct State {
         var sink: (@Sendable (ToolStepEvent) -> Void)?
+        var subscribers: [UUID: @Sendable (ToolStepEvent) -> Void] = [:]
         var started: [String: ContinuousClock.Instant] = [:]
     }
     private let state = OSAllocatedUnfairLock(initialState: State())
@@ -14,22 +15,32 @@ public final class ToolTrace: Sendable {
 
     func attach(_ sink: (@Sendable (ToolStepEvent) -> Void)?) { state.withLock { $0.sink = sink } }
 
+    /// Nested agent runs observe the same execution evidence without replacing the parent's stream.
+    func subscribe(_ sink: @escaping @Sendable (ToolStepEvent) -> Void) -> UUID {
+        let id = UUID()
+        state.withLock { $0.subscribers[id] = sink }
+        return id
+    }
+    func unsubscribe(_ id: UUID) { state.withLock { $0.subscribers[id] = nil } }
+
     @discardableResult
     public func begin(_ name: String, _ argument: String = "") -> String {
         let id = UUID().uuidString
         let sink = state.withLock { state in
             state.started[id] = .now
-            return state.sink
+            return Array(state.subscribers.values) + (state.sink.map { [$0] } ?? [])
         }
-        sink?(.started(id: id, name: name, argument: Self.brief(argument)))
+        for observer in sink { observer(.started(id: id, name: name, argument: Self.brief(argument))) }
         return id
     }
 
     public func end(_ id: String, _ status: ToolStep.Status = .done, _ result: String = "") {
-        let (sink, start) = state.withLock { ($0.sink, $0.started.removeValue(forKey: id)) }
+        let (sinks, start) = state.withLock {
+            (Array($0.subscribers.values) + ($0.sink.map { [$0] } ?? []), $0.started.removeValue(forKey: id))
+        }
         let elapsed = start.map { ContinuousClock.now - $0 } ?? .zero
         let seconds = Double(elapsed.components.seconds) + Double(elapsed.components.attoseconds) / 1e18
-        sink?(.finished(id: id, status: status, result: Self.brief(result), duration: seconds))
+        for sink in sinks { sink(.finished(id: id, status: status, result: Self.brief(result), duration: seconds)) }
     }
 
     /// Runs `body` as one step. A declined action ends as denied, anything else thrown as failed.

@@ -78,7 +78,8 @@ public final class ComputerBudget {
 
     public init(calls: Int = callLimit, time: Duration = timeLimit) { remaining = calls; deadline = .now + time }
 
-    var exhausted: Bool { remaining <= 0 || ContinuousClock.now >= deadline }
+    var expired: Bool { ContinuousClock.now >= deadline }
+    var exhausted: Bool { remaining <= 0 || expired }
 
     func spend() throws {
         guard !exhausted else {

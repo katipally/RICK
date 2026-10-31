@@ -4,35 +4,42 @@ import MarkdownUI
 import RStore
 import SwiftUI
 
+/// Home state the tray also reads, held by the notch so it follows the tab rather than the view.
+@MainActor @Observable
+final class HomeUIState {
+    /// User browsing pauses automatic following, including during a response.
+    var scrolledUp = false
+    /// Panel height added while browsing earlier messages; zero when following the latest.
+    var historyExtra: CGFloat = 0
+    func followLatest() { scrolledUp = false; historyExtra = 0 }
+}
+
 struct HomeView: View {
     @Bindable var chat: ChatStore
+    let ui: HomeUIState
     /// Reports the height the transcript wants so the notch grows to fit it,
     /// capped by the view model. Only the current exchange determines its size;
     /// earlier exchanges remain above it in the scroll view.
     var onBodyHeightChange: (CGFloat) -> Void = { _ in }
     /// Bumped by the "Latest" pill to jump the transcript back to the newest row.
     var scrollToLatestTick: Int = 0
-    /// Reports whether the user has scrolled up off the bottom, so the tray can
-    /// swap the composer for the "Latest" pill.
-    var onScrolledUpChange: (Bool) -> Void = { _ in }
+    /// True while the panel animates a resize. Growing the viewport can itself put the content at the bottom.
+    var isResizing = false
 
     @State private var isDropTargeted = false
     @State private var currentTurnHeight: CGFloat = 0
     @State private var userIsScrolling = false
     @State private var isAtBottom = true
     @State private var position = ScrollPosition(edge: .top)
-    @State private var viewportHeight: CGFloat = 0
-    @State private var history: HistoryFeed?
-    @State private var currentStartedAt: Date?
-    @State private var keeper = PrependKeeper()
+    @State private var approvalDetailHeight: CGFloat = 120
     @State private var accessoriesHeight: CGFloat = 0
-    /// User browsing pauses automatic following, including during a response.
-    @State private var scrolledUp = false
+    @State private var aboveHeight: CGFloat = 0
 
     /// Comfortable body height for the greeting (no conversation yet).
     private let greetingBaseHeight: CGFloat = 190
 
     private func reportBodyHeight() {
+        guard currentTurnHeight > 0 || chat.messages.isEmpty else { return }
         let content = chat.messages.isEmpty ? greetingBaseHeight : max(100, currentTurnHeight)
         onBodyHeightChange(content + accessoriesHeight + 16)
     }
@@ -62,9 +69,9 @@ struct HomeView: View {
                     .transition(.opacity)
             }
         }
-        .animation(.snappy, value: isDropTargeted)
-        // Keep parent tab/open animations out of transcript layout and offsets.
-        .transaction { $0.animation = nil }
+        .rickAnimation(RickMotion.content, value: isDropTargeted)
+        // Keep parent tab/open animations out of transcript layout and offsets. Only the local micro toggles pass.
+        .transaction { if $0.animation != RickMotion.micro { $0.animation = nil } }
     }
 
     /// Older turns stay above a viewport-sized current exchange. The trailing
@@ -79,11 +86,11 @@ struct HomeView: View {
         let split = turnStart ?? 0
         return ScrollView {
             VStack(alignment: .leading, spacing: 0) {
-                earlierConversations(hasMessages: !messages.isEmpty)
                 if messages.isEmpty {
                     GreetingView()
-                        .frame(height: max(0, viewportHeight - 14))
+                        .containerRelativeFrame(.vertical) { length, _ in max(0, length - 14) }
                         .frame(maxWidth: .infinity)
+                        .measuringAbove(report: reportAbove)
                 } else {
                     if split > 0 {
                         VStack(alignment: .leading, spacing: 14) {
@@ -91,21 +98,25 @@ struct HomeView: View {
                         }
                         .padding(.bottom, 14)
                     }
-                    VStack(alignment: .leading, spacing: 14) {
-                        messageRows(messages[split...])
+                    ZStack(alignment: .topLeading) {
+                        Color.clear.containerRelativeFrame(.vertical) { length, _ in max(0, length - 14) }
+                        VStack(alignment: .leading, spacing: 14) {
+                            messageRows(messages[split...])
+                        }
+                        .fixedSize(horizontal: false, vertical: true)
+                        // Measure the exchange BEFORE adding trailing space. History
+                        // and the viewport filler must never drive panel height.
+                        .onGeometryChange(for: CGFloat.self) { $0.size.height } action: { height in
+                            currentTurnHeight = height
+                            reportBodyHeight()
+                        }
                     }
-                    .fixedSize(horizontal: false, vertical: true)
-                    // Measure the exchange BEFORE adding trailing space. History
-                    // and the viewport filler must never drive panel height.
-                    .onGeometryChange(for: CGFloat.self) { $0.size.height } action: { height in
-                        currentTurnHeight = height
-                        reportBodyHeight()
-                    }
-                    .frame(maxWidth: .infinity,
-                           minHeight: max(0, viewportHeight - 14), alignment: .topLeading)
+                    .frame(maxWidth: .infinity, alignment: .topLeading)
+                    .measuringAbove(report: reportAbove)
                     .id("current-turn")
                 }
             }
+            .coordinateSpace(.named(turnsSpace))
             .scrollTargetLayout()
             .padding(.top, 4)
             .padding(.bottom, 10)
@@ -125,8 +136,7 @@ struct HomeView: View {
             }
         }
         .onChange(of: lastUserID, initial: true) { _, _ in
-            setBrowsing(false)
-            onScrolledUpChange(false)
+            ui.followLatest()
             reportBodyHeight()
             position.scrollTo(id: "current-turn", anchor: .top)
         }
@@ -139,62 +149,42 @@ struct HomeView: View {
                 setBrowsing(true)
             } else if phase == .idle && wasUserScrolling {
                 setBrowsing(!isAtBottom)
+                settleHistory()
             }
         }
-        .onScrollGeometryChange(for: CGFloat.self) { $0.containerSize.height } action: { _, height in
-            viewportHeight = height
+        .onChange(of: isResizing) { _, resizing in
+            if !resizing { settleHistory() }
+        }
+        // Coarse steps: the card height only changes when the viewport moves a whole step, not on every frame of the panel spring.
+        .onScrollGeometryChange(for: CGFloat.self) { max(72, ($0.containerSize.height * 0.4 / 16).rounded() * 16) } action: { _, height in
+            approvalDetailHeight = height
         }
         .onScrollGeometryChange(for: Bool.self) { geo in
             let bottom = geo.contentOffset.y + geo.containerSize.height
             return bottom >= geo.contentSize.height - 20
         } action: { _, atBottom in
             isAtBottom = atBottom
-            if userIsScrolling { setBrowsing(!atBottom) }
+            if userIsScrolling {
+                setBrowsing(!atBottom)
+                if !atBottom { ui.historyExtra = aboveHeight }
+            }
         }
-        .pagesAbove(keeper, hasMore: history?.hasOlder ?? false) {
-            history?.requestOlder(beforeInsert: keeper.willInsertAbove)
-        }
-        .task(id: chat.activeSegmentID) { await showEarlierConversations() }
         .onChange(of: scrollToLatestTick) { _, _ in
-            setBrowsing(false)
+            ui.followLatest()
             position.scrollTo(edge: .bottom)
         }
         .onChange(of: chat.core.approvals.current?.id) { _, id in
             guard id != nil else { return }
-            setBrowsing(false)
+            ui.followLatest()
             position.scrollTo(edge: .bottom)
         }
         // A request that arrived while another tab was showing, or that the tray pill asked for.
         .task {
             guard chat.core.approvals.current != nil else { return }
             await Task.yield()
-            setBrowsing(false)
+            ui.followLatest()
             position.scrollTo(edge: .bottom)
         }
-    }
-
-    /// Conversations before the live one, read-only context above it. Rows are laid out lazily and arrive a page at a time
-    /// as the top nears; the keeper holds the rows on screen still while a page lands above them.
-    private func earlierConversations(hasMessages: Bool) -> some View {
-        let items = history?.items ?? []
-        return VStack(alignment: .leading, spacing: 0) {
-            HistoryRows(items: items)
-            if !items.isEmpty, hasMessages, let currentStartedAt {
-                SegmentDivider(date: currentStartedAt).padding(.top, 14)
-            }
-        }
-        .padding(.bottom, items.isEmpty ? 0 : 14)
-        .onGeometryChange(for: CGFloat.self) { $0.size.height } action: { height in
-            if let y = keeper.rowsResized(to: height) { position.scrollTo(y: y) }
-        }
-    }
-
-    private func showEarlierConversations() async {
-        let feed = history ?? HistoryFeed(sessions: chat.sessions)
-        history = feed
-        let current = chat.activeSegmentID
-        if let current { currentStartedAt = await chat.sessions.startedAt(ofSegment: current) } else { currentStartedAt = nil }
-        await feed.reset(.earlier(than: current), beforeInsert: keeper.willInsertAbove)
     }
 
     @ViewBuilder
@@ -206,16 +196,29 @@ struct HomeView: View {
                                  && message.id == latestID)
                            ? { chat.retryLast() } : nil,
                        approvals: message.id == latestID ? chat.core.approvals : nil,
-                       approvalDetailHeight: max(72, viewportHeight * 0.4))
+                       approvalDetailHeight: approvalDetailHeight)
                 .fixedSize(horizontal: false, vertical: true)
                 .id(message.id)
         }
     }
 
     private func setBrowsing(_ browsing: Bool) {
-        guard scrolledUp != browsing else { return }
-        scrolledUp = browsing
-        onScrolledUpChange(browsing)
+        guard ui.scrolledUp != browsing else { return }
+        ui.scrolledUp = browsing
+    }
+
+    /// The panel grows by the height above the current turn, quantized so lazy row sizing does not retarget the spring per frame.
+    private func reportAbove(_ height: CGFloat) {
+        aboveHeight = height
+        if ui.historyExtra > 0 { ui.historyExtra = height }
+    }
+
+    /// The panel grows on a user scroll away from the bottom and shrinks only once that gesture has ended at the bottom with
+    /// no resize in flight. Releasing on at-bottom alone would loop: the taller viewport can put the content at the bottom,
+    /// which would shrink the panel, move the content off the bottom, and grow it again.
+    private func settleHistory() {
+        guard !userIsScrolling, !isResizing, isAtBottom else { return }
+        ui.historyExtra = 0
     }
 
     /// Transient composing accessories shown at the bottom of the body: pending
@@ -224,12 +227,8 @@ struct HomeView: View {
     /// and errors stay visually attached to the conversation.
     @ViewBuilder
     private var accessories: some View {
-        let banner = chat.core.modelBanner
-        let hasContent = chat.errorText != nil || chat.contextNotice != nil || banner != nil || !chat.attachments.isEmpty
+        let hasContent = chat.errorText != nil || chat.contextNotice != nil || !chat.attachments.isEmpty
         VStack(spacing: 8) {
-            if let banner {
-                modelBanner(banner.text, action: banner.action)
-            }
             if let notice = chat.contextNotice {
                 Label(notice, systemImage: "info.circle")
                     .font(.rickFootnote).foregroundStyle(Color.rickTextSecondary)
@@ -251,34 +250,11 @@ struct HomeView: View {
             }
         }
         .padding(.top, hasContent ? 8 : 0)
-        .animation(.snappy, value: chat.errorText)
-        .animation(.snappy, value: chat.attachments)
+        .rickAnimation(RickMotion.content, value: chat.errorText)
+        .rickAnimation(RickMotion.content, value: chat.attachments)
         .onGeometryChange(for: CGFloat.self) { $0.size.height } action: { height in
             accessoriesHeight = height
             reportBodyHeight()
-        }
-    }
-
-    private func modelBanner(_ text: String, action: RickCore.BannerAction?) -> some View {
-        HStack(spacing: 8) {
-            Label(text, systemImage: "arrow.down.circle")
-                .font(.rickFootnote).foregroundStyle(Color.rickTextSecondary)
-                .frame(maxWidth: .infinity, alignment: .leading)
-            if let action {
-                Button(action.title) { chat.core.perform(action) }
-                    .buttonStyle(.plain)
-                    .font(.rickCaption.weight(.semibold))
-                    .foregroundStyle(.white.opacity(0.85))
-            }
-            Button { chat.core.dismissBanner() } label: {
-                Image(systemName: "xmark")
-                    .font(.system(size: 9, weight: .bold))
-                    .foregroundStyle(.white.opacity(0.55))
-                    .frame(width: 20, height: 20)
-                    .contentShape(Circle())
-            }
-            .buttonStyle(.plain)
-            .accessibilityLabel("Dismiss model notice")
         }
     }
 
@@ -378,7 +354,7 @@ struct MessageRow: View {
         if message.isStreaming, let approvals, let pending = approvals.current {
             ApprovalCard(request: pending.request, total: approvals.queue.count, isArmed: approvals.isArmed,
                          detailHeight: approvalDetailHeight) { decision in
-                withAnimation(.snappy(duration: 0.2)) { approvals.decide(decision, for: pending.id) }
+                withAnimation(RickMotion.micro) { approvals.decide(decision, for: pending.id) }
             }
             .id(pending.id)
             .onAppear { approvals.cardAppeared(pending.id) }
@@ -478,7 +454,8 @@ struct MessageRow: View {
     /// Reads and downsamples off the main thread; the result is cached by `key`.
     static func thumbnail(_ source: ImageSource, key: String, pixels: CGFloat, store: AttachmentStore?) async -> NSImage? {
         if let hit = cached(key) { return hit }
-        guard let decoded = await Task.detached(priority: .utility, operation: { decode(source, pixels: pixels, store: store) }).value else { return nil }
+        let work = Task.detached(priority: .utility) { Task.isCancelled ? nil : decode(source, pixels: pixels, store: store) }
+        guard let decoded = await withTaskCancellationHandler(operation: { await work.value }, onCancel: { work.cancel() }) else { return nil }
         let image = NSImage(cgImage: decoded, size: .zero)
         images.setObject(image, forKey: key as NSString)
         return image
@@ -553,7 +530,7 @@ private struct ToolStepRow: View {
     var body: some View {
         VStack(alignment: .leading, spacing: 3) {
             Button {
-                withAnimation(.snappy(duration: 0.2)) { expanded.toggle() }
+                withAnimation(RickMotion.micro) { expanded.toggle() }
             } label: {
                 HStack(spacing: 6) {
                     if step.status == .running {
@@ -706,7 +683,7 @@ private struct ThinkingDisclosureStyle: DisclosureGroupStyle {
     func makeBody(configuration: Configuration) -> some View {
         VStack(alignment: .leading, spacing: 0) {
             Button {
-                withAnimation(.snappy(duration: 0.2)) { configuration.isExpanded.toggle() }
+                withAnimation(RickMotion.micro) { configuration.isExpanded.toggle() }
             } label: {
                 HStack(spacing: 5) {
                     configuration.label
@@ -730,7 +707,6 @@ private struct ThinkingDisclosureStyle: DisclosureGroupStyle {
 
 private struct ThinkingDots: View {
     @Environment(\.accessibilityReduceMotion) private var reduceMotion
-    @State private var phase = 0.0
 
     var body: some View {
         Group {
@@ -739,19 +715,28 @@ private struct ThinkingDots: View {
                     .font(.rickBody)
                     .foregroundStyle(.white.opacity(0.55))
             } else {
-                HStack(spacing: 4) {
-                    ForEach(0..<3) { i in
-                        Circle()
-                            .fill(.white.opacity(0.5))
-                            .frame(width: 5, height: 5)
-                            .scaleEffect(1 + 0.4 * sin(phase + Double(i) * 0.6))
+                TimelineView(.animation) { timeline in
+                    let phase = timeline.date.timeIntervalSinceReferenceDate * 2 * .pi
+                    HStack(spacing: 4) {
+                        ForEach(0..<3) { i in
+                            Circle()
+                                .fill(.white.opacity(0.5))
+                                .frame(width: 5, height: 5)
+                                .scaleEffect(1 + 0.4 * sin(phase + Double(i) * 0.6))
+                        }
                     }
-                }
-                .onAppear {
-                    withAnimation(.linear(duration: 1.0).repeatForever(autoreverses: false)) { phase = .pi * 2 }
                 }
             }
         }
         .accessibilityHidden(true)
+    }
+}
+
+private let turnsSpace = "turns"
+
+private extension View {
+    /// Reports how far this view sits below the top of the transcript content, in 16-point steps. Scrolling does not change it.
+    func measuringAbove(report: @escaping (CGFloat) -> Void) -> some View {
+        onGeometryChange(for: CGFloat.self, of: { ($0.frame(in: .named(turnsSpace)).minY / 16).rounded(.up) * 16 }, action: report)
     }
 }

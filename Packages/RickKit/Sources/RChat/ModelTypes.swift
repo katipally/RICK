@@ -34,9 +34,10 @@ public enum ChatError: Error, LocalizedError, Equatable {
     case imagesUnavailable
     case invalidImage
     case declined(String)
+    case modelDeclined(String)
     public var errorDescription: String? {
         switch self {
-        case .unavailable(let reason), .invalidRequest(let reason), .declined(let reason): return reason
+        case .unavailable(let reason), .invalidRequest(let reason), .declined(let reason), .modelDeclined(let reason): return reason
         case .contextTooLarge: return "This message, its attachments, or your custom instructions exceed the local model’s context window. Shorten them and try again."
         case .contextExhaustedMidTask: return "This task used up the model’s context after some steps had already run, so Rick stopped instead of repeating them. Try a shorter task, start a new chat, or switch to a model with a larger context."
         case .systemFailure(let stage, let detail): return "The local model couldn’t \(stage). \(detail) Try again or start a new conversation."

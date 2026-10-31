@@ -7,6 +7,7 @@ let package = Package(
     dependencies: [
         .package(url: "https://github.com/groue/GRDB.swift.git", from: "7.0.0"),
         .package(url: "https://github.com/ml-explore/mlx-swift-lm.git", .upToNextMinor(from: "3.32.3")),
+        .package(url: "https://github.com/ml-explore/mlx-swift", .upToNextMinor(from: "0.32.3")),
         .package(url: "https://github.com/huggingface/swift-transformers.git", .upToNextMinor(from: "1.3.5"))
     ],
     targets: [
@@ -25,7 +26,7 @@ let package = Package(
         .testTarget(name: "RHomeTests", dependencies: ["RHome"]),
         .testTarget(name: "RChatTests", dependencies: ["RChat", "RHome"]),
         .testTarget(name: "RToolsTests", dependencies: ["RTools", "RChat", "RHome"]),
-        .testTarget(name: "RModelsTests", dependencies: ["RModels", "RChat", "RHome"]),
+        .testTarget(name: "RModelsTests", dependencies: ["RModels", "RChat", "RHome", .product(name: "MLX", package: "mlx-swift")]),
         .testTarget(name: "RStoreTests", dependencies: ["RStore", "RChat"])
     ]
 )

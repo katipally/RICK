@@ -3,12 +3,31 @@ import RChat
 import RModels
 import SwiftUI
 
+/// Unsaved edits, held by whoever shows Settings so a tab switch does not discard them.
+@MainActor @Observable
+final class SettingsDraft {
+    var instructions = ""
+    /// What the editor last matched on disk; any difference is an unsaved edit.
+    var syncedInstructions = ""
+    var instructionsChangedOnDisk = false
+    var mcpJSON = ""
+    var showMCPImport = false
+
+    func sync(_ text: String) {
+        instructions = text; syncedInstructions = text; instructionsChangedOnDisk = false
+    }
+    /// Takes the on-disk text unless that would overwrite an unsaved edit.
+    func reconcile(_ latest: String) {
+        if instructions == syncedInstructions || instructions == latest { sync(latest) }
+        else if latest != syncedInstructions { instructionsChangedOnDisk = true }
+    }
+}
+
 struct SettingsView: View {
     @Bindable var core: RickCore
-    @State private var instructions = ""
-    /// What the editor last matched on disk; any difference is an unsaved edit.
-    @State private var syncedInstructions = ""
-    @State private var instructionsChangedOnDisk = false
+    @Bindable var draft: SettingsDraft
+    var chat: ChatStore?
+    var onTaskResume: () -> Void = {}
     @State private var error: String?
 
     var body: some View {
@@ -46,8 +65,12 @@ struct SettingsView: View {
                 }
                 if let message = error ?? core.configError { Text(message).font(.rickCaption).foregroundStyle(Color.rickError).textSelection(.enabled) }
                 ModelsSettingsView(core: core)
-                ExtensionsSettingsView(core: core)
+                ExtensionsSettingsView(core: core, draft: draft)
                 PermissionsSettingsView()
+                AgentTasksView(journal: core.taskJournal, canResume: chat?.canResumeTask == true) { record in
+                    chat?.resumeTask(record)
+                    onTaskResume()
+                }
                 VStack(alignment: .leading, spacing: 12) {
                     RickSectionHeader(title: "Chat preferences")
                     Picker("New conversation after", selection: Binding(get: { core.sessionGapMinutes }, set: { value in
@@ -63,22 +86,22 @@ struct SettingsView: View {
                     Text("The reply budget is capped to fit the model’s context window. Long chats use recent turns; the full conversation remains in History.")
                         .font(.rickFootnote).foregroundStyle(Color.rickTextTertiary)
                     Text("Custom instructions").font(.rickRow)
-                    TextEditor(text: $instructions).font(.rickBody).frame(height: 90)
+                    TextEditor(text: $draft.instructions).font(.rickBody).frame(height: 90)
                         .scrollContentBackground(.hidden).padding(8)
                         .background(RoundedRectangle(cornerRadius: 8).fill(Color.rickSurface))
-                    if instructionsChangedOnDisk {
+                    if draft.instructionsChangedOnDisk {
                         HStack {
                             Label("Changed on disk.", systemImage: "info.circle")
                                 .font(.rickFootnote).foregroundStyle(Color.rickWarning)
                             Spacer()
-                            Button("Reload") { syncInstructions(core.customInstructions) }
+                            Button("Reload") { draft.sync(core.customInstructions) }
                         }
                     }
                     HStack {
                         Text("Applied to new messages.").font(.rickFootnote).foregroundStyle(Color.rickTextTertiary)
                         Spacer()
-                        Button("Save instructions") { perform { try await core.setInstructions(instructions) } }
-                            .disabled(instructions == core.customInstructions)
+                        Button("Save instructions") { perform { try await core.setInstructions(draft.instructions) } }
+                            .disabled(draft.instructions == core.customInstructions)
                     }
                     HStack {
                         Button("Open ~/.rick in Finder") { NSWorkspace.shared.open(core.home.root) }
@@ -90,20 +113,14 @@ struct SettingsView: View {
                 }.font(.rickBody)
             }.padding(.vertical, 12)
         }
-        .onChange(of: core.customInstructions) { _, latest in
-            if instructions == syncedInstructions || instructions == latest { syncInstructions(latest) }
-            else { instructionsChangedOnDisk = true }
-        }
+        .onChange(of: core.customInstructions) { _, latest in draft.reconcile(latest) }
         .task {
-            syncInstructions(core.customInstructions)
+            draft.reconcile(core.customInstructions)
             while !Task.isCancelled {
                 core.refreshModelStatus()
                 do { try await Task.sleep(for: .seconds(5)) } catch { return }
             }
         }
-    }
-    private func syncInstructions(_ text: String) {
-        instructions = text; syncedInstructions = text; instructionsChangedOnDisk = false
     }
     private func perform(_ operation: @escaping @MainActor () async throws -> Void) {
         Task { do { try await operation(); error = nil } catch { self.error = error.localizedDescription } }
@@ -112,6 +129,8 @@ struct SettingsView: View {
 
 private struct PermissionsSettingsView: View {
     @State private var status = ComputerPermissions.current
+    @State private var driverStatus: String?
+    @State private var checkingDriver = false
 
     var body: some View {
         VStack(alignment: .leading, spacing: 12) {
@@ -120,6 +139,15 @@ private struct PermissionsSettingsView: View {
                 request: ComputerPermissions.requestAccessibility, pane: ComputerPermissions.accessibilitySettings)
             row("Screen Recording", granted: status.screenRecording, detail: "Lets Rick look at an app's window when accessibility is not enough. macOS may ask you to restart Rick after you allow it.",
                 request: ComputerPermissions.requestScreenRecording, pane: ComputerPermissions.screenRecordingSettings)
+            if !status.accessibility || !status.screenRecording {
+                Text(ComputerAppIdentity.current.permissionHelp).font(.rickFootnote).foregroundStyle(Color.rickTextSecondary).textSelection(.enabled)
+                Button("Show this Rick in Finder") { NSWorkspace.shared.activateFileViewerSelecting([Bundle.main.bundleURL]) }
+            }
+            Button(checkingDriver ? "Checking background driver…" : "Check background driver") {
+                checkingDriver = true
+                Task { driverStatus = await ComputerDriverDiagnostics.check(); checkingDriver = false }
+            }.disabled(checkingDriver)
+            if let driverStatus { Text(driverStatus).font(.rickFootnote).foregroundStyle(Color.rickTextSecondary) }
             Text("Computer use is always available. Rick asks before the first action in each app and before anything that looks destructive, and never types into password fields. Stop or Control–Option–Escape ends a task.")
                 .font(.rickFootnote).foregroundStyle(Color.rickTextTertiary)
         }
@@ -135,6 +163,8 @@ private struct PermissionsSettingsView: View {
         HStack(alignment: .top, spacing: 12) {
             Image(systemName: granted ? "checkmark.circle.fill" : "exclamationmark.triangle.fill")
                 .foregroundStyle(granted ? Color.rickSuccess : Color.rickWarning)
+                .contentTransition(.symbolEffect(.replace))
+                .rickAnimation(RickMotion.micro, value: granted)
             VStack(alignment: .leading, spacing: 4) {
                 Text(title).font(.rickRow)
                 Text(granted ? "Allowed" : "Not allowed").font(.rickCaption).foregroundStyle(granted ? Color.rickSuccess : Color.rickWarning)
@@ -152,18 +182,18 @@ private struct ModelsSettingsView: View {
     @State private var error: String?
     @State private var pendingDelete: ModelSpec?
 
-    private var standardChoices: [ModelSpec] { ModelCatalog.all.filter { !$0.isDeep } }
-
     var body: some View {
         VStack(alignment: .leading, spacing: 12) {
             RickSectionHeader(title: "Models")
-            Picker("Chat model", selection: Binding(get: { ModelCatalog.requested(model: core.settingsFile.value.model, deepMode: false).id },
-                set: { id in perform { try await core.setModel(id) } })) {
-                ForEach(standardChoices) { Text($0.displayName).tag($0.id) }
+            if let notice = core.modelChoice.banner {
+                Text(notice)
+                    .font(.rickCaption)
+                    .foregroundStyle(Color.rickTextSecondary)
             }
-            Toggle("Deep mode", isOn: Binding(get: { core.settingsFile.value.deepMode }, set: { value in perform { try await core.setDeepMode(value) } }))
-            Text("Deep mode answers with \(ModelCatalog.deep.displayName) when it is downloaded and the Mac has enough free memory. Otherwise Rick uses the model above and says so.")
-                .font(.rickFootnote).foregroundStyle(Color.rickTextTertiary)
+            Picker("Chat model", selection: Binding(get: { ModelCatalog.requested(model: core.settingsFile.value.model).id },
+                set: { id in perform { try await core.setModel(id) } })) {
+                ForEach(ModelCatalog.all) { Text($0.displayName).tag($0.id) }
+            }
             ForEach(ModelCatalog.all) { spec in row(spec) }
             if let message = error {
                 Text(message).font(.rickCaption).foregroundStyle(Color.rickError).textSelection(.enabled)
@@ -184,6 +214,8 @@ private struct ModelsSettingsView: View {
                 Text(spec.displayName).font(.rickCaption.weight(.semibold)).fixedSize(horizontal: false, vertical: true)
                 Spacer(minLength: 8)
                 Text(label(status)).font(.rickFootnote).foregroundStyle(color(status))
+                    .contentTransition(.numericText())
+                    .rickAnimation(RickMotion.micro, value: label(status))
             }
             Text(details(spec)).font(.rickFootnote).foregroundStyle(Color.rickTextSecondary).fixedSize(horizontal: false, vertical: true)
             if case .downloading(let fraction) = status { ProgressView(value: fraction) }
@@ -248,9 +280,8 @@ private extension ModelCapability {
 
 private struct ExtensionsSettingsView: View {
     @Bindable var core: RickCore
+    @Bindable var draft: SettingsDraft
     @State private var error: String?
-    @State private var mcpJSON = ""
-    @State private var showMCPImport = false
     @State private var testing: Set<String> = []
     @State private var pendingRemoval: String?
 
@@ -258,7 +289,7 @@ private struct ExtensionsSettingsView: View {
         VStack(alignment: .leading, spacing: 18) {
             VStack(alignment: .leading, spacing: 10) {
                 RickSectionHeader(title: "Skills", actionTitle: "Import…") { chooseSkill() }
-                Text("Reusable workflows for writing, analysis, app tasks, and more. Type $skill-name in the composer. Only relevant instructions are loaded.")
+                Text("Rick reads relevant workflows automatically. You can also type $skill-name to select one. Built-in skills can be disabled; imported skills can be removed.")
                     .font(.rickFootnote).foregroundStyle(Color.rickTextSecondary)
                 ForEach(core.skillCatalog) { skill in
                     HStack(alignment: .top, spacing: 8) {
@@ -270,8 +301,10 @@ private struct ExtensionsSettingsView: View {
                                 ForEach(skill.mcp, id: \.server) { SkillMCPRow(dependency: $0, status: core.dependencyStatus[$0.server] ?? .configured) }
                             }
                         }
-                        Button { pendingRemoval = skill.name } label: { Image(systemName: "trash") }
-                            .buttonStyle(.plain).help("Remove \(skill.name)")
+                        if skill.directory != nil {
+                            Button { pendingRemoval = skill.name } label: { Image(systemName: "trash") }
+                                .buttonStyle(.plain).help("Remove \(skill.name)")
+                        }
                     }.padding(10).background(RoundedRectangle(cornerRadius: 10).fill(Color.rickSurface))
                 }
                 HStack {
@@ -286,7 +319,7 @@ private struct ExtensionsSettingsView: View {
                     .font(.rickFootnote).foregroundStyle(Color.rickTextTertiary)
             }
             VStack(alignment: .leading, spacing: 10) {
-                RickSectionHeader(title: "MCP connections", actionTitle: "Add…") { showMCPImport.toggle() }
+                RickSectionHeader(title: "MCP connections", actionTitle: "Add…") { draft.showMCPImport.toggle() }
                 Text("Connect external tools while keeping AI inference local. Local stdio servers run installed commands; remote servers receive tool arguments. Each tool call is reviewable before it is sent.")
                     .font(.rickFootnote).foregroundStyle(Color.rickTextSecondary)
                 if core.mcpServers.isEmpty { Text("No MCP servers added").font(.rickCaption).foregroundStyle(Color.rickTextTertiary) }
@@ -306,13 +339,13 @@ private struct ExtensionsSettingsView: View {
                         if let status = core.mcpStatus[server.name] { Text(status).font(.rickFootnote).textSelection(.enabled) }
                     }.padding(10).background(RoundedRectangle(cornerRadius: 10).fill(Color.rickSurface))
                 }
-                if showMCPImport {
+                if draft.showMCPImport {
                     Text("Paste an mcpServers JSON configuration").font(.rickCaption)
-                    TextEditor(text: $mcpJSON).font(.system(size: 11, design: .monospaced)).frame(height: 135)
+                    TextEditor(text: $draft.mcpJSON).font(.system(size: 11, design: .monospaced)).frame(height: 135)
                         .scrollContentBackground(.hidden).padding(8).background(RoundedRectangle(cornerRadius: 8).fill(Color.rickSurface))
                     HStack {
-                        Button("Example") { mcpJSON = "{\n  \"mcpServers\": {\n    \"my-server\": {\n      \"command\": \"/absolute/path/to/server\",\n      \"args\": [],\n      \"protocolVersion\": \"2025-11-25\"\n    }\n  }\n}" }
-                        Button("Add servers") { perform { try await core.addMCPs(mcpJSON); mcpJSON = ""; showMCPImport = false } }.disabled(mcpJSON.isEmpty)
+                        Button("Example") { draft.mcpJSON = "{\n  \"mcpServers\": {\n    \"my-server\": {\n      \"command\": \"/absolute/path/to/server\",\n      \"args\": [],\n      \"protocolVersion\": \"2025-11-25\"\n    }\n  }\n}" }
+                        Button("Add servers") { perform { try await core.addMCPs(draft.mcpJSON); draft.mcpJSON = ""; draft.showMCPImport = false } }.disabled(draft.mcpJSON.isEmpty)
                     }
                     Text("Use command/args/env for stdio, or url/headers for Streamable HTTP. protocolVersion defaults to 2025-11-25; 2026-07-28 is also supported. Values are saved in ~/.rick/mcp.json, not encrypted. Use ${ENV_VAR} references for secrets available in Rick’s launch environment. OAuth sign-in, resources, prompts, and elicitation are not supported yet.")
                         .font(.rickFootnote).foregroundStyle(Color.rickTextTertiary)

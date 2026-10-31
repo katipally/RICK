@@ -19,6 +19,7 @@ final class RickCore {
     let models: ModelLibrary
     let runtime: ModelRuntime
     let mcp = MCPRegistry()
+    let taskJournal: AgentTaskJournal
     private(set) var skillCatalog: [RickSkill] = []
     private(set) var mcpStatus: [String: String] = [:]
     private(set) var dependencyStatus: [String: MCPDependencyStatus] = [:]
@@ -26,7 +27,8 @@ final class RickCore {
     private(set) var modelStatus = AppleSystemModel.status
     private(set) var modelChoice: ModelChoice
     private(set) var loadedModelID: String?
-    private var dismissedBanner: String?
+    private var refreshTask: Task<Void, Never>?
+    private var prewarmTask: Task<Void, Never>?
     private var modelKeys = RickCore.modelKeys(of: RickSettings())
     private(set) var modelName = "Apple on-device model"
     private(set) var supportsImages = false
@@ -38,18 +40,19 @@ final class RickCore {
     var mcpServers: [MCPServerConfig] { mcpFile.value }
     var configError: String? { settingsFile.error ?? mcpFile.error }
     var onSessionGapChange: ((Int) -> Void)?
-    var selectedModel: ModelSpec { ModelCatalog.requested(model: settingsFile.value.model, deepMode: settingsFile.value.deepMode) }
+    var selectedModel: ModelSpec { ModelCatalog.requested(model: settingsFile.value.model) }
     var canChat: Bool { modelStatus.isAvailable || !models.ready.isEmpty }
 
     init(database: RickDatabase, home: RickHome) {
         self.database = database
         self.home = home
+        taskJournal = AgentTaskJournal(directory: home.data.appendingPathComponent("tasks", isDirectory: true))
         let settings = ConfigFile(url: home.settings, fallback: RickSettings(), decode: RickSettings.decode, encode: { try $0.encoded() })
         settingsFile = settings
         approver = Approver(settings: settings, presenter: approvals)
         toolSystem = .live(rickHome: home)
         mcpFile = ConfigFile(url: home.mcp, fallback: [], decode: MCPServerConfig.decodeFile, encode: MCPServerConfig.fileData)
-        skillLibrary = SkillLibrary(directory: home.skills)
+        skillLibrary = SkillLibrary(directory: home.skills, builtins: DesktopWorkflows.skills)
         models = ModelLibrary(folders: ModelFolders(root: home.models))
         runtime = ModelRuntime(folders: models.folders)
         modelChoice = ModelSelection.choose(requested: ModelCatalog.standard, isDownloaded: models.folders.isDownloaded, availableMemory: SystemMemory.availableBytes())
@@ -61,6 +64,7 @@ final class RickCore {
         mcpFile.onChange = { [unowned self] _ in Task { await mcp.configure(mcpServers); await refreshDependencyStatus() } }
     }
     func load() async throws {
+        try await taskJournal.recoverInterrupted()
         settingsFile.start()
         mcpFile.start()
         await mcp.configure(mcpServers)
@@ -73,23 +77,25 @@ final class RickCore {
         contextSize = modelStatus.isAvailable ? AppleSystemModel.contextSize : nil
         modelName = modelStatus.isAvailable ? AppleSystemModel.modelName : "Apple on-device model"
         supportsImages = modelStatus.isAvailable && AppleSystemModel.supportsImages
-        Task {
-            modelChoice = await runtime.choice(for: selectedModel)
-            loadedModelID = await runtime.loadedModelID
+        refreshTask?.cancel()
+        refreshTask = Task {
+            let choice = await runtime.choice(for: selectedModel, contextTokens: settingsFile.value.contextTokens)
+            let loadedID = await runtime.loadedModelID
+            guard !Task.isCancelled else { return }
+            modelChoice = choice
+            loadedModelID = loadedID
         }
     }
 
-    private static func modelKeys(of settings: RickSettings) -> (model: String, deepMode: Bool, contextTokens: Int?) {
-        (settings.model, settings.deepMode, settings.contextTokens)
+    private static func modelKeys(of settings: RickSettings) -> (model: String, contextTokens: Int?) {
+        (settings.model, settings.contextTokens)
     }
 
     private func modelSelectionChanged() {
         modelKeys = Self.modelKeys(of: settingsFile.value)
-        dismissedBanner = nil
         Task { await runtime.clearFailures(); refreshModelStatus() }
     }
     func setModel(_ id: String) async throws { try settingsFile.update { $0.model = id }; modelSelectionChanged() }
-    func setDeepMode(_ enabled: Bool) async throws { try settingsFile.update { $0.deepMode = enabled }; modelSelectionChanged() }
 
     /// Loads the selected model, or the best fallback, for one reply. Pair with `finishModel()`.
     func activateModel() async -> ModelRuntime.Activation {
@@ -104,9 +110,10 @@ final class RickCore {
     /// Warms the selected model when the panel opens. Loads only what is already on disk.
     func prewarmModel() {
         let settings = settingsFile.value
-        guard !models.ready.isEmpty else { return }
-        Task {
+        guard !models.ready.isEmpty, prewarmTask == nil, loadedModelID != selectedModel.id else { return }
+        prewarmTask = Task {
             await runtime.prewarm(requested: selectedModel, contextTokens: settings.contextTokens, idleMinutes: settings.modelIdleMinutes)
+            prewarmTask = nil
             refreshModelStatus()
         }
     }
@@ -125,26 +132,6 @@ final class RickCore {
         return models.ready.contains(spec.id) ? .ready : .notDownloaded
     }
 
-    enum BannerAction {
-        case download(ModelSpec), cancel(ModelSpec)
-        var title: String { if case .cancel = self { "Cancel" } else { "Download" } }
-    }
-    /// Shown above the composer while the selected model is not the one answering.
-    var modelBanner: (text: String, action: BannerAction?)? {
-        guard let offered = modelChoice.offeredDownload else { return modelChoice.banner.flatMap { $0 == dismissedBanner ? nil : ($0, nil) } }
-        if case .downloading(let fraction) = status(of: offered) {
-            return ("Downloading \(offered.displayName), \(fraction.formatted(.percent.precision(.fractionLength(0)))). Using \(modelChoice.spec.displayName) until it finishes.", .cancel(offered))
-        }
-        if let failure = models.failures[offered.id] { return (failure, .download(offered)) }
-        return modelChoice.banner.flatMap { $0 == dismissedBanner ? nil : ($0, .download(offered)) }
-    }
-    func perform(_ action: BannerAction) {
-        switch action {
-        case .download(let spec): models.download(spec)
-        case .cancel(let spec): models.cancel(spec)
-        }
-    }
-    func dismissBanner() { dismissedBanner = modelChoice.banner }
     func setSessionGap(_ minutes: Int) async throws {
         try settingsFile.update { $0.sessionGapMinutes = minutes }
         onSessionGapChange?(minutes)

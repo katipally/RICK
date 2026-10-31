@@ -114,6 +114,8 @@ struct ScriptedModel: ChatModel {
     #expect(FoundationChatModel.replyBudget(requested: 16384, contextSize: 4096) == 2048)
     #expect(FoundationChatModel.replyBudget(requested: 512, contextSize: 4096) == 512)
     #expect(FoundationChatModel.replyBudget(requested: -1, contextSize: 4096) == 128)
+    #expect(FoundationChatModel.replyBudget(requested: Int.max, contextSize: 4096, reasoning: true) == 2048)
+    #expect(FoundationChatModel.replyBudget(requested: 512, contextSize: 16_384, reasoning: true) == 2560)
 }
 
 @Test func unavailableStatesHaveActionableExplanations() {

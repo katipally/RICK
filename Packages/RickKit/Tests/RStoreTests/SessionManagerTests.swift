@@ -97,3 +97,59 @@ private func segmentID(_ database: RickDatabase) async throws -> String {
     #expect(transcriptMessage(role: .assistant, content: Reply(text: "Bad").blocks, status: .error) == nil)
     #expect(transcriptMessage(role: .user, content: [.text("Hi")], status: .complete)?.plainText == "Hi")
 }
+
+@Test func continuedConversationLoadsOnlyItsActiveContextAndReceivesFutureTurns() async throws {
+    let database = try RickDatabase.inMemory()
+    let sessions = SessionManager(database: database)
+    let first = try await sessions.beginUserTurn().segmentID
+    try await sessions.append(role: .user, content: [.text("First chat question")], status: .complete)
+    let replaced = try await sessions.append(role: .assistant, content: [.text("Obsolete answer")], status: .complete)
+    try await sessions.deactivateMessage(replaced)
+    try await sessions.append(role: .assistant, content: [.text("First chat answer")], status: .complete)
+    try await sessions.closeCurrentSegment()
+    let second = try await sessions.beginUserTurn().segmentID
+    try await sessions.append(role: .user, content: [.text("Private second chat")], status: .complete)
+
+    let stored = try await sessions.resumeConversation(first)
+    let context = await sessions.modelTranscript(from: stored)
+    #expect(context.map(\.plainText) == ["First chat question", "First chat answer"])
+    let turn = try await sessions.beginUserTurn()
+    #expect(turn.segmentID == first && !turn.startedNewSegment)
+    try await sessions.append(role: .user, content: [.text("Follow-up in first chat")], status: .complete)
+    #expect(await sessions.messages(inSegment: first).last?.transcriptMessage?.plainText == "Follow-up in first chat")
+    #expect(await sessions.messages(inSegment: second).count == 1)
+}
+
+@Test func failedContinuationDoesNotCloseOrReplaceTheLiveConversation() async throws {
+    let database = try RickDatabase.inMemory()
+    let sessions = SessionManager(database: database)
+    let active = try await sessions.beginUserTurn().segmentID
+    try await sessions.append(role: .user, content: [.text("Keep this context")], status: .complete)
+    do {
+        _ = try await sessions.resumeConversation("deleted-conversation")
+        Issue.record("A missing conversation should fail")
+    } catch {}
+    let endedAt = try await database.reader.read { try Segment.fetchOne($0, key: active)?.endedAt }
+    #expect(endedAt == nil)
+    let next = try await sessions.beginUserTurn()
+    #expect(next.segmentID == active && !next.startedNewSegment)
+    try await sessions.append(role: .user, content: [.text("Still in the same chat")], status: .complete)
+    #expect(await sessions.messages(inSegment: active).count == 2)
+}
+
+@Test func newAndExpiredSessionsHaveNoPreviousConversationContext() async throws {
+    let database = try RickDatabase.inMemory()
+    let sessions = SessionManager(database: database, idleGap: 60)
+    let now = Date()
+    let first = try await sessions.beginUserTurn(now: now).segmentID
+    try await sessions.append(role: .user, content: [.text("Old context")], status: .complete, now: now)
+    let expired = try await sessions.beginUserTurn(now: now + 61)
+    #expect(expired.startedNewSegment && expired.segmentID != first)
+    #expect(await sessions.messages(inSegment: expired.segmentID).isEmpty)
+    try await sessions.append(role: .user, content: [.text("Expired session replacement")], status: .complete, now: now + 61)
+    try await sessions.closeCurrentSegment(now: now + 62)
+    let fresh = try await sessions.beginUserTurn(now: now + 63)
+    #expect(fresh.startedNewSegment && fresh.segmentID != expired.segmentID)
+    #expect(await sessions.messages(inSegment: fresh.segmentID).isEmpty)
+    #expect(await sessions.messages(inSegment: first).count == 1)
+}

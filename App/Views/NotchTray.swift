@@ -29,21 +29,27 @@ struct NotchTray: View {
 
     @FocusState private var inputFocused: Bool
     @Environment(\.accessibilityReduceMotion) private var reduceMotion
-    @State private var stopDimmed = false
 
     var body: some View {
-        Group {
-            switch mode {
-            case .composer: composer
-            case .stop: stopPill
-            case .awaitingApproval: approvalPill
-            case .continueChat:
-                actionPill(icon: "arrow.uturn.left", label: "Continue", action: onContinue)
-            case .backToLatest: latestPill
-            case .hidden: EmptyView()
-            }
+        ZStack {
+            trayContent
+                .id(mode)
+                .transition(reduceMotion ? .opacity : .opacity.combined(with: .scale(scale: 0.96, anchor: .top)))
         }
         .frame(maxWidth: .infinity)
+        .rickAnimation(RickMotion.content, value: mode)
+    }
+
+    @ViewBuilder private var trayContent: some View {
+        switch mode {
+        case .composer: composer
+        case .stop: stopPill
+        case .awaitingApproval: approvalPill
+        case .continueChat:
+            actionPill(icon: "arrow.uturn.left", label: "Continue", action: onContinue)
+        case .backToLatest: latestPill
+        case .hidden: EmptyView()
+        }
     }
 
     // MARK: - Composer
@@ -110,6 +116,7 @@ struct NotchTray: View {
             HStack(spacing: 6) {
                 Image(systemName: "stop.fill")
                     .font(.system(size: 10, weight: .semibold))
+                    .symbolEffect(.pulse, isActive: !reduceMotion)
                 Text("Stop")
                     .font(.rickCaption.weight(.medium))
             }
@@ -117,18 +124,11 @@ struct NotchTray: View {
             .padding(.horizontal, 16)
             .padding(.vertical, 8)
             .trayGlass()
-            .opacity(stopDimmed ? 0.6 : 1)
             .contentShape(Capsule())
         }
         .buttonStyle(.plain)
         .pointerStyle(.link)
         .accessibilityLabel("Stop response")
-        .onAppear {
-            guard !reduceMotion else { return }
-            withAnimation(.easeInOut(duration: 1).repeatForever(autoreverses: true)) {
-                stopDimmed = true
-            }
-        }
     }
 
     // MARK: - Awaiting approval

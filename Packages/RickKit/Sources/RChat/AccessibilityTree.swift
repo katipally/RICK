@@ -42,6 +42,14 @@ protocol UIElementRef: Sendable {
     func number(_ attribute: String) -> Double?
     func related(_ attribute: String) -> (any UIElementRef)?
     func isSame(as other: any UIElementRef) -> Bool
+    func selectedText() -> String?
+    func string(_ attribute: String) -> String?
+}
+
+extension UIElementRef {
+    func selectedText() -> String? { nil }
+    /// A text attribute in full, because `node()` cuts values at 400 characters.
+    func string(_ attribute: String) -> String? { nil }
 }
 
 /// Wall-clock and node limits for one walk. AX calls are IPC to another process, so every walk is bounded.
@@ -49,9 +57,11 @@ struct WalkBudget: Sendable {
     var maxNodes = 4000
     var deadline: ContinuousClock.Instant
     private(set) var visited = 0
-    var exhausted: Bool { visited >= maxNodes || ContinuousClock.now >= deadline }
-    init(seconds: Double, maxNodes: Int = 4000) {
-        deadline = .now + .milliseconds(Int(seconds * 1000)); self.maxNodes = maxNodes
+    private let now: @Sendable () -> ContinuousClock.Instant
+    var exhausted: Bool { visited >= maxNodes || now() >= deadline }
+    /// `now` is injectable so tests can walk a huge tree against a fake clock.
+    init(seconds: Double, maxNodes: Int = 4000, now: @escaping @Sendable () -> ContinuousClock.Instant = { .now }) {
+        self.now = now; deadline = now() + .milliseconds(Int(seconds * 1000)); self.maxNodes = maxNodes
     }
     mutating func spend() -> Bool {
         guard !exhausted else { return false }
@@ -234,8 +244,8 @@ enum ElementResolver {
             let node = exact.node()
             if ElementRef.fingerprint(node) == ref.fingerprint { return Resolved(element: exact, node: node, ref: ref, moved: false) }
         }
-        guard let last = ref.path.last, let parent = try? descend(root, Array(ref.path.dropLast())) else { throw ElementError.gone(text) }
         let parentPath = Array(ref.path.dropLast())
+        guard !ref.path.isEmpty, let parent = try? descend(root, parentPath) else { throw ElementError.gone(text) }
         let siblings = parent.children().enumerated().compactMap { index, child -> (Int, any UIElementRef, UINode)? in
             let node = child.node()
             return ElementRef.fingerprint(node) == ref.fingerprint ? (index, child, node) : nil

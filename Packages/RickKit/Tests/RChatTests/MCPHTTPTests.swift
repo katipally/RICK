@@ -7,7 +7,7 @@ import Testing
     let child = Process()
     child.executableURL = URL(fileURLWithPath: "/usr/bin/python3")
     child.arguments = ["-u", "-c", #"""
-import sys, json, http.server
+import sys, json, http.server, os
 class Handler(http.server.BaseHTTPRequestHandler):
     def log_message(self, *args): pass
     def do_POST(self):
@@ -37,7 +37,8 @@ class Handler(http.server.BaseHTTPRequestHandler):
             self.send_response(200); self.send_header('Content-Type','text/event-stream')
         self.send_header('Content-Length',str(len(body))); self.end_headers(); self.wfile.write(body); self.wfile.flush()
 server = http.server.HTTPServer(('127.0.0.1',0), Handler)
-with open(sys.argv[1],'w') as f: f.write(str(server.server_port))
+with open(sys.argv[1]+'.tmp','w') as f: f.write(str(server.server_port))
+os.replace(sys.argv[1]+'.tmp', sys.argv[1])
 server.serve_forever()
 """#, portFile.path]
     child.standardOutput = FileHandle.nullDevice; child.standardError = FileHandle.nullDevice
@@ -46,7 +47,8 @@ server.serve_forever()
     var port: String?
     for _ in 0..<100 {
         port = try? String(contentsOf: portFile, encoding: .utf8)
-        if port != nil { break }
+        if let port, let value = UInt16(port), value > 0 { break }
+        port = nil
         try await Task.sleep(for: .milliseconds(20))
     }
     let number = try #require(port)

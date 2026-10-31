@@ -140,10 +140,13 @@ public final class DesktopSession {
     private let budget: ComputerBudget
     private var knownWindows: [Int: DesktopWindow] = [:]
     private var latest: DesktopObservation?
+    private var lastObservedWindow: DesktopWindow?
     private(set) var snapshotID = ""
     private(set) var screenMetadata: String?
     /// How the previous input turned out, for the planner to act on.
     private(set) var lastVerification: Verdict?
+    private(set) var completionReceipt: TaskVerificationReceipt?
+    func beginCompletionTask() { completionReceipt = nil }
     private(set) var marks: [Mark] = []
     private var observedAt = Date.distantPast
     private var stopped = false
@@ -157,7 +160,10 @@ public final class DesktopSession {
 
     public convenience init(consent: AppConsent, budget: ComputerBudget = ComputerBudget(), trace: ToolTrace = ToolTrace(), contextSize: Int,
                             stop: @escaping @MainActor @Sendable () -> Void) {
-        self.init(driver: MacDesktopDriver(stop: stop), consent: consent, budget: budget, trace: trace,
+        let driver: any DesktopDriving
+        if let package = CUADriverPackage.bundled() { driver = CUADesktopDriver(client: EmbeddedCUADriver(package: package)) }
+        else { driver = MacDesktopDriver(stop: stop) }
+        self.init(driver: driver, consent: consent, budget: budget, trace: trace,
                   maxPixels: ImageBudget.maxPixels(contextSize: contextSize))
     }
 
@@ -168,6 +174,7 @@ public final class DesktopSession {
 
     public func finish() {
         stopped = true
+        completionReceipt = nil
         screenMetadata = nil
         latest = nil; snapshotID = ""; knownWindows.removeAll(); marks = []
         driver.finish()
@@ -177,13 +184,41 @@ public final class DesktopSession {
         try Task.checkCancellation()
         guard !stopped else { throw ChatError.invalidRequest("Desktop session stopped.") }
         guard !consent.denied else { throw ChatError.declined("App access was declined for this task.") }
-        guard !budget.exhausted else {
+        guard !budget.expired else {
             throw ChatError.invalidRequest("Computer use reached its limit for this turn. Review progress before continuing.")
         }
     }
 
     var canContinue: Bool { !stopped && !consent.denied && !budget.exhausted }
     var hasSentInput: Bool { !sentInputs.isEmpty }
+
+    /// Completion must use a new capture, including after a partial input/capture failure.
+    func completionObservation() async throws -> Prompt {
+        guard let window = lastObservedWindow else {
+            throw ChatError.invalidRequest("Observe the task's target window before claiming completion.")
+        }
+        return try await execute(.init(operation: .observe, bundleID: window.bundleID,
+                                       windowID: window.id, amount: fullDisplay ? 1 : 0))
+    }
+
+    /// A visual review only attests to its own subtask, window and captured instant.
+    /// It is not parsed from the planner's final prose and never survives another operation.
+    func recordCompletion(_ verdict: CompletionVerdict, goal: String, snapshot reviewedID: String) async throws {
+        completionReceipt = nil
+        try check()
+        guard verdict.satisfied, !verdict.evidence.trimmingCharacters(in: .whitespacesAndNewlines).isEmpty,
+              !goal.isEmpty, goal.count <= 6000, let observation = latest,
+              !reviewedID.isEmpty, reviewedID == snapshotID else { return }
+        let window = observation.window
+        let windows = try await driver.windows(bundleID: window.bundleID)
+        try check()
+        let age = now().timeIntervalSince(observedAt)
+        guard windows.contains(window), reviewedID == snapshotID, age >= 0, age <= 30 else { return }
+        completionReceipt = TaskVerificationReceipt(bundleID: window.bundleID,
+            target: "window \(window.id): \(window.title.brief(160))", role: "window", attribute: "visible-task-result",
+            expected: goal, actual: verdict.evidence.brief(1000), satisfied: true, observedAt: observedAt,
+            source: "visual", context: "Independent screenshot review for this subtask; visible state only, not durable external effects.")
+    }
 
     var binding: DesktopBinding? {
         guard let latest, !snapshotID.isEmpty else { return nil }
@@ -312,6 +347,7 @@ public final class DesktopSession {
         var args = input
         try check()
         guard !busy else { throw ChatError.invalidRequest("Wait for the current desktop operation to finish.") }
+        completionReceipt = nil
         try budget.spend()
         busy = true
         defer { busy = false }
@@ -337,6 +373,7 @@ public final class DesktopSession {
             try await driver.launch(bundleID: args.bundleID)
             try check()
             latest = nil; snapshotID = ""; marks = []
+            lastObservedWindow = nil
             return Prompt("App opened. Call windows to choose its window, then observe before acting.")
         }
         guard let window = knownWindows[args.windowID], window.bundleID == args.bundleID else {
@@ -411,6 +448,7 @@ public final class DesktopSession {
             throw ChatError.invalidRequest("Window identity changed. List windows again.")
         }
         latest = observation; observedAt = now(); observationNeeded = false
+        lastObservedWindow = observation.window
         snapshotID = UUID().uuidString
         knownWindows[window.id] = observation.window
         let size = CGSize(width: observation.image.width, height: observation.image.height)

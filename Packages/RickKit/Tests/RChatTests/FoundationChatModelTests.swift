@@ -1,5 +1,7 @@
 import Foundation
 import FoundationModels
+import CoreGraphics
+import ImageIO
 import Testing
 @testable import RChat
 
@@ -63,6 +65,34 @@ private func collect(_ model: some ChatModel, _ request: ModelRequest) async thr
     #expect(!events.contains { if case .thinkingSnapshot = $0 { true } else { false } })
 }
 
+@Test func reasoningSnapshotsDoNotRepublishUnchangedAnswerText() async throws {
+    let model = FoundationChatModel(backend: backend(.init(script: [.reason("a"), .reason("b"), .say("Four."), .reason("c")])))
+    let events = try await collect(model, ModelRequest(messages: [.user("2+2?")]))
+    let answers = events.compactMap { event -> String? in
+        if case .textSnapshot(let text) = event { text } else { nil }
+    }
+    #expect(answers == ["Four."])
+    #expect(events.last == .stop(.endTurn))
+}
+
+@Test func largeAttachmentsDecodeToBoundedModelPreviews() throws {
+    let bitmap = try #require(CGContext(data: nil, width: 4096, height: 1024, bitsPerComponent: 8, bytesPerRow: 0,
+        space: CGColorSpaceCreateDeviceRGB(), bitmapInfo: CGImageAlphaInfo.premultipliedLast.rawValue))
+    let original = try #require(bitmap.makeImage())
+    let bytes = NSMutableData()
+    let destination = try #require(CGImageDestinationCreateWithData(bytes, "public.png" as CFString, 1, nil))
+    CGImageDestinationAddImage(destination, original, nil)
+    try #require(CGImageDestinationFinalize(destination))
+    let source = ImageSource(mediaType: "image/png", base64Data: (bytes as Data).base64EncodedString())
+    let preview = try LocalTranscript.image(source)
+    #expect(preview.width == 2048 && preview.height == 512)
+    let prepared = try LocalTranscript.prepare(ModelRequest(messages: [.init(role: .user, content: [.image(source)])]))
+    guard case .prompt(let entry) = prepared.promptEntry,
+          case .attachment(let attachment) = entry.segments.first,
+          case .image(let image) = attachment.content else { Issue.record("Expected the prepared image"); return }
+    #expect(image.cgImage.width == 2048 && image.cgImage.height == 512)
+}
+
 @Test func overflowBeforeAnyOutputTrimsOldestTurnAndRetries() async throws {
     var scripted = ScriptedLanguageModel(script: [.say("ok")], entryLimit: 2)
     scripted.capabilities = LanguageModelCapabilities([.toolCalling])
@@ -107,6 +137,21 @@ private struct OverflowProbeTool: Tool {
     let description = "Unused; present only so the request carries tools."
     var name: String { "overflow_probe" }
     func call(arguments: OverflowArguments) async throws -> String { "" }
+}
+
+@Test func conversationThatFitsMeasuresToolsAndHistoryOnlyOnce() async throws {
+    let calls = CountCalls()
+    var scripted = ScriptedLanguageModel(script: [.say("ok")])
+    scripted.capabilities = LanguageModelCapabilities([.toolCalling])
+    let backend = LocalBackend(model: scripted, contextSize: 4096) { _, tools in
+        calls.hit()
+        #expect(tools.count == 1)
+        return 100
+    }
+    let model = FoundationChatModel(backend: backend, tools: [OverflowProbeTool()])
+    let events = try await collect(model, ModelRequest(messages: [.user("one"), .assistant("answer"), .user("two")]))
+    #expect(calls.value == 1)
+    #expect(events.contains(.textSnapshot("ok")))
 }
 
 @Test func replyReasoningSurvivesPersistence() {

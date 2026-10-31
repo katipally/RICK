@@ -16,35 +16,43 @@ public struct ModelSpec: Sendable, Equatable, Identifiable {
     public let capabilities: Set<ModelCapability>
     /// Default context limit in tokens. Nil when the system decides.
     public let contextCap: Int?
-    /// Large model that is opt-in and only loads when memory allows.
-    public let isDeep: Bool
+    /// Extra turn-ending tokens required by this model's chat template.
+    public let extraEOSTokens: Set<String>
+    /// Gemma's recommended sampling temperature.
+    public let temperature: Double?
+    /// Extra-context KV estimate from the attention shapes, with allocator margin.
+    public let contextBytesPerToken: Int64
 
     public var isDownloadable: Bool { huggingFaceID != nil }
     /// Folder name under `~/.rick/models`.
     public var folderName: String? { huggingFaceID?.replacingOccurrences(of: "/", with: "--") }
+
+    /// The baseline includes the default context. Larger contexts need additional
+    /// KV-cache headroom; use a conservative growth budget for these model families.
+    public func memoryBytes(contextTokens: Int?) -> Int64 {
+        guard let baseline = contextCap, let context = ModelCatalog.contextTokens(for: self, override: contextTokens) else { return memoryBytes }
+        return memoryBytes + Int64(max(0, context - baseline)) * contextBytesPerToken
+    }
 }
 
 public enum ModelCatalog {
     public static let apple = ModelSpec(id: "apple", displayName: "Apple on-device model", huggingFaceID: nil, diskBytes: 0, memoryBytes: 0,
-        capabilities: [.toolCalling, .guidedGeneration], contextCap: nil, isDeep: false)
-    public static let qwen4B = ModelSpec(id: "qwen3.5-4b", displayName: "Qwen3.5 4B", huggingFaceID: "mlx-community/Qwen3.5-4B-4bit",
-        diskBytes: 3_061_000_000, memoryBytes: 4_500_000_000,
-        capabilities: [.toolCalling, .guidedGeneration, .reasoning, .vision], contextCap: 16_384, isDeep: false)
-    public static let qwen9B = ModelSpec(id: "qwen3.5-9b", displayName: "Qwen3.5 9B (Deep)", huggingFaceID: "mlx-community/Qwen3.5-9B-4bit",
-        diskBytes: 5_977_000_000, memoryBytes: 7_500_000_000,
-        capabilities: [.toolCalling, .guidedGeneration, .reasoning, .vision], contextCap: 16_384, isDeep: true)
+        capabilities: [.toolCalling, .guidedGeneration], contextCap: nil, extraEOSTokens: [], temperature: nil, contextBytesPerToken: 0)
+    public static let gemmaE2B = ModelSpec(id: "gemma4-e2b", displayName: "Gemma 4 E2B", huggingFaceID: "mlx-community/gemma-4-e2b-it-4bit",
+        diskBytes: 3_583_086_498, memoryBytes: 5_000_000_000,
+        capabilities: [.toolCalling, .guidedGeneration, .reasoning, .vision], contextCap: 16_384, extraEOSTokens: ["<turn|>"], temperature: 1.0, contextBytesPerToken: 32_768)
+    public static let gemmaE4B = ModelSpec(id: "gemma4-e4b", displayName: "Gemma 4 E4B", huggingFaceID: "mlx-community/gemma-4-e4b-it-4bit",
+        diskBytes: 5_179_239_349, memoryBytes: 7_000_000_000,
+        capabilities: [.toolCalling, .guidedGeneration, .reasoning, .vision], contextCap: 16_384, extraEOSTokens: ["<turn|>"], temperature: 1.0, contextBytesPerToken: 49_152)
 
-    public static let all = [apple, qwen4B, qwen9B]
-    /// What a fresh install selects, and the fallback when Deep cannot load.
-    public static let standard = qwen4B
-    public static let deep = qwen9B
+    public static let all = [apple, gemmaE2B, gemmaE4B]
+    /// What a fresh install selects, and what a removed or unknown id falls back to.
+    public static let standard = gemmaE2B
 
     public static func spec(id: String) -> ModelSpec? { all.first { $0.id == id } }
 
-    /// The model the settings ask for. An unknown id means the file was edited by hand.
-    public static func requested(model: String, deepMode: Bool) -> ModelSpec {
-        deepMode ? deep : (spec(id: model).flatMap { $0.isDeep ? nil : $0 } ?? standard)
-    }
+    /// The model the settings ask for. An unknown id (hand edit, or a model Rick no longer ships) selects the default.
+    public static func requested(model: String) -> ModelSpec { spec(id: model) ?? standard }
 
     /// Settings override the catalog default; the floor keeps a typo from starving the reply budget.
     public static func contextTokens(for spec: ModelSpec, override: Int?) -> Int? {

@@ -134,11 +134,11 @@ private func settingsFile(_ home: RickHome) -> ConfigFile<RickSettings> {
 
 @Test func modelSettingsDecodeWithDefaultsAndOverrides() throws {
     let defaults = try RickSettings.decode(Data("{}".utf8))
-    #expect(defaults.model == "qwen3.5-4b" && !defaults.deepMode && defaults.contextTokens == nil && defaults.modelIdleMinutes == 10)
-    let custom = try RickSettings.decode(Data(#"{"model": "apple", "deep_mode": true, "context_tokens": 8192, "model_idle_minutes": 3}"#.utf8))
-    #expect(custom.model == "apple" && custom.deepMode && custom.contextTokens == 8_192 && custom.modelIdleMinutes == 3)
+    #expect(defaults.model == "gemma4-e2b" && defaults.contextTokens == nil && defaults.modelIdleMinutes == 10)
+    let custom = try RickSettings.decode(Data(#"{"model": "apple", "context_tokens": 8192, "model_idle_minutes": 3}"#.utf8))
+    #expect(custom.model == "apple" && custom.contextTokens == 8_192 && custom.modelIdleMinutes == 3)
     let text = String(decoding: try custom.encoded(), as: UTF8.self)
-    #expect(text.contains("\"deep_mode\"") && text.contains("\"context_tokens\""))
+    #expect(text.contains("\"model\"") && text.contains("\"context_tokens\""))
     #expect(try RickSettings.decode(Data(text.utf8)) == custom)
 }
 
@@ -156,7 +156,7 @@ private func settingsFile(_ home: RickHome) -> ConfigFile<RickSettings> {
     let home = tempHome()
     defer { try? FileManager.default.removeItem(at: home.root) }
     try home.prepare()
-    let hand = #"{"session_gap_minutes": 5, "context_tokens": 4096, "my_note": "keep me", "future": {"a": [1, 2.5, null], "b": true}, "deepMode": true, "computer_use_enabled": true}"#
+    let hand = #"{"session_gap_minutes": 5, "context_tokens": 4096, "my_note": "keep me", "future": {"a": [1, 2.5, null], "b": true}, "localReplyTokens": 300, "deep_mode": true, "computer_use_enabled": true}"#
     try hand.write(to: home.settings, atomically: true, encoding: .utf8)
     let file = settingsFile(home)
     file.start()
@@ -168,20 +168,20 @@ private func settingsFile(_ home: RickHome) -> ConfigFile<RickSettings> {
     #expect(((written["future"] as? [String: Any])?["a"] as? [Any])?.count == 3)
     #expect(written["session_gap_minutes"] as? Int == 9)
     // A known key cleared in the app stays cleared, a camelCase spelling is not kept beside its snake_case one,
-    // and a retired switch is dropped.
-    #expect(written["context_tokens"] == nil && written["deepMode"] == nil && written["computer_use_enabled"] == nil)
-    #expect(written["deep_mode"] as? Bool == true)
+    // and retired switches are dropped.
+    #expect(written["context_tokens"] == nil && written["localReplyTokens"] == nil && written["computer_use_enabled"] == nil && written["deep_mode"] == nil)
+    #expect(written["local_reply_tokens"] as? Int == 300)
 
     try file.update { $0.model = "apple" }
     #expect((try JSONSerialization.jsonObject(with: Data(contentsOf: home.settings)) as? [String: Any])?["my_note"] as? String == "keep me")
 }
 
 @Test func keysThatDecodeToAKnownSettingAreNeverKeptBesideIt() throws {
-    let hand = #"{"SESSION_GAP_MINUTES": 7, "deep_mode_": true, "Model": "x"}"#
+    let hand = #"{"SESSION_GAP_MINUTES": 7, "context_tokens_": true, "Model": "x"}"#
     let settings = try RickSettings.decode(Data(hand.utf8))
     #expect(settings.sessionGapMinutes == 7)
     let written = try #require(try JSONSerialization.jsonObject(with: settings.encoded()) as? [String: Any])
     // The first spelling is the same setting as session_gap_minutes; the other two are different keys the app does not read.
     #expect(written["SESSION_GAP_MINUTES"] == nil && written["session_gap_minutes"] as? Int == 7)
-    #expect(written["deep_mode_"] as? Bool == true && written["Model"] as? String == "x")
+    #expect(written["context_tokens_"] as? Bool == true && written["Model"] as? String == "x")
 }

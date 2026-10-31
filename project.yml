@@ -1,4 +1,7 @@
 name: Rick
+configFiles:
+  Debug: Config/Build.xcconfig
+  Release: Config/Build.xcconfig
 options:
   bundleIdPrefix: com.rick
   deploymentTarget:
@@ -16,6 +19,24 @@ targets:
     deploymentTarget: "27.0"
     sources:
       - path: App
+    postBuildScripts:
+      - name: Embed reviewed computer driver
+        script: '"$SRCROOT/scripts/embed-cua-driver.sh"'
+        basedOnDependencyAnalysis: true
+        inputFiles:
+          - $(SRCROOT)/scripts/embed-cua-driver.sh
+          - $(SRCROOT)/Vendor/CUADriver/cua-driver
+          - $(SRCROOT)/Vendor/CUADriver/LICENSE.md
+          - $(SRCROOT)/Vendor/CUADriver/THIRD_PARTY_NOTICES.md
+          - $(SRCROOT)/Vendor/CUADriver/source-lock.sha256
+          - $(SRCROOT)/Config/Build.xcconfig
+          - $(TARGET_BUILD_DIR)/$(EXECUTABLE_PATH)
+        outputFiles:
+          - $(TARGET_BUILD_DIR)/$(CONTENTS_FOLDER_PATH)/Helpers/cua-driver
+          - $(TARGET_BUILD_DIR)/$(UNLOCALIZED_RESOURCES_FOLDER_PATH)/ComputerDriver/LICENSE.md
+          - $(TARGET_BUILD_DIR)/$(UNLOCALIZED_RESOURCES_FOLDER_PATH)/ComputerDriver/THIRD_PARTY_NOTICES.md
+          - $(TARGET_BUILD_DIR)/$(UNLOCALIZED_RESOURCES_FOLDER_PATH)/ComputerDriver/source-lock.sha256
+          - $(TARGET_BUILD_DIR)/$(UNLOCALIZED_RESOURCES_FOLDER_PATH)/ComputerDriver/manifest.json
     dependencies:
       - package: RickKit
         products: [RChat, RHome, RModels, RStore, RTools]
@@ -32,6 +53,8 @@ targets:
         PRODUCT_NAME: Rick
         PRODUCT_BUNDLE_IDENTIFIER: com.rick.app
         GENERATE_INFOPLIST_FILE: YES
+        # This app declares no AppIntents; do not schedule an unused metadata extractor.
+        LM_SKIP_METADATA_EXTRACTION: YES
         INFOPLIST_KEY_CFBundleDisplayName: Rick
         INFOPLIST_KEY_LSUIElement: YES
         INFOPLIST_KEY_LSApplicationCategoryType: public.app-category.productivity
@@ -43,8 +66,28 @@ targets:
         MARKETING_VERSION: "0.2.0"
         CURRENT_PROJECT_VERSION: "2"
         SWIFT_VERSION: "6.0"
-        CODE_SIGN_STYLE: Automatic
+        CODE_SIGN_STYLE: Manual
+        CODE_SIGN_IDENTITY: $(RICK_SIGNING_IDENTITY)
         ENABLE_HARDENED_RUNTIME: YES
+        ENABLE_DEBUG_DYLIB: NO
+        ENABLE_USER_SCRIPT_SANDBOXING: NO
+        RICK_BACKGROUND_EVALUATION_OUT: /tmp/rick-background-evaluation-$(USER).json
+  RickAppTests:
+    type: bundle.unit-test
+    platform: macOS
+    deploymentTarget: "27.0"
+    sources:
+      - path: AppTests
+    dependencies:
+      - target: Rick
+    settings:
+      base:
+        GENERATE_INFOPLIST_FILE: YES
+        PRODUCT_BUNDLE_IDENTIFIER: com.rick.app.tests
+        LM_SKIP_METADATA_EXTRACTION: YES
+        TEST_HOST: $(BUILT_PRODUCTS_DIR)/Rick.app/Contents/MacOS/Rick
+        BUNDLE_LOADER: $(TEST_HOST)
+        SWIFT_VERSION: "6.0"
 schemes:
   Rick:
     build:
@@ -52,3 +95,11 @@ schemes:
         Rick: all
     run:
       config: Debug
+    test:
+      config: Debug
+      environmentVariables:
+        RICK_HOME: /tmp/rick-apphost-tests-$(USER)
+        RICK_RUN_BACKGROUND_FIXTURE_TESTS: $(RICK_RUN_BACKGROUND_FIXTURE_TESTS)
+        RICK_BACKGROUND_EVALUATION_OUT: $(RICK_BACKGROUND_EVALUATION_OUT)
+      targets:
+        - RickAppTests

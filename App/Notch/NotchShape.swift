@@ -58,3 +58,26 @@ struct NotchShape: Shape {
         return path
     }
 }
+
+/// Animate the reveal inside a fixed canvas, rather than animating a frame that
+/// also lays out text. Every intermediate path shares the notch's top center.
+struct NotchRevealShape: Shape {
+    var size: CGSize
+    var topCornerRadius: CGFloat
+    var bottomCornerRadius: CGFloat
+
+    var animatableData: AnimatablePair<CGSize.AnimatableData, AnimatablePair<CGFloat, CGFloat>> {
+        get { .init(size.animatableData, .init(topCornerRadius, bottomCornerRadius)) }
+        set {
+            size.animatableData = newValue.first
+            topCornerRadius = newValue.second.first
+            bottomCornerRadius = newValue.second.second
+        }
+    }
+
+    func path(in rect: CGRect) -> Path {
+        let reveal = CGRect(x: rect.midX - size.width / 2, y: rect.minY,
+                            width: size.width, height: size.height)
+        return NotchShape(topCornerRadius: topCornerRadius, bottomCornerRadius: bottomCornerRadius).path(in: reveal)
+    }
+}

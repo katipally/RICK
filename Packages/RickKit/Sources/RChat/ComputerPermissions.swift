@@ -1,6 +1,45 @@
 import ApplicationServices
 import CoreGraphics
 import Foundation
+import Security
+
+/// Describes the actual process, so a similarly named copy in Settings is not
+/// mistaken for this executable. It never reads or edits the privacy database.
+public struct ComputerAppIdentity: Sendable {
+    public let path: String
+    public let bundleID: String
+    public let adHoc: Bool?
+    public let codeHash: String
+    public let teamID: String
+
+    public static var current: ComputerAppIdentity {
+        var process: SecCode?
+        var code: SecStaticCode?
+        var information: CFDictionary?
+        var info: [String: Any] = [:]
+        if SecCodeCopySelf([], &process) == errSecSuccess, let process,
+           SecCodeCopyStaticCode(process, [], &code) == errSecSuccess, let code,
+           SecCodeCopySigningInformation(code, SecCSFlags(rawValue: kSecCSSigningInformation), &information) == errSecSuccess {
+            info = information as? [String: Any] ?? [:]
+        }
+        let flags = info[kSecCodeInfoFlags as String] as? NSNumber
+        return ComputerAppIdentity(path: Bundle.main.bundleURL.path,
+            bundleID: Bundle.main.bundleIdentifier ?? "unknown",
+            adHoc: flags.map { $0.uint32Value & SecCodeSignatureFlags.adhoc.rawValue != 0 },
+            codeHash: (info[kSecCodeInfoUnique as String] as? Data)?.map { String(format: "%02x", $0) }.joined() ?? "unknown",
+            teamID: info[kSecCodeInfoTeamIdentifier as String] as? String ?? "")
+    }
+    public var signingSummary: String {
+        switch adHoc {
+        case true: "Ad-hoc signed; rebuilding can invalidate saved privacy grants."
+        case false: "Certificate signed" + (teamID.isEmpty ? "." : " (team \(teamID)).")
+        case nil: "Signing identity could not be inspected."
+        }
+    }
+    public var permissionHelp: String {
+        "Running copy: \(path)\n\(signingSummary) If Settings shows Rick enabled but this copy is unavailable, its saved entry may refer to another signature or copy. Use this copy when reviewing the grant, and restart Rick after a screen-recording change if macOS requests it."
+    }
+}
 
 /// Live status of the two privacy grants computer use depends on.
 public struct ComputerPermissions: Sendable, Equatable {

@@ -10,6 +10,7 @@ final class FixtureWindow: NSWindow {
 
 @MainActor
 final class Fixture: NSObject, NSApplicationDelegate, NSTextFieldDelegate {
+    private let sentinel = Bundle.main.bundleIdentifier == "com.rick.focus-fixture"
     var window: NSWindow!
     let input = NSTextField(frame: NSRect(x: 80, y: 320, width: 400, height: 32))
     let result = NSTextField(labelWithString: "Clicks: 0")
@@ -31,6 +32,9 @@ final class Fixture: NSObject, NSApplicationDelegate, NSTextFieldDelegate {
         let fixtureWindow = FixtureWindow(contentRect: NSRect(x: 180, y: 180, width: 640, height: 480),
                           styleMask: [.titled, .closable, .resizable], backing: .buffered, defer: false)
         window = fixtureWindow
+        // Test-only windows stay on the current Space even when restoring the
+        // previous app switches Spaces. Production window eligibility is unchanged.
+        window.collectionBehavior = [.canJoinAllSpaces, .fullScreenAuxiliary]
         fixtureWindow.record = { [weak self] event in
             guard let self else { return }
             if event.type == .rightMouseDown { rightClicks += 1 }
@@ -39,7 +43,7 @@ final class Fixture: NSObject, NSApplicationDelegate, NSTextFieldDelegate {
             if event.type == .scrollWheel { scrollEvents += 1 }
             save()
         }
-        window.title = "Rick Desktop Fixture"
+        window.title = sentinel ? "Rick Focus Fixture" : "Rick Desktop Fixture"
         window.isReleasedWhenClosed = false
         let title = NSTextField(labelWithString: "Rick Desktop Fixture")
         title.font = .systemFont(ofSize: 26, weight: .bold)
@@ -61,10 +65,10 @@ final class Fixture: NSObject, NSApplicationDelegate, NSTextFieldDelegate {
     @objc func apply() { clicks += 1; result.stringValue = "Clicks: \(clicks)"; save() }
     func controlTextDidChange(_ notification: Notification) { save() }
     func save() {
-        let state: [String: Any] = ["text": input.stringValue, "clicks": clicks, "rightClicks": rightClicks,
+        let state: [String: Any] = ["pid": ProcessInfo.processInfo.processIdentifier, "text": input.stringValue, "clicks": clicks, "rightClicks": rightClicks,
                                   "doubleClicks": doubleClicks, "dragEvents": dragEvents, "scrollEvents": scrollEvents]
         if let data = try? JSONSerialization.data(withJSONObject: state) {
-            try? data.write(to: URL(fileURLWithPath: "/tmp/rick-desktop-fixture-state.json"), options: .atomic)
+            try? data.write(to: URL(fileURLWithPath: sentinel ? "/tmp/rick-focus-fixture-state.json" : "/tmp/rick-desktop-fixture-state.json"), options: .atomic)
         }
     }
     func applicationShouldTerminateAfterLastWindowClosed(_ sender: NSApplication) -> Bool { true }

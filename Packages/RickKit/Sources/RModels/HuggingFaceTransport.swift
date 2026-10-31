@@ -39,6 +39,16 @@ public struct HuggingFaceTransport: ModelTransport {
         } onCancel: { task.cancel() }
     }
 
+    /// Validate the resume position before appending any server bytes.
+    static func validateRange(_ response: HTTPURLResponse, offset: Int64, localSize: Int64) throws {
+        guard response.statusCode == 206 else { return }
+        guard localSize == offset,
+              let range = response.value(forHTTPHeaderField: "Content-Range"),
+              range.hasPrefix("bytes \(offset)-") else {
+            throw URLError(.badServerResponse, userInfo: [NSLocalizedDescriptionKey: "Hugging Face returned a mismatched download range. Retry the download."])
+        }
+    }
+
     static func check(_ response: URLResponse) throws {
         guard let http = response as? HTTPURLResponse, (200..<300).contains(http.statusCode) else {
             throw URLError(.badServerResponse, userInfo: [NSLocalizedDescriptionKey: "Hugging Face answered with status \((response as? HTTPURLResponse)?.statusCode ?? 0)."])
@@ -73,6 +83,9 @@ private final class ChunkWriter: NSObject, URLSessionDataDelegate, @unchecked Se
             return
         }
         do {
+            if let http = response as? HTTPURLResponse {
+                try HuggingFaceTransport.validateRange(http, offset: resumeOffset, localSize: ModelLibrary.size(of: destination))
+            }
             if status == 200 || !FileManager.default.fileExists(atPath: destination.path) {
                 FileManager.default.createFile(atPath: destination.path, contents: nil)
             }

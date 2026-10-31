@@ -62,7 +62,7 @@ private let plenty: @Sendable (URL) -> Int64? = { _ in 100_000_000_000 }
     #expect(library.failures.isEmpty && library.progress.isEmpty)
     #expect(ModelLibrary.size(of: folder.appendingPathComponent("model.safetensors")) == 1_000)
     #expect(!FileManager.default.fileExists(atPath: try #require(library.folders.staging(for: spec)).path))
-    #expect(!library.folders.isDownloaded(ModelCatalog.deep))
+    #expect(!library.folders.isDownloaded(ModelCatalog.gemmaE4B))
 }
 
 @Test @MainActor func cancelKeepsPartialFilesAndResumeContinuesThem() async throws {
@@ -112,9 +112,9 @@ private let plenty: @Sendable (URL) -> Int64? = { _ in 100_000_000_000 }
     let (library, root) = makeLibrary(transport)
     defer { try? FileManager.default.removeItem(at: root) }
     library.download(ModelCatalog.standard)
-    library.download(ModelCatalog.deep)
-    #expect(library.failures[ModelCatalog.deep.id]?.contains("already downloading") == true)
-    #expect(!library.isDownloading(ModelCatalog.deep))
+    library.download(ModelCatalog.gemmaE4B)
+    #expect(library.failures[ModelCatalog.gemmaE4B.id]?.contains("already downloading") == true)
+    #expect(!library.isDownloading(ModelCatalog.gemmaE4B))
     library.cancel(ModelCatalog.standard)
     try await settle(library, ModelCatalog.standard)
 }
@@ -181,4 +181,73 @@ private func digest(_ bytes: Int) -> String {
     let size = (4 << 20) * 2 + 123
     try Data(repeating: 7, count: size).write(to: url)
     #expect(try await ModelLibrary.sha256(of: url) == digest(size))
+}
+
+@Test @MainActor func resumeRechecksCompletedWeightsAndRepairsCorruption() async throws {
+    let checked = [files[0], RemoteFile(path: "model.safetensors", size: 1_000, sha256: digest(1_000))]
+    let transport = FakeTransport(files: checked)
+    let (library, root) = makeLibrary(transport)
+    defer { try? FileManager.default.removeItem(at: root) }
+    let spec = ModelCatalog.standard
+    let staging = try #require(library.folders.staging(for: spec))
+    try FileManager.default.createDirectory(at: staging, withIntermediateDirectories: true)
+    try Data(repeating: 0, count: 1_000).write(to: staging.appendingPathComponent("model.safetensors"))
+    library.download(spec)
+    try await settle(library, spec)
+    #expect(library.failures.isEmpty && library.ready.contains(spec.id))
+    #expect(transport.offsets["model.safetensors"] == 0)
+    let final = try #require(library.folders.directory(for: spec))
+    #expect(try await ModelLibrary.sha256(of: final.appendingPathComponent("model.safetensors")) == digest(1_000))
+}
+
+@Test @MainActor func completePartIsVerifiedWithoutAnOutOfRangeRequest() async throws {
+    let checked = [files[0], RemoteFile(path: "model.safetensors", size: 1_000, sha256: digest(1_000))]
+    let transport = FakeTransport(files: checked)
+    let (library, root) = makeLibrary(transport)
+    defer { try? FileManager.default.removeItem(at: root) }
+    let spec = ModelCatalog.standard
+    let staging = try #require(library.folders.staging(for: spec))
+    try FileManager.default.createDirectory(at: staging, withIntermediateDirectories: true)
+    try Data(repeating: 7, count: 1_000).write(to: staging.appendingPathComponent("model.safetensors.part"))
+    library.download(spec)
+    try await settle(library, spec)
+    #expect(library.failures.isEmpty && library.ready.contains(spec.id))
+    #expect(transport.offsets["model.safetensors"] == nil)
+}
+
+@Test @MainActor func incompleteOrAmbiguousManifestsNeverPublish() async throws {
+    for listing in [[], [files[0]], [files[1]], files + [files[0]], [files[0], RemoteFile(path: "model.safetensors", size: -1)]] {
+        let transport = FakeTransport(files: listing)
+        let (library, root) = makeLibrary(transport)
+        defer { try? FileManager.default.removeItem(at: root) }
+        library.download(ModelCatalog.standard)
+        try await settle(library, ModelCatalog.standard)
+        #expect(transport.fetches == 0 && !library.ready.contains(ModelCatalog.standard.id))
+        #expect(library.failures[ModelCatalog.standard.id] != nil)
+    }
+}
+
+@Test func resumeRejectsMismatchedServerRanges() throws {
+    let url = URL(string: "https://huggingface.co/model")!
+    let good = HTTPURLResponse(url: url, statusCode: 206, httpVersion: nil, headerFields: ["Content-Range": "bytes 500-999/1000"])!
+    try HuggingFaceTransport.validateRange(good, offset: 500, localSize: 500)
+    #expect(throws: URLError.self) { try HuggingFaceTransport.validateRange(good, offset: 400, localSize: 400) }
+    #expect(throws: URLError.self) { try HuggingFaceTransport.validateRange(good, offset: 500, localSize: 300) }
+    let missing = HTTPURLResponse(url: url, statusCode: 206, httpVersion: nil, headerFields: [:])!
+    #expect(throws: URLError.self) { try HuggingFaceTransport.validateRange(missing, offset: 500, localSize: 500) }
+}
+
+@Test func configAloneAndMissingWeightShardsAreNotReady() throws {
+    let root = FileManager.default.temporaryDirectory.appendingPathComponent("rick-readiness-\(UUID().uuidString)")
+    defer { try? FileManager.default.removeItem(at: root) }
+    let folders = ModelFolders(root: root)
+    let folder = try #require(folders.directory(for: ModelCatalog.standard))
+    try FileManager.default.createDirectory(at: folder, withIntermediateDirectories: true)
+    try Data("{}".utf8).write(to: folder.appendingPathComponent("config.json"))
+    #expect(!folders.isDownloaded(ModelCatalog.standard))
+    try Data([7]).write(to: folder.appendingPathComponent("model.safetensors"))
+    #expect(folders.isDownloaded(ModelCatalog.standard))
+    try Data(#"{"weight_map":{"a":"model.safetensors","b":"missing.safetensors"}}"#.utf8)
+        .write(to: folder.appendingPathComponent("model.safetensors.index.json"))
+    #expect(!folders.isDownloaded(ModelCatalog.standard))
 }

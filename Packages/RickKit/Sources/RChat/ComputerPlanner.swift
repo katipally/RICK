@@ -23,6 +23,7 @@ struct ActionPlan: Sendable {
     var summary: String
     var destructiveTarget: String?
     var detail = ""
+    var targets: [any UIElementRef] = []
     var run: @Sendable () -> Attempt
 }
 
@@ -78,8 +79,8 @@ enum ComputerPlanner {
             // A button without a title often carries its caption in a child, or only in its identifier.
             let captions = target.element.children().prefix(8).map { $0.node() }.flatMap { [$0.title, $0.desc, $0.value] }
             let destructive = ComputerSafety.isDestructive([node.title, node.desc, node.identifier] + captions)
-            return ActionPlan(summary: "press \(describe(node))", destructiveTarget: destructive ? describe(node) : nil) {
-                guard let live = try? resolve() else { return Attempt(failure: "The control disappeared. Run find again.") }
+            return ActionPlan(summary: "press \(describe(node))", destructiveTarget: destructive ? describe(node) : nil, targets: [target.element]) {
+                guard let live = try? resolve(), live.element.isSame(as: target.element), live.node.enabled else { return Attempt(failure: "The control changed. Run find again.") }
                 let before = digest()
                 let names = live.element.actions()
                 guard let action = [kAXPressAction, "AXPick", kAXConfirmAction].first(where: names.contains) else {
@@ -105,10 +106,11 @@ enum ComputerPlanner {
             let risk: String? = password ? "\(describe(focusNode)) (\(content.count) characters)" : (shell || switches ? describe(focusNode) : nil)
             let detail = password ? "" : (shell ? "Typing into a terminal can run commands, and a new line runs them. Exact text:\n\(content)" : "Text: \(content.brief(300))")
             let planned = target == nil ? backend.focused(pid: app.pid) : nil
-            return ActionPlan(summary: "\(verb) \(describe(focusNode))", destructiveTarget: risk, detail: detail) {
+            let fieldIdentity = target?.element ?? planned
+            return ActionPlan(summary: "\(verb) \(describe(focusNode))", destructiveTarget: risk, detail: detail, targets: fieldIdentity.map { [$0] } ?? []) {
                 let before = digest()
                 if operation == .setValue {
-                    guard let live = try? resolve() else { return Attempt(failure: "The field disappeared. Run find again.") }
+                    guard let live = try? resolve(), let fieldIdentity, live.element.isSame(as: fieldIdentity) else { return Attempt(failure: "The field changed. Run find again.") }
                     guard !live.node.isSecure, live.element.set(kAXValueAttribute, .text(content)) else {
                         return Attempt(failure: "The app rejected the new value (read-only field?). Try focus then type.")
                     }
@@ -130,6 +132,7 @@ enum ComputerPlanner {
                 guard let focused = backend.focused(pid: app.pid), !focused.node().isSecure else {
                     return Attempt(failure: "Rick never types into secure fields. Ask the user to enter it themselves.")
                 }
+                if let target, !focused.isSame(as: target.element) { return Attempt(failure: "The intended field did not receive focus. No text was typed.") }
                 if let planned, !focused.isSame(as: planned) { return Attempt(failure: "Focus moved before the text was typed. Check the focused field, then try again.") }
                 let oldValue = focused.node().value
                 do { try backend.type(content, to: app.pid) } catch { return Attempt(failure: error.localizedDescription) }
@@ -147,8 +150,8 @@ enum ComputerPlanner {
 
         case .focus:
             let target = try resolve()
-            return ActionPlan(summary: "focus \(describe(target.node))") {
-                guard let live = try? resolve(), live.element.set(kAXFocusedAttribute, .flag(true)) else {
+            return ActionPlan(summary: "focus \(describe(target.node))", targets: [target.element]) {
+                guard let live = try? resolve(), live.element.isSame(as: target.element), live.element.set(kAXFocusedAttribute, .flag(true)) else {
                     return Attempt(failure: "The element would not take focus.")
                 }
                 return Attempt(failure: nil) {
@@ -174,9 +177,12 @@ enum ComputerPlanner {
             default: throw SoftFailure("Set query to up, down, left or right.")
             }
             let pages = Double(min(max(args.offset, 1), 10))
-            return ActionPlan(summary: "scroll \(direction) in \(describe(target.node))") {
+            return ActionPlan(summary: "scroll \(direction) in \(describe(target.node))", targets: [target.element]) {
                 // The ref may point inside the scroll area, so the nearest enclosing bar wins.
-                let chain = ElementResolver.chain(root, target.ref.path)
+                guard let live = try? resolve(), live.element.isSame(as: target.element) else {
+                    return Attempt(failure: "The scroll target changed. Run find again.")
+                }
+                let chain = ElementResolver.chain(root, live.ref.path)
                 guard let bar = chain.reversed().lazy.compactMap({ $0.related(attribute) }).first, let start = bar.number(kAXValueAttribute) else {
                     return Attempt(failure: "No scroll bar found for that element. Use computer_use for wheel scrolling.")
                 }
@@ -196,12 +202,13 @@ enum ComputerPlanner {
             switch MenuPath.select(path, menuBar: bar) {
             case .missing(let level, let available):
                 throw SoftFailure("No menu item matches in \(level). Available: \(available.prefix(14).joined(separator: ", ")).")
-            case .found(_, let node, let resolved):
+            case .found(let plannedItem, let node, let resolved):
                 guard node.enabled else { throw SoftFailure("Menu item \(resolved.joined(separator: " > ")) is disabled.") }
                 let full = resolved.joined(separator: " > ")
-                return ActionPlan(summary: "choose menu \(full)", destructiveTarget: ComputerSafety.isDestructive(resolved.joined(separator: " ")) ? "menu \(full)" : nil) {
+                return ActionPlan(summary: "choose menu \(full)", destructiveTarget: ComputerSafety.isDestructive(resolved.joined(separator: " ")) ? "menu \(full)" : nil, targets: [plannedItem]) {
                     // Menus can rebuild when other windows change, so select again at run time.
-                    guard let menuBar = root.related(kAXMenuBarAttribute), case .found(let item, _, let again) = MenuPath.select(path, menuBar: menuBar), again == resolved else {
+                    guard let menuBar = root.related(kAXMenuBarAttribute), case .found(let item, let currentNode, let again) = MenuPath.select(path, menuBar: menuBar), again == resolved,
+                          item.isSame(as: plannedItem), currentNode.enabled else {
                         return Attempt(failure: "The menu changed. Try menu again.")
                     }
                     let before = digest()
@@ -214,7 +221,8 @@ enum ComputerPlanner {
             let chord = args.query
             let key: DesktopKey
             do { key = try DesktopKey.parse(chord) } catch { throw SoftFailure(error.localizedDescription) }
-            let focus = backend.focused(pid: app.pid)?.node()
+            let plannedFocus = backend.focused(pid: app.pid)
+            let focus = plannedFocus?.node()
             if focus?.isSecure == true { throw SoftFailure("Rick never types into secure fields. Ask the user to enter it themselves.") }
             // Return and Space press the focused control, or the dialog's default button.
             var armed: [String] = []
@@ -225,7 +233,14 @@ enum ComputerPlanner {
             let shell = ComputerSafety.isShellInput(bundleID: app.bundleID, node: focus)
             let risky = ComputerSafety.isDestructiveChord(chord) || ComputerSafety.isDestructive(armed)
             return ActionPlan(summary: "send shortcut \(chord.uppercased())", destructiveTarget: risky || shell ? "shortcut \(chord.uppercased())" : nil,
-                              detail: shell ? "Keys sent to a terminal can run commands. Return runs the current line." : "") {
+                              detail: shell ? "Keys sent to a terminal can run commands. Return runs the current line." : "", targets: plannedFocus.map { [$0] } ?? []) {
+                if let plannedFocus {
+                    guard let current = backend.focused(pid: app.pid), current.isSame(as: plannedFocus) else {
+                        return Attempt(failure: "Focus changed before the shortcut. Observe again.")
+                    }
+                } else if backend.focused(pid: app.pid) != nil {
+                    return Attempt(failure: "Focus changed before the shortcut. Observe again.")
+                }
                 guard backend.focused(pid: app.pid)?.node().isSecure != true else {
                     return Attempt(failure: "Rick never types into secure fields. Ask the user to enter it themselves.")
                 }
@@ -241,8 +256,8 @@ enum ComputerPlanner {
             }
             let title = target.node.title
             let closing = operation == .close
-            return ActionPlan(summary: "\(closing ? "close" : "raise") window “\(title.brief(60))”") {
-                guard let live = try? resolve() else { return Attempt(failure: "The window is gone. Run windows again.") }
+            return ActionPlan(summary: "\(closing ? "close" : "raise") window “\(title.brief(60))”", targets: [target.element]) {
+                guard let live = try? resolve(), live.element.isSame(as: target.element) else { return Attempt(failure: "The window changed. Run windows again.") }
                 let before = digest()
                 if closing {
                     guard let button = live.element.related(kAXCloseButtonAttribute), button.perform(kAXPressAction) else {
@@ -271,7 +286,7 @@ enum ComputerPlanner {
                 }
             }
 
-        case .apps, .windows, .find, .inspect, .open:
+        case .apps, .windows, .find, .inspect, .selection, .open:
             throw SoftFailure("Not an action.")
         }
     }

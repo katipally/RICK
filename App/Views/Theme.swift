@@ -1,13 +1,5 @@
 import SwiftUI
 
-/// Shared animation constants — single source of truth for the notch's
-/// open/close/tab springs so every call site stays in step.
-enum NotchAnimation {
-    static let open = Animation.spring(response: 0.40, dampingFraction: 0.78)
-    static let close = Animation.spring(response: 0.34, dampingFraction: 0.9)
-    static let tab = Animation.spring(response: 0.36, dampingFraction: 0.82)
-}
-
 /// Single source of truth for the notch's fixed geometry constants. Every
 /// camera-reserve gap, size delta, and corner radius routes through here so the
 /// closed "bars" and the open header stay pixel-aligned — a hard requirement for
@@ -27,7 +19,6 @@ enum NotchMetrics {
     /// Hit-region + reserve height for the tray. Tall enough to hold the
     /// composer grown to its 3-line maximum (it grows downward from the body).
     static let trayHeight: CGFloat = 84
-    static let trayReserve: CGFloat = 10 + 84 + 16 // gap + height + breathing room
     /// Notch drop shadow. Hover and open share one resting value so hover flows into expansion without a step.
     static let shadowRadius: CGFloat = 8
     static let shadowOpacity: CGFloat = 0.7

@@ -1,0 +1,73 @@
+import RChat
+import SwiftUI
+
+struct AgentTasksView: View {
+    let journal: AgentTaskJournal
+    let canResume: Bool
+    let onResume: (AgentTaskCheckpoint) -> Void
+    @State private var records: [AgentTaskCheckpoint] = []
+    @State private var error: String?
+    @State private var expanded: Set<String> = []
+
+    var body: some View {
+        VStack(alignment: .leading, spacing: 12) {
+            RickSectionHeader(title: "Agent tasks", actionTitle: "Refresh") { Task { await refresh() } }
+            Text("Saved goals and progress stay here after restart. Resume starts a fresh worker that checks the current app before sending input.")
+                .font(.rickFootnote).foregroundStyle(Color.rickTextSecondary)
+            if let error { Text(error).font(.rickCaption).foregroundStyle(Color.rickError) }
+            if records.isEmpty {
+                Text("No saved agent tasks yet.").font(.rickCaption).foregroundStyle(Color.rickTextTertiary)
+            }
+            ForEach(records) { record in
+                DisclosureGroup(isExpanded: Binding(get: { expanded.contains(record.id) }, set: { value in
+                    if value { expanded.insert(record.id) } else { expanded.remove(record.id) }
+                })) {
+                    VStack(alignment: .leading, spacing: 8) {
+                        Text(record.goal).font(.rickBody).textSelection(.enabled)
+                        Text(record.progress).font(.rickCaption).foregroundStyle(Color.rickTextSecondary).textSelection(.enabled)
+                        if let review = record.verification {
+                            Text("Completion review: " + review.evidence).font(.rickCaption).foregroundStyle(review.satisfied ? Color.rickSuccess : Color.rickWarning).textSelection(.enabled)
+                        }
+                        if !record.report.isEmpty {
+                            Text("Worker report").font(.rickCaption.weight(.semibold))
+                            Text(record.report).font(.rickCaption).foregroundStyle(Color.rickTextSecondary).textSelection(.enabled)
+                        }
+                        Text("Attempt \(record.attempts) · Updated \(record.updatedAt.formatted(date: .abbreviated, time: .shortened))")
+                            .font(.rickFootnote).foregroundStyle(Color.rickTextTertiary)
+                        if record.status != .running && record.status != .completed {
+                            Button("Resume with fresh observation") { onResume(record) }.disabled(!canResume)
+                            if !canResume { Text("Finish the current response and clear the draft and attachments to resume.").font(.rickFootnote).foregroundStyle(Color.rickTextTertiary) }
+                        }
+                    }.padding(.top, 8)
+                } label: {
+                    VStack(alignment: .leading, spacing: 4) {
+                        Text(record.goal).font(.rickRow).lineLimit(2)
+                        Text(label(record.status)).font(.rickCaption).foregroundStyle(record.status == .completed ? Color.rickSuccess : Color.rickTextSecondary)
+                    }
+                }.padding(12).background(Color.rickSurface, in: .rect(cornerRadius: 12))
+            }
+        }.task {
+            while !Task.isCancelled {
+                await refresh()
+                do { try await Task.sleep(for: .seconds(3)) } catch { return }
+            }
+        }
+    }
+    private func refresh() async {
+        do {
+            let latest = try await journal.list(limit: 30)
+            guard !Task.isCancelled else { return }
+            records = latest; error = nil
+        } catch { self.error = "Could not load saved tasks: " + error.localizedDescription }
+    }
+    private func label(_ status: AgentTaskCheckpoint.Status) -> String {
+        switch status {
+        case .running: "Running"
+        case .completed: "Completed with end-state evidence"
+        case .interrupted: "Interrupted — review before resuming"
+        case .needsReview: "Needs review — completion unconfirmed"
+        case .cancelled: "Stopped"
+        case .failed: "Failed"
+        }
+    }
+}

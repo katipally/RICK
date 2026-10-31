@@ -3,12 +3,10 @@ import Observation
 import RChat
 import RStore
 
-/// Read-only rows loaded a page at a time: the conversations before the live one for Home, or one conversation for History.
+/// Read-only rows for one explicitly selected conversation in History.
 @MainActor @Observable
 final class HistoryFeed {
     enum Source: Equatable {
-        /// Every conversation except this one (nil for none), newest first.
-        case earlier(than: String?)
         case segment(String)
     }
 
@@ -31,7 +29,7 @@ final class HistoryFeed {
     private(set) var failure: String?
 
     @ObservationIgnored private let sessions: SessionManager
-    @ObservationIgnored private var source = Source.earlier(than: nil)
+    @ObservationIgnored private var source: Source?
     @ObservationIgnored private var cursor: SessionManager.HistoryCursor?
     @ObservationIgnored private var isLoading = false
     @ObservationIgnored private var generation = 0
@@ -53,14 +51,17 @@ final class HistoryFeed {
         let mine = generation
         isLoading = false
         self.source = source
+        items = []
+        cursor = nil
+        hasOlder = false
+        hasNewer = false
+        isReady = false
+        failure = nil
         do {
             let first: SessionManager.HistoryPage
             var rows: [SessionManager.HistoryRow]
             var newer = false
             switch source {
-            case .earlier(let current):
-                first = try await sessions.earlierMessages(excluding: current, limit: Self.pageSize)
-                rows = first.rows
             case .segment(let id):
                 first = try await sessions.page(inSegment: id, before: focus.map { $0 + 1 }, limit: Self.pageSize)
                 rows = first.rows
@@ -87,7 +88,7 @@ final class HistoryFeed {
 
     /// Starts the next older page unless one is already loading. Cheap to call on every scroll update.
     func requestOlder(beforeInsert: @escaping () -> Void) {
-        guard hasOlder, !isLoading else { return }
+        guard hasOlder, !isLoading, let source else { return }
         isLoading = true
         let mine = generation
         Task {
@@ -95,7 +96,6 @@ final class HistoryFeed {
             do {
                 let page: SessionManager.HistoryPage
                 switch source {
-                case .earlier(let current): page = try await sessions.earlierMessages(excluding: current, before: cursor, limit: Self.pageSize)
                 case .segment(let id): page = try await sessions.page(inSegment: id, before: cursor?.beforeSeq, limit: Self.pageSize)
                 }
                 guard mine == generation else { return }

@@ -6,43 +6,58 @@ private let gigabyte: Int64 = 1_000_000_000
 private let all: @Sendable (ModelSpec) -> Bool = { _ in true }
 
 @Test func catalogListsTheApprovedModels() {
-    #expect(ModelCatalog.all.map(\.id) == ["apple", "qwen3.5-4b", "qwen3.5-9b"])
-    #expect(ModelCatalog.standard.huggingFaceID == "mlx-community/Qwen3.5-4B-4bit")
-    #expect(ModelCatalog.deep.huggingFaceID == "mlx-community/Qwen3.5-9B-4bit")
-    #expect(ModelCatalog.deep.isDeep && !ModelCatalog.standard.isDeep)
+    #expect(ModelCatalog.all.map(\.id) == ["apple", "gemma4-e2b", "gemma4-e4b"])
+    #expect(ModelCatalog.standard == ModelCatalog.gemmaE2B)
+    #expect(ModelCatalog.standard.huggingFaceID == "mlx-community/gemma-4-e2b-it-4bit")
+    #expect(ModelCatalog.gemmaE4B.huggingFaceID == "mlx-community/gemma-4-e4b-it-4bit")
     #expect(!ModelCatalog.apple.isDownloadable)
-    #expect(ModelCatalog.standard.folderName == "mlx-community--Qwen3.5-4B-4bit")
+    #expect(ModelCatalog.standard.folderName == "mlx-community--gemma-4-e2b-it-4bit")
     #expect(ModelCatalog.all.filter(\.isDownloadable).allSatisfy { $0.capabilities.isSuperset(of: [.toolCalling, .reasoning]) })
 }
 
 @Test func settingsChooseTheRequestedModel() {
-    #expect(ModelCatalog.requested(model: "apple", deepMode: false) == ModelCatalog.apple)
-    #expect(ModelCatalog.requested(model: "qwen3.5-4b", deepMode: false) == ModelCatalog.standard)
-    #expect(ModelCatalog.requested(model: "qwen3.5-4b", deepMode: true) == ModelCatalog.deep)
-    #expect(ModelCatalog.requested(model: "apple", deepMode: true) == ModelCatalog.deep)
-    #expect(ModelCatalog.requested(model: "typo", deepMode: false) == ModelCatalog.standard)
-    #expect(ModelCatalog.requested(model: "qwen3.5-9b", deepMode: false) == ModelCatalog.standard)
+    #expect(ModelCatalog.requested(model: "apple") == ModelCatalog.apple)
+    #expect(ModelCatalog.requested(model: "gemma4-e4b") == ModelCatalog.gemmaE4B)
+    #expect(ModelCatalog.requested(model: "typo") == ModelCatalog.standard)
+}
+
+@Test func removedQwenIdsFallBackToTheDefault() {
+    for id in ["qwen3.5-4b", "qwen3.5-9b", ""] { #expect(ModelCatalog.requested(model: id) == ModelCatalog.standard) }
 }
 
 @Test func contextLimitComesFromCatalogUnlessOverridden() {
     #expect(ModelCatalog.contextTokens(for: ModelCatalog.standard, override: nil) == 16_384)
-    #expect(ModelCatalog.contextTokens(for: ModelCatalog.deep, override: 8_192) == 8_192)
+    #expect(ModelCatalog.contextTokens(for: ModelCatalog.gemmaE4B, override: 8_192) == 8_192)
     #expect(ModelCatalog.contextTokens(for: ModelCatalog.standard, override: 10) == 2_048)
     #expect(ModelCatalog.contextTokens(for: ModelCatalog.standard, override: 10_000_000) == 131_072)
     #expect(ModelCatalog.contextTokens(for: ModelCatalog.apple, override: 8_192) == nil)
 }
 
-@Test func onlyTheDeepModelIsMemoryGated() {
-    let need = ModelCatalog.deep.memoryBytes + ModelSelection.headroomBytes
-    #expect(ModelSelection.fitsInMemory(ModelCatalog.deep, available: need))
-    #expect(!ModelSelection.fitsInMemory(ModelCatalog.deep, available: need - 1))
-    #expect(ModelSelection.fitsInMemory(ModelCatalog.standard, available: 0))
+@Test func everyDownloadableModelIsMemoryGated() {
+    for spec in ModelCatalog.all.filter(\.isDownloadable) {
+        let need = spec.memoryBytes + ModelSelection.headroomBytes
+        #expect(ModelSelection.fitsInMemory(spec, available: need))
+        #expect(!ModelSelection.fitsInMemory(spec, available: need - 1))
+    }
     #expect(ModelSelection.fitsInMemory(ModelCatalog.apple, available: 0))
 }
 
+@Test func gemmaSelectionUsesItsOwnTemplateAndFallback() {
+    for spec in [ModelCatalog.gemmaE2B, ModelCatalog.gemmaE4B] {
+        #expect(ModelCatalog.requested(model: spec.id) == spec)
+        #expect(spec.extraEOSTokens == ["<turn|>"])
+        let ready = ModelSelection.choose(requested: spec, isDownloaded: all, availableMemory: 12 * gigabyte)
+        #expect(ready.spec == spec && ready.problem == nil)
+        let missing = ModelSelection.choose(requested: spec, isDownloaded: { !$0.isDownloadable }, availableMemory: 12 * gigabyte)
+        #expect(missing.spec == ModelCatalog.apple && missing.offeredDownload == spec)
+        let lowMemory = ModelSelection.choose(requested: spec, isDownloaded: all, availableMemory: 0)
+        #expect(lowMemory.spec == ModelCatalog.apple && lowMemory.problem == .lowMemory)
+    }
+}
+
 @Test func readyModelIsUsedAsRequested() {
-    let choice = ModelSelection.choose(requested: ModelCatalog.deep, isDownloaded: all, availableMemory: 12 * gigabyte)
-    #expect(choice.spec == ModelCatalog.deep)
+    let choice = ModelSelection.choose(requested: ModelCatalog.gemmaE4B, isDownloaded: all, availableMemory: 12 * gigabyte)
+    #expect(choice.spec == ModelCatalog.gemmaE4B)
     #expect(choice.problem == nil && choice.banner == nil)
 }
 
@@ -51,25 +66,20 @@ private let all: @Sendable (ModelSpec) -> Bool = { _ in true }
     #expect(choice.spec == ModelCatalog.apple)
     #expect(choice.problem == .notDownloaded)
     #expect(choice.offeredDownload == ModelCatalog.standard)
-    #expect(choice.banner?.contains("Qwen3.5 4B") == true)
+    #expect(choice.banner?.contains("Gemma 4 E2B") == true)
 }
 
-@Test func deepFallsBackToTheStandardModelBeforeApple() {
-    let onlyStandard: (ModelSpec) -> Bool = { $0 != ModelCatalog.deep }
-    let missing = ModelSelection.choose(requested: ModelCatalog.deep, isDownloaded: onlyStandard, availableMemory: 12 * gigabyte)
-    #expect(missing.spec == ModelCatalog.standard && missing.problem == .notDownloaded && missing.offeredDownload == ModelCatalog.deep)
-    let tight = ModelSelection.choose(requested: ModelCatalog.deep, isDownloaded: all, availableMemory: 3 * gigabyte)
-    #expect(tight.spec == ModelCatalog.standard && tight.problem == .lowMemory && tight.offeredDownload == nil)
-    #expect(tight.banner?.contains("memory") == true)
+@Test func lowMemoryBannerNamesTheModelThatAnswersAndWhy() {
+    let choice = ModelSelection.choose(requested: ModelCatalog.standard, isDownloaded: all, availableMemory: 0)
+    #expect(choice.spec == ModelCatalog.apple && choice.problem == .lowMemory)
+    #expect(choice.banner == "Answering with \(ModelCatalog.apple.displayName). Not enough free memory for \(ModelCatalog.standard.displayName).")
 }
 
 @Test func failedLoadsAreSkipped() {
-    let both = ModelSelection.choose(requested: ModelCatalog.deep, isDownloaded: all, availableMemory: 12 * gigabyte,
-        failures: [ModelCatalog.deep.id: "out of memory", ModelCatalog.standard.id: "bad weights"])
-    #expect(both.spec == ModelCatalog.apple)
-    #expect(both.problem == .loadFailed("out of memory"))
-    let deepOnly = ModelSelection.choose(requested: ModelCatalog.deep, isDownloaded: all, availableMemory: 12 * gigabyte, failures: [ModelCatalog.deep.id: "x"])
-    #expect(deepOnly.spec == ModelCatalog.standard)
+    let failed = ModelSelection.choose(requested: ModelCatalog.gemmaE4B, isDownloaded: all, availableMemory: 12 * gigabyte,
+        failures: [ModelCatalog.gemmaE4B.id: "out of memory"])
+    #expect(failed.spec == ModelCatalog.apple)
+    #expect(failed.problem == .loadFailed("out of memory"))
 }
 
 @Test func appleIsNeverGatedOrDownloaded() {

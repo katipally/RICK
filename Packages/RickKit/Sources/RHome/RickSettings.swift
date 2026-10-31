@@ -8,10 +8,8 @@ public struct RickSettings: Codable, Sendable, Equatable {
     public var disabledSkills: [String] = []
     /// `tool.action` keys the user chose to stop being asked about.
     public var alwaysAllow: [String] = []
-    /// Catalog id of the chat model: `apple` or `qwen3.5-4b`.
-    public var model = "qwen3.5-4b"
-    /// Uses the Deep model instead of `model`, when there is memory for it.
-    public var deepMode = false
+    /// Catalog id of the chat model, including Apple and Gemma choices.
+    public var model = "gemma4-e2b"
     /// Overrides the catalog context limit for downloaded models.
     public var contextTokens: Int?
     /// Idle time after which a loaded model is released.
@@ -20,10 +18,10 @@ public struct RickSettings: Codable, Sendable, Equatable {
     private var unknown: [String: Data] = [:]
 
     private enum CodingKeys: String, CodingKey, CaseIterable {
-        case sessionGapMinutes, localReplyTokens, customInstructions, disabledSkills, alwaysAllow, model, deepMode, contextTokens, modelIdleMinutes
+        case sessionGapMinutes, localReplyTokens, customInstructions, disabledSkills, alwaysAllow, model, contextTokens, modelIdleMinutes
     }
     /// Switches that no longer exist; a rewrite drops them.
-    private static let retiredKeys: Set<String> = ["computerUseEnabled", "visualComputerUseEnabled"]
+    private static let retiredKeys: Set<String> = ["computerUseEnabled", "visualComputerUseEnabled", "deepMode"]
 
     public init() {}
 
@@ -36,7 +34,6 @@ public struct RickSettings: Codable, Sendable, Equatable {
         disabledSkills = try c.decodeIfPresent([String].self, forKey: .disabledSkills) ?? defaults.disabledSkills
         alwaysAllow = try c.decodeIfPresent([String].self, forKey: .alwaysAllow) ?? defaults.alwaysAllow
         model = try c.decodeIfPresent(String.self, forKey: .model) ?? defaults.model
-        deepMode = try c.decodeIfPresent(Bool.self, forKey: .deepMode) ?? defaults.deepMode
         contextTokens = try c.decodeIfPresent(Int.self, forKey: .contextTokens)
         modelIdleMinutes = try c.decodeIfPresent(Int.self, forKey: .modelIdleMinutes) ?? defaults.modelIdleMinutes
     }
@@ -52,7 +49,7 @@ public struct RickSettings: Codable, Sendable, Equatable {
         return settings
     }
 
-    /// The key as `convertFromSnakeCase` reads it, so `deep_mode` and `deepMode` are the same setting.
+    /// The key as `convertFromSnakeCase` reads it, so `computer_use_enabled` and `computerUseEnabled` are the same setting.
     private static func camelCased(_ key: String) -> String {
         guard let first = key.firstIndex(where: { $0 != "_" }), let last = key.lastIndex(where: { $0 != "_" }) else { return key }
         let words = key[first...last].split(separator: "_")

@@ -302,6 +302,15 @@ private let terminal = DesktopWindow(id: 29, bundleID: "com.apple.Terminal", pid
     #expect(expired.exhausted)
 }
 
+@Test @MainActor func theLastAdmittedComputerCallCanFinish() async throws {
+    let driver = FakeDesktop()
+    let session = DesktopSession(driver: driver, consent: consent(), budget: ComputerBudget(calls: 1), maxPixels: .max)
+    _ = try await session.execute(.init(operation: .windows))
+    #expect(!session.canContinue)
+    do { _ = try await session.execute(.init(operation: .windows)); Issue.record("Expected spent call budget") }
+    catch { #expect(error.localizedDescription.contains("limit")) }
+}
+
 /// Runs only against scripts/desktop-fixture.swift, never a user's document.
 @Test(.enabled(if: ProcessInfo.processInfo.environment["RICK_RUN_DESKTOP_TESTS"] == "1"))
 @MainActor func realMacDesktopInputAndCapture() async throws {
@@ -545,10 +554,11 @@ private let clickFixture = DesktopDecision.action(.init(operation: .click, bundl
 @Test @MainActor func aClaimIsCheckedBeforeSuccessIsReported() async throws {
     let rejecting = ScriptedDecider([observeFixture, clickFixture, .reply("Done"), .reply("Really done"), .reply("Surely done")],
                                     verdicts: Array(repeating: CompletionVerdict(satisfied: false, evidence: "The dialog is still open."), count: 3))
-    let (answer, _) = try await agentAnswer(rejecting)
+    let (answer, driver) = try await agentAnswer(rejecting)
     #expect(answer.hasPrefix("I could not confirm this finished."))
     #expect(answer.contains("The dialog is still open."))
     #expect(rejecting.verifyCalls == 3)
+    #expect(driver.observations == 5, "initial observation, post-input capture, and a new capture for each completion check")
     #expect(rejecting.histories.last?.contains { $0.contains("Completion check rejected") } == true)
 
     let recovering = ScriptedDecider([observeFixture, clickFixture, .reply("Done"), .reply("Done for real")],
@@ -558,4 +568,38 @@ private let clickFixture = DesktopDecision.action(.init(operation: .click, bundl
     let reading = ScriptedDecider([observeFixture, .reply("The window is blue")])
     #expect(try await agentAnswer(reading).0 == "The window is blue")
     #expect(reading.verifyCalls == 0, "answering from the screen needs no proof")
+}
+
+@Test @MainActor func visualReceiptRequiresIndependentReviewAndIsInvalidatedByNewOperations() async throws {
+    let driver = FakeDesktop()
+    let session = DesktopSession(driver: driver, consent: consent(), maxPixels: .max)
+    let decider = ScriptedDecider([observeFixture, clickFixture, .reply("Done")],
+        verdicts: [CompletionVerdict(satisfied: true, evidence: "The requested blue control is visible.")])
+    for try await _ in LocalDesktopAgent(session: session, decider: decider).stream(ModelRequest(messages: [.user("Click the blue control")])) {}
+    let receipt = try #require(session.completionReceipt)
+    #expect(receipt.source == "visual" && receipt.expected == "Click the blue control")
+    #expect(receipt.bundleID == "com.rick.fixture" && receipt.actual.contains("blue control"))
+    #expect(driver.observations == 3)
+    _ = try await session.execute(.init(operation: .windows))
+    #expect(session.completionReceipt == nil)
+}
+
+@Test @MainActor func visualReceiptRefusesOldSnapshotsExpiredScreensClosedWindowsAndStop() async throws {
+    let driver = FakeDesktop()
+    var date = Date.now
+    let session = try await observedSession(driver: driver, now: { date })
+    let id = session.snapshotID
+    let verdict = CompletionVerdict(satisfied: true, evidence: "Visible")
+    try await session.recordCompletion(verdict, goal: "Read the window", snapshot: "invented")
+    #expect(session.completionReceipt == nil)
+    date = date.addingTimeInterval(31)
+    try await session.recordCompletion(verdict, goal: "Read the window", snapshot: id)
+    #expect(session.completionReceipt == nil)
+    _ = try await session.completionObservation()
+    driver.listed = []
+    try await session.recordCompletion(verdict, goal: "Read the window", snapshot: session.snapshotID)
+    #expect(session.completionReceipt == nil)
+    session.finish()
+    do { try await session.recordCompletion(verdict, goal: "Read the window", snapshot: id); Issue.record("Stopped tasks cannot issue proof") }
+    catch { #expect(error.localizedDescription.contains("stopped")) }
 }

@@ -25,6 +25,8 @@ protocol ComputerBackend: Sendable {
 /// AXUIElement is thread-safe to call and reference-counted; it only lacks a Sendable annotation.
 struct AXElement: UIElementRef, @unchecked Sendable {
     let element: AXUIElement
+    /// Seconds one call may wait on a stuck app, passed on to the elements this one returns. Zero keeps the process default.
+    var timeout: Float = 0
     private static let attributes = [kAXRoleAttribute, kAXSubroleAttribute, kAXTitleAttribute, kAXValueAttribute,
         kAXDescriptionAttribute, kAXIdentifierAttribute, kAXEnabledAttribute, kAXFocusedAttribute,
         kAXPositionAttribute, kAXSizeAttribute, kAXPlaceholderValueAttribute]
@@ -44,20 +46,35 @@ struct AXElement: UIElementRef, @unchecked Sendable {
         node.placeholder = text(10)
         if node.isSecure { node.value = "" }
         node.value = String(node.value.prefix(400))
-        var origin = CGPoint.zero, size = CGSize.zero
-        if Self.unwrap(list[8], .cgPoint, &origin), Self.unwrap(list[9], .cgSize, &size) { node.frame = CGRect(origin: origin, size: size) }
+        if let origin = Self.point(list[8]), let size = Self.size(list[9]) { node.frame = CGRect(origin: origin, size: size) }
         return node
     }
 
-    private static func unwrap<T>(_ object: AnyObject, _ type: AXValueType, _ out: inout T) -> Bool {
-        CFGetTypeID(object) == AXValueGetTypeID() && AXValueGetValue(unsafeDowncast(object, to: AXValue.self), type, &out)
+    private static func point(_ object: AnyObject) -> CGPoint? {
+        var value = CGPoint.zero
+        return CFGetTypeID(object) == AXValueGetTypeID() && AXValueGetValue(unsafeDowncast(object, to: AXValue.self), .cgPoint, &value) ? value : nil
+    }
+
+    private static func size(_ object: AnyObject) -> CGSize? {
+        var value = CGSize.zero
+        return CFGetTypeID(object) == AXValueGetTypeID() && AXValueGetValue(unsafeDowncast(object, to: AXValue.self), .cgSize, &value) ? value : nil
     }
 
     func children() -> [any UIElementRef] {
         var result: CFArray?
         guard AXUIElementCopyAttributeValues(element, kAXChildrenAttribute as CFString, 0, 200, &result) == .success,
               let list = result as? [AXUIElement] else { return [] }
-        return list.map(AXElement.init)
+        return list.map(adopt)
+    }
+
+    private func adopt(_ child: AXUIElement) -> AXElement {
+        if timeout > 0 { AXUIElementSetMessagingTimeout(child, timeout) }
+        return AXElement(element: child, timeout: timeout)
+    }
+
+    func string(_ attribute: String) -> String? {
+        var value: CFTypeRef?
+        return AXUIElementCopyAttributeValue(element, attribute as CFString, &value) == .success ? value as? String : nil
     }
 
     func actions() -> [String] {
@@ -86,12 +103,25 @@ struct AXElement: UIElementRef, @unchecked Sendable {
         var value: CFTypeRef?
         guard AXUIElementCopyAttributeValue(element, attribute as CFString, &value) == .success,
               let value, CFGetTypeID(value) == AXUIElementGetTypeID() else { return nil }
-        return AXElement(element: unsafeDowncast(value, to: AXUIElement.self))
+        return adopt(unsafeDowncast(value, to: AXUIElement.self))
     }
 
     func isSame(as other: any UIElementRef) -> Bool {
         guard let other = other as? AXElement else { return false }
         return CFEqual(element, other.element)
+    }
+
+    func selectedText() -> String? {
+        let before = node()
+        guard !before.role.isEmpty, !before.isSecure,
+              !ComputerSafety.isPasswordLike(before) else { return nil }
+        var value: CFTypeRef?
+        guard AXUIElementCopyAttributeValue(element, kAXSelectedTextAttribute as CFString, &value) == .success,
+              let text = value as? String, !text.isEmpty, text.count <= 4000 else { return nil }
+        let after = node()
+        guard after.role == before.role, !after.isSecure,
+              !ComputerSafety.isPasswordLike(after) else { return nil }
+        return text
     }
 }
 
