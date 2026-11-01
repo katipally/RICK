@@ -58,6 +58,8 @@ final class ChatStore {
     private(set) var draftID = 0
     var errorText: String?
     var contextNotice: String?
+    /// The notice is a retry line, which ends with the next sign of progress.
+    @ObservationIgnored private var retryShown = false
     private var lastSkillName: String?
     private var lastResumeCheckpointID: String?
     private(set) var phase: Phase = .idle
@@ -272,11 +274,13 @@ final class ChatStore {
                 engine = running
                 for await event in running.run(request) {
                     track(event)
+                    if retryShown, !isRetry(event) { contextNotice = nil; retryShown = false }
                     var stepBoundary = false
                     switch event {
                     case .textSnapshot, .thinkingSnapshot: reply.apply(event); await recorder?.record(event)
                     case .toolStarted, .toolFinished: reply.apply(event); await recorder?.record(event); stepBoundary = true
                     case .notice(let text): contextNotice = text
+                    case .retrying(let attempt, let seconds, let reason): contextNotice = "Retrying in \(seconds) s, attempt \(attempt): \(reason)."; retryShown = true
                     case .failed(let error): failure = error
                     case .cutOff: cutOff = true
                     default: break
@@ -372,6 +376,8 @@ final class ChatStore {
             onOpenRequest?(run)
         }
     }
+
+    private func isRetry(_ event: RickEvent) -> Bool { if case .retrying = event { true } else { false } }
 
     func track(_ event: RickEvent) {
         if case .textSnapshot(let text) = event, !text.isEmpty, holdTask == nil,

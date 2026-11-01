@@ -18,6 +18,8 @@ public enum ModelStreamEvent: Sendable, Equatable {
     case thinkingSnapshot(String)
     case toolStep(ToolStepEvent)
     case contextTrimmed
+    /// A model round failed in a way worth another try. The next round starts after `delay`.
+    case retrying(attempt: Int, delay: Duration, reason: String)
     case stop(StopReason)
 }
 public protocol ChatModel: Sendable {

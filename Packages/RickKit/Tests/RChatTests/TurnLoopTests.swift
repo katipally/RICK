@@ -90,6 +90,7 @@ private final class Emitted: @unchecked Sendable {
     func add(_ event: ModelStreamEvent) { lock.withLock { events.append(event) } }
     var texts: [String] { lock.withLock { events.compactMap { if case .textSnapshot(let text) = $0 { text } else { nil } } } }
     var thinking: [String] { lock.withLock { events.compactMap { if case .thinkingSnapshot(let text) = $0 { text } else { nil } } } }
+    var retries: [ModelStreamEvent] { lock.withLock { events.filter { if case .retrying = $0 { true } else { false } } } }
 }
 
 private let userPrompt = "Look up alpha"
@@ -409,6 +410,14 @@ private func recovering(_ model: ToolScriptModel, _ tools: [any Tool], pauses: P
     let outcome = try await run(recovering(model, [ProbeTool()], pauses: pauses))
     #expect(pauses.delays == [.seconds(1), .seconds(2)] && model.log.all.count == 3)
     #expect(shape(outcome.added).last == "R:Back.")
+}
+
+@Test func eachRetryIsAnnouncedWithItsAttemptDelayAndReason() async throws {
+    let emitted = Emitted()
+    let model = ToolScriptModel(rounds: [[.say("Back.")]], failures: [503, 429])
+    _ = try await run(recovering(model, [ProbeTool()], emitted))
+    #expect(emitted.retries == [.retrying(attempt: 1, delay: .seconds(1), reason: "the model did not answer"),
+                                .retrying(attempt: 1, delay: .seconds(5), reason: "the model is rate limited")])
 }
 
 @Test func aFailureOfTheSecondRoundRetriesOnlyTheModelCallNotTheTool() async throws {

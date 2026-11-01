@@ -10,6 +10,9 @@ public struct HTTPFailure: Error, Equatable {
 
 public enum ErrorClass: Hashable, Sendable {
     case contextOverflow, rateLimited, auth, retryable, guardrail, toolBadArgs, toolPermanent, userDenied, cancelled, fatal
+
+    /// Why a retry happens, for the line the person sees.
+    var retryReason: String { self == .rateLimited ? "the model is rate limited" : "the model did not answer" }
 }
 
 /// What the loop does about a failure. Only model rounds are ever retried: a tool call runs once, so no retry

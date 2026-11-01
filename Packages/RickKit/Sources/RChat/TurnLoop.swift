@@ -99,7 +99,10 @@ struct TurnLoop: Sendable {
                     catch {
                         let kind = ErrorClassifier.classify(error)
                         switch ErrorClassifier.recovery(for: error, attempt: failures[kind, default: 0]) {
-                        case .retry(let delay): failures[kind, default: 0] += 1; try await pause(delay)
+                        case .retry(let delay):
+                            failures[kind, default: 0] += 1
+                            emit(.retrying(attempt: failures[kind, default: 0], delay: delay, reason: kind.retryReason))
+                            try await pause(delay)
                         case .compact where context != nil: failures[kind, default: 0] += 1; squeeze = 0.75
                         case .compact, .reportToModel, .stop: throw error
                         }

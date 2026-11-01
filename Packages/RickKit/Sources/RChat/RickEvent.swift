@@ -38,6 +38,7 @@ public enum RickEvent: Codable, Sendable, Equatable {
     case approvalRequested(id: String, tool: String, action: String, summary: String, risk: Risk, expiresAt: Date)
     case approvalResolved(id: String, decision: ApprovalDecision, by: Surface)
     case notice(text: String)
+    case retrying(attempt: Int, delaySeconds: Int, reason: String)
     case failed(message: String)
 }
 
