@@ -34,6 +34,7 @@ public enum ErrorClassifier {
         let cause = (error as? LanguageModelSession.ToolCallError)?.underlyingError ?? error
         switch cause {
         case is CancellationError: return .cancelled
+        case is ModelStall: return .retryable
         case let chat as ChatError:
             switch chat {
             case .invalidRequest: return .toolBadArgs

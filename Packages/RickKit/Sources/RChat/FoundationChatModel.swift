@@ -163,6 +163,7 @@ extension ChatError {
         let call = error as? LanguageModelSession.ToolCallError
         let cause = call?.underlyingError ?? error
         if let chat = cause as? ChatError { return chat }
+        if cause is ModelStall { return .modelDeclined("The model stopped responding, so Rick gave up after several tries. Retry, or switch models.") }
         let source = call.map { "while using \($0.tool.name)" } ?? "for this request"
         if !(cause is LanguageModelError) {
             switch ErrorClassifier.classify(cause) {

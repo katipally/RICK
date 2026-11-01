@@ -66,6 +66,9 @@ public struct ChatEngine: Sendable {
                         case .contextTrimmed:
                             coalescer.flush()
                             continuation.yield(.notice(text: Self.contextTrimmedNotice))
+                        case .notice(let text):
+                            coalescer.flush()
+                            continuation.yield(.notice(text: text))
                         case .retrying(let attempt, let delay, let reason):
                             coalescer.flush()
                             continuation.yield(.retrying(attempt: attempt, delaySeconds: Int(delay.components.seconds), reason: reason))

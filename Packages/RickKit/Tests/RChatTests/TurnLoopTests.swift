@@ -26,12 +26,14 @@ private struct ToolScriptModel: LanguageModel {
     var byRequest = false
     /// HTTP statuses the first requests fail with, one per request.
     var failures: [Int] = []
+    /// The first requests hang until cancelled.
+    var stalls = 0
     var log = RequestLog()
     var capabilities = LanguageModelCapabilities([.toolCalling, .reasoning])
-    var executorConfiguration: Executor.Configuration { .init(rounds: rounds, byRequest: byRequest, failures: failures, log: log) }
+    var executorConfiguration: Executor.Configuration { .init(rounds: rounds, byRequest: byRequest, failures: failures, stalls: stalls, log: log) }
 
     struct Executor: LanguageModelExecutor {
-        struct Configuration: Hashable, Sendable { var rounds: [[Move]]; var byRequest: Bool; var failures: [Int]; var log: RequestLog }
+        struct Configuration: Hashable, Sendable { var rounds: [[Move]]; var byRequest: Bool; var failures: [Int]; var stalls: Int; var log: RequestLog }
         typealias Model = ToolScriptModel
         let configuration: Configuration
         init(configuration: Configuration) throws { self.configuration = configuration }
@@ -40,7 +42,9 @@ private struct ToolScriptModel: LanguageModel {
             let transcript = Array(request.transcript)
             configuration.log.add(transcript)
             let seen = configuration.log.all.count
-            if seen <= configuration.failures.count { throw HTTPFailure(status: configuration.failures[seen - 1]) }
+            if seen <= configuration.stalls { try await Task.sleep(for: .seconds(30)) }
+            let failing = seen - configuration.stalls
+            if failing > 0, failing <= configuration.failures.count { throw HTTPFailure(status: configuration.failures[failing - 1]) }
             let reasoningID = UUID().uuidString, callsID = UUID().uuidString
             var responseID = UUID().uuidString
             let lastPrompt = transcript.lastIndex { if case .prompt = $0 { true } else { false } } ?? 0
@@ -539,4 +543,58 @@ private struct FlakySecondRound: LanguageModel {
             }
         }
     }
+}
+
+private let quick = Duration.milliseconds(60)
+
+@Test func aStalledModelRoundIsCancelledAndRetriedWithoutRunningAnyTool() async throws {
+    let tool = ProbeTool()
+    let pauses = Pauses(), emitted = Emitted()
+    let model = ToolScriptModel(rounds: [[call("c1", "alpha")], [.say("Done.")]], stalls: 1)
+    let outcome = try await run(recovering(model, [tool], pauses: pauses, budget: TurnBudget(modelStall: quick), emitted))
+    #expect(tool.ran == ["alpha"] && pauses.delays == [.seconds(1)] && model.log.all.count == 3)
+    #expect(emitted.retries.count == 1)
+    #expect(shape(outcome.added).last == "R:Done.")
+}
+
+@Test func aModelThatKeepsStallingEndsTheTurnWithAnAnswerableError() async {
+    let pauses = Pauses()
+    let model = ToolScriptModel(rounds: [[.say("x")]], stalls: 10)
+    await #expect(throws: ModelStall.self) { _ = try await run(recovering(model, [ProbeTool()], pauses: pauses, budget: TurnBudget(modelStall: quick))) }
+    #expect(pauses.delays.count == 3)
+    #expect(ChatError.explaining(ModelStall(limit: quick), stage: "generate a response").localizedDescription.contains("stopped responding"))
+}
+
+@Test func aStuckToolIsAbandonedOnceAndTheModelIsToldItMayHavePartlyRun() async throws {
+    let tool = ProbeTool { _ in try await Task.sleep(for: .seconds(30)); return "late" }
+    let emitted = Emitted()
+    let model = ToolScriptModel(rounds: [[call("c1", "hang"), call("c2", "next")], [.say("Done.")]])
+    let outcome = try await run(recovering(model, [tool], budget: TurnBudget(toolStall: quick), emitted))
+    #expect(tool.ran == ["hang", "next"])
+    let outputs = shape(outcome.added).filter { $0.hasPrefix("O:c1") }
+    #expect(outputs.count == 1 && outputs[0].contains("may have partly run") && outputs[0].contains("do not repeat it blindly"))
+    #expect(shape(outcome.added).last == "R:Done.")
+}
+
+@Test func timeSpentWaitingOnAnApprovalIsNeitherAStallNorSpentWorkingTime() async throws {
+    let tool = ProbeTool { _ in
+        let clock = TurnClock.current
+        clock?.pause()
+        try await Task.sleep(for: .milliseconds(400))
+        clock?.resume()
+        return "answered"
+    }
+    let model = ToolScriptModel(rounds: [[call("c1", "ask")], [.say("Done.")]])
+    let outcome = try await run(recovering(model, [tool], budget: TurnBudget(wallClock: .milliseconds(300), toolStall: quick)))
+    #expect(shape(outcome.added).contains("O:c1=answered") && shape(outcome.added).last == "R:Done.")
+}
+
+@Test func theWallClockStopsTheTurnBetweenCallsAndSaysSo() async throws {
+    let tool = ProbeTool { _ in try await Task.sleep(for: .milliseconds(700)); return "slow" }
+    let emitted = Emitted()
+    let model = ToolScriptModel(rounds: [[call("c1", "a"), call("c2", "b")], [.say("Unreachable.")]])
+    let outcome = try await run(recovering(model, [tool], budget: TurnBudget(wallClock: .milliseconds(500)), emitted))
+    #expect(tool.ran == ["a"] && model.log.all.count == 1)
+    #expect((emitted.texts.last ?? "").contains("working time"))
+    #expect(shape(outcome.added).contains("O:c2=Not run: this turn used its working time."))
 }

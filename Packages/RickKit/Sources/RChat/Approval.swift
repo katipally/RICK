@@ -96,6 +96,8 @@ public final class Approver {
         let id = Self.newID()
         let expiresAt = Date.now.addingTimeInterval(Double(timeout.components.seconds))
         await emit(request, .approvalRequested(id: id, tool: request.tool, action: request.action, summary: request.summary, risk: request.risk, expiresAt: expiresAt))
+        let clock = TurnClock.current
+        clock?.pause()
         let answered: (ApprovalDecision, Surface) = await withTaskCancellationHandler {
             await withCheckedContinuation { (continuation: CheckedContinuation<(ApprovalDecision, Surface), Never>) in
                 guard !Task.isCancelled else { continuation.resume(returning: (.deny, .policy)); return }
@@ -112,6 +114,7 @@ public final class Approver {
         } onCancel: {
             Task { @MainActor in self.answer(id, .deny, by: .policy) }
         }
+        clock?.resume()
         let (decision, surface) = answered
         await emit(request, .approvalResolved(id: id, decision: decision, by: surface))
         try Task.checkCancellation()

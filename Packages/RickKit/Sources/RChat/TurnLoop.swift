@@ -49,6 +49,12 @@ struct TurnBudget: Equatable, Sendable {
     var rounds = 16
     var toolCalls = 48
     var outputTokens = 64_000
+    /// Working time, which does not include waiting for the person to answer an approval.
+    var wallClock = Duration.seconds(30 * 60)
+    /// Silence from the model after which its round is cancelled and retried. Nothing outward runs inside a round.
+    var modelStall = Duration.seconds(90)
+    /// Silence from one tool after which Rick stops waiting for it and tells the model it may have partly run.
+    var toolStall = Duration.seconds(15 * 60)
 }
 
 /// Rick's own tool loop. Every round is a new session that ends at the model's first tool call; Rick then runs
@@ -73,15 +79,17 @@ struct TurnLoop: Sendable {
         var outputTokens: Int
     }
 
-    private enum Spent { case rounds, toolCalls, outputTokens }
+    private enum Spent { case rounds, toolCalls, outputTokens, wallClock }
 
     func run(history: [Transcript.Entry], prompt: Prompt, promptEntry: Transcript.Entry) async throws -> Outcome {
         var entries = history + [promptEntry], added = [promptEntry]
         var turnStart = history.count
         var text = "", thinking = "", tokens = 0, spent = 0
         var ran: [String] = []
+        let clock = TurnClock()
         for index in 0..<budget.rounds {
             try Task.checkCancellation()
+            if clock.elapsed >= budget.wallClock { return stopped(.wallClock, ran: ran, skipped: [], text: text, added: added, tokens: tokens) }
             var next = index == 0 ? prompt : Prompt(Self.continueMarker)
             // A recoverable failure repeats this model round only. Tools run after a round ends, so nothing outward runs twice.
             func modelRound() async throws -> (produced: [Transcript.Entry], outputTokens: Int) {
@@ -95,7 +103,7 @@ struct TurnLoop: Sendable {
                             emit(.contextTrimmed)
                         }
                     }
-                    do { return try await step(index == 0 ? Array(entries.dropLast()) : entries, prompt: next, text: text, thinking: thinking) }
+                    do { return try await step(index == 0 ? Array(entries.dropLast()) : entries, prompt: next, text: text, thinking: thinking, clock: clock) }
                     catch {
                         let kind = ErrorClassifier.classify(error)
                         switch ErrorClassifier.recovery(for: error, attempt: failures[kind, default: 0]) {
@@ -123,20 +131,25 @@ struct TurnLoop: Sendable {
             tokens = round.outputTokens; spent += round.outputTokens
             guard case .toolCalls(let calls)? = round.produced.last else { return Outcome(added: added, outputTokens: tokens) }
             var skipped: [String] = []
+            var halted = Spent.toolCalls
             for call in calls {
                 try Task.checkCancellation()
                 let result: String
-                if ran.count < budget.toolCalls {
-                    result = try await output(of: call)
-                    ran.append(call.toolName)
-                } else {
+                if ran.count >= budget.toolCalls {
                     result = "Not run: this turn used its limit of \(budget.toolCalls) tool calls."
                     skipped.append(call.toolName)
+                } else if clock.elapsed >= budget.wallClock {
+                    halted = .wallClock
+                    result = "Not run: this turn used its working time."
+                    skipped.append(call.toolName)
+                } else {
+                    result = try await output(of: call, clock: clock)
+                    ran.append(call.toolName)
                 }
                 let entry = Transcript.Entry.toolOutput(.init(id: call.id, toolName: call.toolName, segments: [.text(.init(content: result))]))
                 entries.append(entry); added.append(entry)
             }
-            if !skipped.isEmpty { return stopped(.toolCalls, ran: ran, skipped: skipped, text: text, added: added, tokens: tokens) }
+            if !skipped.isEmpty { return stopped(halted, ran: ran, skipped: skipped, text: text, added: added, tokens: tokens) }
             if spent >= budget.outputTokens { return stopped(.outputTokens, ran: ran, skipped: [], text: text, added: added, tokens: tokens) }
         }
         return stopped(.rounds, ran: ran, skipped: [], text: text, added: added, tokens: tokens)
@@ -148,6 +161,7 @@ struct TurnLoop: Sendable {
         case .rounds: "used its limit of \(budget.rounds) model rounds"
         case .toolCalls: "used its limit of \(budget.toolCalls) tool calls"
         case .outputTokens: "used its limit of \(budget.outputTokens) output tokens"
+        case .wallClock: "used its \(budget.wallClock.components.seconds / 60) minutes of working time"
         }
         let counts = ran.reduce(into: (order: [String](), count: [String: Int]())) { if $0.count[$1, default: 0] == 0 { $0.order.append($1) }; $0.count[$1, default: 0] += 1 }
         let done = ran.isEmpty ? "no tool calls ran" : "\(ran.count) tool call\(ran.count == 1 ? "" : "s") ran (" + counts.order.map { "\($0) x\(counts.count[$0]!)" }.joined(separator: ", ") + ")"
@@ -158,13 +172,20 @@ struct TurnLoop: Sendable {
     }
 
     /// One model round. `produced` ends at the first tool call: anything the model says after it never reaches the transcript.
-    private func step(_ entries: [Transcript.Entry], prompt: Prompt, text: String, thinking: String) async throws -> (produced: [Transcript.Entry], outputTokens: Int) {
+    private func step(_ entries: [Transcript.Entry], prompt: Prompt, text: String, thinking: String, clock: TurnClock) async throws -> (produced: [Transcript.Entry], outputTokens: Int) {
+        try await stallGuarded(clock, limit: budget.modelStall, onStall: ModelStall(limit: budget.modelStall)) {
+            try await self.stream(entries, prompt: prompt, text: text, thinking: thinking, clock: clock)
+        }
+    }
+
+    private func stream(_ entries: [Transcript.Entry], prompt: Prompt, text: String, thinking: String, clock: TurnClock) async throws -> (produced: [Transcript.Entry], outputTokens: Int) {
         let session = Self.session(model, tools.map { YieldShim(base: $0) }, entries)
         session.transcriptErrorHandlingPolicy = .preserveTranscript
         var shown = text, shownThinking = thinking, tokens = 0, called = false
         do {
             for try await snapshot in session.streamResponse(to: prompt, options: options) {
                 try Task.checkCancellation()
+                clock.touch()
                 tokens = snapshot.usage.output.totalTokenCount
                 called = called || snapshot.transcriptEntries.contains(where: Self.isCalls)
                 guard !called else { continue }
@@ -191,12 +212,16 @@ struct TurnLoop: Sendable {
 
     /// Runs one call through the tool itself, which holds the gate, approval and failure ledger. A denial, a failure
     /// or arguments that do not decode become the output the model reads; only cancellation ends the turn.
-    private func output(of call: Transcript.ToolCall) async throws -> String {
+    private func output(of call: Transcript.ToolCall, clock: TurnClock) async throws -> String {
         guard let tool = tools.first(where: { $0.name == call.toolName }) else {
             return "There is no tool named \(call.toolName). Use only the tools you were given."
         }
-        do { return try await Self.invoke(tool, call.arguments) }
+        do { return try await stallGuarded(clock, limit: budget.toolStall, onStall: ToolStall(limit: budget.toolStall)) { try await Self.invoke(tool, call.arguments) } }
         catch is CancellationError { throw CancellationError() }
+        catch let stall as ToolStall {
+            emit(.notice("The \(call.toolName) tool stopped responding."))
+            return "The \(call.toolName) tool gave no sign of progress for \(stall.limit.components.seconds) seconds, so Rick stopped waiting. It may have partly run. Check the current state before repeating it, and do not repeat it blindly."
+        }
         catch ChatError.declined(let reason) { return reason }
         catch { return ToolFailureLedger.failureMessage(call.toolName, error) }
     }

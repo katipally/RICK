@@ -26,6 +26,7 @@ public final class ToolTrace: Sendable {
     @discardableResult
     public func begin(_ name: String, _ argument: String = "") -> String {
         let id = UUID().uuidString
+        TurnClock.current?.touch()
         let sink = state.withLock { state in
             state.started[id] = .now
             return Array(state.subscribers.values) + (state.sink.map { [$0] } ?? [])
@@ -35,6 +36,7 @@ public final class ToolTrace: Sendable {
     }
 
     public func end(_ id: String, _ status: ToolStep.Status = .done, _ result: String = "") {
+        TurnClock.current?.touch()
         let (sinks, start) = state.withLock {
             (Array($0.subscribers.values) + ($0.sink.map { [$0] } ?? []), $0.started.removeValue(forKey: id))
         }
