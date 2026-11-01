@@ -49,7 +49,7 @@ final class RickCore {
     var selectedModel: ModelSpec { ModelCatalog.requested(model: settingsFile.value.model) }
     var canChat: Bool { modelStatus.isAvailable || !models.ready.isEmpty }
 
-    init(database: RickDatabase, home: RickHome) {
+    init(database: RickDatabase, home: RickHome, fileIndex: FileIndex? = nil) {
         self.database = database
         self.home = home
         let tasks = TaskStore(database: database)
@@ -59,7 +59,7 @@ final class RickCore {
         let settings = ConfigFile(url: home.settings, fallback: RickSettings(), decode: RickSettings.decode, encode: { try $0.encoded() })
         settingsFile = settings
         approver = Approver(settings: settings, presenter: approvals, audit: audit, tasks: tasks)
-        toolSystem = .live(rickHome: home, useRealProfile: { await MainActor.run { settings.value.browserUseRealProfile } })
+        toolSystem = .live(rickHome: home, fileIndex: fileIndex, useRealProfile: { await MainActor.run { settings.value.browserUseRealProfile } })
         mcpFile = ConfigFile(url: home.mcp, fallback: [], decode: MCPServerConfig.decodeFile, encode: MCPServerConfig.fileData)
         skillLibrary = SkillLibrary(directory: home.skills, builtins: DesktopWorkflows.skills)
         models = ModelLibrary(folders: ModelFolders(root: home.models))

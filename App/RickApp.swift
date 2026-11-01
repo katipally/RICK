@@ -50,7 +50,7 @@ final class AppDelegate: NSObject, NSApplicationDelegate, ObservableObject {
                 try home.prepare()
                 RickLog.use(file: home.logFile)
                 let database = try await RickMigration.run(home: home)
-                let core = RickCore(database: database, home: home)
+                let core = RickCore(database: database, home: home, fileIndex: FileSearch.index)
                 let attachments = AttachmentStore(directory: home.attachments)
                 // A database Rick fell back to is not the one ~/.rick/history may describe.
                 let history = database.isLegacyFallback ? nil : HistoryMirror(database: database, home: home)

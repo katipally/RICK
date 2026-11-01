@@ -270,6 +270,23 @@ struct FilesTests {
         #expect(h.process.specs.dropFirst(before).map(\.arguments) == [["zzqx"]], "only the content search runs")
     }
 
+    @Test func theSystemsIndexReachesTheFilesTool() async throws {
+        let h = Harness()
+        defer { h.cleanUp() }
+        _ = try make(h, "Documents/Resume 2019.pdf")
+        let root = FileIndex.canonical(h.home.path)
+        let dbFolder = FileManager.default.temporaryDirectory.appending(path: "files-index-\(UUID().uuidString)")
+        defer { try? FileManager.default.removeItem(at: dbFolder) }
+        var system = h.system
+        system.fileIndex = try FileIndex(database: dbFolder.appending(path: "i.sqlite"), rules: FileIndexRules(home: root, secretFolders: FilePaths.secretFolders), gate: .open, roots: { [root] })
+        await system.fileIndex?.crawl(root)
+        let files = try #require(RickTools.make(system, approver: h.approver, trace: h.trace).first { $0.name == "files" } as? FilesTool)
+        let before = h.process.specs.count
+        #expect(try await files.call(arguments: .init(action: .search, query: "resume")) == root + "/Documents/Resume 2019.pdf")
+        #expect(h.process.specs.count == before, "the index answered without Spotlight")
+        #expect(ToolSystem().fileIndex == nil)
+    }
+
     @Test func searchFallsBackToContentAndStripsQueryOperators() async throws {
         let h = Harness()
         defer { h.cleanUp() }

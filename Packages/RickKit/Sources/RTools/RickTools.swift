@@ -26,15 +26,18 @@ public struct ToolSystem: Sendable {
     public var browser: ChromiumBrowser?
     /// Where changes are kept so they can be undone; without one every write asks first.
     public var undo: UndoJournal?
+    /// The file name index the `files` tool searches first; without one it asks Spotlight.
+    public var fileIndex: FileIndex?
 
     public init() {}
 
-    public static func live(rickHome: RickHome, useRealProfile: @escaping @Sendable () async -> Bool = { false }) -> ToolSystem {
+    public static func live(rickHome: RickHome, fileIndex: FileIndex? = nil, useRealProfile: @escaping @Sendable () async -> Bool = { false }) -> ToolSystem {
         var system = ToolSystem()
         system.protectedFolders = [rickHome.root]
         system.memory = MemoryStore(directory: rickHome.memory)
         system.browser = ChromiumBrowser(root: rickHome.browser, wantsRealProfile: useRealProfile)
         system.undo = UndoJournal(directory: rickHome.undo)
+        system.fileIndex = fileIndex
         return system
     }
 }
@@ -56,7 +59,7 @@ public enum RickTools {
             CalendarTool(gate: gate, store: system.events, calendar: system.calendar, now: system.now),
             RemindersTool(gate: gate, store: system.events, calendar: system.calendar, now: system.now),
             ContactsTool(gate: gate, store: system.contacts),
-            FilesTool(gate: gate, paths: paths, process: system.process, workspace: system.workspace),
+            FilesTool(gate: gate, paths: paths, process: system.process, workspace: system.workspace, index: system.fileIndex),
             ShellTool(gate: gate, paths: paths, process: system.process),
             WebTool(gate: gate, fetcher: system.fetcher, searcher: system.search),
             ClipboardTool(gate: gate, pasteboard: system.pasteboard),
