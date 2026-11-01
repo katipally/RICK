@@ -1,6 +1,7 @@
 import CryptoKit
 import Darwin
 import Foundation
+import os
 import RHome
 
 struct CUADriverPackage: Sendable {
@@ -15,12 +16,66 @@ struct CUADriverPackage: Sendable {
               manifest["version"] == .string("0.38.0"), let hash = manifest["sha256"]?.string else { return nil }
         return CUADriverPackage(executable: bundle.bundleURL.appendingPathComponent("Contents/Helpers/cua-driver"), bundleID: id, sha256: hash)
     }
-    func verify() throws {
-        guard sha256.count == 64, FileManager.default.isExecutableFile(atPath: executable.path) else {
+}
+
+/// One private, hash-verified copy of the helper per pinned digest, shared by every driver in this process.
+/// It gives the helper its own executable location outside the outer app's main-bundle layout; the reviewed
+/// bytes and direct-child responsibility chain are preserved.
+/// The digest is computed over the exact bytes written to the copy, so there is no gap between what was
+/// checked and what runs. A reused copy must still carry the identity (inode, size, mtime, ctime) it had when
+/// written; ctime cannot be set from userland, so any later write forces a fresh verified copy.
+final class VerifiedDriverCopies: Sendable {
+    static let shared: VerifiedDriverCopies = {
+        atexit { VerifiedDriverCopies.shared.removeAll() }
+        return VerifiedDriverCopies()
+    }()
+
+    private struct Entry { let executable: URL; let stamp: [Int] }
+    private let entries = OSAllocatedUnfairLock(initialState: [String: Entry]())
+
+    /// O(1) on a hit. On a miss, one streaming pass over the binary in constant memory: O(size).
+    func executable(for package: CUADriverPackage) throws -> URL {
+        guard package.sha256.count == 64, FileManager.default.isExecutableFile(atPath: package.executable.path) else {
             throw SoftFailure("The bundled computer driver is missing or invalid. Rebuild Rick with prepare-cua-driver.sh.")
         }
-        let digest = SHA256.hash(data: try Data(contentsOf: executable, options: .mappedIfSafe)).map { String(format: "%02x", $0) }.joined()
-        guard digest == sha256 else { throw SoftFailure("The bundled computer driver failed its integrity check. Rebuild Rick before using it.") }
+        return try entries.withLock { entries in
+            if let entry = entries[package.sha256], Self.stamp(entry.executable) == entry.stamp { return entry.executable }
+            if let stale = entries.removeValue(forKey: package.sha256) { try? FileManager.default.removeItem(at: stale.executable.deletingLastPathComponent()) }
+            let folder = URL(fileURLWithPath: "/private/tmp", isDirectory: true).appendingPathComponent("rick-cua-bin-" + UUID().uuidString, isDirectory: true)
+            try FileManager.default.createDirectory(at: folder, withIntermediateDirectories: false, attributes: [.posixPermissions: 0o700])
+            do {
+                let copy = folder.appendingPathComponent("cua-driver")
+                guard FileManager.default.createFile(atPath: copy.path, contents: nil, attributes: [.posixPermissions: 0o700]) else {
+                    throw SoftFailure("The computer driver copy could not be created.")
+                }
+                let input = try FileHandle(forReadingFrom: package.executable), output = try FileHandle(forWritingTo: copy)
+                defer { try? input.close() }
+                var hasher = SHA256()
+                while let chunk = try input.read(upToCount: 1 << 20), !chunk.isEmpty {
+                    hasher.update(data: chunk)
+                    try output.write(contentsOf: chunk)
+                }
+                try output.close()
+                guard hasher.finalize().map({ String(format: "%02x", $0) }).joined() == package.sha256 else {
+                    throw SoftFailure("The bundled computer driver failed its integrity check. Rebuild Rick before using it.")
+                }
+                guard let stamp = Self.stamp(copy) else { throw SoftFailure("The computer driver copy could not be inspected.") }
+                entries[package.sha256] = Entry(executable: copy, stamp: stamp)
+                return copy
+            } catch { try? FileManager.default.removeItem(at: folder); throw error }
+        }
+    }
+
+    func removeAll() {
+        let gone = entries.withLock { entries in defer { entries = [:] }; return entries.values }
+        for entry in gone { try? FileManager.default.removeItem(at: entry.executable.deletingLastPathComponent()) }
+    }
+
+    private static func stamp(_ url: URL) -> [Int]? {
+        var info = stat()
+        guard lstat(url.path, &info) == 0, info.st_mode & S_IFMT == S_IFREG else { return nil }
+        return [Int(info.st_dev), Int(info.st_ino), Int(info.st_size), info.st_mtimespec.tv_sec, info.st_mtimespec.tv_nsec,
+                info.st_ctimespec.tv_sec, info.st_ctimespec.tv_nsec]
     }
 }
 
@@ -69,18 +124,12 @@ actor EmbeddedCUADriver: CUACalling {
         starting = true
         defer { starting = false }
         do {
-            try package.verify()
+            let executable = try VerifiedDriverCopies.shared.executable(for: package)
             // Darwin sockaddr_un has a 104-byte sun_path. The per-user TMPDIR can already be
             // ~80 bytes long, so use a short, randomly named, owner-only directory instead.
             let folder = URL(fileURLWithPath: "/private/tmp", isDirectory: true).appendingPathComponent("rick-cua-" + UUID().uuidString, isDirectory: true)
             try FileManager.default.createDirectory(at: folder, withIntermediateDirectories: false, attributes: [.posixPermissions: 0o700])
             directory = folder
-            // Give the helper its own executable location outside the outer app's main-bundle
-            // layout. The reviewed bytes and direct-child responsibility chain are preserved.
-            let executable = folder.appendingPathComponent("cua-driver")
-            try FileManager.default.copyItem(at: package.executable, to: executable)
-            try FileManager.default.setAttributes([.posixPermissions: 0o700], ofItemAtPath: executable.path)
-            try CUADriverPackage(executable: executable, bundleID: package.bundleID, sha256: package.sha256).verify()
             let socket = folder.appendingPathComponent("driver.sock")
             let environment = Self.environment(bundleID: package.bundleID, home: folder.appendingPathComponent("state"))
             let process = Process()

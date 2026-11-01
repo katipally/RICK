@@ -32,16 +32,63 @@ private func testFolder() throws -> URL {
     #expect(environment["CUA_DRIVER_RS_UPDATE_CHECK"] == "false")
 }
 
-@Test func driverIntegrityRejectsTamperedExecutable() throws {
-    let folder = try testFolder(); defer { try? FileManager.default.removeItem(at: folder) }
+private func driverFile(_ data: Data) throws -> (folder: URL, package: CUADriverPackage) {
+    let folder = try testFolder()
     let file = folder.appendingPathComponent("driver")
-    let data = Data("original".utf8)
     try data.write(to: file)
     try FileManager.default.setAttributes([.posixPermissions: 0o700], ofItemAtPath: file.path)
-    let package = CUADriverPackage(executable: file, bundleID: "com.fixture", sha256: driverHash(data))
-    try package.verify()
-    try Data("tampered".utf8).write(to: file)
-    #expect(throws: SoftFailure.self) { try package.verify() }
+    return (folder, CUADriverPackage(executable: file, bundleID: "com.fixture", sha256: driverHash(data)))
+}
+
+@Test func verifiedDriverCopyIsPrivateExactAndReusedWithoutRereadingTheSource() throws {
+    let data = Data("original".utf8)
+    let (folder, package) = try driverFile(data); defer { try? FileManager.default.removeItem(at: folder) }
+    let copies = VerifiedDriverCopies(); defer { copies.removeAll() }
+    let first = try copies.executable(for: package)
+    #expect(try Data(contentsOf: first) == data)
+    #expect(try FileManager.default.attributesOfItem(atPath: first.path)[.posixPermissions] as? Int == 0o700)
+    try Data("source replaced after verification".utf8).write(to: package.executable)
+    #expect(try copies.executable(for: package) == first)
+}
+
+@Test func changedDriverCopyIsReplacedEvenWhenItsModificationTimeIsRestored() throws {
+    let data = Data("original".utf8)
+    let (folder, package) = try driverFile(data); defer { try? FileManager.default.removeItem(at: folder) }
+    let copies = VerifiedDriverCopies(); defer { copies.removeAll() }
+    let first = try copies.executable(for: package)
+    let mtime = try #require(FileManager.default.attributesOfItem(atPath: first.path)[.modificationDate] as? Date)
+    try Data("tampered".utf8).write(to: first)
+    try FileManager.default.setAttributes([.modificationDate: mtime], ofItemAtPath: first.path)
+    let second = try copies.executable(for: package)
+    #expect(second != first)
+    #expect(try Data(contentsOf: second) == data)
+    #expect(!FileManager.default.fileExists(atPath: first.path))
+}
+
+@Test func tamperedOrInvalidDriverSourceIsRejected() throws {
+    let (folder, package) = try driverFile(Data("original".utf8)); defer { try? FileManager.default.removeItem(at: folder) }
+    try Data("tampered".utf8).write(to: package.executable)
+    let copies = VerifiedDriverCopies(); defer { copies.removeAll() }
+    #expect(throws: SoftFailure.self) { try copies.executable(for: package) }
+    let invalid = CUADriverPackage(executable: package.executable, bundleID: "com.fixture", sha256: "short")
+    #expect(throws: SoftFailure.self) { try copies.executable(for: invalid) }
+    let missing = CUADriverPackage(executable: folder.appendingPathComponent("absent"), bundleID: "com.fixture", sha256: String(repeating: "0", count: 64))
+    #expect(throws: SoftFailure.self) { try copies.executable(for: missing) }
+}
+
+@Test func largeDriverIsHashedAndCopiedOncePerDigest() throws {
+    var data = Data(count: 37_000_000)
+    data.withUnsafeMutableBytes { for index in 0..<$0.count { $0[index] = UInt8(truncatingIfNeeded: index &* 31) } }
+    let (folder, package) = try driverFile(data); defer { try? FileManager.default.removeItem(at: folder) }
+    let copies = VerifiedDriverCopies(); defer { copies.removeAll() }
+    let clock = ContinuousClock()
+    var first = URL(fileURLWithPath: "/")
+    let miss = try clock.measure { first = try copies.executable(for: package) }
+    var second = URL(fileURLWithPath: "/")
+    let hit = try clock.measure { second = try copies.executable(for: package) }
+    print("driver copy, 37 MB: miss \(miss), hit \(hit)")
+    #expect(first == second)
+    #expect(hit < miss)
 }
 
 // This fixture owns no native app, permission grant, screen image, or host input. It exercises
