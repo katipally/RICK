@@ -97,13 +97,8 @@ public struct FoundationChatModel: ChatModel {
 
     public func stream(_ request: ModelRequest) -> AsyncThrowingStream<ModelStreamEvent, Error> {
         AsyncThrowingStream { continuation in
-            // Once a tool has run, a context retry would replay its side effects.
-            let toolStarted = OSAllocatedUnfairLock(initialState: false)
             // Steps ride the same stream as the text, so a step never overtakes the text before it.
-            let subscription = trace.subscribe { event in
-                if case .started = event { toolStarted.withLock { $0 = true } }
-                continuation.yield(.toolStep(event))
-            }
+            let subscription = trace.subscribe { event in continuation.yield(.toolStep(event)) }
             let task = Task {
                 defer { trace.unsubscribe(subscription) }
                 var stage = "prepare the request"
@@ -115,59 +110,25 @@ public struct FoundationChatModel: ChatModel {
                         throw ChatError.unavailable("The local model couldn’t report its context size. Check Apple Intelligence in System Settings and try again.")
                     }
                     let prepared = try LocalTranscript.prepare(request)
-                    var history = prepared.history
                     let replyBudget = Self.replyBudget(requested: request.maxTokens, contextSize: backend.contextSize, reasoning: backend.reasons)
-                    var trimmed = false
-                    do {
-                        stage = "measure the conversation"
-                        let fixed = prepared.instructions + [prepared.promptEntry]
-                        let limit = backend.contextSize - replyBudget - 64
-                        // The normal case needs one measurement, including tools. Only
-                        // split fixed/tool costs when the conversation actually needs trimming.
-                        let completeCount = try await backend.tokenCount(prepared.instructions + history + [prepared.promptEntry], tools)
-                        if completeCount > limit {
-                            guard !history.isEmpty else { throw ChatError.contextTooLarge }
-                            let originalCount = history.count
-                            let toolTokens = tools.isEmpty ? 0 : try await max(completeCount - backend.tokenCount(prepared.instructions + history + [prepared.promptEntry], []), 0)
-                            let fixedWithTools = try await backend.tokenCount(fixed, []) + toolTokens
-                            let fitted = try await LocalTranscript.fitting(history, limit: limit) { kept in
-                                try Task.checkCancellation()
-                                if kept.count == originalCount { return completeCount }
-                                if kept.isEmpty { return fixedWithTools }
-                                return try await backend.tokenCount(prepared.instructions + kept + [prepared.promptEntry], []) + toolTokens
-                            }
-                            trimmed = fitted.count < history.count
-                            history = fitted
+                    let backend = backend, tools = tools
+                    let compactor = ContextCompactor(limit: backend.contextSize - replyBudget - 64, count: { entries in
+                        do { return try await backend.tokenCount(entries, tools) }
+                        catch is CancellationError { throw CancellationError() }
+                        catch {
+                            // Some macOS 27 builds advertise vision but fail when tokenizing image prompts. Let native
+                            // generation enforce its exact context limit instead. No alternate model or estimated token count.
+                            guard hasImages else { throw error }
+                            return 0
                         }
-                    } catch is CancellationError { throw CancellationError() }
-                    catch let error as ChatError { throw error }
-                    catch {
-                        // Some macOS 27 builds advertise vision but fail when tokenizing
-                        // image prompts. Let native generation enforce its exact context
-                        // limit instead. No alternate model or estimated token count.
-                        guard hasImages else { throw error }
-                    }
-                    if trimmed { continuation.yield(.contextTrimmed) }
-                    let emitted = OSAllocatedUnfairLock(initialState: false)
-                    let loop = TurnLoop(model: backend.model, tools: tools, options: backend.options(maximumResponseTokens: replyBudget), reasons: backend.reasons) { event in
-                        if case .textSnapshot(let text) = event, !text.isEmpty { emitted.withLock { $0 = true } }
+                    }, summarize: { try await Self.summary(of: $0, using: backend.model) })
+                    let loop = TurnLoop(model: backend.model, tools: tools, options: backend.options(maximumResponseTokens: replyBudget), reasons: backend.reasons, context: compactor) { event in
                         continuation.yield(event)
                     }
-                    while true {
-                        try Task.checkCancellation()
-                        stage = "generate a response"
-                        do {
-                            let outcome = try await loop.run(history: prepared.instructions + history, prompt: prepared.prompt, promptEntry: prepared.promptEntry)
-                            try Task.checkCancellation()
-                            continuation.yield(.stop(outcome.outputTokens >= replyBudget ? .maxTokens : .endTurn))
-                            break
-                        } catch LanguageModelError.contextSizeExceeded {
-                            if toolStarted.withLock({ $0 }) { throw ChatError.contextExhaustedMidTask }
-                            guard !emitted.withLock({ $0 }), !history.isEmpty else { throw ChatError.contextTooLarge }
-                            history = LocalTranscript.droppingOldestTurn(history)
-                            continuation.yield(.contextTrimmed)
-                        }
-                    }
+                    stage = "generate a response"
+                    let outcome = try await loop.run(history: prepared.instructions + prepared.history, prompt: prepared.prompt, promptEntry: prepared.promptEntry)
+                    try Task.checkCancellation()
+                    continuation.yield(.stop(outcome.outputTokens >= replyBudget ? .maxTokens : .endTurn))
                     continuation.finish()
                 } catch is CancellationError { continuation.finish(throwing: CancellationError()) }
                 catch let error as ChatError { continuation.finish(throwing: error) }
@@ -179,6 +140,12 @@ public struct FoundationChatModel: ChatModel {
     }
 
     public func finished() async { await generation.withLock { $0 }?.value }
+
+    /// The model rewrites a digest of the folded conversation; a failure here leaves the digest itself as the summary.
+    private static func summary(of digest: String, using model: some LanguageModel) async throws -> String {
+        let session = LanguageModelSession(model: model, instructions: "Rewrite the notes as a shorter summary of the conversation. Keep what the user asked for, what was done, and what is still pending. Reply with the summary only.")
+        return try await session.respond(to: digest, options: GenerationOptions(maximumResponseTokens: 600)).content
+    }
 
     /// Reasoning tokens count against the response budget, so thinking models get room for both.
     static let reasoningAllowance = 2048
@@ -197,6 +164,14 @@ extension ChatError {
         let cause = call?.underlyingError ?? error
         if let chat = cause as? ChatError { return chat }
         let source = call.map { "while using \($0.tool.name)" } ?? "for this request"
+        if !(cause is LanguageModelError) {
+            switch ErrorClassifier.classify(cause) {
+            case .auth: return .modelDeclined("The model provider rejected Rick’s credentials. Check the key in Settings, then retry.")
+            case .rateLimited: return .modelDeclined("The model provider is limiting requests right now. Wait a moment, then retry.")
+            case .retryable: return .modelDeclined("The model could not be reached after several tries. Check the connection, then retry.")
+            default: break
+            }
+        }
         switch cause as? LanguageModelError {
         case .guardrailViolation?:
             return .modelDeclined("Apple’s on-device safety system blocked the content \(source). Rephrase the request, or try a different window or topic.")
@@ -396,7 +371,7 @@ struct LocalTranscript {
         try prompt(forSegments: segments(for: content))
     }
 
-    private static func prompt(forSegments segments: [Transcript.Segment]) throws -> Prompt {
+    static func prompt(forSegments segments: [Transcript.Segment]) throws -> Prompt {
         let parts: [Prompt] = segments.compactMap { segment in
             switch segment {
             case .text(let text): return Prompt(text.content)

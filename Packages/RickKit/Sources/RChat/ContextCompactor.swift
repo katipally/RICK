@@ -1,0 +1,204 @@
+import Foundation
+import FoundationModels
+
+/// Keeps one turn's transcript inside the model's context so a turn does not fail because the window is full.
+///
+/// `entries` is `instructions + earlier turns + this turn`, and `turnStart` is where this turn's request sits. Stages run in
+/// order and stop at the first that fits:
+/// 1. Prune: tool outputs older than the live round shrink to a stub, oldest first.
+/// 2. Fold: the oldest turns, then this turn's earlier rounds, become one summary the model writes from a digest; if the
+///    model fails or says nothing, the digest itself is the summary.
+/// 3. Clip: the largest remaining text of the request or the live round is cut in the middle. Only a window too small for the
+///    instructions and tool definitions alone, or a request made of attachments, still fails with `contextTooLarge`.
+/// The instructions, this turn's request and the live round (the last tool calls and their outputs, which the next model step
+/// reads) are never pruned or folded. The first request of the oldest folded turn stays in the digest.
+/// Cost: O(n) per rebuild with n entries and O(log n) token counts per stage, so O(n log n) work and O(log n) counts.
+struct ContextCompactor: Sendable {
+    struct Fitted {
+        var entries: [Transcript.Entry]
+        var turnStart: Int
+        var changed = false
+        var requestClipped = false
+    }
+
+    /// Tokens the transcript and tool definitions may take: the model's real context minus the reply and a margin.
+    let limit: Int
+    let count: @Sendable ([Transcript.Entry]) async throws -> Int
+    var summarize: (@Sendable (String) async throws -> String)?
+
+    private static let stubThreshold = 600
+    private static let stubKeeps = 160
+    private static let minimumKept = 200
+
+    /// `squeeze` below 1 is for a model that overflowed although the count said the transcript fit: it aims below the measured size.
+    func fit(_ original: [Transcript.Entry], turnStart: Int, squeeze: Double = 1) async throws -> Fitted {
+        let measured = try await count(original)
+        let limit = min(self.limit, Int(Double(measured) * squeeze))
+        guard measured > limit else { return Fitted(entries: original, turnStart: turnStart) }
+        var entries = original, start = turnStart
+        let live = Self.liveRound(entries, after: start)
+
+        let stale = entries.indices.filter { $0 < live && Self.outputSize(entries[$0]) > Self.stubThreshold }
+        if let kept = try await Self.smallest(stale.count, { try await count(Self.pruning(entries, stale.prefix($0))) <= limit }) {
+            return Fitted(entries: Self.pruning(entries, stale.prefix(kept)), turnStart: start, changed: true)
+        }
+        entries = Self.pruning(entries, stale[...])
+
+        let headEnd = entries.prefix { if case .instructions = $0 { true } else { false } }.count
+        let ends = entries.indices.filter { $0 > headEnd && $0 < start && Self.isPrompt(entries[$0]) } + (start > headEnd ? [start] : [])
+        let hasMiddle = live > start + 1
+        let units = ends.count + (hasMiddle ? 1 : 0)
+        let cap = max(Int(Double(limit) / 5 * ResultBudget.charactersPerToken), Self.minimumKept)
+        func region(_ unit: Int) -> [Transcript.Entry] {
+            let end = unit > ends.count ? start : ends[unit - 1]
+            return Array(entries[headEnd..<end]) + (unit > ends.count ? Array(entries[(start + 1)..<live]) : [])
+        }
+        func rebuilt(_ unit: Int, _ summary: String) -> (entries: [Transcript.Entry], turnStart: Int) {
+            let middle = unit > ends.count
+            let end = middle ? start : ends[unit - 1]
+            let head = Array(entries[..<headEnd]) + Self.summary(summary)
+            return (head + (middle ? [entries[start]] + entries[live...] : Array(entries[end...])), head.count + (middle ? 0 : start - end))
+        }
+        var folded = Fitted(entries: entries, turnStart: start, changed: true)
+        if units > 0 {
+            let unit = try await Self.smallest(units) { try await count(rebuilt($0, Self.digest(region($0), cap: cap)).entries) <= limit } ?? units
+            let digest = Self.digest(region(unit), cap: cap)
+            var summary = digest
+            do {
+                let written = try await summarize?(digest).trimmingCharacters(in: .whitespacesAndNewlines) ?? ""
+                if !written.isEmpty, written.count < digest.count { summary = String(written.prefix(cap)) }
+            } catch is CancellationError { throw CancellationError() }
+            catch {}
+            let result = rebuilt(unit, summary)
+            folded = Fitted(entries: result.entries, turnStart: result.turnStart, changed: true)
+        }
+        return try await Self.clipping(folded, limit: limit, count: count)
+    }
+
+    private static func clipping(_ fitted: Fitted, limit: Int, count: ([Transcript.Entry]) async throws -> Int) async throws -> Fitted {
+        var fitted = fitted
+        for pass in 0..<10 {
+            let excess = try await count(fitted.entries) - limit
+            guard excess > 0 else { return fitted }
+            let live = liveRound(fitted.entries, after: fitted.turnStart)
+            let candidates = [fitted.turnStart] + fitted.entries.indices.filter { $0 >= live && fitted.entries[$0].isOutput }
+            let (index, size) = candidates.map { ($0, textSize(fitted.entries[$0])) }.max { $0.1 < $1.1 }!
+            guard size > 2 * minimumKept else { throw ChatError.contextTooLarge }
+            let cut = min(size - minimumKept, (excess * 3 + 64) << pass)
+            fitted.entries[index] = clipped(fitted.entries[index], by: cut)
+            if index == fitted.turnStart { fitted.requestClipped = true }
+        }
+        throw ChatError.contextTooLarge
+    }
+
+    /// The smallest k in 1...n for which `fits(k)` holds, or nil when even n does not. `fits` must be monotone.
+    private static func smallest(_ n: Int, _ fits: (Int) async throws -> Bool) async throws -> Int? {
+        guard n > 0, try await fits(n) else { return nil }
+        var (low, high) = (1, n)
+        while low < high {
+            let mid = (low + high) / 2
+            if try await fits(mid) { high = mid } else { low = mid + 1 }
+        }
+        return high
+    }
+
+    /// Where the live round starts: the first entry of the last model step that ended in tool calls, or just past the request.
+    private static func liveRound(_ entries: [Transcript.Entry], after start: Int) -> Int {
+        guard let calls = entries.lastIndex(where: { if case .toolCalls = $0 { true } else { false } }), calls > start else { return start + 1 }
+        var first = calls
+        while first - 1 > start, !entries[first - 1].isOutput { first -= 1 }
+        return first
+    }
+
+    private static func isPrompt(_ entry: Transcript.Entry) -> Bool { if case .prompt = entry { true } else { false } }
+
+    private static func segments(_ entry: Transcript.Entry) -> [Transcript.Segment] {
+        switch entry {
+        case .prompt(let prompt): prompt.segments
+        case .response(let response): response.segments
+        case .toolOutput(let output): output.segments
+        default: []
+        }
+    }
+
+    private static func text(_ entry: Transcript.Entry) -> String {
+        segments(entry).map { if case .text(let text) = $0 { text.content } else { "[attachment]" } }.joined(separator: " ")
+    }
+
+    private static func textSize(_ entry: Transcript.Entry) -> Int {
+        segments(entry).reduce(0) { if case .text(let text) = $1 { $0 + text.content.count } else { $0 } }
+    }
+
+    private static func outputSize(_ entry: Transcript.Entry) -> Int { entry.isOutput ? textSize(entry) : 0 }
+
+    private static func replacing(_ entry: Transcript.Entry, _ change: (String) -> String, only largest: Bool) -> Transcript.Entry {
+        var segments = segments(entry)
+        let biggest = segments.indices.max { sizeOf(segments[$0]) < sizeOf(segments[$1]) }
+        for index in segments.indices where !largest || index == biggest {
+            if case .text(let text) = segments[index] { segments[index] = .text(.init(content: change(text.content))) }
+        }
+        switch entry {
+        case .prompt: return .prompt(.init(segments: segments))
+        case .toolOutput(let output): return .toolOutput(.init(id: output.id, toolName: output.toolName, segments: segments))
+        default: return entry
+        }
+    }
+
+    private static func sizeOf(_ segment: Transcript.Segment) -> Int { if case .text(let text) = segment { text.content.count } else { 0 } }
+
+    private static func pruning(_ entries: [Transcript.Entry], _ indices: some Sequence<Int>) -> [Transcript.Entry] {
+        var result = entries
+        for index in indices {
+            let size = textSize(entries[index])
+            result[index] = replacing(entries[index], { text in
+                String(text.prefix(stubKeeps)) + "\n[Older tool output shortened from \(size) characters to save space. Run the tool again if the full result is needed.]"
+            }, only: false)
+        }
+        return result
+    }
+
+    private static func clipped(_ entry: Transcript.Entry, by cut: Int) -> Transcript.Entry {
+        replacing(entry, { text in
+            let kept = max(text.count - cut, 0)
+            return String(text.prefix(kept / 2)) + "\n[\(text.count - kept) characters cut here to fit the model’s context]\n" + String(text.suffix(kept - kept / 2))
+        }, only: true)
+    }
+
+    private static func summary(_ text: String) -> [Transcript.Entry] {
+        [.prompt(.init(segments: [.text(.init(content: "[Earlier in this conversation, shortened by Rick to fit the model’s context]\n" + text))])),
+         .response(.init(segments: [.text(.init(content: "Understood."))]))]
+    }
+
+    private static func brief(_ text: String, _ limit: Int) -> String {
+        let flat = text.split(whereSeparator: \.isNewline).joined(separator: " ").trimmingCharacters(in: .whitespaces)
+        return flat.count > limit ? String(flat.prefix(limit)) + "…" : flat
+    }
+
+    /// One line per request, reply, tool step and result. Past `cap` characters it keeps the first request and the newest lines.
+    static func digest(_ region: [Transcript.Entry], cap: Int) -> String {
+        var lines: [String] = []
+        for entry in region {
+            switch entry {
+            case .prompt: lines.append("User: " + brief(text(entry), 240))
+            case .response: if case let words = text(entry), !words.isEmpty { lines.append("Rick: " + brief(words, 240)) }
+            case .toolCalls(let calls): lines.append("Ran: " + calls.map(\.toolName).joined(separator: ", "))
+            case .toolOutput(let output): lines.append("  Result of \(output.toolName): " + brief(text(entry), 100))
+            default: break
+            }
+        }
+        let whole = lines.joined(separator: "\n")
+        guard whole.count > cap, let first = lines.first else { return whole }
+        let head = brief(first, cap / 2)
+        var room = cap - head.count - 40, kept: [String] = []
+        for line in lines.dropFirst().reversed() {
+            guard line.count + 1 <= room else { break }
+            room -= line.count + 1
+            kept.append(line)
+        }
+        return head + "\n[\(lines.count - 1 - kept.count) earlier lines left out]\n" + kept.reversed().joined(separator: "\n")
+    }
+}
+
+private extension Transcript.Entry {
+    var isOutput: Bool { if case .toolOutput = self { true } else { false } }
+}

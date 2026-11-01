@@ -24,12 +24,14 @@ private enum Move: Hashable, Sendable {
 private struct ToolScriptModel: LanguageModel {
     var rounds: [[Move]]
     var byRequest = false
+    /// HTTP statuses the first requests fail with, one per request.
+    var failures: [Int] = []
     var log = RequestLog()
     var capabilities = LanguageModelCapabilities([.toolCalling, .reasoning])
-    var executorConfiguration: Executor.Configuration { .init(rounds: rounds, byRequest: byRequest, log: log) }
+    var executorConfiguration: Executor.Configuration { .init(rounds: rounds, byRequest: byRequest, failures: failures, log: log) }
 
     struct Executor: LanguageModelExecutor {
-        struct Configuration: Hashable, Sendable { var rounds: [[Move]]; var byRequest: Bool; var log: RequestLog }
+        struct Configuration: Hashable, Sendable { var rounds: [[Move]]; var byRequest: Bool; var failures: [Int]; var log: RequestLog }
         typealias Model = ToolScriptModel
         let configuration: Configuration
         init(configuration: Configuration) throws { self.configuration = configuration }
@@ -37,6 +39,8 @@ private struct ToolScriptModel: LanguageModel {
         func respond(to request: LanguageModelExecutorGenerationRequest, model: ToolScriptModel, streamingInto channel: LanguageModelExecutorGenerationChannel) async throws {
             let transcript = Array(request.transcript)
             configuration.log.add(transcript)
+            let seen = configuration.log.all.count
+            if seen <= configuration.failures.count { throw HTTPFailure(status: configuration.failures[seen - 1]) }
             let reasoningID = UUID().uuidString, callsID = UUID().uuidString
             var responseID = UUID().uuidString
             let lastPrompt = transcript.lastIndex { if case .prompt = $0 { true } else { false } } ?? 0
@@ -91,8 +95,8 @@ private final class Emitted: @unchecked Sendable {
 private let userPrompt = "Look up alpha"
 private let promptEntry = Transcript.Entry.prompt(.init(segments: [.text(.init(content: userPrompt))]))
 
-private func loop(_ model: ToolScriptModel, _ tools: [any Tool], maxRounds: Int = TurnLoop.maxRounds, _ emitted: Emitted = Emitted()) -> TurnLoop {
-    TurnLoop(model: model, tools: tools, options: GenerationOptions(), reasons: true, maxRounds: maxRounds) { emitted.add($0) }
+private func loop(_ model: ToolScriptModel, _ tools: [any Tool], budget: TurnBudget = TurnBudget(), _ emitted: Emitted = Emitted()) -> TurnLoop {
+    TurnLoop(model: model, tools: tools, options: GenerationOptions(), reasons: true, budget: budget) { emitted.add($0) }
 }
 
 private func run(_ loop: TurnLoop, history: [Transcript.Entry] = []) async throws -> TurnLoop.Outcome {
@@ -228,14 +232,14 @@ private func shape(_ entries: some Sequence<Transcript.Entry>) -> [String] {
     let model = ToolScriptModel(rounds: [[call("c", "again")]])
     let tool = ProbeTool()
     let emitted = Emitted()
-    let outcome = try await run(loop(model, [tool], maxRounds: 3, emitted))
+    let outcome = try await run(loop(model, [tool], budget: TurnBudget(rounds: 3), emitted))
     #expect(tool.ran.count == 3)
     #expect(model.log.all.count == 3)
-    #expect(emitted.texts.last?.contains("I stopped after 3 tool steps") == true)
+    #expect(emitted.texts.last?.contains("used its limit of 3 model rounds") == true)
     guard case .response(let response)? = outcome.added.last, case .text(let text)? = response.segments.first else {
         Issue.record("The turn must end with the notice"); return
     }
-    #expect(text.content.contains("I stopped after 3 tool steps"))
+    #expect(text.content.contains("used its limit of 3 model rounds"))
 }
 
 @Test func cancellingDuringAToolStopsWithoutAnotherRound() async throws {
@@ -386,4 +390,144 @@ func realAppleModelReadsToolHistoryFromAnEarlierTurn() async throws {
     }
     print("REAL history answer:", answer)
     #expect(answer.contains("RICK-HIST-3086"))
+}
+
+private final class Pauses: @unchecked Sendable {
+    private let lock = NSLock()
+    private var all: [Duration] = []
+    func add(_ delay: Duration) { lock.withLock { all.append(delay) } }
+    var delays: [Duration] { lock.withLock { all } }
+}
+
+private func recovering(_ model: ToolScriptModel, _ tools: [any Tool], pauses: Pauses = Pauses(), budget: TurnBudget = TurnBudget(), context: ContextCompactor? = nil, _ emitted: Emitted = Emitted()) -> TurnLoop {
+    TurnLoop(model: model, tools: tools, options: GenerationOptions(), reasons: true, budget: budget, context: context, pause: { pauses.add($0) }) { emitted.add($0) }
+}
+
+@Test func aTransientModelFailureIsRetriedWithBackoffAndTheTurnSucceeds() async throws {
+    let pauses = Pauses()
+    let model = ToolScriptModel(rounds: [[.say("Back.")]], failures: [503, 500])
+    let outcome = try await run(recovering(model, [ProbeTool()], pauses: pauses))
+    #expect(pauses.delays == [.seconds(1), .seconds(2)] && model.log.all.count == 3)
+    #expect(shape(outcome.added).last == "R:Back.")
+}
+
+@Test func aFailureOfTheSecondRoundRetriesOnlyTheModelCallNotTheTool() async throws {
+    let tool = ProbeTool()
+    let pauses = Pauses()
+    let model = FlakySecondRound()
+    let turn = TurnLoop(model: model, tools: [tool], options: GenerationOptions(), reasons: false, pause: { pauses.add($0) }) { _ in }
+    let outcome = try await run(turn)
+    #expect(tool.ran == ["alpha"] && pauses.delays == [.seconds(1)])
+    #expect(shape(outcome.added).last == "R:Done.")
+}
+
+@Test func anAuthFailureStopsAtOnceWithNoRetry() async {
+    let pauses = Pauses()
+    let model = ToolScriptModel(rounds: [[.say("x")]], failures: [401])
+    await #expect(throws: HTTPFailure.self) { _ = try await run(recovering(model, [ProbeTool()], pauses: pauses)) }
+    #expect(pauses.delays.isEmpty && model.log.all.count == 1)
+}
+
+@Test func retriesAreBoundedAndThenTheOriginalErrorSurfaces() async {
+    let pauses = Pauses()
+    let model = ToolScriptModel(rounds: [[.say("x")]], failures: [503, 503, 503, 503, 503])
+    await #expect(throws: HTTPFailure.self) { _ = try await run(recovering(model, [ProbeTool()], pauses: pauses)) }
+    #expect(pauses.delays == [.seconds(1), .seconds(2), .seconds(4)] && model.log.all.count == 4)
+}
+
+@Test func anOverflowCompactsThenRetriesTheSameRound() async throws {
+    let model = ToolScriptModel(rounds: [[.say("Fits now.")]], failures: [413])
+    let context = ContextCompactor(limit: 1_000_000, count: { $0.reduce(0) { total, entry in total + "\(entry)".count / 4 } })
+    let history = (0..<20).flatMap { [Transcript.Entry.prompt(.init(segments: [.text(.init(content: "q\($0) " + String(repeating: "w", count: 400)))])), .response(.init(segments: [.text(.init(content: "a"))]))] }
+    let emitted = Emitted()
+    let outcome = try await run(recovering(model, [ProbeTool()], context: context, emitted), history: history)
+    #expect(model.log.all.count == 2 && model.log.all[1].count < model.log.all[0].count)
+    #expect(shape(outcome.added).last == "R:Fits now.")
+}
+
+@Test func theContextIsFittedBeforeEveryRoundSoNoRequestExceedsTheLimit() async throws {
+    let count: @Sendable ([Transcript.Entry]) async throws -> Int = { $0.reduce(0) { total, entry in total + "\(entry)".count / 4 } }
+    let big = String(repeating: "r", count: 6_000)
+    let model = ToolScriptModel(rounds: [[call("c", "again")], [call("d", "again")], [call("e", "again")], [.say("Done.")]])
+    let tool = ProbeTool { _ in big }
+    let limit = 2_500
+    let outcome = try await run(recovering(model, [tool], context: ContextCompactor(limit: limit, count: count)))
+    for request in model.log.all { #expect(try await count(request) <= limit + 60) }
+    #expect(tool.ran.count == 3 && shape(outcome.added).last == "R:Done.")
+}
+
+@Test func theToolCallBudgetSkipsTheRestOfARoundAndSaysWhatRanAndWhatDidNot() async throws {
+    let model = ToolScriptModel(rounds: [[call("c1", "a"), call("c2", "b"), call("c3", "c")], [.say("Unreachable.")]])
+    let tool = ProbeTool()
+    let emitted = Emitted()
+    let outcome = try await run(recovering(model, [tool], budget: TurnBudget(toolCalls: 2), emitted))
+    #expect(tool.ran == ["a", "b"] && model.log.all.count == 1)
+    let notice = emitted.texts.last ?? ""
+    #expect(notice.contains("limit of 2 tool calls") && notice.contains("2 tool calls ran (probe x2)") && notice.contains("did not run: probe"))
+    #expect(shape(outcome.added).contains("O:c3=Not run: this turn used its limit of 2 tool calls."))
+}
+
+@Test func theRoundBudgetNoticeNamesTheToolsThatRan() async throws {
+    let model = ToolScriptModel(rounds: [[call("c", "again")]])
+    let emitted = Emitted()
+    _ = try await run(recovering(model, [ProbeTool(), ProbeTool(name: "other")], budget: TurnBudget(rounds: 2), emitted))
+    let notice = emitted.texts.last ?? ""
+    #expect(notice.contains("2 model rounds") && notice.contains("Done: 2 tool calls ran (probe x2)") && notice.contains("nothing is half-run"))
+}
+
+@Test func theOutputTokenBudgetEndsTheTurnAfterTheRoundThatPassedIt() async throws {
+    let model = ToolScriptModel(rounds: [[.say("one"), .say("two"), call("c", "x")], [.say("Unreachable.")]])
+    let emitted = Emitted()
+    _ = try await run(recovering(model, [ProbeTool()], budget: TurnBudget(outputTokens: 1), emitted))
+    #expect(model.log.all.count == 1 && emitted.texts.last?.contains("output tokens") == true)
+}
+
+@Test func failuresMapToTheSpecsClassesAndResponses() {
+    struct Odd: Error {}
+    #expect(ErrorClassifier.classify(HTTPFailure(status: 429)) == .rateLimited)
+    #expect(ErrorClassifier.classify(HTTPFailure(status: 401)) == .auth && ErrorClassifier.classify(HTTPFailure(status: 403)) == .auth)
+    #expect(ErrorClassifier.classify(HTTPFailure(status: 502)) == .retryable && ErrorClassifier.classify(HTTPFailure(status: 413)) == .contextOverflow)
+    #expect(ErrorClassifier.classify(HTTPFailure(status: 400)) == .fatal && ErrorClassifier.classify(Odd()) == .fatal)
+    #expect(ErrorClassifier.classify(URLError(.timedOut)) == .retryable && ErrorClassifier.classify(URLError(.cancelled)) == .cancelled)
+    #expect(ErrorClassifier.classify(CancellationError()) == .cancelled)
+    #expect(ErrorClassifier.classify(ChatError.declined("no")) == .userDenied && ErrorClassifier.classify(ChatError.invalidRequest("bad")) == .toolBadArgs)
+    #expect(ErrorClassifier.recovery(for: HTTPFailure(status: 429, retryAfter: .seconds(30)), attempt: 0) == .retry(after: .seconds(30)))
+    #expect(ErrorClassifier.recovery(for: HTTPFailure(status: 429, retryAfter: .seconds(900)), attempt: 0) == .retry(after: .seconds(60)))
+    #expect(ErrorClassifier.recovery(for: HTTPFailure(status: 429), attempt: 2) == .stop)
+    #expect(ErrorClassifier.recovery(for: HTTPFailure(status: 413), attempt: 2) == .compact && ErrorClassifier.recovery(for: HTTPFailure(status: 413), attempt: 3) == .stop)
+    #expect(ErrorClassifier.recovery(for: ChatError.declined("no"), attempt: 0) == .reportToModel)
+    #expect(ErrorClassifier.recovery(for: CancellationError(), attempt: 0) == .stop)
+    #expect(ChatError.explaining(HTTPFailure(status: 401), stage: "x") == .modelDeclined("The model provider rejected Rick’s credentials. Check the key in Settings, then retry."))
+    #expect(ChatError.explaining(URLError(.timedOut), stage: "x").errorDescription?.contains("could not be reached") == true)
+}
+
+@Test func aToolThatFailsWithATransientErrorRunsOnceAndTheModelReadsTheFailure() async throws {
+    let model = ToolScriptModel(rounds: [[call("c1", "net")], [.say("It failed.")]])
+    let tool = ProbeTool { _ in throw URLError(.timedOut) }
+    let pauses = Pauses()
+    let outcome = try await run(recovering(model, [tool], pauses: pauses))
+    #expect(tool.ran == ["net"] && pauses.delays.isEmpty)
+    #expect(shape(outcome.added).contains { $0.hasPrefix("O:c1=probe failed:") })
+}
+
+/// Answers the first request with a tool call, fails the next with a 503 once, then answers.
+private struct FlakySecondRound: LanguageModel {
+    var log = RequestLog()
+    var capabilities = LanguageModelCapabilities([.toolCalling])
+    var executorConfiguration: Executor.Configuration { .init(log: log) }
+    struct Executor: LanguageModelExecutor {
+        struct Configuration: Hashable, Sendable { var log: RequestLog }
+        typealias Model = FlakySecondRound
+        let configuration: Configuration
+        init(configuration: Configuration) throws { self.configuration = configuration }
+        func respond(to request: LanguageModelExecutorGenerationRequest, model: FlakySecondRound, streamingInto channel: LanguageModelExecutorGenerationChannel) async throws {
+            configuration.log.add(Array(request.transcript))
+            switch configuration.log.all.count {
+            case 1:
+                await channel.send(.toolCalls(entryID: "calls", action: .toolCall(id: "c1", name: "probe", action: .appendArguments(#"{"query":"alpha"}"#, tokenCount: 1))))
+            case 2: throw HTTPFailure(status: 503)
+            default: await channel.send(.response(entryID: "answer", action: .appendText("Done.", tokenCount: 1)))
+            }
+        }
+    }
 }

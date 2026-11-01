@@ -43,18 +43,27 @@ struct ContinuingExecutor<Base: LanguageModel>: LanguageModelExecutor {
     }
 }
 
+/// What one turn may spend. It is checked between rounds and between calls, never inside one, so a call that started always finishes.
+struct TurnBudget: Equatable, Sendable {
+    /// The gate's per-turn call limit does not bound rounds that make few calls, and this does not bound a round that makes many.
+    var rounds = 16
+    var toolCalls = 48
+    var outputTokens = 64_000
+}
+
 /// Rick's own tool loop. Every round is a new session that ends at the model's first tool call; Rick then runs
 /// the calls in the order the model made them and starts the next round from the extended transcript.
 struct TurnLoop: Sendable {
     static let continueMarker = "\u{1}rick-continue"
-    /// Model rounds per turn. The gate's per-turn call limit does not bound rounds that make few calls.
-    static let maxRounds = 16
 
     let model: any LanguageModel
     let tools: [any Tool]
     let options: GenerationOptions
     let reasons: Bool
-    var maxRounds = Self.maxRounds
+    var budget = TurnBudget()
+    /// Fits the transcript to the model's context before every round. Without it the transcript is sent as it is.
+    var context: ContextCompactor?
+    var pause: @Sendable (Duration) async throws -> Void = { try await Task.sleep(for: $0) }
     /// Text and thinking snapshots, cumulative across rounds.
     let emit: @Sendable (ModelStreamEvent) -> Void
 
@@ -64,34 +73,85 @@ struct TurnLoop: Sendable {
         var outputTokens: Int
     }
 
+    private enum Spent { case rounds, toolCalls, outputTokens }
+
     func run(history: [Transcript.Entry], prompt: Prompt, promptEntry: Transcript.Entry) async throws -> Outcome {
-        var entries = history
-        var text = "", thinking = "", tokens = 0
-        for index in 0..<maxRounds {
+        var entries = history + [promptEntry], added = [promptEntry]
+        var turnStart = history.count
+        var text = "", thinking = "", tokens = 0, spent = 0
+        var ran: [String] = []
+        for index in 0..<budget.rounds {
             try Task.checkCancellation()
-            let next = index == 0 ? prompt : Prompt(Self.continueMarker)
-            var round = try await step(entries, prompt: next, text: text, thinking: thinking)
-            if Self.isSilent(round.produced) { round = try await step(entries, prompt: next, text: text, thinking: thinking) }
+            var next = index == 0 ? prompt : Prompt(Self.continueMarker)
+            // A recoverable failure repeats this model round only. Tools run after a round ends, so nothing outward runs twice.
+            func modelRound() async throws -> (produced: [Transcript.Entry], outputTokens: Int) {
+                var failures: [ErrorClass: Int] = [:], squeeze = 1.0
+                while true {
+                    if let context {
+                        let fitted = try await context.fit(entries, turnStart: turnStart, squeeze: squeeze)
+                        if fitted.changed {
+                            entries = fitted.entries; turnStart = fitted.turnStart
+                            if fitted.requestClipped, index == 0, case .prompt(let request) = entries[turnStart] { next = try LocalTranscript.prompt(forSegments: request.segments) }
+                            emit(.contextTrimmed)
+                        }
+                    }
+                    do { return try await step(index == 0 ? Array(entries.dropLast()) : entries, prompt: next, text: text, thinking: thinking) }
+                    catch {
+                        let kind = ErrorClassifier.classify(error)
+                        switch ErrorClassifier.recovery(for: error, attempt: failures[kind, default: 0]) {
+                        case .retry(let delay): failures[kind, default: 0] += 1; try await pause(delay)
+                        case .compact where context != nil: failures[kind, default: 0] += 1; squeeze = 0.75
+                        case .compact, .reportToModel, .stop: throw error
+                        }
+                    }
+                }
+            }
+            var round = try await modelRound()
+            if Self.isSilent(round.produced) { round = try await modelRound() }
             if Self.isSilent(round.produced) {
                 let notice = "The model returned an empty reply. Ask again, or switch to another model."
                 emit(.textSnapshot(Self.join(text, notice)))
-                entries += (index == 0 ? [promptEntry] : []) + [.response(.init(segments: [.text(.init(content: notice))]))]
-                return Outcome(added: Array(entries[history.count...]), outputTokens: round.outputTokens)
+                added.append(.response(.init(segments: [.text(.init(content: notice))])))
+                return Outcome(added: added, outputTokens: round.outputTokens)
             }
-            entries += (index == 0 ? [promptEntry] : []) + round.produced
+            entries += round.produced; added += round.produced
             text += Self.text(of: round.produced)
             thinking = Self.join(thinking, LocalTranscript.reasoning(in: round.produced))
-            tokens = round.outputTokens
-            guard case .toolCalls(let calls)? = round.produced.last else { return Outcome(added: Array(entries[history.count...]), outputTokens: tokens) }
+            tokens = round.outputTokens; spent += round.outputTokens
+            guard case .toolCalls(let calls)? = round.produced.last else { return Outcome(added: added, outputTokens: tokens) }
+            var skipped: [String] = []
             for call in calls {
                 try Task.checkCancellation()
-                entries.append(.toolOutput(.init(id: call.id, toolName: call.toolName, segments: [.text(.init(content: try await output(of: call)))])))
+                let result: String
+                if ran.count < budget.toolCalls {
+                    result = try await output(of: call)
+                    ran.append(call.toolName)
+                } else {
+                    result = "Not run: this turn used its limit of \(budget.toolCalls) tool calls."
+                    skipped.append(call.toolName)
+                }
+                let entry = Transcript.Entry.toolOutput(.init(id: call.id, toolName: call.toolName, segments: [.text(.init(content: result))]))
+                entries.append(entry); added.append(entry)
             }
+            if !skipped.isEmpty { return stopped(.toolCalls, ran: ran, skipped: skipped, text: text, added: added, tokens: tokens) }
+            if spent >= budget.outputTokens { return stopped(.outputTokens, ran: ran, skipped: [], text: text, added: added, tokens: tokens) }
         }
-        let notice = "\n\nI stopped after \(maxRounds) tool steps without finishing. Tell me to continue and I will pick up from there."
+        return stopped(.rounds, ran: ran, skipped: [], text: text, added: added, tokens: tokens)
+    }
+
+    /// Ends the turn at an exhausted budget with a plain account of what ran and what did not.
+    private func stopped(_ reason: Spent, ran: [String], skipped: [String], text: String, added: [Transcript.Entry], tokens: Int) -> Outcome {
+        let limit = switch reason {
+        case .rounds: "used its limit of \(budget.rounds) model rounds"
+        case .toolCalls: "used its limit of \(budget.toolCalls) tool calls"
+        case .outputTokens: "used its limit of \(budget.outputTokens) output tokens"
+        }
+        let counts = ran.reduce(into: (order: [String](), count: [String: Int]())) { if $0.count[$1, default: 0] == 0 { $0.order.append($1) }; $0.count[$1, default: 0] += 1 }
+        let done = ran.isEmpty ? "no tool calls ran" : "\(ran.count) tool call\(ran.count == 1 ? "" : "s") ran (" + counts.order.map { "\($0) x\(counts.count[$0]!)" }.joined(separator: ", ") + ")"
+        let notDone = (skipped.isEmpty ? "" : "these requested calls did not run: " + skipped.joined(separator: ", ") + "; ") + "the final answer and any later steps"
+        let notice = "\n\nI stopped before finishing: this turn \(limit). Done: \(done). Not done: \(notDone). Every call that started has finished, so nothing is half-run. Tell me to continue and I will pick up from there."
         emit(.textSnapshot(text + notice))
-        entries.append(.response(.init(segments: [.text(.init(content: notice))])))
-        return Outcome(added: Array(entries[history.count...]), outputTokens: tokens)
+        return Outcome(added: added + [.response(.init(segments: [.text(.init(content: notice))]))], outputTokens: tokens)
     }
 
     /// One model round. `produced` ends at the first tool call: anything the model says after it never reaches the transcript.

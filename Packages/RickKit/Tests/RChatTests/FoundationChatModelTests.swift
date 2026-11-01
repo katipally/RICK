@@ -141,8 +141,8 @@ private func joinedReasoning(_ entries: [Transcript.Entry]) -> String {
     #expect(image.cgImage.width == 2048 && image.cgImage.height == 512)
 }
 
-@Test func overflowBeforeAnyOutputTrimsOldestTurnAndRetries() async throws {
-    var scripted = ScriptedLanguageModel(script: [.say("ok")], entryLimit: 2)
+@Test func overflowBeforeAnyOutputCompactsTheHistoryAndRetries() async throws {
+    var scripted = ScriptedLanguageModel(script: [.say("ok")], entryLimit: 4)
     scripted.capabilities = LanguageModelCapabilities([.toolCalling])
     let request = ModelRequest(messages: [.user("one"), .assistant("a1"), .user("two"), .assistant("a2"), .user("three")])
     let events = try await collect(FoundationChatModel(backend: backend(scripted), tools: [OverflowProbeTool()]), request)
@@ -281,14 +281,13 @@ private func countedTrim(turns: Int, tokens: @escaping @Sendable ([Transcript.En
     }
 }
 
-@Test func overflowAfterAToolStartedIsMidTaskAndNeverRetried() async {
+@Test func overflowAfterAToolStartedCompactsAndKeepsGoingWithoutRerunningIt() async throws {
     let trace = ToolTrace()
-    var scripted = ScriptedLanguageModel(script: [.say("ok")], entryLimit: 2)
+    var scripted = ScriptedLanguageModel(script: [.say("ok")], entryLimit: 4)
     scripted.beforeOverflow = { trace.begin("files", "read") }
     let request = ModelRequest(messages: [.user("one"), .assistant("a1"), .user("two"), .assistant("a2"), .user("three")])
-    await #expect(throws: ChatError.contextExhaustedMidTask) {
-        _ = try await collect(FoundationChatModel(backend: backend(scripted), trace: trace), request)
-    }
+    let events = try await collect(FoundationChatModel(backend: backend(scripted), trace: trace), request)
+    #expect(events.contains(.contextTrimmed) && events.last == .stop(.endTurn))
     #expect(ChatError.contextExhaustedMidTask.errorDescription?.contains("new chat") == true)
     #expect(ChatError.contextTooLarge.errorDescription != ChatError.contextExhaustedMidTask.errorDescription)
 }
@@ -304,7 +303,7 @@ private func countedTrim(turns: Int, tokens: @escaping @Sendable ([Transcript.En
     #expect(budget.cap(String(repeating: "x", count: 600), ceiling: 500).contains("100 characters left"))
 }
 
-@Test func toolDefinitionsAreCountedOnceWhileTrimming() async throws {
+@Test func toolDefinitionsAreInEveryMeasurementWhileCompactingAndCountsStayLogarithmic() async throws {
     let toolCounts = CountCalls()
     let limit = 3_000
     var scripted = ScriptedLanguageModel(script: [.say("ok")])
@@ -315,7 +314,7 @@ private func countedTrim(turns: Int, tokens: @escaping @Sendable ([Transcript.En
     }
     let events = try await collect(FoundationChatModel(backend: backend, tools: [OverflowProbeTool()]), longConversation(turns: 150))
     #expect(events.contains(.contextTrimmed))
-    #expect(toolCounts.value == 1)
+    #expect(toolCounts.value <= 16)
 }
 
 @Test func resultCapNeverSplitsAGrapheme() {
