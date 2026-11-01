@@ -73,6 +73,8 @@ public protocol TaskStoring: Sendable {
     /// Applies `change` and appends its events in one transaction. Returns nil when the task does not exist.
     func update(_ id: TaskID, _ change: @Sendable (inout TaskRecord) throws -> [RickEvent]) async throws -> TaskRecord?
     func task(_ id: TaskID) async throws -> TaskRecord?
+    /// True when the task is stored or was pruned by retention, so an old file for it must not be imported again.
+    func knows(_ id: TaskID) async throws -> Bool
     func recent(limit: Int, excluding origin: String?) async throws -> [TaskRecord]
     /// Applies the restart policy to every task left `running` by a dead process.
     func recoverInterrupted() async throws

@@ -173,6 +173,9 @@ public final class RickDatabase: Sendable {
             try db.execute(sql: "CREATE TABLE event_clock (last_seq INTEGER NOT NULL, pruned_through INTEGER NOT NULL)")
             try db.execute(sql: "INSERT INTO event_clock SELECT COALESCE(MAX(seq), 0), (SELECT COALESCE(MAX(pruned_through), 0) FROM tasks) FROM task_events")
         }
+        migrator.registerMigration("v9_task_tombstones") { db in
+            try db.execute(sql: "CREATE TABLE task_tombstones (id TEXT PRIMARY KEY)")
+        }
         return migrator
     }
 }

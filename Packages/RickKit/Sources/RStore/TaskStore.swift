@@ -9,6 +9,16 @@ public struct EventSubscription: Sendable {
     public let events: AsyncStream<EventEnvelope>
 }
 
+/// How long finished tasks stay. Running, waiting and paused tasks are never pruned. Events go with their task, so the event log is
+/// bounded by `keepFinished` times the per-task event cap.
+public struct TaskRetention: Sendable {
+    public var keepFinished = 500
+    public var maxAge: TimeInterval = 90 * 24 * 3600
+    /// Remembered IDs of pruned tasks. Only IDs that may still have an old JSON file need remembering, so the oldest are dropped.
+    public var keepTombstones = 10_000
+    public init() {}
+}
+
 /// Durable tasks and their event log. Every change to a task and the events it produced commit in one transaction, so a crash
 /// leaves either both or neither. `seq` comes from one counter for the whole engine, so it orders events across tasks and is the
 /// resume cursor for a stream of all of them. Writes never suspend, so live delivery order equals `seq` order and a subscriber sees
@@ -17,12 +27,15 @@ public actor TaskStore: TaskStoring {
     private struct Subscriber { let task: TaskID?; let continuation: AsyncStream<EventEnvelope>.Continuation }
     private let writer: any DatabaseWriter
     private let keeping: Int
+    private let retention: TaskRetention
+    private var createdSincePrune = 0
     private var subscribers: [UUID: Subscriber] = [:]
 
     /// Events older than the newest `maxEventsPerTask` of a task are pruned as new ones arrive.
-    public init(database: RickDatabase, maxEventsPerTask: Int = 1000) {
+    public init(database: RickDatabase, maxEventsPerTask: Int = 1000, retention: TaskRetention = TaskRetention()) {
         writer = database.writer
         keeping = max(maxEventsPerTask, 1)
+        self.retention = retention
     }
 
     public func create(_ record: TaskRecord, events: [RickEvent]) throws -> TaskRecord {
@@ -33,7 +46,42 @@ public actor TaskStore: TaskStoring {
             return (record, sent)
         }
         publish(sent)
+        createdSincePrune += 1
+        if createdSincePrune >= 64 {
+            createdSincePrune = 0
+            do { _ = try enforceRetention() } catch { RickLog.error("Could not prune old tasks: \(error.localizedDescription)") }
+        }
         return saved
+    }
+
+    /// Deletes finished tasks beyond the newest `keepFinished` or older than `maxAge`, with their events, and remembers their IDs so
+    /// legacy files are not imported again. Returns how many tasks went. Both limits cut a prefix of the `tasks_updated` order, so this
+    /// is O(log n + keepFinished + deleted) plus the unfinished rows met on the way. The audit table is not touched.
+    @discardableResult
+    public func enforceRetention(now: Date = .now) throws -> Int {
+        try writer.write { db in
+            let finished = "status IN ('completed', 'failed', 'cancelled')"
+            var cuts: [(String, StatementArguments)] = [("updated_at < ?", [now.addingTimeInterval(-retention.maxAge)])]
+            if let edge = try Row.fetchOne(db, sql: "SELECT updated_at, id FROM tasks WHERE \(finished) ORDER BY updated_at DESC, id DESC LIMIT 1 OFFSET ?", arguments: [retention.keepFinished]) {
+                cuts.append(("(updated_at, id) <= (?, ?)", [edge["updated_at"] as DatabaseValue, edge["id"] as DatabaseValue]))
+            }
+            var removed = 0
+            for (condition, arguments) in cuts {
+                let doomed = "SELECT id FROM tasks WHERE \(finished) AND \(condition)"
+                try db.execute(sql: "INSERT OR IGNORE INTO task_tombstones (id) \(doomed)", arguments: arguments)
+                if let newest = try Int64.fetchOne(db, sql: "SELECT MAX(seq) FROM task_events WHERE task_id IN (\(doomed))", arguments: arguments) {
+                    try db.execute(sql: "UPDATE event_clock SET pruned_through = MAX(pruned_through, ?)", arguments: [newest])
+                }
+                try db.execute(sql: "DELETE FROM tasks WHERE id IN (\(doomed))", arguments: arguments)
+                removed += db.changesCount
+            }
+            try db.execute(sql: "DELETE FROM task_tombstones WHERE rowid <= (SELECT rowid FROM task_tombstones ORDER BY rowid DESC LIMIT 1 OFFSET ?)", arguments: [retention.keepTombstones])
+            return removed
+        }
+    }
+
+    public func knows(_ id: TaskID) throws -> Bool {
+        try writer.read { db in try Bool.fetchOne(db, sql: "SELECT EXISTS (SELECT 1 FROM tasks WHERE id = ?) OR EXISTS (SELECT 1 FROM task_tombstones WHERE id = ?)", arguments: [id, id])! }
     }
 
     public func update(_ id: TaskID, _ change: @Sendable (inout TaskRecord) throws -> [RickEvent]) throws -> TaskRecord? {
@@ -81,7 +129,7 @@ public actor TaskStore: TaskStoring {
     public func importRecords(_ records: [TaskRecord]) throws -> Int {
         let (count, sent) = try writer.write { db -> (Int, [EventEnvelope]) in
             var count = 0, sent: [EventEnvelope] = []
-            for var record in records where try !Bool.fetchOne(db, sql: "SELECT EXISTS (SELECT 1 FROM tasks WHERE id = ?)", arguments: [record.id])! {
+            for var record in records where try !Bool.fetchOne(db, sql: "SELECT EXISTS (SELECT 1 FROM tasks WHERE id = ?) OR EXISTS (SELECT 1 FROM task_tombstones WHERE id = ?)", arguments: [record.id, record.id])! {
                 record.lastSeq = 0
                 sent += try Self.commit(&record, [.taskCreated(goal: record.goal, origin: record.origin), .taskStatus(status: record.status, reason: "imported")], db, keeping: keeping, inserting: true)
                 count += 1

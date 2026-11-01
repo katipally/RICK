@@ -116,14 +116,14 @@ public actor AgentTaskJournal {
         }
     }
 
-    /// Imports the JSON tasks the journal used to keep in `directory`. Files stay in place, IDs already stored are skipped, so it is safe on every launch.
+    /// Imports the JSON tasks the journal used to keep in `directory`. Files stay in place, IDs already stored or pruned are skipped, so it is safe on every launch.
     @discardableResult
     public func importLegacy(from directory: URL) async throws -> Int {
         guard let files = try? FileManager.default.contentsOfDirectory(at: directory, includingPropertiesForKeys: nil) else { return 0 }
         var records: [TaskRecord] = []
         for file in files.prefix(2000) where file.pathExtension == "json" {
             let id = file.deletingPathExtension().lastPathComponent
-            guard UUID(uuidString: id)?.uuidString == id, try await store.task(id) == nil else { continue }
+            guard UUID(uuidString: id)?.uuidString == id, try await !store.knows(id) else { continue }
             if let record = Self.legacyRecord(at: file, id: id) { records.append(record) }
         }
         return records.isEmpty ? 0 : try await store.importRecords(records)

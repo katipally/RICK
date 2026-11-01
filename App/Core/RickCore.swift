@@ -80,6 +80,7 @@ final class RickCore {
             if imported > 0 { RickLog.info("Imported \(imported) saved tasks") }
         } catch { RickLog.error("Could not import saved tasks: \(error.localizedDescription)") }
         try await taskJournal.recoverInterrupted()
+        do { _ = try await taskStore.enforceRetention() } catch { RickLog.error("Could not prune old tasks: \(error.localizedDescription)") }
         settingsFile.start()
         mcpFile.start()
         await mcp.configure(mcpServers)
