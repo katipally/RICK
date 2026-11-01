@@ -51,7 +51,7 @@ Grant Rick Accessibility and Screen Recording in Settings → Permissions first 
 
 1. In Notes, create a note titled `Rick test` with the text `Hello from Rick`. Expect one "Allow Rick to control Notes for this task?" prompt and no pointer movement. Check the note yourself.
 2. In System Settings, turn on Dark Mode. Expect `find`, a press, and a verified step. Turn it back off afterwards.
-3. In Safari, open apple.com and click Support. This uses `computer`; if the page is not reachable that way, Rick should say so and use `computer_use` (Rick cursor, Stop panel, numbered marks). The cursor and Stop panel are in `DesktopOverlay` and `MacDesktopDriver`, which the app does not construct yet, so this step does not exercise them.
+3. In Safari, open apple.com and click Support. This uses `computer`; if the page is not reachable that way, Rick should say so and use `computer_use` (Rick cursor, Stop panel, numbered marks). The cursor and Stop panel are `DesktopOverlay`, shown by the background driver while it acts; Stop and Control-Option-Escape end the turn.
 4. In Finder, make a folder on the Desktop named `Rick Z`. Check for exactly one folder.
 5. Destructive check: ask Rick to delete the note from step 1 in Notes. A second prompt must name the exact control (for example `button “Delete”`) even though Notes is already allowed. Deny it: nothing changes and Rick stops using the computer for that turn.
 6. Secure fields: ask Rick to type a password into a login sheet. It must refuse; a field merely titled like a password asks with the field name and a character count.

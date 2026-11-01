@@ -1,5 +1,26 @@
 import AppKit
 
+/// Screen math for the cursor and Stop panel. Quartz points have a top-left origin on the primary display;
+/// AppKit's have a bottom-left origin. Other displays can sit at negative coordinates in both.
+enum OverlayGeometry {
+    static func cocoaPoint(_ point: CGPoint, primaryHeight: CGFloat) -> CGPoint { CGPoint(x: point.x, y: primaryHeight - point.y) }
+
+    /// The point itself when a display holds it, otherwise the nearest point on the nearest display.
+    static func clamped(_ point: CGPoint, to screens: [CGRect]) -> CGPoint {
+        guard !screens.contains(where: { $0.contains(point) }) else { return point }
+        func nearest(_ rect: CGRect) -> CGPoint {
+            CGPoint(x: min(max(point.x, rect.minX), rect.maxX - 1), y: min(max(point.y, rect.minY), rect.maxY - 1))
+        }
+        return screens.map(nearest).min { hypot($0.x - point.x, $0.y - point.y) < hypot($1.x - point.x, $1.y - point.y) } ?? point
+    }
+
+    /// Top-right of the visible area of the display holding `mouse` (the first display if none does), kept fully on that display.
+    static func controlsOrigin(size: CGSize, mouse: CGPoint, visibleFrames: [CGRect], margin: CGFloat) -> CGPoint? {
+        guard let area = visibleFrames.first(where: { $0.contains(mouse) }) ?? visibleFrames.first else { return nil }
+        return CGPoint(x: max(area.minX, area.maxX - size.width - margin), y: max(area.minY, area.maxY - size.height - margin))
+    }
+}
+
 /// A separate, click-through agent cursor. It identifies Rick's actions; the
 /// underlying public CGEvent driver still uses the shared foreground desktop.
 @MainActor
@@ -7,17 +28,22 @@ final class DesktopOverlay: NSObject {
     private let cursor: NSPanel
     private let controls: NSPanel
     private let label = NSTextField(labelWithString: "Rick is using this app")
-    private let cursorView = RickCursorView(frame: NSRect(x: 0, y: 0, width: 104, height: 80))
+    private let cursorView = RickCursorView(frame: NSRect(origin: .zero, size: RickCursorView.size))
     private let stop: @MainActor @Sendable () -> Void
     private var visible = false
+    private var lastPoint: CGPoint?
+    private var screenWatcher: NSObjectProtocol?
+    private let labelCap: NSLayoutConstraint
 
     init(stop: @escaping @MainActor @Sendable () -> Void) {
         self.stop = stop
-        cursor = NSPanel(contentRect: NSRect(x: 0, y: 0, width: 104, height: 80),
+        cursor = NSPanel(contentRect: NSRect(origin: .zero, size: RickCursorView.size),
                          styleMask: [.borderless, .nonactivatingPanel], backing: .buffered, defer: false)
-        controls = NSPanel(contentRect: NSRect(x: 0, y: 0, width: 340, height: 72),
+        controls = NSPanel(contentRect: .zero,
                            styleMask: [.borderless, .nonactivatingPanel], backing: .buffered, defer: false)
+        labelCap = label.widthAnchor.constraint(lessThanOrEqualToConstant: .greatestFiniteMagnitude)
         super.init()
+        labelCap.isActive = true
         for panel in [cursor, controls] {
             panel.level = .statusBar
             panel.collectionBehavior = [.canJoinAllSpaces, .fullScreenAuxiliary]
@@ -32,7 +58,7 @@ final class DesktopOverlay: NSObject {
         cursor.contentView = cursorView
         cursorView.setAccessibilityElement(false)
 
-        let background = NSVisualEffectView(frame: NSRect(x: 0, y: 0, width: 340, height: 72))
+        let background = NSVisualEffectView()
         background.material = .hudWindow
         background.blendingMode = .behindWindow
         background.state = .active
@@ -42,6 +68,7 @@ final class DesktopOverlay: NSObject {
         controls.contentView = background
         label.font = .systemFont(ofSize: 12, weight: .semibold)
         label.lineBreakMode = .byTruncatingTail
+        label.setContentCompressionResistancePriority(.defaultLow, for: .horizontal)
         let hint = NSTextField(labelWithString: "Move mouse to take over · ⌃⌥Esc to stop")
         hint.font = .systemFont(ofSize: 10)
         hint.textColor = .secondaryLabelColor
@@ -59,29 +86,52 @@ final class DesktopOverlay: NSObject {
         NSLayoutConstraint.activate([
             row.leadingAnchor.constraint(equalTo: background.leadingAnchor, constant: 16),
             row.trailingAnchor.constraint(equalTo: background.trailingAnchor, constant: -16),
-            row.centerYAnchor.constraint(equalTo: background.centerYAnchor),
-            button.widthAnchor.constraint(equalToConstant: 54)
+            row.topAnchor.constraint(equalTo: background.topAnchor, constant: 14),
+            row.bottomAnchor.constraint(equalTo: background.bottomAnchor, constant: -14)
         ])
     }
 
     func show(app: String) {
         label.stringValue = "Rick · \(app)"
+        let width = (NSScreen.screens.first(where: { $0.frame.contains(NSEvent.mouseLocation) }) ?? NSScreen.screens.first)?.visibleFrame.width
+        labelCap.constant = width.map { $0 * 0.3 } ?? .greatestFiniteMagnitude
+        controls.setContentSize(controls.contentView?.fittingSize ?? .zero)
         if !visible {
-            let screen = NSScreen.screens.first(where: { $0.frame.contains(NSEvent.mouseLocation) }) ?? NSScreen.screens.first
-            if let screen {
-                controls.setFrameOrigin(NSPoint(x: screen.visibleFrame.maxX - 356, y: screen.visibleFrame.maxY - 88))
-            }
+            placeControls()
             controls.orderFrontRegardless()
             visible = true
+            screenWatcher = NotificationCenter.default.addObserver(forName: NSApplication.didChangeScreenParametersNotification, object: nil, queue: .main) { [weak self] _ in
+                MainActor.assumeIsolated { self?.screensChanged() }
+            }
         }
     }
 
     func move(to point: CGPoint) {
-        let cocoa = Self.cocoaPoint(point)
+        lastPoint = point
+        placeCursor(point)
+    }
+
+    private func placeCursor(_ point: CGPoint) {
+        let frames = NSScreen.screens.map(\.frame)
+        guard let primary = frames.first else { return }
+        let cocoa = OverlayGeometry.clamped(OverlayGeometry.cocoaPoint(point, primaryHeight: primary.height), to: frames)
         // Align the exact arrow tip to the actual input point; decoration never
         // changes the action coordinate or intercepts clicks.
         cursor.setFrameOrigin(NSPoint(x: cocoa.x - RickCursorView.tip.x, y: cocoa.y - RickCursorView.tip.y))
         cursor.orderFrontRegardless()
+    }
+
+    private func placeControls() {
+        if let origin = OverlayGeometry.controlsOrigin(size: controls.frame.size, mouse: NSEvent.mouseLocation,
+                                                        visibleFrames: NSScreen.screens.map(\.visibleFrame), margin: 16) {
+            controls.setFrameOrigin(origin)
+        }
+    }
+
+    private func screensChanged() {
+        guard visible else { return }
+        placeControls()
+        if let lastPoint { placeCursor(lastPoint) }
     }
 
     func pulse() {
@@ -95,19 +145,17 @@ final class DesktopOverlay: NSObject {
     }
 
     func hide() {
+        if let screenWatcher { NotificationCenter.default.removeObserver(screenWatcher) }
+        screenWatcher = nil
+        lastPoint = nil
         cursor.orderOut(nil)
         controls.orderOut(nil)
         visible = false
     }
 
     func coversControl(_ point: CGPoint) -> Bool {
-        controls.isVisible && controls.frame.contains(Self.cocoaPoint(point))
-    }
-
-    static func cocoaPoint(_ point: CGPoint) -> CGPoint {
-        // AppKit's global origin is the primary display bottom-left. Quartz uses
-        // its top-left; other displays may have negative x or y in either system.
-        CGPoint(x: point.x, y: CGDisplayBounds(CGMainDisplayID()).height - point.y)
+        guard controls.isVisible, let primary = NSScreen.screens.first else { return false }
+        return controls.frame.contains(OverlayGeometry.cocoaPoint(point, primaryHeight: primary.frame.height))
     }
 
     @objc private func stopClicked() { hide(); stop() }
@@ -115,6 +163,7 @@ final class DesktopOverlay: NSObject {
 
 @MainActor
 final class RickCursorView: NSView {
+    static let size = NSSize(width: 104, height: 80)
     static let tip = NSPoint(x: 23, y: 61)
     var clicked = false
     override func draw(_ dirtyRect: NSRect) {

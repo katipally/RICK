@@ -8,12 +8,13 @@ struct CUADriverPackage: Sendable {
     let executable: URL
     let bundleID: String
     let sha256: String
+    static let pinnedVersion = "0.38.0"
 
     static func bundled(in bundle: Bundle = .main) -> CUADriverPackage? {
         guard let id = bundle.bundleIdentifier,
               let data = try? Data(contentsOf: bundle.bundleURL.appendingPathComponent("Contents/Resources/ComputerDriver/manifest.json")),
               let manifest = try? JSONDecoder().decode(JSONValue.self, from: data),
-              manifest["version"] == .string("0.38.0"), let hash = manifest["sha256"]?.string else { return nil }
+              manifest["version"] == .string(pinnedVersion), let hash = manifest["sha256"]?.string else { return nil }
         return CUADriverPackage(executable: bundle.bundleURL.appendingPathComponent("Contents/Helpers/cua-driver"), bundleID: id, sha256: hash)
     }
 }
@@ -236,7 +237,7 @@ public enum ComputerDriverDiagnostics {
         let permissions = result["structuredContent"]
         let ax = state(permissions?["accessibility"])
         let capture = state(permissions?["screen_recording"])
-        var message = "Background driver 0.38.0 verified; permissions belong to Rick. Driver Accessibility: \(ax). Screen Recording: \(capture).\nRick process Accessibility: \(host.accessibility ? "allowed" : "not allowed"). Screen Recording: \(host.screenRecording ? "allowed" : "not allowed").\nRunning copy: \(identity.path)\n\(identity.signingSummary)"
+        var message = "Background driver \(CUADriverPackage.pinnedVersion) verified; permissions belong to Rick. Driver Accessibility: \(ax). Screen Recording: \(capture).\nRick process Accessibility: \(host.accessibility ? "allowed" : "not allowed"). Screen Recording: \(host.screenRecording ? "allowed" : "not allowed").\nRunning copy: \(identity.path)\n\(identity.signingSummary)"
         if permissions?["accessibility"] != .bool(host.accessibility) || permissions?["screen_recording"] != .bool(host.screenRecording) {
             message += "\nThe driver and Rick process disagree. Restart this copy and check again; driver input is not certified by an enabled Settings switch."
         } else if !host.accessibility || !host.screenRecording {

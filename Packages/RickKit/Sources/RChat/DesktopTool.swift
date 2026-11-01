@@ -161,7 +161,7 @@ public final class DesktopSession {
     public convenience init(consent: AppConsent, budget: ComputerBudget = ComputerBudget(), trace: ToolTrace = ToolTrace(), contextSize: Int,
                             stop: @escaping @MainActor @Sendable () -> Void) {
         let driver: any DesktopDriving
-        if let package = CUADriverPackage.bundled() { driver = CUADesktopDriver(client: EmbeddedCUADriver(package: package)) }
+        if let package = CUADriverPackage.bundled() { driver = CUADesktopDriver(client: EmbeddedCUADriver(package: package), overlay: DesktopOverlay(stop: stop)) }
         else { driver = MacDesktopDriver(stop: stop) }
         self.init(driver: driver, consent: consent, budget: budget, trace: trace,
                   maxPixels: ImageBudget.maxPixels(contextSize: contextSize))

@@ -144,7 +144,16 @@ struct SystemComputerBackend: ComputerBackend {
             .sorted { $0.frontmost && !$1.frontmost }
     }
 
-    func root(pid: pid_t) -> any UIElementRef { AXElement(element: AXUIElementCreateApplication(pid)) }
+    private static let probed = OSAllocatedUnfairLock(initialState: Set<pid_t>())
+
+    /// Chromium and Electron build their accessibility tree only after being asked. Once per process.
+    func root(pid: pid_t) -> any UIElementRef {
+        let app = AXUIElementCreateApplication(pid)
+        if Self.probed.withLock({ $0.insert(pid).inserted }), AppTraits.of(pid: pid, windowCount: 1).isChromium {
+            AXUIElementSetAttributeValue(app, "AXManualAccessibility" as CFString, kCFBooleanTrue)
+        }
+        return AXElement(element: app)
+    }
 
     func focused(pid: pid_t) -> (any UIElementRef)? { root(pid: pid).related(kAXFocusedUIElementAttribute) }
 

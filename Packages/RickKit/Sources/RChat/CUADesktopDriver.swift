@@ -6,12 +6,19 @@ import ImageIO
 @MainActor
 final class CUADesktopDriver: DesktopDriving {
     private let client: any CUACalling
+    private let overlay: DesktopOverlay?
+    private let skylight: SkyLightGate.Status
+    private let frontmost: @MainActor () -> pid_t?
     private let sessionID = UUID().uuidString
     private var finished = false
     private var captured: (window: DesktopWindow, image: CGImage, id: String)?
 
-    init(client: any CUACalling) { self.client = client }
-    func finish() { finished = true; captured = nil; Task { await client.close() } }
+    init(client: any CUACalling, overlay: DesktopOverlay? = nil, skylight: SkyLightGate.Status = SkyLightGate.current,
+         frontmost: @escaping @MainActor () -> pid_t? = { NSWorkspace.shared.frontmostApplication?.processIdentifier }) {
+        self.client = client; self.overlay = overlay; self.skylight = skylight; self.frontmost = frontmost
+    }
+    func finish() { finished = true; captured = nil; overlay?.hide(); Task { await client.close() } }
+    func pauseForApproval() { overlay?.hide() }
 
     private func call(_ tool: String, _ arguments: [String: JSONValue]) async throws -> JSONValue {
         try Task.checkCancellation()
@@ -22,6 +29,27 @@ final class CUADesktopDriver: DesktopDriving {
         try Self.requireSuccess(result)
         return result
     }
+    /// A refusal means the driver sent nothing, so the next rung may try. Anything else that is not success is not retried.
+    static func refusalReason(_ result: JSONValue) -> String? {
+        let data = result["structuredContent"]
+        let code = data?["code"]?.string ?? data?["error"]?["code"]?.string
+        guard data?["effect"] == .string("refused") || data?["status"] == .string("refused")
+                || ["background_unavailable", "background_occluded", "invalid_argument"].contains(code) else { return nil }
+        let text = result["content"]?.array?.compactMap { $0["text"]?.string }.joined(separator: " ") ?? ""
+        return String(((code.map { "\($0): " } ?? "") + (text.isEmpty ? "the driver refused the operation" : text)).prefix(300))
+    }
+
+    private func attempt(_ tool: String, _ arguments: [String: JSONValue]) async throws -> RungOutcome {
+        try Task.checkCancellation()
+        guard !finished else { throw CancellationError() }
+        let result = try await client.call(tool, arguments)
+        try Task.checkCancellation()
+        guard !finished else { throw CancellationError() }
+        if let reason = Self.refusalReason(result) { return .skipped(reason) }
+        try Self.requireSuccess(result)
+        return .delivered
+    }
+
     static func requireSuccess(_ result: JSONValue) throws {
         let data = result["structuredContent"]
         guard result["isError"] != .bool(true), data?["effect"] != .string("refused"),
@@ -77,6 +105,7 @@ final class CUADesktopDriver: DesktopDriving {
                 label: row["title"]?.string ?? row["label"]?.string ?? row["description"]?.string ?? "", frame: frame)
         }
         captured = (current, image, captureID)
+        overlay?.show(app: NSRunningApplication(processIdentifier: window.pid)?.localizedName ?? window.bundleID)
         return DesktopObservation(window: current, image: image, captureFrame: current.frame, elements: elements)
     }
 
@@ -86,32 +115,75 @@ final class CUADesktopDriver: DesktopDriving {
             throw SoftFailure("The background capture is stale. Observe again before acting.")
         }
         try DesktopSession.validate(args, observation: observation)
-        guard let window = try await windows(bundleID: observation.window.bundleID).first(where: { $0.id == observation.window.id }),
-              window.pid == observation.window.pid, window.frame == observation.window.frame else {
+        let siblings = try await windows(bundleID: observation.window.bundleID).filter { $0.pid == observation.window.pid }
+        guard let window = siblings.first(where: { $0.id == observation.window.id }), window.frame == observation.window.frame else {
             throw SoftFailure("The target window moved, resized or changed owner. Observe again.")
+        }
+        let traits = AppTraits.of(pid: window.pid, windowCount: siblings.count)
+        if args.operation != .wait, let reason = KnownFailures.refusal(args.operation, key: args.text, traits: traits) {
+            throw SoftFailure("Refused \(args.operation.rawValue) in \(window.bundleID). \(reason)")
         }
         if args.operation == .typeText || args.operation == .key {
             let point: CGPoint? = args.operation == .typeText && (args.mark > 0 || args.x != 0 || args.y != 0)
                 ? try DesktopCoordinates(frame: observation.captureFrame, width: observation.image.width, height: observation.image.height).point(x: args.x, y: args.y) : nil
-            let safe = try await bounded(1.5) {
+            let probe = try await bounded(1.5) { () -> (safe: Bool, focusedWindow: CGRect?) in
                 let backend = SystemComputerBackend()
-                guard backend.permissions.accessibility else { return false }
+                guard backend.permissions.accessibility else { return (false, nil) }
                 if let point {
                     var nodes: [UINode] = []
                     var budget = WalkBudget(seconds: 1, maxNodes: 1500)
                     ElementSearch.walk(backend.root(pid: window.pid), budget: &budget) { _, _, node in
                         if node.frame?.contains(point) == true { nodes.append(node) }
                     }
-                    return Self.safeKeyboardTarget(focused: nil, underPoint: nodes)
+                    return (Self.safeKeyboardTarget(focused: nil, underPoint: nodes), nil)
                 }
-                return Self.safeKeyboardTarget(focused: backend.focused(pid: window.pid)?.node(), underPoint: nil)
+                return (Self.safeKeyboardTarget(focused: backend.focused(pid: window.pid)?.node(), underPoint: nil),
+                        backend.root(pid: window.pid).related(kAXFocusedWindowAttribute)?.node().frame)
             }
-            guard safe == true else { throw SoftFailure("Keyboard input refused: its exact field is secure or could not be checked through Accessibility. Ask the user to complete sign-in, then observe again.") }
+            guard let probe, probe.safe else { throw SoftFailure("Keyboard input refused: its exact field is secure or could not be checked through Accessibility. Ask the user to complete sign-in, then observe again.") }
+            if point == nil, let reason = KeyFocusGuard.refusal(target: window.frame, focusedWindow: probe.focusedWindow, siblings: siblings.count) { throw SoftFailure(reason) }
         }
         captured = nil // A failed or cancelled dispatch must not reuse the previous capability.
         if args.operation == .wait { try await Task.sleep(for: .milliseconds(args.amount)); return }
-        let request = try Self.request(args, observation: observation, captureID: capture.id, sessionID: sessionID)
-        _ = try await call(request.tool, request.arguments)
+        let plans = try Self.route(args, observation: observation, captureID: capture.id, sessionID: sessionID, traits: traits, skylight: skylight)
+        let coordinates = DesktopCoordinates(frame: observation.captureFrame, width: observation.image.width, height: observation.image.height)
+        overlay?.show(app: NSRunningApplication(processIdentifier: window.pid)?.localizedName ?? window.bundleID)
+        if args.operation != .key, args.operation != .typeText || args.x != 0 || args.y != 0, let point = try? coordinates.point(x: args.x, y: args.y) { overlay?.move(to: point) }
+        let before = frontmost()
+        _ = try await ActionLadder.run(args.operation.rawValue, plans: plans) { try await attempt($0, $1) }
+        if [.click, .doubleClick, .rightClick].contains(args.operation) { overlay?.pulse() }
+        let after = frontmost()
+        if FocusStealGuard.moved(before: before, after: after) {
+            throw SoftFailure("Input was delivered, but the frontmost app changed (pid \(before.map(String.init) ?? "none") to \(after.map(String.init) ?? "none")). Background control paused; observe and check the current state before continuing.")
+        }
+    }
+
+    /// The accessibility element a click at this point would press, if one covers it.
+    static func pressable(at args: DesktopArguments, in observation: DesktopObservation) -> DesktopElement? {
+        let pressables: Set<String> = ["AXButton", "AXCheckBox", "AXRadioButton", "AXMenuItem", "AXMenuButton", "AXPopUpButton", "AXLink", "AXDisclosureTriangle"]
+        guard let point = try? DesktopCoordinates(frame: observation.captureFrame, width: observation.image.width, height: observation.image.height).point(x: args.x, y: args.y) else { return nil }
+        return observation.elements.filter { pressables.contains($0.role) && $0.frame.contains(point) }.min { $0.frame.width * $0.frame.height < $1.frame.width * $1.frame.height }
+    }
+
+    /// Every rung's plan for a request, without sending anything. Rungs that cannot apply say why.
+    static func route(_ args: DesktopArguments, observation: DesktopObservation, captureID: String, sessionID: String,
+                      traits: AppTraits, skylight: SkyLightGate.Status) throws -> [RungPlan] {
+        let pixel = try request(args, observation: observation, captureID: captureID, sessionID: sessionID)
+        var plans: [RungPlan] = []
+        if args.operation == .click, let element = pressable(at: args, in: observation) {
+            var arguments = pixel.arguments
+            arguments["x"] = nil; arguments["y"] = nil
+            arguments["element_token"] = .string(element.ref)
+            plans.append(.send(.ax, "click", arguments))
+        } else {
+            plans.append(.skip(.ax, args.operation == .click ? "no pressable accessibility element at this point" : "\(args.operation.rawValue) has no accessibility action"))
+        }
+        plans.append(.skip(.cdp, traits.isChromium ? "no DOM target is bound to this window; page content goes through the browser tool" : "not a Chromium app"))
+        let keystroke = args.operation == .key || args.operation == .typeText
+        let blocked: String? = if case .broken(let why) = skylight { "SkyLight path disabled: \(why)" } else { nil }
+        plans.append(keystroke ? .skip(.windowEvent, "keystrokes are not pointer events") : blocked.map { .skip(.windowEvent, $0) } ?? .send(.windowEvent, pixel.tool, pixel.arguments))
+        plans.append(!keystroke ? .skip(.pidKey, "\(args.operation.rawValue) is not a keystroke") : blocked.map { .skip(.pidKey, $0) } ?? .send(.pidKey, pixel.tool, pixel.arguments))
+        return plans
     }
 
     static func request(_ args: DesktopArguments, observation: DesktopObservation, captureID: String, sessionID: String) throws -> (tool: String, arguments: [String: JSONValue]) {
