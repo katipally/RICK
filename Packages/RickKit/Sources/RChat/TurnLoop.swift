@@ -1,0 +1,164 @@
+import Foundation
+import FoundationModels
+
+/// Thrown by `YieldShim` to end a round at the model's tool call, so Rick runs the call instead of the session.
+struct StepYield: Error {}
+
+/// Shows the model a tool's name and schema but never runs it.
+struct YieldShim: Tool {
+    typealias Arguments = GeneratedContent
+    let base: any Tool
+    var name: String { base.name }
+    var description: String { base.description }
+    var parameters: GenerationSchema { base.parameters }
+    var includesSchemaInInstructions: Bool { base.includesSchemaInInstructions }
+    func call(arguments: GeneratedContent) async throws -> String { throw StepYield() }
+}
+
+/// A session cannot continue without a prompt, so a round after a tool run carries `TurnLoop.continueMarker`.
+/// This strips it before the base model sees the transcript, which then ends on the tool output.
+struct ContinuingModel<Base: LanguageModel>: LanguageModel {
+    struct Config: Hashable, Sendable { var base: Base.Executor.Configuration }
+    typealias Executor = ContinuingExecutor<Base>
+    var base: Base
+    var capabilities: LanguageModelCapabilities { base.capabilities }
+    var executorConfiguration: Config { Config(base: base.executorConfiguration) }
+}
+
+struct ContinuingExecutor<Base: LanguageModel>: LanguageModelExecutor {
+    typealias Configuration = ContinuingModel<Base>.Config
+    typealias Model = ContinuingModel<Base>
+    let inner: Base.Executor
+    init(configuration: Configuration) throws { inner = try Base.Executor(configuration: configuration.base) }
+
+    func prewarm(model: Model, transcript: Transcript) { inner.prewarm(model: model.base, transcript: transcript) }
+
+    func respond(to request: LanguageModelExecutorGenerationRequest, model: Model, streamingInto channel: LanguageModelExecutorGenerationChannel) async throws {
+        var request = request
+        if case .prompt(let prompt)? = request.transcript.last,
+           prompt.segments.contains(where: { if case .text(let text) = $0 { text.content == TurnLoop.continueMarker } else { false } }) {
+            request.transcript = Transcript(entries: request.transcript.dropLast())
+        }
+        try await inner.respond(to: request, model: model.base, streamingInto: channel)
+    }
+}
+
+/// Rick's own tool loop. Every round is a new session that ends at the model's first tool call; Rick then runs
+/// the calls in the order the model made them and starts the next round from the extended transcript.
+struct TurnLoop: Sendable {
+    static let continueMarker = "\u{1}rick-continue"
+    /// Model rounds per turn. The gate's per-turn call limit does not bound rounds that make few calls.
+    static let maxRounds = 16
+
+    let model: any LanguageModel
+    let tools: [any Tool]
+    let options: GenerationOptions
+    let reasons: Bool
+    var maxRounds = Self.maxRounds
+    /// Text and thinking snapshots, cumulative across rounds.
+    let emit: @Sendable (ModelStreamEvent) -> Void
+
+    struct Outcome {
+        /// Everything this turn added after `history`: the prompt, the model's output, tool calls and their outputs.
+        var added: [Transcript.Entry]
+        var outputTokens: Int
+    }
+
+    func run(history: [Transcript.Entry], prompt: Prompt, promptEntry: Transcript.Entry) async throws -> Outcome {
+        var entries = history
+        var text = "", thinking = "", tokens = 0
+        for index in 0..<maxRounds {
+            try Task.checkCancellation()
+            let round = try await step(entries, prompt: index == 0 ? prompt : Prompt(Self.continueMarker), text: text, thinking: thinking)
+            entries += (index == 0 ? [promptEntry] : []) + round.produced
+            text += Self.text(of: round.produced)
+            thinking = Self.join(thinking, LocalTranscript.reasoning(in: round.produced))
+            tokens = round.outputTokens
+            guard case .toolCalls(let calls)? = round.produced.last else { return Outcome(added: Array(entries[history.count...]), outputTokens: tokens) }
+            for call in calls {
+                try Task.checkCancellation()
+                entries.append(.toolOutput(.init(id: call.id, toolName: call.toolName, segments: [.text(.init(content: try await output(of: call)))])))
+            }
+        }
+        let notice = "\n\nI stopped after \(maxRounds) tool steps without finishing. Tell me to continue and I will pick up from there."
+        emit(.textSnapshot(text + notice))
+        entries.append(.response(.init(segments: [.text(.init(content: notice))])))
+        return Outcome(added: Array(entries[history.count...]), outputTokens: tokens)
+    }
+
+    /// One model round. `produced` ends at the first tool call: anything the model says after it never reaches the transcript.
+    private func step(_ entries: [Transcript.Entry], prompt: Prompt, text: String, thinking: String) async throws -> (produced: [Transcript.Entry], outputTokens: Int) {
+        let session = Self.session(model, tools.map { YieldShim(base: $0) }, entries)
+        session.transcriptErrorHandlingPolicy = .preserveTranscript
+        var shown = text, shownThinking = thinking, tokens = 0, called = false
+        do {
+            for try await snapshot in session.streamResponse(to: prompt, options: options) {
+                try Task.checkCancellation()
+                tokens = snapshot.usage.output.totalTokenCount
+                called = called || snapshot.transcriptEntries.contains(where: Self.isCalls)
+                guard !called else { continue }
+                if reasons {
+                    let latest = Self.join(thinking, LocalTranscript.reasoning(in: snapshot.transcriptEntries))
+                    if latest != shownThinking { shownThinking = latest; emit(.thinkingSnapshot(latest)) }
+                }
+                let latest = text + snapshot.content
+                if latest != shown { shown = latest; emit(.textSnapshot(latest)) }
+            }
+        } catch let error as LanguageModelSession.ToolCallError where error.underlyingError is StepYield {}
+        try Task.checkCancellation()
+        // The session may add entries of its own before the prompt, so the model's output is whatever follows the last prompt.
+        let transcript = Array(session.transcript)
+        let start = transcript.lastIndex { if case .prompt = $0 { true } else { false } }.map { $0 + 1 } ?? transcript.count
+        var produced = Array(transcript[start...])
+        if let call = produced.firstIndex(where: Self.isCalls) {
+            produced = Array(produced[...call])
+            let latest = text + Self.text(of: produced)
+            if latest != shown { emit(.textSnapshot(latest)) }
+        }
+        return (produced, tokens)
+    }
+
+    /// Runs one call through the tool itself, which holds the gate, approval and failure ledger. A denial, a failure
+    /// or arguments that do not decode become the output the model reads; only cancellation ends the turn.
+    private func output(of call: Transcript.ToolCall) async throws -> String {
+        guard let tool = tools.first(where: { $0.name == call.toolName }) else {
+            return "There is no tool named \(call.toolName). Use only the tools you were given."
+        }
+        do { return try await Self.invoke(tool, call.arguments) }
+        catch is CancellationError { throw CancellationError() }
+        catch ChatError.declined(let reason) { return reason }
+        catch { return ToolFailureLedger.failureMessage(call.toolName, error) }
+    }
+
+    private static func invoke<T: Tool>(_ tool: T, _ arguments: GeneratedContent) async throws -> String {
+        text(ofResult: try await tool.call(arguments: T.Arguments(arguments)))
+    }
+
+    /// Opens the `any LanguageModel` existential so the decorator can wrap it.
+    private static func session(_ model: some LanguageModel, _ tools: [any Tool], _ entries: [Transcript.Entry]) -> LanguageModelSession {
+        LanguageModelSession(model: ContinuingModel(base: model), tools: tools, transcript: Transcript(entries: entries))
+    }
+
+    private static func isCalls(_ entry: Transcript.Entry) -> Bool { if case .toolCalls = entry { true } else { false } }
+
+    private static func join(_ first: String, _ second: String) -> String {
+        first.isEmpty ? second : second.isEmpty ? first : first + "\n\n" + second
+    }
+
+    private static func text(of entries: [Transcript.Entry]) -> String {
+        var result = ""
+        for case .response(let response) in entries {
+            for case .text(let text) in response.segments { result += text.content }
+        }
+        return result
+    }
+
+    private static func text(ofResult output: some PromptRepresentable) -> String {
+        switch output {
+        case let text as String: text
+        case let result as VerifiedWorkerResult: result.text
+        case let receipt as TaskVerificationReceipt: receipt.receiptText
+        default: "The tool returned a result Rick cannot read."
+        }
+    }
+}
