@@ -2,13 +2,18 @@ import Foundation
 
 /// One thing the `@` list can offer.
 struct MentionItem: Identifiable, Equatable {
-    enum Group: String, CaseIterable { case files = "Files", skills = "Skills", apps = "Apps" }
+    enum Group: String, CaseIterable { case files = "Files", skills = "Skills", attachments = "Attachments", apps = "Apps", people = "People", photos = "Photos", windows = "Windows" }
+    /// A category that needs the user's permission shows a row that asks for it, or says it was refused, in place of results.
+    enum Access: Equatable { case ready, needsAccess, denied }
     let group: Group
-    /// What is shown and matched: a file or app name, or a skill name.
+    /// What is shown and matched: a file, app, person or window name, or a skill name.
     let title: String
-    /// Where a file or app lives, or what a skill does.
+    /// Where a file or app lives, what a skill does, or what tells two rows of one name apart.
     let detail: String
-    var id: String { "\(group.rawValue)/\(title)/\(detail)" }
+    /// What accepting the row needs to find its subject again: a saved attachment, contact, photo or window.
+    var ref = ""
+    var access = Access.ready
+    var id: String { "\(group.rawValue)/\(title)/\(detail)" + (ref.isEmpty ? "" : "/\(ref)") }
 }
 
 /// The `@` token at the end of the draft: the text before it and the query after the `@`.
@@ -34,7 +39,7 @@ struct MentionRow: Identifiable, Equatable {
     let item: MentionItem
     /// The part of the title the query matched; empty when there is no query.
     let match: Range<String.Index>
-    /// 0 for a prefix, 1 at a word start, 2 inside a word.
+    /// 0 for a prefix, 1 at a word start, 2 inside a word, -1 for a row that asks for access.
     let rank: Int
     var id: String { item.id }
 }
@@ -43,11 +48,17 @@ enum MentionMatcher {
     static let perGroup = 8
 
     /// Items that match `query`, grouped in `MentionItem.Group` order, best first within each group and capped per group.
+    /// A row asking for access has no name to match, so it shows for an empty query or one that starts the group's name, and leads its group.
     static func rows(for query: String, in items: [MentionItem]) -> [MentionRow] {
         var seen = Set<String>()
         return MentionItem.Group.allCases.flatMap { group in
             items.filter { $0.group == group && seen.insert($0.id).inserted }
-                .compactMap { item in hit(item.title, query).map { MentionRow(item: item, match: $0.range, rank: $0.rank) } }
+                .compactMap { item in
+                    guard item.access == .ready else {
+                        return query.isEmpty || group.rawValue.lowercased().hasPrefix(query.lowercased()) ? MentionRow(item: item, match: item.title.startIndex..<item.title.startIndex, rank: -1) : nil
+                    }
+                    return hit(item.title, query).map { MentionRow(item: item, match: $0.range, rank: $0.rank) }
+                }
                 .sorted { $0.rank != $1.rank ? $0.rank < $1.rank : $0.item.title.localizedCaseInsensitiveCompare($1.item.title) == .orderedAscending }
                 .prefix(perGroup)
         }

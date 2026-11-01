@@ -95,6 +95,11 @@ enum ScreenTarget {
     }
 }
 
+/// Apps whose windows Rick never captures or offers.
+public enum SensitiveApps {
+    public static func contains(bundleID: String) -> Bool { MacScreenContextReader.sensitiveApps.contains(bundleID.lowercased()) }
+}
+
 struct MacScreenContextReader: ScreenContextReading {
     func capture(bundleID: String, maxPixels: Int) async throws -> ScreenContextCapture {
         guard CGPreflightScreenCaptureAccess() else { throw SoftFailure(ComputerPermissions.screenRecordingMessage) }

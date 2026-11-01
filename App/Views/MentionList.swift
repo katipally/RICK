@@ -1,7 +1,7 @@
 import AppKit
 import SwiftUI
 
-/// The `@` list under the composer: Files, Skills and Apps with the matched letters bold. It scrolls inside `maxHeight`
+/// The `@` list under the composer: Files, Skills, Attachments, Apps, People, Photos and Windows with the matched letters bold. It scrolls inside `maxHeight`
 /// and follows the highlighted row.
 struct MentionList: View {
     let rows: [MentionRow]
@@ -68,7 +68,7 @@ private struct MentionRowView: View {
         HStack(spacing: RickSpacing.sm) {
             icon.frame(width: 16, height: 16)
             title
-                .lineLimit(1)
+                .lineLimit(row.item.access == .ready ? 1 : 2)
                 .truncationMode(.middle)
                 .layoutPriority(1)
             Spacer(minLength: RickSpacing.sm)
@@ -87,7 +87,7 @@ private struct MentionRowView: View {
         .rickAnimation(RickMotion.micro, value: highlighted)
         .contentShape(Rectangle())
         .task(id: row.item.detail) {
-            guard row.item.group != .skills else { return }
+            guard [.files, .apps].contains(row.item.group) else { return }
             let path = row.item.detail
             fileIcon = await Task.detached { NSWorkspace.shared.icon(forFile: path) }.value
         }
@@ -99,14 +99,28 @@ private struct MentionRowView: View {
         case .skills: row.item.detail
         case .files: (URL(fileURLWithPath: row.item.detail).deletingLastPathComponent().path as NSString).abbreviatingWithTildeInPath
         case .apps: nil
+        case .attachments, .people, .photos, .windows: row.item.detail.isEmpty ? nil : row.item.detail
         }
     }
 
     @ViewBuilder private var icon: some View {
-        if row.item.group == .skills {
-            Image(systemName: "book").font(.rickGlyph)
+        if let symbol {
+            Image(systemName: symbol).font(.rickGlyph)
         } else if let fileIcon {
             Image(nsImage: fileIcon).resizable()
+        }
+    }
+
+    /// Rows with no file behind them draw a symbol; a row asking for access shows a lock.
+    private var symbol: String? {
+        if row.item.access != .ready { return "lock" }
+        switch row.item.group {
+        case .skills: return "book"
+        case .attachments: return "paperclip"
+        case .people: return "person.crop.circle"
+        case .photos: return "photo"
+        case .windows: return "macwindow"
+        case .files, .apps: return nil
         }
     }
 

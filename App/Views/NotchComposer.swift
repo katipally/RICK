@@ -1,3 +1,5 @@
+import AppKit
+import RStore
 import SwiftUI
 
 /// The one persistent glass pill: the composer's text field between its buttons, or whatever `PillState` calls for.
@@ -55,6 +57,10 @@ struct NotchComposer: View {
     @State private var resize: Task<Void, Never>?
     /// Spotlight's names for the current `@` query; apps and skills are matched live from their own lists.
     @State private var files: [MentionItem] = []
+    /// Attachments, People, Photos and Windows for the current query.
+    @State private var categories: [MentionItem] = []
+    /// Bumped when a permission prompt closes, so the categories are read again.
+    @State private var accessChanges = 0
     /// The row the keyboard or pointer is on, by id so a refreshed list keeps it; nil means the first row.
     @State private var highlighted: String?
     /// Esc hides the list for the token being typed; the next token brings it back.
@@ -84,8 +90,9 @@ struct NotchComposer: View {
     private var mentionRows: [MentionRow] {
         guard let query = mention?.query else { return [] }
         let skills = chat.core.enabledSkills.map { MentionItem(group: .skills, title: $0.name, detail: $0.description) }
-        return MentionMatcher.rows(for: query, in: files + skills + AppCatalog.shared.apps)
+        return MentionMatcher.rows(for: query, in: files + skills + AppCatalog.shared.apps + categories)
     }
+    private var mentionSeams: MentionSeams { .live(database: chat.core.database, store: AttachmentStore(directory: chat.core.home.attachments)) }
     private var activeRow: MentionRow? { mentionRows.first { $0.id == highlighted } ?? mentionRows.first }
     /// The list sits under the field and may use what the canvas leaves below it, less the gap.
     private var mentionMaxHeight: CGFloat { max(0, min(NotchMetrics.mentionMaxHeight, attachRoom.below - rowHeight - RickSpacing.xs)) }
@@ -178,6 +185,13 @@ struct NotchComposer: View {
             let paths = await FileSearch.find(fileQuery)
             guard !Task.isCancelled else { return }
             files = paths.map { MentionItem(group: .files, title: URL(fileURLWithPath: $0).lastPathComponent, detail: $0) }
+        }
+        .task(id: mention.map { "\(accessChanges)|\($0.query)" }) {
+            guard let query = mention?.query else { categories = []; return }
+            guard (try? await Task.sleep(for: .milliseconds(150))) != nil else { return }
+            let found = await MentionCategories.items(for: query, seams: mentionSeams)
+            guard !Task.isCancelled else { return }
+            categories = found
         }
     }
 
@@ -350,6 +364,7 @@ struct NotchComposer: View {
     /// An app or skill goes in as the text the model reads: `$name` is how a skill is picked in a message.
     private func accept(_ row: MentionRow) {
         guard let mention else { return }
+        guard row.item.access == .ready else { resolveAccess(row.item); return }
         highlighted = nil
         let head = mention.head
         chat.input = head
@@ -361,14 +376,40 @@ struct NotchComposer: View {
                 let attachment = await Task.detached { AttachmentLoader.load(url: URL(fileURLWithPath: path)) }.value
                 guard chat.draftID == draft else { return }
                 if let attachment, chat.phase == .idle { chat.addAttachment(attachment); return }
-                // Text typed while the file loaded stays after the path.
-                let at = chat.input.hasPrefix(head) ? chat.input.index(chat.input.startIndex, offsetBy: head.count) : chat.input.endIndex
-                chat.input.insert(contentsOf: path + " ", at: at)
+                insert(path, after: head)
             }
         case .skills: chat.input += "$\(row.item.title) "
         case .apps: chat.input += "Use the \(row.item.title) app "
+        case .attachments, .people, .photos, .windows:
+            let (item, draft, seams) = (row.item, chat.draftID, mentionSeams)
+            let (vision, characters) = (chat.core.supportsImages, MentionCategories.characters(contextTokens: chat.core.contextSize))
+            Task {
+                let payload = await MentionCategories.payload(for: item, seams: seams, vision: vision, characters: characters)
+                guard chat.draftID == draft else { return }
+                if chat.phase == .idle { payload.attachments.forEach(chat.addAttachment) }
+                if !payload.text.isEmpty { insert(payload.text, after: head) }
+            }
         }
         focus()
+    }
+
+    /// Text typed while a mention loaded stays after it.
+    private func insert(_ text: String, after head: String) {
+        let at = chat.input.hasPrefix(head) ? chat.input.index(chat.input.startIndex, offsetBy: head.count) : chat.input.endIndex
+        chat.input.insert(contentsOf: text + " ", at: at)
+    }
+
+    /// A row that asks for a permission asks once, on the user's pick; one that says it was refused opens the Settings pane. The typed token stays.
+    private func resolveAccess(_ item: MentionItem) {
+        if item.access == .denied {
+            if let url = MentionCategories.settingsURL(for: item.group) { NSWorkspace.shared.open(url) }
+            return
+        }
+        let seams = mentionSeams
+        Task {
+            await MentionCategories.requestAccess(for: item.group, seams: seams)
+            accessChanges += 1
+        }
     }
 
     private func focus() { if canFocus, state == .composer, !covered { inputFocused = true } }
