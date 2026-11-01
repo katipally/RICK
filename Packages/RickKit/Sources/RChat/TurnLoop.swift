@@ -69,6 +69,8 @@ struct TurnLoop: Sendable {
     var budget = TurnBudget()
     /// Fits the transcript to the model's context before every round. Without it the transcript is sent as it is.
     var context: ContextCompactor?
+    /// Messages sent during the turn. They join the transcript between rounds, and the turn does not end while one waits.
+    var steer: SteerQueue?
     var pause: @Sendable (Duration) async throws -> Void = { try await Task.sleep(for: $0) }
     /// Text and thinking snapshots, cumulative across rounds.
     let emit: @Sendable (ModelStreamEvent) -> Void
@@ -91,6 +93,15 @@ struct TurnLoop: Sendable {
             try Task.checkCancellation()
             if clock.elapsed >= budget.wallClock { return stopped(.wallClock, ran: ran, skipped: [], text: text, added: added, tokens: tokens) }
             var next = index == 0 ? prompt : Prompt(Self.continueMarker)
+            var carriesPrompt = index == 0
+            let steered = index == 0 ? [] : steer?.drain() ?? []
+            if !steered.isEmpty {
+                let words = SteerQueue.joined(steered)
+                let entry = Transcript.Entry.prompt(.init(segments: [.text(.init(content: words))]))
+                entries.append(entry); added.append(entry)
+                next = Prompt(words); carriesPrompt = true
+                emit(.steered(words))
+            }
             // A recoverable failure repeats this model round only. Tools run after a round ends, so nothing outward runs twice.
             func modelRound() async throws -> (produced: [Transcript.Entry], outputTokens: Int) {
                 var failures: [ErrorClass: Int] = [:], squeeze = 1.0
@@ -103,7 +114,7 @@ struct TurnLoop: Sendable {
                             emit(.contextTrimmed)
                         }
                     }
-                    do { return try await step(index == 0 ? Array(entries.dropLast()) : entries, prompt: next, text: text, thinking: thinking, clock: clock) }
+                    do { return try await step(carriesPrompt ? Array(entries.dropLast()) : entries, prompt: next, text: text, thinking: thinking, clock: clock) }
                     catch {
                         let kind = ErrorClassifier.classify(error)
                         switch ErrorClassifier.recovery(for: error, attempt: failures[kind, default: 0]) {
@@ -129,7 +140,10 @@ struct TurnLoop: Sendable {
             text += Self.text(of: round.produced)
             thinking = Self.join(thinking, LocalTranscript.reasoning(in: round.produced))
             tokens = round.outputTokens; spent += round.outputTokens
-            guard case .toolCalls(let calls)? = round.produced.last else { return Outcome(added: added, outputTokens: tokens) }
+            guard case .toolCalls(let calls)? = round.produced.last else {
+                if steer?.pending.isEmpty == false, index + 1 < budget.rounds { continue }
+                return Outcome(added: added, outputTokens: tokens)
+            }
             var skipped: [String] = []
             var halted = Spent.toolCalls
             for call in calls {

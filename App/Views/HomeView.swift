@@ -227,13 +227,14 @@ struct HomeView: View {
     /// and errors stay visually attached to the conversation.
     @ViewBuilder
     private var accessories: some View {
-        let hasContent = chat.errorText != nil || chat.contextNotice != nil || !chat.attachments.isEmpty
+        let hasContent = chat.errorText != nil || chat.contextNotice != nil || !chat.attachments.isEmpty || chat.phase == .responding
         VStack(spacing: RickSpacing.sm) {
             if let notice = chat.contextNotice {
                 Label(notice, systemImage: "info.circle")
                     .font(.rickFootnote).foregroundStyle(Color.rickTextSecondary)
                     .frame(maxWidth: .infinity, alignment: .leading)
             }
+            if chat.phase == .responding { SteerRow(chat: chat) }
             if let error = chat.errorText {
                 errorBanner(error)
                     .transition(.opacity.combined(with: .move(edge: .bottom)))
@@ -721,5 +722,30 @@ private struct NaturalWidth: Layout {
 
     func placeSubviews(in bounds: CGRect, proposal: ProposedViewSize, subviews: Subviews, cache: inout ()) {
         subviews[0].place(at: bounds.origin, proposal: ProposedViewSize(width: proposal.width, height: nil))
+    }
+}
+
+/// While a reply runs, a message typed here joins it at the next safe step. Until then it waits as a line the person can take back.
+private struct SteerRow: View {
+    let chat: ChatStore
+    @State private var draft = ""
+
+    var body: some View {
+        VStack(spacing: RickSpacing.xs) {
+            ForEach(chat.queued) { item in
+                HStack(spacing: RickSpacing.xs) {
+                    Image(systemName: "clock")
+                    Text(item.text).lineLimit(2).frame(maxWidth: .infinity, alignment: .leading)
+                    Button { chat.withdrawQueued(item.id) } label: { Image(systemName: "xmark.circle.fill") }
+                        .buttonStyle(.plain).accessibilityLabel("Take back queued message")
+                }
+                .accessibilityElement(children: .combine)
+                .accessibilityLabel("Queued, sends after the current step: \(item.text)")
+            }
+            TextField("", text: $draft, prompt: Text(chat.queued.isEmpty ? "Add to this task…" : "Queued. Add another…"))
+                .textFieldStyle(.plain)
+                .onSubmit { if chat.queue(draft) { draft = "" } }
+        }
+        .font(.rickFootnote).foregroundStyle(Color.rickTextSecondary)
     }
 }

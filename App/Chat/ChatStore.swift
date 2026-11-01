@@ -79,6 +79,9 @@ final class ChatStore {
     @ObservationIgnored private var transcript: [NeutralMessage] = []
     @ObservationIgnored private var pendingSave: Task<Void, Never>?
     private(set) var activeSegmentID: String?
+    /// Messages sent during a reply. They join it at the next safe step, or start the next turn if the reply ends first.
+    @ObservationIgnored private let steer = SteerQueue()
+    private(set) var queued: [SteerQueue.Item] = []
     private var lastPrompt: [ContentBlock]?
     private static let appleSkillTokens = 2_000
     /// The memory block of the current chat, read when its first message is sent and never again, so the prompt prefix holds.
@@ -107,6 +110,27 @@ final class ChatStore {
     /// The run whose message failed before it was saved: its text is back in the composer, so there is nothing to retry.
     private var unsentRun: Int?
     func dismissFailure() { dismissedRun = runID; errorText = nil }
+
+    /// Queues a message for the running reply. False when nothing is running or the queue is full.
+    @discardableResult
+    func queue(_ text: String) -> Bool {
+        guard phase == .responding, steer.push(text) != nil else { return false }
+        queued = steer.pending
+        return true
+    }
+
+    func withdrawQueued(_ id: Int) { steer.withdraw(id); queued = steer.pending }
+
+    /// What was sent during the reply and never landed. It goes out as the next message; when the reply failed it returns to the composer so nothing is lost.
+    private func settleQueue(failed: Bool) {
+        let items = steer.drain()
+        queued = []
+        guard !items.isEmpty else { return }
+        let text = SteerQueue.joined(items)
+        let (draft, held) = (input, attachments)
+        if !failed { start(content: [.text(text)], unsent: text) }
+        (input, attachments) = phase == .responding ? (draft, held) : (draft.isEmpty ? text : text + "\n\n" + draft, held)
+    }
 
     func addAttachment(_ attachment: Attachment) { if phase == .idle { attachments.append(attachment) } }
     func removeAttachment(_ id: String) { attachments.removeAll { $0.id == id } }
@@ -170,7 +194,8 @@ final class ChatStore {
         if unsent == nil { draftID += 1 } // dictation hands the same draft back
         task = Task { [weak self] in
             guard let self else { return }
-            defer { self.core.approvals.cancelAll(); self.phase = .idle; self.task = nil; self.endWorking() }
+            var settledFailed = false
+            defer { self.core.approvals.cancelAll(); self.phase = .idle; self.task = nil; self.endWorking(); self.settleQueue(failed: settledFailed) }
             var live: (id: String, index: Int)?
             var engine: ChatEngine?
             var reply = Reply()
@@ -214,8 +239,8 @@ final class ChatStore {
                 contextNotice = activation.choice.banner
                 try Task.checkCancellation()
                 let spec = activation.choice.spec
-                let id = try await sessions.append(role: .assistant, content: [], status: .streaming,
-                    model: spec.isDownloadable ? spec.id : AppleSystemModel.identifier, provider: spec.isDownloadable ? "mlx-local" : "apple-local")
+                let modelName = spec.isDownloadable ? spec.id : AppleSystemModel.identifier, provider = spec.isDownloadable ? "mlx-local" : "apple-local"
+                let id = try await sessions.append(role: .assistant, content: [], status: .streaming, model: modelName, provider: provider)
                 messages.append(DisplayMessage(id: id, role: .assistant))
                 live = (id, messages.count - 1)
                 if resumeID == nil {
@@ -268,7 +293,7 @@ final class ChatStore {
                 tools += turn.tools
                 let model: any ChatModel
                 if let resumeID { model = turn.modelForResumingTask(resumeID) }
-                else { model = FoundationChatModel(backend: activation.backend, tools: RecoveringTools.wrap(tools), trace: trace) }
+                else { model = FoundationChatModel(backend: activation.backend, tools: RecoveringTools.wrap(tools), trace: trace, steer: steer) }
                 var lastCheckpoint = ContinuousClock.now
                 let running = ChatEngine(model: model)
                 engine = running
@@ -281,6 +306,22 @@ final class ChatStore {
                     case .toolStarted, .toolFinished: reply.apply(event); await recorder?.record(event); stepBoundary = true
                     case .notice(let text): contextNotice = text
                     case .retrying(let attempt, let seconds, let reason): contextNotice = "Retrying in \(seconds) s, attempt \(attempt): \(reason)."; retryShown = true
+                    case .steered(let text):
+                        queued = steer.pending
+                        reply.finish(.complete)
+                        publish(reply, to: live)
+                        let blocks = reply.blocks
+                        await pendingSave?.value
+                        if let live { try await sessions.updateStatus(messageID: live.id, status: .complete, content: blocks) }
+                        if let message = transcriptMessage(role: .assistant, content: blocks, status: .complete) { transcript.append(message) }
+                        let userID = try await sessions.append(role: .user, content: [.text(text)], status: .complete)
+                        transcript.append(NeutralMessage(role: .user, content: [.text(text)]))
+                        messages.append(.user(id: userID, content: [.text(text)]))
+                        let nextID = try await sessions.append(role: .assistant, content: [], status: .streaming, model: modelName, provider: provider)
+                        messages.append(DisplayMessage(id: nextID, role: .assistant))
+                        live = (nextID, messages.count - 1)
+                        reply = reply.continued()
+                        await recorder?.record(event)
                     case .failed(let error): failure = error
                     case .cutOff: cutOff = true
                     default: break
@@ -309,6 +350,7 @@ final class ChatStore {
             if stopped, let engine {
                 for event in [RickEvent.textSnapshot(text: engine.latestText), .thinkingSnapshot(text: engine.latestThinking)] { reply.apply(event); await recorder?.record(event) }
             }
+            settledFailed = failure != nil
             guard let live else {
                 if let failure { errorText = failure }
                 return
@@ -317,6 +359,7 @@ final class ChatStore {
             if !stopped, failure == nil, reply.text.isEmpty {
                 failure = "The local model returned no answer. Try again or start a new conversation."
             }
+            settledFailed = failure != nil
             let end: ReplyEnd = stopped ? .stopped : failure.map(ReplyEnd.failed) ?? (cutOff ? .cutOff : .complete)
             reply.finish(end)
             await recorder?.finish(end)
@@ -419,6 +462,7 @@ final class ChatStore {
     private func resetConversation() {
         transcript = []; messages = []; lastPrompt = nil; activeSegmentID = nil
         lastSkillName = nil; lastResumeCheckpointID = nil; unsentRun = nil
+        steer.drain(); queued = []
         input = ""; attachments = []; errorText = nil; contextNotice = nil
         draftID += 1
         closeBrowser()

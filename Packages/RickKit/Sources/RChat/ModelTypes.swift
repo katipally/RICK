@@ -18,6 +18,8 @@ public enum ModelStreamEvent: Sendable, Equatable {
     case thinkingSnapshot(String)
     case toolStep(ToolStepEvent)
     case contextTrimmed
+    /// Messages the person sent during the turn, now part of the conversation. The reply continues after them.
+    case steered(String)
     /// A quiet line for the person, such as a watchdog giving up on a tool.
     case notice(String)
     /// A model round failed in a way worth another try. The next round starts after `delay`.

@@ -90,9 +90,10 @@ public struct FoundationChatModel: ChatModel {
     private let backend: LocalBackend
     private let tools: [any Tool]
     private let trace: ToolTrace
+    private let steer: SteerQueue?
     private let generation = OSAllocatedUnfairLock<Task<Void, Never>?>(initialState: nil)
-    public init(backend: LocalBackend = .apple, tools: [any Tool] = [], trace: ToolTrace = ToolTrace()) {
-        self.backend = backend; self.tools = tools; self.trace = trace
+    public init(backend: LocalBackend = .apple, tools: [any Tool] = [], trace: ToolTrace = ToolTrace(), steer: SteerQueue? = nil) {
+        self.backend = backend; self.tools = tools; self.trace = trace; self.steer = steer
     }
 
     public func stream(_ request: ModelRequest) -> AsyncThrowingStream<ModelStreamEvent, Error> {
@@ -122,7 +123,7 @@ public struct FoundationChatModel: ChatModel {
                             return 0
                         }
                     }, summarize: { try await Self.summary(of: $0, using: backend.model) })
-                    let loop = TurnLoop(model: backend.model, tools: tools, options: backend.options(maximumResponseTokens: replyBudget), reasons: backend.reasons, context: compactor) { event in
+                    let loop = TurnLoop(model: backend.model, tools: tools, options: backend.options(maximumResponseTokens: replyBudget), reasons: backend.reasons, context: compactor, steer: steer) { event in
                         continuation.yield(event)
                     }
                     stage = "generate a response"

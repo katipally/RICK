@@ -43,8 +43,16 @@ public struct Reply: Sendable, Equatable {
     /// UTF-8 length of the newest snapshot, and the prefix of it that closed segments already hold.
     private var seen = 0
     private var committed = 0
+    private var thinkingCommitted = 0
 
     public init() {}
+
+    /// A fresh reply for what the model says next in the same turn. Its snapshots are cumulative, so this one skips what this reply holds.
+    public func continued() -> Reply {
+        var next = Reply()
+        next.seen = seen; next.committed = seen; next.thinkingCommitted = thinkingCommitted + thinking.count
+        return next
+    }
 
     public init(text: String) {
         apply(snapshot: text)
@@ -87,7 +95,7 @@ public struct Reply: Sendable, Equatable {
         if case .text = parts.last { parts[parts.count - 1] = .text(live) } else { parts.append(.text(live)) }
     }
 
-    public mutating func apply(thinking snapshot: String) { thinking = snapshot }
+    public mutating func apply(thinking snapshot: String) { thinking = String(snapshot.dropFirst(thinkingCommitted)) }
 
     /// Folds one event of a task's stream. Live and replayed streams give the same reply: a delta continues the open segment like a longer snapshot would.
     public mutating func apply(_ event: RickEvent) {
@@ -98,7 +106,7 @@ public struct Reply: Sendable, Equatable {
             guard !text.isEmpty else { return }
             // Taking the segment out first leaves its storage uniquely held, so the append is in place.
             if case .text(var open)? = parts.last { parts.removeLast(); open += text; parts.append(.text(open)) } else { parts.append(.text(text)) }
-        case .thinkingSnapshot(let text): thinking = text
+        case .thinkingSnapshot(let text): apply(thinking: text)
         case .thinkingDelta(let text): thinking += text
         case .toolStarted(let name, _, let id?, let argument): apply(ToolStepEvent.started(id: id, name: name, argument: argument ?? ""))
         case .toolFinished(_, let id?, let status?, let result, let ms):

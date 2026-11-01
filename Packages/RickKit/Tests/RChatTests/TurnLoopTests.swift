@@ -94,6 +94,7 @@ private final class Emitted: @unchecked Sendable {
     func add(_ event: ModelStreamEvent) { lock.withLock { events.append(event) } }
     var texts: [String] { lock.withLock { events.compactMap { if case .textSnapshot(let text) = $0 { text } else { nil } } } }
     var thinking: [String] { lock.withLock { events.compactMap { if case .thinkingSnapshot(let text) = $0 { text } else { nil } } } }
+    var steers: [String] { lock.withLock { events.compactMap { if case .steered(let text) = $0 { text } else { nil } } } }
     var retries: [ModelStreamEvent] { lock.withLock { events.filter { if case .retrying = $0 { true } else { false } } } }
 }
 
@@ -597,4 +598,66 @@ private let quick = Duration.milliseconds(60)
     #expect(tool.ran == ["a"] && model.log.all.count == 1)
     #expect((emitted.texts.last ?? "").contains("working time"))
     #expect(shape(outcome.added).contains("O:c2=Not run: this turn used its working time."))
+}
+
+@Test func aMessageSentDuringAToolLandsAfterTheToolAndBeforeTheNextRound() async throws {
+    let steer = SteerQueue()
+    let tool = ProbeTool { _ in steer.push("also check beta"); return "RESULT" }
+    let emitted = Emitted()
+    let model = ToolScriptModel(rounds: [[call("c1", "alpha")], [.say("Both done.")]], byRequest: true)
+    let turn = TurnLoop(model: model, tools: [tool], options: GenerationOptions(), reasons: false, steer: steer) { emitted.add($0) }
+    let outcome = try await run(turn)
+    #expect(tool.ran == ["alpha"])
+    #expect(shape(model.log.all[1]).suffix(2) == ["O:c1=RESULT", "P:also check beta"])
+    #expect(shape(outcome.added) == ["P:\(userPrompt)", "C:c1=probe", "O:c1=RESULT", "P:also check beta", "R:Both done."])
+    #expect(emitted.steers == ["also check beta"] && steer.pending.isEmpty)
+}
+
+@Test func aMessageSentDuringTheFinalAnswerContinuesTheTurnInsteadOfEndingIt() async throws {
+    let steer = SteerQueue()
+    let pushed = OSAllocatedUnfairLock(initialState: false)
+    let model = ToolScriptModel(rounds: [[.say("First.")], [.say("Second.")]], byRequest: true)
+    let turn = TurnLoop(model: model, tools: [], options: GenerationOptions(), reasons: false, steer: steer) { event in
+        if case .textSnapshot = event, !pushed.withLock({ defer { $0 = true }; return $0 }) { steer.push("one more") }
+    }
+    let outcome = try await run(turn)
+    #expect(shape(outcome.added) == ["P:\(userPrompt)", "R:First.", "P:one more", "R:Second."])
+}
+
+@Test func severalQueuedMessagesArriveTogetherInOrderAndAPromptTurnNeverWaits() async throws {
+    let steer = SteerQueue()
+    let tool = ProbeTool { _ in steer.push("one"); steer.push("two"); return "ok" }
+    let model = ToolScriptModel(rounds: [[call("c1", "a")], [.say("Done.")]], byRequest: true)
+    let turn = TurnLoop(model: model, tools: [tool], options: GenerationOptions(), reasons: false, steer: steer) { _ in }
+    let outcome = try await run(turn)
+    #expect(shape(outcome.added).contains("P:one\n\ntwo"))
+    let quiet = ToolScriptModel(rounds: [[.say("Hi.")]])
+    let plain = TurnLoop(model: quiet, tools: [], options: GenerationOptions(), reasons: false, steer: SteerQueue()) { _ in }
+    _ = try await run(plain)
+    #expect(quiet.log.all.count == 1)
+}
+
+@Test func theSteerQueueRejectsBlankMessagesBoundsItselfAndKeepsOrder() {
+    let queue = SteerQueue()
+    #expect(queue.push("   \n") == nil)
+    let first = queue.push("first"), second = queue.push("second")
+    #expect(queue.withdraw(first!.id) && !queue.withdraw(first!.id))
+    #expect(queue.drain().map(\.text) == ["second"] && queue.drain().isEmpty && second != nil)
+    var accepted = 0
+    for number in 0..<5_000 where queue.push("message \(number)") != nil { accepted += 1 }
+    #expect(accepted == SteerQueue.maxItems && queue.pending.count == SteerQueue.maxItems)
+    _ = queue.drain()
+    #expect(queue.push(String(repeating: "x", count: 100_000))?.text.count == SteerQueue.maxCharacters)
+    var total = 0
+    for _ in 0..<10 where queue.push(String(repeating: "y", count: SteerQueue.maxCharacters)) != nil { total += 1 }
+    #expect(total == 3)
+}
+
+@Test func aContinuedReplyShowsOnlyWhatTheModelSaysAfterTheSplit() {
+    var first = Reply()
+    first.apply(snapshot: "First part."); first.apply(thinking: "plan one")
+    first.finish(.complete)
+    var next = first.continued()
+    next.apply(snapshot: "First part.Second part."); next.apply(thinking: "plan one\n\nplan two")
+    #expect(first.text == "First part." && next.text == "Second part." && next.thinking == "\n\nplan two")
 }
