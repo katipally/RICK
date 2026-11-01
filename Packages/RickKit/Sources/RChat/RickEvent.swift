@@ -28,8 +28,12 @@ public enum RickEvent: Codable, Sendable, Equatable {
     case textDelta(text: String)
     case textSnapshot(text: String)
     case thinkingDelta(text: String)
-    case toolStarted(name: String, risk: Risk)
-    case toolFinished(name: String)
+    case thinkingSnapshot(text: String)
+    /// `id`, `argument`, `status`, `result` and `ms` let a replay rebuild a tool step. `risk` is unknown until the gate classifies the call.
+    case toolStarted(name: String, risk: Risk? = nil, id: String? = nil, argument: String? = nil)
+    case toolFinished(name: String, id: String? = nil, status: ToolStep.Status? = nil, result: String? = nil, ms: Int? = nil)
+    /// The model stopped at its token limit, so the reply ends mid-thought.
+    case cutOff
     case checkpoint(progress: String)
     case approvalRequested(id: String, tool: String, action: String, summary: String, risk: Risk, expiresAt: Date)
     case approvalResolved(id: String, decision: ApprovalDecision, by: Surface)
@@ -69,7 +73,7 @@ public protocol TaskStoring: Sendable {
     /// Applies `change` and appends its events in one transaction. Returns nil when the task does not exist.
     func update(_ id: TaskID, _ change: @Sendable (inout TaskRecord) throws -> [RickEvent]) async throws -> TaskRecord?
     func task(_ id: TaskID) async throws -> TaskRecord?
-    func recent(limit: Int) async throws -> [TaskRecord]
+    func recent(limit: Int, excluding origin: String?) async throws -> [TaskRecord]
     /// Applies the restart policy to every task left `running` by a dead process.
     func recoverInterrupted() async throws
     /// Inserts records whose IDs are new. Returns how many were inserted.

@@ -52,11 +52,11 @@ struct WorkingStatus: Equatable {
 
 extension WorkingStatus {
     /// `nil` means the event does not change what Rick is doing.
-    init?(_ event: AgentEvent) {
+    init?(_ event: RickEvent) {
         switch event {
-        case .runStarted, .thinkingSnapshot: self = .thinking
+        case .turnStarted, .thinkingSnapshot: self = .thinking
         case .textSnapshot(let text) where !text.isEmpty: self = .writing
-        case .toolStep(.started(_, let name, let argument)): self = .tool(name, argument: argument)
+        case .toolStarted(let name, _, _, let argument): self = .tool(name, argument: argument ?? "")
         default: return nil
         }
     }

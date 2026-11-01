@@ -89,6 +89,35 @@ public struct Reply: Sendable, Equatable {
 
     public mutating func apply(thinking snapshot: String) { thinking = snapshot }
 
+    /// Folds one event of a task's stream. Live and replayed streams give the same reply: a delta continues the open segment like a longer snapshot would.
+    public mutating func apply(_ event: RickEvent) {
+        switch event {
+        case .textSnapshot(let text): apply(snapshot: text)
+        case .textDelta(let text):
+            seen += text.utf8.count
+            guard !text.isEmpty else { return }
+            // Taking the segment out first leaves its storage uniquely held, so the append is in place.
+            if case .text(var open)? = parts.last { parts.removeLast(); open += text; parts.append(.text(open)) } else { parts.append(.text(text)) }
+        case .thinkingSnapshot(let text): thinking = text
+        case .thinkingDelta(let text): thinking += text
+        case .toolStarted(let name, _, let id?, let argument): apply(ToolStepEvent.started(id: id, name: name, argument: argument ?? ""))
+        case .toolFinished(_, let id?, let status?, let result, let ms):
+            apply(ToolStepEvent.finished(id: id, status: status, result: result ?? "", duration: Double(ms ?? 0) / 1000))
+        case .cutOff: if end == nil { finish(.cutOff) }
+        case .failed(let message): if end == nil { finish(.failed(message)) }
+        case .turnEnded(_, let outcome):
+            guard end == nil else { return }
+            let reason: ReplyEnd = switch outcome {
+            case .cancelled?: .stopped
+            case .interrupted?: .interrupted
+            case .failed?: .failed("Did not finish")
+            default: .complete
+            }
+            finish(reason)
+        default: break
+        }
+    }
+
     public mutating func apply(_ event: ToolStepEvent) {
         switch event {
         case .started(let id, let name, let argument):
@@ -115,5 +144,24 @@ public struct Reply: Sendable, Equatable {
             parts[index] = .tool(step)
         }
         self.end = end
+    }
+}
+
+extension ReplyEnd {
+    public var outcome: TaskOutcome {
+        switch self {
+        case .complete, .cutOff: .completed
+        case .stopped: .cancelled
+        case .interrupted: .interrupted
+        case .failed: .failed
+        }
+    }
+
+    /// The events that close a task's stream with this ending.
+    public var closing: [RickEvent] {
+        var events: [RickEvent] = []
+        if case .failed(let message) = self { events.append(.failed(message: message)) }
+        if self == .cutOff { events.append(.cutOff) }
+        return events + [.turnEnded(status: outcome.status, outcome: outcome)]
     }
 }

@@ -125,6 +125,18 @@ struct ApproverPolicyTests {
         #expect(asked == [.externalEffect] && answered == [.notch])
     }
 
+    @Test func anOutwardActionIsMarkedOnItsTaskBeforeItRunsAndAReadIsNot() async throws {
+        let tasks = TaskStore(database: try .inMemory())
+        let record = try await tasks.create(TaskRecord(goal: "Send it"), events: [])
+        let approver = Approver(settings: try settings(), presenter: AnsweringPresenter(.allowOnce), tasks: tasks)
+        try await approver.authorize(request(.read, taskID: record.id))
+        #expect(try await tasks.task(record.id)?.outwardAt == nil)
+        try await approver.authorize(request(.externalEffect, tool: "mail", action: "send", taskID: record.id))
+        #expect(try await tasks.task(record.id)?.outwardAt != nil)
+        try await tasks.recoverInterrupted()
+        #expect(try await tasks.task(record.id)?.outcome == .interrupted)
+    }
+
     @Test func finishLinksTheResultToTheDecisionAndKeepsTheUndoId() async throws {
         let audit = AuditStore(database: try .inMemory())
         let approver = Approver(settings: try settings(), presenter: AnsweringPresenter(.allowOnce), audit: audit)

@@ -89,7 +89,9 @@ public final class Approver {
             throw ChatError.declined("Blocked: Rick never does this (\(reason)). Nothing was changed.")
         }
         if request.risk == .reversibleWrite, request.inWorkspace || settings.value.alwaysAllow.contains(request.key) {
-            return Authorization(request: request, ref: try await record(request, .allowed, by: .policy))
+            let ref = try await record(request, .allowed, by: .policy)
+            try await markOutward(request)
+            return Authorization(request: request, ref: ref)
         }
         let id = Self.newID()
         let expiresAt = Date.now.addingTimeInterval(Double(timeout.components.seconds))
@@ -119,6 +121,7 @@ public final class Approver {
                                                          : "Declined by the user. Nothing was changed. Do not retry unless asked.")
         }
         let ref = try await record(request, .allowed, by: surface)
+        try await markOutward(request)
         if decision == .alwaysAllow, request.canRemember {
             do { try settings.update { if !$0.alwaysAllow.contains(request.key) { $0.alwaysAllow.append(request.key) } } }
             catch { RickLog.error("Could not save always-allow for \(request.key): \(error.localizedDescription)") }
@@ -136,9 +139,9 @@ public final class Approver {
     }
 
     /// Adapts a tool that still asks with a plain summary and a yes/no answer.
-    public func approval(tool: String, action: String, risk: Risk) -> ComputerUseSession.Approval {
+    public func approval(tool: String, action: String, risk: Risk, taskID: TaskID? = nil) -> ComputerUseSession.Approval {
         { [self] summary in
-            (try? await authorize(ApprovalRequest(tool: tool, action: action, summary: summary, risk: risk))) != nil
+            (try? await authorize(ApprovalRequest(tool: tool, action: action, summary: summary, risk: risk, taskID: taskID))) != nil
         }
     }
 
@@ -164,6 +167,20 @@ public final class Approver {
     /// For decisions that stop the action anyway, so a failed write changes nothing.
     private func log(_ request: ApprovalRequest, _ decision: AuditEntry.Decision, by surface: Surface) async {
         do { _ = try await record(request, decision, by: surface) } catch {}
+    }
+
+    /// Written before the action runs, so a crash inside it is never rerun. Fails closed like the audit log.
+    private func markOutward(_ request: ApprovalRequest) async throws {
+        guard request.risk.isOutward, let id = request.taskID, let tasks else { return }
+        do {
+            _ = try await tasks.update(id) { record in
+                if record.status == .running, record.outwardAt == nil { record.outwardAt = .now }
+                return []
+            }
+        } catch {
+            RickLog.error("Could not mark \(request.key) as outward: \(error.localizedDescription)")
+            throw ChatError.unavailable("Rick could not record this action on its task, so it did not act. Check free disk space.")
+        }
     }
 
     private func emit(_ request: ApprovalRequest, _ event: RickEvent) async {

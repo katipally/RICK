@@ -52,10 +52,11 @@ public actor TaskStore: TaskStoring {
         try writer.read { db in try Row.fetchOne(db, sql: "SELECT * FROM tasks WHERE id = ?", arguments: [id]).map(Self.record) }
     }
 
-    /// O(log n + limit) on `tasks_updated`. Rows that no longer decode are skipped.
-    public func recent(limit: Int) throws -> [TaskRecord] {
+    /// O(log n + limit) on `tasks_updated`, plus the rows of `origin` met on the way. Rows that no longer decode are skipped.
+    public func recent(limit: Int, excluding origin: String? = nil) throws -> [TaskRecord] {
         try writer.read { db in
-            try Row.fetchAll(db, sql: "SELECT * FROM tasks ORDER BY updated_at DESC, id DESC LIMIT ?", arguments: [max(limit, 0)]).compactMap { row in
+            try Row.fetchAll(db, sql: "SELECT * FROM tasks \(origin == nil ? "" : "WHERE origin <> ? ")ORDER BY updated_at DESC, id DESC LIMIT ?",
+                             arguments: StatementArguments(origin.map { [$0] } ?? []) + [max(limit, 0)]).compactMap { row in
                 do { return try Self.record(row) } catch { RickLog.error("Skipped unreadable task row: \(error.localizedDescription)"); return nil }
             }
         }

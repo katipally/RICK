@@ -25,7 +25,7 @@ struct ScriptedModel: ChatModel {
     var completed = false
     for await event in ChatEngine(model: model).run(ModelRequest(messages: [.user("Hi")])) {
         if case .textSnapshot(let text) = event { reply.apply(snapshot: text) }
-        if case .completed = event { completed = true }
+        if case .turnEnded = event { completed = true }
     }
     #expect(reply.text == "Hello!")
     #expect(completed)
@@ -59,7 +59,7 @@ struct ScriptedModel: ChatModel {
 @Test func contextNoticeReachesTheUI() async {
     var notice = false
     for await event in ChatEngine(model: ScriptedModel(events: [.contextTrimmed, .textSnapshot("Answer"), .stop(.maxTokens)])).run(ModelRequest(messages: [.user("Hi")])) {
-        if case .contextTrimmed = event { notice = true }
+        if case .notice = event { notice = true }
     }
     #expect(notice)
 }

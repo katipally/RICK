@@ -177,6 +177,7 @@ final class ChatStore {
             var userPersisted = retry
             var activated = false
             var computer: ComputerTurn?
+            var recorder: TurnRecorder?
             // Started first so the servers connect while the database and model load.
             var preparing: Task<SkillMCPPlan, Never>?
             do {
@@ -215,9 +216,12 @@ final class ChatStore {
                     model: spec.isDownloadable ? spec.id : AppleSystemModel.identifier, provider: spec.isDownloadable ? "mlx-local" : "apple-local")
                 messages.append(DisplayMessage(id: id, role: .assistant))
                 live = (id, messages.count - 1)
+                if resumeID == nil {
+                    recorder = await TurnRecorder.begin(goal: content.compactMap { if case .text(let text) = $0 { text } else { nil } }.joined(separator: "\n\n"), store: core.taskStore)
+                }
                 let trace = ToolTrace()
                 let budget = MCPCallBudget()
-                let approveMCP = core.approver.approval(tool: "mcp", action: "call", risk: .system)
+                let approveMCP = core.approver.approval(tool: "mcp", action: "call", risk: .system, taskID: recorder?.taskID)
                 let waiting = preparing
                 let plan = await withTaskCancellationHandler { await waiting?.value } onCancel: { waiting?.cancel() }
                 try Task.checkCancellation()
@@ -246,7 +250,7 @@ final class ChatStore {
                     .filter { !$0.isEmpty }.joined(separator: "\n")
                 let request = ModelRequest(system: system, messages: transcript, maxTokens: core.maxReplyTokens, turnContext: turnContext)
                 var tools: [any Tool] = RickTools.make(core.toolSystem, approver: core.approver, trace: trace,
-                    omitting: tightContext ? RickTools.tightContextOmitted : [], results: results, readOnly: readOnlyDesktop, userWords: userWords)
+                    omitting: tightContext ? RickTools.tightContextOmitted : [], results: results, readOnly: readOnlyDesktop, userWords: userWords, taskID: recorder?.taskID)
                 if !available.isEmpty {
                     tools.append(SkillReadTool(library: core.skillLibrary, enabled: Set(available.map(\.name)), registry: readOnlyDesktop ? nil : core.mcp,
                         dependencies: Dictionary(available.map { ($0.name, $0.mcp) }, uniquingKeysWith: { first, _ in first }), trace: trace))
@@ -270,13 +274,11 @@ final class ChatStore {
                     track(event)
                     var stepBoundary = false
                     switch event {
-                    case .textSnapshot(let text): reply.apply(snapshot: text)
-                    case .thinkingSnapshot(let text): reply.apply(thinking: text)
-                    case .toolStep(let step): reply.apply(step); stepBoundary = true
-                    case .contextTrimmed:
-                        contextNotice = "Using recent turns to fit the model’s context. Full conversation saved in History."
+                    case .textSnapshot, .thinkingSnapshot: reply.apply(event); await recorder?.record(event)
+                    case .toolStarted, .toolFinished: reply.apply(event); await recorder?.record(event); stepBoundary = true
+                    case .notice(let text): contextNotice = text
                     case .failed(let error): failure = error
-                    case .completed(let reason): cutOff = reason == .maxTokens
+                    case .cutOff: cutOff = true
                     default: break
                     }
                     publish(reply, to: live)
@@ -300,7 +302,9 @@ final class ChatStore {
             // Stop cancels this task, so cancellation is read once, here.
             let stopped = Task.isCancelled
             // Stop ends the stream with undelivered snapshots dropped; the engine still holds the newest.
-            if stopped, let engine { reply.apply(snapshot: engine.latestText); reply.apply(thinking: engine.latestThinking) }
+            if stopped, let engine {
+                for event in [RickEvent.textSnapshot(text: engine.latestText), .thinkingSnapshot(text: engine.latestThinking)] { reply.apply(event); await recorder?.record(event) }
+            }
             guard let live else {
                 if let failure { errorText = failure }
                 return
@@ -309,7 +313,9 @@ final class ChatStore {
             if !stopped, failure == nil, reply.text.isEmpty {
                 failure = "The local model returned no answer. Try again or start a new conversation."
             }
-            reply.finish(stopped ? .stopped : failure.map(ReplyEnd.failed) ?? (cutOff ? .cutOff : .complete))
+            let end: ReplyEnd = stopped ? .stopped : failure.map(ReplyEnd.failed) ?? (cutOff ? .cutOff : .complete)
+            reply.finish(end)
+            await recorder?.finish(end)
             publish(reply, to: live)
             let status = MessageRecord.Status(reply.end)
             let blocks = reply.blocks
@@ -367,11 +373,11 @@ final class ChatStore {
         }
     }
 
-    func track(_ event: AgentEvent) {
+    func track(_ event: RickEvent) {
         if case .textSnapshot(let text) = event, !text.isEmpty, holdTask == nil,
            let status = foregroundStatus, status != .writing { requestOpen() }
         switch event {
-        case .completed, .failed: endWorking()
+        case .turnEnded, .failed: endWorking()
         default:
             guard foregroundStatus != nil, holdTask == nil, let status = WorkingStatus(event), status != foregroundStatus else { return }
             foregroundStatus = status

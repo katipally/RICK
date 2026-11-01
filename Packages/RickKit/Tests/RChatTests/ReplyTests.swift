@@ -39,7 +39,7 @@ private struct SlowTailModel: ChatModel {
     var order: [String] = []
     for await event in ChatEngine(model: ScriptedModel(events: snapshots + [.stop(.endTurn)])).run(ModelRequest(messages: [.user("Hi")])) {
         if case .textSnapshot(let text) = event { delivered.append(text); order.append("snapshot") }
-        if case .completed = event { order.append("completed") }
+        if case .turnEnded = event { order.append("completed") }
     }
     #expect(delivered.count < 300)
     #expect(delivered.last == String(repeating: "x", count: 300))
@@ -95,7 +95,7 @@ private struct HangingModel: ChatModel {
     for await event in ChatEngine(model: TracingModel(trace: trace)).run(ModelRequest(messages: [.user("Hi")])) {
         switch event {
         case .textSnapshot(let text): reply.apply(snapshot: text); kinds.append("text")
-        case .toolStep(let step): reply.apply(step); kinds.append("step")
+        case .toolStarted, .toolFinished: reply.apply(event); kinds.append("step")
         default: break
         }
     }
@@ -115,7 +115,7 @@ private struct HangingModel: ChatModel {
     let trace = ToolTrace()
     var reply = Reply()
     for await event in ChatEngine(model: DenyingModel(trace: trace)).run(ModelRequest(messages: [.user("Hi")])) {
-        if case .toolStep(let step) = event { reply.apply(step) }
+        reply.apply(event)
     }
     let statuses = reply.parts.compactMap { if case .tool(let step) = $0 { step.status } else { nil } }
     #expect(statuses == [.denied, .failed])

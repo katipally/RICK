@@ -12,6 +12,7 @@ public struct ChatEngine: Sendable {
     /// the consumer cancels, when undelivered events are gone.
     public var latestText: String { received.withLock { $0.text } }
     public var latestThinking: String { received.withLock { $0.thinking } }
+    public static let contextTrimmedNotice = "Using recent turns to fit the model’s context. Full conversation saved in History."
     public init(model: any ChatModel = FoundationChatModel()) { self.model = model }
     /// Cancels the run and waits until the model's work has unwound. Returns false when `timeout` passes first,
     /// so a stuck tool cannot hold the caller forever.
@@ -33,14 +34,15 @@ public struct ChatEngine: Sendable {
         }
     }
 
-    public func run(_ request: ModelRequest) -> AsyncStream<AgentEvent> {
+    public func run(_ request: ModelRequest) -> AsyncStream<RickEvent> {
         AsyncStream { continuation in
-            let coalescer = SnapshotCoalescer(interval: .milliseconds(50)) { continuation.yield(.textSnapshot($0)) }
-            let thinking = SnapshotCoalescer(interval: .milliseconds(50)) { continuation.yield(.thinkingSnapshot($0)) }
+            let coalescer = SnapshotCoalescer(interval: .milliseconds(50)) { continuation.yield(.textSnapshot(text: $0)) }
+            let thinking = SnapshotCoalescer(interval: .milliseconds(50)) { continuation.yield(.thinkingSnapshot(text: $0)) }
             let task = Task {
                 received.withLock { $0 = ("", "") }
-                continuation.yield(.runStarted)
+                continuation.yield(.turnStarted(attempt: 1))
                 var completed = false
+                var names: [String: String] = [:]
                 do {
                     for try await event in model.stream(request) {
                         try Task.checkCancellation()
@@ -52,28 +54,37 @@ public struct ChatEngine: Sendable {
                             received.withLock { $0.thinking = snapshot }
                             thinking.submit(snapshot)
                         case .toolStep(let step):
-                            coalescer.flush { continuation.yield(.toolStep(step)) }
+                            let mapped: RickEvent
+                            switch step {
+                            case .started(let id, let name, let argument):
+                                names[id] = name
+                                mapped = .toolStarted(name: name, id: id, argument: argument)
+                            case .finished(let id, let status, let result, let duration):
+                                mapped = .toolFinished(name: names.removeValue(forKey: id) ?? "", id: id, status: status, result: result, ms: Int((duration * 1000).rounded()))
+                            }
+                            coalescer.flush { continuation.yield(mapped) }
                         case .contextTrimmed:
                             coalescer.flush()
-                            continuation.yield(.contextTrimmed)
+                            continuation.yield(.notice(text: Self.contextTrimmedNotice))
                         case .stop(let reason):
                             completed = true
                             thinking.flush()
                             coalescer.flush()
-                            continuation.yield(.completed(reason))
+                            if reason == .maxTokens { continuation.yield(.cutOff) }
+                            continuation.yield(.turnEnded(status: .completed, outcome: .completed))
                         }
                     }
                     try Task.checkCancellation()
                     if !completed {
                         thinking.flush()
                         coalescer.flush()
-                        continuation.yield(.failed("The local model stopped before finishing its reply. Try again."))
+                        continuation.yield(.failed(message: "The local model stopped before finishing its reply. Try again."))
                     }
                 } catch is CancellationError {
                 } catch {
                     thinking.flush()
                     coalescer.flush()
-                    continuation.yield(.failed(error.localizedDescription))
+                    continuation.yield(.failed(message: error.localizedDescription))
                 }
                 continuation.finish()
             }

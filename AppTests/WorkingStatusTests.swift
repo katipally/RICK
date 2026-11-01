@@ -15,8 +15,8 @@ final class WorkingStatusTests: XCTestCase {
         return (ChatStore(core: RickCore(database: database, home: home), sessions: SessionManager(database: database)), root)
     }
 
-    private func started(_ name: String, _ argument: String = "") -> AgentEvent {
-        .toolStep(.started(id: "1", name: name, argument: argument))
+    private func started(_ name: String, _ argument: String = "") -> RickEvent {
+        .toolStarted(name: name, id: "1", argument: argument)
     }
 
     func testEveryToolRickRegistersHasAFriendlyLabel() {
@@ -48,13 +48,13 @@ final class WorkingStatusTests: XCTestCase {
     }
 
     func testEventMapping() {
-        XCTAssertEqual(WorkingStatus(.runStarted), .thinking)
-        XCTAssertEqual(WorkingStatus(.thinkingSnapshot("hm")), .thinking)
-        XCTAssertEqual(WorkingStatus(.textSnapshot("Hi")), .writing)
-        XCTAssertNil(WorkingStatus(.textSnapshot("")))
+        XCTAssertEqual(WorkingStatus(.turnStarted(attempt: 1)), .thinking)
+        XCTAssertEqual(WorkingStatus(.thinkingSnapshot(text: "hm")), .thinking)
+        XCTAssertEqual(WorkingStatus(.textSnapshot(text: "Hi")), .writing)
+        XCTAssertNil(WorkingStatus(.textSnapshot(text: "")))
         XCTAssertEqual(WorkingStatus(started("shell", "run ls"))?.title, "Running a command: ls")
-        XCTAssertNil(WorkingStatus(.toolStep(.finished(id: "1", status: .done, result: "", duration: 0))))
-        XCTAssertNil(WorkingStatus(.completed(.endTurn)))
+        XCTAssertNil(WorkingStatus(.toolFinished(name: "web", id: "1", status: .done, result: "", ms: 0)))
+        XCTAssertNil(WorkingStatus(.turnEnded(status: .completed, outcome: .completed)))
     }
 
     func testStatusFollowsTheRunAndHoldsForTheMinimumBeforeClearing() async throws {
@@ -65,11 +65,11 @@ final class WorkingStatusTests: XCTestCase {
         XCTAssertEqual(chat.foregroundStatus, .thinking)
         chat.track(started("web", "search foo"))
         XCTAssertEqual(chat.foregroundStatus?.title, "Searching the web: foo")
-        chat.track(.textSnapshot("Answer"))
+        chat.track(.textSnapshot(text: "Answer"))
         XCTAssertEqual(chat.foregroundStatus, .writing)
-        chat.track(.completed(.endTurn))
+        chat.track(.turnEnded(status: .completed, outcome: .completed))
         XCTAssertEqual(chat.foregroundStatus, .writing, "a fast reply still shows the bar")
-        chat.track(.thinkingSnapshot("late"))
+        chat.track(.thinkingSnapshot(text: "late"))
         XCTAssertEqual(chat.foregroundStatus, .writing, "events during the hold do not change it")
         try await Task.sleep(for: .milliseconds(700))
         XCTAssertNil(chat.foregroundStatus)
@@ -81,7 +81,7 @@ final class WorkingStatusTests: XCTestCase {
         XCTAssertFalse(chat.canStop)
         chat.beginWorking()
         XCTAssertTrue(chat.canStop)
-        chat.track(.completed(.endTurn))
+        chat.track(.turnEnded(status: .completed, outcome: .completed))
         XCTAssertNotNil(chat.foregroundStatus, "the status is still held")
         XCTAssertFalse(chat.canStop)
         try await Task.sleep(for: .milliseconds(700))
@@ -93,9 +93,9 @@ final class WorkingStatusTests: XCTestCase {
         defer { try? FileManager.default.removeItem(at: root) }
         chat.beginWorking()
         try await Task.sleep(for: .milliseconds(600))
-        chat.track(.failed("boom"))
+        chat.track(.failed(message: "boom"))
         XCTAssertNil(chat.foregroundStatus)
-        chat.track(.runStarted)
+        chat.track(.turnStarted(attempt: 1))
         XCTAssertNil(chat.foregroundStatus, "events outside a run never revive the status")
     }
 

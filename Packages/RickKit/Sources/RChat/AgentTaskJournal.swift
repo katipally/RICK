@@ -7,6 +7,8 @@ public struct AgentTaskVerification: Codable, Sendable, Equatable {
 }
 
 public struct TaskRecord: Codable, Sendable, Identifiable, Equatable {
+    /// Origin of the task each main-chat turn creates. Task lists for workers leave these out.
+    public static let chatOrigin = "chat"
     public let id: TaskID
     public let origin: String
     public let goal: String
@@ -55,7 +57,7 @@ public actor AgentTaskJournal {
     public init(store: any TaskStoring) { self.store = store }
 
     public func recoverInterrupted() async throws { try await store.recoverInterrupted() }
-    public func list(limit: Int = 20) async throws -> [TaskRecord] { try await store.recent(limit: min(max(limit, 1), 2000)) }
+    public func list(limit: Int = 20) async throws -> [TaskRecord] { try await store.recent(limit: min(max(limit, 1), 2000), excluding: TaskRecord.chatOrigin) }
     public func read(_ id: String) async throws -> TaskRecord {
         guard let record = try await store.task(id) else { throw SoftFailure("Use an exact task checkpoint ID from the task list.") }
         return record

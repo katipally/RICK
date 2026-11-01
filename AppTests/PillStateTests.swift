@@ -221,7 +221,7 @@ final class PillStateTests: XCTestCase {
         let chat = try makeChat()
         chat.beginWorking()
         let running = fitted(.thinking, chat).width
-        chat.track(.completed(.endTurn))
+        chat.track(.turnEnded(status: .completed, outcome: .completed))
         XCTAssertNotNil(chat.foregroundStatus)
         XCTAssertLessThan(fitted(.thinking, chat).width, running - textWidth("Stop"))
     }
@@ -230,7 +230,7 @@ final class PillStateTests: XCTestCase {
         let chat = try makeChat()
         chat.beginWorking()
         let short = fitted(.working, chat).width
-        chat.track(.toolStep(.started(id: "1", name: "web", argument: "search apple liquid glass design guidelines for notch apps")))
+        chat.track(.toolStarted(name: "web", id: "1", argument: "search apple liquid glass design guidelines for notch apps"))
         let long = fitted(.working, chat).width
         XCTAssertGreaterThan(long, short)
         XCTAssertGreaterThan(long, textWidth("Searching the web: ") + 2 * RickSpacing.lg)
