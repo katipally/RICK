@@ -25,6 +25,10 @@ private struct IndexHarness {
         try Data(text.utf8).write(to: url)
     }
 
+    func age(_ relative: String, days: Int) throws {
+        try FileManager.default.setAttributes([.modificationDate: Date().addingTimeInterval(-Double(days) * 86_400)], ofItemAtPath: home.appending(path: relative).path)
+    }
+
     func crawl() async { await index.crawl(home.path) }
     func names(_ query: String, under scope: String? = nil) -> [String] { index.search(query, under: scope).map { String($0.path.dropFirst(home.path.count + 1)) } }
     func id(of relative: String) throws -> Int64? { try index.pool.read { try Int64.fetchOne($0, sql: "SELECT id FROM entry WHERE path = ?", arguments: [home.appending(path: relative).path]) } }
@@ -140,6 +144,40 @@ private struct IndexHarness {
         try h.make("Docs/mybudgetish.txt")
         await h.crawl()
         #expect(h.names("budget") == ["Budget", "Docs/budget.xlsx", "Budget/readme.txt", "Docs/mybudgetish.txt"])
+    }
+
+    @Test func anExactNameBeatsLongerNamesThatStartTheSame() async throws {
+        let h = try IndexHarness(); defer { h.clean() }
+        try h.make("Docs/invoice march final.pdf")
+        try h.make("Docs/invoice.pdf")
+        try h.make("Docs/invoice backup.pdf")
+        await h.crawl()
+        #expect(h.names("invoice").first == "Docs/invoice.pdf")
+    }
+
+    @Test func equalNamesFallBackToShallowerThenNewer() async throws {
+        let h = try IndexHarness(); defer { h.clean() }
+        try h.make("deep/er/still/plan.txt")
+        try h.make("plan.txt")
+        try h.make("old/plan.txt")
+        try h.make("new/plan.txt")
+        try h.age("old/plan.txt", days: 2_000)
+        await h.crawl()
+        let found = h.names("plan")
+        #expect(found.first == "plan.txt")
+        #expect(try #require(found.firstIndex(of: "new/plan.txt")) < #require(found.firstIndex(of: "old/plan.txt")))
+    }
+
+    @Test func theSubstringFallbackKeepsTheBestRowsNotTheFirst() async throws {
+        let h = try IndexHarness(); defer { h.clean() }
+        for i in 0..<(FileIndex.substringCap * 2 + 1) {
+            try h.make("old/xfoobarx \(i).txt", "")
+            try h.age("old/xfoobarx \(i).txt", days: 3_000)
+        }
+        try h.make("fresh/zfoobarz.txt")
+        await h.crawl()
+        #expect(h.names("ooba").first == "fresh/zfoobarz.txt")
+        #expect(h.index.search("ooba", limit: 500).count == FileIndex.substringCap)
     }
 
     @Test func midWordQueriesStillFindTheFile() async throws {
