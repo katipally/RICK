@@ -20,21 +20,106 @@ private func started(_ store: TaskStore, goal: String = "Goal") async throws -> 
     #expect(try await store.update("missing") { _ in [] } == nil)
 }
 
-@Test func seqIsMonotonicPerTaskAndResumeFromStorageHasNoGapsOrDuplicates() async throws {
+@Test func seqIsOneSequenceAcrossTasksAndResumeHasNoGapsOrDuplicates() async throws {
     let store = TaskStore(database: try .inMemory())
     let a = try await started(store), b = try await started(store, goal: "Other")
     for index in 0..<10 {
         _ = try await store.update(a.id) { _ in [.notice(text: "a\(index)")] }
         _ = try await store.update(b.id) { _ in [.notice(text: "b\(index)")] }
     }
-    let all = try await store.events(of: a.id).events
-    #expect(all.map(\.seq) == Array(1...12))
-    #expect(try await store.events(of: b.id).events.map(\.seq) == Array(1...12))
+    let ofA = try await store.events(of: a.id).events, ofB = try await store.events(of: b.id).events
+    let expectedA: [UInt64] = [1, 2] + (0..<10).map { UInt64(5 + 2 * $0) }
+    #expect(ofA.map(\.seq) == expectedA)
+    #expect((ofA + ofB).map(\.seq).sorted() == Array(1...24))
+    #expect(try await store.events().events.map(\.seq) == Array(1...24))
     let tail = try await store.events(of: a.id, since: 5, limit: 4)
-    #expect(tail.events.map(\.seq) == [6, 7, 8, 9] && !tail.truncated)
-    let rest = try await store.events(of: a.id, since: 9)
-    #expect(rest.events.map(\.seq) == [10, 11, 12])
-    #expect(try await store.task(a.id)?.lastSeq == 12)
+    #expect(tail.events.map(\.seq) == [7, 9, 11, 13] && !tail.truncated)
+    #expect(try await store.events(of: a.id, since: 21).events.map(\.seq) == [23])
+    #expect(try await store.events(since: 20, limit: 2).events.map(\.seq) == [21, 22])
+    #expect(try await store.task(a.id)?.lastSeq == 23)
+    #expect(try await store.task(b.id)?.lastSeq == 24)
+}
+
+@Test func globalSubscribeResumesAcrossTasksWithoutGapOrDuplicate() async throws {
+    let store = TaskStore(database: try .inMemory())
+    let a = try await started(store), b = try await started(store, goal: "Other")
+    for index in 0..<3 {
+        _ = try await store.update(a.id) { _ in [.notice(text: "a\(index)")] }
+        _ = try await store.update(b.id) { _ in [.notice(text: "b\(index)")] }
+    }
+    let live = try await store.subscribe(since: 5)
+    for index in 3..<6 {
+        _ = try await store.update(b.id) { _ in [.notice(text: "b\(index)")] }
+        _ = try await store.update(a.id) { _ in [.notice(text: "a\(index)")] }
+    }
+    var seen: [UInt64] = [], tasks = Set<TaskID>()
+    for await event in live.events {
+        seen.append(event.seq); tasks.insert(event.taskID)
+        if event.seq == 16 { break }
+    }
+    #expect(seen == Array(6...16) && tasks == [a.id, b.id] && !live.truncated)
+    let resumed = try await store.subscribe(since: 12)
+    var again: [UInt64] = []
+    for await event in resumed.events { again.append(event.seq); if event.seq == 16 { break } }
+    #expect(again == [13, 14, 15, 16])
+    let one = try await store.subscribe(a.id, since: 0)
+    for await event in one.events { #expect(event.taskID == a.id); if event.seq == 16 { break } }
+}
+
+@Test func globalReplayBeyondTheBufferKeepsTheNewestAndSaysTruncated() async throws {
+    let store = TaskStore(database: try .inMemory(), maxEventsPerTask: 10)
+    let tasks = [try await started(store), try await started(store, goal: "Other"), try await started(store, goal: "Third")]
+    for index in 0..<30 { _ = try await store.update(tasks[index % 3].id) { _ in [.textDelta(text: "\(index)")] } }
+    let all = try await store.subscribe(since: 0)
+    #expect(all.truncated)
+    var seen: [UInt64] = []
+    for await event in all.events { seen.append(event.seq); if event.seq == 36 { break } }
+    #expect(seen == Array(27...36))
+    let recent = try await store.subscribe(since: 30)
+    #expect(!recent.truncated)
+}
+
+@Test func retentionIsPerTaskAndTruncationIsPerTaskAndGlobal() async throws {
+    let store = TaskStore(database: try .inMemory(), maxEventsPerTask: 5)
+    let busy = try await started(store), quiet = try await started(store, goal: "Quiet")
+    for index in 0..<20 { _ = try await store.update(busy.id) { _ in [.textDelta(text: "\(index)")] } }
+    #expect(try await store.events(of: busy.id).events.count == 5)
+    #expect(try await store.events(of: quiet.id).events.map(\.seq) == [3, 4])
+    #expect(try await store.events(of: quiet.id).truncated == false)
+    #expect(try await store.events(of: busy.id, since: 0).truncated)
+    #expect(try await store.events(since: 0).truncated)
+    #expect(try await store.events(since: 19).truncated == false)
+}
+
+private func counters(_ db: Database, _ id: String?) throws -> [Int64] {
+    let row = try Row.fetchOne(db, sql: id == nil ? "SELECT last_seq, 0, pruned_through FROM event_clock" : "SELECT last_seq, event_count, pruned_through FROM tasks WHERE id = ?", arguments: id.map { [$0] } ?? [])!
+    return [row[0], row[1], row[2]]
+}
+
+@Test func renumberingOldPerTaskSequencesKeepsOrderAndRetention() async throws {
+    let directory = tempDirectory()
+    defer { try? FileManager.default.removeItem(at: directory) }
+    let path = directory.appendingPathComponent("legacy.sqlite")
+    try FileManager.default.createDirectory(at: directory, withIntermediateDirectories: true)
+    let queue = try DatabaseQueue(path: path.path)
+    try RickDatabase.migrator(keepsSettingTable: false).migrate(queue, upTo: "v7_audit")
+    let t0 = Date(timeIntervalSince1970: 1_700_000_000)
+    try await queue.write { db in
+        for (id, lastSeq) in [("a", 7), ("b", 2)] {
+            try db.execute(sql: "INSERT INTO tasks (id, origin, goal, status, progress, report, attempts, restarts, last_seq, created_at, updated_at) VALUES (?, 'cli', 'g', 'running', '', '', 1, 0, ?, ?, ?)", arguments: [id, lastSeq, t0, t0])
+        }
+        // Task a had its first 4 events pruned: it kept 5...7.
+        for (task, seq, offset) in [("a", 5, 0.0), ("b", 1, 1), ("a", 6, 2), ("b", 2, 3), ("a", 7, 4)] {
+            try db.execute(sql: "INSERT INTO task_events (task_id, seq, turn_id, at, v, event_json) VALUES (?, ?, 'a1', ?, 1, ?)", arguments: [task, seq, t0.addingTimeInterval(offset), #"{"notice":{"text":"\#(task)\#(seq)"}}"#])
+        }
+    }
+    try RickDatabase.migrator(keepsSettingTable: false).migrate(queue)
+    let (events, a, b, clock) = try await queue.read { db in
+        (try Row.fetchAll(db, sql: "SELECT task_id, seq FROM task_events ORDER BY seq").map { ($0["task_id"] as String, $0["seq"] as Int64) },
+         try counters(db, "a"), try counters(db, "b"), try counters(db, nil))
+    }
+    #expect(events.map(\.0) == ["a", "b", "a", "b", "a"] && events.map(\.1) == [1, 2, 3, 4, 5])
+    #expect(a == [5, 3, 1] && b == [4, 2, 0] && clock == [5, 0, 1])
 }
 
 @Test func subscribeReplaysThenTailsWithoutGapOrDuplicate() async throws {
@@ -110,7 +195,7 @@ private func started(_ store: TaskStore, goal: String = "Goal") async throws -> 
     try await database.writer.write { db in
         try db.execute(sql: "UPDATE tasks SET outcome = 'nonsense' WHERE id = ?", arguments: [bad.id])
         try db.execute(sql: "UPDATE tasks SET status = 'running', outcome = 'nonsense' WHERE id = ?", arguments: [bad.id])
-        try db.execute(sql: "UPDATE task_events SET event_json = '{\"unknownFuture\":{}}' WHERE task_id = ? AND seq = 1", arguments: [junk.id])
+        try db.execute(sql: "UPDATE task_events SET event_json = '{\"unknownFuture\":{}}' WHERE task_id = ? AND seq = (SELECT MIN(seq) FROM task_events WHERE task_id = ?)", arguments: [junk.id, junk.id])
     }
     #expect(try await store.recent(limit: 10).map(\.id).contains(good.id))
     #expect(try await store.recent(limit: 10).map(\.id).contains(bad.id) == false)
@@ -120,7 +205,8 @@ private func started(_ store: TaskStore, goal: String = "Goal") async throws -> 
         return (row["status"] as String, row["outcome"] as String)
     }
     #expect(status == "failed" && outcome == "interrupted")
-    #expect(try await store.events(of: junk.id).events.map(\.seq) == [2, 3, 4])
+    let kept = try await store.events(of: junk.id).events.map(\.seq)
+    #expect(kept.count == 3 && kept.first == 6)
 }
 
 @Test func recoveryAppliesRestartPolicyInOneTransactionWithEvents() async throws {
@@ -153,6 +239,8 @@ private func started(_ store: TaskStore, goal: String = "Goal") async throws -> 
     try await database.writer.read { db in
         let replay = try Row.fetchAll(db, sql: "EXPLAIN QUERY PLAN SELECT seq FROM task_events WHERE task_id = ? AND seq > ? ORDER BY seq LIMIT ?", arguments: ["t", 0, 10]).map { $0["detail"] as String }
         #expect(replay.joined().contains("PRIMARY KEY") && !replay.joined().contains("TEMP B-TREE"))
+        let global = try Row.fetchAll(db, sql: "EXPLAIN QUERY PLAN SELECT seq FROM task_events WHERE seq > ? ORDER BY seq LIMIT ?", arguments: [0, 10]).map { $0["detail"] as String }
+        #expect(global.joined().contains("task_events_seq") && !global.joined().contains("TEMP B-TREE"))
         let recent = try Row.fetchAll(db, sql: "EXPLAIN QUERY PLAN SELECT * FROM tasks ORDER BY updated_at DESC, id DESC LIMIT 5").map { $0["detail"] as String }
         #expect(recent.joined().contains("tasks_updated"))
         let running = try Row.fetchAll(db, sql: "EXPLAIN QUERY PLAN SELECT * FROM tasks WHERE status = 'running'").map { $0["detail"] as String }

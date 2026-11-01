@@ -140,6 +140,39 @@ public final class RickDatabase: Sendable {
                 """)
         }
         migrator.registerMigration("v7_audit") { db in try AuditStore.install(in: db) }
+        migrator.registerMigration("v8_engine_event_seq") { db in
+            try db.execute(sql: "ALTER TABLE tasks ADD COLUMN event_count INTEGER NOT NULL DEFAULT 0")
+            try db.execute(sql: "ALTER TABLE tasks ADD COLUMN pruned_through INTEGER NOT NULL DEFAULT 0")
+            // -1 marks a task that already lost old events, until its retained events get their new numbers.
+            try db.execute(sql: """
+                UPDATE tasks SET pruned_through = CASE WHEN last_seq > (SELECT COUNT(*) FROM task_events WHERE task_id = tasks.id) THEN -1 ELSE 0 END
+                """)
+            try db.execute(sql: """
+                CREATE TABLE task_events_global (
+                    task_id TEXT NOT NULL REFERENCES tasks(id) ON DELETE CASCADE,
+                    seq INTEGER NOT NULL,
+                    turn_id TEXT,
+                    at DATETIME NOT NULL,
+                    v INTEGER NOT NULL,
+                    event_json TEXT NOT NULL,
+                    PRIMARY KEY (task_id, seq)
+                ) WITHOUT ROWID
+                """)
+            try db.execute(sql: """
+                INSERT INTO task_events_global (task_id, seq, turn_id, at, v, event_json)
+                SELECT task_id, ROW_NUMBER() OVER (ORDER BY at, task_id, seq), turn_id, at, v, event_json FROM task_events
+                """)
+            try db.execute(sql: "DROP TABLE task_events")
+            try db.execute(sql: "ALTER TABLE task_events_global RENAME TO task_events")
+            try db.execute(sql: "CREATE UNIQUE INDEX task_events_seq ON task_events (seq)")
+            try db.execute(sql: """
+                UPDATE tasks SET last_seq = COALESCE((SELECT MAX(seq) FROM task_events WHERE task_id = tasks.id), 0),
+                    event_count = (SELECT COUNT(*) FROM task_events WHERE task_id = tasks.id),
+                    pruned_through = CASE WHEN pruned_through = -1 THEN COALESCE((SELECT MIN(seq) FROM task_events WHERE task_id = tasks.id), 1) ELSE 0 END
+                """)
+            try db.execute(sql: "CREATE TABLE event_clock (last_seq INTEGER NOT NULL, pruned_through INTEGER NOT NULL)")
+            try db.execute(sql: "INSERT INTO event_clock SELECT COALESCE(MAX(seq), 0), (SELECT COALESCE(MAX(pruned_through), 0) FROM tasks) FROM task_events")
+        }
         return migrator
     }
 }

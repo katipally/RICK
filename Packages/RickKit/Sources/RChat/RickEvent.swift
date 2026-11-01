@@ -40,7 +40,7 @@ public enum RickEvent: Codable, Sendable, Equatable {
 public struct EventEnvelope: Codable, Sendable, Equatable {
     public static let version = 1
     public let v: Int
-    /// Monotonic per task, starting at 1.
+    /// Monotonic per engine, starting at 1. Unique across tasks, so it is the resume cursor for one task or for all of them.
     public let seq: UInt64
     public let taskID: TaskID
     public let turnID: String?

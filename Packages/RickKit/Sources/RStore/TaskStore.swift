@@ -10,10 +10,11 @@ public struct EventSubscription: Sendable {
 }
 
 /// Durable tasks and their event log. Every change to a task and the events it produced commit in one transaction, so a crash
-/// leaves either both or neither. Writes never suspend, so live delivery order equals `seq` order and a subscriber sees
+/// leaves either both or neither. `seq` comes from one counter for the whole engine, so it orders events across tasks and is the
+/// resume cursor for a stream of all of them. Writes never suspend, so live delivery order equals `seq` order and a subscriber sees
 /// each event exactly once: storage replay first, then the tail, with no window between them.
 public actor TaskStore: TaskStoring {
-    private struct Subscriber { let task: TaskID; let continuation: AsyncStream<EventEnvelope>.Continuation }
+    private struct Subscriber { let task: TaskID?; let continuation: AsyncStream<EventEnvelope>.Continuation }
     private let writer: any DatabaseWriter
     private let keeping: Int
     private var subscribers: [UUID: Subscriber] = [:]
@@ -92,29 +93,33 @@ public actor TaskStore: TaskStoring {
 
     /// Events of `id` with `seq > since`, oldest first, at most `limit`. O(log n + limit) on the `(task_id, seq)` key.
     public func events(of id: TaskID, since: UInt64 = 0, limit: Int = 500) throws -> EventPage {
-        try writer.read { db in
-            let events = try Row.fetchAll(db, sql: "SELECT seq, turn_id, at, v, event_json FROM task_events WHERE task_id = ? AND seq > ? ORDER BY seq LIMIT ?",
-                                          arguments: [id, Int64(clamping: since), max(limit, 0)]).compactMap { row -> EventEnvelope? in
-                do {
-                    return EventEnvelope(v: row["v"], seq: row["seq"], taskID: id, turnID: row["turn_id"], at: row["at"],
-                                         event: try JSONDecoder().decode(RickEvent.self, from: Data((row["event_json"] as String).utf8)))
-                } catch { RickLog.error("Skipped unreadable event \(id)#\(row["seq"] as Int64): \(error.localizedDescription)"); return nil }
-            }
-            let oldest = try Int64.fetchOne(db, sql: "SELECT MIN(seq) FROM task_events WHERE task_id = ?", arguments: [id])
-            return EventPage(events: events, truncated: oldest.map { UInt64($0) > since + 1 } ?? false)
-        }
+        try writer.read { db in try Self.page(db, task: id, since: since, limit: limit) }
+    }
+
+    /// Events of every task with `seq > since`, oldest first, at most `limit`. O(log n + limit) on `task_events_seq`.
+    public func events(since: UInt64 = 0, limit: Int = 500) throws -> EventPage {
+        try writer.read { db in try Self.page(db, task: nil, since: since, limit: limit) }
     }
 
     /// Replays retained events after `since` (0 for all), then delivers new ones. A consumer that falls more than
     /// 1,024 events behind is disconnected and resubscribes with its last `seq`.
-    public func subscribe(_ id: TaskID, since: UInt64 = 0) throws -> EventSubscription {
-        let backlog = try events(of: id, since: since, limit: keeping)
+    public func subscribe(_ id: TaskID, since: UInt64 = 0) throws -> EventSubscription { try subscribe(task: id, since: since) }
+
+    /// The same for every task, in one order. When more than the replay buffer is owed, only the newest part is replayed and
+    /// `truncated` is set, so the client reloads snapshots and the tail stays contiguous.
+    public func subscribe(since: UInt64 = 0) throws -> EventSubscription { try subscribe(task: nil, since: since) }
+
+    private func subscribe(task: TaskID?, since: UInt64) throws -> EventSubscription {
+        let (backlog, truncated) = try writer.read { db -> ([EventEnvelope], Bool) in
+            let owed = try Self.page(db, task: task, since: since, limit: keeping + 1, newest: true)
+            return (Array(owed.events.suffix(keeping)), owed.truncated || owed.events.count > keeping)
+        }
         let (stream, continuation) = AsyncStream.makeStream(of: EventEnvelope.self, bufferingPolicy: .bufferingOldest(keeping + 1024))
-        for event in backlog.events { continuation.yield(event) }
+        for event in backlog { continuation.yield(event) }
         let key = UUID()
-        subscribers[key] = Subscriber(task: id, continuation: continuation)
+        subscribers[key] = Subscriber(task: task, continuation: continuation)
         continuation.onTermination = { [weak self] _ in Task { await self?.remove(key) } }
-        return EventSubscription(truncated: backlog.truncated, events: stream)
+        return EventSubscription(truncated: truncated, events: stream)
     }
 
     private func remove(_ key: UUID) { subscribers[key] = nil }
@@ -122,39 +127,60 @@ public actor TaskStore: TaskStoring {
     private func publish(_ events: [EventEnvelope]) {
         guard !subscribers.isEmpty else { return }
         for event in events {
-            for (key, subscriber) in subscribers where subscriber.task == event.taskID {
+            for (key, subscriber) in subscribers where subscriber.task == nil || subscriber.task == event.taskID {
                 if case .dropped = subscriber.continuation.yield(event) { subscriber.continuation.finish(); subscribers[key] = nil }
             }
         }
     }
 
+    /// `newest` takes the last `limit` events after `since` instead of the first, still returned oldest first.
+    private static func page(_ db: Database, task: TaskID?, since: UInt64, limit: Int, newest: Bool = false) throws -> EventPage {
+        let order = newest ? "DESC" : "ASC"
+        let events = try Row.fetchAll(db, sql: "SELECT task_id, seq, turn_id, at, v, event_json FROM task_events WHERE \(task == nil ? "" : "task_id = ? AND ")seq > ? ORDER BY seq \(order) LIMIT ?",
+                                      arguments: StatementArguments(task.map { [$0] } ?? []) + [Int64(clamping: since), max(limit, 0)]).compactMap { row -> EventEnvelope? in
+            do {
+                return EventEnvelope(v: row["v"], seq: row["seq"], taskID: row["task_id"], turnID: row["turn_id"], at: row["at"],
+                                     event: try JSONDecoder().decode(RickEvent.self, from: Data((row["event_json"] as String).utf8)))
+            } catch { RickLog.error("Skipped unreadable event \(row["task_id"] as String)#\(row["seq"] as Int64): \(error.localizedDescription)"); return nil }
+        }
+        let pruned = try Int64.fetchOne(db, sql: task == nil ? "SELECT pruned_through FROM event_clock" : "SELECT pruned_through FROM tasks WHERE id = ?", arguments: task.map { [$0] } ?? []) ?? 0
+        return EventPage(events: newest ? events.reversed() : events, truncated: Int64(clamping: since) < pruned)
+    }
+
     private static func commit(_ record: inout TaskRecord, _ events: [RickEvent], _ db: Database, keeping: Int, inserting: Bool) throws -> [EventEnvelope] {
         let turn = "a\(record.attempts)"
+        var clock = events.isEmpty ? 0 : try Int64.fetchOne(db, sql: "SELECT last_seq FROM event_clock")!
         let envelopes = events.map { event -> EventEnvelope in
-            record.lastSeq += 1
+            clock += 1
+            record.lastSeq = UInt64(clock)
             return EventEnvelope(seq: record.lastSeq, taskID: record.id, turnID: turn, event: event)
         }
         let verification = try record.verification.map { String(decoding: try JSONEncoder().encode($0), as: UTF8.self) }
         let values: StatementArguments = [record.status.rawValue, record.outcome?.rawValue, record.progress, record.report, record.attempts, record.restarts,
-                                          record.pendingTool, record.outwardAt, verification, Int64(record.lastSeq), record.updatedAt, record.id]
+                                          record.pendingTool, record.outwardAt, verification, Int64(record.lastSeq), record.updatedAt, envelopes.count, record.id]
         if inserting {
             try db.execute(sql: """
-                INSERT INTO tasks (status, outcome, progress, report, attempts, restarts, pending_tool, outward_at, verification_json, last_seq, updated_at, id, origin, goal, created_at)
-                VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?)
+                INSERT INTO tasks (status, outcome, progress, report, attempts, restarts, pending_tool, outward_at, verification_json, last_seq, updated_at, event_count, id, origin, goal, created_at)
+                VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?)
                 """, arguments: values + [record.origin, record.goal, record.createdAt])
         } else {
             try db.execute(sql: """
                 UPDATE tasks SET status = ?, outcome = ?, progress = ?, report = ?, attempts = ?, restarts = ?, pending_tool = ?, outward_at = ?,
-                    verification_json = ?, last_seq = ?, updated_at = ? WHERE id = ?
+                    verification_json = ?, last_seq = ?, updated_at = ?, event_count = event_count + ? WHERE id = ?
                 """, arguments: values)
         }
+        guard !envelopes.isEmpty else { return [] }
+        try db.execute(sql: "UPDATE event_clock SET last_seq = ?", arguments: [clock])
         for envelope in envelopes {
             try db.execute(sql: "INSERT INTO task_events (task_id, seq, turn_id, at, v, event_json) VALUES (?, ?, ?, ?, ?, ?)",
                            arguments: [envelope.taskID, Int64(envelope.seq), envelope.turnID, envelope.at, envelope.v,
                                        String(decoding: try JSONEncoder().encode(envelope.event), as: UTF8.self)])
         }
-        if Int(record.lastSeq) > keeping, !envelopes.isEmpty {
-            try db.execute(sql: "DELETE FROM task_events WHERE task_id = ? AND seq <= ?", arguments: [record.id, Int64(record.lastSeq) - Int64(keeping)])
+        let excess = try Int.fetchOne(db, sql: "SELECT event_count - ? FROM tasks WHERE id = ?", arguments: [keeping, record.id])!
+        if excess > 0, let cutoff = try Int64.fetchOne(db, sql: "SELECT seq FROM task_events WHERE task_id = ? ORDER BY seq LIMIT 1 OFFSET ?", arguments: [record.id, excess - 1]) {
+            try db.execute(sql: "DELETE FROM task_events WHERE task_id = ? AND seq <= ?", arguments: [record.id, cutoff])
+            try db.execute(sql: "UPDATE tasks SET event_count = ?, pruned_through = ? WHERE id = ?", arguments: [keeping, cutoff, record.id])
+            try db.execute(sql: "UPDATE event_clock SET pruned_through = MAX(pruned_through, ?)", arguments: [cutoff])
         }
         return envelopes
     }
