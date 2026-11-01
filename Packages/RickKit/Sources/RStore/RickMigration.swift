@@ -41,7 +41,7 @@ public enum RickMigration {
         let fm = FileManager.default
         for suffix in ["", "-wal", "-shm"] { try? fm.removeItem(atPath: partial.path + suffix) }
         do {
-            try DatabaseQueue(path: source.path).backup(to: DatabaseQueue(path: partial.path))
+            try DatabaseQueue(path: source.path, configuration: RickDatabase.configuration).backup(to: DatabaseQueue(path: partial.path, configuration: RickDatabase.configuration))
             try fm.moveItem(at: partial, to: destination)
         } catch {
             for suffix in ["", "-wal", "-shm"] { try? fm.removeItem(atPath: partial.path + suffix) }
@@ -51,7 +51,7 @@ public enum RickMigration {
 
     private static func settingRows(in file: URL) throws -> [(key: String, valueJson: String)] {
         guard FileManager.default.fileExists(atPath: file.path) else { return [] }
-        return try DatabaseQueue(path: file.path).read { db in
+        return try DatabaseQueue(path: file.path, configuration: RickDatabase.configuration).read { db in
             guard try db.tableExists("setting") else { return [] }
             return try Row.fetchAll(db, sql: "SELECT key, value_json FROM setting").map { ($0["key"], $0["value_json"]) }
         }

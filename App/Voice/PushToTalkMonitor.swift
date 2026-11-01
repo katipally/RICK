@@ -1,0 +1,131 @@
+import AppKit
+
+/// Modifier keys that can be held to talk. `flagsChanged` reports which physical key moved through its key code,
+/// so the two Option and two Control keys are distinguishable; there is one Fn key.
+enum PushToTalkKey: String, CaseIterable, Identifiable {
+    case option, rightOption, control, fn
+    var id: String { rawValue }
+
+    var label: String {
+        switch self { case .option: "Option"; case .rightOption: "Right Option"; case .control: "Control"; case .fn: "Fn" }
+    }
+    var keyCodes: Set<UInt16> {
+        switch self { case .option: [58, 61]; case .rightOption: [61]; case .control: [59, 62]; case .fn: [63] }
+    }
+    var flag: NSEvent.ModifierFlags {
+        switch self { case .option, .rightOption: .option; case .control: .control; case .fn: .function }
+    }
+}
+
+/// Hold the chosen modifier alone for `holdDelay` to start listening, release to send, Esc to cancel.
+/// Any other key during the hold abandons it, so Option+letter shortcuts keep working.
+/// The global monitor needs Accessibility; without it the gesture works only while Rick is frontmost.
+@MainActor
+final class PushToTalkMonitor {
+    static let escapeKeyCode: UInt16 = 53
+    private static let tracked: NSEvent.ModifierFlags = [.shift, .control, .option, .command, .function]
+
+    private let voice: VoiceController
+    private let holdDelay: Duration
+    private let sleep: @Sendable (Duration) async throws -> Void
+    private let heldModifiers: () -> NSEvent.ModifierFlags
+    private let pollInterval: Duration
+    private(set) var key = PushToTalkKey.option
+    private var monitors: [Any] = []
+    private var holding = false
+    private var listeningByHold = false
+    private var holdTask: Task<Void, Never>?
+    private var watchdog: Task<Void, Never>?
+
+    init(voice: VoiceController, holdDelay: Duration = .milliseconds(350), pollInterval: Duration = .milliseconds(100),
+         sleep: @escaping @Sendable (Duration) async throws -> Void = { try await Task.sleep(for: $0) },
+         heldModifiers: @escaping () -> NSEvent.ModifierFlags = { NSEvent.modifierFlags }) {
+        self.voice = voice; self.holdDelay = holdDelay; self.pollInterval = pollInterval
+        self.sleep = sleep; self.heldModifiers = heldModifiers
+    }
+
+    /// Installs or removes the event monitors to match the setting; changing the key mid-hold abandons the hold.
+    func apply(enabled: Bool, key: PushToTalkKey) {
+        abandon()
+        self.key = key
+        if enabled { install() } else { uninstall() }
+    }
+
+    func flagsChanged(keyCode: UInt16, flags: NSEvent.ModifierFlags) {
+        let flags = flags.intersection(Self.tracked)
+        if flags == key.flag, key.keyCodes.contains(keyCode) { press() }
+        else if flags.contains(key.flag) { abandon() }
+        else { release() }
+    }
+
+    /// Returns true when the key was consumed, so a local Esc does not also close the notch.
+    @discardableResult
+    func keyDown(keyCode: UInt16) -> Bool {
+        if keyCode == Self.escapeKeyCode, voice.isActive {
+            abandon()
+            voice.cancel()
+            return true
+        }
+        if holding { abandon() }
+        return false
+    }
+
+    private func press() {
+        guard !holding, voice.phase == .idle || voice.phase == .notice else { return }
+        holding = true
+        holdTask = Task { [weak self, holdDelay, sleep] in
+            try? await sleep(holdDelay)
+            guard let self, !Task.isCancelled, holding else { return }
+            listeningByHold = true
+            voice.begin(source: .hold)
+            watchForMissedRelease()
+        }
+    }
+
+    private func release() { end(send: true) }
+    private func abandon() { end(send: false) }
+
+    private func end(send: Bool) {
+        holdTask?.cancel(); watchdog?.cancel()
+        let wasListening = listeningByHold
+        (holding, listeningByHold) = (false, false)
+        guard wasListening else { return }
+        if send { voice.finish() } else { voice.cancel() }
+    }
+
+    /// A release that happens while another app has secure input or focus never reaches the monitors.
+    private func watchForMissedRelease() {
+        watchdog = Task { [weak self, pollInterval] in
+            while !Task.isCancelled {
+                try? await Task.sleep(for: pollInterval)
+                guard let self, !Task.isCancelled else { return }
+                if !heldModifiers().contains(key.flag) { release() }
+            }
+        }
+    }
+
+    private func install() {
+        guard monitors.isEmpty else { return }
+        let mask: NSEvent.EventTypeMask = [.flagsChanged, .keyDown]
+        if let global = NSEvent.addGlobalMonitorForEvents(matching: mask, handler: { [weak self] event in
+            let (type, code, flags) = (event.type, event.keyCode, event.modifierFlags)
+            _ = MainActor.assumeIsolated { self?.route(type: type, keyCode: code, flags: flags) }
+        }) { monitors.append(global) }
+        if let local = NSEvent.addLocalMonitorForEvents(matching: mask, handler: { [weak self] event in
+            let (type, code, flags) = (event.type, event.keyCode, event.modifierFlags)
+            let consumed = MainActor.assumeIsolated { self?.route(type: type, keyCode: code, flags: flags) ?? false }
+            return consumed ? nil : event
+        }) { monitors.append(local) }
+    }
+
+    private func uninstall() {
+        monitors.forEach(NSEvent.removeMonitor)
+        monitors = []
+    }
+
+    @discardableResult
+    private func route(type: NSEvent.EventType, keyCode: UInt16, flags: NSEvent.ModifierFlags) -> Bool {
+        if type == .flagsChanged { flagsChanged(keyCode: keyCode, flags: flags); return false }
+        return keyDown(keyCode: keyCode)
+    }
+}

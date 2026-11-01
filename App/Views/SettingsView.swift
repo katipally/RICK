@@ -1,9 +1,10 @@
 import AppKit
+import AVFoundation
 import RChat
 import RModels
 import SwiftUI
 
-/// Unsaved edits, held by whoever shows Settings so a tab switch does not discard them.
+/// Unsaved edits and the open subtab, held by whoever shows Settings so a tab switch does not discard them.
 @MainActor @Observable
 final class SettingsDraft {
     var instructions = ""
@@ -12,6 +13,7 @@ final class SettingsDraft {
     var instructionsChangedOnDisk = false
     var mcpJSON = ""
     var showMCPImport = false
+    var tab = SettingsTab.general
 
     func sync(_ text: String) {
         instructions = text; syncedInstructions = text; instructionsChangedOnDisk = false
@@ -29,99 +31,111 @@ struct SettingsView: View {
     var chat: ChatStore?
     var onTaskResume: () -> Void = {}
     @State private var error: String?
+    @State private var direction: CGFloat = 1
+    @Environment(\.accessibilityReduceMotion) private var reduceMotion
 
     var body: some View {
-        ScrollView {
-            VStack(alignment: .leading, spacing: 22) {
-                HStack {
-                    Text("Rick Settings").font(.rickTitle)
-                    Spacer()
-                    Text("macOS 27+").font(.rickFootnote).foregroundStyle(Color.rickTextTertiary)
-                }
-                VStack(alignment: .leading, spacing: 12) {
-                    RickSectionHeader(title: "Apple Intelligence", actionTitle: "Check again") { core.refreshModelStatus() }
-                    HStack(alignment: .top, spacing: 12) {
-                        Image(systemName: "apple.intelligence").font(.system(size: 22)).foregroundStyle(Color.rickAccent)
-                        VStack(alignment: .leading, spacing: 5) {
-                            Text(core.modelName).font(.rickRow)
-                            Text(core.modelStatus.title).font(.rickCaption)
-                                .foregroundStyle(core.modelStatus.isAvailable ? Color.rickSuccess : Color.rickWarning)
-                            Text(core.modelStatus.detail).font(.rickCaption).foregroundStyle(Color.rickTextSecondary)
-                            if core.modelStatus.isAvailable {
-                                Text(core.supportsImages ? "Native image input supported" : "Text input supported; image input unavailable")
-                                    .font(.rickFootnote).foregroundStyle(Color.rickTextTertiary)
-                            }
-                            if let size = core.contextSize {
-                                Text("Context window: \(size.formatted()) tokens").font(.rickFootnote).foregroundStyle(Color.rickTextTertiary)
-                            }
-                        }
-                        Spacer(minLength: 0)
-                    }.padding(14).background(RoundedRectangle(cornerRadius: 12).fill(Color.rickSurface))
-                    if !core.modelStatus.isAvailable {
-                        Button("Open Apple Intelligence Settings") { openAppleIntelligenceSettings() }
-                    }
-                    Text("AI inference runs on this Mac. Rick has no cloud model, API key, or provider account.")
-                        .font(.rickFootnote).foregroundStyle(Color.rickTextTertiary)
-                }
-                if let message = error ?? core.configError { Text(message).font(.rickCaption).foregroundStyle(Color.rickError).textSelection(.enabled) }
-                ModelsSettingsView(core: core)
-                ExtensionsSettingsView(core: core, draft: draft)
-                PermissionsSettingsView()
+        VStack(alignment: .leading, spacing: RickSpacing.md) {
+            SettingsTabBar(selection: draft.tab, flagged: core.models.failures.isEmpty ? [] : [.models], onSelect: select)
+            if let message = error ?? core.configError { Text(message).font(.rickCaption).foregroundStyle(Color.rickError).textSelection(.enabled) }
+            ZStack {
+                page.id(draft.tab).transition(.asymmetric(
+                    insertion: .offset(x: reduceMotion ? 0 : direction * RickSpacing.xl).combined(with: .opacity)
+                        .animation(RickMotion.animation(.reveal, reduceMotion: reduceMotion)),
+                    removal: .opacity.animation(RickMotion.animation(.dismiss, reduceMotion: reduceMotion))))
+            }
+            // Below the notch's own animation reset, so the slide still runs.
+            .rickAnimation(.dismiss, value: draft.tab)
+        }
+        .toggleStyle(RickToggleStyle())
+        .onChange(of: core.customInstructions) { _, latest in draft.reconcile(latest) }
+        .onAppear { draft.reconcile(core.customInstructions) }
+    }
+
+    private func select(_ tab: SettingsTab) {
+        direction = tab.index > draft.tab.index ? 1 : -1
+        draft.tab = tab
+    }
+
+    @ViewBuilder private var page: some View {
+        switch draft.tab {
+        case .general: scrolling { general }
+        case .models: scrolling { ModelsSettingsView(core: core) }
+        case .voice: scrolling { VoiceSettingsView(core: core) }
+        case .permissions: scrolling { PermissionsSettingsView() }
+        case .extensions: scrolling { ExtensionsSettingsView(core: core, draft: draft) }
+        case .agentTasks:
+            scrolling {
                 AgentTasksView(journal: core.taskJournal, canResume: chat?.canResumeTask == true) { record in
                     chat?.resumeTask(record)
                     onTaskResume()
                 }
-                VStack(alignment: .leading, spacing: 12) {
-                    RickSectionHeader(title: "Chat preferences")
-                    Picker("New conversation after", selection: Binding(get: { core.sessionGapMinutes }, set: { value in
-                        perform { try await core.setSessionGap(value) }
-                    })) {
-                        ForEach([5, 15, 30, 60, 240], id: \.self) { Text("\($0) minutes of inactivity").tag($0) }
-                    }
-                    Picker("Reply token budget", selection: Binding(get: { core.maxReplyTokens }, set: { value in
-                        perform { try await core.setReplyTokens(value) }
-                    })) {
-                        ForEach([128, 256, 512, 1024, 2048], id: \.self) { Text("\($0)").tag($0) }
-                    }
-                    Text("The reply budget is capped to fit the model’s context window. Long chats use recent turns; the full conversation remains in History.")
-                        .font(.rickFootnote).foregroundStyle(Color.rickTextTertiary)
-                    Text("Custom instructions").font(.rickRow)
-                    TextEditor(text: $draft.instructions).font(.rickBody).frame(height: 90)
-                        .scrollContentBackground(.hidden).padding(8)
-                        .background(RoundedRectangle(cornerRadius: 8).fill(Color.rickSurface))
-                    if draft.instructionsChangedOnDisk {
-                        HStack {
-                            Label("Changed on disk.", systemImage: "info.circle")
-                                .font(.rickFootnote).foregroundStyle(Color.rickWarning)
-                            Spacer()
-                            Button("Reload") { draft.sync(core.customInstructions) }
-                        }
-                    }
-                    HStack {
-                        Text("Applied to new messages.").font(.rickFootnote).foregroundStyle(Color.rickTextTertiary)
-                        Spacer()
-                        Button("Save instructions") { perform { try await core.setInstructions(draft.instructions) } }
-                            .disabled(draft.instructions == core.customInstructions)
-                    }
-                    HStack {
-                        Button("Open ~/.rick in Finder") { NSWorkspace.shared.open(core.home.root) }
-                        Spacer(minLength: 0)
-                    }
-                    Text("settings.json and mcp.json can be edited by hand; changes apply while Rick is running.")
-                        .font(.rickFootnote).foregroundStyle(Color.rickTextTertiary)
-                    Text("Rick · 0.2.0").font(.rickFootnote).foregroundStyle(Color.rickTextTertiary).padding(.top, 8)
-                }.font(.rickBody)
-            }.padding(.vertical, 12)
-        }
-        .onChange(of: core.customInstructions) { _, latest in draft.reconcile(latest) }
-        .task {
-            draft.reconcile(core.customInstructions)
-            while !Task.isCancelled {
-                core.refreshModelStatus()
-                do { try await Task.sleep(for: .seconds(5)) } catch { return }
             }
+        case .about: scrolling { about }
         }
     }
+
+    private func scrolling<Content: View>(@ViewBuilder _ content: () -> Content) -> some View {
+        ScrollView {
+            content().font(.rickBody).frame(maxWidth: .infinity, alignment: .leading).padding(.vertical, RickSpacing.xs)
+        }.scrollBounceBehavior(.basedOnSize)
+    }
+
+    private var general: some View {
+        VStack(alignment: .leading, spacing: RickSpacing.md) {
+            Toggle("Open the notch when Rick answers", isOn: Binding(get: { core.autoOpenOnAnswer }, set: { value in
+                perform { try core.setAutoOpenOnAnswer(value) }
+            }))
+            Text("A closed notch opens by itself, without taking the keyboard, when an answer starts, a reply fails or an approval needs you. It closes again after the reply if you leave it alone.")
+                .font(.rickFootnote).foregroundStyle(Color.rickTextTertiary)
+            Picker("New conversation after", selection: Binding(get: { core.sessionGapMinutes }, set: { value in
+                perform { try await core.setSessionGap(value) }
+            })) {
+                ForEach([5, 15, 30, 60, 240], id: \.self) { Text("\($0) minutes of inactivity").tag($0) }
+            }
+            Picker("Reply token budget", selection: Binding(get: { core.maxReplyTokens }, set: { value in
+                perform { try await core.setReplyTokens(value) }
+            })) {
+                ForEach([128, 256, 512, 1024, 2048], id: \.self) { Text("\($0)").tag($0) }
+            }
+            Text("The reply budget is capped to fit the model’s context window. Long chats use recent turns; the full conversation remains in History.")
+                .font(.rickFootnote).foregroundStyle(Color.rickTextTertiary)
+            Text("Custom instructions").font(.rickRow)
+            TextEditor(text: $draft.instructions).font(.rickBody).frame(height: RickSize.editor)
+                .scrollContentBackground(.hidden).rickCard(padding: RickSpacing.sm, radius: RickRadius.control)
+            if draft.instructionsChangedOnDisk {
+                HStack {
+                    Label("Changed on disk.", systemImage: "info.circle")
+                        .font(.rickFootnote).foregroundStyle(Color.rickWarning)
+                    Spacer()
+                    Button("Reload") { draft.sync(core.customInstructions) }
+                }
+            }
+            HStack {
+                Text("Applied to new messages.").font(.rickFootnote).foregroundStyle(Color.rickTextTertiary)
+                Spacer()
+                Button("Save instructions") { perform { try await core.setInstructions(draft.instructions) } }
+                    .disabled(draft.instructions == core.customInstructions)
+            }
+            HStack {
+                Button("Open ~/.rick in Finder") { NSWorkspace.shared.open(core.home.root) }
+                Spacer(minLength: 0)
+            }
+            Text("settings.json and mcp.json can be edited by hand; changes apply while Rick is running.")
+                .font(.rickFootnote).foregroundStyle(Color.rickTextTertiary)
+        }
+    }
+
+    private var about: some View {
+        VStack(spacing: RickSpacing.xs) {
+            Text("Rick").font(.rickGreeting)
+            if let version = Bundle.main.object(forInfoDictionaryKey: "CFBundleShortVersionString") as? String {
+                Text("Version \(version)").font(.rickCaption).foregroundStyle(Color.rickTextSecondary)
+            }
+            Text("macOS 27+").font(.rickFootnote).foregroundStyle(Color.rickTextTertiary)
+        }.frame(maxWidth: .infinity).padding(.vertical, RickSpacing.xl)
+    }
+
     private func perform(_ operation: @escaping @MainActor () async throws -> Void) {
         Task { do { try await operation(); error = nil } catch { self.error = error.localizedDescription } }
     }
@@ -131,10 +145,10 @@ private struct PermissionsSettingsView: View {
     @State private var status = ComputerPermissions.current
     @State private var driverStatus: String?
     @State private var checkingDriver = false
+    @Environment(\.rickContentHidden) private var hidden
 
     var body: some View {
-        VStack(alignment: .leading, spacing: 12) {
-            RickSectionHeader(title: "Permissions")
+        VStack(alignment: .leading, spacing: RickSpacing.md) {
             row("Accessibility", granted: status.accessibility, detail: "Lets Rick read and operate other apps without moving your pointer.",
                 request: ComputerPermissions.requestAccessibility, pane: ComputerPermissions.accessibilitySettings)
             row("Screen Recording", granted: status.screenRecording, detail: "Lets Rick look at an app's window when accessibility is not enough. macOS may ask you to restart Rick after you allow it.",
@@ -151,8 +165,8 @@ private struct PermissionsSettingsView: View {
             Text("Computer use is always available. Rick asks before the first action in each app and before anything that looks destructive, and never types into password fields. Stop or Control–Option–Escape ends a task.")
                 .font(.rickFootnote).foregroundStyle(Color.rickTextTertiary)
         }
-        .task {
-            while !Task.isCancelled {
+        .task(id: hidden) {
+            while !hidden, !Task.isCancelled {
                 status = .current
                 do { try await Task.sleep(for: .seconds(2)) } catch { return }
             }
@@ -160,12 +174,12 @@ private struct PermissionsSettingsView: View {
     }
 
     private func row(_ title: String, granted: Bool, detail: String, request: @escaping () -> Void, pane: URL) -> some View {
-        HStack(alignment: .top, spacing: 12) {
+        HStack(alignment: .top, spacing: RickSpacing.md) {
             Image(systemName: granted ? "checkmark.circle.fill" : "exclamationmark.triangle.fill")
                 .foregroundStyle(granted ? Color.rickSuccess : Color.rickWarning)
                 .contentTransition(.symbolEffect(.replace))
                 .rickAnimation(RickMotion.micro, value: granted)
-            VStack(alignment: .leading, spacing: 4) {
+            VStack(alignment: .leading, spacing: RickSpacing.xxs) {
                 Text(title).font(.rickRow)
                 Text(granted ? "Allowed" : "Not allowed").font(.rickCaption).foregroundStyle(granted ? Color.rickSuccess : Color.rickWarning)
                 Text(detail).font(.rickFootnote).foregroundStyle(Color.rickTextSecondary)
@@ -173,7 +187,59 @@ private struct PermissionsSettingsView: View {
             Spacer(minLength: 0)
             if !granted { Button("Allow…", action: request) }
             Button("Open Settings") { NSWorkspace.shared.open(pane) }
-        }.padding(14).background(RoundedRectangle(cornerRadius: 12).fill(Color.rickSurface))
+        }.rickCard()
+    }
+}
+
+private struct VoiceSettingsView: View {
+    @Bindable var core: RickCore
+    @State private var accessibility = ComputerPermissions.current.accessibility
+    @State private var microphone = AVCaptureDevice.authorizationStatus(for: .audio)
+    @State private var error: String?
+    @Environment(\.rickContentHidden) private var hidden
+
+    var body: some View {
+        VStack(alignment: .leading, spacing: RickSpacing.md) {
+            Toggle("Hold a key to talk", isOn: Binding(get: { core.voiceEnabled }, set: { save(enabled: $0, key: core.voiceKey) }))
+            Picker("Key", selection: Binding(get: { core.voiceKey }, set: { save(enabled: core.voiceEnabled, key: $0) })) {
+                ForEach(PushToTalkKey.allCases) { Text($0.label).tag($0) }
+            }.disabled(!core.voiceEnabled)
+            Text("Hold \(core.voiceKey.label) alone for a moment, speak, then let go to send. Esc cancels, and pressing any other key during the hold abandons it. Dictation runs on this Mac.")
+                .font(.rickFootnote).foregroundStyle(Color.rickTextSecondary)
+            if core.voiceEnabled, !accessibility {
+                notice("Accessibility is off, so hold to talk works only while Rick is in front.", allow: ComputerPermissions.requestAccessibility, pane: ComputerPermissions.accessibilitySettings)
+            }
+            switch microphone {
+            case .denied: notice("Microphone access is off for Rick.", allow: nil, pane: Self.microphoneSettings)
+            case .restricted: notice("Microphone access is restricted on this Mac.", allow: nil, pane: nil)
+            case .notDetermined: Text("Rick asks for the microphone the first time you dictate.").font(.rickFootnote).foregroundStyle(Color.rickTextTertiary)
+            default: EmptyView()
+            }
+            if let error { Text(error).font(.rickCaption).foregroundStyle(Color.rickError).textSelection(.enabled) }
+        }
+        .task(id: hidden) {
+            while !hidden, !Task.isCancelled {
+                accessibility = ComputerPermissions.current.accessibility
+                microphone = AVCaptureDevice.authorizationStatus(for: .audio)
+                do { try await Task.sleep(for: .seconds(2)) } catch { return }
+            }
+        }
+    }
+
+    private static let microphoneSettings = URL(string: "x-apple.systempreferences:com.apple.preference.security?Privacy_Microphone")!
+
+    private func save(enabled: Bool, key: PushToTalkKey) {
+        do { try core.setVoice(enabled: enabled, key: key); error = nil } catch { self.error = error.localizedDescription }
+    }
+
+    private func notice(_ text: String, allow: (() -> Void)?, pane: URL?) -> some View {
+        HStack(spacing: RickSpacing.sm) {
+            Image(systemName: "exclamationmark.triangle.fill").foregroundStyle(Color.rickWarning)
+            Text(text).font(.rickCaption).foregroundStyle(Color.rickWarning)
+            Spacer(minLength: 0)
+            if let allow { Button("Allow…", action: allow) }
+            if let pane { Button("Open Settings") { NSWorkspace.shared.open(pane) } }
+        }.rickCard()
     }
 }
 
@@ -183,7 +249,30 @@ private struct ModelsSettingsView: View {
     @State private var pendingDelete: ModelSpec?
 
     var body: some View {
-        VStack(alignment: .leading, spacing: 12) {
+        VStack(alignment: .leading, spacing: RickSpacing.md) {
+            RickSectionHeader(title: "Apple Intelligence", actionTitle: "Check again") { core.refreshModelStatus() }
+            HStack(alignment: .top, spacing: RickSpacing.md) {
+                Image(systemName: "apple.intelligence").font(.rickIcon).foregroundStyle(Color.rickAccent)
+                VStack(alignment: .leading, spacing: RickSpacing.xs) {
+                    Text(core.modelName).font(.rickRow)
+                    Text(core.modelStatus.title).font(.rickCaption)
+                        .foregroundStyle(core.modelStatus.isAvailable ? Color.rickSuccess : Color.rickWarning)
+                    Text(core.modelStatus.detail).font(.rickCaption).foregroundStyle(Color.rickTextSecondary)
+                    if core.modelStatus.isAvailable {
+                        Text(core.supportsImages ? "Native image input supported" : "Text input supported; image input unavailable")
+                            .font(.rickFootnote).foregroundStyle(Color.rickTextTertiary)
+                    }
+                    if let size = core.contextSize {
+                        Text("Context window: \(size.formatted()) tokens").font(.rickFootnote).foregroundStyle(Color.rickTextTertiary)
+                    }
+                }
+                Spacer(minLength: 0)
+            }.rickCard()
+            if !core.modelStatus.isAvailable {
+                Button("Open Apple Intelligence Settings") { openAppleIntelligenceSettings() }
+            }
+            Text("AI inference runs on this Mac. Rick has no cloud model, API key, or provider account.")
+                .font(.rickFootnote).foregroundStyle(Color.rickTextTertiary)
             RickSectionHeader(title: "Models")
             if let notice = core.modelChoice.banner {
                 Text(notice)
@@ -209,10 +298,10 @@ private struct ModelsSettingsView: View {
 
     private func row(_ spec: ModelSpec) -> some View {
         let status = core.status(of: spec)
-        return VStack(alignment: .leading, spacing: 6) {
-            HStack(alignment: .firstTextBaseline, spacing: 8) {
+        return VStack(alignment: .leading, spacing: RickSpacing.xs) {
+            HStack(alignment: .firstTextBaseline, spacing: RickSpacing.sm) {
                 Text(spec.displayName).font(.rickCaption.weight(.semibold)).fixedSize(horizontal: false, vertical: true)
-                Spacer(minLength: 8)
+                Spacer(minLength: RickSpacing.sm)
                 Text(label(status)).font(.rickFootnote).foregroundStyle(color(status))
                     .contentTransition(.numericText())
                     .rickAnimation(RickMotion.micro, value: label(status))
@@ -233,7 +322,7 @@ private struct ModelsSettingsView: View {
                     Spacer(minLength: 0)
                 }.font(.rickCaption)
             }
-        }.padding(10).background(RoundedRectangle(cornerRadius: 10).fill(Color.rickSurface))
+        }.rickCard(padding: RickSpacing.sm, radius: RickRadius.inset)
     }
 
     private func label(_ status: RickCore.ModelStatus) -> String {
@@ -286,16 +375,16 @@ private struct ExtensionsSettingsView: View {
     @State private var pendingRemoval: String?
 
     var body: some View {
-        VStack(alignment: .leading, spacing: 18) {
-            VStack(alignment: .leading, spacing: 10) {
+        VStack(alignment: .leading, spacing: RickSpacing.lg) {
+            VStack(alignment: .leading, spacing: RickSpacing.sm) {
                 RickSectionHeader(title: "Skills", actionTitle: "Import…") { chooseSkill() }
                 Text("Rick reads relevant workflows automatically. You can also type $skill-name to select one. Built-in skills can be disabled; imported skills can be removed.")
                     .font(.rickFootnote).foregroundStyle(Color.rickTextSecondary)
                 ForEach(core.skillCatalog) { skill in
-                    HStack(alignment: .top, spacing: 8) {
+                    HStack(alignment: .top, spacing: RickSpacing.sm) {
                         Toggle(isOn: Binding(get: { core.enabledSkills.contains(where: { $0.name == skill.name }) },
                             set: { enabled in perform { try await core.setSkillEnabled(skill.name, enabled) } })) {
-                            VStack(alignment: .leading, spacing: 3) {
+                            VStack(alignment: .leading, spacing: RickSpacing.xxs) {
                                 Text(skill.name).font(.rickCaption.weight(.semibold))
                                 Text(skill.description).font(.rickFootnote).foregroundStyle(Color.rickTextSecondary)
                                 ForEach(skill.mcp, id: \.server) { SkillMCPRow(dependency: $0, status: core.dependencyStatus[$0.server] ?? .configured) }
@@ -303,9 +392,9 @@ private struct ExtensionsSettingsView: View {
                         }
                         if skill.directory != nil {
                             Button { pendingRemoval = skill.name } label: { Image(systemName: "trash") }
-                                .buttonStyle(.plain).help("Remove \(skill.name)")
+                                .buttonStyle(RickPressStyle()).help("Remove \(skill.name)")
                         }
-                    }.padding(10).background(RoundedRectangle(cornerRadius: 10).fill(Color.rickSurface))
+                    }.rickCard(padding: RickSpacing.sm, radius: RickRadius.inset)
                 }
                 HStack {
                     Button("Open skills folder") {
@@ -318,13 +407,13 @@ private struct ExtensionsSettingsView: View {
                 Text("Import a folder containing SKILL.md or select SKILL.md itself. Text references are supported; scripts are not run automatically.")
                     .font(.rickFootnote).foregroundStyle(Color.rickTextTertiary)
             }
-            VStack(alignment: .leading, spacing: 10) {
+            VStack(alignment: .leading, spacing: RickSpacing.sm) {
                 RickSectionHeader(title: "MCP connections", actionTitle: "Add…") { draft.showMCPImport.toggle() }
                 Text("Connect external tools while keeping AI inference local. Local stdio servers run installed commands; remote servers receive tool arguments. Each tool call is reviewable before it is sent.")
                     .font(.rickFootnote).foregroundStyle(Color.rickTextSecondary)
                 if core.mcpServers.isEmpty { Text("No MCP servers added").font(.rickCaption).foregroundStyle(Color.rickTextTertiary) }
                 ForEach(core.mcpServers) { server in
-                    VStack(alignment: .leading, spacing: 6) {
+                    VStack(alignment: .leading, spacing: RickSpacing.xs) {
                         HStack {
                             Toggle(server.name, isOn: Binding(get: { server.enabled }, set: { value in perform { try await core.setMCPEnabled(server.name, value) } }))
                                 .font(.rickCaption.weight(.semibold))
@@ -333,16 +422,16 @@ private struct ExtensionsSettingsView: View {
                                 Task { await core.testMCP(server.name); testing.remove(server.name) }
                             }.disabled(!server.enabled || testing.contains(server.name))
                             Button { perform { try await core.removeMCP(server.name) } } label: { Image(systemName: "trash") }
-                                .buttonStyle(.plain).help("Remove connection")
+                                .buttonStyle(RickPressStyle()).help("Remove connection")
                         }
                         Text("\(server.transport.rawValue) · MCP \(server.protocolVersion)").font(.rickFootnote).foregroundStyle(Color.rickTextTertiary)
                         if let status = core.mcpStatus[server.name] { Text(status).font(.rickFootnote).textSelection(.enabled) }
-                    }.padding(10).background(RoundedRectangle(cornerRadius: 10).fill(Color.rickSurface))
+                    }.rickCard(padding: RickSpacing.sm, radius: RickRadius.inset)
                 }
                 if draft.showMCPImport {
                     Text("Paste an mcpServers JSON configuration").font(.rickCaption)
-                    TextEditor(text: $draft.mcpJSON).font(.system(size: 11, design: .monospaced)).frame(height: 135)
-                        .scrollContentBackground(.hidden).padding(8).background(RoundedRectangle(cornerRadius: 8).fill(Color.rickSurface))
+                    TextEditor(text: $draft.mcpJSON).font(.rickMono).frame(height: RickSize.editorTall)
+                        .scrollContentBackground(.hidden).rickCard(padding: RickSpacing.sm, radius: RickRadius.control)
                     HStack {
                         Button("Example") { draft.mcpJSON = "{\n  \"mcpServers\": {\n    \"my-server\": {\n      \"command\": \"/absolute/path/to/server\",\n      \"args\": [],\n      \"protocolVersion\": \"2025-11-25\"\n    }\n  }\n}" }
                         Button("Add servers") { perform { try await core.addMCPs(draft.mcpJSON); draft.mcpJSON = ""; draft.showMCPImport = false } }.disabled(draft.mcpJSON.isEmpty)
@@ -407,7 +496,7 @@ private struct SkillMCPRow: View {
 
     var body: some View {
         let tools = dependency.tools.isEmpty ? "" : " (\(dependency.tools.joined(separator: ", ")))"
-        HStack(alignment: .firstTextBaseline, spacing: 5) {
+        HStack(alignment: .firstTextBaseline, spacing: RickSpacing.xs) {
             Image(systemName: "circle.fill").imageScale(.small).foregroundStyle(color).accessibilityHidden(true)
             Text("MCP \(dependency.server)\(tools): \(label)")
                 .foregroundStyle(Color.rickTextTertiary).textSelection(.enabled)

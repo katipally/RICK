@@ -31,6 +31,7 @@ public enum ChatError: Error, LocalizedError, Equatable {
     case contextTooLarge
     case contextExhaustedMidTask
     case systemFailure(stage: String, detail: String)
+    case toolFailed(tool: String, detail: String)
     case imagesUnavailable
     case invalidImage
     case declined(String)
@@ -41,6 +42,7 @@ public enum ChatError: Error, LocalizedError, Equatable {
         case .contextTooLarge: return "This message, its attachments, or your custom instructions exceed the local model’s context window. Shorten them and try again."
         case .contextExhaustedMidTask: return "This task used up the model’s context after some steps had already run, so Rick stopped instead of repeating them. Try a shorter task, start a new chat, or switch to a model with a larger context."
         case .systemFailure(let stage, let detail): return "The local model couldn’t \(stage). \(detail) Try again or start a new conversation."
+        case .toolFailed(let tool, let detail): return "The \(tool) tool failed. \(detail)"
         case .imagesUnavailable: return "The selected model does not support image input. You can still chat and attach text files."
         case .invalidImage: return "Rick couldn’t decode an attached image. Remove it and attach it again."
         }

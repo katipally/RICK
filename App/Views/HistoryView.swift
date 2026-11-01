@@ -34,12 +34,12 @@ struct HistoryView: View {
     @State private var pendingDelete: SessionManager.SegmentSummary?
 
     var body: some View {
-        VStack(spacing: 12) {
+        VStack(spacing: RickSpacing.md) {
             Button(action: onNewChat) {
                 Label("New Chat", systemImage: "square.and.pencil")
                     .font(.rickRow)
                     .frame(maxWidth: .infinity, alignment: .leading)
-                    .padding(12)
+                    .padding(RickSpacing.md)
                     .contentShape(RoundedRectangle(cornerRadius: RickRadius.card))
             }
             .buttonStyle(.plain)
@@ -59,7 +59,7 @@ struct HistoryView: View {
         }
         .overlay(alignment: .bottom) {
             if let error = operationError ?? ui.browser?.failure ?? ui.detail?.failure {
-                Text(error).font(.rickCaption).foregroundStyle(Color.rickError).padding(8)
+                Text(error).font(.rickCaption).foregroundStyle(Color.rickError).padding(RickSpacing.sm)
             }
         }
         .rickAnimation(RickMotion.content, value: ui.selected?.id)
@@ -121,7 +121,7 @@ struct HistoryView: View {
     // MARK: - List
 
     private var searchField: some View {
-        HStack(spacing: 8) {
+        HStack(spacing: RickSpacing.sm) {
             Image(systemName: "magnifyingglass")
                 .font(.rickCaption)
                 .foregroundStyle(Color.rickTextTertiary)
@@ -136,18 +136,18 @@ struct HistoryView: View {
                         .foregroundStyle(Color.rickTextTertiary)
                         .contentShape(Circle())
                 }
-                .buttonStyle(.plain)
+                .buttonStyle(RickPressStyle())
                 .accessibilityLabel("Clear search")
             }
         }
-        .padding(.horizontal, 12)
-        .padding(.vertical, 8)
+        .padding(.horizontal, RickSpacing.md)
+        .padding(.vertical, RickSpacing.sm)
         .background(Color.rickSurface, in: .rect(cornerRadius: RickRadius.card))
     }
 
     @ViewBuilder
     private var conversationList: some View {
-        VStack(spacing: 12) {
+        VStack(spacing: RickSpacing.md) {
             searchField
             if let browser = ui.browser, browser.isLoaded {
                 if browser.entries.isEmpty {
@@ -155,7 +155,7 @@ struct HistoryView: View {
                                    title: browser.isSearching ? "No matches" : "No conversations yet")
                 } else {
                     ScrollView {
-                        LazyVStack(alignment: .leading, spacing: 10) {
+                        LazyVStack(alignment: .leading, spacing: RickSpacing.sm) {
                             ForEach(browser.entries) { entry in
                                 ConversationCard(
                                     segment: entry.summary,
@@ -173,7 +173,7 @@ struct HistoryView: View {
                                 Color.clear.frame(height: 1).onAppear { browser.loadMore() }
                             }
                         }
-                        .padding(.vertical, 12)
+                        .padding(.vertical, RickSpacing.md)
                     }
                     .scrollIndicators(.hidden)
                     .mask {
@@ -231,18 +231,18 @@ struct HistoryView: View {
 
     private func conversationDetail(_ segment: SessionManager.SegmentSummary) -> some View {
         VStack(spacing: 0) {
-            HStack(spacing: 10) {
+            HStack(spacing: RickSpacing.sm) {
                 Button {
                     ui.closeDetail()
                 } label: {
                     Image(systemName: "chevron.left")
-                        .font(.system(size: 12, weight: .semibold))
-                        .foregroundStyle(.white.opacity(0.7))
+                        .font(.rickRowEmphasis)
+                        .foregroundStyle(Color.rickTextSecondary)
                         .frame(width: 26, height: 26)
-                        .background(Circle().fill(.white.opacity(0.08)))
+                        .background(Circle().fill(Color.rickSurface))
                         .contentShape(Circle())
                 }
-                .buttonStyle(.plain)
+                .buttonStyle(RickPressStyle())
                 .pointerStyle(.link)
                 .keyboardShortcut(.cancelAction)
                 .accessibilityLabel("Back to conversations")
@@ -250,18 +250,16 @@ struct HistoryView: View {
                 VStack(alignment: .leading, spacing: 1) {
                     Text(segment.title ?? (segment.preview.isEmpty ? "Conversation" : segment.preview))
                         .font(.rickBody.weight(.medium))
-                        .foregroundStyle(.white.opacity(0.9))
+                        .foregroundStyle(Color.rickTextPrimary)
                         .lineLimit(1)
                     Text(segment.startedAt.formatted(date: .abbreviated, time: .shortened))
                         .font(.rickFootnote)
                         .monospacedDigit()
-                        .foregroundStyle(.white.opacity(0.55))
+                        .foregroundStyle(Color.rickTextTertiary)
                 }
                 Spacer()
-                // "Continue" now lives in the floating tray below the notch
-                // (see NotchTray); the context-menu action on cards remains.
             }
-            .padding(.bottom, 10)
+            .padding(.bottom, RickSpacing.sm)
 
             if let detail = ui.detail, detail.isReady {
                 if detail.items.isEmpty {
@@ -277,7 +275,7 @@ struct HistoryView: View {
                                 Color.clear.frame(height: 1).onAppear { detail.requestNewer() }
                             }
                         }
-                        .padding(.vertical, 6)
+                        .padding(.vertical, RickSpacing.xs)
                     }
                     .scrollPosition($ui.detailPosition)
                     .pagesAbove(detailKeeper, hasMore: detail.hasOlder) {
@@ -318,11 +316,11 @@ private struct ConversationCard: View {
 
     var body: some View {
         Button(action: open) {
-            HStack(spacing: 12) {
-                VStack(alignment: .leading, spacing: 3) {
+            HStack(spacing: RickSpacing.md) {
+                VStack(alignment: .leading, spacing: RickSpacing.xxs) {
                     Text(segment.title ?? (segment.preview.isEmpty ? "Conversation" : segment.preview))
                         .font(.rickBody.weight(.medium))
-                        .foregroundStyle(.white.opacity(0.85))
+                        .foregroundStyle(Color.rickTextPrimary)
                         .lineLimit(1)
                     if let snippet {
                         Text(snippet)
@@ -330,14 +328,14 @@ private struct ConversationCard: View {
                             .foregroundStyle(Color.rickTextSecondary)
                             .lineLimit(2)
                     }
-                    HStack(spacing: 6) {
+                    HStack(spacing: RickSpacing.xs) {
                         Text(segment.startedAt.formatted(date: .abbreviated, time: .shortened))
                         Text("·")
                         Text("\(segment.messageCount) messages")
                     }
                     .font(.rickFootnote)
                     .monospacedDigit()
-                    .foregroundStyle(.white.opacity(0.55))
+                    .foregroundStyle(Color.rickTextTertiary)
                 }
                 Spacer()
 
@@ -346,23 +344,23 @@ private struct ConversationCard: View {
                     HStack(spacing: 2) {
                         Button(action: rename) {
                             Image(systemName: "pencil")
-                                .font(.system(size: 11, weight: .medium))
-                                .foregroundStyle(.white.opacity(0.65))
+                                .font(.rickCaptionMedium)
+                                .foregroundStyle(Color.rickTextSecondary)
                                 .frame(width: 24, height: 24)
                                 .contentShape(Circle())
                         }
-                        .buttonStyle(.plain)
+                        .buttonStyle(RickPressStyle())
                         .pointerStyle(.link)
                         .accessibilityLabel("Rename conversation")
 
                         Button(action: delete) {
                             Image(systemName: "trash")
-                                .font(.system(size: 11, weight: .medium))
-                                .foregroundStyle(.white.opacity(0.65))
+                                .font(.rickCaptionMedium)
+                                .foregroundStyle(Color.rickTextSecondary)
                                 .frame(width: 24, height: 24)
                                 .contentShape(Circle())
                         }
-                        .buttonStyle(.plain)
+                        .buttonStyle(RickPressStyle())
                         .pointerStyle(.link)
                         .accessibilityLabel("Delete conversation")
                     }
@@ -370,16 +368,16 @@ private struct ConversationCard: View {
                 }
 
                 Image(systemName: "chevron.right")
-                    .font(.system(size: 10, weight: .semibold))
-                    .foregroundStyle(.white.opacity(0.45))
+                    .font(.rickGlyph)
+                    .foregroundStyle(Color.rickTextTertiary)
             }
-            .padding(14)
-            .contentShape(RoundedRectangle(cornerRadius: 12, style: .continuous))
+            .padding(RickSpacing.md)
+            .contentShape(RoundedRectangle(cornerRadius: RickRadius.card, style: .continuous))
         }
         .buttonStyle(.plain)
         .pointerStyle(.link)
         .background(
-            RoundedRectangle(cornerRadius: 12, style: .continuous)
+            RoundedRectangle(cornerRadius: RickRadius.card, style: .continuous)
                 .fill(isHovering ? Color.rickSurfaceHover : Color.rickSurface)
                 .strokeBorder(Color.rickStroke, lineWidth: 1)
         )

@@ -7,6 +7,12 @@ public final class RickDatabase: Sendable {
     public var reader: any DatabaseReader { writer }
     /// True for the old `Application Support/Rick` database used when copying into `~/.rick` failed. Rick does not own it.
     public let isLegacyFallback: Bool
+    /// Tasks started from the main thread inherit user-interactive priority, and launch migrations wait synchronously on the database queue, which GRDB defaults to user-initiated.
+    static var configuration: Configuration {
+        var configuration = Configuration()
+        configuration.qos = .userInteractive
+        return configuration
+    }
     private init(writer: any DatabaseWriter, keepsSettingTable: Bool = false) throws {
         self.writer = writer
         isLegacyFallback = keepsSettingTable
@@ -15,9 +21,9 @@ public final class RickDatabase: Sendable {
     /// `keepsSettingTable` leaves the legacy `setting` table in place for a database Rick does not own.
     public static func open(directory: URL, keepsSettingTable: Bool = false) throws -> RickDatabase {
         try FileManager.default.createDirectory(at: directory, withIntermediateDirectories: true)
-        return try RickDatabase(writer: DatabasePool(path: directory.appendingPathComponent(RickHome.databaseName).path), keepsSettingTable: keepsSettingTable)
+        return try RickDatabase(writer: DatabasePool(path: directory.appendingPathComponent(RickHome.databaseName).path, configuration: configuration), keepsSettingTable: keepsSettingTable)
     }
-    public static func inMemory() throws -> RickDatabase { try RickDatabase(writer: DatabaseQueue()) }
+    public static func inMemory() throws -> RickDatabase { try RickDatabase(writer: DatabaseQueue(configuration: configuration)) }
     static func migrator(keepsSettingTable: Bool) -> DatabaseMigrator {
         var migrator = DatabaseMigrator()
         migrator.registerMigration("v1_chat") { db in

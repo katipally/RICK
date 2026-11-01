@@ -27,6 +27,8 @@ final class AppDelegate: NSObject, NSApplicationDelegate, ObservableObject {
     @Published private(set) var core: RickCore?
     private var manager: NotchScreenManager?
     private var chat: ChatStore?
+    private var voice: VoiceController?
+    private var pushToTalk: PushToTalkMonitor?
     private var item: NSStatusItem?
 
     func applicationDidFinishLaunching(_ notification: Notification) {
@@ -63,10 +65,15 @@ final class AppDelegate: NSObject, NSApplicationDelegate, ObservableObject {
                 try await sessions.recoverOrphanedSegments()
                 let chat = ChatStore(core: core, sessions: sessions)
                 self.chat = chat
+                let voice = VoiceController(isBusy: { chat.phase != .idle }, send: { chat.sendDictation($0) })
+                let pushToTalk = PushToTalkMonitor(voice: voice)
+                self.voice = voice
+                self.pushToTalk = pushToTalk
+                core.onVoiceChange = { [unowned core] in pushToTalk.apply(enabled: core.voiceEnabled, key: core.voiceKey) }
+                core.onVoiceChange?()
                 let manager = NotchScreenManager()
                 self.manager = manager
-                manager.start(core: core, chat: chat)
-                manager.openChat()
+                manager.start(core: core, chat: chat, voice: voice)
             } catch {
                 let alert = NSAlert()
                 alert.messageText = "Rick couldn’t start"
@@ -90,6 +97,8 @@ final class AppDelegate: NSObject, NSApplicationDelegate, ObservableObject {
     func applicationShouldTerminate(_ sender: NSApplication) -> NSApplication.TerminateReply {
         guard let chat else { return .terminateNow }
         chat.interrupt()
+        voice?.cancel()
+        pushToTalk?.apply(enabled: false, key: .option)
         Task {
             await chat.finishPendingResponse()
             await chat.core.mcp.closeAll()

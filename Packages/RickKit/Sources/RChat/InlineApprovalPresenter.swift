@@ -18,15 +18,20 @@ public final class InlineApprovalPresenter: ApprovalPresenter {
     }
 
     public private(set) var queue: [Pending] = []
-    /// False while a high-risk request is new, so a stray double-click cannot allow it.
+    /// False while a high-risk request is new or any request has just replaced an answered one, so a stray double-click cannot allow it.
     public private(set) var isArmed = true
     public var current: Pending? { queue.first }
 
     private let armingDelay: Duration
+    private let advanceDelay: Duration
     @ObservationIgnored private var waiting: [UUID: CheckedContinuation<ApprovalDecision, Never>] = [:]
     @ObservationIgnored private var arming: Task<Void, Never>?
+    @ObservationIgnored private var answeredAt: ContinuousClock.Instant?
 
-    public init(armingDelay: Duration = .milliseconds(500)) { self.armingDelay = armingDelay }
+    public init(armingDelay: Duration = .milliseconds(500), advanceDelay: Duration = .milliseconds(350)) {
+        self.armingDelay = armingDelay
+        self.advanceDelay = advanceDelay
+    }
 
     public func present(_ request: ApprovalRequest) async -> ApprovalDecision {
         let id = UUID()
@@ -53,7 +58,7 @@ public final class InlineApprovalPresenter: ApprovalPresenter {
 
     /// Restarts the arming delay when a high-risk card actually reaches the screen, so a click that opened the notch cannot land on it.
     public func cardAppeared(_ id: UUID) {
-        if queue.first?.id == id { arm() }
+        if queue.first?.id == id, queue[0].request.risk == .high { arm() }
     }
 
     /// Denies everything waiting: Stop, a finished turn, or app quit.
@@ -62,6 +67,7 @@ public final class InlineApprovalPresenter: ApprovalPresenter {
         waiting = [:]
         queue = []
         arming?.cancel()
+        answeredAt = nil
         isArmed = true
         for continuation in drained.values { continuation.resume(returning: .deny) }
     }
@@ -70,16 +76,21 @@ public final class InlineApprovalPresenter: ApprovalPresenter {
         guard let continuation = waiting.removeValue(forKey: id) else { return }
         let wasCurrent = queue.first?.id == id
         queue.removeAll { $0.id == id }
-        if wasCurrent { arm() }
+        if wasCurrent { answeredAt = .now; arm() }
         continuation.resume(returning: decision)
     }
 
+    /// A high-risk head waits `armingDelay`. Any head that arrives or advances within `advanceDelay` of an answer waits out the rest of it,
+    /// so the second click of a double-click on the previous card cannot answer this one.
     private func arm() {
         arming?.cancel()
-        guard let head = queue.first, head.request.risk == .high else { isArmed = true; return }
+        guard let head = queue.first else { isArmed = true; return }
+        let sinceAnswer = answeredAt.map { ContinuousClock.now - $0 } ?? advanceDelay
+        let delay = head.request.risk == .high ? armingDelay : advanceDelay - sinceAnswer
+        guard delay > .zero else { isArmed = true; return }
         isArmed = false
-        arming = Task { [weak self, armingDelay] in
-            try? await Task.sleep(for: armingDelay)
+        arming = Task { [weak self] in
+            try? await Task.sleep(for: delay)
             guard !Task.isCancelled, let self, queue.first?.id == head.id else { return }
             isArmed = true
         }

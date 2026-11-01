@@ -40,6 +40,10 @@ final class RickCore {
     var mcpServers: [MCPServerConfig] { mcpFile.value }
     var configError: String? { settingsFile.error ?? mcpFile.error }
     var onSessionGapChange: ((Int) -> Void)?
+    var onVoiceChange: (() -> Void)?
+    var voiceEnabled: Bool { settingsFile.value.voiceEnabled }
+    var autoOpenOnAnswer: Bool { settingsFile.value.autoOpenOnAnswer }
+    var voiceKey: PushToTalkKey { PushToTalkKey(rawValue: settingsFile.value.voiceKey) ?? .option }
     var selectedModel: ModelSpec { ModelCatalog.requested(model: settingsFile.value.model) }
     var canChat: Bool { modelStatus.isAvailable || !models.ready.isEmpty }
 
@@ -58,6 +62,7 @@ final class RickCore {
         modelChoice = ModelSelection.choose(requested: ModelCatalog.standard, isDownloaded: models.folders.isDownloaded, availableMemory: SystemMemory.availableBytes())
         settingsFile.onChange = { [unowned self] settings in
             onSessionGapChange?(settings.sessionGapMinutes)
+            onVoiceChange?()
             if Self.modelKeys(of: settings) != modelKeys { modelSelectionChanged() }
         }
         models.onChange = { [unowned self] in modelSelectionChanged() }
@@ -131,6 +136,13 @@ final class RickCore {
         if loadedModelID == spec.id { return .loaded }
         return models.ready.contains(spec.id) ? .ready : .notDownloaded
     }
+
+    func setVoice(enabled: Bool, key: PushToTalkKey) throws {
+        try settingsFile.update { $0.voiceEnabled = enabled; $0.voiceKey = key.rawValue }
+        onVoiceChange?()
+    }
+
+    func setAutoOpenOnAnswer(_ enabled: Bool) throws { try settingsFile.update { $0.autoOpenOnAnswer = enabled } }
 
     func setSessionGap(_ minutes: Int) async throws {
         try settingsFile.update { $0.sessionGapMinutes = minutes }

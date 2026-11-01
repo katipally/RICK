@@ -35,6 +35,9 @@ private final class FakeDesktop: DesktopDriving {
     func finish() { finished = true }
 }
 
+/// Vision's first run can take longer than the 30 s a screenshot may be acted on, so tests never read the real clock.
+private let frozenNow = Date(timeIntervalSince1970: 1_800_000_000)
+
 @MainActor
 private func consent(_ approve: @escaping ComputerUseSession.Approval = { _ in true }) -> AppConsent {
     AppConsent(approveApp: approve, approveAction: approve)
@@ -43,7 +46,7 @@ private func consent(_ approve: @escaping ComputerUseSession.Approval = { _ in t
 @MainActor
 private func observedSession(driver: FakeDesktop,
                              approve: @escaping ComputerUseSession.Approval = { _ in true },
-                             now: @escaping @MainActor () -> Date = { .now }) async throws -> DesktopSession {
+                             now: @escaping @MainActor () -> Date = { frozenNow }) async throws -> DesktopSession {
     let session = DesktopSession(driver: driver, consent: consent(approve), maxPixels: .max, now: now)
     _ = try await session.execute(.init(operation: .windows))
     _ = try await session.execute(.init(operation: .observe, bundleID: "com.rick.fixture", windowID: 17))
@@ -97,7 +100,7 @@ private func observedSession(driver: FakeDesktop,
     let session = try await observedSession(driver: driver, approve: { _ in approvals += 1; return true })
     _ = try await session.execute(.init(operation: .observe, bundleID: "com.rick.fixture", windowID: 17))
     #expect(approvals == 1)
-    let denied = DesktopSession(driver: driver, consent: consent { _ in false }, maxPixels: .max)
+    let denied = DesktopSession(driver: driver, consent: consent { _ in false }, maxPixels: .max, now: { frozenNow })
     _ = try await denied.execute(.init(operation: .windows))
     do {
         _ = try await denied.execute(.init(operation: .observe, bundleID: "com.rick.fixture", windowID: 17))
@@ -154,7 +157,7 @@ private func observedSession(driver: FakeDesktop,
 
 @Test @MainActor func localPlannerBindsOnlyToItsObservedSnapshotAndRequiresObservationFirst() async throws {
     let driver = FakeDesktop()
-    let session = DesktopSession(driver: driver, consent: consent(), maxPixels: .max)
+    let session = DesktopSession(driver: driver, consent: consent(), maxPixels: .max, now: { frozenNow })
     _ = try await session.execute(.init(operation: .windows))
     let first = try session.bindDecision(.init(operation: .typeText, bundleID: "com.rick.fixture", text: "hello"), to: nil)
     #expect(first.operation == .observe)
@@ -200,7 +203,7 @@ private func observedSession(driver: FakeDesktop,
 
 @Test @MainActor func desktopFinishPreventsFurtherInput() async throws {
     let driver = FakeDesktop()
-    let session = DesktopSession(driver: driver, consent: consent(), maxPixels: .max)
+    let session = DesktopSession(driver: driver, consent: consent(), maxPixels: .max, now: { frozenNow })
     _ = try await session.execute(.init(operation: .windows))
     session.finish()
     #expect(driver.finished)
@@ -233,7 +236,7 @@ private struct FixtureDecider: DesktopDeciding {
 
 @Test @MainActor func desktopAgentStopsAtItsStepBudget() async throws {
     let driver = FakeDesktop()
-    let session = DesktopSession(driver: driver, consent: consent(), budget: ComputerBudget(calls: 100), maxPixels: .max)
+    let session = DesktopSession(driver: driver, consent: consent(), budget: ComputerBudget(calls: 100), maxPixels: .max, now: { frozenNow })
     var failed = false
     do {
         for try await _ in LocalDesktopAgent(session: session, decider: RepeatingDecider())
@@ -256,7 +259,7 @@ private let terminal = DesktopWindow(id: 29, bundleID: "com.apple.Terminal", pid
     let driver = FakeDesktop()
     driver.elements = [element("AXButton", "Delete", CGRect(x: -1100, y: 200, width: 80, height: 30))]
     let asked = Asked()
-    let session = DesktopSession(driver: driver, consent: asked.consent(), maxPixels: .max)
+    let session = DesktopSession(driver: driver, consent: asked.consent(), maxPixels: .max, now: { frozenNow })
     _ = try await session.execute(.init(operation: .windows))
     _ = try await session.execute(.init(operation: .observe, bundleID: "com.rick.fixture", windowID: 17))
     _ = try await session.execute(.init(operation: .click, bundleID: "com.rick.fixture", windowID: 17, snapshotID: session.snapshotID, x: 140, y: 115))
@@ -280,7 +283,7 @@ private let terminal = DesktopWindow(id: 29, bundleID: "com.apple.Terminal", pid
     let driver = FakeDesktop()
     driver.listed.append(terminal)
     let asked = Asked()
-    let session = DesktopSession(driver: driver, consent: asked.consent(), maxPixels: .max)
+    let session = DesktopSession(driver: driver, consent: asked.consent(), maxPixels: .max, now: { frozenNow })
     _ = try await session.execute(.init(operation: .windows))
     _ = try await session.execute(.init(operation: .observe, bundleID: "com.apple.Terminal", windowID: 29))
     _ = try await session.execute(.init(operation: .typeText, bundleID: "com.apple.Terminal", windowID: 29, snapshotID: session.snapshotID, text: "rm -rf ~/Documents\n"))
@@ -293,7 +296,7 @@ private let terminal = DesktopWindow(id: 29, bundleID: "com.apple.Terminal", pid
 @Test @MainActor func oneBudgetCoversBothTools() async throws {
     let budget = ComputerBudget(calls: 2)
     let fixture = FakeDesktop()
-    let session = DesktopSession(driver: fixture, consent: consent(), budget: budget, maxPixels: .max)
+    let session = DesktopSession(driver: fixture, consent: consent(), budget: budget, maxPixels: .max, now: { frozenNow })
     _ = try await session.execute(.init(operation: .windows))
     try budget.spend()
     do { _ = try await session.execute(.init(operation: .windows)); Issue.record("The shared budget is spent") }
@@ -304,7 +307,7 @@ private let terminal = DesktopWindow(id: 29, bundleID: "com.apple.Terminal", pid
 
 @Test @MainActor func theLastAdmittedComputerCallCanFinish() async throws {
     let driver = FakeDesktop()
-    let session = DesktopSession(driver: driver, consent: consent(), budget: ComputerBudget(calls: 1), maxPixels: .max)
+    let session = DesktopSession(driver: driver, consent: consent(), budget: ComputerBudget(calls: 1), maxPixels: .max, now: { frozenNow })
     _ = try await session.execute(.init(operation: .windows))
     #expect(!session.canContinue)
     do { _ = try await session.execute(.init(operation: .windows)); Issue.record("Expected spent call budget") }
@@ -531,7 +534,7 @@ private final class ScriptedDecider: DesktopDeciding, @unchecked Sendable {
 @MainActor
 private func agentAnswer(_ decider: ScriptedDecider) async throws -> (String, FakeDesktop) {
     let driver = FakeDesktop()
-    let session = DesktopSession(driver: driver, consent: consent(), maxPixels: .max)
+    let session = DesktopSession(driver: driver, consent: consent(), maxPixels: .max, now: { frozenNow })
     var answer = ""
     for try await event in LocalDesktopAgent(session: session, decider: decider).stream(ModelRequest(messages: [.user("Click it")])) {
         if case .textSnapshot(let text) = event { answer = text }
@@ -572,7 +575,7 @@ private let clickFixture = DesktopDecision.action(.init(operation: .click, bundl
 
 @Test @MainActor func visualReceiptRequiresIndependentReviewAndIsInvalidatedByNewOperations() async throws {
     let driver = FakeDesktop()
-    let session = DesktopSession(driver: driver, consent: consent(), maxPixels: .max)
+    let session = DesktopSession(driver: driver, consent: consent(), maxPixels: .max, now: { frozenNow })
     let decider = ScriptedDecider([observeFixture, clickFixture, .reply("Done")],
         verdicts: [CompletionVerdict(satisfied: true, evidence: "The requested blue control is visible.")])
     for try await _ in LocalDesktopAgent(session: session, decider: decider).stream(ModelRequest(messages: [.user("Click the blue control")])) {}

@@ -32,9 +32,13 @@ final class NotchScreenManager {
     /// The panel is "sticky, but dismissable" (click outside or Esc closes it).
     /// This dwell is just the safety net for "the user walked away entirely".
     private static let outsideGrace: TimeInterval = 10
+    /// A notch Rick opened on its own and nobody touched leaves sooner, once the reply is over.
+    private static let autoCollapseGrace: TimeInterval = 5
 
     private var core: RickCore?
     private var chat: ChatStore?
+    private var voice: VoiceController?
+    private var autoOpen = NotchAutoOpen()
 
     /// Lock-free-enough throttle usable from the monitor callback thread.
     private final class PointerThrottle: @unchecked Sendable {
@@ -63,9 +67,11 @@ final class NotchScreenManager {
         "com.apple.universalaccessauthwarn",  // "control this computer" accessibility prompt
     ]
 
-    func start(core: RickCore, chat: ChatStore) {
+    func start(core: RickCore, chat: ChatStore, voice: VoiceController) {
         self.core = core
         self.chat = chat
+        self.voice = voice
+        chat.onOpenRequest = { [weak self] run in self?.requestOpen(run: run) }
         rebuild()
 
         screenObserver = NotificationCenter.default.addObserver(
@@ -140,6 +146,25 @@ final class NotchScreenManager {
         }) {
             mouseMonitors.append(clicks)
         }
+        // Clicking or scrolling inside a panel Rick opened makes it the user's: it takes the keyboard and stays.
+        // Local monitors run on the main thread before the click is delivered, so the first click already lands in a key window.
+        if let touches = NSEvent.addLocalMonitorForEvents(matching: [.leftMouseDown, .rightMouseDown, .scrollWheel], handler: { @Sendable [weak self] event in
+            let window = event.window
+            MainActor.assumeIsolated { self?.panelTouched(window) }
+            return event
+        }) {
+            mouseMonitors.append(touches)
+        }
+    }
+
+    private func panelTouched(_ window: NSWindow?) {
+        guard let panel = panels.values.first(where: { $0.window === window }), panel.vm.isAutoOpened else { return }
+        engage(panel)
+    }
+
+    private func engage(_ panel: Panel) {
+        panel.vm.engage()
+        panel.window.keyboardCaptureAllowed = true
     }
 
     /// A click outside every open panel's zone dismisses it now (respecting the
@@ -176,7 +201,8 @@ final class NotchScreenManager {
             removeMouseMonitors()
         }
         for panel in panels.values {
-            panel.window.keyboardCaptureAllowed = panel.vm.state == .open
+            panel.window.keyboardCaptureAllowed = panel.vm.state == .open && !panel.vm.isAutoOpened
+            panel.vm.otherPanelOpen = panels.values.contains { $0.vm !== panel.vm && $0.vm.state == .open }
         }
     }
 
@@ -186,6 +212,17 @@ final class NotchScreenManager {
 
     func openSettings() {
         preferredPanel?.vm.open(on: .settings)
+    }
+
+    /// Opens the notch under the pointer for an answer, without activating Rick or taking the keyboard.
+    private func requestOpen(run: Int) {
+        guard let panel = preferredPanel else { return }
+        let listening = voice.map { $0.isActive && $0.displayID == panel.vm.displayID } ?? false
+        guard autoOpen.shouldOpen(run: run, isOpen: panel.vm.state == .open, enabled: core?.autoOpenOnAnswer ?? false,
+                                  isCompactHandle: panel.vm.isCompactResting, isListening: listening) else { return }
+        panel.vm.open(on: .home, automatic: true)
+        // Starts the close watch; the pointer may never move.
+        pointerMoved()
     }
 
     func stop() {
@@ -242,7 +279,11 @@ final class NotchScreenManager {
             panel.window.orderOut(nil)
             panels.removeValue(forKey: id)
             outsideSince.removeValue(forKey: id)
+            // Dictation shown only on the display that went away would otherwise keep the microphone on unseen.
+            if voice?.displayID == id { voice?.cancel() }
         }
+        // A panel that went away may have been the only open one, and a new display needs to know about one that is.
+        updateMouseMonitors()
         updateVisibilityMonitoring()
         refreshNotchVisibility()
     }
@@ -255,7 +296,7 @@ final class NotchScreenManager {
             backing: .buffered,
             defer: false
         )
-        let root = NotchView(vm: vm, core: core, chat: chat)
+        let root = NotchView(vm: vm, core: core, chat: chat, voice: voice)
         let hosting = NotchHostingView(rootView: root)
         // The view model owns the window frame; SwiftUI min/max sizes would clamp setFrame to the previous render.
         hosting.sizingOptions = []
@@ -265,6 +306,7 @@ final class NotchScreenManager {
             self?.updateMouseMonitors()
             self?.refreshNotchVisibility()
             if vm?.state == .open { self?.core?.prewarmModel() }
+            else if let self, let vm { autoOpen.noteClosed(run: chat?.runID ?? 0, bySend: vm.closedBySend) }
         }
         return Panel(window: window, vm: vm)
     }
@@ -340,6 +382,9 @@ final class NotchScreenManager {
 
         for (id, panel) in panels where panel.vm.state == .open {
             let zone = closeZone(panel.vm)
+            if panel.vm.isAutoOpened, panel.vm.visibleRect(open: true).union(panel.vm.trayRect(open: true)).contains(pointer) {
+                engage(panel)
+            }
             if zone.contains(pointer) {
                 outsideSince[id] = nil
                 lastPointer[id] = pointer
@@ -360,10 +405,12 @@ final class NotchScreenManager {
             let since = outsideSince[id] ?? now
             outsideSince[id] = since
 
-            if now.timeIntervalSince(since) >= Self.outsideGrace, canAutoClose(panel) {
+            if now.timeIntervalSince(since) >= (panel.vm.isAutoOpened ? Self.autoCollapseGrace : Self.outsideGrace), canAutoClose(panel) {
                 outsideSince[id] = nil
                 panel.vm.close()
             } else {
+                // The reply, an approval or a draft still holds it, so the grace starts when they let go.
+                if panel.vm.isAutoOpened, !canAutoClose(panel) { outsideSince[id] = nil }
                 // Dwell not yet elapsed, or a guard is holding it open; the
                 // pointer may now be stationary, so re-check on a timer.
                 awaitingClose = true
@@ -420,7 +467,10 @@ final class NotchScreenManager {
     /// mouse button (drag / text selection in progress).
     private func canAutoClose(_ panel: Panel, allowPressedButton: Bool = false) -> Bool {
         guard panel.vm.canAutoClose else { return false }
-        if chat?.phase == .responding || core?.approvals.current != nil { return false }
+        guard NotchAutoOpen.mayCollapse(isAutoOpened: panel.vm.isAutoOpened, isResponding: chat?.phase == .responding,
+                                        approvalPending: core?.approvals.current != nil,
+                                        pointerInside: closeZone(panel.vm).contains(NSEvent.mouseLocation),
+                                        hasDraft: chat?.hasDraft == true) else { return false }
         // The pressed-button guard protects the HOVER path from closing mid-drag
         // or mid-text-selection. A deliberate click-away is itself a press, so
         // that path opts out — else it could never close (the bug: only the

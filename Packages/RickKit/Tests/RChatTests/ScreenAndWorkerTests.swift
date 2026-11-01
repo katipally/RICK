@@ -124,3 +124,30 @@ private struct WorkerModel: ChatModel {
     #expect(parent.withLock { $0 } == 4)
     #expect(child.withLock { $0 } == 2)
 }
+
+private func window(_ id: Int, pid: pid_t, layer: Int = 0, width: Double = 800, height: Double = 600) -> ScreenWindow {
+    ScreenWindow(id: id, pid: pid, layer: layer, width: width, height: height)
+}
+
+@Test func screenTargetPrefersTheFrontAppAndItsFrontWindow() {
+    let windows = [window(1, pid: 10), window(2, pid: 20), window(3, pid: 20)]
+    #expect(ScreenTarget.pick(windows, frontToBack: [3, 1, 2], preferring: [20, 10], excluding: []) == window(3, pid: 20))
+    #expect(ScreenTarget.pick(windows, frontToBack: [3, 1, 2], preferring: [10, 20], excluding: []) == window(1, pid: 10))
+}
+
+@Test func screenTargetSkipsAWindowlessFrontAppForTheNextPreferredThenAnyApp() {
+    let windows = [window(1, pid: 30)]
+    #expect(ScreenTarget.pick(windows, frontToBack: [1], preferring: [10, 30], excluding: []) == window(1, pid: 30))
+    #expect(ScreenTarget.pick(windows, frontToBack: [1], preferring: [10], excluding: []) == window(1, pid: 30), "falls back to the front-most window of any app")
+}
+
+@Test func screenTargetNeverPicksExcludedAppsOrNonDocumentWindows() {
+    let windows = [window(1, pid: 99), window(2, pid: 10, layer: 25), window(3, pid: 10, width: 30), window(4, pid: 10, height: 40)]
+    #expect(ScreenTarget.pick(windows, frontToBack: [1, 2, 3, 4], preferring: [99], excluding: [99]) == nil)
+    #expect(ScreenTarget.pick([], frontToBack: [], preferring: [10], excluding: []) == nil)
+}
+
+@Test func screenTargetRanksWindowsMissingFromTheOrderLast() {
+    let windows = [window(1, pid: 10), window(2, pid: 10)]
+    #expect(ScreenTarget.pick(windows, frontToBack: [2], preferring: [10], excluding: []) == window(2, pid: 10))
+}

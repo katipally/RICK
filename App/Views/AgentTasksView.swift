@@ -8,21 +8,22 @@ struct AgentTasksView: View {
     @State private var records: [AgentTaskCheckpoint] = []
     @State private var error: String?
     @State private var expanded: Set<String> = []
+    @Environment(\.rickContentHidden) private var hidden
 
     var body: some View {
-        VStack(alignment: .leading, spacing: 12) {
+        VStack(alignment: .leading, spacing: RickSpacing.md) {
             RickSectionHeader(title: "Agent tasks", actionTitle: "Refresh") { Task { await refresh() } }
             Text("Saved goals and progress stay here after restart. Resume starts a fresh worker that checks the current app before sending input.")
                 .font(.rickFootnote).foregroundStyle(Color.rickTextSecondary)
             if let error { Text(error).font(.rickCaption).foregroundStyle(Color.rickError) }
             if records.isEmpty {
-                Text("No saved agent tasks yet.").font(.rickCaption).foregroundStyle(Color.rickTextTertiary)
+                RickEmptyState(symbol: "checklist", title: "No saved agent tasks yet", message: "Goals and progress Rick saves while it works show up here.")
             }
             ForEach(records) { record in
                 DisclosureGroup(isExpanded: Binding(get: { expanded.contains(record.id) }, set: { value in
                     if value { expanded.insert(record.id) } else { expanded.remove(record.id) }
                 })) {
-                    VStack(alignment: .leading, spacing: 8) {
+                    VStack(alignment: .leading, spacing: RickSpacing.sm) {
                         Text(record.goal).font(.rickBody).textSelection(.enabled)
                         Text(record.progress).font(.rickCaption).foregroundStyle(Color.rickTextSecondary).textSelection(.enabled)
                         if let review = record.verification {
@@ -38,16 +39,16 @@ struct AgentTasksView: View {
                             Button("Resume with fresh observation") { onResume(record) }.disabled(!canResume)
                             if !canResume { Text("Finish the current response and clear the draft and attachments to resume.").font(.rickFootnote).foregroundStyle(Color.rickTextTertiary) }
                         }
-                    }.padding(.top, 8)
+                    }.padding(.top, RickSpacing.sm)
                 } label: {
-                    VStack(alignment: .leading, spacing: 4) {
+                    VStack(alignment: .leading, spacing: RickSpacing.xxs) {
                         Text(record.goal).font(.rickRow).lineLimit(2)
                         Text(label(record.status)).font(.rickCaption).foregroundStyle(record.status == .completed ? Color.rickSuccess : Color.rickTextSecondary)
                     }
-                }.padding(12).background(Color.rickSurface, in: .rect(cornerRadius: 12))
+                }.rickCard()
             }
-        }.task {
-            while !Task.isCancelled {
+        }.task(id: hidden) {
+            while !hidden, !Task.isCancelled {
                 await refresh()
                 do { try await Task.sleep(for: .seconds(3)) } catch { return }
             }

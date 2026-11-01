@@ -1,6 +1,5 @@
 import AppKit
 import RChat
-import MarkdownUI
 import RStore
 import SwiftUI
 
@@ -12,6 +11,16 @@ final class HomeUIState {
     /// Panel height added while browsing earlier messages; zero when following the latest.
     var historyExtra: CGFloat = 0
     func followLatest() { scrolledUp = false; historyExtra = 0 }
+}
+
+/// Where the latest reply starts in the transcript. Everything before it, the newest user message included,
+/// stays in the scroll view above the reply, so the reply fills the view at the latest and scrolling up shows the full history.
+enum LatestReply {
+    /// A user message with no reply and nothing running (a failed or restored turn) stays visible: there is nothing else to show.
+    static func start(in messages: [DisplayMessage], working: Bool) -> Int {
+        guard let user = messages.lastIndex(where: { $0.role == .user }) else { return 0 }
+        return user + 1 == messages.count && !working ? user : user + 1
+    }
 }
 
 struct HomeView: View {
@@ -31,17 +40,23 @@ struct HomeView: View {
     @State private var userIsScrolling = false
     @State private var isAtBottom = true
     @State private var position = ScrollPosition(edge: .top)
-    @State private var approvalDetailHeight: CGFloat = 120
     @State private var accessoriesHeight: CGFloat = 0
     @State private var aboveHeight: CGFloat = 0
+    @State private var reportTask: Task<Void, Never>?
 
     /// Comfortable body height for the greeting (no conversation yet).
     private let greetingBaseHeight: CGFloat = 190
 
+    /// Delivered after the layout passes of this turn, so the panel follows the settled height instead of a pass whose
+    /// block margins are not resolved yet (a dip and a rebound within 2 ms on every snapshot of a list or code block).
     private func reportBodyHeight() {
-        guard currentTurnHeight > 0 || chat.messages.isEmpty else { return }
-        let content = chat.messages.isEmpty ? greetingBaseHeight : max(100, currentTurnHeight)
-        onBodyHeightChange(content + accessoriesHeight + 16)
+        reportTask?.cancel()
+        reportTask = Task {
+            await Task.yield()
+            guard !Task.isCancelled, currentTurnHeight > 0 || chat.messages.isEmpty else { return }
+            let content = chat.messages.isEmpty ? greetingBaseHeight : currentTurnHeight
+            onBodyHeightChange(content + accessoriesHeight + 16)
+        }
     }
 
     var body: some View {
@@ -62,10 +77,10 @@ struct HomeView: View {
         } isTargeted: { isDropTargeted = $0 }
         .overlay {
             if isDropTargeted {
-                RoundedRectangle(cornerRadius: 16, style: .continuous)
-                    .strokeBorder(.white.opacity(0.4), style: StrokeStyle(lineWidth: 2, dash: [6]))
-                    .padding(6)
-                    .overlay(Text("Drop to attach").font(.rickRow).foregroundStyle(.white.opacity(0.6)))
+                RoundedRectangle(cornerRadius: RickRadius.card, style: .continuous)
+                    .strokeBorder(Color.rickTextTertiary, style: StrokeStyle(lineWidth: 2, dash: [6]))
+                    .padding(RickSpacing.xs)
+                    .overlay(Text("Drop to attach").font(.rickRow).foregroundStyle(Color.rickTextSecondary))
                     .transition(.opacity)
             }
         }
@@ -74,16 +89,14 @@ struct HomeView: View {
         .transaction { if $0.animation != RickMotion.micro { $0.animation = nil } }
     }
 
-    /// Older turns stay above a viewport-sized current exchange. The trailing
-    /// space lets even a short question/answer align at the top without history
+    /// Earlier turns, and the newest user message, stay above a viewport-sized latest reply. The trailing
+    /// space lets even a short answer align at the top without history
     /// sliding back into view when the response finishes. While the view sits at
     /// the bottom, growth keeps it there; scrolling up pauses that.
     private var transcript: some View {
-        // The latest user message anchors the current turn; the answer grows below it.
         let messages = chat.messages
-        let turnStart = messages.lastIndex(where: { $0.role == .user })
-        let lastUserID = turnStart.map { messages[$0].id }
-        let split = turnStart ?? 0
+        let lastUserID = messages.last(where: { $0.role == .user })?.id
+        let split = LatestReply.start(in: messages, working: chat.foregroundStatus != nil)
         return ScrollView {
             VStack(alignment: .leading, spacing: 0) {
                 if messages.isEmpty {
@@ -93,15 +106,16 @@ struct HomeView: View {
                         .measuringAbove(report: reportAbove)
                 } else {
                     if split > 0 {
-                        VStack(alignment: .leading, spacing: 14) {
+                        VStack(alignment: .leading, spacing: RickSpacing.md) {
                             messageRows(messages[..<split])
                         }
-                        .padding(.bottom, 14)
+                        .padding(.bottom, RickSpacing.md)
                     }
                     ZStack(alignment: .topLeading) {
                         Color.clear.containerRelativeFrame(.vertical) { length, _ in max(0, length - 14) }
-                        VStack(alignment: .leading, spacing: 14) {
+                        VStack(alignment: .leading, spacing: RickSpacing.md) {
                             messageRows(messages[split...])
+                            if split == messages.count, chat.foregroundStatus != nil { StatusSpace() }
                         }
                         .fixedSize(horizontal: false, vertical: true)
                         // Measure the exchange BEFORE adding trailing space. History
@@ -155,10 +169,6 @@ struct HomeView: View {
         .onChange(of: isResizing) { _, resizing in
             if !resizing { settleHistory() }
         }
-        // Coarse steps: the card height only changes when the viewport moves a whole step, not on every frame of the panel spring.
-        .onScrollGeometryChange(for: CGFloat.self) { max(72, ($0.containerSize.height * 0.4 / 16).rounded() * 16) } action: { _, height in
-            approvalDetailHeight = height
-        }
         .onScrollGeometryChange(for: Bool.self) { geo in
             let bottom = geo.contentOffset.y + geo.containerSize.height
             return bottom >= geo.contentSize.height - 20
@@ -173,18 +183,6 @@ struct HomeView: View {
             ui.followLatest()
             position.scrollTo(edge: .bottom)
         }
-        .onChange(of: chat.core.approvals.current?.id) { _, id in
-            guard id != nil else { return }
-            ui.followLatest()
-            position.scrollTo(edge: .bottom)
-        }
-        // A request that arrived while another tab was showing, or that the tray pill asked for.
-        .task {
-            guard chat.core.approvals.current != nil else { return }
-            await Task.yield()
-            ui.followLatest()
-            position.scrollTo(edge: .bottom)
-        }
     }
 
     @ViewBuilder
@@ -194,9 +192,7 @@ struct HomeView: View {
             MessageRow(message: message,
                        onRetry: (message.role == .assistant && chat.canRetry
                                  && message.id == latestID)
-                           ? { chat.retryLast() } : nil,
-                       approvals: message.id == latestID ? chat.core.approvals : nil,
-                       approvalDetailHeight: approvalDetailHeight)
+                           ? { chat.retryLast() } : nil)
                 .fixedSize(horizontal: false, vertical: true)
                 .id(message.id)
         }
@@ -228,7 +224,7 @@ struct HomeView: View {
     @ViewBuilder
     private var accessories: some View {
         let hasContent = chat.errorText != nil || chat.contextNotice != nil || !chat.attachments.isEmpty
-        VStack(spacing: 8) {
+        VStack(spacing: RickSpacing.sm) {
             if let notice = chat.contextNotice {
                 Label(notice, systemImage: "info.circle")
                     .font(.rickFootnote).foregroundStyle(Color.rickTextSecondary)
@@ -240,18 +236,17 @@ struct HomeView: View {
             }
             if !chat.attachments.isEmpty {
                 ScrollView(.horizontal, showsIndicators: false) {
-                    HStack(spacing: 6) {
+                    HStack(spacing: RickSpacing.xs) {
                         ForEach(chat.attachments) { attachment in
                             AttachmentChip(attachment: attachment) { chat.removeAttachment(attachment.id) }
-                                .transition(.opacity.combined(with: .scale(scale: 0.9)))
                         }
                     }
                 }
             }
         }
-        .padding(.top, hasContent ? 8 : 0)
+        .padding(.top, hasContent ? RickSpacing.sm : 0)
         .rickAnimation(RickMotion.content, value: chat.errorText)
-        .rickAnimation(RickMotion.content, value: chat.attachments)
+        .rickAnimation(.budOut, value: chat.attachments)
         .onGeometryChange(for: CGFloat.self) { $0.size.height } action: { height in
             accessoriesHeight = height
             reportBodyHeight()
@@ -260,7 +255,7 @@ struct HomeView: View {
 
     /// The single error surface: message + dismiss, and Retry when the newest reply failed, above the composer.
     private func errorBanner(_ error: String) -> some View {
-        HStack(spacing: 8) {
+        HStack(spacing: RickSpacing.sm) {
             Label(error, systemImage: "exclamationmark.triangle.fill")
                 .symbolRenderingMode(.hierarchical)
                 .font(.rickCaption)
@@ -269,23 +264,23 @@ struct HomeView: View {
                 .frame(maxWidth: .infinity, alignment: .leading)
             if chat.canRetry && chat.newestReplyFailed {
                 Button("Retry") { chat.retryLast() }
-                    .buttonStyle(.plain)
+                    .buttonStyle(RickPressStyle())
                     .font(.rickCaption.weight(.semibold))
-                    .foregroundStyle(.white.opacity(0.85))
+                    .foregroundStyle(Color.rickTextPrimary)
             }
             Button { chat.errorText = nil } label: {
                 Image(systemName: "xmark")
-                    .font(.system(size: 9, weight: .bold))
-                    .foregroundStyle(.white.opacity(0.55))
+                    .font(.rickFootnote.weight(.bold))
+                    .foregroundStyle(Color.rickTextTertiary)
                     .frame(width: 20, height: 20)
                     .contentShape(Circle())
             }
-            .buttonStyle(.plain)
+            .buttonStyle(RickPressStyle())
             .accessibilityLabel("Dismiss error")
         }
-        .padding(.horizontal, 12)
-        .padding(.vertical, 8)
-        .background(RoundedRectangle(cornerRadius: 10, style: .continuous).fill(Color.rickError.opacity(0.12)))
+        .padding(.horizontal, RickSpacing.md)
+        .padding(.vertical, RickSpacing.sm)
+        .background(RoundedRectangle(cornerRadius: RickRadius.inset, style: .continuous).fill(Color.rickError.opacity(0.12)))
     }
 }
 
@@ -304,10 +299,10 @@ private struct GreetingView: View {
     }
 
     var body: some View {
-        VStack(spacing: 10) {
+        VStack(spacing: RickSpacing.sm) {
             Spacer()
             Text(greeting)
-                .font(.system(size: 26, weight: .medium))
+                .font(.rickGreeting)
                 .foregroundStyle(.white)
             TimelineView(.everyMinute) { context in
                 Text(context.date.formatted(.dateTime.weekday(.wide).month(.abbreviated).day().hour().minute()))
@@ -329,9 +324,6 @@ struct MessageRow: View {
     let message: DisplayMessage
     /// "Try again" — re-sends the exchange; only set on Home's last assistant row.
     var onRetry: (() -> Void)? = nil
-    /// Set on the live row only: the queue whose first request waits at the end of the reply.
-    var approvals: InlineApprovalPresenter? = nil
-    var approvalDetailHeight: CGFloat = 120
 
     /// Reasoning timing, measured live from this row's stream (nil for restored
     /// history, where the elapsed time can't be reconstructed).
@@ -343,22 +335,10 @@ struct MessageRow: View {
         NSPasteboard.general.setString(message.text, forType: .string)
     }
 
-    /// Streaming with nothing on screen, or only finished steps, means the model is still working.
-    private var showsThinkingDots: Bool {
-        guard message.isStreaming else { return false }
-        guard case .tool(let step) = message.reply.parts.last else { return message.reply.parts.isEmpty }
-        return step.status != .running
-    }
-
-    @ViewBuilder private var approvalCard: some View {
-        if message.isStreaming, let approvals, let pending = approvals.current {
-            ApprovalCard(request: pending.request, total: approvals.queue.count, isArmed: approvals.isArmed,
-                         detailHeight: approvalDetailHeight) { decision in
-                withAnimation(RickMotion.micro) { approvals.decide(decision, for: pending.id) }
-            }
-            .id(pending.id)
-            .onAppear { approvals.cardAppeared(pending.id) }
-            .transition(.opacity)
+    /// Parts on screen: text, and steps that have finished. A running step belongs to the pill.
+    private var shownParts: Int {
+        message.reply.parts.count { part in
+            if case .tool(let step) = part { step.status != .running } else { true }
         }
     }
 
@@ -377,9 +357,9 @@ struct MessageRow: View {
         case .user:
             HStack {
                 Spacer(minLength: 40)
-                VStack(alignment: .trailing, spacing: 4) {
+                VStack(alignment: .trailing, spacing: RickSpacing.xxs) {
                     if !message.images.isEmpty {
-                        HStack(spacing: 4) {
+                        HStack(spacing: RickSpacing.xxs) {
                             ForEach(Array(message.images.enumerated()), id: \.offset) { index, image in
                                 ImageThumbnail(image: image, cacheKey: "\(message.id)#\(index)", size: 44)
                             }
@@ -388,11 +368,11 @@ struct MessageRow: View {
                     if !message.text.isEmpty {
                         Text(message.text)
                             .font(.rickBody)
-                            .foregroundStyle(.white.opacity(0.85))
-                            .padding(.horizontal, 12)
-                            .padding(.vertical, 8)
+                            .foregroundStyle(Color.rickTextPrimary)
+                            .padding(.horizontal, RickSpacing.md)
+                            .padding(.vertical, RickSpacing.sm)
                             .background(
-                                RoundedRectangle(cornerRadius: 14, style: .continuous)
+                                RoundedRectangle(cornerRadius: RickRadius.card, style: .continuous)
                                     .fill(Color.rickSurfaceActive)
                                     .strokeBorder(Color.rickStroke, lineWidth: 1)
                             )
@@ -403,17 +383,16 @@ struct MessageRow: View {
                 }
             }
         default:
-            VStack(alignment: .leading, spacing: 6) {
+            VStack(alignment: .leading, spacing: RickSpacing.xs) {
                 if !message.thinking.isEmpty {
                     ThinkingDisclosure(text: message.thinking, duration: thinkingDuration, isStreaming: message.isStreaming && message.text.isEmpty)
                 }
                 // Parts only ever append, so position is a stable identity: a text
                 // segment keeps its Markdown view from the first token to restore.
-                ForEach(Array(message.reply.parts.enumerated()), id: \.offset) { _, part in
+                ForEach(Array(message.reply.parts.enumerated()), id: \.offset) { index, part in
                     switch part {
                     case .text(let text):
-                        Markdown(text)
-                            .markdownTheme(.rick)
+                        FadingMarkdown(text: text, streaming: message.isStreaming && index == message.reply.parts.count - 1)
                             .textSelection(.enabled)
                             .contextMenu {
                                 Button("Copy", action: copyText)
@@ -422,14 +401,16 @@ struct MessageRow: View {
                                 }
                             }
                     case .tool(let step):
-                        ToolStepRow(step: step)
+                        // A running step is the pill's to show; it joins the list once it has finished.
+                        if step.status != .running { ToolStepRow(step: step) }
                     }
                 }
-                approvalCard
-                if showsThinkingDots { ThinkingDots() }
+                if message.isStreaming, message.thinking.isEmpty, shownParts == 0 { StatusSpace() }
                 footer
             }
             .frame(maxWidth: .infinity, alignment: .leading)
+            // Explicit, since the transcript's transaction drops inherited animation. A tool row reveals.
+            .rickAnimation(.reveal, value: shownParts)
             .onAppear {
                 if !message.thinking.isEmpty, thinkingStartedAt == nil { thinkingStartedAt = Date() }
             }
@@ -443,6 +424,11 @@ struct MessageRow: View {
             }
         }
     }
+}
+
+/// One status line of blank space, so a reply with nothing to show yet still gives the panel a short body instead of none.
+private struct StatusSpace: View {
+    var body: some View { Text(" ").font(.rickCaption.weight(.medium)).hidden() }
 }
 
 /// Decoded thumbnails, so scrolling and streaming never decode an image in `body`.
@@ -491,13 +477,13 @@ private struct ImageThumbnail: View {
                     .resizable()
                     .aspectRatio(contentMode: .fill)
                     .frame(width: size, height: size)
-                    .clipShape(RoundedRectangle(cornerRadius: 6, style: .continuous))
+                    .clipShape(RoundedRectangle(cornerRadius: RickRadius.chip, style: .continuous))
             } else {
                 Image(systemName: "photo")
                     .font(.rickFootnote)
-                    .foregroundStyle(.white.opacity(0.55))
+                    .foregroundStyle(Color.rickTextTertiary)
                     .frame(width: size, height: size)
-                    .background(RoundedRectangle(cornerRadius: 6, style: .continuous).fill(.white.opacity(0.08)))
+                    .background(RoundedRectangle(cornerRadius: RickRadius.chip, style: .continuous).fill(Color.rickSurface))
             }
         }
         .task(id: key) { loaded = await ThumbnailCache.thumbnail(image, key: key, pixels: size * displayScale, store: store) }
@@ -508,10 +494,12 @@ private struct ImageThumbnail: View {
 private struct ToolStepRow: View {
     let step: ToolStep
     @State private var expanded = false
+    @Environment(\.accessibilityReduceMotion) private var reduceMotion
+    @Environment(\.rickContentHidden) private var hidden
 
     private var symbol: String {
         switch step.status {
-        case .running: ""
+        case .running: "progress.indicator"
         case .done: "checkmark.circle"
         case .failed: "xmark.circle"
         case .denied: "hand.raised"
@@ -528,16 +516,14 @@ private struct ToolStepRow: View {
     }
 
     var body: some View {
-        VStack(alignment: .leading, spacing: 3) {
-            Button {
-                withAnimation(RickMotion.micro) { expanded.toggle() }
-            } label: {
-                HStack(spacing: 6) {
-                    if step.status == .running {
-                        ProgressView().controlSize(.mini)
-                    } else {
-                        Image(systemName: symbol).foregroundStyle(tint)
-                    }
+        VStack(alignment: .leading, spacing: RickSpacing.xxs) {
+            Button { expanded.toggle() } label: {
+                HStack(spacing: RickSpacing.xs) {
+                    Image(systemName: symbol)
+                        .foregroundStyle(tint)
+                        .contentTransition(.symbolEffect(.replace))
+                        .symbolEffect(.variableColor.iterative, isActive: step.status == .running && !reduceMotion && !hidden)
+                        .rickAnimation(.snap, value: symbol)
                     Text(step.name).font(.rickCaption.weight(.medium)).lineLimit(1)
                     Text(step.argument)
                         .foregroundStyle(Color.rickTextTertiary)
@@ -571,6 +557,8 @@ private struct ToolStepRow: View {
                 .frame(maxWidth: .infinity, alignment: .leading)
             }
         }
+        .rickAnimation(.morph, value: expanded)
+        .transition(reduceMotion ? .opacity : .opacity.combined(with: .offset(y: -RickSpacing.xs)))
     }
 }
 
@@ -586,7 +574,7 @@ private struct ReplyNote: View {
     }
 
     var body: some View {
-        HStack(alignment: .firstTextBaseline, spacing: 8) {
+        HStack(alignment: .firstTextBaseline, spacing: RickSpacing.sm) {
             Label(text, systemImage: symbol)
                 .symbolRenderingMode(.hierarchical)
                 .font(.rickFootnote)
@@ -594,7 +582,7 @@ private struct ReplyNote: View {
                 .frame(maxWidth: .infinity, alignment: .leading)
             if let onRetry {
                 Button("Retry", action: onRetry)
-                    .buttonStyle(.plain)
+                    .buttonStyle(RickPressStyle())
                     .font(.rickFootnote.weight(.semibold))
                     .foregroundStyle(Color.rickTextSecondary)
             }
@@ -603,12 +591,13 @@ private struct ReplyNote: View {
     }
 }
 
-private struct AttachmentChip: View {
+struct AttachmentChip: View {
     let attachment: Attachment
     let onRemove: () -> Void
+    @Environment(\.accessibilityReduceMotion) private var reduceMotion
 
     var body: some View {
-        HStack(spacing: 5) {
+        HStack(spacing: RickSpacing.xxs) {
             if let image = attachment.image {
                 ImageThumbnail(image: image, cacheKey: attachment.id, size: 22)
             } else {
@@ -625,14 +614,16 @@ private struct AttachmentChip: View {
                     .frame(width: 20, height: 20)
                     .contentShape(Circle())
             }
-            .buttonStyle(.plain)
+            .buttonStyle(RickPressStyle())
             .accessibilityLabel("Remove \(attachment.filename)")
         }
-        .foregroundStyle(.white.opacity(0.7))
-        .padding(.leading, 8)
+        .foregroundStyle(Color.rickTextSecondary)
+        .padding(.leading, RickSpacing.sm)
         .padding(.trailing, 2)
-        .padding(.vertical, 4)
-        .background(Capsule().fill(.white.opacity(0.1)))
+        .padding(.vertical, RickSpacing.xxs)
+        .background(Capsule().fill(Color.rickSurface))
+        .transition(reduceMotion ? .opacity : .asymmetric(
+            insertion: .scale(scale: 0.5).combined(with: .offset(y: RickSpacing.sm)).combined(with: .opacity), removal: .opacity))
     }
 }
 
@@ -657,21 +648,21 @@ private struct ThinkingDisclosure: View {
             ScrollView {
                 Text(text)
                     .font(.rickCaption)
-                    .foregroundStyle(.white.opacity(0.5))
+                    .foregroundStyle(Color.rickTextTertiary)
                     .textSelection(.enabled)
                     .frame(maxWidth: .infinity, alignment: .leading)
             }
             .defaultScrollAnchor(isStreaming ? .bottom : .top, for: .sizeChanges)
             .frame(maxHeight: 160)
-            .padding(.top, 4)
+            .padding(.top, RickSpacing.xxs)
         } label: {
-            HStack(spacing: 5) {
+            HStack(spacing: RickSpacing.xxs) {
                 Image(systemName: "brain")
-                    .font(.system(size: 9))
+                    .font(.rickFootnote)
                 Text(title)
                     .font(.rickCaption.weight(.medium))
             }
-            .foregroundStyle(.white.opacity(0.5))
+            .foregroundStyle(Color.rickTextTertiary)
         }
         .disclosureGroupStyle(ThinkingDisclosureStyle())
     }
@@ -685,11 +676,11 @@ private struct ThinkingDisclosureStyle: DisclosureGroupStyle {
             Button {
                 withAnimation(RickMotion.micro) { configuration.isExpanded.toggle() }
             } label: {
-                HStack(spacing: 5) {
+                HStack(spacing: RickSpacing.xxs) {
                     configuration.label
                     Image(systemName: "chevron.right")
                         .font(.system(size: 8, weight: .semibold))
-                        .foregroundStyle(.white.opacity(0.4))
+                        .foregroundStyle(Color.rickTextTertiary)
                         .rotationEffect(.degrees(configuration.isExpanded ? 90 : 0))
                 }
                 .contentShape(Rectangle())
@@ -702,33 +693,6 @@ private struct ThinkingDisclosureStyle: DisclosureGroupStyle {
                     .transition(.opacity)
             }
         }
-    }
-}
-
-private struct ThinkingDots: View {
-    @Environment(\.accessibilityReduceMotion) private var reduceMotion
-
-    var body: some View {
-        Group {
-            if reduceMotion {
-                Text("…")
-                    .font(.rickBody)
-                    .foregroundStyle(.white.opacity(0.55))
-            } else {
-                TimelineView(.animation) { timeline in
-                    let phase = timeline.date.timeIntervalSinceReferenceDate * 2 * .pi
-                    HStack(spacing: 4) {
-                        ForEach(0..<3) { i in
-                            Circle()
-                                .fill(.white.opacity(0.5))
-                                .frame(width: 5, height: 5)
-                                .scaleEffect(1 + 0.4 * sin(phase + Double(i) * 0.6))
-                        }
-                    }
-                }
-            }
-        }
-        .accessibilityHidden(true)
     }
 }
 

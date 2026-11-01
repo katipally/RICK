@@ -16,11 +16,19 @@ final class NotchViewModel {
         }
     }
     private(set) var state: State = .closed
+    /// Opened by Rick, not the user, and not touched since. Such a panel never takes the keyboard and collapses after the reply.
+    private(set) var isAutoOpened = false
+    /// Closed by a send, not by the user's choice for the run.
+    private(set) var closedBySend = false
+    /// After a send closes the notch under the pointer, hover cannot reopen it until the pointer has left it once.
+    private(set) var hoverSuppressed = false
     var selectedTab = Tab.home
     private(set) var closedNotchSize: CGSize
     private(set) var screenFrame: CGRect
+    private(set) var visibleFrame: CGRect
     private(set) var isCompactResting = false
     private(set) var isExternalDisplay: Bool
+    private(set) var displayID: CGDirectDisplayID
     private(set) var hasPhysicalNotch: Bool
     /// True from the first animated resting change until the shape settles; the window stays large meanwhile.
     private(set) var isTransitioning = false
@@ -29,6 +37,11 @@ final class NotchViewModel {
     /// Height added to Home while the user browses earlier messages; zero when following the latest.
     private(set) var homeHistoryExtra: CGFloat = 0
     var onStateChange: (() -> Void)?
+    let attachCard = AttachCard()
+    /// An approval card is showing under the panel, so the zone the pointer counts as inside reaches down to the canvas.
+    var showsCard = false
+    /// Another display's panel is open, so a floating pill here would double the one in that panel.
+    var otherPanelOpen = false
     @ObservationIgnored private weak var window: NSWindow?
     @ObservationIgnored private var openedAt: Date?
     @ObservationIgnored private var hoverTask: Task<Void, Never>?
@@ -36,13 +49,18 @@ final class NotchViewModel {
 
     init(screen: NSScreen) {
         isExternalDisplay = CGDisplayIsBuiltin(screen.rickDisplayID) == 0
+        displayID = screen.rickDisplayID
         screenFrame = screen.frame
+        visibleFrame = screen.visibleFrame
         hasPhysicalNotch = screen.safeAreaInsets.top > 0
         closedNotchSize = Self.closedSize(for: screen)
         homeBodyHeight = (UserDefaults.standard.object(forKey: "rick.homeBodyHeight") as? Double).map { CGFloat($0) }
     }
     private func clamp(_ value: CGFloat, _ lower: CGFloat, _ upper: CGFloat) -> CGFloat { min(max(value, lower), upper) }
-    var homeMaxHeight: CGFloat { screenFrame.height * 0.5 }
+    /// Tallest Home panel: what the display leaves below the menu bar, less the tray under the panel and the shadow margin.
+    var homeMaxHeight: CGFloat {
+        HomePanelHeight.maximum(visibleHeight: visibleFrame.height, reserve: NotchMetrics.trayGap + trayHeight + NotchMetrics.shadowPadding)
+    }
     func setHomeHistoryExtra(_ extra: CGFloat) {
         guard extra != homeHistoryExtra else { return }
         animateResting { homeHistoryExtra = extra }
@@ -51,7 +69,8 @@ final class NotchViewModel {
         let w = screenFrame.width, h = screenFrame.height
         switch tab {
         case .home:
-            let height = clamp((homeBodyHeight ?? 190) + homeHistoryExtra + closedNotchSize.height + 24, 124, homeMaxHeight)
+            let height = HomePanelHeight.fit(content: (homeBodyHeight ?? 190) + homeHistoryExtra + closedNotchSize.height + 24,
+                                             floor: closedNotchSize.height + 2 * NotchMetrics.cornerOpen.bottom, maximum: homeMaxHeight)
             return CGSize(width: clamp(w * 0.32, 480, 560), height: height)
         case .history: return CGSize(width: clamp(w * 0.4, 540, 680), height: clamp(h * 0.34, 240, 400))
         case .settings: return CGSize(width: clamp(w * 0.4, 560, 700), height: clamp(h * 0.48, 380, 560))
@@ -80,24 +99,39 @@ final class NotchViewModel {
             let next = openContentSize(for: tab)
             return CGSize(width: max(result.width, next.width), height: max(result.height, next.height))
         }
+        let height = size.height + NotchMetrics.trayGap + trayHeight + NotchMetrics.shadowPadding
+        // The attach sheet hangs from the [+] button's top into the space below the tray, so the canvas grows by its reach, though never past the display's visible bottom.
+        let reach = NotchMetrics.attachSheetMaxHeight - NotchMetrics.composerButton
         return CGSize(width: size.width + NotchMetrics.shadowPadding * 2,
-                      height: size.height + NotchMetrics.trayGap + trayHeight + NotchMetrics.shadowPadding)
+                      height: max(height, min(height + reach, screenFrame.maxY - visibleFrame.minY)))
+    }
+    /// What the canvas leaves for the sheet, for a composer `composerWidth` wide whose top edge is `composerTop` below the window's top.
+    func attachRoom(composerTop: CGFloat, composerWidth: CGFloat) -> AttachRoom {
+        let canvas = windowSize
+        return AttachRoom(below: max(0, canvas.height - NotchMetrics.shadowPadding - composerTop),
+                          beside: max(0, (canvas.width - composerWidth) / 2 - NotchMetrics.shadowPadding))
     }
     func visibleRect(open: Bool) -> CGRect {
         let size = open ? currentOpenContentSize : restingSize
         return CGRect(x: screenFrame.midX - size.width / 2, y: screenFrame.maxY - size.height, width: size.width, height: size.height)
     }
+    /// The composer's zone, and while the attach sheet is mounted or an approval card is up, everything under it down to the canvas: the sheet and its Add bubble, or the card.
     func trayRect(open: Bool) -> CGRect {
         let body = visibleRect(open: open)
-        return CGRect(x: body.minX, y: body.minY - NotchMetrics.trayGap - trayHeight,
-                      width: body.width, height: trayHeight)
+        let tray = CGRect(x: body.minX, y: body.minY - NotchMetrics.trayGap - trayHeight,
+                          width: body.width, height: trayHeight)
+        guard open, attachCard.isMounted || showsCard else { return tray }
+        let canvas = windowSize
+        let bottom = screenFrame.maxY - canvas.height + NotchMetrics.shadowPadding
+        return tray.union(CGRect(x: screenFrame.midX - canvas.width / 2 + NotchMetrics.shadowPadding, y: bottom,
+                                 width: canvas.width - 2 * NotchMetrics.shadowPadding, height: tray.minY - bottom))
     }
-    func attach(window: NSWindow) { self.window = window; positionWindow() }
+    func attach(window: NSWindow) { self.window = window; attachCard.host = window; positionWindow() }
     func refresh(for screen: NSScreen) {
         isExternalDisplay = CGDisplayIsBuiltin(screen.rickDisplayID) == 0
         hasPhysicalNotch = screen.safeAreaInsets.top > 0
         if hasPhysicalNotch || !isExternalDisplay { isCompactResting = false }
-        screenFrame = screen.frame; closedNotchSize = Self.closedSize(for: screen); positionWindow()
+        screenFrame = screen.frame; visibleFrame = screen.visibleFrame; closedNotchSize = Self.closedSize(for: screen); positionWindow()
     }
     private func positionWindow() {
         let size = windowSize
@@ -127,29 +161,37 @@ final class NotchViewModel {
         selectedTab = tab
     }
     /// Opens on Home unless a request names a tab. The tab is set while the panel is closed, so it never shows as a switch.
-    func open(on tab: Tab? = nil) {
+    func open(on tab: Tab? = nil, automatic: Bool = false) {
         cancelHoverTasks()
+        hoverSuppressed = false
         guard state != .open else {
             if let tab { select(tab) }
+            if !automatic, isAutoOpened { engage(); onStateChange?() }
             return
         }
         selectedTab = tab ?? .home
+        isAutoOpened = automatic
         // Expand a compact native window before animating any SwiftUI geometry.
         // Open and close share the same completion tracking, including reversals.
         animateResting { state = .open }
         openedAt = .now; onStateChange?()
     }
-    func close() {
+    func engage() { isAutoOpened = false }
+    func close(forSend: Bool = false) {
         cancelHoverTasks()
         guard state != .closed else { return }
+        isAutoOpened = false
+        closedBySend = forSend
+        hoverSuppressed = forSend
+        attachCard.close()
         animateResting { state = .closed }
         openedAt = nil
         if let homeBodyHeight { UserDefaults.standard.set(Double(homeBodyHeight), forKey: "rick.homeBodyHeight") }
         onStateChange?()
     }
-    var canAutoClose: Bool { state == .open && Date.now.timeIntervalSince(openedAt ?? .now) > 0.6 }
+    var canAutoClose: Bool { state == .open && !attachCard.isPicking && Date.now.timeIntervalSince(openedAt ?? .now) > 0.6 }
     func hoverEntered(delay: TimeInterval = 0.28, isStillHovering: @escaping @MainActor () -> Bool) {
-        guard state == .closed, isStillHovering() else { return }
+        guard state == .closed, !hoverSuppressed, isStillHovering() else { return }
         hoverTask?.cancel()
         hoverTask = Task { [weak self] in
             try? await Task.sleep(for: .seconds(delay))
@@ -157,7 +199,14 @@ final class NotchViewModel {
             open()
         }
     }
-    func hoverExited() { hoverTask?.cancel() }
+    func hoverExited(pointer: CGPoint = NSEvent.mouseLocation) {
+        hoverTask?.cancel()
+        releaseHover(pointer: pointer)
+    }
+    /// SwiftUI can miss the exit while the notch shrinks under the pointer, so the close checks again when it settles.
+    func releaseHover(pointer: CGPoint = NSEvent.mouseLocation) {
+        if !visibleRect(open: false).insetBy(dx: -8, dy: -8).contains(pointer) { hoverSuppressed = false }
+    }
     func cancelHoverTasks() { hoverTask?.cancel() }
     deinit { hoverTask?.cancel() }
     private static func closedSize(for screen: NSScreen) -> CGSize {
@@ -169,6 +218,14 @@ final class NotchViewModel {
         return CGSize(width: width, height: height)
     }
 }
+/// Home hugs its content between a floor and the display's limit.
+enum HomePanelHeight {
+    static func maximum(visibleHeight: CGFloat, reserve: CGFloat) -> CGFloat { max(0, visibleHeight - reserve) }
+
+    /// The floor wins on a display too small for it, so the panel never collapses below its own corners.
+    static func fit(content: CGFloat, floor: CGFloat, maximum: CGFloat) -> CGFloat { min(max(content, floor), max(maximum, floor)) }
+}
+
 extension NSScreen {
     var rickDisplayID: CGDirectDisplayID {
         (deviceDescription[NSDeviceDescriptionKey("NSScreenNumber")] as? NSNumber)?.uint32Value ?? 0

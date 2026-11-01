@@ -1,0 +1,186 @@
+@testable import Rick
+import AppKit
+import XCTest
+
+@MainActor
+final class PushToTalkMonitorTests: XCTestCase {
+    private final class Gate: @unchecked Sendable {
+        private let lock = NSLock()
+        private var isOpen = false
+        private(set) var delays: [Duration] = []
+        func open() { lock.withLock { isOpen = true } }
+        func wait(_ delay: Duration) async throws {
+            lock.withLock { delays.append(delay) }
+            while !lock.withLock({ isOpen }) { try await Task.sleep(for: .milliseconds(1)) }
+        }
+    }
+    private final class Keys: @unchecked Sendable {
+        private let lock = NSLock()
+        private var flags: NSEvent.ModifierFlags = [.option]
+        var current: NSEvent.ModifierFlags { get { lock.withLock { flags } } set { lock.withLock { flags = newValue } } }
+    }
+
+    private var engine = FakeEngine(heard: "hello")
+    private var sent: [String] = []
+    private let gate = Gate()
+    private let keys = Keys()
+    private var voice: VoiceController!
+    private var monitor: PushToTalkMonitor!
+
+    override func setUp() async throws {
+        voice = VoiceController(makeEngine: { [unowned self] in engine }, isBusy: { false },
+                                send: { [unowned self] in sent.append($0); return true }, noticeDuration: .milliseconds(40))
+        monitor = PushToTalkMonitor(voice: voice, pollInterval: .milliseconds(10),
+                                    sleep: { [gate] in try await gate.wait($0) }, heldModifiers: { [keys] in keys.current })
+        monitor.apply(enabled: false, key: .option)
+    }
+
+    private func holdUntilListening() async {
+        monitor.flagsChanged(keyCode: 58, flags: .option)
+        gate.open()
+        await eventually { voice.phase == .preparing }
+        engine.emit(.listening)
+        await eventually { voice.phase == .listening }
+    }
+
+    private func settle() async { try? await Task.sleep(for: .milliseconds(40)) }
+
+    func testThresholdIsThreeHundredFiftyMilliseconds() async {
+        monitor.flagsChanged(keyCode: 58, flags: .option)
+        await eventually { gate.delays == [.milliseconds(350)] }
+        monitor.flagsChanged(keyCode: 58, flags: [])
+    }
+
+    func testTheKeyStartsAHoldSession() async {
+        await holdUntilListening()
+        XCTAssertEqual(voice.source, .hold)
+        monitor.flagsChanged(keyCode: 58, flags: [])
+    }
+
+    func testReleaseBeforeThresholdIsANoOp() async {
+        monitor.flagsChanged(keyCode: 58, flags: .option)
+        monitor.flagsChanged(keyCode: 58, flags: [])
+        gate.open()
+        await settle()
+        XCTAssertEqual(voice.phase, .idle)
+        XCTAssertTrue(sent.isEmpty)
+    }
+
+    func testHoldingPastThresholdListensAndReleaseSendsTheTranscript() async {
+        await holdUntilListening()
+        monitor.flagsChanged(keyCode: 58, flags: [])
+        await eventually { sent == ["hello"] }
+        XCTAssertEqual(voice.phase, .idle)
+    }
+
+    func testAnotherKeyBeforeTheThresholdAbandonsTheHold() async {
+        monitor.flagsChanged(keyCode: 58, flags: .option)
+        XCTAssertFalse(monitor.keyDown(keyCode: 8))
+        gate.open()
+        await settle()
+        XCTAssertEqual(voice.phase, .idle)
+    }
+
+    func testAnotherKeyDuringListeningCancelsWithoutSending() async {
+        await holdUntilListening()
+        monitor.keyDown(keyCode: 8)
+        XCTAssertEqual(voice.phase, .idle)
+        monitor.flagsChanged(keyCode: 58, flags: [])
+        await settle()
+        XCTAssertTrue(sent.isEmpty)
+        await eventually { engine.stops == 1 }
+    }
+
+    func testAddingAnotherModifierAbandonsTheHold() async {
+        await holdUntilListening()
+        monitor.flagsChanged(keyCode: 55, flags: [.option, .command])
+        XCTAssertEqual(voice.phase, .idle)
+        XCTAssertTrue(sent.isEmpty)
+    }
+
+    func testEscapeCancelsAndIsConsumedOnlyWhileVoiceIsActive() async {
+        XCTAssertFalse(monitor.keyDown(keyCode: PushToTalkMonitor.escapeKeyCode))
+        await holdUntilListening()
+        XCTAssertTrue(monitor.keyDown(keyCode: PushToTalkMonitor.escapeKeyCode))
+        XCTAssertEqual(voice.phase, .idle)
+        monitor.flagsChanged(keyCode: 58, flags: [])
+        await settle()
+        XCTAssertTrue(sent.isEmpty)
+    }
+
+    func testEscapeDuringANoticeDismissesItAtOnce() async {
+        voice = VoiceController(makeEngine: { [unowned self] in engine }, isBusy: { false },
+                                send: { [unowned self] in sent.append($0); return true }, noticeDuration: .seconds(30))
+        monitor = PushToTalkMonitor(voice: voice, pollInterval: .milliseconds(10),
+                                    sleep: { [gate] in try await gate.wait($0) }, heldModifiers: { [keys] in keys.current })
+        voice.begin()
+        engine.emit(.failed("The microphone changed. Try again."))
+        await eventually { voice.phase == .notice }
+        XCTAssertTrue(monitor.keyDown(keyCode: PushToTalkMonitor.escapeKeyCode))
+        XCTAssertEqual(voice.phase, .idle)
+        XCTAssertNil(voice.notice)
+        XCTAssertFalse(monitor.keyDown(keyCode: PushToTalkMonitor.escapeKeyCode), "once dismissed, Esc goes back to the notch")
+    }
+
+    func testRightOptionIgnoresTheLeftKey() async {
+        monitor.apply(enabled: false, key: .rightOption)
+        monitor.flagsChanged(keyCode: 58, flags: .option)
+        gate.open()
+        await settle()
+        XCTAssertEqual(voice.phase, .idle)
+        monitor.flagsChanged(keyCode: 58, flags: [])
+        monitor.flagsChanged(keyCode: 61, flags: .option)
+        await eventually { voice.phase == .preparing }
+    }
+
+    func testFnKeyStartsTheHold() async {
+        monitor.apply(enabled: false, key: .fn)
+        monitor.flagsChanged(keyCode: 63, flags: .function)
+        gate.open()
+        await eventually { voice.phase == .preparing }
+    }
+
+    func testRepeatedPressWhileHoldingStartsOneSession() async {
+        monitor.flagsChanged(keyCode: 58, flags: .option)
+        monitor.flagsChanged(keyCode: 61, flags: .option)
+        gate.open()
+        await eventually { voice.phase == .preparing }
+        await settle()
+        XCTAssertEqual(gate.delays.count, 1)
+    }
+
+    func testPressDuringAMicButtonSessionDoesNotTakeItOver() async {
+        voice.begin()
+        engine.emit(.listening)
+        await eventually { voice.phase == .listening }
+        monitor.flagsChanged(keyCode: 58, flags: .option)
+        monitor.flagsChanged(keyCode: 58, flags: [])
+        await settle()
+        XCTAssertEqual(voice.phase, .listening)
+        XCTAssertTrue(gate.delays.isEmpty)
+    }
+
+    func testReleaseWithAnEngineThatNeverFinishesStillEndsTheSession() async {
+        let hung = HangingEngine()
+        voice = VoiceController(makeEngine: { hung }, isBusy: { false }, send: { [unowned self] in sent.append($0); return true },
+                                noticeDuration: .milliseconds(40), stopLimit: .milliseconds(80))
+        monitor = PushToTalkMonitor(voice: voice, pollInterval: .milliseconds(10),
+                                    sleep: { [gate] in try await gate.wait($0) }, heldModifiers: { [keys] in keys.current })
+        monitor.flagsChanged(keyCode: 58, flags: .option)
+        gate.open()
+        await eventually { voice.phase == .preparing }
+        hung.emit(.listening)
+        await eventually { voice.phase == .listening }
+        XCTAssertEqual(voice.source, .hold)
+        monitor.flagsChanged(keyCode: 58, flags: [])
+        await eventually("the session must not stay finishing") { voice.phase == .notice || voice.phase == .idle }
+        await eventually { voice.phase == .idle }
+        XCTAssertEqual(hung.stops, 1)
+    }
+
+    func testReleaseThatNeverArrivedIsDetectedFromTheLiveModifierState() async {
+        await holdUntilListening()
+        keys.current = []
+        await eventually { sent == ["hello"] }
+    }
+}

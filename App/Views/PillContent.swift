@@ -1,0 +1,327 @@
+import RChat
+import SwiftUI
+
+/// A Stop button beside a pill's label: what it says to assistive tech, and what it does.
+private struct PillStop {
+    let help: String
+    let action: () -> Void
+}
+
+/// What sits inside the pill for each state except the composer's own text field. The host draws one live copy and measures a
+/// hidden `sizing` copy of the next state, so the pill hugs whatever the text and the language make of it.
+struct PillContent: View {
+    let state: PillState
+    let chat: ChatStore
+    var voice: VoiceController?
+    /// The composer's total width, which a card spans.
+    let width: CGFloat
+    var sizing = false
+    /// A tap on the label rather than a button; set on a closed notch's pill, whose status opens the panel.
+    var onOpen: (() -> Void)?
+    var onContinue: () -> Void = {}
+    var onBackToLatest: () -> Void = {}
+
+    /// The last label seen, so a pill fading out never shows an empty or stale one.
+    @State private var status = WorkingStatus.thinking
+    @State private var notice = ""
+    @Environment(\.accessibilityReduceMotion) private var reduceMotion
+
+    var body: some View {
+        content
+            .onChange(of: tool, initial: true) { _, new in if let new { status = new } }
+            .onChange(of: voice?.notice, initial: true) { _, new in if let new { notice = new } }
+    }
+
+    @ViewBuilder private var content: some View {
+        switch state {
+        case .hidden, .composer:
+            EmptyView()
+        case .listening(let stop):
+            row(stop: stop ? PillStop(help: "Stop and send") { voice?.finish() } : nil) { waves }
+        case .preparing:
+            row(stop: PillStop(help: "Cancel dictation") { voice?.cancel() }) {
+                shimmer(spoken, font: Font.rickCaptionMedium.monospacedDigit())
+            }
+        case .notice:
+            row { stateLabel("exclamationmark.circle", tint: .rickWarning) }
+        case .thinking:
+            row(stop: stop) { statusLabel(.thinking) }
+        case .working:
+            row(stop: stop) { statusLabel(working) }
+        case .writing:
+            row(stop: stop) { statusLabel(.writing) }
+        case .latest(let responding):
+            button("Latest", symbol: "arrow.down", stop: responding ? stop : nil, action: onBackToLatest)
+        case .continueChat:
+            button("Continue", symbol: "arrow.uturn.left", action: onContinue)
+        case .failure:
+            failure
+        case .done:
+            row { stateLabel("checkmark.circle.fill", tint: .rickSuccess) }
+        case .approval:
+            if let pending = chat.core.approvals.current {
+                PillApproval(pending: pending, approvals: chat.core.approvals, sizing: sizing)
+                    .frame(width: width)
+                    .id(pending.id)
+            }
+        }
+    }
+
+    /// The running tool's status, not Thinking or Writing, which have states of their own.
+    private var tool: WorkingStatus? { chat.foregroundStatus.flatMap { $0 == .thinking || $0 == .writing ? nil : $0 } }
+    private var working: WorkingStatus { tool ?? status }
+
+    /// The live text of the states that carry one; see `PillState.spoken`.
+    private var spoken: String {
+        let detail = switch state {
+        case .preparing: voice?.modelProgress.map { "Preparing speech model \(Int($0 * 100))%" }
+        case .notice: voice?.notice ?? notice
+        case .working: working.title
+        default: nil as String?
+        }
+        return state.spoken(detail: detail) ?? ""
+    }
+
+    private var stop: PillStop? { chat.canStop ? PillStop(help: "Stop") { chat.interrupt() } : nil }
+
+    // MARK: - Pieces
+
+    private var edge: EdgeInsets { EdgeInsets(top: RickSpacing.sm, leading: RickSpacing.lg, bottom: RickSpacing.sm, trailing: RickSpacing.lg) }
+
+    /// A label and, when there is one, a Stop beside it. The label gives way to Stop, never the other way round.
+    private func row(stop: PillStop? = nil, @ViewBuilder label: () -> some View) -> some View {
+        HStack(spacing: 0) {
+            statusTap {
+                label()
+                    .accessibilityElement(children: .combine)
+                    .accessibilityLabel(spoken)
+                    .lineLimit(1)
+                    .truncationMode(.tail)
+                    .padding(.leading, RickSpacing.lg)
+                    .padding(.trailing, stop == nil ? RickSpacing.lg : RickSpacing.xs)
+                    .padding(.vertical, RickSpacing.sm)
+                    .contentShape(Rectangle())
+            }
+            .layoutPriority(1)
+            if let stop { stopButton(stop) }
+        }
+    }
+
+    /// A plain button, since only buttons take a click on a panel that never becomes key.
+    @ViewBuilder private func statusTap(@ViewBuilder _ content: () -> some View) -> some View {
+        if let onOpen { Button(action: onOpen, label: content).buttonStyle(.plain).help("Open Rick").accessibilityHint("Opens Rick") } else { content() }
+    }
+
+    private func stopButton(_ stop: PillStop) -> some View {
+        Button(action: stop.action) {
+            HStack(spacing: RickSpacing.xs) {
+                Image(systemName: "stop.fill").font(.rickGlyph).symbolEffect(.pulse, isActive: !reduceMotion && !sizing)
+                Text("Stop").font(.rickCaptionMedium)
+            }
+            .foregroundStyle(.primary)
+            .fixedSize()
+            .padding(.leading, RickSpacing.sm).padding(.trailing, RickSpacing.md).padding(.vertical, RickSpacing.sm)
+            .contentShape(Capsule())
+        }
+        .buttonStyle(RickPressStyle())
+        .pointerStyle(.link)
+        .help(stop.help)
+        .accessibilityLabel(stop.help)
+    }
+
+    private func button(_ title: String, symbol: String, stop: PillStop? = nil, action: @escaping () -> Void) -> some View {
+        HStack(spacing: 0) {
+            Button(action: action) {
+                HStack(spacing: RickSpacing.xs) {
+                    Image(systemName: symbol).font(.rickGlyph).accessibilityHidden(true)
+                    Text(title).font(.rickCaptionMedium).lineLimit(1)
+                }
+                .foregroundStyle(.primary)
+                .padding(EdgeInsets(top: RickSpacing.sm, leading: RickSpacing.lg, bottom: RickSpacing.sm, trailing: stop == nil ? RickSpacing.lg : RickSpacing.xs))
+                .contentShape(Capsule())
+            }
+            .buttonStyle(RickPressStyle())
+            .pointerStyle(.link)
+            .layoutPriority(1)
+            if let stop { stopButton(stop) }
+        }
+    }
+
+    private var failure: some View {
+        HStack(spacing: 0) {
+            statusTap {
+                stateLabel("exclamationmark.triangle.fill", tint: .rickError)
+                    .symbolRenderingMode(.hierarchical)
+                    .lineLimit(1)
+                    .padding(.leading, RickSpacing.lg).padding(.trailing, RickSpacing.xs).padding(.vertical, RickSpacing.sm)
+                    .contentShape(Rectangle())
+            }
+            .layoutPriority(1)
+            if chat.canRetry {
+                Button("Retry") { chat.retryLast() }
+                    .accessibilityHint("Sends your last message again")
+                    .buttonStyle(RickPressStyle())
+                    .font(.rickCaptionMedium)
+                    .foregroundStyle(.primary)
+                    .fixedSize()
+                    .padding(.horizontal, RickSpacing.sm).padding(.vertical, RickSpacing.sm)
+                    .contentShape(Capsule())
+                    .pointerStyle(.link)
+            }
+            Button { chat.dismissFailure() } label: {
+                Image(systemName: "xmark")
+                    .font(.rickClose)
+                    .foregroundStyle(Color.rickTextPrimary)
+                    .padding(.leading, RickSpacing.xs).padding(.trailing, RickSpacing.md).padding(.vertical, RickSpacing.sm)
+                    .contentShape(Capsule())
+            }
+            .buttonStyle(RickPressStyle())
+            .pointerStyle(.link)
+            .help("Dismiss")
+            .accessibilityLabel("Dismiss")
+        }
+    }
+
+    @ViewBuilder private var waves: some View {
+        if sizing || voice == nil {
+            Color.clear.frame(width: VoiceWaveform.idealWidth, height: VoiceWaveform.maxHeight)
+        } else if let voice {
+            VoiceWaveform(voice: voice).accessibilityHidden(true)
+        }
+    }
+
+    /// The icon carries the state's color; the text stays primary, since a tinted label cannot reach contrast over a bright backdrop.
+    private func stateLabel(_ symbol: String, tint: Color) -> some View {
+        Label { Text(spoken).foregroundStyle(Color.rickTextPrimary) } icon: { Image(systemName: symbol).foregroundStyle(tint) }
+            .font(.rickCaptionMedium)
+    }
+
+    private func statusLabel(_ status: WorkingStatus) -> some View {
+        HStack(spacing: RickSpacing.xs) {
+            Image(systemName: status.symbol).font(.rickFootnote).foregroundStyle(Color.rickTextPrimary)
+            shimmer(status.title)
+        }
+    }
+
+    /// The measuring copy is hidden, so it holds still instead of ticking.
+    private func shimmer(_ text: String, font: Font = .rickCaption.weight(.medium)) -> some View {
+        ShimmerText(text: text, font: font).environment(\.rickContentHidden, sizing)
+    }
+}
+
+/// The approval request in the pill, with its exact text. Nothing is cut: the first line wraps, and the header, first line and
+/// details scroll together inside whatever height the canvas leaves, so Deny and Allow are always on screen.
+/// Allow stays disabled while a high-risk request is arming, as it always was. High risk is click-only: Return never allows it.
+struct PillApproval: View {
+    let pending: InlineApprovalPresenter.Pending
+    let approvals: InlineApprovalPresenter
+    /// The measuring copy shows everything unscrolled, so the pill knows the height it wants.
+    var sizing = false
+
+    @State private var bodyHeight: CGFloat = 0
+
+    private var request: ApprovalRequest { pending.request }
+    private var isHigh: Bool { request.risk == .high }
+    private var tint: Color { isHigh ? .rickWarning : .rickAccent }
+    private var toolName: String { request.tool == "mcp" ? "MCP" : request.tool.capitalized }
+    private var total: Int { approvals.queue.count }
+
+    var body: some View {
+        VStack(alignment: .leading, spacing: RickSpacing.sm) {
+            if sizing {
+                approvalText
+            } else {
+                ScrollView {
+                    approvalText.onGeometryChange(for: CGFloat.self) { $0.size.height } action: { bodyHeight = $0 }
+                }
+                .frame(maxHeight: bodyHeight)
+                .scrollBounceBehavior(.basedOnSize)
+            }
+            buttons
+        }
+        .padding(RickSpacing.md)
+        .contentShape(Rectangle())
+        .accessibilityElement(children: .contain)
+        .accessibilityLabel("\(isHigh ? "High risk approval" : "Approval") needed. \(toolName) \(request.action).\(total > 1 ? " 1 of \(total)." : "")")
+        .accessibilityAction(named: "Deny") { approvals.decide(.deny, for: pending.id) }
+        .accessibilityAction(named: "Allow once") { if approvals.isArmed { approvals.decide(.allowOnce, for: pending.id) } }
+        .accessibilityAction(named: "Always allow") { if approvals.isArmed, request.canRemember { approvals.decide(.alwaysAllow, for: pending.id) } }
+        .onAppear {
+            guard !sizing else { return }
+            approvals.cardAppeared(pending.id)
+            AccessibilityNotification.Announcement("Approval needed: \(request.headline)").post()
+        }
+    }
+
+    private var approvalText: some View {
+        VStack(alignment: .leading, spacing: RickSpacing.sm) {
+            header
+            if !request.headline.isEmpty {
+                Text(request.headline).font(.rickBody).foregroundStyle(Color.rickTextPrimary)
+                    .frame(maxWidth: .infinity, alignment: .leading)
+            }
+            if !request.detail.isEmpty { detail }
+        }
+    }
+
+    private var header: some View {
+        HStack(spacing: RickSpacing.xs) {
+            Image(systemName: "hand.raised.fill").foregroundStyle(tint)
+            Text(toolName).font(.rickRow)
+            Text(request.action).font(.rickCaption).foregroundStyle(Color.rickTextPrimary)
+            Spacer(minLength: RickSpacing.sm)
+            if isHigh {
+                Label("High risk", systemImage: "exclamationmark.triangle.fill")
+                    .font(.rickFootnote.weight(.semibold))
+                    .foregroundStyle(Color.rickWarning)
+            }
+            if total > 1 { Text("1/\(total)").font(.rickFootnote).monospacedDigit().foregroundStyle(Color.rickTextPrimary) }
+        }
+        .lineLimit(1)
+    }
+
+    private var detail: some View {
+        Text(request.detail)
+            .font(isHigh ? Font.rickCaption.monospaced() : .rickCaption)
+            .foregroundStyle(Color.rickTextPrimary)
+            .textSelection(.enabled)
+            .frame(maxWidth: .infinity, alignment: .leading)
+            .padding(RickSpacing.sm)
+            .background(RoundedRectangle(cornerRadius: RickRadius.control, style: .continuous).fill(.black.opacity(0.3)))
+            .accessibilityLabel("Exact details")
+            .accessibilityValue(request.detail)
+    }
+
+    private var buttons: some View {
+        ViewThatFits(in: .horizontal) {
+            HStack(spacing: RickSpacing.sm) { deny; Spacer(minLength: 0); allow }
+            VStack(alignment: .trailing, spacing: RickSpacing.xs) { allow; deny }
+        }
+        .controlSize(.small)
+    }
+
+    private var deny: some View {
+        Button("Deny") { approvals.decide(.deny, for: pending.id) }
+            .keyboardShortcut(sizing ? nil : KeyboardShortcut.cancelAction)
+            .accessibilityHint("Declines this action. Shortcut: Escape")
+    }
+
+    /// Return is only ever a shortcut on the key panel, so it never reaches another app. A held key must not allow the request that follows the one it answered.
+    static func isHeldKey(_ event: NSEvent?) -> Bool { event.map { $0.type == .keyDown && $0.isARepeat } ?? false }
+
+    private var allow: some View {
+        HStack(spacing: RickSpacing.sm) {
+            if request.canRemember {
+                Button("Always allow") { approvals.decide(.alwaysAllow, for: pending.id) }
+                    .accessibilityHint("Allows now and skips asking for this action in future")
+            }
+            Button("Allow") { if !Self.isHeldKey(NSApp.currentEvent) { approvals.decide(.allowOnce, for: pending.id) } }
+                .keyboardShortcut(sizing || isHigh ? nil : KeyboardShortcut.defaultAction)
+                .buttonStyle(.borderedProminent)
+                .tint(tint)
+                .accessibilityHint(isHigh ? "Allows this action once. High risk, click only" : "Allows this action once. Shortcut: Return")
+        }
+        .disabled(!approvals.isArmed)
+        .opacity(approvals.isArmed ? 1 : 0.5)
+    }
+}

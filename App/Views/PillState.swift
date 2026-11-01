@@ -1,0 +1,108 @@
+import SwiftUI
+
+/// What the one pill shows. It is chosen in `resolve`, except `done`, which only a closed notch holds (see `ClosedPill`); text such as the tool label or the notice is read live by the content.
+enum PillState: Equatable {
+    case hidden, composer
+    /// `stop` is the click-started session's button; a held key ends the session itself.
+    case listening(stop: Bool)
+    case preparing, notice
+    case thinking, working, writing
+    /// Scrolled up in the reply; `stop` while the reply still runs.
+    case latest(stop: Bool)
+    case approval, failure, continueChat
+    /// The reply finished while the notch stayed closed.
+    case done
+
+    var isVoice: Bool {
+        switch self {
+        case .listening, .preparing, .notice: true
+        default: false
+        }
+    }
+
+    /// A closed notch floats what the user watches or answers; the composer and the browsing states belong to the open panel.
+    var floatsWhenClosed: Bool {
+        switch self {
+        case .hidden, .composer, .latest, .continueChat: false
+        default: true
+        }
+    }
+
+    /// A reply in progress, whose clean end is worth a Done.
+    var isRunning: Bool { self == .thinking || self == .working || self == .writing }
+
+    /// What the pill shows and VoiceOver says for a state. `detail` is the live text of the states that carry one: the running tool, the speech model's progress, the notice.
+    /// Without it they fall back to a name that stays the same while the detail changes, so it also tells whether a new state began. Nil where the state's own controls speak.
+    func spoken(detail: String? = nil) -> String? {
+        switch self {
+        case .hidden, .composer, .approval, .latest, .continueChat: nil
+        case .listening: "Listening"
+        case .preparing: detail ?? "Getting ready…"
+        case .notice: detail ?? "Notice"
+        case .thinking: WorkingStatus.thinking.title
+        case .working: detail ?? "Working"
+        case .writing: WorkingStatus.writing.title
+        case .failure: "Couldn’t finish"
+        case .done: "Done"
+        }
+    }
+
+    struct Inputs {
+        var voice = VoiceController.Phase.idle
+        var clickDictation = false
+        var approval = false
+        var tab = NotchViewModel.Tab.home
+        var scrolledUp = false
+        var status: WorkingStatus?
+        var responding = false
+        var failed = false
+        var historyOpen = false
+    }
+
+    /// Voice wins over everything, then a waiting approval, then browsing up, then the running reply.
+    static func resolve(_ input: Inputs) -> PillState {
+        switch input.voice {
+        case .preparing: return .preparing
+        case .listening: return .listening(stop: input.clickDictation)
+        case .finishing: return .listening(stop: false)
+        case .notice: return .notice
+        case .idle: break
+        }
+        if input.approval { return .approval }
+        let busy = input.responding || input.status != nil
+        if input.tab == .home, input.scrolledUp { return .latest(stop: input.responding) }
+        if busy {
+            switch input.status {
+            case .none, WorkingStatus.thinking?: return .thinking
+            case WorkingStatus.writing?: return .writing
+            default: return .working
+            }
+        }
+        switch input.tab {
+        case .home: return input.failed ? .failure : .composer
+        case .history: return input.historyOpen ? .continueChat : .hidden
+        case .settings: return .hidden
+        }
+    }
+}
+
+/// How big the pill is for a state. The composer is the widest it can be; every other state hugs what it shows, up to the composer's width.
+enum PillFit {
+    /// The composer's total width inside the open panel, whose top corners flare out on each side.
+    static func maxWidth(layoutWidth: CGFloat) -> CGFloat {
+        min(layoutWidth - 2 * NotchMetrics.cornerOpen.top - 24, NotchMetrics.composerWidth)
+    }
+
+    /// `ideal` is the measured size of the state's content, `fieldHeight` the text field's, `maxHeight` what the canvas leaves for a card.
+    static func size(_ state: PillState, ideal: CGSize, fieldHeight: CGFloat, maxWidth: CGFloat, maxHeight: CGFloat) -> CGSize {
+        let button = NotchMetrics.composerButton
+        switch state {
+        case .composer:
+            return CGSize(width: NotchComposer.pillWidth(in: maxWidth), height: max(button, fieldHeight))
+        case .approval:
+            return CGSize(width: max(button, maxWidth), height: min(max(button, ideal.height), max(button, maxHeight)))
+        default:
+            return CGSize(width: min(max(button, ideal.width), max(button, maxWidth)), height: max(button, ideal.height))
+        }
+    }
+}

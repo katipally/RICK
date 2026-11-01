@@ -308,10 +308,13 @@ private func chat(_ text: String = "Hello") -> [(MessageRecord.Role, [ContentBlo
     let home = try makeHome()
     defer { try? FileManager.default.removeItem(at: home.root) }
     let database = try RickDatabase.inMemory()
-    let first = SessionManager(database: database, history: makeMirror(database, home))
+    let crashed = makeMirror(database, home)
+    let first = SessionManager(database: database, history: crashed)
     _ = try await first.beginUserTurn(now: origin)
     let reply = try await first.append(role: .assistant, content: [], status: .streaming, now: origin)
     try await first.updateStatus(messageID: reply, status: .streaming, content: [.text("Half")])
+    // A relaunch starts after the old process is gone; its last write must not land after the new one.
+    await crashed.flush()
 
     let relaunched = makeMirror(database, home)
     try await SessionManager(database: database, history: relaunched).recoverOrphanedSegments()

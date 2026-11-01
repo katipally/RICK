@@ -1,5 +1,6 @@
 @testable import Rick
 import Foundation
+import GRDB
 import RChat
 import RHome
 import RStore
@@ -98,5 +99,42 @@ final class ChatSessionTests: XCTestCase {
         await feed.reset(.segment(second))
         XCTAssertEqual(feed.items.map(\.message.text), ["Second only"])
         XCTAssertFalse(feed.hasOlder)
+    }
+
+    func testASendThatFailsBeforeItIsSavedKeepsTheDraftAndShowsAFailureWithoutRetry() async throws {
+        let root = FileManager.default.temporaryDirectory.appendingPathComponent("rick-unsent-test-\(UUID().uuidString)")
+        let home = RickHome(root: root)
+        try home.prepare()
+        defer { try? FileManager.default.removeItem(at: root) }
+        let database = try RickDatabase.inMemory()
+        let chat = ChatStore(core: RickCore(database: database, home: home), sessions: SessionManager(database: database))
+        try XCTSkipUnless(chat.core.canChat, "A model is needed for the send to start.")
+        try await database.writer.write { try $0.execute(sql: "DROP TABLE message; DROP TABLE segment") }
+        chat.input = "Needs a saved turn"
+        chat.send()
+        await chat.finishPendingResponse()
+        XCTAssertEqual(chat.input, "Needs a saved turn", "the text is back in the composer")
+        XCTAssertTrue(chat.showsFailure, "a closed notch still has something to show")
+        XCTAssertFalse(chat.canRetry, "retrying would send an older message")
+        chat.dismissFailure()
+        XCTAssertFalse(chat.showsFailure)
+        XCTAssertEqual(chat.input, "Needs a saved turn", "Dismiss leaves the draft for the composer")
+    }
+
+    func testADictationThatFailsBeforeItIsSavedPutsTheWordsBackBehindTheDraft() async throws {
+        let root = FileManager.default.temporaryDirectory.appendingPathComponent("rick-unsent-voice-\(UUID().uuidString)")
+        let home = RickHome(root: root)
+        try home.prepare()
+        defer { try? FileManager.default.removeItem(at: root) }
+        let database = try RickDatabase.inMemory()
+        let chat = ChatStore(core: RickCore(database: database, home: home), sessions: SessionManager(database: database))
+        try XCTSkipUnless(chat.core.canChat, "A model is needed for the send to start.")
+        try await database.writer.write { try $0.execute(sql: "DROP TABLE message; DROP TABLE segment") }
+        chat.input = "Typed so far"
+        XCTAssertTrue(chat.sendDictation("and spoken"))
+        await chat.finishPendingResponse()
+        XCTAssertEqual(chat.input, "Typed so far and spoken")
+        XCTAssertTrue(chat.showsFailure)
+        XCTAssertFalse(chat.canRetry)
     }
 }

@@ -19,6 +19,8 @@ enum NotchMetrics {
     /// Hit-region + reserve height for the tray. Tall enough to hold the
     /// composer grown to its 3-line maximum (it grows downward from the body).
     static let trayHeight: CGFloat = 84
+    /// Tallest the attach sheet grows, from the [+] button's top edge, before its content scrolls. The window reserves it, down to the display's visible bottom.
+    static let attachSheetMaxHeight: CGFloat = 360
     /// Notch drop shadow. Hover and open share one resting value so hover flows into expansion without a step.
     static let shadowRadius: CGFloat = 8
     static let shadowOpacity: CGFloat = 0.7
@@ -28,6 +30,17 @@ enum NotchMetrics {
     /// Corner radii: (top, bottom) for the closed notch and the open panel.
     static let cornerClosed: (top: CGFloat, bottom: CGFloat) = (6, 14)
     static let cornerOpen: (top: CGFloat, bottom: CGFloat) = (20, 26)
+    /// The composer's circular buttons, and the text pill width it keeps when the panel has room.
+    static let composerButton: CGFloat = 36
+    static let composerPillWidth: CGFloat = 420
+    /// Between the pill and each button.
+    static let composerGap = RickSpacing.xs
+    /// The composer's glass container spacing at rest. Glass fuses gaps up to about half of it, so the `composerGap` (6) stays apart.
+    static let composerRestSpacing: CGFloat = 8
+    /// Whole composer: the pill between two buttons, one `composerGap` from each.
+    static let composerWidth = composerPillWidth + 2 * (composerButton + composerGap)
+    /// How far below the closed notch the detached composer rests.
+    static let dropGap: CGFloat = 28
 }
 
 /// Semantic palette — every status/accent color in the notch UI routes through
@@ -47,6 +60,18 @@ extension Font {
     static let rickRow = Font.system(size: 12, weight: .medium)
     static let rickCaption = Font.system(size: 11)
     static let rickFootnote = Font.system(size: 10)
+    static let rickGreeting = Font.system(size: 26, weight: .medium)
+    static let rickRowEmphasis = Font.system(size: 12, weight: .semibold)
+    static let rickCaptionMedium = Font.system(size: 11, weight: .medium)
+    /// Small SF Symbol glyphs inside tray buttons and pills.
+    static let rickGlyph = Font.system(size: 10, weight: .semibold)
+    /// A feature icon at the head of a card.
+    static let rickIcon = Font.system(size: 22)
+    static let rickMono = Font.system(size: 11, design: .monospaced)
+    /// The x on a close or cancel button.
+    static let rickClose = Font.system(size: 9, weight: .semibold)
+    /// Settings tab glyph and label.
+    static let rickTabGlyph = Font.system(size: 14, weight: .medium)
 }
 
 // MARK: - Surfaces on the dark glass notch
@@ -69,18 +94,65 @@ extension Color {
     /// Supporting text: metadata, subtitles, row detail.
     static let rickTextSecondary = Color.white.opacity(0.65)
     /// De-emphasized text: timestamps, placeholders, empty states.
-    static let rickTextTertiary = Color.white.opacity(0.45)
+    static let rickTextTertiary = Color.white.opacity(0.58)
 }
 
 /// Corner-radius scale. Three steps: controls (badges, pills, small buttons),
-/// cards (rows, surfaces), panels (composer, large containers).
+/// cards (rows, surfaces), panels (composer, large containers). `chip` and `inset`
+/// bracket `control` for tiny tags and padded settings rows; `attach` is the
+/// attachment card; `pill` exceeds any height so a rounded rectangle reads as a capsule.
 enum RickRadius {
+    static let chip: CGFloat = 6
     static let control: CGFloat = 8
+    static let inset: CGFloat = 10
     static let card: CGFloat = 12
     static let panel: CGFloat = 20
+    static let attach: CGFloat = 26
+    static let pill: CGFloat = 100
+}
+
+/// Spacing scale for padding and stack gaps.
+enum RickSpacing {
+    static let xxs: CGFloat = 4
+    static let xs: CGFloat = 6
+    static let sm: CGFloat = 8
+    static let md: CGFloat = 12
+    static let lg: CGFloat = 16
+    static let xl: CGFloat = 24
+    static let xxl: CGFloat = 32
+}
+
+/// Fixed control geometry, in points, for Settings.
+enum RickSize {
+    /// Settings tab: its height and the width of an unselected one.
+    static let tab: CGFloat = 36
+    /// Gap between a tab bar's cells, and between the bar and its pill.
+    static let tabGap: CGFloat = 2
+    /// Diameter of the problem dot on a tab icon.
+    static let dot: CGFloat = 7
+    static let switchTrack = CGSize(width: 40, height: 24)
+    static let switchInset: CGFloat = 2
+    static let editor: CGFloat = 90
+    static let editorTall: CGFloat = 135
+}
+
+/// Liquid-glass geometry, in points: shapes inside one container within `mergeDistance`
+/// share a neck. Separate actions rest `apartGap` apart so they only merge while one buds out of another.
+enum RickLiquid {
+    static let mergeDistance: CGFloat = 20
+    static let apartGap: CGFloat = 26
+    /// How far a bubble shrinks while it sits home inside its parent.
+    static let homeScale: CGFloat = 0.72
 }
 
 // MARK: - Shared components
+
+extension View {
+    /// A padded surface for one settings row or notice.
+    func rickCard(padding: CGFloat = RickSpacing.md, radius: CGFloat = RickRadius.card) -> some View {
+        self.padding(padding).background(RoundedRectangle(cornerRadius: radius).fill(Color.rickSurface))
+    }
+}
 
 /// The single empty/placeholder state used by every pane. Optional call to
 /// action so "empty" can explain how content appears instead of shrugging.
@@ -109,7 +181,7 @@ struct RickEmptyState: View {
             }
             if let actionTitle, let action {
                 Button(actionTitle, action: action)
-                    .buttonStyle(.plain)
+                    .buttonStyle(RickPressStyle())
                     .font(.rickRow)
                     .foregroundStyle(Color.rickLink)
                     .padding(.top, 2)
@@ -135,7 +207,7 @@ struct RickSectionHeader: View {
             Spacer()
             if let actionTitle, let action {
                 Button(actionTitle, action: action)
-                    .buttonStyle(.plain)
+                    .buttonStyle(RickPressStyle())
                     .font(.rickCaption)
                     .foregroundStyle(Color.rickLink)
             }

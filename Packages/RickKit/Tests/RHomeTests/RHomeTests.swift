@@ -36,6 +36,26 @@ private func settingsFile(_ home: RickHome) -> ConfigFile<RickSettings> {
     #expect(throws: DecodingError.self) { try RickSettings.decode(Data(#"{"session_gap_minutes": "soon"}"#.utf8)) }
 }
 
+@Test func voiceSettingsDefaultOffAndRoundTripAsSnakeCase() throws {
+    let defaults = try RickSettings.decode(Data("{}".utf8))
+    #expect(!defaults.voiceEnabled && defaults.voiceKey == "option")
+    var chosen = RickSettings()
+    chosen.voiceEnabled = true
+    chosen.voiceKey = "fn"
+    let data = try chosen.encoded()
+    #expect(String(decoding: data, as: UTF8.self).contains("\"voice_key\" : \"fn\""))
+    #expect(try RickSettings.decode(data) == chosen)
+}
+
+@Test func autoOpenOnAnswerDefaultsOnAndRoundTripsAsSnakeCase() throws {
+    #expect(try RickSettings.decode(Data("{}".utf8)).autoOpenOnAnswer)
+    var off = RickSettings()
+    off.autoOpenOnAnswer = false
+    let data = try off.encoded()
+    #expect(String(decoding: data, as: UTF8.self).contains("\"auto_open_on_answer\" : false"))
+    #expect(try RickSettings.decode(data) == off)
+}
+
 @MainActor @Test func atomicWriteRoundTripsAndLeavesNoTemporaryFiles() throws {
     let home = tempHome()
     defer { try? FileManager.default.removeItem(at: home.root) }

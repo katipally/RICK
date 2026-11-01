@@ -1,0 +1,327 @@
+@testable import Rick
+import AVFoundation
+import Foundation
+import RHome
+import RStore
+import XCTest
+
+final class FakeEngine: TranscriberEngine, @unchecked Sendable {
+    private let lock = NSLock()
+    private let output: AsyncStream<TranscriptEvent>.Continuation
+    private let events: AsyncStream<TranscriptEvent>
+    private var stopCount = 0
+    var heard: String
+
+    init(heard: String = "") {
+        self.heard = heard
+        (events, output) = AsyncStream<TranscriptEvent>.makeStream()
+    }
+
+    var stops: Int { lock.withLock { stopCount } }
+    func emit(_ event: TranscriptEvent) { output.yield(event) }
+    func end() { output.finish() }
+    func start(locale: Locale) -> AsyncStream<TranscriptEvent> { events }
+    func stop() async -> String {
+        lock.withLock { stopCount += 1 }
+        output.finish()
+        return heard
+    }
+}
+
+/// An engine whose `stop` never returns, like the speech analyzer finishing before any audio reached it.
+final class HangingEngine: TranscriberEngine, @unchecked Sendable {
+    private let lock = NSLock()
+    private let output: AsyncStream<TranscriptEvent>.Continuation
+    private let events: AsyncStream<TranscriptEvent>
+    private var stopCount = 0
+
+    init() { (events, output) = AsyncStream<TranscriptEvent>.makeStream() }
+
+    var stops: Int { lock.withLock { stopCount } }
+    func emit(_ event: TranscriptEvent) { output.yield(event) }
+    func start(locale: Locale) -> AsyncStream<TranscriptEvent> { events }
+    func stop() async -> String {
+        lock.withLock { stopCount += 1 }
+        await withCheckedContinuation { (_: CheckedContinuation<Void, Never>) in }
+        return ""
+    }
+}
+
+@MainActor
+func eventually(_ message: String = "", timeout: Duration = .seconds(2), _ condition: () -> Bool,
+                file: StaticString = #filePath, line: UInt = #line) async {
+    let deadline = ContinuousClock.now + timeout
+    while !condition(), ContinuousClock.now < deadline { try? await Task.sleep(for: .milliseconds(5)) }
+    XCTAssertTrue(condition(), message, file: file, line: line)
+}
+
+@MainActor
+final class VoiceControllerTests: XCTestCase {
+    private var engines: [FakeEngine] = []
+    private var sent: [String] = []
+
+    private func makeVoice(heard: String = "", busy: Bool = false, accepts: Bool = true) -> (VoiceController, FakeEngine) {
+        let engine = FakeEngine(heard: heard)
+        let voice = VoiceController(makeEngine: { [unowned self] in engines.append(engine); return engine }, isBusy: { busy },
+                                    send: { [unowned self] in sent.append($0); return accepts }, noticeDuration: .milliseconds(40))
+        return (voice, engine)
+    }
+
+    private func listening(_ voice: VoiceController, _ engine: FakeEngine) async {
+        voice.begin()
+        XCTAssertEqual(voice.phase, .preparing)
+        engine.emit(.listening)
+        await eventually { voice.phase == .listening }
+    }
+
+    func testHoldStreamsTranscriptAndSendsWhatWasHeardOnFinish() async {
+        let (voice, engine) = makeVoice(heard: "  open the pod bay doors ")
+        await listening(voice, engine)
+        engine.emit(.partial("open the"))
+        await eventually { voice.transcript == "open the" }
+        engine.emit(.final("open the pod "))
+        engine.emit(.partial("bay"))
+        await eventually { voice.transcript == "open the pod bay" }
+        voice.finish()
+        XCTAssertEqual(voice.phase, .finishing)
+        await eventually { voice.phase == .idle }
+        XCTAssertEqual(sent, ["open the pod bay doors"])
+        XCTAssertEqual(engine.stops, 1)
+    }
+
+    func testBurstOfBandsPlaysOutSpacedAndClearsOnFinish() async {
+        let (voice, engine) = makeVoice(heard: "hi")
+        await listening(voice, engine)
+        XCTAssertNil(voice.dueBands())
+        let start = VoiceController.now, later = start + 10
+        for value: Float in [0.2, 0.9, 0.4] { engine.emit(.bands(Bands(repeating: value))) }
+        try? await Task.sleep(for: .milliseconds(50))
+        XCTAssertNil(voice.dueBands(at: start))
+        XCTAssertEqual(voice.dueBands(at: later), Bands(repeating: 0.9))
+        XCTAssertNil(voice.dueBands(at: later))
+        engine.emit(.bands(Bands(repeating: 0.5)))
+        try? await Task.sleep(for: .milliseconds(50))
+        voice.finish()
+        XCTAssertNil(voice.dueBands(at: later))
+        await eventually { voice.phase == .idle }
+    }
+
+    func testModelDownloadShowsProgressWithoutBlockingRelease() async {
+        let (voice, engine) = makeVoice()
+        voice.begin()
+        engine.emit(.preparing(0.4))
+        await eventually { voice.modelProgress == 0.4 }
+        voice.finish()
+        XCTAssertEqual(voice.phase, .idle)
+        await eventually { engine.stops == 1 }
+        XCTAssertTrue(sent.isEmpty)
+    }
+
+    func testEmptyOrWhitespaceTranscriptIsNeverSent() async {
+        let (voice, engine) = makeVoice(heard: "  \n ")
+        await listening(voice, engine)
+        voice.finish()
+        await eventually { voice.phase == .notice }
+        XCTAssertEqual(voice.notice, "Didn't catch that.")
+        XCTAssertTrue(sent.isEmpty)
+        await eventually { voice.phase == .idle }
+    }
+
+    func testCancelReleasesTheEngineAndSendsNothing() async {
+        let (voice, engine) = makeVoice(heard: "never sent")
+        await listening(voice, engine)
+        voice.cancel()
+        XCTAssertEqual(voice.phase, .idle)
+        await eventually { engine.stops == 1 }
+        XCTAssertTrue(sent.isEmpty)
+    }
+
+    func testCancelWhileFinishingDropsTheTranscript() async {
+        let (voice, engine) = makeVoice(heard: "late words")
+        await listening(voice, engine)
+        voice.finish()
+        voice.cancel()
+        XCTAssertEqual(voice.phase, .idle)
+        try? await Task.sleep(for: .milliseconds(50))
+        XCTAssertTrue(sent.isEmpty)
+    }
+
+    func testEngineFailureMidSessionShowsNoticeThenReturnsToIdle() async {
+        let (voice, engine) = makeVoice()
+        await listening(voice, engine)
+        engine.emit(.failed(VoiceError.deviceChanged.localizedDescription))
+        await eventually { voice.phase == .notice }
+        XCTAssertEqual(voice.notice, "The microphone changed. Try again.")
+        await eventually { engine.stops == 1 }
+        await eventually { voice.phase == .idle }
+        XCTAssertNil(voice.notice)
+    }
+
+    func testStreamEndingByItselfIsAFailureNotAStuckListeningState() async {
+        let (voice, engine) = makeVoice()
+        await listening(voice, engine)
+        engine.end()
+        await eventually { voice.phase == .notice }
+        XCTAssertEqual(voice.notice, "Voice input stopped unexpectedly.")
+    }
+
+    func testMicrophoneDeniedIsExplainedAndNothingIsSent() async {
+        let (voice, engine) = makeVoice()
+        voice.begin()
+        engine.emit(.failed(VoiceError.micDenied.localizedDescription))
+        await eventually { voice.phase == .notice }
+        XCTAssertTrue(voice.notice?.contains("Microphone access is off") == true)
+        XCTAssertTrue(sent.isEmpty)
+        await eventually { engine.stops == 1 }
+    }
+
+    func testBusyChatRefusesToStartAndNeverCreatesAnEngine() {
+        let (voice, _) = makeVoice(busy: true)
+        voice.begin()
+        XCTAssertEqual(voice.phase, .notice)
+        XCTAssertTrue(engines.isEmpty)
+    }
+
+    private func makeHungVoice(stopLimit: Duration = .milliseconds(80)) -> (VoiceController, HangingEngine) {
+        let engine = HangingEngine()
+        let voice = VoiceController(makeEngine: { engine }, isBusy: { false }, send: { [unowned self] in sent.append($0); return true },
+                                    noticeDuration: .milliseconds(40), stopLimit: stopLimit)
+        return (voice, engine)
+    }
+
+    func testFinishReachesIdleAndSendsTheStreamedWordsWhenTheEngineNeverFinishes() async {
+        let (voice, engine) = makeHungVoice()
+        voice.begin(source: .hold)
+        engine.emit(.listening)
+        await eventually { voice.phase == .listening }
+        engine.emit(.partial("open the pod"))
+        await eventually { voice.transcript == "open the pod" }
+        voice.finish()
+        XCTAssertEqual(voice.phase, .finishing)
+        await eventually("finishing must not outlive the stop limit") { voice.phase == .idle }
+        XCTAssertEqual(sent, ["open the pod"])
+        XCTAssertEqual(engine.stops, 1)
+    }
+
+    func testAHungEngineWithNothingHeardEndsInTheNoticeThenIdle() async {
+        let (voice, engine) = makeHungVoice()
+        voice.begin(source: .hold)
+        engine.emit(.listening)
+        await eventually { voice.phase == .listening }
+        voice.finish()
+        await eventually { voice.phase == .notice }
+        XCTAssertEqual(voice.notice, "Didn't catch that.")
+        await eventually { voice.phase == .idle }
+        XCTAssertTrue(sent.isEmpty)
+    }
+
+    func testReleaseJustAfterListeningBeginsNeverStrandsTheSession() async {
+        let (voice, engine) = makeHungVoice()
+        voice.begin(source: .hold)
+        engine.emit(.listening)
+        await eventually { voice.phase == .listening }
+        voice.finish()
+        await eventually { voice.phase == .idle }
+        voice.begin(source: .hold)
+        XCTAssertEqual(voice.phase, .preparing, "a stranded session would refuse the next press")
+        voice.cancel()
+    }
+
+    func testReleaseBeforeTheEngineIsReadyStopsAHungEngineAndIsIdleAtOnce() async {
+        let (voice, engine) = makeHungVoice()
+        voice.begin(source: .hold)
+        voice.finish()
+        XCTAssertEqual(voice.phase, .idle)
+        await eventually { engine.stops == 1 }
+    }
+
+    func testAnEngineFailureWhileFinishingStillEndsIdle() async {
+        let (voice, engine) = makeHungVoice(stopLimit: .milliseconds(150))
+        voice.begin(source: .hold)
+        engine.emit(.listening)
+        await eventually { voice.phase == .listening }
+        voice.finish()
+        engine.emit(.failed("late failure"))
+        await eventually(timeout: .seconds(2)) { voice.phase == .notice || voice.phase == .idle }
+        await eventually { voice.phase == .idle }
+    }
+
+    func testBoundedReturnsTheResultWhenTheWorkFinishes() async {
+        let value = await bounded(by: .seconds(1), fallback: "late") { "done" }
+        XCTAssertEqual(value, "done")
+    }
+
+    func testBoundedGivesUpOnWorkThatNeverReturns() async {
+        let started = ContinuousClock.now
+        let value = await bounded(by: .milliseconds(60), fallback: "gave up") {
+            await withCheckedContinuation { (_: CheckedContinuation<String, Never>) in }
+        }
+        XCTAssertEqual(value, "gave up")
+        XCTAssertLessThan(ContinuousClock.now - started, .seconds(1))
+    }
+
+    func testTheRealEngineStopsPromptlyWhenReleasedTheMomentItIsListening() async throws {
+        try XCTSkipUnless(AVCaptureDevice.authorizationStatus(for: .audio) == .authorized, "Needs a microphone grant; never prompts.")
+        let engine = SpeechAnalyzerEngine()
+        var events = engine.start(locale: .current).makeAsyncIterator()
+        while let event = await events.next() {
+            if case .listening = event { break }
+            if case .failed = event { throw XCTSkip("The speech model or microphone is not usable here.") }
+        }
+        let started = ContinuousClock.now
+        _ = await engine.stop()
+        XCTAssertLessThan(ContinuousClock.now - started, .seconds(3))
+    }
+
+    func testTheSessionRemembersWhatStartedIt() async {
+        let (voice, engine) = makeVoice()
+        await listening(voice, engine)
+        XCTAssertEqual(voice.source, .click)
+        voice.cancel()
+        voice.begin(source: .hold)
+        XCTAssertEqual(voice.source, .hold)
+    }
+
+    func testBeginWhileActiveIsIgnored() async {
+        let (voice, engine) = makeVoice()
+        await listening(voice, engine)
+        voice.begin()
+        voice.begin()
+        XCTAssertEqual(engines.count, 1)
+        XCTAssertEqual(voice.phase, .listening)
+    }
+
+    func testRefusedSendKeepsTheUserInformed() async {
+        let (voice, engine) = makeVoice(heard: "hello", accepts: false)
+        await listening(voice, engine)
+        voice.finish()
+        await eventually { voice.phase == .notice }
+        XCTAssertEqual(voice.notice, "Couldn't send. Your words are in the composer.")
+        XCTAssertEqual(sent, ["hello"])
+    }
+
+    func testNewSessionStartsCleanAfterANotice() async {
+        let (voice, engine) = makeVoice()
+        voice.begin()
+        engine.emit(.failed("boom"))
+        await eventually { voice.phase == .notice }
+        voice.begin()
+        XCTAssertEqual(voice.phase, .preparing)
+        XCTAssertNil(voice.notice)
+        XCTAssertEqual(voice.transcript, "")
+    }
+
+    func testDictationNeverClobbersADraftAndIsKeptWhenItCannotBeSent() throws {
+        let root = FileManager.default.temporaryDirectory.appendingPathComponent("rick-voice-test-\(UUID().uuidString)")
+        defer { try? FileManager.default.removeItem(at: root) }
+        let home = RickHome(root: root)
+        try home.prepare()
+        let database = try RickDatabase.inMemory()
+        let chat = ChatStore(core: RickCore(database: database, home: home), sessions: SessionManager(database: database))
+        try XCTSkipIf(chat.core.canChat, "A usable model would start a real reply.")
+        chat.input = "half typed"
+        XCTAssertFalse(chat.sendDictation("spoken words"))
+        XCTAssertEqual(chat.input, "half typed spoken words")
+        XCTAssertEqual(chat.phase, .idle)
+    }
+}

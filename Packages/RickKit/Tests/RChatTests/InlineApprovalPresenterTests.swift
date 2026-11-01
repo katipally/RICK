@@ -22,7 +22,7 @@ private func ask(_ presenter: InlineApprovalPresenter, _ request: ApprovalReques
 @MainActor
 struct InlineApprovalPresenterTests {
     @Test func requestsQueueFirstInFirstOutOneAtATime() async {
-        let presenter = InlineApprovalPresenter(armingDelay: .zero)
+        let presenter = InlineApprovalPresenter(armingDelay: .zero, advanceDelay: .zero)
         let first = await ask(presenter, standard("a"))
         let second = await ask(presenter, standard("b"))
         let third = await ask(presenter, standard("c"))
@@ -83,7 +83,7 @@ struct InlineApprovalPresenterTests {
     }
 
     @Test func highRiskCanNeverBeAlwaysAllowed() async {
-        let presenter = InlineApprovalPresenter(armingDelay: .zero)
+        let presenter = InlineApprovalPresenter(armingDelay: .zero, advanceDelay: .zero)
         let risky = await ask(presenter, high())
         await until { presenter.isArmed }
         presenter.decide(.alwaysAllow)
@@ -126,8 +126,58 @@ struct InlineApprovalPresenterTests {
         #expect(await risky.value == .allowOnce)
     }
 
+    @Test func aDoubleClickOnAllowCannotApproveTheNextStandardRequest() async {
+        let presenter = InlineApprovalPresenter(advanceDelay: .milliseconds(250))
+        let first = await ask(presenter, standard("a"))
+        let second = await ask(presenter, standard("b"))
+        presenter.decide(.allowOnce)
+        presenter.decide(.allowOnce)
+        presenter.decide(.alwaysAllow)
+        #expect(await first.value == .allowOnce)
+        #expect(presenter.current?.request.tool == "b")
+        #expect(!presenter.isArmed)
+        presenter.cardAppeared(presenter.current!.id)
+        presenter.decide(.allowOnce)
+        #expect(presenter.current != nil)
+        await until { presenter.isArmed }
+        presenter.decide(.allowOnce)
+        #expect(await second.value == .allowOnce)
+        #expect(presenter.isArmed)
+    }
+
+    @Test func aRequestThatArrivesRightAfterAnAnswerWaitsOutTheSameDelay() async {
+        let presenter = InlineApprovalPresenter(advanceDelay: .milliseconds(250))
+        let first = await ask(presenter, standard("a"))
+        presenter.decide(.allowOnce)
+        #expect(await first.value == .allowOnce)
+        #expect(presenter.isArmed, "nothing is waiting")
+        let second = await ask(presenter, standard("b"))
+        #expect(!presenter.isArmed)
+        presenter.decide(.allowOnce)
+        #expect(presenter.current != nil)
+        await until { presenter.isArmed }
+        presenter.decide(.allowOnce)
+        #expect(await second.value == .allowOnce)
+        try? await Task.sleep(for: .milliseconds(300))
+        let later = await ask(presenter, standard("c"))
+        #expect(presenter.isArmed, "a request long after an answer is not held back")
+        presenter.cancelAll()
+        #expect(await later.value == .deny)
+    }
+
+    @Test func denyIsNeverHeldBackAfterTheQueueAdvances() async {
+        let presenter = InlineApprovalPresenter(advanceDelay: .milliseconds(250))
+        let first = await ask(presenter, standard("a"))
+        let second = await ask(presenter, standard("b"))
+        presenter.decide(.allowOnce)
+        presenter.decide(.deny)
+        #expect(await first.value == .allowOnce)
+        #expect(await second.value == .deny)
+        #expect(presenter.isArmed)
+    }
+
     @Test func aCardCanOnlyAnswerItsOwnRequest() async {
-        let presenter = InlineApprovalPresenter(armingDelay: .zero)
+        let presenter = InlineApprovalPresenter(armingDelay: .zero, advanceDelay: .zero)
         let first = await ask(presenter, standard("a"))
         let staleID = presenter.current!.id
         let second = await ask(presenter, standard("b"))

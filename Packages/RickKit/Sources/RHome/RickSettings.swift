@@ -14,11 +14,17 @@ public struct RickSettings: Codable, Sendable, Equatable {
     public var contextTokens: Int?
     /// Idle time after which a loaded model is released.
     public var modelIdleMinutes = 10
+    /// Hold-to-talk. Off until chosen so no event monitor or microphone prompt appears unasked.
+    public var voiceEnabled = false
+    /// `PushToTalkKey` raw value; an unknown one selects Option.
+    public var voiceKey = "option"
+    /// A closed notch opens by itself when an answer, an error or an approval needs to be seen.
+    public var autoOpenOnAnswer = true
     /// Keys this version does not know, as JSON fragments, so a hand-added key survives a rewrite.
     private var unknown: [String: Data] = [:]
 
     private enum CodingKeys: String, CodingKey, CaseIterable {
-        case sessionGapMinutes, localReplyTokens, customInstructions, disabledSkills, alwaysAllow, model, contextTokens, modelIdleMinutes
+        case sessionGapMinutes, localReplyTokens, customInstructions, disabledSkills, alwaysAllow, model, contextTokens, modelIdleMinutes, voiceEnabled, voiceKey, autoOpenOnAnswer
     }
     /// Switches that no longer exist; a rewrite drops them.
     private static let retiredKeys: Set<String> = ["computerUseEnabled", "visualComputerUseEnabled", "deepMode"]
@@ -36,6 +42,9 @@ public struct RickSettings: Codable, Sendable, Equatable {
         model = try c.decodeIfPresent(String.self, forKey: .model) ?? defaults.model
         contextTokens = try c.decodeIfPresent(Int.self, forKey: .contextTokens)
         modelIdleMinutes = try c.decodeIfPresent(Int.self, forKey: .modelIdleMinutes) ?? defaults.modelIdleMinutes
+        voiceEnabled = try c.decodeIfPresent(Bool.self, forKey: .voiceEnabled) ?? defaults.voiceEnabled
+        voiceKey = try c.decodeIfPresent(String.self, forKey: .voiceKey) ?? defaults.voiceKey
+        autoOpenOnAnswer = try c.decodeIfPresent(Bool.self, forKey: .autoOpenOnAnswer) ?? defaults.autoOpenOnAnswer
     }
 
     public static func decode(_ data: Data) throws -> RickSettings {

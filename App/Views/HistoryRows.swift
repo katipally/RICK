@@ -12,9 +12,9 @@ struct HistoryRows: View {
     var showsDividers = true
 
     var body: some View {
-        LazyVStack(alignment: .leading, spacing: 14) {
+        LazyVStack(alignment: .leading, spacing: RickSpacing.md) {
             ForEach(items) { item in
-                VStack(alignment: .leading, spacing: 14) {
+                VStack(alignment: .leading, spacing: RickSpacing.md) {
                     if showsDividers && item.startsSegment { SegmentDivider(date: item.segmentStartedAt) }
                     MessageRow(message: item.message)
                         .fixedSize(horizontal: false, vertical: true)

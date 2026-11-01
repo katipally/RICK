@@ -7,17 +7,17 @@ extension MarkdownUI.Theme {
     static var rick: MarkdownUI.Theme {
         MarkdownUI.Theme()
             .text {
-                ForegroundColor(.white.opacity(0.95))
+                ForegroundColor(.rickTextPrimary)
                 FontSize(13)
             }
             .code {
                 FontFamilyVariant(.monospaced)
                 FontSize(12)
                 ForegroundColor(Color(red: 0.85, green: 0.9, blue: 1.0))
-                BackgroundColor(.white.opacity(0.1))
+                BackgroundColor(.rickSurface)
             }
             .strong { FontWeight(.semibold) }
-            .link { ForegroundColor(Color(red: 0.4, green: 0.7, blue: 1.0)) }
+            .link { ForegroundColor(.rickLink) }
             .heading1 { config in
                 config.label
                     .markdownMargin(top: 8, bottom: 4)
@@ -37,10 +37,10 @@ extension MarkdownUI.Theme {
                 ScrollView(.horizontal, showsIndicators: false) {
                     config.label
                         .markdownTextStyle { FontFamilyVariant(.monospaced); FontSize(12) }
-                        .padding(10)
+                        .padding(RickSpacing.sm)
                 }
-                .background(.white.opacity(0.06))
-                .clipShape(RoundedRectangle(cornerRadius: 8, style: .continuous))
+                .background(Color.rickSurface)
+                .clipShape(RoundedRectangle(cornerRadius: RickRadius.control, style: .continuous))
                 .markdownMargin(top: 6, bottom: 6)
             }
             .paragraph { config in
@@ -54,9 +54,9 @@ extension MarkdownUI.Theme {
             }
             .blockquote { config in
                 config.label
-                    .padding(.leading, 10)
+                    .padding(.leading, RickSpacing.sm)
                     .overlay(alignment: .leading) {
-                        Rectangle().fill(.white.opacity(0.25)).frame(width: 2)
+                        Rectangle().fill(Color.rickSurfaceActive).frame(width: 2)
                     }
             }
     }

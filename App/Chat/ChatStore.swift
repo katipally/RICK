@@ -5,7 +5,6 @@ import RChat
 import RHome
 import RStore
 import RTools
-import UniformTypeIdentifiers
 
 struct DisplayMessage: Identifiable, Equatable {
     let id: String
@@ -60,6 +59,18 @@ final class ChatStore {
     private var lastSkillName: String?
     private var lastResumeCheckpointID: String?
     private(set) var phase: Phase = .idle
+    /// Live "what Rick is doing" for the compact notch and the chat. Held for `minimumWorking` so fast replies still show it.
+    private(set) var foregroundStatus: WorkingStatus?
+    @ObservationIgnored private var workingSince = ContinuousClock.now
+    private var holdTask: Task<Void, Never>?
+    /// False once the run has ended, while its status is still being held for `minimumWorking`.
+    var canStop: Bool { foregroundStatus != nil && holdTask == nil }
+    static let minimumWorking = Duration.milliseconds(500)
+    /// Counts runs so a late open request from an earlier run is dropped.
+    private(set) var runID = 0
+    /// Asks the notch to open for the first answer text; the run it belongs to comes with it.
+    @ObservationIgnored var onOpenRequest: ((Int) -> Void)?
+    @ObservationIgnored private var openTask: Task<Void, Never>?
     @ObservationIgnored private var task: Task<Void, Never>?
     @ObservationIgnored private var transcript: [NeutralMessage] = []
     @ObservationIgnored private var pendingSave: Task<Void, Never>?
@@ -69,28 +80,30 @@ final class ChatStore {
 
     init(core: RickCore, sessions: SessionManager) { self.core = core; self.sessions = sessions }
     var canSend: Bool { phase == .idle && (!input.trimmingCharacters(in: .whitespacesAndNewlines).isEmpty || !attachments.isEmpty) }
+    var hasDraft: Bool { !input.isEmpty || !attachments.isEmpty }
     var latestAssistant: DisplayMessage? { messages.last { $0.role == .assistant } }
-    var canRetry: Bool { phase == .idle && lastPrompt != nil }
+    var canRetry: Bool { phase == .idle && lastPrompt != nil && unsentRun != runID }
     /// The error banner offers Retry only for this; other errors leave a good reply alone.
     var newestReplyFailed: Bool { if case .failed = messages.last?.reply.end { true } else { false } }
+    /// The newest reply ended on its own: not stopped, interrupted or failed. Your own message, which counts as complete, is not a reply.
+    var endedCleanly: Bool {
+        guard let last = messages.last, last.role == .assistant else { return false }
+        return switch last.reply.end {
+        case .complete?, .cutOff?: true
+        default: false
+        }
+    }
+    /// The run ended without an answer: a reply that failed, or an error before one began. The pill offers Retry (unless the message was never saved) until it is dismissed or another run starts.
+    var showsFailure: Bool {
+        dismissedRun != runID && (unsentRun == runID || canRetry && (newestReplyFailed || (messages.last?.role == .user && errorText != nil)))
+    }
+    private var dismissedRun: Int?
+    /// The run whose message failed before it was saved: its text is back in the composer, so there is nothing to retry.
+    private var unsentRun: Int?
+    func dismissFailure() { dismissedRun = runID; errorText = nil }
 
     func addAttachment(_ attachment: Attachment) { if phase == .idle { attachments.append(attachment) } }
     func removeAttachment(_ id: String) { attachments.removeAll { $0.id == id } }
-    func chooseAttachments() {
-        let panel = NSOpenPanel()
-        panel.allowsMultipleSelection = true
-        panel.canChooseDirectories = false
-        panel.allowedContentTypes = [.image, .text, .sourceCode, .json]
-        panel.begin { [weak self] result in
-            Task { @MainActor in
-                guard result == .OK else { return }
-                for url in panel.urls {
-                    if let attachment = AttachmentLoader.load(url: url) { self?.addAttachment(attachment) }
-                    else { self?.errorText = "Couldn’t read \(url.lastPathComponent). Attach an image or a UTF-8 text file." }
-                }
-            }
-        }
-    }
 
     func send() {
         guard canSend else { return }
@@ -104,6 +117,17 @@ final class ChatStore {
         start(content: content)
     }
 
+    /// Sends dictated text as its own message and leaves a typed draft and attachments alone.
+    /// When it cannot be sent the text is kept in the composer instead.
+    func sendDictation(_ text: String) -> Bool {
+        let (draft, held) = (input, attachments)
+        let withWords = draft.isEmpty ? text : draft + " " + text
+        if phase == .idle { start(content: [.text(text)], unsent: withWords) }
+        let sent = phase == .responding
+        (input, attachments) = sent ? (draft, held) : (withWords, held)
+        return sent
+    }
+
     var canResumeTask: Bool { phase == .idle && input.trimmingCharacters(in: .whitespacesAndNewlines).isEmpty && attachments.isEmpty && core.canChat }
 
     func resumeTask(_ record: AgentTaskCheckpoint) {
@@ -111,7 +135,8 @@ final class ChatStore {
         start(content: [.text("Resume saved task: " + record.goal)], resuming: record.id)
     }
 
-    private func start(content: [ContentBlock], retry: Bool = false, resuming checkpointID: String? = nil) {
+    /// `unsent` is what goes back into the composer if the message cannot be saved; it defaults to the current draft.
+    private func start(content: [ContentBlock], retry: Bool = false, resuming checkpointID: String? = nil, unsent: String? = nil) {
         guard phase == .idle else { return }
         let resumeID = retry ? lastResumeCheckpointID : checkpointID
         let readOnlyDesktop = DesktopRequestPolicy.requiresReadOnly(content.compactMap { if case .text(let text) = $0 { text } else { nil } }.joined(separator: " "))
@@ -128,15 +153,17 @@ final class ChatStore {
             return
         }
         phase = .responding
+        runID += 1
+        beginWorking()
         errorText = nil
         contextNotice = nil
-        let draft = input
+        let draft = unsent ?? input
         let pendingAttachments = attachments
         input = ""
         attachments = []
         task = Task { [weak self] in
             guard let self else { return }
-            defer { self.core.approvals.cancelAll(); self.phase = .idle; self.task = nil }
+            defer { self.core.approvals.cancelAll(); self.phase = .idle; self.task = nil; self.endWorking() }
             var live: (id: String, index: Int)?
             var engine: ChatEngine?
             var reply = Reply()
@@ -226,11 +253,12 @@ final class ChatStore {
                 tools += turn.tools
                 let model: any ChatModel
                 if let resumeID { model = turn.modelForResumingTask(resumeID) }
-                else { model = FoundationChatModel(backend: activation.backend, tools: tools, trace: trace) }
+                else { model = FoundationChatModel(backend: activation.backend, tools: RecoveringTools.wrap(tools), trace: trace) }
                 var lastCheckpoint = ContinuousClock.now
                 let running = ChatEngine(model: model)
                 engine = running
                 for await event in running.run(request) {
+                    track(event)
                     var stepBoundary = false
                     switch event {
                     case .textSnapshot(let text): reply.apply(snapshot: text)
@@ -251,7 +279,7 @@ final class ChatStore {
             } catch is CancellationError {
             } catch {
                 failure = error.localizedDescription
-                if !userPersisted { input = draft; attachments = pendingAttachments }
+                if !userPersisted { (input, attachments, unsentRun) = (draft, pendingAttachments, runID) }
             }
             preparing?.cancel()
             // Stop returns from the stream before the model or a tool has unwound; a new turn must not overlap it.
@@ -264,7 +292,10 @@ final class ChatStore {
             let stopped = Task.isCancelled
             // Stop ends the stream with undelivered snapshots dropped; the engine still holds the newest.
             if stopped, let engine { reply.apply(snapshot: engine.latestText); reply.apply(thinking: engine.latestThinking) }
-            guard let live else { if let failure { errorText = failure }; return }
+            guard let live else {
+                if let failure { errorText = failure }
+                return
+            }
             let liveID = live.id
             if !stopped, failure == nil, reply.text.isEmpty {
                 failure = "The local model returned no answer. Try again or start a new conversation."
@@ -302,7 +333,48 @@ final class ChatStore {
         }
     }
 
-    func interrupt() { task?.cancel(); core.approvals.cancelAll() }
+    func beginWorking() {
+        holdTask?.cancel(); holdTask = nil
+        workingSince = .now
+        foregroundStatus = .thinking
+    }
+
+    /// Opens after the status has shown for `minimumWorking`, so fast replies still show it.
+    private func requestOpen() {
+        let run = runID
+        let remaining = Self.minimumWorking - (ContinuousClock.now - workingSince)
+        openTask?.cancel()
+        openTask = Task { [weak self] in
+            if remaining > .zero { try? await Task.sleep(for: remaining) }
+            guard !Task.isCancelled, let self, runID == run else { return }
+            onOpenRequest?(run)
+        }
+    }
+
+    func track(_ event: AgentEvent) {
+        if case .textSnapshot(let text) = event, !text.isEmpty, holdTask == nil,
+           let status = foregroundStatus, status != .writing { requestOpen() }
+        switch event {
+        case .completed, .failed: endWorking()
+        default:
+            guard foregroundStatus != nil, holdTask == nil, let status = WorkingStatus(event), status != foregroundStatus else { return }
+            foregroundStatus = status
+        }
+    }
+
+    func endWorking() {
+        guard foregroundStatus != nil, holdTask == nil else { return }
+        let remaining = Self.minimumWorking - (ContinuousClock.now - workingSince)
+        guard remaining > .zero else { foregroundStatus = nil; return }
+        holdTask = Task { [weak self] in
+            try? await Task.sleep(for: remaining)
+            guard !Task.isCancelled else { return }
+            self?.foregroundStatus = nil
+            self?.holdTask = nil
+        }
+    }
+
+    func interrupt() { openTask?.cancel(); task?.cancel(); core.approvals.cancelAll() }
     func finishPendingResponse() async { await task?.value }
     func retryLast() {
         guard canRetry, let content = lastPrompt else { return }
@@ -317,7 +389,7 @@ final class ChatStore {
     /// and drafts, so a new/deleted chat cannot inherit another chat's task.
     private func resetConversation() {
         transcript = []; messages = []; lastPrompt = nil; activeSegmentID = nil
-        lastSkillName = nil; lastResumeCheckpointID = nil
+        lastSkillName = nil; lastResumeCheckpointID = nil; unsentRun = nil
         input = ""; attachments = []; errorText = nil; contextNotice = nil
     }
 

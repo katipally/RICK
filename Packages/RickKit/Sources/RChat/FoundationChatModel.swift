@@ -223,6 +223,7 @@ extension ChatError {
         case .contextSizeExceeded?:
             return .contextTooLarge
         default:
+            if let call { return .toolFailed(tool: call.tool.name, detail: cause.localizedDescription) }
             return .systemFailure(stage: stage, detail: cause.localizedDescription)
         }
     }
