@@ -1,3 +1,4 @@
+import CryptoKit
 import Foundation
 import FoundationModels
 import ImageIO
@@ -329,7 +330,26 @@ struct LocalTranscript {
     /// Stored attachments retain their original bytes; model input uses this preview.
     static let maximumImageDimension = 2048
 
+    /// Every turn replays the conversation's images, and decoding them dominates preparing a request. Decoded
+    /// pixels are cheap to recreate, so they get at most 1/64 of RAM, and NSCache also sheds them under pressure.
+    /// NSCache is documented thread-safe; it is not marked Sendable.
+    nonisolated(unsafe) private static let decoded: NSCache<NSString, CGImage> = {
+        let cache = NSCache<NSString, CGImage>()
+        cache.totalCostLimit = Int(ProcessInfo.processInfo.physicalMemory / 64)
+        return cache
+    }()
+
+    /// A stored image is named by the SHA-256 of its bytes, so its name identifies its pixels. Only an inline
+    /// payload has to be hashed, which costs far less than decoding it.
     static func image(_ source: ImageSource) throws -> CGImage {
+        let key = (source.file ?? SHA256.hash(data: Data(source.base64Data.utf8)).map { String(format: "%02x", $0) }.joined()) as NSString
+        if let image = decoded.object(forKey: key) { return image }
+        let image = try decode(source)
+        decoded.setObject(image, forKey: key, cost: image.bytesPerRow * image.height)
+        return image
+    }
+
+    private static func decode(_ source: ImageSource) throws -> CGImage {
         guard let data = Data(base64Encoded: source.base64Data),
               let source = CGImageSourceCreateWithData(data as CFData, [kCGImageSourceShouldCache: false] as CFDictionary),
               let properties = CGImageSourceCopyPropertiesAtIndex(source, 0, nil) as? [CFString: Any],

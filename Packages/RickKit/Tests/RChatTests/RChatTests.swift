@@ -1,6 +1,9 @@
+import CoreGraphics
 import Foundation
 import FoundationModels
+import ImageIO
 import os
+import UniformTypeIdentifiers
 import Testing
 @testable import RChat
 
@@ -107,6 +110,82 @@ struct ScriptedModel: ChatModel {
 @Test func invalidImagesAreNotSilentlyDropped() {
     #expect(throws: ChatError.invalidImage) {
         try LocalTranscript.image(ImageSource(mediaType: "image/png", base64Data: "invalid"))
+    }
+}
+
+private func pngBase64(width: Int, height: Int, seed: Int = 0) -> String {
+    let context = CGContext(data: nil, width: width, height: height, bitsPerComponent: 8, bytesPerRow: 0,
+                            space: CGColorSpaceCreateDeviceRGB(), bitmapInfo: CGImageAlphaInfo.premultipliedLast.rawValue)!
+    for band in 0..<16 {
+        context.setFillColor(CGColor(red: CGFloat((band + seed) % 7) / 7, green: CGFloat(band) / 16, blue: CGFloat(seed % 5) / 5, alpha: 1))
+        context.fill(CGRect(x: 0, y: height * band / 16, width: width, height: height / 16 + 1))
+    }
+    let data = NSMutableData()
+    let destination = CGImageDestinationCreateWithData(data, UTType.png.identifier as CFString, 1, nil)!
+    CGImageDestinationAddImage(destination, context.makeImage()!, nil)
+    CGImageDestinationFinalize(destination)
+    return (data as Data).base64EncodedString()
+}
+
+@Test func storedImageDecodesOnceAndIsServedFromTheCacheByName() throws {
+    let name = UUID().uuidString + ".png"
+    let first = try LocalTranscript.image(ImageSource(mediaType: "image/png", base64Data: pngBase64(width: 64, height: 32), file: name))
+    // A hit never reads the payload: its name already identifies the pixels.
+    let second = try LocalTranscript.image(ImageSource(mediaType: "image/png", base64Data: "not decoded", file: name))
+    #expect(first === second)
+    let other = try LocalTranscript.image(ImageSource(mediaType: "image/png", base64Data: pngBase64(width: 64, height: 32), file: UUID().uuidString + ".png"))
+    #expect(other !== first)
+}
+
+@Test func inlineImagesShareACacheEntryOnlyWhenTheirPayloadsMatch() throws {
+    let payload = pngBase64(width: 40, height: 40, seed: 1)
+    let otherPayload = pngBase64(width: 40, height: 40, seed: 2)
+    #expect(payload != otherPayload)
+    let first = try LocalTranscript.image(ImageSource(mediaType: "image/png", base64Data: payload))
+    #expect(try LocalTranscript.image(ImageSource(mediaType: "image/png", base64Data: payload)) === first)
+    let different = try LocalTranscript.image(ImageSource(mediaType: "image/png", base64Data: otherPayload))
+    #expect(different !== first)
+}
+
+@Test func failedDecodesAreNeverCached() throws {
+    let name = UUID().uuidString + ".png"
+    #expect(throws: ChatError.invalidImage) { try LocalTranscript.image(ImageSource(mediaType: "image/png", base64Data: "invalid", file: name)) }
+    let image = try LocalTranscript.image(ImageSource(mediaType: "image/png", base64Data: pngBase64(width: 8, height: 8), file: name))
+    #expect(image.width == 8)
+}
+
+@Test func conversationsWithoutImagesNeedNoDecoding() throws {
+    #expect(try LocalTranscript.segments(for: []).isEmpty)
+    let prepared = try LocalTranscript.prepare(ModelRequest(messages: [.user("one"), .assistant("two"), .user("three")]))
+    #expect(prepared.history.count == 2)
+}
+
+@Test func manyLargeHistoryImagesDecodeOnlyOnTheFirstTurn() throws {
+    let run = UUID().uuidString
+    let images = (0..<4).map { ImageSource(mediaType: "image/png", base64Data: pngBase64(width: 3000, height: 2400, seed: $0), file: "\(run)-\($0).png") }
+    var messages = images.map { NeutralMessage(role: .user, content: [.image($0)]) }
+    messages.insert(contentsOf: [NeutralMessage.user("history"), .assistant("ok")], at: 0)
+    messages.append(.user("latest"))
+    let clock = ContinuousClock()
+    var cold: LocalTranscript?
+    let first = try clock.measure { cold = try LocalTranscript.prepare(ModelRequest(messages: messages)) }
+    var warm: LocalTranscript?
+    // The payloads are unreadable on the second turn; only the cache can supply the pixels.
+    let replay = messages.map { message in
+        NeutralMessage(role: message.role, content: message.content.map { block in
+            if case .image(var source) = block { source.base64Data = ""; return .image(source) }
+            return block
+        })
+    }
+    let second = try clock.measure { warm = try LocalTranscript.prepare(ModelRequest(messages: replay)) }
+    print("4 images, 3000x2400: first turn \(first), second turn \(second)")
+    let decoded = try #require(cold), reused = try #require(warm)
+    #expect(decoded.history.count == reused.history.count)
+    #expect(second < first)
+    for entry in reused.history {
+        guard case .prompt(let prompt) = entry, case .attachment(let attachment) = prompt.segments.last,
+              case .image(let image) = attachment.content else { continue }
+        #expect(max(image.cgImage.width, image.cgImage.height) <= LocalTranscript.maximumImageDimension)
     }
 }
 
