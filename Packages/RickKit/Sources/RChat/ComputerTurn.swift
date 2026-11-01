@@ -47,6 +47,7 @@ public final class ComputerTurn {
     private let access: ComputerUseSession
     private let screen: ScreenContextSession
     private let journal: AgentTaskJournal?
+    private let parentTaskID: TaskID?
     private let skillLibrary: SkillLibrary?
     private let skills: [RickSkill]
     private let readOnly: Bool
@@ -80,7 +81,7 @@ public final class ComputerTurn {
         }, admit: { [ownership] in
             let id = try ownership.acquire(.worker)
             return { ownership.release(id) }
-        }) { [weak self] meter in
+        }, parentTaskID: parentTaskID) { [weak self] meter in
             guard let self else { throw CancellationError() }
             var tools: [any Tool] = [
                 WorkerTool(base: WorkerComputerTool(session: access), budget: meter),
@@ -108,14 +109,14 @@ public final class ComputerTurn {
     }
 
     public init(backend: LocalBackend, approver: Approver, trace: ToolTrace, instructions: String, maxTokens: Int,
-                journal: AgentTaskJournal? = nil, skillLibrary: SkillLibrary? = nil, skills: [RickSkill] = [], readOnly: Bool = false,
+                journal: AgentTaskJournal? = nil, parentTaskID: TaskID? = nil, skillLibrary: SkillLibrary? = nil, skills: [RickSkill] = [], readOnly: Bool = false,
                 stop: @escaping @MainActor @Sendable () -> Void) {
         self.backend = backend; self.trace = trace; self.instructions = instructions; self.maxTokens = maxTokens; self.stop = stop
         consent = AppConsent(approveApp: approver.approval(tool: "computer", action: "app", risk: .system),
                              approveAction: approver.approval(tool: "computer", action: "act", risk: .destructive))
         access = ComputerUseSession(consent: consent, budget: budget, trace: trace, results: ResultBudget(contextTokens: backend.contextSize))
         screen = ScreenContextSession(backend: backend, trace: trace)
-        self.journal = journal
+        self.journal = journal; self.parentTaskID = parentTaskID
         self.skillLibrary = skillLibrary; self.skills = skills
         self.readOnly = readOnly
     }

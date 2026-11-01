@@ -56,6 +56,7 @@ public struct ChatEngine: Sendable {
                         case .toolStep(let step):
                             let mapped: RickEvent
                             switch step {
+                            case .child(let nested): mapped = nested
                             case .started(let id, let name, let argument):
                                 names[id] = name
                                 mapped = .toolStarted(name: name, id: id, argument: argument)

@@ -39,6 +39,9 @@ public enum RickEvent: Codable, Sendable, Equatable {
     case approvalResolved(id: String, decision: ApprovalDecision, by: Surface)
     case notice(text: String)
     case steered(text: String)
+    /// A sub-agent began, on its own task. Its tool steps appear in the parent's stream like any other.
+    case childStarted(id: TaskID, goal: String)
+    case childEnded(id: TaskID, outcome: TaskOutcome, summary: String)
     case retrying(attempt: Int, delaySeconds: Int, reason: String)
     case failed(message: String)
 }

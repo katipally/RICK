@@ -1,4 +1,5 @@
 import Foundation
+import RHome
 import Testing
 @testable import RChat
 
@@ -121,4 +122,92 @@ private struct ClaimingWorker: ChatModel {
     try await budget.before("computer.press", observation: false)
     now = try await journal.read(record.id)
     #expect(now.pendingTool == "computer.press" && now.outwardAt != nil)
+}
+
+private actor Events {
+    var all: [RickEvent] = []
+    func add(_ event: RickEvent) { all.append(event) }
+}
+
+@Test @MainActor func aSubAgentIsAChildTaskUnderItsParentAndReportsChildEventsOnTheStream() async throws {
+    let root = FileManager.default.temporaryDirectory.appendingPathComponent(UUID().uuidString)
+    defer { try? FileManager.default.removeItem(at: root) }
+    let journal = try openJournal(in: root)
+    let parent = try await journal.start(goal: "Chat turn")
+    let trace = ToolTrace()
+    let seen = Events()
+    trace.attach { if case .child(let event) = $0 { Task { await seen.add(event) } } }
+    let session = OnDemandAgentSession(trace: trace, journal: journal, stopComputer: {}, parentTaskID: parent.id) { _ in ClaimingWorker() }
+    _ = try? await session.run("Do the thing")
+    let child = try #require(try await journal.list().first { $0.id != parent.id })
+    #expect(child.parentID == parent.id && child.rootID == parent.id && child.origin == "subagent")
+    try await Task.sleep(for: .milliseconds(50))
+    let events = await seen.all
+    #expect(events.count == 2)
+    if case .childStarted(let id, let goal) = events[0] { #expect(id == child.id && goal == "Do the thing") } else { Issue.record("no start") }
+    if case .childEnded(let id, _, _) = events[1] { #expect(id == child.id) } else { Issue.record("no end") }
+}
+
+@Test func aSubAgentCannotStartAnotherSubAgentAndACrashedChildIsNeverRerun() async throws {
+    let root = FileManager.default.temporaryDirectory.appendingPathComponent(UUID().uuidString)
+    defer { try? FileManager.default.removeItem(at: root) }
+    let journal = try openJournal(in: root)
+    let parent = try await journal.start(goal: "Top")
+    let child = try await journal.start(goal: "Child", parent: parent.id)
+    await #expect(throws: SoftFailure.self) { _ = try await journal.start(goal: "Grandchild", parent: child.id) }
+    try await journal.recoverInterrupted()
+    let after = try await journal.read(child.id)
+    #expect(after.status == .failed && after.outcome == .interrupted && after.restarts == 0)
+    #expect(try await journal.read(parent.id).status == .queued)
+}
+
+@Test @MainActor func cancellingTheParentCancelsTheRunningChildAndReportsItsEnd() async throws {
+    let root = FileManager.default.temporaryDirectory.appendingPathComponent(UUID().uuidString)
+    defer { try? FileManager.default.removeItem(at: root) }
+    let journal = try openJournal(in: root)
+    let parent = try await journal.start(goal: "Top")
+    let trace = ToolTrace()
+    let seen = Events()
+    trace.attach { if case .child(let event) = $0 { Task { await seen.add(event) } } }
+    let session = OnDemandAgentSession(trace: trace, journal: journal, stopComputer: {}, parentTaskID: parent.id) { _ in HangingWorker() }
+    let run = Task { try await session.run("Long job") }
+    for _ in 0..<200 where (try? await journal.list().isEmpty) != false { try await Task.sleep(for: .milliseconds(5)) }
+    run.cancel()
+    _ = await run.result
+    let child = try #require(try await journal.list().first)
+    #expect(child.outcome == .cancelled)
+    try await Task.sleep(for: .milliseconds(50))
+    #expect(await seen.all.contains { if case .childEnded(_, .cancelled, _) = $0 { true } else { false } })
+}
+
+@Test @MainActor func aSubAgentsApprovalsAreAuditedUnderTheChildTask() async throws {
+    let audit = RecordingAudit()
+    let url = FileManager.default.temporaryDirectory.appendingPathComponent("rick-approver-\(UUID().uuidString).json")
+    let settings = ConfigFile(url: url, fallback: RickSettings(), decode: RickSettings.decode, encode: { try $0.encoded() })
+    let approver = Approver(settings: settings, presenter: AlwaysAllow(), audit: audit)
+    _ = try await SubAgentContext.$taskID.withValue("child-1") {
+        try await approver.authorize(ApprovalRequest(tool: "computer", action: "act", summary: "Press", risk: .destructive, taskID: "parent-1"))
+    }
+    let rows = await audit.rows
+    #expect(rows.allSatisfy { $0.taskID == "child-1" && $0.caller == "subagent" } && !rows.isEmpty)
+}
+
+private actor RecordingAudit: AuditLogging {
+    var rows: [AuditEntry] = []
+    func append(_ entry: AuditEntry) async throws -> Int64 { rows.append(entry); return Int64(rows.count) }
+}
+
+@MainActor private struct AlwaysAllow: ApprovalPresenter {
+    func present(_ request: ApprovalRequest) async -> ApprovalDecision { .allowOnce }
+}
+
+private struct HangingWorker: ChatModel {
+    func stream(_ request: ModelRequest) -> AsyncThrowingStream<ModelStreamEvent, Error> {
+        AsyncThrowingStream { continuation in
+            let task = Task {
+                do { try await Task.sleep(for: .seconds(60)) } catch { continuation.finish(throwing: error) }
+            }
+            continuation.onTermination = { _ in task.cancel() }
+        }
+    }
 }

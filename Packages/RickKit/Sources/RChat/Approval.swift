@@ -84,6 +84,8 @@ public final class Approver {
     @discardableResult
     public func authorize(_ request: ApprovalRequest) async throws -> Authorization {
         try Task.checkCancellation()
+        var request = request
+        if let child = SubAgentContext.taskID { request.taskID = child; request.caller = "subagent" }
         if let reason = Hardline.violation(tool: request.tool, text: request.summary) {
             await log(request, .refused, by: .policy)
             throw ChatError.declined("Blocked: Rick never does this (\(reason)). Nothing was changed.")

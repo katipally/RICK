@@ -45,6 +45,12 @@ public final class ToolTrace: Sendable {
         for sink in sinks { sink(.finished(id: id, status: status, result: Self.brief(result), duration: seconds)) }
     }
 
+    /// Reports a sub-agent's start or end to the parent's stream.
+    public func report(child event: RickEvent) {
+        let sinks = state.withLock { Array($0.subscribers.values) + ($0.sink.map { [$0] } ?? []) }
+        for sink in sinks { sink(.child(event)) }
+    }
+
     /// Runs `body` as one step. A declined action ends as denied, anything else thrown as failed.
     public func run<T>(_ name: String, _ argument: String = "", summary: (T) -> String = { _ in "" },
                        isolation: isolated (any Actor)? = #isolation,

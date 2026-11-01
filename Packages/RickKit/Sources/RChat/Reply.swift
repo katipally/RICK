@@ -17,6 +17,8 @@ public struct ToolStep: Sendable, Codable, Equatable, Identifiable {
 }
 
 public enum ToolStepEvent: Sendable, Equatable {
+    /// A nested agent's lifecycle, carried with the tool steps so it stays ordered with them.
+    case child(RickEvent)
     case started(id: String, name: String, argument: String)
     case finished(id: String, status: ToolStep.Status, result: String, duration: TimeInterval)
 }
@@ -128,6 +130,7 @@ public struct Reply: Sendable, Equatable {
 
     public mutating func apply(_ event: ToolStepEvent) {
         switch event {
+        case .child: break
         case .started(let id, let name, let argument):
             committed = seen
             parts.append(.tool(ToolStep(id: id, name: name, argument: argument)))

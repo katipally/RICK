@@ -176,6 +176,11 @@ public final class RickDatabase: Sendable {
         migrator.registerMigration("v9_task_tombstones") { db in
             try db.execute(sql: "CREATE TABLE task_tombstones (id TEXT PRIMARY KEY)")
         }
+        migrator.registerMigration("v10_task_tree") { db in
+            try db.execute(sql: "ALTER TABLE tasks ADD COLUMN parent_id TEXT")
+            try db.execute(sql: "ALTER TABLE tasks ADD COLUMN root_id TEXT")
+            try db.execute(sql: "CREATE INDEX tasks_parent ON tasks (parent_id) WHERE parent_id IS NOT NULL")
+        }
         return migrator
     }
 }

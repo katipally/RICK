@@ -67,7 +67,7 @@ private struct WorkerModel: ChatModel {
     }
     for _ in 0..<3 { #expect(try await session.run("Inspect fixture").contains("Verified fixture result.")) }
     do { _ = try await session.run("Fourth task"); Issue.record("Expected turn limit") }
-    catch { #expect(error.localizedDescription.contains("three-worker limit")) }
+    catch { #expect(error.localizedDescription.contains("three-sub-agent limit")) }
     #expect(factories == 3)
     session.finish()
     do { _ = try await session.run("After finish"); Issue.record("Expected stopped session") }

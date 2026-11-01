@@ -287,7 +287,7 @@ final class ChatStore {
                     tools += [MCPFindTool(registry: core.mcp, budget: budget, trace: trace, results: results), MCPCallTool(registry: core.mcp, budget: budget, approve: approveMCP, trace: trace, results: results)]
                 }
                 let turn = ComputerTurn(backend: activation.backend, approver: core.approver, trace: trace, instructions: core.customInstructions,
-                    maxTokens: request.maxTokens, journal: core.taskJournal, skillLibrary: core.skillLibrary, skills: available, readOnly: readOnlyDesktop,
+                    maxTokens: request.maxTokens, journal: core.taskJournal, parentTaskID: recorder?.taskID, skillLibrary: core.skillLibrary, skills: available, readOnly: readOnlyDesktop,
                     stop: { [weak self] in self?.interrupt() })
                 computer = turn
                 tools += turn.tools
@@ -322,6 +322,7 @@ final class ChatStore {
                         live = (nextID, messages.count - 1)
                         reply = reply.continued()
                         await recorder?.record(event)
+                    case .childStarted, .childEnded: await recorder?.record(event)
                     case .failed(let error): failure = error
                     case .cutOff: cutOff = true
                     default: break
