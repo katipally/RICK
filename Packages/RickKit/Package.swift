@@ -15,7 +15,7 @@ let package = Package(
         .target(name: "RChat", dependencies: ["RHome"]),
         .target(name: "RTools", dependencies: ["RHome", "RChat", .product(name: "GRDB", package: "GRDB.swift")]),
         .target(name: "RModels", dependencies: [
-            "RHome", "RChat",
+            "RHome", "RChat", "RTools",
             .product(name: "MLXLLM", package: "mlx-swift-lm"),
             .product(name: "MLXVLM", package: "mlx-swift-lm"),
             .product(name: "MLXLMCommon", package: "mlx-swift-lm"),
