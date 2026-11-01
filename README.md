@@ -182,6 +182,19 @@ The pasted `linkd.autoShortcut` / Cocoa 4097 messages describe a failed connecti
 
 `./scripts/evaluate-agent.sh --regression` writes a source/dependency/helper fingerprint and test evidence to `build/evaluation/report.json`. Use `--local-model` to include installed Apple-model inference checks, or `--desktop` to request the existing disposable foreground-fixture checks. Reports explicitly distinguish regression coverage from unrun real background tasks; counts do not establish a real-world task-success rate.
 
+The report lists every Swift Testing run with its test target, count, wall seconds, skipped names and failed names, plus `xctest_tests`, the combined `tests_reported`, and `failed_tests`. Counts come from the `swift test` output of that run, so a report older than the sources (compare `source_sha256`) is stale rather than wrong. `--repeat N` runs the suite N times (for example `./scripts/evaluate-agent.sh --regression --repeat 5`) and fills `repeat` with passing iterations, per-iteration counts, and each test name that failed in at least one iteration, which is how a flake gets named. Per-iteration logs are `build/evaluation/tests-<i>.log`; `tests.log` is the last. `--local-model` runs `swift test --no-parallel` because the real-model suites share the process-wide cache-admission setting, and also runs the `RICK_RUN_MLX_TESTS` suites against a scratch `RICK_HOME` linking to the installed models (nothing is written to `~/.rick`), copies the `MODEL_BENCHMARK` and `PROMPT_CACHE_BENCHMARK` numbers (prompt and reused tokens, first-output seconds cached versus plain, retained cache bytes) into `local_model`, and reports `real_local_inference` as `not_run` when the default model is not installed.
+
+Opt-in gates, all off by default:
+
+| Variable | Enables |
+| --- | --- |
+| `RICK_RUN_LOCAL_MODEL_TESTS` | Apple on-device model checks (`--local-model`) |
+| `RICK_RUN_MLX_TESTS` | Real MLX model and prompt-cache suites (`--local-model`, needs a downloaded model) |
+| `RICK_TOOLS_INTEGRATION` | Real EventKit and Contacts reads |
+| `RICK_RUN_COMPUTER_TESTS`, `RICK_RUN_DESKTOP_TESTS`, `RICK_RUN_AGENT_DESKTOP_TESTS` | Disposable foreground fixture checks (`--desktop`) |
+| `RICK_RUN_BACKGROUND_FIXTURE_TESTS` | Background type-and-apply task (`xcodebuild` build setting) |
+| `TEST_RUNNER_RICK_STREAM_BENCH` | Offscreen streaming replay benchmark (`xcodebuild`) |
+
 The **Rick** scheme also has app-hosted `RickAppTests` checks. It uses isolated `RICK_HOME` data under `/tmp/rick-apphost-tests-<user>` (avoiding unrelated Desktop-folder access prompts), launches the actual signed helper from the actual Rick app, and verifies its identity and permission attribution without requesting grants, capturing pixels, or sending input. **Rick Tools → Check Computer Access…** and **Settings → Permissions → Check background driver** expose the same read-only diagnostic. After granting the app permissions, prepare the disposable fixture and pass the build setting `RICK_RUN_BACKGROUND_FIXTURE_TESTS=1` to `xcodebuild test` to run the opt-in background type-and-apply task. It checks exact field text, one Apply invocation, unchanged foreground app and unchanged pointer, and writes `build/evaluation/background-fixture.json`. Without the opt-in or permissions this case is explicitly skipped. A single fixture is not a desktop reliability matrix.
 
 ```sh
