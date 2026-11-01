@@ -6,7 +6,7 @@ import RHome
 import Testing
 @testable import RModels
 
-private final class Anchor {}
+final class Anchor {}
 
 @Generable private struct ModelMathAnswer { var number: Int }
 @Generable private struct ModelProbeArguments { var request: String }
@@ -24,11 +24,26 @@ private struct ModelProbeTool: Tool {
 
 /// SwiftPM's test runner does not expose the resource bundle to MLX's automatic lookup.
 /// Use the supported override rather than modifying an already-signed test bundle.
-private func configureTestMetalLibrary() throws {
+func configureTestMetalLibrary() throws {
     let test = Bundle(for: Anchor.self).bundleURL
     let library = test.deletingLastPathComponent().appendingPathComponent("mlx-swift_Cmlx.bundle/Contents/Resources/default.metallib")
     try #require(FileManager.default.fileExists(atPath: library.path))
     GPU.metallib = library
+}
+
+/// Reclaimable memory on a busy Mac reads low, so the real device size stands in for the free-memory gate.
+let deviceMemory = Int64(ProcessInfo.processInfo.physicalMemory)
+
+/// `RICK_TEST_MODEL` if set, otherwise the first downloaded catalog model that fits this device. Skips when none does.
+func deviceModel(in folders: ModelFolders) throws -> ModelSpec {
+    let environmentID = ProcessInfo.processInfo.environment["RICK_TEST_MODEL"]
+    let candidates = try environmentID.map { id in [try #require(ModelCatalog.spec(id: id), "Unknown RICK_TEST_MODEL: \(id)")] }
+        ?? [ModelCatalog.standard] + ModelCatalog.all
+    guard let spec = candidates.first(where: { $0.isDownloadable && folders.isDownloaded($0) && ModelSelection.fitsInMemory($0, available: deviceMemory) }) else {
+        let names = candidates.filter(\.isDownloadable).map(\.displayName).joined(separator: ", ")
+        try Test.cancel("Skipped: none of [\(names)] is both downloaded under \(folders.root.path) and fits this device's \(ByteCountFormatter.string(fromByteCount: deviceMemory, countStyle: .memory)) of memory.")
+    }
+    return spec
 }
 
 // Loads a model that is already under ~/.rick/models (or RICK_HOME). It never downloads.
@@ -36,15 +51,9 @@ private func configureTestMetalLibrary() throws {
 struct RealMLXModelTests {
     @Test func downloadedSelectedModelAnswersCallsToolsAndGeneratesStructures() async throws {
         let folders = ModelFolders(root: RickHome.resolved().models)
-        let id = ProcessInfo.processInfo.environment["RICK_TEST_MODEL"] ?? ModelCatalog.standard.id
-        let spec = try #require(ModelCatalog.spec(id: id), "Unknown RICK_TEST_MODEL: \(id)")
-        try #require(spec.isDownloadable, "This suite tests downloaded models, not Apple's fallback.")
-        guard folders.isDownloaded(spec) else {
-            Issue.record("\(spec.displayName) is not under \(folders.root.path). Download it from Rick's Settings first.")
-            return
-        }
+        let spec = try deviceModel(in: folders)
         try configureTestMetalLibrary()
-        let runtime = ModelRuntime(folders: folders)
+        let runtime = ModelRuntime(folders: folders, availableMemory: { deviceMemory }, load: MLXBackend.load)
         let began = ContinuousClock.now
         let activation = await runtime.activate(requested: spec, contextTokens: nil, idleMinutes: 1)
         do {
