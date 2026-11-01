@@ -139,7 +139,19 @@ struct TurnLoop: Sendable {
     }
 
     private static func invoke<T: Tool>(_ tool: T, _ arguments: GeneratedContent) async throws -> String {
-        text(ofResult: try await tool.call(arguments: T.Arguments(arguments)))
+        let decoded: T.Arguments
+        do { decoded = try T.Arguments(arguments) }
+        catch { throw ChatError.invalidRequest("The arguments did not match. \(expectation(of: tool))") }
+        return text(ofResult: try await tool.call(arguments: decoded))
+    }
+
+    /// Lets a model that left out a required field see which fields the tool takes.
+    private static func expectation(of tool: some Tool) -> String {
+        guard let data = try? JSONEncoder().encode(tool.parameters),
+              let schema = try? JSONSerialization.jsonObject(with: data) as? [String: Any],
+              let fields = schema["properties"] as? [String: Any] else { return "Call it again with the fields it defines." }
+        let required = Set(schema["required"] as? [String] ?? [])
+        return "Fields: " + fields.keys.sorted().map { required.contains($0) ? "\($0) (required)" : $0 }.joined(separator: ", ") + "."
     }
 
     /// Opens the `any LanguageModel` existential so the decorator can wrap it.

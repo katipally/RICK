@@ -204,6 +204,18 @@ private func shape(_ entries: some Sequence<Transcript.Entry>) -> [String] {
     #expect(shaped.last == "R:Ok.")
 }
 
+@Test func aCallMissingARequiredArgumentComesBackAsAnErrorTheModelCanCorrect() async throws {
+    let model = ToolScriptModel(rounds: [
+        [.call(id: "c1", tool: "probe", json: "{}")],
+        [.call(id: "c2", tool: "probe", json: #"{"query":"fixed"}"#)],
+        [.say("Done.")]
+    ])
+    let tool = ProbeTool()
+    let shaped = shape(try await run(loop(model, [tool])).added)
+    #expect(shaped[2].hasPrefix("O:c1=probe failed:") && shaped[2].contains("query (required)"))
+    #expect(tool.ran.count == 1 && shaped.last == "R:Done.")
+}
+
 @Test func argumentsThatAreNotJSONAtAllEndTheTurnWithTheSessionsErrorAndRunNothing() async {
     let model = ToolScriptModel(rounds: [[.call(id: "c1", tool: "probe", json: "{not json")], [.say("Unreachable.")]])
     let tool = ProbeTool()
