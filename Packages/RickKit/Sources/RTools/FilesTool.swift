@@ -49,12 +49,12 @@ struct FilePaths: Sendable {
         if isSecret(url) || isProtected(url) { throw ChatError.invalidRequest("Rick does not read credential folders or its own settings.") }
     }
 
-    /// Shell startup files, launch agents and other dotfiles can run code later, so changing them is never remembered.
-    func changeRisk(_ url: URL) -> ApprovalRequest.Risk {
+    /// Shell startup files, launch agents and other dotfiles can run code later, so changing them is a system change. The rest of home and /tmp is the workspace; other volumes are reversible but ask.
+    func changeClass(_ url: URL) -> (risk: Risk, workspace: Bool) {
         let base = Self.canonical(home).path.lowercased(), path = Self.canonical(url).path.lowercased()
-        guard path.hasPrefix(base + "/") else { return .standard }
+        guard path.hasPrefix(base + "/") else { return (.reversibleWrite, inside(url, URL(fileURLWithPath: "/private/tmp"))) }
         let first = path.dropFirst(base.count + 1).prefix { $0 != "/" }
-        return first.hasPrefix(".") || first == "library" ? .high : .standard
+        return first.hasPrefix(".") || first == "library" ? (.system, false) : (.reversibleWrite, true)
     }
 
     /// Writes, moves and trashing stay in the user's home, /tmp and mounted volumes, and out of Rick's own config.
@@ -86,18 +86,22 @@ public struct FilesTool: Tool {
                 let url = try paths.resolve(a.path)
                 try paths.checkChangeable(url)
                 let text = try writable(a)
+                let replaced = FileManager.default.fileExists(atPath: url.path)
+                try await gate.journal(name, (replaced ? "Overwrite " : "Create ") + url.path, .restoreFile(path: url.path, backup: replaced), backup: replaced ? url : nil)
                 try FileManager.default.createDirectory(at: url.deletingLastPathComponent(), withIntermediateDirectories: true)
                 try Data(text.utf8).write(to: url, options: .atomic)
                 return "Wrote \(text.utf8.count) bytes to \(url.path)"
             case .move:
                 let (source, target) = try moveTargets(a)
+                try await gate.journal(name, "Move \(source.path) to \(target.path)", .moveBack(from: source.path, to: target.path))
                 try FileManager.default.moveItem(at: source, to: target)
                 return "Moved to \(target.path)"
             case .trash:
                 let url = try paths.resolve(a.path)
                 try paths.checkChangeable(url)
                 guard FileManager.default.fileExists(atPath: url.path) else { throw ChatError.invalidRequest("Not found: \(url.path)") }
-                try await workspace.trash([url])
+                let moved = try await workspace.trash([url])
+                if let trashed = moved[url] { try? await gate.journal(name, "Trash \(url.path)", .untrash(original: url.path, trashed: trashed.path)) }
                 return "Moved to Trash: \(url.path)"
             case .reveal:
                 let url = try paths.resolve(a.path)
@@ -116,14 +120,19 @@ public struct FilesTool: Tool {
             try paths.checkChangeable(url)
             let text = try writable(a)
             let existing = (try? FileManager.default.attributesOfItem(atPath: url.path))?[.size] as? Int
-            return ("Write \(text.count) characters to \(url.path)" + (existing.map { " (replaces existing \($0) bytes)" } ?? " (new file)") + "\n\n" + Page.clip(text, 300), paths.changeRisk(url))
+            let summary = "Write \(text.count) characters to \(url.path)" + (existing.map { " (replaces existing \($0) bytes)" } ?? " (new file)") + "\n\n" + Page.clip(text, 300)
+            let kind = paths.changeClass(url)
+            // Overwriting is only a reversible write while the journal can keep the old bytes.
+            guard let existing, kind.risk == .reversibleWrite, gate.undo.map({ existing > $0.maxFileBytes }) ?? true else { return Ask(summary, kind.risk, workspace: kind.workspace) }
+            return Ask(summary, .destructive)
         case .move:
             let (source, target) = try moveTargets(a)
-            return ("Move \(source.path)\nto \(target.path)", [paths.changeRisk(source), paths.changeRisk(target)].contains(.high) ? .high : .standard)
+            let kinds = [paths.changeClass(source), paths.changeClass(target)]
+            return Ask("Move \(source.path)\nto \(target.path)", kinds.contains { $0.risk == .system } ? .system : .reversibleWrite, workspace: kinds.allSatisfy(\.workspace))
         case .trash:
             let url = try paths.resolve(a.path)
             try paths.checkChangeable(url)
-            return ("Move to Trash: \(url.path)", paths.changeRisk(url))
+            return Ask("Move to Trash: \(url.path)", paths.changeClass(url).risk == .system ? .system : .destructive)
         }
     }
 

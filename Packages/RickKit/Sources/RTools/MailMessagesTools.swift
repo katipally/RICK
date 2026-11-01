@@ -41,7 +41,7 @@ public struct MailTool: Tool {
         try await gate.run(name, a.action.rawValue, a.to ?? a.query ?? "", ask: {
             guard a.action == .send else { return nil }
             let (recipients, subject, body) = try draft(a)
-            return ("Send email\nTo: \(recipients.joined(separator: ", "))\nSubject: \(subject)\n\n" + Page.clip(body, 400), .high)
+            return Ask("Send email\nTo: \(recipients.joined(separator: ", "))\nSubject: \(subject)\n\n" + Page.clip(body, 400), .externalEffect)
         }) {
             switch a.action {
             case .send:
@@ -119,7 +119,7 @@ public struct MessagesTool: Tool {
     public func call(arguments a: MessagesArguments) async throws -> String {
         try await gate.run(name, "send", a.to, ask: {
             let (handle, text) = try draft(a)
-            return ("Send message to \(handle):\n" + Page.clip(text, 400), .high)
+            return Ask("Send message to \(handle):\n" + Page.clip(text, 400), .externalEffect)
         }) {
             let (handle, text) = try draft(a)
             _ = try await script.run(Self.script, [handle, text], app: "Messages")

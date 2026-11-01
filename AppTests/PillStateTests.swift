@@ -247,7 +247,7 @@ final class PillStateTests: XCTestCase {
         let presenter = InlineApprovalPresenter()
         let detail = (1...30).map { "line \($0) of the exact command" }.joined(separator: "\n")
         let long = "Run a command that does something quite long and wraps onto several lines of text in the first line of the request"
-        Task { _ = await presenter.present(ApprovalRequest(tool: "shell", action: "run", summary: long + "\n" + detail)) }
+        Task { _ = await presenter.present(ApprovalRequest(tool: "shell", action: "run", summary: long + "\n" + detail, risk: .reversibleWrite)) }
         try await Task.sleep(for: .milliseconds(100))
         let pending = try XCTUnwrap(presenter.current)
         let room: CGFloat = 114
@@ -333,7 +333,7 @@ final class PillStateTests: XCTestCase {
 
     func testTheClosedPillsStopReachesInterruptAndDeniesWhatIsWaiting() async throws {
         let chat = try makeChat()
-        let waiting = Task { await chat.core.approvals.present(ApprovalRequest(tool: "calendar", action: "create", summary: "Add an event")) }
+        let waiting = Task { await chat.core.approvals.present(ApprovalRequest(tool: "calendar", action: "create", summary: "Add an event", risk: .reversibleWrite)) }
         try await Task.sleep(for: .milliseconds(50))
         XCTAssertNotNil(chat.core.approvals.current)
         chat.beginWorking()
@@ -363,7 +363,7 @@ final class PillStateTests: XCTestCase {
 
     func testReturnAllowsAndEscapeDeniesOnlyOnAKeyPanel() async throws {
         let presenter = InlineApprovalPresenter(armingDelay: .zero, advanceDelay: .zero)
-        let request = ApprovalRequest(tool: "calendar", action: "create", summary: "Add an event")
+        let request = ApprovalRequest(tool: "calendar", action: "create", summary: "Add an event", risk: .reversibleWrite)
         let first = Task { await presenter.present(request) }
         try await Task.sleep(for: .milliseconds(50))
         let (host, window) = hosted(PillApproval(pending: try XCTUnwrap(presenter.current), approvals: presenter))
@@ -382,7 +382,7 @@ final class PillStateTests: XCTestCase {
 
     func testReturnNeverAllowsHighRiskAndAHeldKeyNeverAllows() async throws {
         let presenter = InlineApprovalPresenter(armingDelay: .seconds(30))
-        let risky = Task { await presenter.present(ApprovalRequest(tool: "shell", action: "run", summary: "Run it", risk: .high)) }
+        let risky = Task { await presenter.present(ApprovalRequest(tool: "shell", action: "run", summary: "Run it", risk: .system)) }
         try await Task.sleep(for: .milliseconds(50))
         let (_, window) = hosted(PillApproval(pending: try XCTUnwrap(presenter.current), approvals: presenter))
         XCTAssertFalse(presenter.isArmed)
@@ -393,7 +393,7 @@ final class PillStateTests: XCTestCase {
         XCTAssertEqual(decision, .deny)
 
         let armed = InlineApprovalPresenter(armingDelay: .zero, advanceDelay: .zero)
-        let armedRisky = Task { await armed.present(ApprovalRequest(tool: "shell", action: "run", summary: "Run it", risk: .high)) }
+        let armedRisky = Task { await armed.present(ApprovalRequest(tool: "shell", action: "run", summary: "Run it", risk: .system)) }
         try await Task.sleep(for: .milliseconds(50))
         let (_, armedWindow) = hosted(PillApproval(pending: try XCTUnwrap(armed.current), approvals: armed))
         XCTAssertTrue(armed.isArmed)

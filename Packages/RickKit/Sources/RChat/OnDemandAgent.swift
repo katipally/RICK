@@ -74,7 +74,7 @@ final class WorkerToolBudget {
             throw SoftFailure("This task is being resumed. Read current app/page state before sending any input; do not replay stored actions.")
         }
         if let journal, let checkpointID {
-            try await journal.beginTool(id: checkpointID, name: operation, outward: !observation, progress: "Starting \(operation). If interrupted, this call may have partially completed; observe before continuing.")
+            try await journal.beginTool(id: checkpointID, name: operation, risk: observation ? .read : .externalEffect, progress: "Starting \(operation). If interrupted, this call may have partially completed; observe before continuing.")
         }
     }
     func after(_ operation: String, observation: Bool) async throws {

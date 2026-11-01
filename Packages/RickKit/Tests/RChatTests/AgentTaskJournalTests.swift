@@ -7,9 +7,9 @@ import Testing
     defer { try? FileManager.default.removeItem(at: root) }
     let journal = try openJournal(in: root)
     let quiet = try await journal.start(goal: "Read one document")
-    try await journal.beginTool(id: quiet.id, name: "computer.inspect", outward: false, progress: "Starting computer.inspect.")
+    try await journal.beginTool(id: quiet.id, name: "computer.inspect", risk: .read, progress: "Starting computer.inspect.")
     let acted = try await journal.start(goal: "Create one fixture document")
-    try await journal.beginTool(id: acted.id, name: "computer.press", outward: true, progress: "Starting computer.press; may have partially completed.")
+    try await journal.beginTool(id: acted.id, name: "computer.press", risk: .externalEffect, progress: "Starting computer.press; may have partially completed.")
     let idle = try await journal.start(goal: "Just started")
 
     let reopened = try openJournal(in: root)

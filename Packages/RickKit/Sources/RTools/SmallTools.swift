@@ -20,7 +20,7 @@ public struct ClipboardTool: Tool {
     public func call(arguments a: ClipboardArguments) async throws -> String {
         try await gate.run(name, a.action.rawValue, Page.clip(a.text ?? "", 60), ask: {
             guard a.action == .write else { return nil }
-            return ("Replace the clipboard with:\n" + Page.clip(try text(a), 400), .standard)
+            return Ask("Replace the clipboard with:\n" + Page.clip(try text(a), 400), .reversibleWrite, workspace: true)
         }) {
             switch a.action {
             case .read:
@@ -28,6 +28,7 @@ public struct ClipboardTool: Tool {
                 return Page.text(text, offset: a.offset, limit: gate.window)
             case .write:
                 let text = try text(a)
+                try await gate.journal(name, "Replace the clipboard", .restoreClipboard(pasteboard.read() ?? ""))
                 pasteboard.write(text)
                 return "Copied \(text.count) characters."
             }
@@ -52,7 +53,7 @@ public struct NotifyTool: Tool {
     let notifier: any Notifying
 
     public func call(arguments a: NotifyArguments) async throws -> String {
-        try await gate.run(name, "post", a.title) {
+        try await gate.run(name, "post", a.title, ask: { Ask("Show a notification: \(Page.clip(a.title, 80))", .reversibleWrite, workspace: true) }) {
             guard let title = a.title.nonEmpty else { throw ChatError.invalidRequest("Provide title.") }
             try await notifier.post(title: title, body: a.body ?? "")
             return "Notification shown."
@@ -72,7 +73,7 @@ public struct ContactsTool: Tool {
     let store: any ContactSearching
 
     public func call(arguments a: ContactsArguments) async throws -> String {
-        try await gate.run(name, "search", a.query) {
+        try await gate.run(name, "search", a.query, ask: { nil }) {
             guard let query = a.query.nonEmpty else { throw ChatError.invalidRequest("Provide query.") }
             let people = try await store.search(query, limit: 200)
             return Page.lines(people.map { person in
@@ -102,9 +103,9 @@ public struct AppsTool: Tool {
         try await gate.run(name, a.action.rawValue, a.target ?? "", ask: {
             guard a.action != .list else { return nil }
             let target = try requireTarget(a)
-            guard a.action == .openURL else { return (a.action == .quit ? "Quit \(target)" : "Open \(target)", .standard) }
+            guard a.action == .openURL else { return Ask(a.action == .quit ? "Quit \(target)" : "Open \(target)", .reversibleWrite) }
             let url = try openable(target)
-            return ("Open \(url.absoluteString) in its default app", url.isFileURL && runsCode(url) ? .high : .standard)
+            return Ask("Open \(url.absoluteString) in its default app", url.isFileURL && runsCode(url) ? .system : .reversibleWrite)
         }) {
             switch a.action {
             case .list:
@@ -172,7 +173,7 @@ public struct ShortcutsTool: Tool {
     public func call(arguments a: ShortcutsArguments) async throws -> String {
         try await gate.run(name, a.action.rawValue, a.name ?? "", ask: {
             guard a.action == .run else { return nil }
-            return ("Run shortcut “\(try shortcut(a))”" + (a.input.nonEmpty.map { " with input:\n" + Page.clip($0, 300) } ?? ""), .standard)
+            return Ask("Run shortcut “\(try shortcut(a))”" + (a.input.nonEmpty.map { " with input:\n" + Page.clip($0, 300) } ?? ""), .externalEffect)
         }) {
             switch a.action {
             case .list:

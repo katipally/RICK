@@ -19,7 +19,7 @@ public struct ShellTool: Tool {
 
     public func call(arguments a: ShellArguments) async throws -> String {
         try await gate.run(name, "run", a.command, ask: {
-            ("Run in \(try folder(a).path):\n\(a.command)", .high)
+            Ask("Run in \(try folder(a).path):\n\(a.command)", .system)
         }) {
             let seconds = min(max(a.timeout ?? 30, 1), 300)
             let result = try await process.run(ProcessSpec("/bin/zsh", ["-lc", a.command], directory: try folder(a), timeout: .seconds(seconds), maxBytes: 4 * gate.window))

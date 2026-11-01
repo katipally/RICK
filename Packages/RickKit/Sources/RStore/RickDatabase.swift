@@ -139,6 +139,7 @@ public final class RickDatabase: Sendable {
                 ) WITHOUT ROWID
                 """)
         }
+        migrator.registerMigration("v7_audit") { db in try AuditStore.install(in: db) }
         return migrator
     }
 }

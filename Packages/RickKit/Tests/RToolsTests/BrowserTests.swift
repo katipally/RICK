@@ -295,7 +295,7 @@ struct BrowseToolTests {
         #expect(opened.contains("[t1] Shop") && opened.contains("Use read"))
         #expect(await fake.calls == ["open https://shop.test/path?token=SECRET false"])
         _ = try await tool.call(arguments: .init(action: .open, url: "http://192.168.1.1/admin"))
-        #expect(h.presenter.asked.map(\.risk) == [.standard, .high])
+        #expect(h.presenter.asked.map(\.risk) == [.reversibleWrite, .system])
         #expect(h.presenter.asked[0].key == "browse.open@shop.test" && h.presenter.asked[0].summary.contains("https://shop.test/path?token=SECRET"))
         #expect(!h.log.all.map { "\($0)" }.joined().contains("SECRET"))
     }
@@ -351,7 +351,7 @@ struct BrowseToolTests {
         let fake = FakeBrowser()
         let tool = BrowseTool(gate: h.gate, browser: fake)
         _ = try await tool.call(arguments: .init(action: .open, url: "http://broadcasthost/"))
-        #expect(h.presenter.asked[0].risk == .high && h.presenter.asked[0].summary.contains("on this Mac or your network"))
+        #expect(h.presenter.asked[0].risk == .system && h.presenter.asked[0].summary.contains("on this Mac or your network"))
 
         await fake.land(on: "http://192.168.1.1/admin")
         let redirected = try await tool.call(arguments: .init(action: .open, url: "https://shop.test/go"))
@@ -404,8 +404,8 @@ struct BrowseToolTests {
         _ = try await tool.call(arguments: .init(action: .click, ref: "e1"))
         await fake.configure(element: ElementInfo(label: "Next", tag: "button", type: "", href: "", submit: false, secret: false, formPassword: false, handoff: nil, host: "shop.test", text: "next"))
         _ = try await tool.call(arguments: .init(action: .click, ref: "e1"))
-        #expect(h.presenter.asked[0].risk == .high && h.presenter.asked[0].summary.contains("Click \"Next\" (visible text \"Buy now\")"))
-        #expect(h.presenter.asked[1].risk == .standard && !h.presenter.asked[1].summary.contains("visible text"))
+        #expect(h.presenter.asked[0].risk == .externalEffect && h.presenter.asked[0].summary.contains("Click \"Next\" (visible text \"Buy now\")"))
+        #expect(h.presenter.asked[1].risk == .reversibleWrite && !h.presenter.asked[1].summary.contains("visible text"))
     }
 
     @Test func badAddressesNeverReachTheBrowser() async throws {
@@ -460,7 +460,7 @@ struct BrowseToolTests {
         _ = try await tool.call(arguments: .init(action: .click, ref: "e3"))
         await fake.configure(element: ElementInfo(label: "Place order", tag: "button", type: "submit", href: "", submit: true, secret: false, formPassword: false, handoff: nil, host: "shop.test"))
         _ = try await tool.call(arguments: .init(action: .click, ref: "e4"))
-        #expect(h.presenter.asked.map(\.risk) == [.standard, .high])
+        #expect(h.presenter.asked.map(\.risk) == [.reversibleWrite, .externalEffect])
         #expect(!h.presenter.asked[1].canRemember && h.presenter.asked[1].summary.contains("Place order"))
     }
 
@@ -515,7 +515,7 @@ struct BrowseToolTests {
         let tool = BrowseTool(gate: h.gate, browser: fake)
         _ = try await tool.call(arguments: .init(action: .type, ref: "e1", text: "red shoes"))
         _ = try await tool.call(arguments: .init(action: .type, ref: "e1", text: "red shoes", submit: true))
-        #expect(h.presenter.asked.map(\.risk) == [.standard, .high])
+        #expect(h.presenter.asked.map(\.risk) == [.reversibleWrite, .externalEffect])
         #expect(await fake.calls.filter { $0.hasPrefix("type") } == ["type e1 red shoes false", "type e1 red shoes true"])
     }
 

@@ -2,8 +2,8 @@ import Foundation
 import os
 import RChat
 
-/// One per turn. Every tool call goes through `run`: it is traced, approved when it
-/// changes something, and counted. Failures come back as short results so the model can
+/// One per turn. Every tool call goes through `run`: it is traced, classified, approved when it
+/// changes something, audited, and counted. Failures come back as short results so the model can
 /// recover; only cancellation propagates.
 public final class ToolGate: Sendable {
     static let callLimit = 24
@@ -12,10 +12,15 @@ public final class ToolGate: Sendable {
     let results: ResultBudget
     /// Refuses every call that would ask the user, because those are exactly the calls that change something.
     let readOnly: Bool
+    /// Holds what a change replaced. Without one nothing counts as reversible, so every write asks.
+    let undo: UndoJournal?
+    let taskID: TaskID?
+    let caller: String
     private let calls = OSAllocatedUnfairLock(initialState: 0)
 
-    public init(approver: Approver, trace: ToolTrace, results: ResultBudget = .fallback, readOnly: Bool = false) {
+    public init(approver: Approver, trace: ToolTrace, results: ResultBudget = .fallback, readOnly: Bool = false, undo: UndoJournal? = nil, taskID: TaskID? = nil, caller: String = "chat") {
         self.approver = approver; self.trace = trace; self.results = results; self.readOnly = readOnly
+        self.undo = undo; self.taskID = taskID; self.caller = caller
     }
 
     /// One page of text: the usual page, or less in a small context, leaving room for the paging hint.
@@ -24,11 +29,31 @@ public final class ToolGate: Sendable {
     /// `window` less a heading such as the file path, which the model also pays for.
     func window(after heading: String) -> Int { max(min(Page.characters, results.characters - 200) - heading.count, 200) }
 
-    typealias Ask = (summary: String, risk: ApprovalRequest.Risk)
+    /// What the user is shown and how risky the call is. `workspace` marks a change inside the user's workspace; it skips the prompt only when the journal can undo it.
+    struct Ask {
+        var summary: String
+        var risk: Risk
+        var workspace: Bool
+        init(_ summary: String, _ risk: Risk, workspace: Bool = false) { self.summary = summary; self.risk = risk; self.workspace = workspace }
+    }
 
-    /// `ask` returns what to show the user, or nil when this call only reads. `scope`, read after `ask`, limits what "always allow" covers.
+    /// The undo entry written by the call in progress.
+    private final class Note: Sendable {
+        private let id = OSAllocatedUnfairLock<String?>(initialState: nil)
+        var value: String? { get { id.withLock { $0 } } set { id.withLock { $0 = newValue } } }
+    }
+    @TaskLocal private static var note: Note?
+
+    /// Keeps what is needed to reverse the change about to happen. Throws when it cannot, so the change does not happen.
+    func journal(_ tool: String, _ summary: String, _ recipe: UndoEntry.Recipe, backup: URL? = nil) async throws {
+        guard let undo else { return }
+        Self.note?.value = try await undo.record(tool: tool, summary: summary, recipe, backup: backup).id
+    }
+
+    /// `ask` returns what to show the user, or nil when this call only reads. A tool that passes no `ask` is unclassified and gets the strictest prompt.
+    /// `scope`, read after `ask`, limits what "always allow" covers.
     func run(_ tool: String, _ action: String, _ detail: String = "",
-             ask: () async throws -> Ask? = { nil },
+             ask: (() async throws -> Ask?)? = nil,
              scope: () -> String? = { nil },
              isolation: isolated (any Actor)? = #isolation,
              _ body: () async throws -> String) async throws -> String {
@@ -38,11 +63,20 @@ public final class ToolGate: Sendable {
                 guard calls.withLock({ $0 += 1; return $0 }) <= Self.callLimit else {
                     throw ChatError.invalidRequest("Tool call limit for this turn reached. Summarize progress for the user.")
                 }
-                if let ask = try await ask() {
-                    if readOnly { throw ChatError.invalidRequest("The user asked for no changes this turn, so nothing was changed. Describe the change in chat instead.") }
-                    try await approver.authorize(ApprovalRequest(tool: tool, action: action, summary: ask.summary, risk: ask.risk, scope: scope()))
+                let asked = try await ask?() ?? (ask == nil ? Ask("Run \(tool) \(action) \(detail)", .system) : nil)
+                guard let asked else { return results.cap(try await body()) }
+                if readOnly { throw ChatError.invalidRequest("The user asked for no changes this turn, so nothing was changed. Describe the change in chat instead.") }
+                let authorization = try await approver.authorize(ApprovalRequest(tool: tool, action: action, summary: asked.summary, risk: asked.risk,
+                                                                                 inWorkspace: asked.workspace && undo != nil, scope: scope(), taskID: taskID, caller: caller))
+                let note = Note()
+                let result: String
+                do { result = try await Self.$note.withValue(note, operation: { try await body() }, isolation: isolation) }
+                catch {
+                    await approver.finish(authorization, error: error.localizedDescription, undo: note.value)
+                    throw error
                 }
-                return results.cap(try await body())
+                await approver.finish(authorization, error: nil, undo: note.value ?? (asked.risk.isHighStakes ? "none" : nil))
+                return results.cap(result) + (note.value.map { "\n[Undo with id \($0)]" } ?? "")
             }
         } catch is CancellationError {
             throw CancellationError()
@@ -51,6 +85,8 @@ public final class ToolGate: Sendable {
         }
     }
 }
+
+typealias Ask = ToolGate.Ask
 
 enum Page {
     static let characters = 6000

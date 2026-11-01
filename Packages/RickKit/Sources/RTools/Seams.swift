@@ -81,8 +81,8 @@ public protocol Workspacing: Sendable {
     func terminate(pid: Int32) -> Bool
     /// Opens a URL or file in its default app.
     func open(_ url: URL) async throws
-    /// Moves items to the Trash. Never deletes.
-    func trash(_ urls: [URL]) async throws
+    /// Moves items to the Trash and returns where each one went. Never deletes.
+    func trash(_ urls: [URL]) async throws -> [URL: URL]
     func reveal(_ url: URL)
 }
 
@@ -90,7 +90,7 @@ public protocol Notifying: Sendable {
     func post(title: String, body: String) async throws
 }
 
-public struct EventItem: Sendable, Equatable {
+public struct EventItem: Codable, Sendable, Equatable {
     public var id: String
     public var title: String
     public var start: Date
@@ -114,7 +114,7 @@ public struct EventChange: Sendable, Equatable {
     }
 }
 
-public struct ReminderItem: Sendable, Equatable {
+public struct ReminderItem: Codable, Sendable, Equatable {
     public var id: String
     public var title: String
     public var due: Date?

@@ -126,7 +126,7 @@ private func started(_ store: TaskStore, goal: String = "Goal") async throws -> 
 @Test func recoveryAppliesRestartPolicyInOneTransactionWithEvents() async throws {
     let store = TaskStore(database: try .inMemory())
     let quiet = try await started(store), acted = try await started(store, goal: "Acted")
-    _ = try await store.update(acted.id) { $0.outwardAt = .now; return [.toolStarted(name: "computer.press", outward: true)] }
+    _ = try await store.update(acted.id) { $0.outwardAt = .now; return [.toolStarted(name: "computer.press", risk: .externalEffect)] }
     try await store.recoverInterrupted()
     #expect(try await store.task(quiet.id)?.status == .queued)
     let failed = try #require(await store.task(acted.id))
@@ -139,13 +139,13 @@ private func started(_ store: TaskStore, goal: String = "Goal") async throws -> 
 @Test func envelopeWireFormatRoundTripsEveryEvent() throws {
     let events: [RickEvent] = [.taskCreated(goal: "g", origin: "o"), .taskStatus(status: .needsApproval, reason: nil), .turnStarted(attempt: 2),
         .turnEnded(status: .failed, outcome: .interrupted), .textDelta(text: "t"), .textSnapshot(text: "s"), .thinkingDelta(text: "k"),
-        .toolStarted(name: "n", outward: true), .toolFinished(name: "n"), .checkpoint(progress: "p"), .notice(text: "x"), .failed(message: "m")]
+        .toolStarted(name: "n", risk: .externalEffect), .toolFinished(name: "n"), .checkpoint(progress: "p"), .notice(text: "x"), .failed(message: "m")]
     for (index, event) in events.enumerated() {
         let envelope = EventEnvelope(seq: UInt64(index + 1), taskID: "t", turnID: "a1", at: Date(timeIntervalSince1970: 1_700_000_000), event: event)
         let data = try EventEnvelope.encoder.encode(envelope)
         #expect(try EventEnvelope.decoder.decode(EventEnvelope.self, from: data) == envelope)
     }
-    #expect(String(decoding: try EventEnvelope.encoder.encode(events[7]), as: UTF8.self).contains(#""toolStarted":{"name":"n","outward":true}"#))
+    #expect(String(decoding: try EventEnvelope.encoder.encode(events[7]), as: UTF8.self).contains(#""toolStarted":{"name":"n","risk":"externalEffect"}"#))
 }
 
 @Test func replayUsesTheKeyAndRecentUsesTheIndex() async throws {

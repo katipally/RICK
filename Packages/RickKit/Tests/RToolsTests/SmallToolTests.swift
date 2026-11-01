@@ -21,7 +21,7 @@ struct SmallToolTests {
     }
 
     @Test func notifyNeedsNoApproval() async throws {
-        let h = Harness()
+        let h = Harness(journal: true)
         defer { h.cleanUp() }
         let tool = NotifyTool(gate: h.gate, notifier: h.notifier)
         #expect(try await tool.call(arguments: .init(title: "Tea ready", body: "Steeped")) == "Notification shown.")
@@ -129,7 +129,7 @@ struct SmallToolTests {
         let result = try await tool.call(arguments: .init(action: .send, to: "sam@example.com, lee@example.org", subject: "-Lunch?", body: body))
         #expect(result == "Sent to sam@example.com, lee@example.org.")
         let request = try #require(h.presenter.asked.first)
-        #expect(request.risk == .high && request.summary.contains("To: sam@example.com, lee@example.org") && request.summary.contains("Subject: -Lunch?") && request.summary.contains("Hi \"Sam\""))
+        #expect(request.risk == .externalEffect && request.summary.contains("To: sam@example.com, lee@example.org") && request.summary.contains("Subject: -Lunch?") && request.summary.contains("Hi \"Sam\""))
         let spec = try #require(h.process.specs.first)
         #expect(spec.executable == "/usr/bin/osascript" && spec.arguments[0] == "-e" && spec.arguments[2] == "--")
         #expect(Array(spec.arguments.dropFirst(3)) == ["-Lunch?", body, "sam@example.com", "lee@example.org"])
@@ -178,7 +178,7 @@ struct SmallToolTests {
         #expect(try await tool.call(arguments: .init(to: "Mom", text: "Hi")).contains("Look up names with contacts"))
         #expect(try await tool.call(arguments: .init(to: "12", text: "Hi")).contains("phone number"))
         #expect(try await tool.call(arguments: .init(to: "+15551234567", text: " ")).contains("text"))
-        #expect(h.presenter.asked.count == 2 && h.presenter.asked[0].summary.hasPrefix("Send message to +15551234567:\nOn my way") && h.presenter.asked[0].risk == .high)
+        #expect(h.presenter.asked.count == 2 && h.presenter.asked[0].summary.hasPrefix("Send message to +15551234567:\nOn my way") && h.presenter.asked[0].risk == .externalEffect)
         #expect(h.process.specs.map { Array($0.arguments.dropFirst(3)) } == [["+15551234567", "On my way"], ["sam@icloud.com", "Hi"]])
     }
 
@@ -191,10 +191,10 @@ struct SmallToolTests {
         try Data("#!/bin/sh\n".utf8).write(to: script)
         chmod(script.path, 0o755)
         for name in ["run.command", "Tool.app", "setup.pkg", "notes.txt"] { _ = try await tool.call(arguments: .init(action: .openURL, target: "~/" + name)) }
-        #expect(h.presenter.asked.map(\.risk) == [.high, .high, .high, .standard])
+        #expect(h.presenter.asked.map(\.risk) == [.system, .system, .system, .reversibleWrite])
         h.presenter.decisions = [.allowOnce]
         _ = try await tool.call(arguments: .init(action: .openURL, target: "~/bare"))
-        #expect(h.presenter.asked.last?.risk == .high)
+        #expect(h.presenter.asked.last?.risk == .system)
     }
 
     @Test func shortcutNamesCannotBeOptions() async throws {

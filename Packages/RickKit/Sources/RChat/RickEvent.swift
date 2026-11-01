@@ -28,9 +28,11 @@ public enum RickEvent: Codable, Sendable, Equatable {
     case textDelta(text: String)
     case textSnapshot(text: String)
     case thinkingDelta(text: String)
-    case toolStarted(name: String, outward: Bool)
+    case toolStarted(name: String, risk: Risk)
     case toolFinished(name: String)
     case checkpoint(progress: String)
+    case approvalRequested(id: String, tool: String, action: String, summary: String, risk: Risk, expiresAt: Date)
+    case approvalResolved(id: String, decision: ApprovalDecision, by: Surface)
     case notice(text: String)
     case failed(message: String)
 }

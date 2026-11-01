@@ -20,6 +20,7 @@ final class RickCore {
     let runtime: ModelRuntime
     let mcp = MCPRegistry()
     let taskJournal: AgentTaskJournal
+    let audit: AuditStore
     private(set) var skillCatalog: [RickSkill] = []
     private(set) var mcpStatus: [String: String] = [:]
     private(set) var dependencyStatus: [String: MCPDependencyStatus] = [:]
@@ -50,10 +51,12 @@ final class RickCore {
     init(database: RickDatabase, home: RickHome) {
         self.database = database
         self.home = home
-        taskJournal = AgentTaskJournal(store: TaskStore(database: database))
+        let tasks = TaskStore(database: database)
+        taskJournal = AgentTaskJournal(store: tasks)
+        audit = AuditStore(database: database)
         let settings = ConfigFile(url: home.settings, fallback: RickSettings(), decode: RickSettings.decode, encode: { try $0.encoded() })
         settingsFile = settings
-        approver = Approver(settings: settings, presenter: approvals)
+        approver = Approver(settings: settings, presenter: approvals, audit: audit, tasks: tasks)
         toolSystem = .live(rickHome: home, useRealProfile: { await MainActor.run { settings.value.browserUseRealProfile } })
         mcpFile = ConfigFile(url: home.mcp, fallback: [], decode: MCPServerConfig.decodeFile, encode: MCPServerConfig.fileData)
         skillLibrary = SkillLibrary(directory: home.skills, builtins: DesktopWorkflows.skills)

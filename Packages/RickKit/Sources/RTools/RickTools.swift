@@ -24,6 +24,8 @@ public struct ToolSystem: Sendable {
     public var memory: MemoryStore?
     /// The Chrome window the `browse` tool drives; without one that tool is not offered.
     public var browser: ChromiumBrowser?
+    /// Where changes are kept so they can be undone; without one every write asks first.
+    public var undo: UndoJournal?
 
     public init() {}
 
@@ -32,6 +34,7 @@ public struct ToolSystem: Sendable {
         system.protectedFolders = [rickHome.root]
         system.memory = MemoryStore(directory: rickHome.memory)
         system.browser = ChromiumBrowser(root: rickHome.browser, wantsRealProfile: useRealProfile)
+        system.undo = UndoJournal(directory: rickHome.undo)
         return system
     }
 }
@@ -46,7 +49,7 @@ public enum RickTools {
     /// One tool per domain, built for a single chat turn. `omitting` removes tools by name.
     /// A `readOnly` turn keeps every tool's reads and refuses its changes. `userWords` is the user's latest message.
     public static func make(_ system: ToolSystem, approver: Approver, trace: ToolTrace, omitting: Set<String> = [], results: ResultBudget = .fallback, readOnly: Bool = false, userWords: String = "") -> [any Tool] {
-        let gate = ToolGate(approver: approver, trace: trace, results: results, readOnly: readOnly)
+        let gate = ToolGate(approver: approver, trace: trace, results: results, readOnly: readOnly, undo: system.undo)
         let paths = FilePaths(home: system.home, protected: system.protectedFolders)
         let script = AppleScript(process: system.process)
         let tools: [any Tool] = [

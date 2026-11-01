@@ -5,8 +5,8 @@ import Testing
 import RHome
 @testable import RTools
 
-@MainActor private func memoryHarness(_ decisions: [ApprovalDecision] = []) -> (Harness, MemoryStore) {
-    var h = Harness(decisions)
+@MainActor private func memoryHarness(_ decisions: [ApprovalDecision] = [], journal: Bool = false) -> (Harness, MemoryStore) {
+    var h = Harness(decisions, journal: journal)
     let store = MemoryStore(directory: h.root.appending(path: "memory"))
     h.system.memory = store
     return (h, store)
@@ -25,7 +25,16 @@ struct MemoryToolTests {
         #expect(fact.source == said)
         #expect(h.presenter.asked.map(\.key) == ["remember.save"])
         #expect(h.presenter.asked.first?.summary.contains("Marigold") == true)
-        #expect(h.presenter.asked.first?.risk == .standard)
+        #expect(h.presenter.asked.first?.risk == .reversibleWrite)
+    }
+
+    @Test func aJournaledSaveNeedsNoPromptAndOffersUndo() async throws {
+        let (h, store) = memoryHarness(journal: true)
+        defer { h.cleanUp() }
+        let said = "Please remember that my sailboat is called Marigold."
+        let reply = try await RememberTool(gate: h.gate, store: store, userWords: said).call(arguments: .init(fact: "The user's sailboat is called Marigold."))
+        #expect(h.presenter.asked.isEmpty)
+        #expect(reply.contains("[Undo with id"))
     }
 
     @Test func aDeniedSaveWritesNothing() async throws {

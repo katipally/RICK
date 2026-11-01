@@ -42,12 +42,16 @@ public struct CalendarTool: Tool {
                 }
                 return Page.lines(found.map(line), offset: a.offset, empty: "No matching events.", limit: gate.window)
             case .create:
-                return "Created: " + line(try await store.addEvent(try createChange(a, dates)))
+                let added = try await store.addEvent(try createChange(a, dates))
+                try? await gate.journal(name, "Create event “\(added.title)”", .removeEvent(id: added.id))
+                return "Created: " + line(added)
             case .update:
                 let current = try await store.event(id: try id(a))
+                try await gate.journal(name, "Change event “\(current.title)”", .revertEvent(current))
                 return "Updated: " + line(try await store.editEvent(id: current.id, try updateChange(a, current, dates)))
             case .delete:
                 let current = try await store.event(id: try id(a))
+                try await gate.journal(name, "Delete event “\(current.title)”", .recreateEvent(current))
                 try await store.removeEvent(id: current.id)
                 return "Deleted: " + line(current)
             }
@@ -61,14 +65,14 @@ public struct CalendarTool: Tool {
         case .list, .search: return nil
         case .create:
             let change = try createChange(a, dates)
-            return ("Create event “\(change.title!)” on \(calendar.compact(change.start!, time: change.allDay != true))" + (a.location.nonEmpty.map { " at \($0)" } ?? ""), .standard)
+            return Ask("Create event “\(change.title!)” on \(calendar.compact(change.start!, time: change.allDay != true))" + (a.location.nonEmpty.map { " at \($0)" } ?? ""), .reversibleWrite, workspace: true)
         case .update:
             let current = try await store.event(id: try id(a))
             _ = try updateChange(a, current, dates)
-            return ("Change event “\(current.title)” on \(calendar.compact(current.start)): " + changes(a), .standard)
+            return Ask("Change event “\(current.title)” on \(calendar.compact(current.start)): " + changes(a), .reversibleWrite, workspace: true)
         case .delete:
             let current = try await store.event(id: try id(a))
-            return ("Delete event “\(current.title)” on \(calendar.compact(current.start))", .standard)
+            return Ask("Delete event “\(current.title)” on \(calendar.compact(current.start))", .destructive)
         }
     }
 
@@ -152,12 +156,16 @@ public struct RemindersTool: Tool {
                 let sorted = found.sorted { ($0.due ?? .distantFuture) < ($1.due ?? .distantFuture) }
                 return Page.lines(sorted.map(line), offset: a.offset, empty: "No reminders.", limit: gate.window)
             case .create:
-                return "Created: " + line(try await store.addReminder(try create(a, dates)))
+                let added = try await store.addReminder(try create(a, dates))
+                try? await gate.journal(name, "Add reminder “\(added.title)”", .removeReminder(id: added.id))
+                return "Created: " + line(added)
             case .update:
                 let current = try await store.reminder(id: try id(a))
+                try await gate.journal(name, "Change reminder “\(current.title)”", .revertReminder(current))
                 return "Updated: " + line(try await store.editReminder(id: current.id, try update(a, dates)))
             case .delete:
                 let current = try await store.reminder(id: try id(a))
+                try await gate.journal(name, "Delete reminder “\(current.title)”", .recreateReminder(current))
                 try await store.removeReminder(id: current.id)
                 return "Deleted: " + line(current)
             }
@@ -170,14 +178,14 @@ public struct RemindersTool: Tool {
         case .list, .search: return nil
         case .create:
             let new = try create(a, dates)
-            return ("Add reminder “\(new.title!)”" + (new.due.map { " due \(calendar.compact($0, time: new.dueHasTime == true))" } ?? ""), .standard)
+            return Ask("Add reminder “\(new.title!)”" + (new.due.map { " due \(calendar.compact($0, time: new.dueHasTime == true))" } ?? ""), .reversibleWrite, workspace: true)
         case .update:
             let current = try await store.reminder(id: try id(a))
             _ = try update(a, dates)
             let edits = [a.title.nonEmpty.map { "title “\($0)”" }, a.due.nonEmpty.map { "due \($0)" }, a.notes.map { _ in "notes" }, a.list.nonEmpty.map { "list \($0)" }, a.done.map { $0 ? "mark done" : "mark not done" }]
-            return ("Change reminder “\(current.title)”: " + edits.compactMap { $0 }.joined(separator: ", "), .standard)
+            return Ask("Change reminder “\(current.title)”: " + edits.compactMap { $0 }.joined(separator: ", "), .reversibleWrite, workspace: true)
         case .delete:
-            return ("Delete reminder “\(try await store.reminder(id: try id(a)).title)”", .standard)
+            return Ask("Delete reminder “\(try await store.reminder(id: try id(a)).title)”", .destructive)
         }
     }
 

@@ -13,7 +13,7 @@ struct ShellToolTests {
         let result = try await h.shellTool.call(arguments: .init(command: "ls ~/Desktop | head -5"))
         #expect(result == "exit 0\na.txt\nb.txt\n")
         let request = try #require(h.presenter.asked.first)
-        #expect(request.key == "shell.run" && request.risk == .high && request.summary.hasSuffix("\nls ~/Desktop | head -5") && request.summary.contains(h.home.path))
+        #expect(request.key == "shell.run" && request.risk == .system && request.summary.hasSuffix("\nls ~/Desktop | head -5") && request.summary.contains(h.home.path))
         let spec = try #require(h.process.specs.first)
         #expect(spec.executable == "/bin/zsh" && spec.arguments == ["-lc", "ls ~/Desktop | head -5"] && spec.directory == h.home && spec.timeout == .seconds(30))
     }

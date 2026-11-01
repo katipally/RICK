@@ -25,7 +25,7 @@ public struct WebTool: Tool {
     init(gate: ToolGate, fetcher: any Fetching, searcher: WebSearch) { self.gate = gate; self.fetcher = fetcher; self.searcher = searcher }
 
     public func call(arguments a: WebArguments) async throws -> String {
-        try await gate.run(name, a.action.rawValue, a.url ?? a.query ?? "") {
+        try await gate.run(name, a.action.rawValue, a.url ?? a.query ?? "", ask: { nil }) {
             switch a.action {
             case .fetch: try await fetch(a)
             case .search: try await search(a)

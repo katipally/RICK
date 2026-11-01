@@ -8,8 +8,8 @@ private func until(_ condition: () -> Bool) async {
     while !condition(), ContinuousClock.now < deadline { try? await Task.sleep(for: .milliseconds(5)) }
 }
 
-private func standard(_ name: String = "calendar") -> ApprovalRequest { .init(tool: name, action: "create", summary: "Add \(name)") }
-private func high(_ name: String = "shell") -> ApprovalRequest { .init(tool: name, action: "run", summary: "Run in /tmp:\nls -la", risk: .high) }
+private func standard(_ name: String = "calendar") -> ApprovalRequest { .init(tool: name, action: "create", summary: "Add \(name)", risk: .reversibleWrite) }
+private func high(_ name: String = "shell") -> ApprovalRequest { .init(tool: name, action: "run", summary: "Run in /tmp:\nls -la", risk: .system) }
 
 @MainActor
 private func ask(_ presenter: InlineApprovalPresenter, _ request: ApprovalRequest) async -> Task<ApprovalDecision, Never> {

@@ -66,12 +66,12 @@ public struct BrowseTool: Tool {
         case .open:
             let url = try BrowserURL.parse(a.url ?? "")
             let local = !(await BrowserURL.isPublic(url))
-            return Approved(ask: ("Open \(BrowserURL.approval(url))" + (local ? ". This address is on this Mac or your network." : ""), local ? .high : .standard), host: BrowserURL.authority(url), local: local)
+            return Approved(ask: Ask("Open \(BrowserURL.approval(url))" + (local ? ". This address is on this Mac or your network." : ""), local ? .system : .reversibleWrite), host: BrowserURL.authority(url), local: local)
         case .click:
             let element = try await checked(a)
             let risky = BrowseRisk.isRisky(element)
             let shown = element.text.isEmpty || element.text.localizedCaseInsensitiveCompare(element.label) == .orderedSame ? "" : " (visible text \"\(Page.clip(element.text, 60))\")"
-            return await site(element, ("Click \"\(Page.clip(element.label, 60))\"\(shown) on \(element.host)" + (risky ? ". This looks like a sign-in, purchase, send or submit." : ""), risky ? .high : .standard))
+            return await site(element, Ask("Click \"\(Page.clip(element.label, 60))\"\(shown) on \(element.host)" + (risky ? ". This looks like a sign-in, purchase, send or submit." : ""), risky ? .externalEffect : .reversibleWrite))
         case .type:
             let element = try await checked(a)
             let text = a.text ?? ""
@@ -80,10 +80,10 @@ public struct BrowseTool: Tool {
             }
             guard text.count <= Self.textLimit else { throw ChatError.invalidRequest("Type at most \(Self.textLimit) characters at a time.") }
             let submit = a.submit == true
-            return await site(element, ("Type \"\(Page.headTail(text, limit: 400))\" into \"\(Page.clip(element.label, 40))\" on \(element.host)" + (submit ? " and press Enter to submit" : ""), submit ? .high : .standard))
+            return await site(element, Ask("Type \"\(Page.headTail(text, limit: 400))\" into \"\(Page.clip(element.label, 40))\" on \(element.host)" + (submit ? " and press Enter to submit" : ""), submit ? .externalEffect : .reversibleWrite))
         case .select:
             let element = try await checked(a)
-            return await site(element, ("Choose \"\(Page.headTail(a.text ?? "", limit: 200))\" in \"\(Page.clip(element.label, 40))\" on \(element.host)", .standard))
+            return await site(element, Ask("Choose \"\(Page.headTail(a.text ?? "", limit: 200))\" in \"\(Page.clip(element.label, 40))\" on \(element.host)", .reversibleWrite))
         case .read, .scroll, .wait, .tabs, .switchTab, .closeTab, .close:
             return nil
         }
@@ -93,7 +93,7 @@ public struct BrowseTool: Tool {
         let page = URL(string: "http://" + element.host)
         var local = true
         if let page { local = !(await BrowserURL.isPublic(page)) }
-        return Approved(ask: (ask.summary, local || element.host.isEmpty ? .high : ask.risk), host: page.map(BrowserURL.authority) ?? element.host.lowercased(), local: local)
+        return Approved(ask: Ask(ask.summary, local || element.host.isEmpty ? .system : ask.risk), host: page.map(BrowserURL.authority) ?? element.host.lowercased(), local: local)
     }
 
     /// A redirect or link that lands on this Mac or the local network is refused, and the tab is cleared unread, unless the user approved that address.

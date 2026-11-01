@@ -43,7 +43,7 @@ struct ApprovalTests {
         #expect(result.hasPrefix("Created:"))
         let request = try #require(h.presenter.asked.first)
         #expect(request.key == "calendar.create")
-        #expect(request.risk == .standard)
+        #expect(request.risk == .reversibleWrite)
         #expect(request.summary.contains("Dentist") && request.summary.contains("2026-10-29 15:00"))
         #expect(await h.events.calls.contains("addEvent"))
     }
@@ -61,7 +61,7 @@ struct ApprovalTests {
         #expect(json.contains("\"always_allow\""))
         // A fresh approver reading the same file also skips the prompt.
         let fresh = ScriptedPresenter()
-        try await Approver(settings: h.settings, presenter: fresh).authorize(.init(tool: "calendar", action: "create", summary: "x"))
+        try await Approver(settings: h.settings, presenter: fresh).authorize(.init(tool: "calendar", action: "create", summary: "x", risk: .reversibleWrite))
         #expect(fresh.asked.isEmpty)
     }
 
@@ -85,7 +85,7 @@ struct ApprovalTests {
         let mail = MailTool(gate: h.gate, script: AppleScript(process: h.process))
         _ = try await mail.call(arguments: .init(action: .send, to: "a@b.co", subject: "s", body: "b"))
         #expect(h.presenter.asked.map(\.key) == ["shell.run", "shell.run", "messages.send", "mail.send"])
-        #expect(h.presenter.asked.allSatisfy { $0.risk == .high && !$0.canRemember })
+        #expect(h.presenter.asked.allSatisfy { $0.risk.isHighStakes && !$0.canRemember })
         #expect(h.settings.value.alwaysAllow.isEmpty)
     }
 
@@ -111,7 +111,7 @@ struct ApprovalTests {
     @Test func legacyApprovalAdapterRoutesThroughApprover() async throws {
         let h = Harness([.deny, .alwaysAllow])
         defer { h.cleanUp() }
-        let approve = h.approver.approval(tool: "mcp", action: "call", risk: .high)
+        let approve = h.approver.approval(tool: "mcp", action: "call", risk: .system)
         #expect(await approve("Server: x") == false)
         #expect(await approve("Server: x") == true)
         #expect(h.presenter.asked.map(\.key) == ["mcp.call", "mcp.call"])

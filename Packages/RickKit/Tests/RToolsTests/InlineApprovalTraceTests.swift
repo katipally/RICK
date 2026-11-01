@@ -13,7 +13,7 @@ struct InlineApprovalTraceTests {
         let presenter = InlineApprovalPresenter(armingDelay: .zero)
         let gate = ToolGate(approver: Approver(settings: h.settings, presenter: presenter), trace: h.trace)
         let task = Task { @MainActor in
-            (try? await gate.run("calendar", "create", "x", ask: { ("Add x", .standard) }) { "created" }) ?? "cancelled"
+            (try? await gate.run("calendar", "create", "x", ask: { Ask("Add x", .reversibleWrite) }) { "created" }) ?? "cancelled"
         }
         while presenter.current == nil { try? await Task.sleep(for: .milliseconds(5)) }
         answer(presenter, task)

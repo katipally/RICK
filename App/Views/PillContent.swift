@@ -221,7 +221,7 @@ struct PillApproval: View {
     @State private var bodyHeight: CGFloat = 0
 
     private var request: ApprovalRequest { pending.request }
-    private var isHigh: Bool { request.risk == .high }
+    private var isHigh: Bool { request.risk.isHighStakes }
     private var tint: Color { isHigh ? .rickWarning : .rickAccent }
     private var toolName: String { request.tool == "mcp" ? "MCP" : request.tool.capitalized }
     private var total: Int { approvals.queue.count }

@@ -61,14 +61,25 @@ struct FilesTests {
     @Test func writeAsksShowingPathSizeAndWhetherItReplaces() async throws {
         let h = Harness([.allowOnce, .allowOnce, .deny])
         defer { h.cleanUp() }
-        let result = try await h.filesTool.call(arguments: .init(action: .write, path: "~/Notes/todo.txt", text: "buy milk"))
-        #expect(result == "Wrote 8 bytes to \(h.home.path)/Notes/todo.txt")
+        let result = try await h.filesTool.call(arguments: .init(action: .write, path: "~/.notes/todo.txt", text: "buy milk"))
+        #expect(result.hasPrefix("Wrote 8 bytes to \(h.home.path)/.notes/todo.txt"))
         #expect(h.presenter.asked[0].summary.contains("(new file)") && h.presenter.asked[0].summary.contains("buy milk"))
-        _ = try await h.filesTool.call(arguments: .init(action: .write, path: "~/Notes/todo.txt", text: "buy eggs"))
+        _ = try await h.filesTool.call(arguments: .init(action: .write, path: "~/.notes/todo.txt", text: "buy eggs"))
         #expect(h.presenter.asked[1].summary.contains("replaces existing 8 bytes"))
-        _ = try await h.filesTool.call(arguments: .init(action: .write, path: "~/Notes/todo.txt", text: "gone"))
-        #expect(try String(contentsOf: h.home.appending(path: "Notes/todo.txt"), encoding: .utf8) == "buy eggs")
+        _ = try await h.filesTool.call(arguments: .init(action: .write, path: "~/.notes/todo.txt", text: "gone"))
+        #expect(try String(contentsOf: h.home.appending(path: ".notes/todo.txt"), encoding: .utf8) == "buy eggs")
         #expect(h.log.statuses == [.done, .done, .denied])
+    }
+
+    @Test func workspaceWritesRunWithoutAPromptAndKeepThePriorBytes() async throws {
+        let h = Harness(journal: true)
+        defer { h.cleanUp() }
+        _ = try await h.filesTool.call(arguments: .init(action: .write, path: "~/Notes/todo.txt", text: "buy milk"))
+        let result = try await h.filesTool.call(arguments: .init(action: .write, path: "~/Notes/todo.txt", text: "buy eggs"))
+        #expect(h.presenter.asked.isEmpty)
+        let id = try #require(result.split(separator: " ").last.map { String($0.dropLast()) })
+        try await h.undo!.undo(id, using: h.system)
+        #expect(try String(contentsOf: h.home.appending(path: "Notes/todo.txt"), encoding: .utf8) == "buy milk")
     }
 
     @Test func writeValidatesBeforeAsking() async throws {
@@ -265,7 +276,7 @@ struct FilesTests {
         _ = try await h.filesTool.call(arguments: .init(action: .write, path: "~/Notes/a.txt", text: "x"))
         _ = try make(h, "b.txt")
         _ = try await h.filesTool.call(arguments: .init(action: .move, path: "~/b.txt", dest: "~/.profile"))
-        #expect(h.presenter.asked.map(\.risk) == [.high, .high, .standard, .high])
+        #expect(h.presenter.asked.map(\.risk) == [.system, .system, .reversibleWrite, .system])
         #expect(try await h.filesTool.call(arguments: .init(action: .write, path: "~/.aws/credentials", text: "x")).contains("credential"))
     }
 

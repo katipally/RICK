@@ -79,13 +79,13 @@ public actor AgentTaskJournal {
         let record = TaskRecord(goal: goal)
         return try await store.create(record, events: [.taskCreated(goal: goal, origin: record.origin), .taskStatus(status: .running, reason: nil), .turnStarted(attempt: 1)])
     }
-    /// `outward` tools may change the world, so it is recorded before the call and a crash inside it is never rerun.
-    public func beginTool(id: String, name: String, outward: Bool, progress: String) async throws {
+    /// Any tool above `read` may change the world, so it is recorded before the call and a crash inside it is never rerun.
+    public func beginTool(id: String, name: String, risk: Risk, progress: String) async throws {
         _ = try await modify(id) { record in
             guard record.status == .running else { return [] }
             record.pendingTool = name; record.progress = String(progress.prefix(1000)); record.updatedAt = .now
-            if outward, record.outwardAt == nil { record.outwardAt = .now }
-            return [.toolStarted(name: name, outward: outward)]
+            if risk.isOutward, record.outwardAt == nil { record.outwardAt = .now }
+            return [.toolStarted(name: name, risk: risk)]
         }
     }
     /// One checkpoint per finished tool call.

@@ -217,7 +217,7 @@ final class ChatStore {
                 live = (id, messages.count - 1)
                 let trace = ToolTrace()
                 let budget = MCPCallBudget()
-                let approveMCP = core.approver.approval(tool: "mcp", action: "call", risk: .high)
+                let approveMCP = core.approver.approval(tool: "mcp", action: "call", risk: .system)
                 let waiting = preparing
                 let plan = await withTaskCancellationHandler { await waiting?.value } onCancel: { waiting?.cancel() }
                 try Task.checkCancellation()

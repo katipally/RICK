@@ -111,8 +111,8 @@ public final class ComputerTurn {
                 journal: AgentTaskJournal? = nil, skillLibrary: SkillLibrary? = nil, skills: [RickSkill] = [], readOnly: Bool = false,
                 stop: @escaping @MainActor @Sendable () -> Void) {
         self.backend = backend; self.trace = trace; self.instructions = instructions; self.maxTokens = maxTokens; self.stop = stop
-        consent = AppConsent(approveApp: approver.approval(tool: "computer", action: "app", risk: .high),
-                             approveAction: approver.approval(tool: "computer", action: "act", risk: .high))
+        consent = AppConsent(approveApp: approver.approval(tool: "computer", action: "app", risk: .system),
+                             approveAction: approver.approval(tool: "computer", action: "act", risk: .destructive))
         access = ComputerUseSession(consent: consent, budget: budget, trace: trace, results: ResultBudget(contextTokens: backend.contextSize))
         screen = ScreenContextSession(backend: backend, trace: trace)
         self.journal = journal

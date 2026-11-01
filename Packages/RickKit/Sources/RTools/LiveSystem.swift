@@ -38,7 +38,7 @@ public struct LiveWorkspace: Workspacing {
         _ = try await NSWorkspace.shared.open(url, configuration: NSWorkspace.OpenConfiguration())
     }
 
-    public func trash(_ urls: [URL]) async throws { _ = try await NSWorkspace.shared.recycle(urls) }
+    public func trash(_ urls: [URL]) async throws -> [URL: URL] { try await NSWorkspace.shared.recycle(urls) }
 
     public func reveal(_ url: URL) { Task { @MainActor in NSWorkspace.shared.activateFileViewerSelecting([url]) } }
 

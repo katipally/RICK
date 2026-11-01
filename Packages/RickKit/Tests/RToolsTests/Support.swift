@@ -51,8 +51,10 @@ func testNow(_ calendar: Calendar = testCalendar()) -> Date {
     let pasteboard = FakePasteboard()
     let workspace = FakeWorkspace()
     let notifier = FakeNotifier()
+    /// Nil unless asked for: without a journal no write counts as reversible, so every write asks.
+    let undo: UndoJournal?
 
-    init(_ decisions: [ApprovalDecision] = []) {
+    init(_ decisions: [ApprovalDecision] = [], journal: Bool = false) {
         root = FileManager.default.temporaryDirectory.appending(path: "rick-tools-\(UUID().uuidString)").resolvingSymlinksInPath()
         try? FileManager.default.createDirectory(at: root.appending(path: "home"), withIntermediateDirectories: true)
         presenter = ScriptedPresenter(decisions)
@@ -68,11 +70,13 @@ func testNow(_ calendar: Calendar = testCalendar()) -> Date {
         system.protectedFolders = [root.appending(path: "home/.rick")]
         system.scratch = root
         system.ownPID = 1
+        undo = journal ? UndoJournal(directory: root.appending(path: "undo")) : nil
+        system.undo = undo
     }
 
     var home: URL { system.home }
     /// A 16K context, so a full page is still 6000 characters.
-    var gate: ToolGate { ToolGate(approver: approver, trace: trace, results: ResultBudget(contextTokens: 16_384)) }
+    var gate: ToolGate { ToolGate(approver: approver, trace: trace, results: ResultBudget(contextTokens: 16_384), undo: undo) }
     var paths: FilePaths { FilePaths(home: system.home, protected: system.protectedFolders) }
     var tools: [any Tool] { RickTools.make(system, approver: approver, trace: trace, results: ResultBudget(contextTokens: 16_384)) }
     func cleanUp() { try? FileManager.default.removeItem(at: root) }
@@ -211,7 +215,7 @@ final class FakeWorkspace: Workspacing {
     func launch(_ target: String) async throws -> String { state.withLock { $0.launched.append(target) }; return target }
     func terminate(pid: Int32) -> Bool { state.withLock { $0.terminated.append(pid) }; return true }
     func open(_ url: URL) async throws { state.withLock { $0.opened.append(url) } }
-    func trash(_ urls: [URL]) async throws { state.withLock { $0.trashed += urls } }
+    func trash(_ urls: [URL]) async throws -> [URL: URL] { state.withLock { $0.trashed += urls }; return Dictionary(uniqueKeysWithValues: urls.map { ($0, $0) }) }
     func reveal(_ url: URL) { state.withLock { $0.revealed.append(url) } }
 }
 

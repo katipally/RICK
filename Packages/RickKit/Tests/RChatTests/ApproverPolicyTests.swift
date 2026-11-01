@@ -1,0 +1,142 @@
+import Foundation
+import RHome
+import RStore
+import Testing
+@testable import RChat
+
+@MainActor private final class HoldingPresenter: ApprovalPresenter {
+    private(set) var asked: [ApprovalRequest] = []
+    func present(_ request: ApprovalRequest) async -> ApprovalDecision {
+        asked.append(request)
+        try? await Task.sleep(for: .seconds(60))
+        return .deny
+    }
+}
+
+@MainActor private final class AnsweringPresenter: ApprovalPresenter {
+    var decision: ApprovalDecision
+    private(set) var asked: [ApprovalRequest] = []
+    init(_ decision: ApprovalDecision) { self.decision = decision }
+    func present(_ request: ApprovalRequest) async -> ApprovalDecision { asked.append(request); return decision }
+}
+
+private struct BrokenAudit: AuditLogging {
+    func append(_ entry: AuditEntry) async throws -> Int64 { throw ChatError.unavailable("disk full") }
+}
+
+@MainActor private func settings(alwaysAllow: [String] = []) throws -> ConfigFile<RickSettings> {
+    let url = FileManager.default.temporaryDirectory.appendingPathComponent("rick-approver-\(UUID().uuidString).json")
+    let file = ConfigFile(url: url, fallback: RickSettings(), decode: RickSettings.decode, encode: { try $0.encoded() })
+    if !alwaysAllow.isEmpty { try file.update { $0.alwaysAllow = alwaysAllow } }
+    return file
+}
+
+@MainActor private func request(_ risk: Risk, tool: String = "calendar", action: String = "create", summary: String = "Do it", inWorkspace: Bool = false, taskID: TaskID? = nil) -> ApprovalRequest {
+    ApprovalRequest(tool: tool, action: action, summary: summary, risk: risk, inWorkspace: inWorkspace, taskID: taskID)
+}
+
+@MainActor private func waitForPending(_ approver: Approver) async {
+    for _ in 0..<500 where approver.pending.isEmpty { try? await Task.sleep(for: .milliseconds(5)) }
+}
+
+@MainActor
+struct ApproverPolicyTests {
+    @Test func theFirstAnswerWinsAndALaterOneIsStale() async throws {
+        let audit = AuditStore(database: try .inMemory())
+        let approver = Approver(settings: try settings(), presenter: HoldingPresenter(), audit: audit)
+        let run = Task { try await approver.authorize(request(.externalEffect, tool: "mail", action: "send")) }
+        await waitForPending(approver)
+        let id = try #require(approver.pending.first?.id)
+        #expect(approver.answer(id, .allowOnce, by: .phone("ab12")) == .accepted)
+        #expect(approver.answer(id, .deny, by: .notch) == .staleApproval)
+        _ = try await run.value
+        let rows = try await audit.recent()
+        #expect(rows.first?.entry.decidedBy == "phone:ab12" && rows.first?.entry.decision == .allowed)
+        #expect(approver.pending.isEmpty)
+    }
+
+    @Test func anUnansweredApprovalTimesOutToDenyAndTheLateAnswerIsStale() async throws {
+        let audit = AuditStore(database: try .inMemory())
+        let approver = Approver(settings: try settings(), presenter: HoldingPresenter(), audit: audit, timeout: .milliseconds(40))
+        let run = Task { try await approver.authorize(request(.destructive, tool: "files", action: "trash")) }
+        await waitForPending(approver)
+        let id = try #require(approver.pending.first?.id)
+        await #expect(throws: ChatError.self) { _ = try await run.value }
+        #expect(approver.answer(id, .allowOnce, by: .notch) == .staleApproval)
+        let row = try #require(try await audit.recent().first)
+        #expect(row.entry.decision == .timedOut && row.entry.decidedBy == "timeout")
+    }
+
+    @Test func anActionWhoseDecisionCannotBeLoggedDoesNotRun() async throws {
+        let presenter = AnsweringPresenter(.allowOnce)
+        let approver = Approver(settings: try settings(), presenter: presenter, audit: BrokenAudit())
+        await #expect(throws: ChatError.self) { try await approver.authorize(request(.reversibleWrite, inWorkspace: true)) }
+        await #expect(throws: ChatError.self) { try await approver.authorize(request(.externalEffect, tool: "mail", action: "send")) }
+    }
+
+    @Test func onlyAWorkspaceReversibleWriteSkipsThePrompt() async throws {
+        let presenter = AnsweringPresenter(.allowOnce)
+        let approver = Approver(settings: try settings(), presenter: presenter)
+        try await approver.authorize(request(.reversibleWrite, inWorkspace: true))
+        #expect(presenter.asked.isEmpty)
+        for risk in [Risk.reversibleWrite, .externalEffect, .destructive, .system] { try await approver.authorize(request(risk)) }
+        #expect(presenter.asked.map(\.risk) == [.reversibleWrite, .externalEffect, .destructive, .system])
+    }
+
+    @Test func onlyAReversibleWriteIsRememberedAndOldKeysDoNotWidenAccess() async throws {
+        let file = try settings(alwaysAllow: ["mail.send", "files.trash", "shell.run", "computer.act"])
+        let presenter = AnsweringPresenter(.alwaysAllow)
+        let approver = Approver(settings: file, presenter: presenter)
+        for (risk, tool, action) in [(Risk.externalEffect, "mail", "send"), (.destructive, "files", "trash"), (.system, "shell", "run"), (.destructive, "computer", "act")] {
+            try await approver.authorize(request(risk, tool: tool, action: action))
+        }
+        #expect(presenter.asked.count == 4)
+        try await approver.authorize(request(.reversibleWrite, tool: "browse", action: "click"))
+        try await approver.authorize(request(.reversibleWrite, tool: "browse", action: "click"))
+        #expect(presenter.asked.count == 5)
+        #expect(file.value.alwaysAllow.contains("browse.click") && file.value.alwaysAllow.count == 5)
+    }
+
+    @Test func hardlineCommandsAreRefusedBeforeAnyPromptAndLogged() async throws {
+        let audit = AuditStore(database: try .inMemory())
+        let presenter = AnsweringPresenter(.allowOnce)
+        let approver = Approver(settings: try settings(), presenter: presenter, audit: audit)
+        await #expect(throws: ChatError.self) { try await approver.authorize(request(.system, tool: "shell", action: "run", summary: "Run in /tmp:\nsudo rm -rf /")) }
+        #expect(presenter.asked.isEmpty)
+        #expect(try await audit.recent().first?.entry.decision == .refused)
+    }
+
+    @Test func secretLinesNeverReachTheAuditLog() async throws {
+        let audit = AuditStore(database: try .inMemory())
+        let approver = Approver(settings: try settings(), presenter: AnsweringPresenter(.allowOnce), audit: audit)
+        try await approver.authorize(request(.system, tool: "shell", action: "run", summary: "Run in /tmp:\ncurl -H 'Authorization: Bearer abcdefghijklmnopqrstuvwxyz0123456789' x"))
+        let stored = try await audit.recent().map(\.entry.summary).joined()
+        #expect(!stored.contains("abcdefghijklmnop"))
+    }
+
+    @Test func requestsAndAnswersAreOnTheTaskStreamWithTheirRisk() async throws {
+        let tasks = TaskStore(database: try .inMemory())
+        let record = try await tasks.create(TaskRecord(goal: "Send it"), events: [.taskCreated(goal: "Send it", origin: "test")])
+        let approver = Approver(settings: try settings(), presenter: AnsweringPresenter(.allowOnce), tasks: tasks)
+        try await approver.authorize(request(.externalEffect, tool: "mail", action: "send", taskID: record.id))
+        let events = try await tasks.events(of: record.id).events.map(\.event)
+        let asked = events.compactMap { event -> Risk? in if case .approvalRequested(_, _, _, _, let risk, _) = event { risk } else { nil } }
+        let answered = events.compactMap { event -> Surface? in if case .approvalResolved(_, .allowOnce, let by) = event { by } else { nil } }
+        #expect(asked == [.externalEffect] && answered == [.notch])
+    }
+
+    @Test func finishLinksTheResultToTheDecisionAndKeepsTheUndoId() async throws {
+        let audit = AuditStore(database: try .inMemory())
+        let approver = Approver(settings: try settings(), presenter: AnsweringPresenter(.allowOnce), audit: audit)
+        let authorization = try await approver.authorize(request(.reversibleWrite))
+        await approver.finish(authorization, error: nil, undo: "u_abc")
+        let rows = try await audit.recent().reversed().map(\.entry)
+        #expect(rows.map(\.phase) == [.decided, .finished] && rows[1].undo == "u_abc" && rows[1].result == "ok")
+        #expect(try await audit.verify().isIntact)
+    }
+
+    @Test func everyRiskClassIsOutwardExceptRead() {
+        #expect(Risk.allCases.filter(\.isOutward) == [.reversibleWrite, .externalEffect, .destructive, .system])
+        #expect(Risk.allCases.filter(\.canRemember) == [.reversibleWrite])
+    }
+}

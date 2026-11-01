@@ -18,9 +18,10 @@ public struct RememberTool: Tool {
     public func call(arguments a: RememberArguments) async throws -> String {
         try await gate.run(name, "save", Page.clip(a.fact, 60), ask: {
             let (fact, quote) = try MemoryStore.checked(fact: a.fact, source: userWords)
-            return ("Remember: \(fact)\nYou said: “\(Page.clip(quote, 200))”", .standard)
+            return Ask("Remember: \(fact)\nYou said: “\(Page.clip(quote, 200))”", .reversibleWrite, workspace: true)
         }) {
-            _ = try await store.remember(a.fact, source: userWords)
+            let saved = try await store.remember(a.fact, source: userWords)
+            if let change = await store.journal().first(where: { $0.factID == saved.id }) { try? await gate.journal(name, "Remember: \(Page.clip(saved.text, 80))", .revertMemory(entry: change.id)) }
             return "Saved. It will show up in new chats."
         }
     }
@@ -45,10 +46,11 @@ public struct ForgetTool: Tool {
                     : "Several saved facts match. Call forget again with one id:\n" + matches.prefix(5).map { "\($0.id): \(Page.clip($0.text, 80))" }.joined(separator: "\n"))
             }
             target = only
-            return ("Forget: \(only.text)", .standard)
+            return Ask("Forget: \(only.text)", .destructive)
         }) {
             guard let target else { return "Nothing was deleted." }
             try await store.forget(id: target.id)
+            if let change = await store.journal().first(where: { $0.factID == target.id }) { try? await gate.journal(name, "Forget: \(Page.clip(target.text, 80))", .revertMemory(entry: change.id)) }
             return "Forgot it. It stays in this chat's prompt but not in new chats."
         }
     }

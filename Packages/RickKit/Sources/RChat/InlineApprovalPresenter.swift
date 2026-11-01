@@ -18,7 +18,7 @@ public final class InlineApprovalPresenter: ApprovalPresenter {
     }
 
     public private(set) var queue: [Pending] = []
-    /// False while a high-risk request is new or any request has just replaced an answered one, so a stray double-click cannot allow it.
+    /// False while a high-stakes request is new or any request has just replaced an answered one, so a stray double-click cannot allow it.
     public private(set) var isArmed = true
     public var current: Pending? { queue.first }
 
@@ -58,7 +58,7 @@ public final class InlineApprovalPresenter: ApprovalPresenter {
 
     /// Restarts the arming delay when a high-risk card actually reaches the screen, so a click that opened the notch cannot land on it.
     public func cardAppeared(_ id: UUID) {
-        if queue.first?.id == id, queue[0].request.risk == .high { arm() }
+        if queue.first?.id == id, queue[0].request.risk.isHighStakes { arm() }
     }
 
     /// Denies everything waiting: Stop, a finished turn, or app quit.
@@ -86,7 +86,7 @@ public final class InlineApprovalPresenter: ApprovalPresenter {
         arming?.cancel()
         guard let head = queue.first else { isArmed = true; return }
         let sinceAnswer = answeredAt.map { ContinuousClock.now - $0 } ?? advanceDelay
-        let delay = head.request.risk == .high ? armingDelay : advanceDelay - sinceAnswer
+        let delay = head.request.risk.isHighStakes ? armingDelay : advanceDelay - sinceAnswer
         guard delay > .zero else { isArmed = true; return }
         isArmed = false
         arming = Task { [weak self] in
