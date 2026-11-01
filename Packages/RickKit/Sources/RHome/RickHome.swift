@@ -28,6 +28,8 @@ public struct RickHome: Sendable, Equatable {
     public var data: URL { root.appendingPathComponent("data", isDirectory: true) }
     public var history: URL { root.appendingPathComponent("history", isDirectory: true) }
     public var attachments: URL { data.appendingPathComponent("attachments", isDirectory: true) }
+    /// Rick's own browser profiles. Holds login copies when the user allows them, so it stays out of backups.
+    public var browser: URL { root.appendingPathComponent("browser", isDirectory: true) }
     public var logFile: URL { logs.appendingPathComponent("rick.log") }
     public var database: URL { data.appendingPathComponent(Self.databaseName) }
 

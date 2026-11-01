@@ -19,7 +19,8 @@ struct FilePaths: Sendable {
     /// Files Rick must not change through a tool, such as its own settings.
     var protected: [URL] = []
     var extraWritable: [URL] = [URL(fileURLWithPath: "/private/tmp"), URL(fileURLWithPath: "/Volumes")]
-    static let secretFolders = [".ssh", ".gnupg", ".aws", ".netrc", ".npmrc", ".docker", ".kube", ".config/gh", ".config/gcloud", "Library/Keychains"]
+    static let secretFolders = [".ssh", ".gnupg", ".aws", ".netrc", ".npmrc", ".docker", ".kube", ".config/gh", ".config/gcloud", "Library/Keychains", "Library/Safari", "Library/Cookies", ".rick/browser"]
+        + ["Google/Chrome", "Google/Chrome Beta", "Google/Chrome Dev", "Google/Chrome Canary", "Chromium", "Microsoft Edge", "BraveSoftware", "Arc", "Vivaldi", "com.operasoftware.Opera", "Opera Software", "Firefox"].map { "Library/Application Support/" + $0 }
 
     func resolve(_ raw: String?) throws -> URL {
         guard var path = raw.nonEmpty else { throw ChatError.invalidRequest("Provide path.") }

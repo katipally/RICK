@@ -48,6 +48,16 @@ struct FilesTests {
         #expect(try await h.filesTool.call(arguments: .init(action: .list, path: "~/.ssh")).contains("credential"))
     }
 
+    @Test func browserProfilesAreNotRead() async throws {
+        let h = Harness()
+        defer { h.cleanUp() }
+        for path in ["Library/Application Support/Google/Chrome/Default/Login Data", "Library/Application Support/Arc/User Data/Default/History", "Library/Application Support/BraveSoftware/Brave-Browser/Default/Cookies",
+                     "Library/Application Support/Microsoft Edge/Default/Web Data", "Library/Application Support/Chromium/Default/Login Data", ".rick/browser/real/Default/Network/Cookies"] {
+            _ = try make(h, path, "secret")
+            #expect(try await h.filesTool.call(arguments: .init(action: .read, path: "~/" + path)).contains("credential"), "\(path)")
+        }
+    }
+
     @Test func writeAsksShowingPathSizeAndWhetherItReplaces() async throws {
         let h = Harness([.allowOnce, .allowOnce, .deny])
         defer { h.cleanUp() }

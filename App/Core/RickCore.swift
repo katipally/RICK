@@ -50,11 +50,11 @@ final class RickCore {
     init(database: RickDatabase, home: RickHome) {
         self.database = database
         self.home = home
-        taskJournal = AgentTaskJournal(directory: home.data.appendingPathComponent("tasks", isDirectory: true))
+        taskJournal = AgentTaskJournal(store: TaskStore(database: database))
         let settings = ConfigFile(url: home.settings, fallback: RickSettings(), decode: RickSettings.decode, encode: { try $0.encoded() })
         settingsFile = settings
         approver = Approver(settings: settings, presenter: approvals)
-        toolSystem = .live(rickHome: home)
+        toolSystem = .live(rickHome: home, useRealProfile: { await MainActor.run { settings.value.browserUseRealProfile } })
         mcpFile = ConfigFile(url: home.mcp, fallback: [], decode: MCPServerConfig.decodeFile, encode: MCPServerConfig.fileData)
         skillLibrary = SkillLibrary(directory: home.skills, builtins: DesktopWorkflows.skills)
         models = ModelLibrary(folders: ModelFolders(root: home.models))
@@ -63,12 +63,17 @@ final class RickCore {
         settingsFile.onChange = { [unowned self] settings in
             onSessionGapChange?(settings.sessionGapMinutes)
             onVoiceChange?()
+            if !settings.browserUseRealProfile { Task { do { try await toolSystem.browser?.revokeRealProfile() } catch { RickLog.error("Browser login copy: \(error.localizedDescription)") } } }
             if Self.modelKeys(of: settings) != modelKeys { modelSelectionChanged() }
         }
         models.onChange = { [unowned self] in modelSelectionChanged() }
         mcpFile.onChange = { [unowned self] _ in Task { await mcp.configure(mcpServers); await refreshDependencyStatus() } }
     }
     func load() async throws {
+        do {
+            let imported = try await taskJournal.importLegacy(from: home.data.appendingPathComponent("tasks", isDirectory: true))
+            if imported > 0 { RickLog.info("Imported \(imported) saved tasks") }
+        } catch { RickLog.error("Could not import saved tasks: \(error.localizedDescription)") }
         try await taskJournal.recoverInterrupted()
         settingsFile.start()
         mcpFile.start()
@@ -147,6 +152,11 @@ final class RickCore {
     }
 
     func setAutoOpenOnAnswer(_ enabled: Bool) throws { try settingsFile.update { $0.autoOpenOnAnswer = enabled } }
+    /// Consent to start Rick's browser from a copy of the user's browser logins. Turning it off deletes the copy.
+    func setBrowserUseRealProfile(_ enabled: Bool) async throws {
+        try settingsFile.update { $0.browserUseRealProfile = enabled }
+        if !enabled { try await toolSystem.browser?.revokeRealProfile() }
+    }
 
     func setSessionGap(_ minutes: Int) async throws {
         try settingsFile.update { $0.sessionGapMinutes = minutes }

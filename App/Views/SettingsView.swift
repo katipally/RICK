@@ -88,6 +88,11 @@ struct SettingsView: View {
             }))
             Text("A closed notch opens by itself, without taking the keyboard, when an answer starts, a reply fails or an approval needs you. It closes again after the reply if you leave it alone.")
                 .font(.rickFootnote).foregroundStyle(Color.rickTextTertiary)
+            Toggle("Use a copy of my browser logins", isOn: Binding(get: { core.settingsFile.value.browserUseRealProfile }, set: { value in
+                perform { try await core.setBrowserUseRealProfile(value) }
+            }))
+            Text("Rick's browser starts from a copy of your last-used browser profile's cookies and logins, so pages you are already signed in to stay signed in. Your own browser is never touched. Turning this off deletes the copy.")
+                .font(.rickFootnote).foregroundStyle(Color.rickTextTertiary)
             Picker("New conversation after", selection: Binding(get: { core.sessionGapMinutes }, set: { value in
                 perform { try await core.setSessionGap(value) }
             })) {

@@ -10,10 +10,12 @@ public final class ToolGate: Sendable {
     let approver: Approver
     let trace: ToolTrace
     let results: ResultBudget
+    /// Refuses every call that would ask the user, because those are exactly the calls that change something.
+    let readOnly: Bool
     private let calls = OSAllocatedUnfairLock(initialState: 0)
 
-    public init(approver: Approver, trace: ToolTrace, results: ResultBudget = .fallback) {
-        self.approver = approver; self.trace = trace; self.results = results
+    public init(approver: Approver, trace: ToolTrace, results: ResultBudget = .fallback, readOnly: Bool = false) {
+        self.approver = approver; self.trace = trace; self.results = results; self.readOnly = readOnly
     }
 
     /// One page of text: the usual page, or less in a small context, leaving room for the paging hint.
@@ -24,9 +26,10 @@ public final class ToolGate: Sendable {
 
     typealias Ask = (summary: String, risk: ApprovalRequest.Risk)
 
-    /// `ask` returns what to show the user, or nil when this call only reads.
+    /// `ask` returns what to show the user, or nil when this call only reads. `scope`, read after `ask`, limits what "always allow" covers.
     func run(_ tool: String, _ action: String, _ detail: String = "",
              ask: () async throws -> Ask? = { nil },
+             scope: () -> String? = { nil },
              isolation: isolated (any Actor)? = #isolation,
              _ body: () async throws -> String) async throws -> String {
         do {
@@ -35,7 +38,10 @@ public final class ToolGate: Sendable {
                 guard calls.withLock({ $0 += 1; return $0 }) <= Self.callLimit else {
                     throw ChatError.invalidRequest("Tool call limit for this turn reached. Summarize progress for the user.")
                 }
-                if let ask = try await ask() { try await approver.authorize(ApprovalRequest(tool: tool, action: action, summary: ask.summary, risk: ask.risk)) }
+                if let ask = try await ask() {
+                    if readOnly { throw ChatError.invalidRequest("The user asked for no changes this turn, so nothing was changed. Describe the change in chat instead.") }
+                    try await approver.authorize(ApprovalRequest(tool: tool, action: action, summary: ask.summary, risk: ask.risk, scope: scope()))
+                }
                 return results.cap(try await body())
             }
         } catch is CancellationError {

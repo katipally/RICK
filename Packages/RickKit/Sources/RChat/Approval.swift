@@ -8,11 +8,13 @@ public struct ApprovalRequest: Sendable, Equatable {
     public var action: String
     public var summary: String
     public var risk: Risk
-    public var key: String { "\(tool).\(action)" }
+    /// Narrows a remembered answer, for example to one website. Nil remembers the action everywhere.
+    public var scope: String?
+    public var key: String { "\(tool).\(action)" + (scope.map { "@" + $0 } ?? "") }
     public var canRemember: Bool { risk == .standard }
 
-    public init(tool: String, action: String, summary: String, risk: Risk = .standard) {
-        self.tool = tool; self.action = action; self.summary = summary; self.risk = risk
+    public init(tool: String, action: String, summary: String, risk: Risk = .standard, scope: String? = nil) {
+        self.tool = tool; self.action = action; self.summary = summary; self.risk = risk; self.scope = scope
     }
 }
 

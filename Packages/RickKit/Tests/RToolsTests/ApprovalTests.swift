@@ -16,6 +16,26 @@ struct ApprovalTests {
         #expect(h.log.statuses == [.done])
     }
 
+    @Test func readOnlyTurnKeepsReadToolsAndRefusesChanges() async throws {
+        let h = Harness([.allowOnce])
+        defer { h.cleanUp() }
+        let tools = Dictionary(uniqueKeysWithValues: RickTools.make(h.system, approver: h.approver, trace: h.trace, readOnly: true).map { ($0.name, $0) })
+        #expect(tools["web"] != nil && tools["files"] != nil && tools["calendar"] != nil)
+        #expect(tools["shell"] == nil && tools["notify"] == nil)
+
+        let gate = ToolGate(approver: h.approver, trace: h.trace, readOnly: true)
+        let calendar = CalendarTool(gate: gate, store: h.events, calendar: h.system.calendar, now: h.system.now)
+        await h.events.seed(events: [EventItem(id: "e1", title: "Standup", start: testNow(), end: testNow().addingTimeInterval(1800))])
+        #expect(try await calendar.call(arguments: .init(action: .list, start: "today")).contains("Standup"))
+        let refused = try await calendar.call(arguments: .init(action: .create, start: "tomorrow 3pm", title: "Dentist"))
+        #expect(refused.contains("nothing was changed"))
+        #expect(!(await h.events.calls.contains("addEvent")) && h.presenter.asked.isEmpty)
+
+        h.fetcher.serve("<html><head><title>Forecast</title></head><body><p>Sunny all day</p></body></html>")
+        let web = WebTool(gate: gate, fetcher: h.fetcher, searcher: h.system.search)
+        #expect(try await web.call(arguments: .init(action: .fetch, url: "https://example.com/post")).contains("Sunny"))
+    }
+
     @Test func writesAskWithToolActionSummaryAndRisk() async throws {
         let h = Harness([.allowOnce])
         defer { h.cleanUp() }

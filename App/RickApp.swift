@@ -102,6 +102,7 @@ final class AppDelegate: NSObject, NSApplicationDelegate, ObservableObject {
         Task {
             await chat.finishPendingResponse()
             await chat.core.mcp.closeAll()
+            await chat.core.toolSystem.browser?.close()
             try? await chat.sessions.closeCurrentSegment()
             await chat.sessions.flushHistory()
             manager?.stop()

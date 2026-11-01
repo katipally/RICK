@@ -20,11 +20,13 @@ public struct RickSettings: Codable, Sendable, Equatable {
     public var voiceKey = "option"
     /// A closed notch opens by itself when an answer, an error or an approval needs to be seen.
     public var autoOpenOnAnswer = true
+    /// Lets the chat browser start from a copy of the user's browser logins. Off until the user agrees; turning it off deletes the copy.
+    public var browserUseRealProfile = false
     /// Keys this version does not know, as JSON fragments, so a hand-added key survives a rewrite.
     private var unknown: [String: Data] = [:]
 
     private enum CodingKeys: String, CodingKey, CaseIterable {
-        case sessionGapMinutes, localReplyTokens, customInstructions, disabledSkills, alwaysAllow, model, contextTokens, modelIdleMinutes, voiceEnabled, voiceKey, autoOpenOnAnswer
+        case sessionGapMinutes, localReplyTokens, customInstructions, disabledSkills, alwaysAllow, model, contextTokens, modelIdleMinutes, voiceEnabled, voiceKey, autoOpenOnAnswer, browserUseRealProfile
     }
     /// Switches that no longer exist; a rewrite drops them.
     private static let retiredKeys: Set<String> = ["computerUseEnabled", "visualComputerUseEnabled", "deepMode"]
@@ -45,6 +47,7 @@ public struct RickSettings: Codable, Sendable, Equatable {
         voiceEnabled = try c.decodeIfPresent(Bool.self, forKey: .voiceEnabled) ?? defaults.voiceEnabled
         voiceKey = try c.decodeIfPresent(String.self, forKey: .voiceKey) ?? defaults.voiceKey
         autoOpenOnAnswer = try c.decodeIfPresent(Bool.self, forKey: .autoOpenOnAnswer) ?? defaults.autoOpenOnAnswer
+        browserUseRealProfile = try c.decodeIfPresent(Bool.self, forKey: .browserUseRealProfile) ?? defaults.browserUseRealProfile
     }
 
     public static func decode(_ data: Data) throws -> RickSettings {

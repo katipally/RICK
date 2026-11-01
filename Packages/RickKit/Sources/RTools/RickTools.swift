@@ -20,12 +20,18 @@ public struct ToolSystem: Sendable {
     public var protectedFolders: [URL] = []
     public var scratch: URL = FileManager.default.temporaryDirectory
     public var ownPID: Int32 = ProcessInfo.processInfo.processIdentifier
+    /// Where `remember` and `forget` keep facts; without one those tools are not offered.
+    public var memory: MemoryStore?
+    /// The Chrome window the `browse` tool drives; without one that tool is not offered.
+    public var browser: ChromiumBrowser?
 
     public init() {}
 
-    public static func live(rickHome: RickHome) -> ToolSystem {
+    public static func live(rickHome: RickHome, useRealProfile: @escaping @Sendable () async -> Bool = { false }) -> ToolSystem {
         var system = ToolSystem()
         system.protectedFolders = [rickHome.root]
+        system.memory = MemoryStore(directory: rickHome.memory)
+        system.browser = ChromiumBrowser(root: rickHome.browser, wantsRealProfile: useRealProfile)
         return system
     }
 }
@@ -34,12 +40,16 @@ public enum RickTools {
     /// Rarely needed tools dropped when the context window is tight; each schema costs prompt tokens.
     public static let tightContextOmitted: Set<String> = ["shortcuts", "mail", "messages", "notify"]
 
+    /// Tools whose every call changes something outside Rick, so a read-only turn has no use for them.
+    static let readOnlyOmitted: Set<String> = ["shell", "notify", "remember", "forget"]
+
     /// One tool per domain, built for a single chat turn. `omitting` removes tools by name.
-    public static func make(_ system: ToolSystem, approver: Approver, trace: ToolTrace, omitting: Set<String> = [], results: ResultBudget = .fallback) -> [any Tool] {
-        let gate = ToolGate(approver: approver, trace: trace, results: results)
+    /// A `readOnly` turn keeps every tool's reads and refuses its changes. `userWords` is the user's latest message.
+    public static func make(_ system: ToolSystem, approver: Approver, trace: ToolTrace, omitting: Set<String> = [], results: ResultBudget = .fallback, readOnly: Bool = false, userWords: String = "") -> [any Tool] {
+        let gate = ToolGate(approver: approver, trace: trace, results: results, readOnly: readOnly)
         let paths = FilePaths(home: system.home, protected: system.protectedFolders)
         let script = AppleScript(process: system.process)
-        return [
+        let tools: [any Tool] = [
             CalendarTool(gate: gate, store: system.events, calendar: system.calendar, now: system.now),
             RemindersTool(gate: gate, store: system.events, calendar: system.calendar, now: system.now),
             ContactsTool(gate: gate, store: system.contacts),
@@ -52,10 +62,11 @@ public enum RickTools {
             ShortcutsTool(gate: gate, process: system.process, scratch: system.scratch),
             MailTool(gate: gate, script: script),
             MessagesTool(gate: gate, script: script)
-        ].filter { !omitting.contains($0.name) }
+        ] + (system.browser.map { [BrowseTool(gate: gate, browser: $0)] } ?? []) + (system.memory.map { [RememberTool(gate: gate, store: $0, userWords: userWords), ForgetTool(gate: gate, store: $0)] } ?? [])
+        return tools.filter { !omitting.contains($0.name) && !(readOnly && readOnlyOmitted.contains($0.name)) }
     }
 
-    public static let capabilityLine = "Tools reach Calendar, Reminders, Contacts, files, shell, web, clipboard, apps, Shortcuts, Mail and Messages. Reads run directly; changes ask the user, and a denied action is never retried."
+    public static let capabilityLine = "Tools reach Calendar, Reminders, Contacts, files, shell, web, a Chrome window (browse), clipboard, apps, Shortcuts, Mail and Messages. Reads run directly; changes ask the user, and a denied action is never retried."
 
     public static func nowLine(now: Date, calendar: Calendar) -> String {
         "Now: \(calendar.compact(now)) \(calendar.timeZone.identifier)."
