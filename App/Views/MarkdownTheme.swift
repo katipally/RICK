@@ -34,10 +34,14 @@ extension MarkdownUI.Theme {
                     .markdownTextStyle { FontSize(14); FontWeight(.semibold) }
             }
             .codeBlock { config in
-                ScrollView(.horizontal, showsIndicators: false) {
-                    config.label
-                        .markdownTextStyle { FontFamilyVariant(.monospaced); FontSize(12) }
-                        .padding(RickSpacing.sm)
+                // Hugs its longest line up to the offered width, then scrolls.
+                let code = config.label
+                    .markdownTextStyle { FontFamilyVariant(.monospaced); FontSize(12) }
+                    .fixedSize(horizontal: true, vertical: false)
+                    .padding(RickSpacing.sm)
+                ViewThatFits(in: .horizontal) {
+                    code
+                    ScrollView(.horizontal, showsIndicators: false) { code }
                 }
                 .background(Color.rickSurface)
                 .clipShape(RoundedRectangle(cornerRadius: RickRadius.control, style: .continuous))
@@ -46,6 +50,7 @@ extension MarkdownUI.Theme {
             .paragraph { config in
                 config.label
                     .fixedSize(horizontal: false, vertical: true)
+                    .frame(maxWidth: NotchMetrics.readingWidth)
                     .relativeLineSpacing(.em(0.28))
                     .markdownMargin(top: 0, bottom: 10)
             }

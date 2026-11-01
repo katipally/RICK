@@ -70,6 +70,10 @@
 		FC9AEC2FE8AC8A05D402B7E9 /* WorkingStatusTests.swift in Sources */ = {isa = PBXBuildFile; fileRef = 624DEC7FA159BC5EFE68ADCC /* WorkingStatusTests.swift */; };
 		FF52B61DDA04D6E39771036B /* NotchScreenManager.swift in Sources */ = {isa = PBXBuildFile; fileRef = 902BFFF86432490AE0E48B8A /* NotchScreenManager.swift */; };
 		FFF1EF38D4DFBA0AF98B1B7A /* RStore in Frameworks */ = {isa = PBXBuildFile; productRef = F04F97BF84C32E74EC047DCE /* RStore */; };
+		5B7E91E6F728459DAFDA34D2 /* MentionList.swift in Sources */ = {isa = PBXBuildFile; fileRef = D6160B0BC68741EDA15F7904 /* MentionList.swift */; };
+		04DA437C49CC4C60856A0066 /* MentionMatch.swift in Sources */ = {isa = PBXBuildFile; fileRef = 0DF5EBB1206A4F0EA7A4859D /* MentionMatch.swift */; };
+		F25F72981BFD4BD2B592F419 /* MentionSources.swift in Sources */ = {isa = PBXBuildFile; fileRef = EF8805F89E89472A93203BEC /* MentionSources.swift */; };
+		C2BB052CACEC4820A31F1755 /* MentionTests.swift in Sources */ = {isa = PBXBuildFile; fileRef = BE1ACB5370F64CD8BA64A05D /* MentionTests.swift */; };
 /* End PBXBuildFile section */
 
 /* Begin PBXContainerItemProxy section */
@@ -145,6 +149,10 @@
 		F73E6BE3287FBD7AF0A8FEEF /* NotchWindow.swift */ = {isa = PBXFileReference; lastKnownFileType = sourcecode.swift; path = NotchWindow.swift; sourceTree = "<group>"; };
 		F9EC214919F6CC6B3164A51B /* SettledPrefix.swift */ = {isa = PBXFileReference; lastKnownFileType = sourcecode.swift; path = SettledPrefix.swift; sourceTree = "<group>"; };
 		FB6F474F33ECDF7AC27D3A52 /* TranscriberEngine.swift */ = {isa = PBXFileReference; lastKnownFileType = sourcecode.swift; path = TranscriberEngine.swift; sourceTree = "<group>"; };
+		D6160B0BC68741EDA15F7904 /* MentionList.swift */ = {isa = PBXFileReference; lastKnownFileType = sourcecode.swift; path = MentionList.swift; sourceTree = "<group>"; };
+		0DF5EBB1206A4F0EA7A4859D /* MentionMatch.swift */ = {isa = PBXFileReference; lastKnownFileType = sourcecode.swift; path = MentionMatch.swift; sourceTree = "<group>"; };
+		EF8805F89E89472A93203BEC /* MentionSources.swift */ = {isa = PBXFileReference; lastKnownFileType = sourcecode.swift; path = MentionSources.swift; sourceTree = "<group>"; };
+		BE1ACB5370F64CD8BA64A05D /* MentionTests.swift */ = {isa = PBXFileReference; lastKnownFileType = sourcecode.swift; path = MentionTests.swift; sourceTree = "<group>"; };
 /* End PBXFileReference section */
 
 /* Begin PBXFrameworksBuildPhase section */
@@ -174,6 +182,7 @@
 				64F6DE75BCA338373E1F75E5 /* HomeView.swift */,
 				A02FD3F183EBC9D57D4F7EA8 /* ListeningView.swift */,
 				CE320C0716987DA375CA8353 /* MarkdownTheme.swift */,
+				D6160B0BC68741EDA15F7904 /* MentionList.swift */,
 				B002C1C9F1F2E725530CBA37 /* Motion.swift */,
 				6D65D173C71DBB7EBBB55414 /* NotchComposer.swift */,
 				8A60C7BFE7908152E74BCD68 /* NotchSurface.swift */,
@@ -268,6 +277,8 @@
 				9EC3F90773F7BCC4C0580722 /* ChatStore.swift */,
 				BF4527E5616339BF35913E64 /* HistoryBrowser.swift */,
 				45FCA00965EBD00422D056A3 /* HistoryFeed.swift */,
+				0DF5EBB1206A4F0EA7A4859D /* MentionMatch.swift */,
+				EF8805F89E89472A93203BEC /* MentionSources.swift */,
 				D0495B92752B436875BD9ADF /* WorkingStatus.swift */,
 			);
 			path = Chat;
@@ -296,6 +307,7 @@
 				E8B2EBDEE894B409270C574A /* ComputerDriverHostTests.swift */,
 				0024A7358204EFC8BC20EB05 /* HomePanelHeightTests.swift */,
 				6A9A6C5AC133CB17574C5FD2 /* LatestReplyTests.swift */,
+				BE1ACB5370F64CD8BA64A05D /* MentionTests.swift */,
 				7A1F404242F9172D3E8296B0 /* NotchAutoOpenTests.swift */,
 				25634409169CE86443645470 /* NotchComposerTests.swift */,
 				032467C4EFF73A05BAA99A5C /* NotchHoverTests.swift */,
@@ -443,6 +455,7 @@
 				53540D241B27AAF9F615F6F0 /* ComputerDriverHostTests.swift in Sources */,
 				668D1EAC4395313F71150962 /* HomePanelHeightTests.swift in Sources */,
 				995FEFFBBAF30BBEF86D29AD /* LatestReplyTests.swift in Sources */,
+				C2BB052CACEC4820A31F1755 /* MentionTests.swift in Sources */,
 				F0EE72BC16C53146A55614C0 /* NotchAutoOpenTests.swift in Sources */,
 				097297FA16013034FD2D8788 /* NotchComposerTests.swift in Sources */,
 				F738088F2260BD301D0C42F8 /* NotchHoverTests.swift in Sources */,
@@ -472,6 +485,9 @@
 				031B287D9C22D442F2342E38 /* HistoryRows.swift in Sources */,
 				0C50B250C0A0C08BEEB4F624 /* HistoryView.swift in Sources */,
 				C755AB06489667EA8BD69264 /* HomeView.swift in Sources */,
+				5B7E91E6F728459DAFDA34D2 /* MentionList.swift in Sources */,
+				04DA437C49CC4C60856A0066 /* MentionMatch.swift in Sources */,
+				F25F72981BFD4BD2B592F419 /* MentionSources.swift in Sources */,
 				DF476ED28187829A5E92177C /* ListeningView.swift in Sources */,
 				B6B1B4074774804C13FA2588 /* MarkdownTheme.swift in Sources */,
 				8B28DBAE4D50C75B9D7F6761 /* Motion.swift in Sources */,

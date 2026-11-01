@@ -25,7 +25,6 @@ struct NotchView: View {
     private var corners: (top: CGFloat, bottom: CGFloat) {
         vm.state == .open ? NotchMetrics.cornerOpen : NotchMetrics.cornerClosed
     }
-    private var shadowOn: Bool { vm.state == .open || (hovering && !handleShown) }
     /// Closed-notch hover grows the shape by `hoverLift` points; the open panel never scales.
     private var liftScale: CGFloat {
         reduceMotion || vm.state == .open || handleShown || !hovering ? 1 : 1 + NotchMetrics.hoverLift / size.width
@@ -70,9 +69,11 @@ struct NotchView: View {
                                   attachRoom: vm.attachRoom(composerTop: size.height + composerGap, composerWidth: trayWidth),
                                   onOpen: tapOpens ? { vm.open() } : nil, onContinue: {
                         if let id = historyUI.selected?.id { continueConversation(id) }
-                    }, onBackToLatest: { vm.select(.home); homeUI.followLatest(); latestTick += 1 }, onTrayHeight: { vm.noteTrayHeight($0) })
+                    }, onBackToLatest: { vm.select(.home); homeUI.followLatest(); latestTick += 1 }, onTrayHeight: { vm.noteTrayHeight($0) },
+                                  onMentionOpen: { vm.setMentionOpen($0) })
                     .offset(y: size.height + composerGap)
                     .rickAnimation(RickMotion.panel, value: size.height + composerGap)
+                    .rickAnimation(RickMotion.panel, value: trayWidth)
                     .transition(reduceMotion ? .opacity : isOpen ? .offset(y: -18).combined(with: .opacity) : .identity)
                 }
             }
@@ -95,9 +96,6 @@ struct NotchView: View {
                         if handleShown { compactHandle.transition(.opacity) }
                     }
                     .scaleEffect(liftScale, anchor: .top)
-                    .shadow(color: .black.opacity(NotchMetrics.shadowOpacity * (shadowOn ? 1 : 0)),
-                            radius: reduceMotion ? NotchMetrics.shadowRadius : NotchMetrics.shadowRadius * (shadowOn ? 1 : 0),
-                            y: reduceMotion ? 0 : NotchMetrics.shadowOffsetY * (shadowOn ? 1 : 0))
                     .contentShape(NotchShape(topCornerRadius: corners.top, bottomCornerRadius: corners.bottom))
                     .onHover { value in
                         hovering = value
@@ -107,14 +105,13 @@ struct NotchView: View {
                     .frame(width: vm.windowSize.width, height: vm.windowSize.height, alignment: .top)
                     .rickAnimation(RickMotion.panel, value: size)
                     .rickAnimation(RickMotion.micro, value: hovering)
-                    .shadow(color: needsAttention ? Color.rickWarning.opacity(0.5) : .clear, radius: 10)
 
                 VStack(spacing: 0) {
                     header.frame(height: vm.closedNotchSize.height)
                     ZStack(alignment: .top) {
                         content
                             .environment(\.attachmentStore, chat?.sessions.attachments)
-                            .padding(.horizontal, 34).padding(.top, 8).padding(.bottom, 16)
+                            .padding(.horizontal, NotchMetrics.bodyInset).padding(.top, 8).padding(.bottom, 16)
                             .frame(width: layoutSize.width,
                                    height: max(0, layoutSize.height - vm.closedNotchSize.height), alignment: .top)
                             // This transaction is unconditional: an inserted tab has
@@ -172,6 +169,7 @@ struct NotchView: View {
             if state == .open {
                 closedPill.follow(nil, finishedCleanly: false)
                 dropper.reset()
+                AppCatalog.shared.refresh()
                 if awaitingApproval { vm.select(.home) }
             }
         }
@@ -304,14 +302,14 @@ struct NotchView: View {
                     RickEmptyState(symbol: "bubble.left.and.text.bubble.right", title: core.modelStatus.title,
                         message: core.modelStatus.detail,
                         actionTitle: "Apple Intelligence", action: { vm.select(.settings) })
-                        .onAppear { vm.homeBodyHeight = 190; homeUI.followLatest() }
+                        .onAppear { vm.homeBodyHeight = 190; vm.homeBodyWidth = nil; homeUI.followLatest() }
                 } else {
-                    HomeView(chat: chat, ui: homeUI, onBodyHeightChange: { height in
+                    HomeView(chat: chat, ui: homeUI, onBodySizeChange: { size in
                         // Four device pixels, rounded up, so per-token growth retargets one spring instead of one per frame.
                         let step = 4 / displayScale
-                        let quantized = (height / step).rounded(.up) * step
-                        guard quantized != vm.homeBodyHeight else { return }
-                        withAnimation(RickMotion.panel) { vm.homeBodyHeight = quantized }
+                        let height = (size.height / step).rounded(.up) * step, width = (size.width / step).rounded(.up) * step
+                        guard height != vm.homeBodyHeight || width != vm.homeBodyWidth else { return }
+                        withAnimation(RickMotion.panel) { vm.homeBodyHeight = height; vm.homeBodyWidth = width }
                     }, scrollToLatestTick: latestTick, isResizing: vm.isTransitioning)
                     .id(chat.activeSegmentID)
                 }

@@ -34,12 +34,16 @@ final class NotchViewModel {
     private(set) var isTransitioning = false
     private(set) var measuredTrayHeight: CGFloat?
     var homeBodyHeight: CGFloat?
+    /// Widest line of the current exchange, unwrapped and capped at the reading width. Nil until measured.
+    var homeBodyWidth: CGFloat?
     /// Height added to Home while the user browses earlier messages; zero when following the latest.
     private(set) var homeHistoryExtra: CGFloat = 0
     var onStateChange: (() -> Void)?
     let attachCard = AttachCard()
     /// An approval card is showing under the panel, so the zone the pointer counts as inside reaches down to the canvas.
     var showsCard = false
+    /// The `@` list is showing under the composer, so the zone the pointer counts as inside reaches down to the canvas, and Home leaves it room.
+    private(set) var mentionOpen = false
     /// Another display's panel is open, so a floating pill here would double the one in that panel.
     var otherPanelOpen = false
     @ObservationIgnored private weak var window: NSWindow?
@@ -56,11 +60,20 @@ final class NotchViewModel {
         closedNotchSize = Self.closedSize(for: screen)
         homeBodyHeight = (UserDefaults.standard.object(forKey: "rick.homeBodyHeight") as? Double).map { CGFloat($0) }
     }
+    private static let homeMinWidth: CGFloat = 480
     private func clamp(_ value: CGFloat, _ lower: CGFloat, _ upper: CGFloat) -> CGFloat { min(max(value, lower), upper) }
-    /// Tallest Home panel: what the display leaves below the menu bar, less the tray under the panel and the shadow margin.
+    /// Tallest Home panel: what the display leaves below the menu bar, less the tray under the panel, the open `@` list and the shadow margin.
     var homeMaxHeight: CGFloat {
-        HomePanelHeight.maximum(visibleHeight: visibleFrame.height, reserve: NotchMetrics.trayGap + trayHeight + NotchMetrics.shadowPadding)
+        let list = mentionOpen ? NotchMetrics.mentionMaxHeight + RickSpacing.xs : 0
+        return HomePanelHeight.maximum(visibleHeight: visibleFrame.height, reserve: NotchMetrics.trayGap + trayHeight + list + NotchMetrics.shadowPadding)
     }
+    func setMentionOpen(_ open: Bool) {
+        guard open != mentionOpen else { return }
+        animateResting { mentionOpen = open }
+        if !open { positionWindow() } // closing grows the canvas now; opening shrinks it once the panel settles
+    }
+    /// Widest Home panel: 40% of the display, the share the other tabs take, and never narrower than the minimum.
+    var homeMaxWidth: CGFloat { max(Self.homeMinWidth, screenFrame.width * 0.4) }
     func setHomeHistoryExtra(_ extra: CGFloat) {
         guard extra != homeHistoryExtra else { return }
         animateResting { homeHistoryExtra = extra }
@@ -71,7 +84,8 @@ final class NotchViewModel {
         case .home:
             let height = HomePanelHeight.fit(content: (homeBodyHeight ?? 190) + homeHistoryExtra + closedNotchSize.height + 24,
                                              floor: closedNotchSize.height + 2 * NotchMetrics.cornerOpen.bottom, maximum: homeMaxHeight)
-            return CGSize(width: clamp(w * 0.32, 480, 560), height: height)
+            let width = clamp((homeBodyWidth ?? 0) + 2 * NotchMetrics.bodyInset, Self.homeMinWidth, homeMaxWidth)
+            return CGSize(width: width, height: height)
         case .history: return CGSize(width: clamp(w * 0.4, 540, 680), height: clamp(h * 0.34, 240, 400))
         case .settings: return CGSize(width: clamp(w * 0.4, 560, 700), height: clamp(h * 0.48, 380, 560))
         }
@@ -95,7 +109,7 @@ final class NotchViewModel {
         // Keep the original fixed animation canvas in normal mode. Resize the
         // native panel only for the external-display fullscreen handle, and only once its shape has settled.
         if state == .closed && isCompactResting && !isTransitioning { return restingSize }
-        let size = Tab.allCases.reduce(CGSize(width: 0, height: homeMaxHeight)) { result, tab in
+        let size = Tab.allCases.reduce(CGSize(width: homeMaxWidth, height: homeMaxHeight)) { result, tab in
             let next = openContentSize(for: tab)
             return CGSize(width: max(result.width, next.width), height: max(result.height, next.height))
         }
@@ -115,12 +129,12 @@ final class NotchViewModel {
         let size = open ? currentOpenContentSize : restingSize
         return CGRect(x: screenFrame.midX - size.width / 2, y: screenFrame.maxY - size.height, width: size.width, height: size.height)
     }
-    /// The composer's zone, and while the attach sheet is mounted or an approval card is up, everything under it down to the canvas: the sheet and its Add bubble, or the card.
+    /// The composer's zone, and while the attach sheet is mounted, an approval card is up or the `@` list is open, everything under it down to the canvas: the sheet and its Add bubble, the card, or the list.
     func trayRect(open: Bool) -> CGRect {
         let body = visibleRect(open: open)
         let tray = CGRect(x: body.minX, y: body.minY - NotchMetrics.trayGap - trayHeight,
                           width: body.width, height: trayHeight)
-        guard open, attachCard.isMounted || showsCard else { return tray }
+        guard open, attachCard.isMounted || showsCard || mentionOpen else { return tray }
         let canvas = windowSize
         let bottom = screenFrame.maxY - canvas.height + NotchMetrics.shadowPadding
         return tray.union(CGRect(x: screenFrame.midX - canvas.width / 2 + NotchMetrics.shadowPadding, y: bottom,

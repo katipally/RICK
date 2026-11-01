@@ -26,10 +26,10 @@ enum LatestReply {
 struct HomeView: View {
     @Bindable var chat: ChatStore
     let ui: HomeUIState
-    /// Reports the height the transcript wants so the notch grows to fit it,
+    /// Reports the size the transcript wants so the notch grows to fit it,
     /// capped by the view model. Only the current exchange determines its size;
     /// earlier exchanges remain above it in the scroll view.
-    var onBodyHeightChange: (CGFloat) -> Void = { _ in }
+    var onBodySizeChange: (CGSize) -> Void = { _ in }
     /// Bumped by the "Latest" pill to jump the transcript back to the newest row.
     var scrollToLatestTick: Int = 0
     /// True while the panel animates a resize. Growing the viewport can itself put the content at the bottom.
@@ -37,6 +37,7 @@ struct HomeView: View {
 
     @State private var isDropTargeted = false
     @State private var currentTurnHeight: CGFloat = 0
+    @State private var currentTurnWidth: CGFloat = 0
     @State private var userIsScrolling = false
     @State private var isAtBottom = true
     @State private var position = ScrollPosition(edge: .top)
@@ -49,13 +50,13 @@ struct HomeView: View {
 
     /// Delivered after the layout passes of this turn, so the panel follows the settled height instead of a pass whose
     /// block margins are not resolved yet (a dip and a rebound within 2 ms on every snapshot of a list or code block).
-    private func reportBodyHeight() {
+    private func reportBodySize() {
         reportTask?.cancel()
         reportTask = Task {
             await Task.yield()
             guard !Task.isCancelled, currentTurnHeight > 0 || chat.messages.isEmpty else { return }
             let content = chat.messages.isEmpty ? greetingBaseHeight : currentTurnHeight
-            onBodyHeightChange(content + accessoriesHeight + 16)
+            onBodySizeChange(CGSize(width: chat.messages.isEmpty ? 0 : currentTurnWidth, height: content + accessoriesHeight + 16))
         }
     }
 
@@ -113,16 +114,19 @@ struct HomeView: View {
                     }
                     ZStack(alignment: .topLeading) {
                         Color.clear.containerRelativeFrame(.vertical) { length, _ in max(0, length - 14) }
-                        VStack(alignment: .leading, spacing: RickSpacing.md) {
-                            messageRows(messages[split...])
-                            if split == messages.count, chat.foregroundStatus != nil { StatusSpace() }
+                        NaturalWidth {
+                            VStack(alignment: .leading, spacing: RickSpacing.md) {
+                                messageRows(messages[split...])
+                                if split == messages.count, chat.foregroundStatus != nil { StatusSpace() }
+                            }
+                            .fixedSize(horizontal: false, vertical: true)
                         }
-                        .fixedSize(horizontal: false, vertical: true)
                         // Measure the exchange BEFORE adding trailing space. History
                         // and the viewport filler must never drive panel height.
-                        .onGeometryChange(for: CGFloat.self) { $0.size.height } action: { height in
-                            currentTurnHeight = height
-                            reportBodyHeight()
+                        .onGeometryChange(for: CGSize.self) { $0.size } action: { size in
+                            currentTurnWidth = size.width
+                            currentTurnHeight = size.height
+                            reportBodySize()
                         }
                     }
                     .frame(maxWidth: .infinity, alignment: .topLeading)
@@ -151,7 +155,7 @@ struct HomeView: View {
         }
         .onChange(of: lastUserID, initial: true) { _, _ in
             ui.followLatest()
-            reportBodyHeight()
+            reportBodySize()
             position.scrollTo(id: "current-turn", anchor: .top)
         }
         .onScrollPhaseChange { _, phase in
@@ -249,7 +253,7 @@ struct HomeView: View {
         .rickAnimation(.budOut, value: chat.attachments)
         .onGeometryChange(for: CGFloat.self) { $0.size.height } action: { height in
             accessoriesHeight = height
-            reportBodyHeight()
+            reportBodySize()
         }
     }
 
@@ -369,6 +373,7 @@ struct MessageRow: View {
                         Text(message.text)
                             .font(.rickBody)
                             .foregroundStyle(Color.rickTextPrimary)
+                            .frame(maxWidth: NotchMetrics.readingWidth)
                             .padding(.horizontal, RickSpacing.md)
                             .padding(.vertical, RickSpacing.sm)
                             .background(
@@ -650,7 +655,7 @@ private struct ThinkingDisclosure: View {
                     .font(.rickCaption)
                     .foregroundStyle(Color.rickTextTertiary)
                     .textSelection(.enabled)
-                    .frame(maxWidth: .infinity, alignment: .leading)
+                    .frame(maxWidth: NotchMetrics.readingWidth, alignment: .leading)
             }
             .defaultScrollAnchor(isStreaming ? .bottom : .top, for: .sizeChanges)
             .frame(maxHeight: 160)
@@ -702,5 +707,19 @@ private extension View {
     /// Reports how far this view sits below the top of the transcript content, in 16-point steps. Scrolling does not change it.
     func measuringAbove(report: @escaping (CGFloat) -> Void) -> some View {
         onGeometryChange(for: CGFloat.self, of: { ($0.frame(in: .named(turnsSpace)).minY / 16).rounded(.up) * 16 }, action: report)
+    }
+}
+
+/// Lays its content out at the width offered but reports the content's unwrapped width, so the panel can size to the reply
+/// without the reply wrapping to a width that is itself being measured.
+private struct NaturalWidth: Layout {
+    func sizeThatFits(proposal: ProposedViewSize, subviews: Subviews, cache: inout ()) -> CGSize {
+        let content = subviews[0]
+        return CGSize(width: content.sizeThatFits(.unspecified).width,
+                      height: content.sizeThatFits(ProposedViewSize(width: proposal.width, height: nil)).height)
+    }
+
+    func placeSubviews(in bounds: CGRect, proposal: ProposedViewSize, subviews: Subviews, cache: inout ()) {
+        subviews[0].place(at: bounds.origin, proposal: ProposedViewSize(width: proposal.width, height: nil))
     }
 }

@@ -9,7 +9,7 @@ enum NotchMetrics {
     static let fallbackClosedSize = CGSize(width: 185, height: 32)
     /// Central void reserved for the camera in the open tab header.
     static let headerCameraReserve: CGFloat = 28
-    /// Slack around the content so the fixed window can hold the shadow.
+    /// Slack around the content inside the fixed window.
     static let shadowPadding: CGFloat = 22
     /// The floating glass tray (composer / Back-to-latest / Stop / Continue)
     /// lives BELOW the black body: this is the gap between the notch's bottom
@@ -21,6 +21,8 @@ enum NotchMetrics {
     static let trayHeight: CGFloat = 84
     /// Tallest the attach sheet grows, from the [+] button's top edge, before its content scrolls. The window reserves it, down to the display's visible bottom.
     static let attachSheetMaxHeight: CGFloat = 360
+    /// Tallest the `@` list grows under the composer before it scrolls; the canvas caps it lower when the display is short.
+    static let mentionMaxHeight: CGFloat = 240
     /// Notch drop shadow. Hover and open share one resting value so hover flows into expansion without a step.
     static let shadowRadius: CGFloat = 8
     static let shadowOpacity: CGFloat = 0.7
@@ -41,6 +43,10 @@ enum NotchMetrics {
     static let composerWidth = composerPillWidth + 2 * (composerButton + composerGap)
     /// How far below the closed notch the detached composer rests.
     static let dropGap: CGFloat = 28
+    /// Body text wraps at 36 em of the 13 pt body size, a comfortable line length however wide the panel grows.
+    static let readingWidth: CGFloat = 36 * 13
+    /// Inset of the open panel's content from its left and right edges.
+    static let bodyInset: CGFloat = 34
 }
 
 /// Semantic palette — every status/accent color in the notch UI routes through
