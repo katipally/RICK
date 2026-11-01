@@ -36,6 +36,16 @@ struct ApprovalTests {
         #expect(try await web.call(arguments: .init(action: .fetch, url: "https://example.com/post")).contains("Sunny"))
     }
 
+    @Test func toolsMadeForATaskTagTheirApprovalsWithTheTaskAndCaller() async throws {
+        let h = Harness([.allowOnce, .allowOnce])
+        defer { h.cleanUp() }
+        let plain = try #require(RickTools.make(h.system, approver: h.approver, trace: h.trace).first { $0.name == "clipboard" } as? ClipboardTool)
+        let tagged = try #require(RickTools.make(h.system, approver: h.approver, trace: h.trace, taskID: "task-7", caller: "chat:notch").first { $0.name == "clipboard" } as? ClipboardTool)
+        _ = try await plain.call(arguments: .init(action: .write, text: "a"))
+        _ = try await tagged.call(arguments: .init(action: .write, text: "b"))
+        #expect(h.presenter.asked.map(\.taskID) == [nil, "task-7"] && h.presenter.asked.map(\.caller) == ["chat", "chat:notch"])
+    }
+
     @Test func writesAskWithToolActionSummaryAndRisk() async throws {
         let h = Harness([.allowOnce])
         defer { h.cleanUp() }
