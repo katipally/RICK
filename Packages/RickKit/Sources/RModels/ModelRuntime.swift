@@ -19,7 +19,7 @@ public actor ModelRuntime {
     private var loadingID: String?
     private var failures: [String: String] = [:]
     private var inUse = 0
-    private var waitingForIdle: CheckedContinuation<Void, Never>?
+    private var idleWaiters: [CheckedContinuation<Void, Never>] = []
     private var idleLimit = Duration.seconds(600)
     private var idleTask: Task<Void, Never>?
     private var pressure: (any DispatchSourceMemoryPressure)?
@@ -52,11 +52,16 @@ public actor ModelRuntime {
         return await activateHoldingLock(requested: requested, contextTokens: contextTokens, idleMinutes: idleMinutes)
     }
 
+    func waitForIdle() async {
+        guard inUse > 0 else { return }
+        await withCheckedContinuation { idleWaiters.append($0) }
+    }
+
     private func activateHoldingLock(requested: ModelSpec, contextTokens: Int?, idleMinutes: Int) async -> Activation {
         // Holding the load lock does not mean generation has ended. A second
         // caller must not evict a model still answering for the first caller.
         while inUse > 0, let resident = loaded, choice(for: requested, contextTokens: contextTokens).spec.id != resident.id {
-            await withCheckedContinuation { waitingForIdle = $0 }
+            await waitForIdle()
         }
         inUse += 1
         idleTask?.cancel()
@@ -105,8 +110,8 @@ public actor ModelRuntime {
     public func finish() {
         inUse = max(inUse - 1, 0)
         guard inUse == 0 else { return }
-        waitingForIdle?.resume()
-        waitingForIdle = nil
+        idleWaiters.forEach { $0.resume() }
+        idleWaiters = []
         if releaseWhenIdle { Task { await unloadIfIdle() }; return }
         idleTask?.cancel()
         guard loaded != nil else { return }

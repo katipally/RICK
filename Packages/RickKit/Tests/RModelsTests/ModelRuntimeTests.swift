@@ -231,6 +231,21 @@ private final class Memory: @unchecked Sendable {
     await runtime.unload()
 }
 
+@Test func everyWaiterForIdleResumesOnce() async throws {
+    let (folders, root) = try temporaryFolders(downloaded: [ModelCatalog.standard])
+    defer { try? FileManager.default.removeItem(at: root) }
+    let runtime = ModelRuntime(folders: folders, availableMemory: memory) { spec, _ in stubLoaded(spec) }
+    _ = await runtime.activate(requested: ModelCatalog.standard, contextTokens: nil, idleMinutes: 1)
+    let resumed = LoadLog()
+    for name in ["first", "second"] { Task { await runtime.waitForIdle(); resumed.record(name) } }
+    try await Task.sleep(for: .milliseconds(100))
+    #expect(resumed.loads.isEmpty)
+    await runtime.finish()
+    for _ in 0..<200 where resumed.loads.count < 2 { try await Task.sleep(for: .milliseconds(10)) }
+    #expect(resumed.loads.sorted() == ["first", "second"])
+    await runtime.unload()
+}
+
 @Test func globalUnloadDefersUntilTheActiveReplyEnds() async throws {
     let (folders, root) = try temporaryFolders(downloaded: [ModelCatalog.standard])
     defer { try? FileManager.default.removeItem(at: root) }

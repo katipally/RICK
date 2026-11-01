@@ -75,6 +75,54 @@ private func collect(_ model: some ChatModel, _ request: ModelRequest) async thr
     #expect(events.last == .stop(.endTurn))
 }
 
+private func reasoningEntry(_ segments: [Transcript.Segment]) -> Transcript.Entry { .reasoning(.init(segments: segments)) }
+private func textSegment(_ text: String) -> Transcript.Segment { .text(.init(content: text)) }
+
+/// The behavior `LocalTranscript.reasoning(in:)` must keep: join each entry's text, drop empty entries, separate by a blank line.
+private func joinedReasoning(_ entries: [Transcript.Entry]) -> String {
+    entries.compactMap { entry -> String? in
+        guard case .reasoning(let reasoning) = entry else { return nil }
+        let text = reasoning.segments.compactMap { if case .text(let text) = $0 { text.content } else { nil } }.joined()
+        return text.isEmpty ? nil : text
+    }.joined(separator: "\n\n")
+}
+
+@Test func reasoningTextMatchesTheJoinedReferenceOnEveryShape() {
+    let image = Transcript.Segment.text(.init(content: ""))
+    let cases: [[Transcript.Entry]] = [
+        [],
+        [.prompt(.init(segments: [textSegment("hi")]))],
+        [reasoningEntry([])],
+        [reasoningEntry([textSegment("")])],
+        [reasoningEntry([textSegment("a")])],
+        [reasoningEntry([textSegment("a"), textSegment("b"), image, textSegment("c")])],
+        [reasoningEntry([textSegment("")]), reasoningEntry([textSegment("late")])],
+        [reasoningEntry([textSegment("one")]), reasoningEntry([]), .response(.init(segments: [textSegment("x")])), reasoningEntry([textSegment("tw"), textSegment("o")])],
+        [reasoningEntry([textSegment("one")]), reasoningEntry([textSegment("two")]), reasoningEntry([textSegment("")]), reasoningEntry([textSegment("three")])]
+    ]
+    for entries in cases {
+        #expect(LocalTranscript.reasoning(in: entries) == joinedReasoning(entries))
+        #expect(LocalTranscript.reasoning(in: entries[...]) == joinedReasoning(entries))
+    }
+}
+
+@Test func reasoningTextIsIdenticalOnALongStreamAndDoesNotCopyIt() {
+    var finished: [Transcript.Entry] = []
+    for round in 0..<3 {
+        var text = ""
+        for step in 0..<3_000 {
+            text += "tok\(step % 10) "
+            let entries = [Transcript.Entry.prompt(.init(segments: [textSegment("q")]))] + finished + [reasoningEntry([textSegment(text)])]
+            let produced = LocalTranscript.reasoning(in: entries)
+            #expect(produced == joinedReasoning(entries))
+            if round == 0, step >= 10 {
+                #expect(produced.utf8.withContiguousStorageIfAvailable { $0.baseAddress } == text.utf8.withContiguousStorageIfAvailable { $0.baseAddress })
+            }
+        }
+        finished.append(reasoningEntry([textSegment(text)]))
+    }
+}
+
 @Test func largeAttachmentsDecodeToBoundedModelPreviews() throws {
     let bitmap = try #require(CGContext(data: nil, width: 4096, height: 1024, bitsPerComponent: 8, bytesPerRow: 0,
         space: CGColorSpaceCreateDeviceRGB(), bitmapInfo: CGImageAlphaInfo.premultipliedLast.rawValue))

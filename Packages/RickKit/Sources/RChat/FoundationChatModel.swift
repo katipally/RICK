@@ -262,12 +262,19 @@ struct LocalTranscript {
     }
 
     /// The reasoning text a response has produced so far, one paragraph per tool round.
+    /// One pass with no intermediate arrays or joins. A lone text segment, the usual case, is returned as the
+    /// transcript's own string with no copy, so a long stream costs O(entries + segments) per snapshot, not O(characters).
     static func reasoning(in entries: some Sequence<Transcript.Entry>) -> String {
-        entries.compactMap { entry -> String? in
-            guard case .reasoning(let reasoning) = entry else { return nil }
-            let text = reasoning.segments.compactMap { if case .text(let text) = $0 { text.content } else { nil } }.joined()
-            return text.isEmpty ? nil : text
-        }.joined(separator: "\n\n")
+        var result = ""
+        for case .reasoning(let reasoning) in entries {
+            var started = false
+            for case .text(let text) in reasoning.segments where !text.content.isEmpty {
+                if !started && !result.isEmpty { result += "\n\n" }
+                started = true
+                result += text.content
+            }
+        }
+        return result
     }
 
     /// The longest suffix of `history`, starting at a user turn, whose `count` is within `limit` tokens.

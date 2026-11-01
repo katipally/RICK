@@ -57,6 +57,20 @@ final class ChatSessionTests: XCTestCase {
         XCTAssertEqual(oldRows.count, 2)
     }
 
+    func testRefreshingModelStatusRereadsTheSystemModelOnlyWhenAvailabilityChanges() throws {
+        let (chat, root) = try makeChat()
+        defer { try? FileManager.default.removeItem(at: root) }
+        chat.core.refreshModelStatus()
+        let (status, name, size, images) = (chat.core.modelStatus, chat.core.modelName, chat.core.contextSize, chat.core.supportsImages)
+        let clock = ContinuousClock()
+        let repeated = clock.measure { for _ in 0..<10 { chat.core.refreshModelStatus() } }
+        XCTAssertEqual(chat.core.modelStatus, status)
+        XCTAssertEqual(chat.core.modelName, name)
+        XCTAssertEqual(chat.core.contextSize, size)
+        XCTAssertEqual(chat.core.supportsImages, images)
+        XCTAssertLessThan(repeated, .milliseconds(100), "Ten refreshes should not re-read the system model's name and context size, which takes about 13 ms each.")
+    }
+
     func testFailedContinueKeepsCurrentMessagesAndDraft() async throws {
         let (chat, root) = try makeChat()
         defer { try? FileManager.default.removeItem(at: root) }

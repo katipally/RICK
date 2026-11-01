@@ -78,10 +78,14 @@ final class RickCore {
         refreshModelStatus()
     }
     func refreshModelStatus() {
-        modelStatus = AppleSystemModel.status
-        contextSize = modelStatus.isAvailable ? AppleSystemModel.contextSize : nil
-        modelName = modelStatus.isAvailable ? AppleSystemModel.modelName : "Apple on-device model"
-        supportsImages = modelStatus.isAvailable && AppleSystemModel.supportsImages
+        let status = AppleSystemModel.status
+        // Reading the context size and name takes about 13 ms each on the main actor, and they change only with availability.
+        if status != modelStatus || status.isAvailable && contextSize == nil {
+            contextSize = status.isAvailable ? AppleSystemModel.contextSize : nil
+            modelName = status.isAvailable ? AppleSystemModel.modelName : "Apple on-device model"
+            supportsImages = status.isAvailable && AppleSystemModel.supportsImages
+        }
+        modelStatus = status
         refreshTask?.cancel()
         refreshTask = Task {
             let choice = await runtime.choice(for: selectedModel, contextTokens: settingsFile.value.contextTokens)
