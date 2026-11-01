@@ -55,7 +55,9 @@ public enum RickTools {
         ].filter { !omitting.contains($0.name) }
     }
 
-    public static func capabilityLine(now: Date, calendar: Calendar) -> String {
-        "Tools reach Calendar, Reminders, Contacts, files, shell, web, clipboard, apps, Shortcuts, Mail and Messages. Reads run directly; changes ask the user, and a denied action is never retried. Now: \(calendar.compact(now)) \(calendar.timeZone.identifier)."
+    public static let capabilityLine = "Tools reach Calendar, Reminders, Contacts, files, shell, web, clipboard, apps, Shortcuts, Mail and Messages. Reads run directly; changes ask the user, and a denied action is never retried."
+
+    public static func nowLine(now: Date, calendar: Calendar) -> String {
+        "Now: \(calendar.compact(now)) \(calendar.timeZone.identifier)."
     }
 }

@@ -205,3 +205,12 @@ struct SmallToolTests {
         #expect(h.presenter.asked.isEmpty && h.process.specs.isEmpty)
     }
 }
+
+@Test func capabilityLineIsStableAndTheClockIsSeparate() {
+    var calendar = Calendar(identifier: .gregorian)
+    calendar.timeZone = TimeZone(identifier: "Europe/Berlin")!
+    let early = RickTools.nowLine(now: Date(timeIntervalSince1970: 1_793_000_000), calendar: calendar)
+    let late = RickTools.nowLine(now: Date(timeIntervalSince1970: 1_793_000_060), calendar: calendar)
+    #expect(!RickTools.capabilityLine.contains("Now:"))
+    #expect(early.hasPrefix("Now: ") && early.hasSuffix("Europe/Berlin.") && early != late)
+}

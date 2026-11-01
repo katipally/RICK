@@ -4,8 +4,11 @@ public struct ModelRequest: Sendable {
     public var system: String
     public var messages: [NeutralMessage]
     public var maxTokens: Int
-    public init(system: String = "", messages: [NeutralMessage], maxTokens: Int = 512) {
-        self.system = system; self.messages = messages; self.maxTokens = maxTokens
+    /// Facts that change between turns, such as the time. They ride with the latest user message because
+    /// anything in `system` precedes the tool schemas and would force the whole prompt to be read again.
+    public var turnContext: String
+    public init(system: String = "", messages: [NeutralMessage], maxTokens: Int = 512, turnContext: String = "") {
+        self.system = system; self.messages = messages; self.maxTokens = maxTokens; self.turnContext = turnContext
     }
 }
 

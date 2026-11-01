@@ -64,7 +64,8 @@ enum MLXBackend {
         let model: MLXLanguageModel
         let tokenCount: @Sendable ([Transcript.Entry], [any FoundationModels.Tool]) -> Int
         func backend(contextSize: Int, spec: ModelSpec) -> LocalBackend {
-            LocalBackend(model: model, contextSize: contextSize,
+            PromptCacheBudget.configure(contextTokens: contextSize, spec: spec)
+            return LocalBackend(model: model, contextSize: contextSize,
                 generationOptions: GenerationOptions(samplingMode: .random(probabilityThreshold: 0.95),
                     temperature: spec.temperature),
                 tokenCount: tokenCount)
@@ -76,6 +77,7 @@ enum MLXBackend {
         guard let repo = spec.huggingFaceID else { throw ModelError.notDownloaded(spec.displayName) }
         // MLX finds its model factories by class name at runtime, so both must be linked in.
         _ = (VLMModelFactory.shared, LLMModelFactory.shared)
+        PromptCacheBudget.install()
         let snapshot = LocalSnapshot(directory: directory, name: spec.displayName)
         let model = MLXLanguageModel(
             configuration: ModelConfiguration(id: repo, extraEOSTokens: spec.extraEOSTokens),

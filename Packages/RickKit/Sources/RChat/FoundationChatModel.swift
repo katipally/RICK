@@ -255,7 +255,10 @@ struct LocalTranscript {
             case .system, .tool: continue
             }
         }
-        let latestSegments = try segments(for: latest.content)
+        var latestSegments = try segments(for: latest.content)
+        if !request.turnContext.isEmpty {
+            latestSegments.append(.text(.init(content: "[Context from Rick for this message, not written by the user]\n" + request.turnContext)))
+        }
         let prompt = try prompt(forSegments: latestSegments)
         let promptEntry = Transcript.Entry.prompt(.init(segments: latestSegments))
         return LocalTranscript(instructions: instructions, history: history, prompt: prompt, promptEntry: promptEntry)

@@ -165,6 +165,7 @@ public actor ModelRuntime {
     /// A reply in flight keeps its weights until it ends, so an early release would free nothing.
     private func handlePressure() async {
         lastPressure = .now
+        MLXLanguageModel.dropPromptCache()
         await acquire()
         defer { release() }
         if inUse > 0 { releaseWhenIdle = true } else { await unloadNow() }

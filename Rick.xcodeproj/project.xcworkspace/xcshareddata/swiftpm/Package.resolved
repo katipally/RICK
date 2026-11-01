@@ -1,5 +1,5 @@
 {
-  "originHash" : "3909829e147087df6aa6e0f895fb263873a67b0c31cd4c113c3f92e1598d7c16",
+  "originHash" : "16294b98dbd36cedd080d3c3308009b4ccaca74281347e01236750ea19b5d659",
   "pins" : [
     {
       "identity" : "eventsource",
@@ -26,15 +26,6 @@
       "state" : {
         "revision" : "19601207e9a0de51e03ee6ec0c3c5f3784275075",
         "version" : "0.32.3"
-      }
-    },
-    {
-      "identity" : "mlx-swift-lm",
-      "kind" : "remoteSourceControl",
-      "location" : "https://github.com/ml-explore/mlx-swift-lm.git",
-      "state" : {
-        "revision" : "3b339ad6e3b3f44c8121ecff5131c7fd55e075e6",
-        "version" : "3.32.3"
       }
     },
     {
