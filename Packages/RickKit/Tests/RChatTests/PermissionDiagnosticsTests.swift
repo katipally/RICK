@@ -1,3 +1,4 @@
+import ApplicationServices
 import Foundation
 import Testing
 @testable import RChat
@@ -19,4 +20,12 @@ import Testing
         host: ComputerPermissions(accessibility: true, screenRecording: true), identity: stable)
     #expect(report.contains("Certificate signed (team fixture-team)"))
     #expect(!report.contains("disagree") && !report.contains("saved entry"))
+}
+
+@Test func staleAccessibilityGrantIsReportedAsOff() {
+    #expect(ComputerPermissions.accessibilityWorks(trusted: true, probe: { .success }))
+    #expect(ComputerPermissions.accessibilityWorks(trusted: true, probe: { .noValue }))
+    #expect(!ComputerPermissions.accessibilityWorks(trusted: true, probe: { .apiDisabled }))
+    #expect(!ComputerPermissions.accessibilityWorks(trusted: true, probe: { .cannotComplete }))
+    #expect(!ComputerPermissions.accessibilityWorks(trusted: false, probe: { Issue.record("An untrusted process must not be probed"); return .success }))
 }

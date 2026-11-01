@@ -12,7 +12,7 @@ public enum DesktopRequestPolicy {
                 "do not send any input", "no input to other apps"].contains(where: text.contains)
     }
 
-    public static let guidance = "This request is host-enforced read-only. Only computer observation, screen_context and enabled skill reads are available. For selected text use computer operation selection with the exact app bundleID. Read the relevant workflow and return a draft in chat. No input, clipboard, file changes, external tools or delegation are available this turn."
+    public static let guidance = "This request is host-enforced read-only. Reading tools (web, file and calendar reads, contacts) still work, and every change to files, calendar, reminders, clipboard, Mail, Messages or Shortcuts is refused. Shell, notifications, external tools and delegation are unavailable. For the desktop only computer observation and screen_context work. For selected text use computer operation selection with the exact app bundleID. Read the relevant workflow and return a draft in chat."
 }
 
 struct ObservationComputerTool: Tool {

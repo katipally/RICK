@@ -525,13 +525,18 @@ extension ReplyEnd {
     }
 }
 
-/// What the model sees of a stored message. A stopped or interrupted reply counts
-/// because the user saw it; failed and empty replies do not.
+/// What the model sees of a stored message: a reply's text and tool steps, not its thinking. A stopped or interrupted
+/// reply counts because the user saw it; failed and empty replies do not.
 public func transcriptMessage(role: MessageRole, content: [ContentBlock], status: MessageRecord.Status) -> NeutralMessage? {
     guard status != .error, status != .streaming else { return nil }
     guard role == .assistant else { return content.isEmpty ? nil : NeutralMessage(role: role, content: content) }
-    let text = Reply(blocks: content, end: nil).text
-    return text.isEmpty ? nil : .assistant(text)
+    let message = NeutralMessage(role: .assistant, content: content.filter { block in
+        switch block {
+        case .text, .tool: true
+        default: false
+        }
+    })
+    return message.plainText.isEmpty ? nil : message
 }
 
 // Content (de)serialization — kept free-standing so both actor and helpers share it.

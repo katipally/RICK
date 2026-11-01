@@ -102,6 +102,8 @@ import Testing
     #expect(DesktopRequestPolicy.requiresReadOnly("Show the draft here only; do not change the fixture."))
     #expect(DesktopRequestPolicy.requiresReadOnly("READ ONLY: summarize the page"))
     #expect(!DesktopRequestPolicy.requiresReadOnly("Type hi into Fixture input. Leave it unsent and do not click Apply."))
+    #expect(DesktopRequestPolicy.requiresReadOnly("Don't change my calendar, just tell me the weather"))
+    #expect(!DesktopRequestPolicy.requiresReadOnly("What is the weather in Paris?"))
     let fixture = FixtureApp()
     var approvals = 0
     let session = ComputerUseSession(backend: fixture.backend, consent: AppConsent(approveApp: { _ in approvals += 1; return true }, approveAction: { _ in approvals += 1; return true }))

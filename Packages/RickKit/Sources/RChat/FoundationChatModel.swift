@@ -148,35 +148,22 @@ public struct FoundationChatModel: ChatModel {
                         guard hasImages else { throw error }
                     }
                     if trimmed { continuation.yield(.contextTrimmed) }
-                    let options = backend.options(maximumResponseTokens: replyBudget)
+                    let emitted = OSAllocatedUnfairLock(initialState: false)
+                    let loop = TurnLoop(model: backend.model, tools: tools, options: backend.options(maximumResponseTokens: replyBudget), reasons: backend.reasons) { event in
+                        if case .textSnapshot(let text) = event, !text.isEmpty { emitted.withLock { $0 = true } }
+                        continuation.yield(event)
+                    }
                     while true {
                         try Task.checkCancellation()
-                        let session = LanguageModelSession(model: backend.model, tools: tools, transcript: Transcript(entries: prepared.instructions + history))
-                        var outputTokens = 0
-                        var emittedText = false
-                        var thinking = ""
-                        var lastText = ""
                         stage = "generate a response"
                         do {
-                            for try await snapshot in session.streamResponse(to: prepared.prompt, options: options) {
-                                try Task.checkCancellation()
-                                if backend.reasons {
-                                    let latest = LocalTranscript.reasoning(in: snapshot.transcriptEntries)
-                                    if latest != thinking { thinking = latest; continuation.yield(.thinkingSnapshot(latest)) }
-                                }
-                                if snapshot.content != lastText {
-                                    continuation.yield(.textSnapshot(snapshot.content))
-                                    lastText = snapshot.content
-                                }
-                                emittedText = emittedText || !snapshot.content.isEmpty
-                                outputTokens = snapshot.usage.output.totalTokenCount
-                            }
+                            let outcome = try await loop.run(history: prepared.instructions + history, prompt: prepared.prompt, promptEntry: prepared.promptEntry)
                             try Task.checkCancellation()
-                            continuation.yield(.stop(outputTokens >= replyBudget ? .maxTokens : .endTurn))
+                            continuation.yield(.stop(outcome.outputTokens >= replyBudget ? .maxTokens : .endTurn))
                             break
                         } catch LanguageModelError.contextSizeExceeded {
                             if toolStarted.withLock({ $0 }) { throw ChatError.contextExhaustedMidTask }
-                            guard !emittedText, !history.isEmpty else { throw ChatError.contextTooLarge }
+                            guard !emitted.withLock({ $0 }), !history.isEmpty else { throw ChatError.contextTooLarge }
                             history = LocalTranscript.droppingOldestTurn(history)
                             continuation.yield(.contextTrimmed)
                         }
@@ -251,7 +238,7 @@ struct LocalTranscript {
             guard !segments.isEmpty else { continue }
             switch message.role {
             case .user: history.append(.prompt(.init(segments: segments)))
-            case .assistant: history.append(.response(.init(segments: segments)))
+            case .assistant: history += try assistantEntries(message.content)
             case .system, .tool: continue
             }
         }
@@ -262,6 +249,28 @@ struct LocalTranscript {
         let prompt = try prompt(forSegments: latestSegments)
         let promptEntry = Transcript.Entry.prompt(.init(segments: latestSegments))
         return LocalTranscript(instructions: instructions, history: history, prompt: prompt, promptEntry: promptEntry)
+    }
+
+    /// An earlier reply as entries, tool steps in place. A stored step keeps only its one-line argument and result,
+    /// so the replayed call carries that line; a step that never finished has no result and is left out.
+    static func assistantEntries(_ content: [ContentBlock]) throws -> [Transcript.Entry] {
+        var entries: [Transcript.Entry] = []
+        var text: [ContentBlock] = []
+        func flush() throws {
+            let segments = try segments(for: text)
+            text = []
+            if !segments.isEmpty { entries.append(.response(.init(segments: segments))) }
+        }
+        for block in content {
+            guard case .tool(let step) = block else { text.append(block); continue }
+            guard step.status != .running else { continue }
+            try flush()
+            let arguments = step.argument.isEmpty ? GeneratedContent(properties: [:]) : GeneratedContent(properties: ["summary": step.argument])
+            entries.append(.toolCalls(.init([.init(id: step.id, toolName: step.name, arguments: arguments)])))
+            entries.append(.toolOutput(.init(id: step.id, toolName: step.name, segments: [.text(.init(content: step.result))])))
+        }
+        try flush()
+        return entries
     }
 
     /// The reasoning text a response has produced so far, one paragraph per tool round.
@@ -319,6 +328,7 @@ struct LocalTranscript {
         switch entry {
         case .prompt(let prompt): segments = prompt.segments
         case .response(let response): segments = response.segments
+        case .toolOutput(let output): segments = output.segments
         default: return 16
         }
         return segments.reduce(16) { total, segment in

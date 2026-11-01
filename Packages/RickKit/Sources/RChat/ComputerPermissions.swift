@@ -51,7 +51,20 @@ public struct ComputerPermissions: Sendable, Equatable {
     }
 
     public static var current: ComputerPermissions {
-        ComputerPermissions(accessibility: AXIsProcessTrusted(), screenRecording: CGPreflightScreenCaptureAccess())
+        ComputerPermissions(accessibility: accessibilityWorks(trusted: AXIsProcessTrusted(), probe: probeAccessibility), screenRecording: CGPreflightScreenCaptureAccess())
+    }
+
+    /// A stale grant can leave AXIsProcessTrusted true while every AX call fails, so the flag alone is not believed.
+    static func accessibilityWorks(trusted: Bool, probe: () -> AXError) -> Bool {
+        trusted && ![.apiDisabled, .cannotComplete].contains(probe())
+    }
+
+    /// Asks the system-wide element for the focused app: it needs the grant but no cooperation from any other app.
+    private static func probeAccessibility() -> AXError {
+        let systemWide = AXUIElementCreateSystemWide()
+        AXUIElementSetMessagingTimeout(systemWide, 0.5)
+        var value: CFTypeRef?
+        return AXUIElementCopyAttributeValue(systemWide, kAXFocusedApplicationAttribute as CFString, &value)
     }
 
     public static let accessibilitySettings = URL(string: "x-apple.systempreferences:com.apple.preference.security?Privacy_Accessibility")!

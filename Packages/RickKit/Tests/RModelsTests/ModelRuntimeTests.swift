@@ -33,6 +33,16 @@ private final class LoadLog: @unchecked Sendable {
     var loads: [String] { lock.withLock { ids } }
 }
 
+@Test func emptyModelsFolderAnswersWithAppleAndSaysWhy() async throws {
+    let (folders, root) = try temporaryFolders(downloaded: [])
+    defer { try? FileManager.default.removeItem(at: root) }
+    let runtime = ModelRuntime(folders: folders, availableMemory: memory) { _, _ in throw ModelError.notDownloaded("never loaded") }
+    let activation = await runtime.activate(requested: ModelCatalog.standard, contextTokens: nil, idleMinutes: 1)
+    await runtime.finish()
+    #expect(activation.choice.spec == ModelCatalog.apple)
+    #expect(activation.choice.banner == "Answering with \(ModelCatalog.apple.displayName). \(ModelCatalog.standard.displayName) isn’t downloaded yet.")
+}
+
 @Test func failedLoadFallsBackToAppleAndIsNotRetriedUntilCleared() async throws {
     let (folders, root) = try temporaryFolders(downloaded: [ModelCatalog.standard])
     defer { try? FileManager.default.removeItem(at: root) }

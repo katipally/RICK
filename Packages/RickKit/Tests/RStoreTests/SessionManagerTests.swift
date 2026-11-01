@@ -85,6 +85,18 @@ private func segmentID(_ database: RickDatabase) async throws -> String {
     #expect(failed.reply.parts.isEmpty)
 }
 
+@Test func repliesKeepTheirToolStepsAndDropThinkingForTheModel() {
+    var reply = Reply()
+    reply.apply(thinking: "private")
+    reply.apply(snapshot: "Looking.")
+    reply.apply(.started(id: "s1", name: "files", argument: "read notes.txt"))
+    reply.apply(.finished(id: "s1", status: .done, result: "42 lines", duration: 0.1))
+    reply.apply(snapshot: "Looking.Done.")
+    reply.finish(.complete)
+    let message = transcriptMessage(role: .assistant, content: reply.blocks, status: .complete)
+    #expect(message?.content == [.text("Looking."), .tool(ToolStep(id: "s1", name: "files", argument: "read notes.txt", status: .done, result: "42 lines", duration: 0.1)), .text("Done.")])
+}
+
 @Test func stoppedRepliesJoinTheTranscriptOnlyWhenTheyHaveText() {
     let partial = transcriptMessage(role: .assistant, content: Reply(text: "Partial").blocks, status: .aborted)
     #expect(partial?.plainText == "Partial")

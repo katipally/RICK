@@ -8,6 +8,13 @@ final class ToolFailureLedger: Sendable {
     private let failures = OSAllocatedUnfairLock(initialState: [String: Int]())
     func isBlocked(_ tool: String) -> Bool { failures.withLock { $0[tool, default: 0] >= Self.limit } }
     func record(_ tool: String, failed: Bool) { failures.withLock { $0[tool] = failed ? $0[tool, default: 0] + 1 : nil } }
+
+    static func failureMessage(_ tool: String, _ error: Error) -> String {
+        "\(tool) failed: \(error.localizedDescription.brief(300)) Tell the user what went wrong or try a different approach. Do not repeat the same call unchanged."
+    }
+    static func blockedMessage(_ tool: String) -> String {
+        "\(tool) failed \(limit) times in a row and is paused for this reply. Do not call it again. Explain the problem to the user."
+    }
 }
 
 /// A thrown tool error ends Apple's whole response, so the model never sees it. This hands the failure back as
@@ -22,7 +29,7 @@ struct RecoveringTool<Base: Tool>: Tool {
 
     func call(arguments: Base.Arguments) async throws -> Base.Output {
         try Task.checkCancellation()
-        if ledger.isBlocked(name) { return try result(Self.blockedMessage(name)) }
+        if ledger.isBlocked(name) { return try result(ToolFailureLedger.blockedMessage(name)) }
         do {
             let output = try await base.call(arguments: arguments)
             ledger.record(name, failed: false)
@@ -31,20 +38,13 @@ struct RecoveringTool<Base: Tool>: Tool {
         } catch ChatError.declined(let reason) { throw ChatError.declined(reason)
         } catch {
             ledger.record(name, failed: true)
-            return try result(Self.failureMessage(name, error), or: error)
+            return try result(ToolFailureLedger.failureMessage(name, error), or: error)
         }
     }
 
     private func result(_ message: String, or error: Error? = nil) throws -> Base.Output {
         if let output = message as? Base.Output { return output }
         throw error ?? SoftFailure(message)
-    }
-
-    static func failureMessage(_ tool: String, _ error: Error) -> String {
-        "\(tool) failed: \(error.localizedDescription.brief(300)) Tell the user what went wrong or try a different approach. Do not repeat the same call unchanged."
-    }
-    static func blockedMessage(_ tool: String) -> String {
-        "\(tool) failed \(ToolFailureLedger.limit) times in a row and is paused for this reply. Do not call it again. Explain the problem to the user."
     }
 }
 
