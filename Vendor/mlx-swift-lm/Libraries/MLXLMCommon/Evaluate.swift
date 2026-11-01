@@ -1448,7 +1448,7 @@ private struct SynchronousGenerationLoopResult {
     let stopReason: GenerateStopReason
 }
 
-private func buildStopTokenIds(
+package func buildStopTokenIds(
     modelConfiguration: ModelConfiguration,
     tokenizer: Tokenizer
 ) -> Set<Int> {

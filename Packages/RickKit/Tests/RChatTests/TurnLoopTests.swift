@@ -19,15 +19,17 @@ private enum Move: Hashable, Sendable {
 }
 
 /// A `LanguageModel` that plays one list of moves per round. A round is the number of tool calls already
-/// made since the turn's prompt, so a replayed history never shifts the script.
+/// made since the turn's prompt, so a replayed history never shifts the script. With `byRequest` a round is
+/// the request's position instead, so a retry of the same round can play something else.
 private struct ToolScriptModel: LanguageModel {
     var rounds: [[Move]]
+    var byRequest = false
     var log = RequestLog()
     var capabilities = LanguageModelCapabilities([.toolCalling, .reasoning])
-    var executorConfiguration: Executor.Configuration { .init(rounds: rounds, log: log) }
+    var executorConfiguration: Executor.Configuration { .init(rounds: rounds, byRequest: byRequest, log: log) }
 
     struct Executor: LanguageModelExecutor {
-        struct Configuration: Hashable, Sendable { var rounds: [[Move]]; var log: RequestLog }
+        struct Configuration: Hashable, Sendable { var rounds: [[Move]]; var byRequest: Bool; var log: RequestLog }
         typealias Model = ToolScriptModel
         let configuration: Configuration
         init(configuration: Configuration) throws { self.configuration = configuration }
@@ -39,7 +41,8 @@ private struct ToolScriptModel: LanguageModel {
             var responseID = UUID().uuidString
             let lastPrompt = transcript.lastIndex { if case .prompt = $0 { true } else { false } } ?? 0
             let made = transcript[lastPrompt...].filter { if case .toolCalls = $0 { true } else { false } }.count
-            for move in configuration.rounds[min(made, configuration.rounds.count - 1)] {
+            let round = configuration.byRequest ? configuration.log.all.count - 1 : made
+            for move in configuration.rounds[min(round, configuration.rounds.count - 1)] {
                 switch move {
                 case .reason(let text): await channel.send(.reasoning(entryID: reasoningID, action: .appendText(text, tokenCount: 1)))
                 case .say(let text): await channel.send(.response(entryID: responseID, action: .appendText(text, tokenCount: 1)))
@@ -122,6 +125,30 @@ private func shape(_ entries: some Sequence<Transcript.Entry>) -> [String] {
     #expect(requests.count == 2)
     #expect(shape(requests[1]).filter { $0 != "I:" } == ["P:Look up alpha", "R:Checking.", "C:c1=probe", "O:c1=RESULT:alpha"])
     #expect(emitted.texts.last == "Checking.It says alpha.")
+}
+
+@Test func anEmptyReplyIsRetriedOnceAndTheRetryIsWhatTheUserGets() async throws {
+    let model = ToolScriptModel(rounds: [[call("c1", "alpha")], [.say("")], [.say("It says alpha.")]], byRequest: true)
+    let emitted = Emitted()
+    let outcome = try await run(loop(model, [ProbeTool()], emitted))
+    #expect(shape(outcome.added) == ["P:Look up alpha", "C:c1=probe", "O:c1=RESULT:alpha", "R:It says alpha."])
+    #expect(model.log.all.count == 3)
+    #expect(emitted.texts.last == "It says alpha.")
+}
+
+@Test func twoEmptyRepliesInARowEndWithAnErrorTheUserCanSee() async throws {
+    let model = ToolScriptModel(rounds: [[call("c1", "alpha")], [.say("  \n")]])
+    let emitted = Emitted()
+    let outcome = try await run(loop(model, [ProbeTool()], emitted))
+    let notice = "The model returned an empty reply. Ask again, or switch to another model."
+    #expect(shape(outcome.added) == ["P:Look up alpha", "C:c1=probe", "O:c1=RESULT:alpha", "R:" + notice])
+    #expect(model.log.all.count == 3)
+    #expect(emitted.texts.last == notice)
+}
+
+@Test func aFirstRoundWithNoReplyAlsoGetsTheError() async throws {
+    let outcome = try await run(loop(ToolScriptModel(rounds: [[.say("")]]), []))
+    #expect(shape(outcome.added) == ["P:Look up alpha", "R:The model returned an empty reply. Ask again, or switch to another model."])
 }
 
 @Test func parallelCallsRunInTheModelsOrderWhateverTheirTiming() async throws {

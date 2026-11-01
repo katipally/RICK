@@ -69,7 +69,15 @@ struct TurnLoop: Sendable {
         var text = "", thinking = "", tokens = 0
         for index in 0..<maxRounds {
             try Task.checkCancellation()
-            let round = try await step(entries, prompt: index == 0 ? prompt : Prompt(Self.continueMarker), text: text, thinking: thinking)
+            let next = index == 0 ? prompt : Prompt(Self.continueMarker)
+            var round = try await step(entries, prompt: next, text: text, thinking: thinking)
+            if Self.isSilent(round.produced) { round = try await step(entries, prompt: next, text: text, thinking: thinking) }
+            if Self.isSilent(round.produced) {
+                let notice = "The model returned an empty reply. Ask again, or switch to another model."
+                emit(.textSnapshot(Self.join(text, notice)))
+                entries += (index == 0 ? [promptEntry] : []) + [.response(.init(segments: [.text(.init(content: notice))]))]
+                return Outcome(added: Array(entries[history.count...]), outputTokens: round.outputTokens)
+            }
             entries += (index == 0 ? [promptEntry] : []) + round.produced
             text += Self.text(of: round.produced)
             thinking = Self.join(thinking, LocalTranscript.reasoning(in: round.produced))
@@ -137,6 +145,11 @@ struct TurnLoop: Sendable {
     /// Opens the `any LanguageModel` existential so the decorator can wrap it.
     private static func session(_ model: some LanguageModel, _ tools: [any Tool], _ entries: [Transcript.Entry]) -> LanguageModelSession {
         LanguageModelSession(model: ContinuingModel(base: model), tools: tools, transcript: Transcript(entries: entries))
+    }
+
+    /// A round that ends the turn without a call or any visible text.
+    private static func isSilent(_ produced: [Transcript.Entry]) -> Bool {
+        !(produced.last.map(isCalls) ?? false) && text(of: produced).allSatisfy(\.isWhitespace)
     }
 
     private static func isCalls(_ entry: Transcript.Entry) -> Bool { if case .toolCalls = entry { true } else { false } }

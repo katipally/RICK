@@ -940,6 +940,17 @@ public struct MLXLanguageModel: FoundationModels.LanguageModel, Sendable {
                                         chat: $0, tools: toolSpecs,
                                         additionalContext: toolAwareContext))
                             }
+                            // A reply after a tool result must say something: no stop token or blank as its first token.
+                            var firstTokenBan = Set<Int>()
+                            if messages.last?.role == .tool {
+                                firstTokenBan = buildStopTokenIds(
+                                    modelConfiguration: context.configuration,
+                                    tokenizer: context.tokenizer)
+                                firstTokenBan.formUnion(
+                                    await MLXLanguageModel.makeTokenizerBias(
+                                        modelID: modelID, tokenizer: context.tokenizer
+                                    ).whitespaceTokenIDs)
+                            }
                             let result = try await runAllowedToolGeneration(
                                 input: toolAwareInput,
                                 reuse: reusesPromptCache ? reuse : nil,
@@ -949,6 +960,7 @@ public struct MLXLanguageModel: FoundationModels.LanguageModel, Sendable {
                                 requestedTemperature: request.generationOptions.temperature,
                                 samplingConfiguration: requestedSamplingConfiguration,
                                 reasoningEntryID: reasoningEntryID,
+                                firstTokenBan: firstTokenBan,
                                 context: context,
                                 channel: channel)
 
@@ -1233,6 +1245,7 @@ public struct MLXLanguageModel: FoundationModels.LanguageModel, Sendable {
             requestedTemperature: Double?,
             samplingConfiguration: MLXSamplingConfiguration?,
             reasoningEntryID: String,
+            firstTokenBan: Set<Int>,
             context: ModelContext,
             channel: LanguageModelExecutorGenerationChannel
         ) async throws -> AllowedToolGenerationResult {
@@ -1257,7 +1270,9 @@ public struct MLXLanguageModel: FoundationModels.LanguageModel, Sendable {
                 cache: lease?.caches,
                 parameters: params,
                 context: context,
-                decoder: protocolDecoder)
+                decoder: protocolDecoder,
+                components: firstTokenBan.isEmpty
+                    ? .init() : .init(logitProcessorFactory: { FirstTokenBan(tokens: firstTokenBan) }))
 
             do {
                 generationLoop: for await generation in stream {
