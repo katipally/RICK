@@ -1,0 +1,55 @@
+import Foundation
+import FoundationModels
+import RChat
+import RHome
+
+@Generable public struct RememberArguments: Sendable {
+    @Guide(description: "A short sentence, for example: The user's cat is named Pixel.") public var fact: String
+}
+
+public struct RememberTool: Tool {
+    public let name = "remember"
+    public let description = "Save something the user asked you to remember, for future chats. Never secrets. Asks the user."
+    let gate: ToolGate
+    let store: MemoryStore
+    /// The user's latest message. It is kept with the fact as the evidence, so what the model writes can always be checked against it.
+    let userWords: String
+
+    public func call(arguments a: RememberArguments) async throws -> String {
+        try await gate.run(name, "save", Page.clip(a.fact, 60), ask: {
+            let (fact, quote) = try MemoryStore.checked(fact: a.fact, source: userWords)
+            return ("Remember: \(fact)\nYou said: “\(Page.clip(quote, 200))”", .standard)
+        }) {
+            _ = try await store.remember(a.fact, source: userWords)
+            return "Saved. It will show up in new chats."
+        }
+    }
+}
+
+@Generable public struct ForgetArguments: Sendable {
+    @Guide(description: "Words from the saved fact, or its id") public var memory: String
+}
+
+public struct ForgetTool: Tool {
+    public let name = "forget"
+    public let description = "Delete a saved fact by its words or id. Asks the user. Can be undone."
+    let gate: ToolGate
+    let store: MemoryStore
+
+    public func call(arguments a: ForgetArguments) async throws -> String {
+        var target: MemoryFact?
+        return try await gate.run(name, "delete", Page.clip(a.memory, 60), ask: {
+            let matches = await store.find(a.memory)
+            guard let only = matches.first, matches.count == 1 else {
+                throw ChatError.invalidRequest(matches.isEmpty ? "No saved fact matches. Nothing was deleted."
+                    : "Several saved facts match. Call forget again with one id:\n" + matches.prefix(5).map { "\($0.id): \(Page.clip($0.text, 80))" }.joined(separator: "\n"))
+            }
+            target = only
+            return ("Forget: \(only.text)", .standard)
+        }) {
+            guard let target else { return "Nothing was deleted." }
+            try await store.forget(id: target.id)
+            return "Forgot it. It stays in this chat's prompt but not in new chats."
+        }
+    }
+}
