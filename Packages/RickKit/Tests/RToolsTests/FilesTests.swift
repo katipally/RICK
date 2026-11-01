@@ -74,12 +74,43 @@ struct FilesTests {
     @Test func workspaceWritesRunWithoutAPromptAndKeepThePriorBytes() async throws {
         let h = Harness(journal: true)
         defer { h.cleanUp() }
-        _ = try await h.filesTool.call(arguments: .init(action: .write, path: "~/Notes/todo.txt", text: "buy milk"))
-        let result = try await h.filesTool.call(arguments: .init(action: .write, path: "~/Notes/todo.txt", text: "buy eggs"))
+        _ = try await h.filesTool.call(arguments: .init(action: .write, path: "~/Rick/Notes/todo.txt", text: "buy milk"))
+        let result = try await h.filesTool.call(arguments: .init(action: .write, path: "~/Rick/Notes/todo.txt", text: "buy eggs"))
         #expect(h.presenter.asked.isEmpty)
         let id = try #require(result.split(separator: " ").last.map { String($0.dropLast()) })
         try await h.undo!.undo(id, using: h.system)
-        #expect(try String(contentsOf: h.home.appending(path: "Notes/todo.txt"), encoding: .utf8) == "buy milk")
+        #expect(try String(contentsOf: h.home.appending(path: "Rick/Notes/todo.txt"), encoding: .utf8) == "buy milk")
+    }
+
+    @Test func theWorkspaceIsTheRickFolderAndFoldersTheUserWroteOut() throws {
+        let h = Harness()
+        defer { h.cleanUp() }
+        func inWorkspace(_ path: String, said words: String = "") throws -> Bool {
+            let paths = FilePaths(home: h.home, userWords: words)
+            return paths.changeClass(try paths.resolve(path)).workspace
+        }
+        let proj = FilePaths.canonical(h.home.appending(path: "Projects/app")).path
+        #expect(try inWorkspace("~/Rick/a.txt"))
+        #expect(try !inWorkspace("~/Documents/a.txt") && !inWorkspace("~/a.txt") && !inWorkspace("/tmp/a.txt") && !inWorkspace("/Volumes/Disk/a.txt"))
+        #expect(try inWorkspace("~/Projects/app/src/a.txt", said: "tidy \(proj) please"))
+        #expect(try inWorkspace("~/Projects/app/src/a.txt", said: "tidy ~/Projects/app."))
+        #expect(try inWorkspace("~/Projects/app/a.txt", said: "files in \"\(proj)/a.txt\""))
+        #expect(try !inWorkspace("~/Projects/app2/a.txt", said: "tidy ~/Projects/app"))
+        #expect(try !inWorkspace("~/Projects/a.txt", said: "tidy ~/Projects/app/src"))
+        #expect(try !inWorkspace("~/Projects/app.txt", said: "tidy ~/Projects/app.txt.bak"))
+        #expect(try !inWorkspace("~/Documents/a.txt", said: "everything in ~ or \(h.home.path) or / or /tmp"))
+        #expect(try !inWorkspace("~/.zshrc", said: "edit ~/.zshrc"))
+    }
+
+    @Test func aWriteOutsideTheWorkspaceAsksAndOneInsideRuns() async throws {
+        let h = Harness([.allowOnce], journal: true)
+        defer { h.cleanUp() }
+        let said = FilePaths(home: h.home, protected: h.system.protectedFolders, userWords: "put it in ~/Projects/app")
+        let tool = FilesTool(gate: h.gate, paths: said, process: h.process, workspace: h.workspace)
+        _ = try await tool.call(arguments: .init(action: .write, path: "~/Projects/app/a.txt", text: "x"))
+        #expect(h.presenter.asked.isEmpty)
+        _ = try await tool.call(arguments: .init(action: .write, path: "~/Documents/a.txt", text: "x"))
+        #expect(h.presenter.asked.count == 1 && h.presenter.asked[0].inWorkspace == false)
     }
 
     @Test func writeValidatesBeforeAsking() async throws {

@@ -50,7 +50,7 @@ public enum RickTools {
     /// A `readOnly` turn keeps every tool's reads and refuses its changes. `userWords` is the user's latest message.
     public static func make(_ system: ToolSystem, approver: Approver, trace: ToolTrace, omitting: Set<String> = [], results: ResultBudget = .fallback, readOnly: Bool = false, userWords: String = "") -> [any Tool] {
         let gate = ToolGate(approver: approver, trace: trace, results: results, readOnly: readOnly, undo: system.undo)
-        let paths = FilePaths(home: system.home, protected: system.protectedFolders)
+        let paths = FilePaths(home: system.home, protected: system.protectedFolders, userWords: userWords)
         let script = AppleScript(process: system.process)
         let tools: [any Tool] = [
             CalendarTool(gate: gate, store: system.events, calendar: system.calendar, now: system.now),

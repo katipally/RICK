@@ -19,6 +19,9 @@ struct FilePaths: Sendable {
     /// Files Rick must not change through a tool, such as its own settings.
     var protected: [URL] = []
     var extraWritable: [URL] = [URL(fileURLWithPath: "/private/tmp"), URL(fileURLWithPath: "/Volumes")]
+    /// The user's latest message. A folder or file whose path is written in it is part of the workspace for this turn.
+    var userWords = ""
+    var workFolder: URL { home.appending(path: "Rick") }
     static let secretFolders = [".ssh", ".gnupg", ".aws", ".netrc", ".npmrc", ".docker", ".kube", ".config/gh", ".config/gcloud", "Library/Keychains", "Library/Safari", "Library/Cookies", ".rick/browser"]
         + ["Google/Chrome", "Google/Chrome Beta", "Google/Chrome Dev", "Google/Chrome Canary", "Chromium", "Microsoft Edge", "BraveSoftware", "Arc", "Vivaldi", "com.operasoftware.Opera", "Opera Software", "Firefox"].map { "Library/Application Support/" + $0 }
 
@@ -49,12 +52,43 @@ struct FilePaths: Sendable {
         if isSecret(url) || isProtected(url) { throw ChatError.invalidRequest("Rick does not read credential folders or its own settings.") }
     }
 
-    /// Shell startup files, launch agents and other dotfiles can run code later, so changing them is a system change. The rest of home and /tmp is the workspace; other volumes are reversible but ask.
+    /// Shell startup files, launch agents and other dotfiles can run code later, so changing them is a system change.
+    /// The workspace is `~/Rick` plus the folders and files the user wrote out in this turn, never home, /tmp or a volume as a whole; any other reversible change asks.
     func changeClass(_ url: URL) -> (risk: Risk, workspace: Bool) {
         let base = Self.canonical(home).path.lowercased(), path = Self.canonical(url).path.lowercased()
-        guard path.hasPrefix(base + "/") else { return (.reversibleWrite, inside(url, URL(fileURLWithPath: "/private/tmp"))) }
-        let first = path.dropFirst(base.count + 1).prefix { $0 != "/" }
-        return first.hasPrefix(".") || first == "library" ? (.system, false) : (.reversibleWrite, true)
+        if path.hasPrefix(base + "/") {
+            let first = path.dropFirst(base.count + 1).prefix { $0 != "/" }
+            if first.hasPrefix(".") || first == "library" { return (.system, false) }
+        }
+        return (.reversibleWrite, inWorkspace(url))
+    }
+
+    /// O(depth x message length): each ancestor below the broad roots is looked for in the message.
+    func inWorkspace(_ url: URL) -> Bool {
+        if inside(url, workFolder) { return true }
+        let broad = Set(([home, URL(fileURLWithPath: "/")] + extraWritable).map { Self.canonical($0).path })
+        let homePath = Self.canonical(home).path
+        var folder = Self.canonical(url)
+        while !broad.contains(folder.path) {
+            let tilde = folder.path.hasPrefix(homePath + "/") ? "~" + folder.path.dropFirst(homePath.count) : nil
+            if written(folder.path) || tilde.map(written) == true { return true }
+            folder.deleteLastPathComponent()
+        }
+        return false
+    }
+
+    /// A match counts only as a whole path, so `~/Doc` is not `~/Documents` and `~/a` is not `~/a/b`.
+    private func written(_ path: String) -> Bool {
+        let word = { (c: Character) in c.isLetter || c.isNumber || "/_-".contains(c) }
+        var from = userWords.startIndex
+        while let hit = userWords.range(of: path, range: from..<userWords.endIndex) {
+            let before = hit.lowerBound == userWords.startIndex ? nil : userWords[userWords.index(before: hit.lowerBound)]
+            let after = hit.upperBound == userWords.endIndex ? nil : userWords[hit.upperBound]
+            let next = after == "." ? userWords[hit.upperBound...].dropFirst().first : nil
+            if before.map({ !word($0) && $0 != "." }) ?? true, after.map({ !word($0) && !($0 == "." && next.map(word) == true) }) ?? true { return true }
+            from = hit.upperBound
+        }
+        return false
     }
 
     /// Writes, moves and trashing stay in the user's home, /tmp and mounted volumes, and out of Rick's own config.
