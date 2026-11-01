@@ -55,7 +55,6 @@ public final class ToolGate: Sendable {
     func run(_ tool: String, _ action: String, _ detail: String = "",
              ask: (() async throws -> Ask?)? = nil,
              scope: () -> String? = { nil },
-             isolation: isolated (any Actor)? = #isolation,
              _ body: () async throws -> String) async throws -> String {
         do {
             return try await trace.run(tool, [action, detail].filter { !$0.isEmpty }.joined(separator: " "), summary: { $0 }) {
@@ -70,7 +69,7 @@ public final class ToolGate: Sendable {
                                                                                  inWorkspace: asked.workspace && undo != nil, scope: scope(), taskID: taskID, caller: caller))
                 let note = Note()
                 let result: String
-                do { result = try await Self.$note.withValue(note, operation: { try await body() }, isolation: isolation) }
+                do { result = try await Self.$note.withValue(note, operation: { try await body() }) }
                 catch {
                     await approver.finish(authorization, error: error.localizedDescription, undo: note.value)
                     throw error
