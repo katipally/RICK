@@ -105,6 +105,40 @@ public final class RickDatabase: Sendable {
             try db.execute(sql: "DELETE FROM session WHERE NOT EXISTS (SELECT 1 FROM segment WHERE segment.session_id = session.id)")
         }
         migrator.registerMigration("v5_search") { db in try MessageSearch.install(in: db) }
+        migrator.registerMigration("v6_tasks") { db in
+            try db.execute(sql: """
+                CREATE TABLE tasks (
+                    id TEXT PRIMARY KEY,
+                    origin TEXT NOT NULL,
+                    goal TEXT NOT NULL,
+                    status TEXT NOT NULL,
+                    outcome TEXT,
+                    progress TEXT NOT NULL,
+                    report TEXT NOT NULL,
+                    attempts INTEGER NOT NULL,
+                    restarts INTEGER NOT NULL,
+                    pending_tool TEXT,
+                    outward_at DATETIME,
+                    verification_json TEXT,
+                    last_seq INTEGER NOT NULL,
+                    created_at DATETIME NOT NULL,
+                    updated_at DATETIME NOT NULL
+                )
+                """)
+            try db.execute(sql: "CREATE INDEX tasks_updated ON tasks (updated_at DESC, id DESC)")
+            try db.execute(sql: "CREATE INDEX tasks_running ON tasks (status) WHERE status = 'running'")
+            try db.execute(sql: """
+                CREATE TABLE task_events (
+                    task_id TEXT NOT NULL REFERENCES tasks(id) ON DELETE CASCADE,
+                    seq INTEGER NOT NULL,
+                    turn_id TEXT,
+                    at DATETIME NOT NULL,
+                    v INTEGER NOT NULL,
+                    event_json TEXT NOT NULL,
+                    PRIMARY KEY (task_id, seq)
+                ) WITHOUT ROWID
+                """)
+        }
         return migrator
     }
 }

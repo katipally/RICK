@@ -63,7 +63,7 @@ private struct ReportOnlyWorker: ChatModel {
 @Test @MainActor func unsupportedCompletionIsResumableAndNeverCallsReviewerWithoutHostEvidence() async throws {
     let directory = FileManager.default.temporaryDirectory.appendingPathComponent(UUID().uuidString)
     defer { try? FileManager.default.removeItem(at: directory) }
-    let journal = AgentTaskJournal(directory: directory)
+    let journal = try openJournal(in: directory)
     var reviews = 0
     let worker = OnDemandAgentSession(trace: ToolTrace(), journal: journal, stopComputer: {}, completionCheck: { _, _, _ in
         reviews += 1
@@ -73,7 +73,7 @@ private struct ReportOnlyWorker: ChatModel {
     #expect(report.contains("completion unconfirmed"))
     #expect(reviews == 0)
     let record = try #require(await journal.list().first)
-    #expect(record.status == .needsReview && record.verification?.satisfied == false)
+    #expect(record.outcome == .needsReview && record.verification?.satisfied == false)
     let resumed = try await journal.start(goal: "different goal", resuming: record.id)
     #expect(resumed.goal == "Set status to Ready" && resumed.verification == nil)
 }
@@ -81,7 +81,7 @@ private struct ReportOnlyWorker: ChatModel {
 @Test @MainActor func fullGoalReviewMustApproveFreshEndStateEvidence() async throws {
     let directory = FileManager.default.temporaryDirectory.appendingPathComponent(UUID().uuidString)
     defer { try? FileManager.default.removeItem(at: directory) }
-    let journal = AgentTaskJournal(directory: directory)
+    let journal = try openJournal(in: directory)
     for accepted in [false, true] {
         var reviewed = false
         let worker = OnDemandAgentSession(trace: ToolTrace(), journal: journal, stopComputer: {}, completionCheck: { goal, _, receipts in
@@ -98,23 +98,23 @@ private struct ReportOnlyWorker: ChatModel {
         #expect(report.contains(accepted ? "completed with end-state evidence" : "completion unconfirmed"))
         let records = try await journal.list()
         let record = try #require(records.first)
-        #expect(record.status == (accepted ? .completed : .needsReview))
+        #expect(record.outcome == (accepted ? .completed : .needsReview))
     }
 }
 
-@Test func journalDoesNotAcceptUnverifiedCompletedStatusAndRecoversLegacyClaims() async throws {
+@Test func journalDoesNotAcceptUnverifiedCompletedStatusAndImportsLegacyClaimsForReview() async throws {
     let directory = FileManager.default.temporaryDirectory.appendingPathComponent(UUID().uuidString)
     defer { try? FileManager.default.removeItem(at: directory) }
-    let journal = AgentTaskJournal(directory: directory)
+    let journal = try openJournal(in: directory)
     let initial = try await journal.start(goal: "Fixture")
-    try await journal.finish(id: initial.id, status: .completed, report: "Trust me")
-    #expect(try await journal.read(initial.id).status == .needsReview)
-    // Simulate the older on-disk schema: completion was just a finished report.
-    var legacy = try await journal.read(initial.id)
-    legacy.status = .completed; legacy.verification = nil
-    try JSONEncoder().encode(legacy).write(to: directory.appendingPathComponent(initial.id + ".json"))
-    try await journal.recoverInterrupted()
-    #expect(try await journal.read(initial.id).status == .needsReview)
+    try await journal.finish(id: initial.id, outcome: .completed, report: "Trust me")
+    #expect(try await journal.read(initial.id).status == .needsInput)
+    // The older on-disk schema treated a finished report as completion.
+    let legacyID = UUID().uuidString
+    try writeLegacyTask(id: legacyID, status: "completed", in: directory.appendingPathComponent("tasks"))
+    #expect(try await journal.importLegacy(from: directory.appendingPathComponent("tasks")) == 1)
+    let imported = try await journal.read(legacyID)
+    #expect(imported.status == .needsInput && imported.outcome == .needsReview)
 }
 
 private struct FailedReadTool: Tool {

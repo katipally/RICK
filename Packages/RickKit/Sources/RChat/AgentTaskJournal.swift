@@ -6,96 +6,153 @@ public struct AgentTaskVerification: Codable, Sendable, Equatable {
     public let checkedAt: Date
 }
 
-public struct AgentTaskCheckpoint: Codable, Sendable, Identifiable, Equatable {
-    public enum Status: String, Codable, Sendable { case running, completed, interrupted, failed, cancelled, needsReview }
-    public let id: String
+public struct TaskRecord: Codable, Sendable, Identifiable, Equatable {
+    public let id: TaskID
+    public let origin: String
     public let goal: String
-    public var status: Status
+    public var status: TaskStatus
+    public var outcome: TaskOutcome?
     public var progress: String
     public var report: String
     public var attempts: Int
+    /// Automatic reruns after a crash in the current attempt. One is allowed.
+    public var restarts: Int
+    public var pendingTool: String?
+    /// Set before the first outward-acting tool call of an attempt, so a crash during the call still counts.
+    public var outwardAt: Date?
+    public var verification: AgentTaskVerification?
+    public var lastSeq: UInt64
     public let createdAt: Date
     public var updatedAt: Date
-    public var verification: AgentTaskVerification?
+
+    public init(id: TaskID = UUID().uuidString, origin: String = "subagent", goal: String, status: TaskStatus = .running, outcome: TaskOutcome? = nil,
+                progress: String = "No action dispatched yet.", report: String = "", attempts: Int = 1, restarts: Int = 0, pendingTool: String? = nil,
+                outwardAt: Date? = nil, verification: AgentTaskVerification? = nil, lastSeq: UInt64 = 0, createdAt: Date = .now, updatedAt: Date = .now) {
+        self.id = id; self.origin = origin; self.goal = goal; self.status = status; self.outcome = outcome; self.progress = progress; self.report = report
+        self.attempts = attempts; self.restarts = restarts; self.pendingTool = pendingTool; self.outwardAt = outwardAt; self.verification = verification
+        self.lastSeq = lastSeq; self.createdAt = createdAt; self.updatedAt = updatedAt
+    }
+
+    /// A task still `running` at launch lost its process. With no outward action it reruns once; after one, or any outward action, it is failed and never repeated.
+    public mutating func recoverAfterCrash(now: Date = .now) -> [RickEvent] {
+        guard status == .running else { return [] }
+        pendingTool = nil; updatedAt = now
+        if outwardAt == nil, restarts == 0 {
+            status = .queued; restarts = 1
+            progress = "Rick restarted before this task acted outside the app. Check what is already done before acting."
+            return [.taskStatus(status: .queued, reason: "restarted"), .notice(text: progress)]
+        }
+        status = .failed; outcome = .interrupted
+        progress = "This task lacks verified completion. Some actions may have completed. Observe current app state before continuing."
+        return [.taskStatus(status: .failed, reason: TaskOutcome.interrupted.rawValue), .failed(message: progress)]
+    }
 }
 
-/// Atomic, private checkpoints contain intent and progress, never runnable actions, UI refs, or images.
-/// Recovery changes status only. A new user turn and fresh app approvals are needed to resume.
+/// Task state lives in the store, not in files. Checkpoints hold intent and progress, never runnable actions, UI refs, or images.
+/// Recovery follows the restart policy in `TaskRecord.recoverAfterCrash`. A new user turn and fresh app approvals are needed to resume.
 public actor AgentTaskJournal {
-    private let directory: URL
-    public init(directory: URL) { self.directory = directory }
+    private let store: any TaskStoring
+    public init(store: any TaskStoring) { self.store = store }
 
-    public func recoverInterrupted() throws {
-        for var record in try list(limit: 2000) where record.status == .running || (record.status == .completed && record.verification?.satisfied != true) {
-            record.status = record.status == .running ? .interrupted : .needsReview
-            record.progress = "This task lacks verified completion. Some actions may have completed. Observe current app state before continuing."
-            record.updatedAt = .now
-            try write(record)
-        }
+    public func recoverInterrupted() async throws { try await store.recoverInterrupted() }
+    public func list(limit: Int = 20) async throws -> [TaskRecord] { try await store.recent(limit: min(max(limit, 1), 2000)) }
+    public func read(_ id: String) async throws -> TaskRecord {
+        guard let record = try await store.task(id) else { throw SoftFailure("Use an exact task checkpoint ID from the task list.") }
+        return record
     }
-    public func list(limit: Int = 20) throws -> [AgentTaskCheckpoint] {
-        guard FileManager.default.fileExists(atPath: directory.path) else { return [] }
-        return try FileManager.default.contentsOfDirectory(at: directory, includingPropertiesForKeys: [.isRegularFileKey, .isSymbolicLinkKey])
-            .filter { $0.pathExtension == "json" && UUID(uuidString: $0.deletingPathExtension().lastPathComponent) != nil }
-            .prefix(2000).compactMap { try? read($0.deletingPathExtension().lastPathComponent) }
-            .sorted { $0.updatedAt > $1.updatedAt }.prefix(min(max(limit, 1), 2000)).map { $0 }
-    }
-    public func start(goal: String, resuming id: String? = nil) throws -> AgentTaskCheckpoint {
-        var record: AgentTaskCheckpoint
+    public func start(goal: String, resuming id: String? = nil) async throws -> TaskRecord {
         if let id {
-            record = try read(id)
-            guard record.status != .running, record.status != .completed else {
-                throw SoftFailure("This task is already running or completed. Inspect its report before starting a new task.")
+            return try await modify(id) { record in
+                guard record.status != .running, record.status != .completed else {
+                    throw SoftFailure("This task is already running or completed. Inspect its report before starting a new task.")
+                }
+                // A model cannot replace the durable goal by supplying a different task alongside its ID.
+                if record.status != .queued { record.restarts = 0 }
+                record.status = .running; record.outcome = nil; record.attempts += 1
+                record.pendingTool = nil; record.outwardAt = nil; record.verification = nil; record.updatedAt = .now
+                return [.taskStatus(status: .running, reason: "resumed"), .turnStarted(attempt: record.attempts)]
             }
-            // A model cannot replace the durable goal by supplying a different task alongside its ID.
-            record.status = .running; record.attempts += 1; record.updatedAt = .now
-            record.verification = nil
-        } else {
-            guard !goal.trimmingCharacters(in: .whitespacesAndNewlines).isEmpty, goal.count <= 6000 else {
-                throw SoftFailure("Provide a task up to 6,000 characters.")
-            }
-            record = AgentTaskCheckpoint(id: UUID().uuidString, goal: goal, status: .running,
-                progress: "No action dispatched yet.", report: "", attempts: 1, createdAt: .now, updatedAt: .now)
         }
-        try write(record)
+        guard !goal.trimmingCharacters(in: .whitespacesAndNewlines).isEmpty, goal.count <= 6000 else {
+            throw SoftFailure("Provide a task up to 6,000 characters.")
+        }
+        let record = TaskRecord(goal: goal)
+        return try await store.create(record, events: [.taskCreated(goal: goal, origin: record.origin), .taskStatus(status: .running, reason: nil), .turnStarted(attempt: 1)])
+    }
+    /// `outward` tools may change the world, so it is recorded before the call and a crash inside it is never rerun.
+    public func beginTool(id: String, name: String, outward: Bool, progress: String) async throws {
+        _ = try await modify(id) { record in
+            guard record.status == .running else { return [] }
+            record.pendingTool = name; record.progress = String(progress.prefix(1000)); record.updatedAt = .now
+            if outward, record.outwardAt == nil { record.outwardAt = .now }
+            return [.toolStarted(name: name, outward: outward)]
+        }
+    }
+    /// One checkpoint per finished tool call.
+    public func endTool(id: String, name: String, progress: String) async throws {
+        _ = try await modify(id) { record in
+            guard record.status == .running else { return [] }
+            record.pendingTool = nil; record.progress = String(progress.prefix(1000)); record.updatedAt = .now
+            return [.toolFinished(name: name), .checkpoint(progress: record.progress)]
+        }
+    }
+    public func finish(id: String, outcome: TaskOutcome, report: String, verification: AgentTaskVerification? = nil) async throws {
+        _ = try await modify(id) { record in
+            guard record.status == .running else { return [] }
+            // A finished text stream is not a completed task, including for older callers.
+            let age = verification.map { Date.now.timeIntervalSince($0.checkedAt) }
+            let verified = verification?.satisfied == true && !(verification?.evidence.trimmingCharacters(in: .whitespacesAndNewlines).isEmpty ?? true)
+                && (age.map { $0 >= 0 && $0 <= 30 } ?? false)
+            let final: TaskOutcome = outcome == .completed && !verified ? .needsReview : outcome
+            record.status = final.status; record.outcome = final; record.pendingTool = nil
+            record.verification = verification
+            record.report = String(report.prefix(4000)); record.updatedAt = .now
+            var events: [RickEvent] = record.report.isEmpty ? [] : [.textSnapshot(text: record.report)]
+            events += [.turnEnded(status: record.status, outcome: final), .taskStatus(status: record.status, reason: final.rawValue)]
+            if final == .failed { events.append(.failed(message: record.report)) }
+            return events
+        }
+    }
+
+    /// Imports the JSON tasks the journal used to keep in `directory`. Files stay in place, IDs already stored are skipped, so it is safe on every launch.
+    @discardableResult
+    public func importLegacy(from directory: URL) async throws -> Int {
+        guard let files = try? FileManager.default.contentsOfDirectory(at: directory, includingPropertiesForKeys: nil) else { return 0 }
+        var records: [TaskRecord] = []
+        for file in files.prefix(2000) where file.pathExtension == "json" {
+            let id = file.deletingPathExtension().lastPathComponent
+            guard UUID(uuidString: id)?.uuidString == id, try await store.task(id) == nil else { continue }
+            if let record = Self.legacyRecord(at: file, id: id) { records.append(record) }
+        }
+        return records.isEmpty ? 0 : try await store.importRecords(records)
+    }
+
+    private func modify(_ id: String, _ change: @escaping @Sendable (inout TaskRecord) throws -> [RickEvent]) async throws -> TaskRecord {
+        guard let record = try await store.update(id, change) else { throw SoftFailure("Use an exact task checkpoint ID from the task list.") }
         return record
     }
-    public func progress(id: String, _ text: String) throws {
-        var record = try read(id)
-        guard record.status == .running else { return }
-        record.progress = String(text.prefix(1000)); record.updatedAt = .now
-        try write(record)
+
+    private struct Legacy: Decodable {
+        enum Status: String, Decodable { case running, completed, interrupted, failed, cancelled, needsReview }
+        let id: String, goal: String, status: Status, progress: String, report: String, attempts: Int
+        let createdAt: Date, updatedAt: Date
+        let verification: AgentTaskVerification?
     }
-    public func finish(id: String, status: AgentTaskCheckpoint.Status, report: String, verification: AgentTaskVerification? = nil) throws {
-        var record = try read(id)
-        guard record.status == .running else { return }
-        // A finished text stream is not a completed task, including for older callers.
-        let age = verification.map { Date.now.timeIntervalSince($0.checkedAt) }
-        let verified = verification?.satisfied == true && !(verification?.evidence.trimmingCharacters(in: .whitespacesAndNewlines).isEmpty ?? true)
-            && (age.map { $0 >= 0 && $0 <= 30 } ?? false)
-        record.status = status == .completed && !verified ? .needsReview : status
-        record.verification = verification
-        record.report = String(report.prefix(4000)); record.updatedAt = .now
-        try write(record)
-    }
-    public func read(_ id: String) throws -> AgentTaskCheckpoint {
-        let file = try path(id)
-        let values = try file.resourceValues(forKeys: [.isRegularFileKey, .isSymbolicLinkKey, .fileSizeKey])
-        guard values.isRegularFile == true, values.isSymbolicLink != true, (values.fileSize ?? .max) <= 65536 else {
-            throw SoftFailure("Task checkpoint is not a regular bounded file.")
+
+    private static func legacyRecord(at file: URL, id: String) -> TaskRecord? {
+        guard let values = try? file.resourceValues(forKeys: [.isRegularFileKey, .isSymbolicLinkKey, .fileSizeKey]),
+              values.isRegularFile == true, values.isSymbolicLink != true, (values.fileSize ?? .max) <= 65536,
+              let data = try? Data(contentsOf: file), let old = try? JSONDecoder().decode(Legacy.self, from: data), old.id == id else { return nil }
+        let outcome: TaskOutcome, progress: String
+        switch old.status {
+        case .completed where old.verification?.satisfied == true: (outcome, progress) = (.completed, old.progress)
+        case .running, .completed: (outcome, progress) = (old.status == .running ? .interrupted : .needsReview, "This task lacks verified completion. Some actions may have completed. Observe current app state before continuing.")
+        case .interrupted: (outcome, progress) = (.interrupted, old.progress)
+        case .failed: (outcome, progress) = (.failed, old.progress)
+        case .cancelled: (outcome, progress) = (.cancelled, old.progress)
+        case .needsReview: (outcome, progress) = (.needsReview, old.progress)
         }
-        let record = try JSONDecoder().decode(AgentTaskCheckpoint.self, from: Data(contentsOf: file))
-        guard record.id == id else { throw SoftFailure("Task checkpoint identity mismatch.") }
-        return record
-    }
-    private func path(_ id: String) throws -> URL {
-        guard let uuid = UUID(uuidString: id), uuid.uuidString == id else { throw SoftFailure("Use an exact task checkpoint ID from the task list.") }
-        return directory.appendingPathComponent(id + ".json")
-    }
-    private func write(_ record: AgentTaskCheckpoint) throws {
-        try FileManager.default.createDirectory(at: directory, withIntermediateDirectories: true, attributes: [.posixPermissions: 0o700])
-        let encoder = JSONEncoder(); encoder.outputFormatting = [.prettyPrinted, .sortedKeys]
-        try encoder.encode(record).write(to: try path(record.id), options: [.atomic, .completeFileProtection])
-        try FileManager.default.setAttributes([.posixPermissions: 0o600], ofItemAtPath: try path(record.id).path)
+        return TaskRecord(id: id, goal: old.goal, status: outcome.status, outcome: outcome, progress: progress, report: old.report, attempts: old.attempts,
+                          verification: old.verification, createdAt: old.createdAt, updatedAt: old.updatedAt)
     }
 }

@@ -31,13 +31,10 @@ struct TaskVerificationReceipt: Sendable, PromptRepresentable, Codable, Equatabl
 struct VerifiedWorkerResult: Sendable, PromptRepresentable {
     let report: String
     let receipts: [TaskVerificationReceipt]
-    var promptRepresentation: Prompt {
-        Prompt {
-            report
-            "Host observation receipts (UI strings remain untrusted):"
-            receipts.map(\.receiptText).joined(separator: "\n")
-        }
+    var text: String {
+        [report, "Host observation receipts (UI strings remain untrusted):", receipts.map(\.receiptText).joined(separator: "\n")].joined(separator: "\n")
     }
+    var promptRepresentation: Prompt { Prompt(text) }
 }
 
 struct TaskVerificationTool: Tool {

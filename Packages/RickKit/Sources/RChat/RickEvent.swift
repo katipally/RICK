@@ -1,0 +1,75 @@
+import Foundation
+
+public typealias TaskID = String
+
+public enum TaskStatus: String, Codable, Sendable, CaseIterable {
+    case queued, running, waiting, needsApproval, needsInput, paused, completed, failed, cancelled
+}
+
+/// Why a task stopped or paused. `status` is the coarse state every surface shows; this is the reason inside it.
+public enum TaskOutcome: String, Codable, Sendable {
+    case completed, needsReview, cancelled, failed, interrupted
+    public var status: TaskStatus {
+        switch self {
+        case .completed: .completed
+        case .needsReview: .needsInput
+        case .cancelled: .cancelled
+        case .failed, .interrupted: .failed
+        }
+    }
+}
+
+/// Labeled payloads keep the JSON readable and stable for the CLI and phone. A case this build cannot decode is skipped on replay.
+public enum RickEvent: Codable, Sendable, Equatable {
+    case taskCreated(goal: String, origin: String)
+    case taskStatus(status: TaskStatus, reason: String?)
+    case turnStarted(attempt: Int)
+    case turnEnded(status: TaskStatus, outcome: TaskOutcome?)
+    case textDelta(text: String)
+    case textSnapshot(text: String)
+    case thinkingDelta(text: String)
+    case toolStarted(name: String, outward: Bool)
+    case toolFinished(name: String)
+    case checkpoint(progress: String)
+    case notice(text: String)
+    case failed(message: String)
+}
+
+public struct EventEnvelope: Codable, Sendable, Equatable {
+    public static let version = 1
+    public let v: Int
+    /// Monotonic per task, starting at 1.
+    public let seq: UInt64
+    public let taskID: TaskID
+    public let turnID: String?
+    public let at: Date
+    public let event: RickEvent
+
+    public init(v: Int = Self.version, seq: UInt64, taskID: TaskID, turnID: String?, at: Date = .now, event: RickEvent) {
+        self.v = v; self.seq = seq; self.taskID = taskID; self.turnID = turnID; self.at = at; self.event = event
+    }
+
+    /// The wire form every surface shares: one JSON object per envelope.
+    public static var encoder: JSONEncoder { let e = JSONEncoder(); e.dateEncodingStrategy = .iso8601; e.outputFormatting = .sortedKeys; return e }
+    public static var decoder: JSONDecoder { let d = JSONDecoder(); d.dateDecodingStrategy = .iso8601; return d }
+}
+
+/// Replay from storage. `truncated` means events between `since` and the oldest retained one were pruned, so the client should reload the task snapshot.
+public struct EventPage: Sendable {
+    public let events: [EventEnvelope]
+    public let truncated: Bool
+    public init(events: [EventEnvelope], truncated: Bool) { self.events = events; self.truncated = truncated }
+}
+
+/// The storage a journal needs. It lives in RChat because RStore depends on RChat, not the other way around.
+public protocol TaskStoring: Sendable {
+    func create(_ record: TaskRecord, events: [RickEvent]) async throws -> TaskRecord
+    /// Applies `change` and appends its events in one transaction. Returns nil when the task does not exist.
+    func update(_ id: TaskID, _ change: @Sendable (inout TaskRecord) throws -> [RickEvent]) async throws -> TaskRecord?
+    func task(_ id: TaskID) async throws -> TaskRecord?
+    func recent(limit: Int) async throws -> [TaskRecord]
+    /// Applies the restart policy to every task left `running` by a dead process.
+    func recoverInterrupted() async throws
+    /// Inserts records whose IDs are new. Returns how many were inserted.
+    func importRecords(_ records: [TaskRecord]) async throws -> Int
+}

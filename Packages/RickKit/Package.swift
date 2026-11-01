@@ -24,7 +24,7 @@ let package = Package(
         ]),
         .target(name: "RStore", dependencies: ["RHome", "RChat", .product(name: "GRDB", package: "GRDB.swift")]),
         .testTarget(name: "RHomeTests", dependencies: ["RHome"]),
-        .testTarget(name: "RChatTests", dependencies: ["RChat", "RHome"]),
+        .testTarget(name: "RChatTests", dependencies: ["RChat", "RHome", "RStore"]),
         .testTarget(name: "RToolsTests", dependencies: ["RTools", "RChat", "RHome"]),
         .testTarget(name: "RModelsTests", dependencies: ["RModels", "RChat", "RHome", "RTools", .product(name: "MLX", package: "mlx-swift")]),
         .testTarget(name: "RStoreTests", dependencies: ["RStore", "RChat"])

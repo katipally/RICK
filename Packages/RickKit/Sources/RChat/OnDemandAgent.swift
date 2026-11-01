@@ -74,13 +74,13 @@ final class WorkerToolBudget {
             throw SoftFailure("This task is being resumed. Read current app/page state before sending any input; do not replay stored actions.")
         }
         if let journal, let checkpointID {
-            try await journal.progress(id: checkpointID, "Starting \(operation). If interrupted, this call may have partially completed; observe before continuing.")
+            try await journal.beginTool(id: checkpointID, name: operation, outward: !observation, progress: "Starting \(operation). If interrupted, this call may have partially completed; observe before continuing.")
         }
     }
     func after(_ operation: String, observation: Bool) async throws {
         if observation { requiresObservation = false }
         if let journal, let checkpointID {
-            try await journal.progress(id: checkpointID, "\(operation) returned. Review live tool evidence and observe before repeating any input.")
+            try await journal.endTool(id: checkpointID, name: operation, progress: "\(operation) returned. Review live tool evidence and observe before repeating any input.")
         }
     }
 }
@@ -168,7 +168,7 @@ final class OnDemandAgentSession {
 
     func checkpoints() async throws -> String {
         guard let journal else { return "Task checkpoints are unavailable in this host." }
-        let rows = try await journal.list().map { "\($0.id) | \($0.status.rawValue) | \($0.goal.brief(120))" }.joined(separator: "\n")
+        let rows = try await journal.list().map { "\($0.id) | \($0.outcome?.rawValue ?? $0.status.rawValue) | \($0.goal.brief(120))" }.joined(separator: "\n")
         return rows.isEmpty ? "No saved delegated tasks." : rows
     }
 
@@ -250,7 +250,7 @@ final class OnDemandAgentSession {
             try Task.checkCancellation()
             return try result.get()
         }
-        if let checkpoint { try await journal?.finish(id: checkpoint.id, status: budget.verification?.satisfied == true ? .completed : .needsReview, report: report, verification: budget.verification) }
+        if let checkpoint { try await journal?.finish(id: checkpoint.id, outcome: budget.verification?.satisfied == true ? .completed : .needsReview, report: report, verification: budget.verification) }
         return (checkpoint.map { "Task checkpoint: \($0.id)\n" } ?? "") + report
         } catch {
             // A stream/tool failure can leave cancellation still unwinding. Seal
@@ -258,7 +258,7 @@ final class OnDemandAgentSession {
             quarantined = true
             stopComputer()
             if let checkpoint {
-                do { try await journal?.finish(id: checkpoint.id, status: error is CancellationError ? .cancelled : .needsReview, report: error.localizedDescription) }
+                do { try await journal?.finish(id: checkpoint.id, outcome: error is CancellationError ? .cancelled : .needsReview, report: error.localizedDescription) }
                 catch { RickLog.error("Could not persist delegated task status: \(error.localizedDescription)") }
             }
             if error is CancellationError { throw CancellationError() }

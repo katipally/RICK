@@ -4,8 +4,8 @@ import SwiftUI
 struct AgentTasksView: View {
     let journal: AgentTaskJournal
     let canResume: Bool
-    let onResume: (AgentTaskCheckpoint) -> Void
-    @State private var records: [AgentTaskCheckpoint] = []
+    let onResume: (TaskRecord) -> Void
+    @State private var records: [TaskRecord] = []
     @State private var error: String?
     @State private var expanded: Set<String> = []
     @Environment(\.rickContentHidden) private var hidden
@@ -43,7 +43,7 @@ struct AgentTasksView: View {
                 } label: {
                     VStack(alignment: .leading, spacing: RickSpacing.xxs) {
                         Text(record.goal).font(.rickRow).lineLimit(2)
-                        Text(label(record.status)).font(.rickCaption).foregroundStyle(record.status == .completed ? Color.rickSuccess : Color.rickTextSecondary)
+                        Text(label(record)).font(.rickCaption).foregroundStyle(record.status == .completed ? Color.rickSuccess : Color.rickTextSecondary)
                     }
                 }.rickCard()
             }
@@ -61,14 +61,16 @@ struct AgentTasksView: View {
             records = latest; error = nil
         } catch { self.error = "Could not load saved tasks: " + error.localizedDescription }
     }
-    private func label(_ status: AgentTaskCheckpoint.Status) -> String {
-        switch status {
-        case .running: "Running"
-        case .completed: "Completed with end-state evidence"
-        case .interrupted: "Interrupted — review before resuming"
-        case .needsReview: "Needs review — completion unconfirmed"
-        case .cancelled: "Stopped"
-        case .failed: "Failed"
+    private func label(_ record: TaskRecord) -> String {
+        switch (record.status, record.outcome) {
+        case (.completed, _): "Completed with end-state evidence"
+        case (_, .interrupted?): "Interrupted: review before resuming"
+        case (_, .needsReview?): "Needs review: completion unconfirmed"
+        case (.queued, _): "Restarted before acting: ready to rerun"
+        case (.running, _): "Running"
+        case (.cancelled, _): "Stopped"
+        case (.failed, _): "Failed"
+        default: "Waiting"
         }
     }
 }
