@@ -52,7 +52,7 @@ public final class ToolGate: Sendable {
 
     /// `ask` returns what to show the user, or nil when this call only reads. A tool that passes no `ask` is unclassified and gets the strictest prompt.
     /// `scope`, read after `ask`, limits what "always allow" covers.
-    func run(_ tool: String, _ action: String, _ detail: String = "",
+    nonisolated(nonsending) func run(_ tool: String, _ action: String, _ detail: String = "",
              ask: (() async throws -> Ask?)? = nil,
              scope: () -> String? = { nil },
              _ body: () async throws -> String) async throws -> String {
