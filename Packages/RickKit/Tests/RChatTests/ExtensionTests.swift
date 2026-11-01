@@ -107,7 +107,7 @@ for line in sys.stdin:
         if params['arguments'].get('hang'): time.sleep(60)
         if os.environ.get('RICK_MCP_STATE_FILE'):
             with open(os.environ['RICK_MCP_STATE_FILE'],'w') as f: json.dump(params['arguments'],f)
-        result = {'content':[{'type':'text','text':params['arguments'].get('value','empty')}], 'isError':params['arguments'].get('fail',False)}
+        result = {'content':[{'type':'text','text':params['arguments'].get('value','empty') * int(params['arguments'].get('repeat', 1))}], 'isError':params['arguments'].get('fail',False)}
     else: result = {}
     wire = json.dumps({'jsonrpc':'2.0','id':msg['id'],'result':result}) + '\n'
     sys.stdout.write(wire[:12]); sys.stdout.flush(); time.sleep(0.001)
@@ -129,6 +129,15 @@ private func stdioConfig(version: String = "2025-11-25") -> MCPServerConfig {
             await connection.close()
         } catch { await connection.close(); throw error }
     }
+}
+
+@Test func stdioMCPDeliversResponsesLargerThanTheChunkQueueWithoutStalling() async throws {
+    let connection = MCPConnection(config: stdioConfig(version: "2026-07-28"), timeout: .seconds(10), responseLimit: 4_194_304)
+    do {
+        let result = try await connection.callTool(name: "echo", arguments: .object(["value": .string(String(repeating: "x", count: 1000)), "repeat": .number(3000)]))
+        #expect(result["content"]?.array?.first?["text"]?.string?.utf8.count == 3_000_000)
+        await connection.close()
+    } catch { await connection.close(); throw error }
 }
 
 @Test func mcpTimeoutAndCancellationCloseTheChildWithoutReplay() async throws {

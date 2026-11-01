@@ -22,6 +22,7 @@ public actor MCPConnection {
     private var errorOutput: FileHandle?
     private var reader: Task<Void, Never>?
     private var buffer = Data()
+    private var scanned = 0
     private var pending: [String: CheckedContinuation<JSONValue, Error>] = [:]
     private var timers: [String: Task<Void, Never>] = [:]
     private var sessionID: String?
@@ -56,7 +57,7 @@ public actor MCPConnection {
                 if process.isRunning, pid > 0, pid != getpid() { kill(pid, SIGKILL) }
             }
         }
-        process = nil; buffer.removeAll()
+        process = nil; buffer.removeAll(); scanned = 0
         for timer in timers.values { timer.cancel() }; timers.removeAll()
         let outstanding = pending.values; pending.removeAll()
         for continuation in outstanding { continuation.resume(throwing: CancellationError()) }
@@ -124,7 +125,7 @@ public actor MCPConnection {
         // A helper can exit between readiness and write(). Treat EPIPE as a transport error,
         // never as SIGPIPE terminating the entire app.
         _ = fcntl(stdin.fileHandleForWriting.fileDescriptor, F_SETNOSIGPIPE, 1)
-        let (chunks, continuation) = AsyncStream<Data>.makeStream(bufferingPolicy: .bufferingOldest(32))
+        let (chunks, continuation) = AsyncStream<Data>.makeStream(bufferingPolicy: .bufferingOldest(responseLimit / 4096 + 32))
         reader = Task { [weak self] in
             for await data in chunks { await self?.receive(data) }
         }
@@ -153,8 +154,8 @@ public actor MCPConnection {
         guard !data.isEmpty else { childExited(); return }
         buffer.append(data)
         guard buffer.count <= responseLimit else { failAll("MCP output exceeded its response limit."); return }
-        while let newline = buffer.firstIndex(of: 10) {
-            let line = Data(buffer[..<newline]); buffer.removeSubrange(...newline)
+        while let newline = buffer[scanned...].firstIndex(of: 10) {
+            let line = Data(buffer[..<newline]); buffer.removeSubrange(...newline); scanned = 0
             if line.isEmpty { continue }
             do {
                 let message = try JSONDecoder().decode(JSONValue.self, from: line)
@@ -173,6 +174,7 @@ public actor MCPConnection {
                 catch { continuation.resume(throwing: error) }
             } catch { failAll("MCP stdout contained invalid JSON-RPC. Server logging must use stderr."); return }
         }
+        scanned = buffer.count
     }
 
     private func failAll(_ message: String) {
@@ -281,10 +283,11 @@ public actor MCPConnection {
         return result
     }
 
+    private static let reference = try! NSRegularExpression(pattern: #"\$\{([A-Za-z_][A-Za-z0-9_]*)\}"#)
+
     static func expand(_ value: String) throws -> String {
-        let regex = try NSRegularExpression(pattern: #"\$\{([A-Za-z_][A-Za-z0-9_]*)\}"#)
         var output = value
-        for match in regex.matches(in: value, range: NSRange(value.startIndex..., in: value)).reversed() {
+        for match in reference.matches(in: value, range: NSRange(value.startIndex..., in: value)).reversed() {
             guard let full = Range(match.range, in: value), let name = Range(match.range(at: 1), in: value),
                   let replacement = ProcessInfo.processInfo.environment[String(value[name])] else {
                 throw ChatError.invalidRequest("An MCP environment reference is not set in Rick's launch environment.")
