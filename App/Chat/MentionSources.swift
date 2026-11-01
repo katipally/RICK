@@ -1,5 +1,8 @@
+import AppKit
 import Foundation
 import Observation
+import RHome
+import RTools
 
 /// Apps in the usual folders. The names are read once and read again each time the panel opens.
 @MainActor @Observable
@@ -34,14 +37,31 @@ final class AppCatalog {
     }
 }
 
-/// Spotlight names that contain a query, under the home folder, best first. Cancelling the caller's task stops mdfind.
+/// File names that contain a query, under the home folder, best first. The file index answers once it has crawled;
+/// until then Spotlight does, and cancelling the caller's task stops mdfind.
 enum FileSearch {
+    nonisolated static let index = try? FileIndex.standard(database: RickHome.resolved().data.appendingPathComponent("file-index.sqlite"))
+
+    /// Starts the crawl and the FSEvents watcher, and follows volumes as they mount and unmount.
+    @MainActor static func startIndex() {
+        guard let index else { return }
+        Task { await index.start() }
+        for name in [NSWorkspace.didMountNotification, NSWorkspace.didUnmountNotification] {
+            NotificationCenter.default.addObserver(forName: name, object: nil, queue: nil) { _ in Task { await index.refreshRoots() } }
+        }
+    }
+
+
     /// Lines read from mdfind before it is stopped, so a one-letter query over a huge index stays cheap.
     nonisolated private static let scanCap = 10_000
-    nonisolated private static let junkFolders: Set<Substring> = ["node_modules", "Pods", "Carthage", "DerivedData", "build", "dist", "__pycache__", "site-packages", "venv"]
+    nonisolated private static let junkFolders = FileIndexRules.junkFolders
 
     /// Reads at most `scanCap` lines, O(scanCap * path length) with junk dropped on the way, then ranks the survivors in O(s log s), s <= scanCap.
     nonisolated static func find(_ query: String, limit: Int = 50) async -> [String] {
+        if let index, index.isReady {
+            let hits = index.search(query, limit: limit).map(\.path)
+            if !hits.isEmpty || !index.status.isCapped { return hits }
+        }
         let home = NSHomeDirectory()
         let escaped = query.replacing("\\", with: "\\\\").replacing("\"", with: "\\\"")
         let process = Process()
@@ -81,6 +101,6 @@ enum FileSearch {
 
     /// Skips hidden items, the Library folder, app bundles, which the Apps group already lists, and dependency and build folders.
     nonisolated static func isUserPath(_ path: String, home: String) -> Bool {
-        !path.dropFirst(home.count).split(separator: "/").contains { $0.hasPrefix(".") || $0 == "Library" || $0.hasSuffix(".app") || junkFolders.contains($0) }
+        !path.dropFirst(home.count).split(separator: "/").contains { $0.hasPrefix(".") || $0 == "Library" || $0.hasSuffix(".app") || junkFolders.contains(String($0)) }
     }
 }

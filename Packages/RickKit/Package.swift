@@ -13,7 +13,7 @@ let package = Package(
     targets: [
         .target(name: "RHome"),
         .target(name: "RChat", dependencies: ["RHome"]),
-        .target(name: "RTools", dependencies: ["RHome", "RChat"]),
+        .target(name: "RTools", dependencies: ["RHome", "RChat", .product(name: "GRDB", package: "GRDB.swift")]),
         .target(name: "RModels", dependencies: [
             "RHome", "RChat",
             .product(name: "MLXLLM", package: "mlx-swift-lm"),

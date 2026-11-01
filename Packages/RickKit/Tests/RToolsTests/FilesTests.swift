@@ -249,6 +249,27 @@ struct FilesTests {
         #expect(h.presenter.asked.isEmpty)
     }
 
+    @Test func searchUsesAReadyIndexForNamesAndAsksSpotlightOnlyForContent() async throws {
+        let h = Harness()
+        defer { h.cleanUp() }
+        _ = try make(h, "Documents/Resume 2019.pdf")
+        _ = try make(h, "Library/Caches/resume.pdf")
+        let root = FileIndex.canonical(h.home.path)
+        let dbFolder = FileManager.default.temporaryDirectory.appending(path: "files-index-\(UUID().uuidString)")
+        defer { try? FileManager.default.removeItem(at: dbFolder) }
+        let index = try FileIndex(database: dbFolder.appending(path: "i.sqlite"), rules: FileIndexRules(home: root, secretFolders: FilePaths.secretFolders), gate: .open, roots: { [root] })
+        let tool = FilesTool(gate: h.gate, paths: h.paths, process: h.process, workspace: h.workspace, index: index)
+        h.process.reply { _ in ProcessResult(output: "") }
+        _ = try await tool.call(arguments: .init(action: .search, query: "resume"))
+        #expect(h.process.specs.first?.arguments == [#"kMDItemFSName == "*resume*"cd"#], "not ready: Spotlight answers")
+        await index.crawl(root)
+        let before = h.process.specs.count
+        let found = try await tool.call(arguments: .init(action: .search, query: "resume pdf"))
+        #expect(found == root + "/Documents/Resume 2019.pdf" && h.process.specs.count == before)
+        #expect(try await tool.call(arguments: .init(action: .search, query: "zzqx")) == "No files found.")
+        #expect(h.process.specs.dropFirst(before).map(\.arguments) == [["zzqx"]], "only the content search runs")
+    }
+
     @Test func searchFallsBackToContentAndStripsQueryOperators() async throws {
         let h = Harness()
         defer { h.cleanUp() }

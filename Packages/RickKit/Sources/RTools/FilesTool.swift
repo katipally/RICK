@@ -108,6 +108,8 @@ public struct FilesTool: Tool {
     let paths: FilePaths
     let process: any ProcessRunning
     let workspace: any Workspacing
+    /// Answers name searches once it has crawled; until then, and for words inside documents, Spotlight does.
+    var index: FileIndex?
     static let writeLimit = 200_000
 
     public func call(arguments a: FilesArguments) async throws -> String {
@@ -245,15 +247,18 @@ public struct FilesTool: Tool {
             return result.output.split(separator: "\n").map(String.init)
         }
         // File names first (all words, any order); words inside documents only when no name matches.
-        var found = try await mdfind([words.map { "kMDItemFSName == \"*\($0)*\"cd" }.joined(separator: " && ")])
+        let ready = index.flatMap { $0.isReady ? $0 : nil }
+        let ranked = ready?.search(words.joined(separator: " "), under: scope?.path, limit: 400).map(\.path) ?? []
+        var found = ranked
+        if found.isEmpty, ready?.status.isCapped != false { found = try await mdfind([words.map { "kMDItemFSName == \"*\($0)*\"cd" }.joined(separator: " && ")]) }
         if found.isEmpty { found = try await mdfind(words) }
         let visible = found.filter { path in
             let relative = path.hasPrefix(paths.home.path + "/") ? String(path.dropFirst(paths.home.path.count + 1)) : path
             return !relative.hasPrefix("Library/") && !relative.split(separator: "/").contains { $0.hasPrefix(".") }
         }
-        // Newest first among the first 400 hits; at most one stat each.
-        let dated = visible.prefix(400).map { ($0, ((try? FileManager.default.attributesOfItem(atPath: $0))?[.modificationDate] as? Date) ?? .distantPast) }
-        let lines = dated.sorted { $0.1 > $1.1 }.map(\.0)
+        // Index hits stay best first. Spotlight's are newest first among the first 400 hits; at most one stat each.
+        let lines = ranked.isEmpty ? visible.prefix(400).map { ($0, ((try? FileManager.default.attributesOfItem(atPath: $0))?[.modificationDate] as? Date) ?? .distantPast) }
+            .sorted { $0.1 > $1.1 }.map(\.0) : Array(visible.prefix(400))
         return Page.lines(lines, offset: a.offset, size: 15, empty: "No files found.", limit: gate.window)
     }
 
