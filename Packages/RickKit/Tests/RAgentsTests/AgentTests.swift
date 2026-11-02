@@ -160,6 +160,29 @@ private let work = FileManager.default.temporaryDirectory
     #expect(hardAudit.entries.first?.decision == .refused)
 }
 
+@Test @MainActor func aClaudeCommandIsShownWholeOrRefusedNeverClippedAndAnyRequestPastTheLimitIsDeclinedUnasked() async throws {
+    func input(_ key: String, _ value: String) -> String { String(decoding: try! JSONEncoder().encode([key: value]), as: UTF8.self) }
+    let tail = "sudo rm -rf /"
+    let padded = ClaudeAdapter.approval(tool: "Bash", input: input("command", String(repeating: "echo hi; ", count: 700) + tail), toolUseID: "t")
+    #expect(padded.summary.hasSuffix(tail) && padded.refusal != nil)
+    let lines = (0..<31).map { "echo \($0)" }.joined(separator: "\n")
+    #expect(ClaudeAdapter.approval(tool: "Bash", input: input("command", lines), toolUseID: "t").refusal != nil)
+    let fine = ClaudeAdapter.approval(tool: "Bash", input: input("command", String(lines.split(separator: "\n").prefix(30).joined(separator: "\n"))), toolUseID: "t")
+    #expect(fine.refusal == nil && fine.summary.hasSuffix("echo 29"))
+    let path = "/tmp/" + String(repeating: "d", count: 500) + "/file.txt"
+    let edit = ClaudeAdapter.approval(tool: "Write", input: input("file_path", path), toolUseID: "t")
+    #expect(edit.summary.hasSuffix(path) && edit.refusal == nil)
+    let url = ClaudeAdapter.approval(tool: "WebFetch", input: input("url", "https://example.com/" + String(repeating: "q", count: 2500)), toolUseID: "t")
+    #expect(url.refusal != nil)
+
+    let cli = try FakeCLIs()
+    defer { cli.remove() }
+    let presenter = Answering(.allowOnce)
+    let (run, _, _, _) = claudeRun(cli, presenter: presenter)
+    let verdict = await run.approve(padded)
+    #expect(!verdict.allowed && verdict.message.contains("too long") && presenter.asked.isEmpty)
+}
+
 @Test @MainActor func codexApprovalsGoToTheApproverAndTheAnswerGoesBack() async throws {
     let cli = try FakeCLIs()
     defer { cli.remove() }

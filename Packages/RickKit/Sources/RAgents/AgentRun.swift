@@ -113,6 +113,7 @@ public actor AgentRun {
     public func approve(_ request: AgentApproval) async -> (allowed: Bool, message: String) { await decide(request) }
 
     private func decide(_ request: AgentApproval) async -> (allowed: Bool, message: String) {
+        if let refusal = request.refusal { return (false, refusal) }
         waiting += 1
         defer { waiting -= 1; idle = .zero }
         do {

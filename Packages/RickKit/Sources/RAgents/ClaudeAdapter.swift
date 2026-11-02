@@ -146,9 +146,9 @@ struct ClaudeParser {
         }
     }
 
-    static func summary(_ input: JSONValue?) -> String {
+    static func summary(_ input: JSONValue?, limit: Int = 300) -> String {
         let key = ["command", "file_path", "path", "pattern", "url", "query"].first { input?[$0]?.string != nil }
-        return String((key.flatMap { input?[$0]?.string } ?? input?.json ?? "").prefix(300))
+        return String((key.flatMap { input?[$0]?.string } ?? input?.json ?? "").prefix(limit))
     }
 }
 
@@ -203,16 +203,30 @@ final class ClaudeSession: AgentSession {
 }
 
 extension ClaudeAdapter {
+    /// The same limits as Rick's own shell tool: past them a person cannot really read what they are allowing.
+    static let reviewableCharacters = 2000, reviewableLines = 30
+
+    private static func unreviewable(_ text: String) -> String? {
+        text.count > reviewableCharacters || text.split(separator: "\n", omittingEmptySubsequences: false).count > reviewableLines
+            ? "That is too long for the user to review (max \(reviewableCharacters) characters, \(reviewableLines) lines), so it was declined. Split it up." : nil
+    }
+
     /// What Claude Code's permission prompt call means to the approver. A command becomes a `shell` ask, so the hardline list reads all of it.
+    /// The card shows the whole thing, and a request too long to review is refused instead of clipped, because the call that runs is the whole input.
     public static func approval(tool: String, input: String, toolUseID: String) -> AgentApproval {
         let parsed = JSONValue.parse(Data(input.utf8))
         let id = String(toolUseID.prefix(128))
         switch tool {
-        case "Bash": return AgentApproval(id: id, tool: "shell", action: "run", summary: "Claude Code wants to run: " + String((parsed?["command"]?.string ?? input).prefix(4000)), toolID: id)
-        case "Edit", "Write", "MultiEdit", "NotebookEdit": return AgentApproval(id: id, tool: "claude", action: "edit", summary: "Claude Code wants to change " + ClaudeParser.summary(parsed), toolID: id)
+        case "Bash":
+            let command = parsed?["command"]?.string ?? input
+            return AgentApproval(id: id, tool: "shell", action: "run", summary: "Claude Code wants to run: " + command, toolID: id, refusal: unreviewable(command))
+        case "Edit", "Write", "MultiEdit", "NotebookEdit":
+            let target = ClaudeParser.summary(parsed, limit: .max)
+            return AgentApproval(id: id, tool: "claude", action: "edit", summary: "Claude Code wants to change " + target, toolID: id, refusal: unreviewable(target))
         default:
             let name = String(tool.filter { $0.isLetter || $0.isNumber || $0 == "_" || $0 == "-" }.prefix(64))
-            return AgentApproval(id: id, tool: "claude", action: name.isEmpty ? "tool" : name, summary: "Claude Code wants to use \(name): " + ClaudeParser.summary(parsed), toolID: id)
+            let detail = ClaudeParser.summary(parsed, limit: .max)
+            return AgentApproval(id: id, tool: "claude", action: name.isEmpty ? "tool" : name, summary: "Claude Code wants to use \(name): " + detail, toolID: id, refusal: unreviewable(detail))
         }
     }
 }

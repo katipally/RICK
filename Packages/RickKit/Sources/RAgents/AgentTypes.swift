@@ -34,7 +34,11 @@ public struct AgentApproval: Sendable, Equatable {
     public var summary: String
     /// The agent's own id for the step this answer unlocks, so its audit trail closes when that step reports.
     public var toolID: String?
-    public init(id: String, tool: String, action: String, summary: String, toolID: String? = nil) { self.id = id; self.tool = tool; self.action = action; self.summary = summary; self.toolID = toolID }
+    /// Set when the request cannot be shown whole, so it is declined with this reason instead of asked.
+    public var refusal: String?
+    public init(id: String, tool: String, action: String, summary: String, toolID: String? = nil, refusal: String? = nil) {
+        self.id = id; self.tool = tool; self.action = action; self.summary = summary; self.toolID = toolID; self.refusal = refusal
+    }
 }
 
 public enum AgentEnd: Sendable, Equatable {
