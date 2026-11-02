@@ -43,6 +43,9 @@ struct MacView: View {
             .navigationBarTitleDisplayMode(.inline)
             .toolbar { ToolbarItem(placement: .confirmationAction) { Button("Done") { dismiss() } } }
             .fullScreenCover(isPresented: $showScreen) { ScreenView(model: model) }
+            #if DEBUG
+            .onAppear { showScreen = ProcessInfo.processInfo.environment["RICK_OPEN"] == "screen" }
+            #endif
             .confirmationDialog("Forget this Mac?", isPresented: $confirmForget, titleVisibility: .visible) {
                 Button("Forget", role: .destructive) { model.forget(); dismiss() }
             }

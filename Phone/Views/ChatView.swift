@@ -54,6 +54,12 @@ struct ChatView: View {
             .sheet(isPresented: $showTasks) { TasksView(model: model) { scrollTo = $0 } }
             .sheet(isPresented: $showMac) { MacView(model: model) }
             .overlay(alignment: .top) { Toast(text: Bindable(model).notice) }
+            #if DEBUG
+            .onAppear {
+                let open = ProcessInfo.processInfo.environment["RICK_OPEN"]
+                showTasks = open == "tasks"; showMac = open == "mac" || open == "screen"
+            }
+            #endif
         }
     }
 }
