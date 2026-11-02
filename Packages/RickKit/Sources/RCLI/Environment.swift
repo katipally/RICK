@@ -1,0 +1,122 @@
+import Darwin
+import Foundation
+import RHome
+
+/// Exit codes of the `rick` command. 130 follows a clean stop after Ctrl-C.
+public enum Exit: Int32, Sendable {
+    case completed = 0, failed = 1, usage = 2, engineDown = 3, denied = 4, needsApproval = 5, budget = 6, stopped = 7, modelUnavailable = 8, timeout = 9
+    case interrupted = 130
+}
+
+/// Everything the CLI touches outside its own logic: streams, terminal, the app, signals. Tests replace the pieces they need.
+public struct CLIEnvironment: Sendable {
+    public var home: RickHome
+    public var out: @Sendable (String) -> Void
+    public var err: @Sendable (String) -> Void
+    /// One line of input, or nil at end of input. Returns early when the calling task is cancelled.
+    public var readLine: @Sendable () async -> String?
+    /// Stdin is a person at a terminal, so approvals can be asked there.
+    public var interactive: Bool
+    /// Columns of the terminal, or nil when output is piped.
+    public var width: Int?
+    public var color: Bool
+    /// `cli:ttys004`, or `cli` without a terminal. Becomes the origin of every task this process starts.
+    public var surface: String
+    public var launchApp: @Sendable () async -> Bool
+    public var appRunning: @Sendable () -> Bool
+    /// One element per Ctrl-C.
+    public var interrupts: AsyncStream<Void>
+    /// Fixed socket path for tests; otherwise read from the home's endpoint file.
+    public var socketPath: String?
+    public var launchWait: Duration = .seconds(5)
+
+    public init(home: RickHome, out: @escaping @Sendable (String) -> Void, err: @escaping @Sendable (String) -> Void, readLine: @escaping @Sendable () async -> String?,
+                interactive: Bool, width: Int?, color: Bool, surface: String, launchApp: @escaping @Sendable () async -> Bool, appRunning: @escaping @Sendable () -> Bool,
+                interrupts: AsyncStream<Void>, socketPath: String? = nil) {
+        self.home = home; self.out = out; self.err = err; self.readLine = readLine; self.interactive = interactive; self.width = width; self.color = color
+        self.surface = surface; self.launchApp = launchApp; self.appRunning = appRunning; self.interrupts = interrupts; self.socketPath = socketPath
+    }
+
+    /// The real process: stdout, stderr, stdin, Ctrl-C and `open -gb com.rick.app`.
+    public static func live(environment: [String: String] = ProcessInfo.processInfo.environment) -> CLIEnvironment {
+        let tty = isatty(1) == 1
+        var size = winsize()
+        let columns = tty && ioctl(1, TIOCGWINSZ, &size) == 0 && size.ws_col > 0 ? Int(size.ws_col) : nil
+        let terminal = isatty(0) == 1 ? ttyname(0).map { String(cString: $0).replacingOccurrences(of: "/dev/", with: "") } : nil
+        return CLIEnvironment(
+            home: .resolved(environment: environment),
+            out: { FileHandle.standardOutput.write(Data($0.utf8)) },
+            err: { FileHandle.standardError.write(Data($0.utf8)) },
+            readLine: { await Self.stdinLine() },
+            interactive: isatty(0) == 1 && isatty(2) == 1,
+            width: columns,
+            color: tty && environment["NO_COLOR"] == nil && environment["TERM"] != "dumb",
+            surface: terminal.map { "cli:" + $0 } ?? "cli",
+            launchApp: { await Self.openApp() },
+            appRunning: { !Self.pids().isEmpty },
+            interrupts: Self.sigint())
+    }
+
+    private static func stdinLine() async -> String? {
+        var bytes: [UInt8] = []
+        while !Task.isCancelled {
+            var ready = pollfd(fd: 0, events: Int16(POLLIN), revents: 0)
+            guard poll(&ready, 1, 0) != 0 else { try? await Task.sleep(for: .milliseconds(40)); continue }
+            var byte: UInt8 = 0
+            guard read(0, &byte, 1) == 1 else { return bytes.isEmpty ? nil : String(decoding: bytes, as: UTF8.self) }
+            if byte == 0x0A { return String(decoding: bytes, as: UTF8.self) }
+            bytes.append(byte)
+        }
+        return nil
+    }
+
+    private static func openApp() async -> Bool {
+        await withCheckedContinuation { continuation in
+            let process = Process()
+            process.executableURL = URL(fileURLWithPath: "/usr/bin/open")
+            process.arguments = ["-gb", "com.rick.app"]
+            process.terminationHandler = { continuation.resume(returning: $0.terminationStatus == 0) }
+            do { try process.run() } catch { continuation.resume(returning: false) }
+        }
+    }
+
+    private static func pids() -> [Int32] {
+        let process = Process(), pipe = Pipe()
+        process.executableURL = URL(fileURLWithPath: "/usr/bin/pgrep")
+        process.arguments = ["-f", "Rick.app/Contents/MacOS/Rick"]
+        process.standardOutput = pipe
+        guard (try? process.run()) != nil else { return [] }
+        let data = pipe.fileHandleForReading.readDataToEndOfFile()
+        return String(decoding: data, as: UTF8.self).split(separator: "\n").compactMap { Int32($0) }
+    }
+
+    private static func sigint() -> AsyncStream<Void> {
+        AsyncStream { continuation in
+            signal(SIGINT, SIG_IGN)
+            let source = DispatchSource.makeSignalSource(signal: SIGINT, queue: .global())
+            source.setEventHandler { continuation.yield() }
+            continuation.onTermination = { _ in source.cancel() }
+            source.resume()
+        }
+    }
+}
+
+enum Layout {
+    /// Left-aligned columns. Every column but the last is as wide as its widest cell. On a narrow terminal the middle columns drop, right to left,
+    /// until the last has room, and the last is cut with an ellipsis. Piped output keeps everything.
+    static func table(_ header: [String], _ rows: [[String]], width: Int?) -> String {
+        let all = [header] + rows.map { $0.map { String($0.prefix { !$0.isNewline }) } }
+        var lead = Array(0..<header.count - 1)
+        func used() -> Int { lead.reduce(0) { total, column in total + (all.map { $0[column].count }.max() ?? 0) + 2 } }
+        if let width { while lead.count > 1, used() + 10 > width { lead.removeLast() } }
+        let widths = lead.map { column in all.map { $0[column].count }.max() ?? 0 }
+        return all.map { row in
+            let head = zip(lead, widths).map { row[$0].padding(toLength: $1, withPad: " ", startingAt: 0) + "  " }.joined()
+            var tail = row[header.count - 1]
+            if let width, tail.count > max(width - used(), 10) { tail = String(tail.prefix(max(width - used(), 10) - 1)) + "…" }
+            return head + tail
+        }.joined(separator: "\n") + "\n"
+    }
+
+    static func paint(_ text: String, _ code: String, _ on: Bool) -> String { on ? "\u{1B}[\(code)m\(text)\u{1B}[0m" : text }
+}

@@ -3,7 +3,7 @@ import PackageDescription
 let package = Package(
     name: "RickKit",
     platforms: [.macOS("27.0")],
-    products: [.library(name: "RHome", targets: ["RHome"]), .library(name: "RChat", targets: ["RChat"]), .library(name: "RStore", targets: ["RStore"]), .library(name: "RTools", targets: ["RTools"]), .library(name: "RModels", targets: ["RModels"])],
+    products: [.library(name: "RHome", targets: ["RHome"]), .library(name: "RChat", targets: ["RChat"]), .library(name: "RStore", targets: ["RStore"]), .library(name: "RTools", targets: ["RTools"]), .library(name: "RModels", targets: ["RModels"]), .library(name: "REngine", targets: ["REngine"]), .library(name: "RCLI", targets: ["RCLI"])],
     dependencies: [
         .package(url: "https://github.com/groue/GRDB.swift.git", from: "7.0.0"),
         .package(path: "../../Vendor/mlx-swift-lm"),
@@ -23,10 +23,13 @@ let package = Package(
             .product(name: "Tokenizers", package: "swift-transformers")
         ]),
         .target(name: "RStore", dependencies: ["RHome", "RChat", .product(name: "GRDB", package: "GRDB.swift")]),
+        .target(name: "REngine", dependencies: ["RHome", "RChat", "RStore", "RTools"]),
+        .target(name: "RCLI", dependencies: ["REngine", "RHome", "RChat"]),
         .testTarget(name: "RHomeTests", dependencies: ["RHome"]),
         .testTarget(name: "RChatTests", dependencies: ["RChat", "RHome", "RStore"]),
         .testTarget(name: "RToolsTests", dependencies: ["RTools", "RChat", "RHome"]),
         .testTarget(name: "RModelsTests", dependencies: ["RModels", "RChat", "RHome", "RTools", .product(name: "MLX", package: "mlx-swift")]),
-        .testTarget(name: "RStoreTests", dependencies: ["RStore", "RChat"])
+        .testTarget(name: "RStoreTests", dependencies: ["RStore", "RChat"]),
+        .testTarget(name: "REngineTests", dependencies: ["REngine", "RCLI", "RChat", "RHome", "RStore", "RTools"])
     ]
 )

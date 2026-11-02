@@ -40,8 +40,8 @@ public actor TurnRecorder {
     }
 
     /// Nil when the task cannot be created. The chat then runs without one, since nothing can be restarted or repeated.
-    public static func begin(goal: String, store: any TaskStoring, interval: Duration = .seconds(1), flushBytes: Int = 4096, snapshotEvery: Int = 100) async -> TurnRecorder? {
-        let record = TaskRecord(origin: TaskRecord.chatOrigin, goal: String((goal.allSatisfy(\.isWhitespace) ? "Message with attachments" : goal).prefix(6000)))
+    public static func begin(goal: String, origin: String = TaskRecord.chatOrigin, store: any TaskStoring, interval: Duration = .seconds(1), flushBytes: Int = 4096, snapshotEvery: Int = 100) async -> TurnRecorder? {
+        let record = TaskRecord(origin: origin, goal: String((goal.allSatisfy(\.isWhitespace) ? "Message with attachments" : goal).prefix(6000)))
         do {
             _ = try await store.create(record, events: [.taskCreated(goal: record.goal, origin: record.origin), .taskStatus(status: .running, reason: nil), .turnStarted(attempt: 1)])
         } catch {
@@ -49,6 +49,11 @@ public actor TurnRecorder {
             return nil
         }
         return TurnRecorder(taskID: record.id, store: store, interval: interval, flushBytes: flushBytes, snapshotEvery: snapshotEvery)
+    }
+
+    /// Records a rerun into a task the journal already moved back to `running`.
+    public static func attach(to taskID: TaskID, store: any TaskStoring, interval: Duration = .seconds(1), flushBytes: Int = 4096, snapshotEvery: Int = 100) -> TurnRecorder {
+        TurnRecorder(taskID: taskID, store: store, interval: interval, flushBytes: flushBytes, snapshotEvery: snapshotEvery)
     }
 
     /// Takes the events the chat folds into its reply. Lifecycle events are written by `begin` and `finish`, not here.

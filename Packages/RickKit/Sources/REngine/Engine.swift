@@ -1,0 +1,255 @@
+import Foundation
+import FoundationModels
+import RChat
+import RHome
+import RStore
+
+/// One turn ready to run: the model, what it is asked, and what to release afterwards.
+public struct PreparedTurn: Sendable {
+    public var model: any ChatModel
+    public var request: ModelRequest
+    public var cleanup: @Sendable () async -> Void
+    public init(model: any ChatModel, request: ModelRequest, cleanup: @escaping @Sendable () async -> Void = {}) { self.model = model; self.request = request; self.cleanup = cleanup }
+}
+
+public struct TurnJob: Sendable {
+    public let taskID: TaskID
+    public let prompt: String
+    public let history: [NeutralMessage]
+    /// Ends this task from inside, for a tool that must stop the turn.
+    public let stop: @Sendable () -> Void
+}
+
+/// Everything the engine needs from the app around it. The app supplies live pieces and tests supply fakes; the optional ones default to a refusal.
+public struct EngineHost: Sendable {
+    public var store: TaskStore
+    public var approver: Approver
+    public var audit: AuditStore
+    public var skills: SkillLibrary
+    public var prepare: @Sendable (TurnJob) async throws -> PreparedTurn
+    public var tools: @Sendable (TaskID?) async -> [any Tool] = { _ in [] }
+    public var undo: @Sendable (String) async throws -> String = { _ in throw EngineError(.unsupported, "Undo is not available here.") }
+    public var installSkill: (@Sendable (URL) async throws -> String)?
+    public var removeSkill: (@Sendable (String) async throws -> Void)?
+    public var doctor: @Sendable () async -> [DoctorCheck] = { [] }
+    public var login: @Sendable (LoginAction) async -> String = { _ in "Start at login is not available in this build." }
+    public var quit: @Sendable () -> Void = {}
+    public var version = "dev"
+    public var peers = "unrestricted"
+
+    public init(store: TaskStore, approver: Approver, audit: AuditStore, skills: SkillLibrary, prepare: @escaping @Sendable (TurnJob) async throws -> PreparedTurn) {
+        self.store = store; self.approver = approver; self.audit = audit; self.skills = skills; self.prepare = prepare
+    }
+}
+
+/// Runs tasks without a window: the headless runner behind the Notch, the CLI and later the phone. It owns no state beyond the live runs;
+/// tasks, events and approvals live in the store and the approver, so any surface sees the same thing.
+public actor Engine: EngineBackend {
+    /// Marks a failure that came from the model being unreachable, so a client can tell it from a failed task.
+    public static let modelUnavailablePrefix = "Model unavailable: "
+    private let host: EngineHost
+    private let journal: AgentTaskJournal
+    private let startedAt = Date.now
+    private var runs: [TaskID: Task<Void, Never>] = [:]
+    private var shuttingDown = false
+
+    public init(host: EngineHost) { self.host = host; journal = AgentTaskJournal(store: host.store) }
+
+    public func info() async -> EngineInfo {
+        EngineInfo(pid: ProcessInfo.processInfo.processIdentifier, version: host.version, startedAt: startedAt, running: runs.count, peers: host.peers)
+    }
+
+    public func subscribe(task: TaskID?, since: UInt64) async throws -> EventSubscription {
+        guard let task else { return try await host.store.subscribe(since: since) }
+        guard try await host.store.task(task) != nil else { throw EngineError(.notFound, "No task \(task).") }
+        return try await host.store.subscribe(task, since: since)
+    }
+
+    /// Leaves running tasks `running` in the store, so the next launch applies the restart policy and they resume.
+    public func shutdown() async {
+        shuttingDown = true
+        let live = Array(runs.values)
+        live.forEach { $0.cancel() }
+        for run in live { await run.value }
+    }
+
+    /// Reruns every task the restart policy queued. Run once at launch, after `recoverInterrupted`. Chat turns and sub-agents are skipped:
+    /// their conversation lives elsewhere, so a headless rerun would answer nobody.
+    public func resumeQueued() async {
+        do {
+            for record in try await host.store.queued() where record.parentID == nil && record.origin != TaskRecord.chatOrigin && record.origin != "subagent" && runs[record.id] == nil {
+                do { _ = try await restart(record.id, surface: record.origin, unattended: false) }
+                catch { RickLog.error("Could not rerun queued task \(record.id): \(error.localizedDescription)") }
+            }
+        } catch { RickLog.error("Could not read queued tasks: \(error.localizedDescription)") }
+    }
+
+    public func perform(_ op: Op) async throws -> Payload {
+        switch op {
+        case .run(let goal, let options):
+            let text = goal.trimmingCharacters(in: .whitespacesAndNewlines)
+            guard !text.isEmpty, text.count <= 6000 else { throw EngineError(.usage, "Give a task of 1 to 6,000 characters.") }
+            guard let recorder = await TurnRecorder.begin(goal: text, origin: Self.surface(options.surface), store: host.store) else { throw EngineError(.unavailable, "Rick could not create the task. Check free disk space.") }
+            let history = options.history.suffix(40).map { $0.role == .user ? NeutralMessage.user($0.text) : .assistant($0.text) }
+            return .task(try await launch(recorder, prompt: text, history: history, unattended: options.unattended))
+        case .resume(let id, let surface):
+            return .task(try await restart(id, surface: Self.surface(surface), unattended: false))
+        case .stop(let id):
+            guard let run = runs[id] else { throw EngineError(.notFound, "Task \(id) is not running.") }
+            run.cancel()
+            return .none
+        case .subscribe:
+            throw EngineError(.internalError, "Subscriptions stream; they are not performed.")
+        case .approve(let id, let decision, let surface):
+            return .answered(accepted: await host.approver.answer(id, decision, by: Surface(rawValue: Self.surface(surface))) == .accepted)
+        case .approvals:
+            return .approvals(await host.approver.pending.map { PendingInfo(id: $0.id, taskID: $0.request.taskID, tool: $0.request.tool, action: $0.request.action, summary: $0.request.summary, risk: $0.request.risk, expiresAt: $0.expiresAt) })
+        case .tasks(let limit):
+            return .tasks(try await host.store.recent(limit: min(max(limit, 1), 500), excluding: TaskRecord.chatOrigin).filter { $0.parentID == nil })
+        case .task(let id):
+            guard let record = try await host.store.task(id) else { throw EngineError(.notFound, "No task \(id).") }
+            return .task(record)
+        case .audit(let limit):
+            return .audit(try await host.audit.recent(limit: min(max(limit, 1), 500)).map { AuditRow(seq: $0.seq, entry: $0.entry) })
+        case .undo(let id):
+            return .text(try await host.undo(id))
+        case .tools:
+            return .named(await host.tools(nil).map { NamedInfo(name: $0.name, detail: $0.description) }.sorted { $0.name < $1.name })
+        case .toolCall(let name, let json, let surface):
+            return try await launchTool(name, json, surface: Self.surface(surface))
+        case .skills:
+            return .named(try await host.skills.list().map { NamedInfo(name: $0.name, detail: $0.description) })
+        case .skillShow(let name):
+            return .text(try await host.skills.read(name: name))
+        case .skillInstall(let path):
+            if let install = host.installSkill { return .text(try await install(URL(fileURLWithPath: path))) }
+            return .text(try await host.skills.install(from: URL(fileURLWithPath: path)).name)
+        case .skillRemove(let name):
+            if let remove = host.removeSkill { try await remove(name) } else { try await host.skills.remove(name: name) }
+            return .none
+        case .doctor:
+            let own = await info()
+            return .doctor([DoctorCheck("engine", .ok, "pid \(own.pid), \(own.running) running"), DoctorCheck("clients", own.peers.hasPrefix("unsigned") ? .warn : .ok, own.peers)] + (await host.doctor()))
+        case .login(let action):
+            return .text(await host.login(action))
+        case .quit:
+            Task { try? await Task.sleep(for: .milliseconds(150)); host.quit() }
+            return .none
+        }
+    }
+
+    /// Keeps `kind:name` shaped, short and printable, since it lands in the task's origin and in the audit trail.
+    private static func surface(_ text: String) -> String {
+        let clean = String(text.unicodeScalars.filter { $0.isASCII && !$0.properties.isWhitespace && $0.value >= 0x20 }.prefix(64).map(Character.init))
+        return clean.isEmpty ? "cli" : clean
+    }
+
+    private func restart(_ id: TaskID, surface: String, unattended: Bool) async throws -> TaskRecord {
+        guard let record = try await host.store.task(id) else { throw EngineError(.notFound, "No task \(id).") }
+        guard record.parentID == nil, record.origin != "subagent" else { throw EngineError(.unsupported, "A sub-agent task runs only inside its parent.") }
+        guard runs[id] == nil, record.status != .running, record.status != .completed else { throw EngineError(.usage, "Task \(id) is already \(record.status == .completed ? "completed" : "running").") }
+        let prompt = await Self.resumePrompt(record, events: (try? await host.store.events(of: id, limit: 1000).events) ?? [])
+        let resumed: TaskRecord
+        do { resumed = try await journal.start(goal: "", resuming: id) } catch { throw EngineError(.usage, error.localizedDescription) }
+        return try await launch(TurnRecorder.attach(to: id, store: host.store), prompt: prompt, history: [], unattended: unattended, record: resumed)
+    }
+
+    /// The task's own goal, then what already ran, so the model verifies instead of repeating an action that happened.
+    static func resumePrompt(_ record: TaskRecord, events: [EventEnvelope]) async -> String {
+        var done: [String] = [], open: [String: String] = [:]
+        for envelope in events {
+            switch envelope.event {
+            case .toolStarted(let name, _, let id, _): open[id ?? name] = name
+            case .toolFinished(let name, let id, let status, _, _):
+                open[id ?? name] = nil
+                if status != .failed, status != .denied { done.append(name) }
+            default: break
+            }
+        }
+        var text = record.goal + "\n\n[Resuming this task. \(record.progress)]"
+        if !done.isEmpty { text += "\nAlready done, do not repeat: " + done.suffix(20).joined(separator: ", ") + "." }
+        if !open.isEmpty { text += "\nWas in progress when it stopped, verify before repeating: " + open.values.sorted().joined(separator: ", ") + "." }
+        return text
+    }
+
+    private func launch(_ recorder: TurnRecorder, prompt: String, history: [NeutralMessage], unattended: Bool, record known: TaskRecord? = nil) async throws -> TaskRecord {
+        let id = recorder.taskID
+        let stored = try await host.store.task(id)
+        guard let record = known ?? stored else { throw EngineError(.internalError, "The task disappeared.") }
+        let denier = unattended ? denyApprovals(of: id, since: record.lastSeq) : nil
+        runs[id] = Task { [self] in
+            let job = TurnJob(taskID: id, prompt: prompt, history: history, stop: { Task { await self.cancel(id) } })
+            await execute(job, recorder: recorder)
+            denier?.cancel()
+            finished(id)
+        }
+        return record
+    }
+
+    private func cancel(_ id: TaskID) { runs[id]?.cancel() }
+    private func finished(_ id: TaskID) { runs[id] = nil }
+
+    /// An unattended task never waits on a person: whatever it asks that is not already allowed is denied.
+    private func denyApprovals(of id: TaskID, since: UInt64) -> Task<Void, Never> {
+        Task { [host] in
+            guard let subscription = try? await host.store.subscribe(id, since: since) else { return }
+            for await envelope in subscription.events {
+                if case .approvalRequested(let approval, _, _, _, _, _) = envelope.event { await host.approver.answer(approval, .deny, by: .policy) }
+            }
+        }
+    }
+
+    private func execute(_ job: TurnJob, recorder: TurnRecorder) async {
+        var failure: String?, cutOff = false, chat: ChatEngine?, prepared: PreparedTurn?
+        do {
+            let ready = try await host.prepare(job)
+            prepared = ready
+            let running = ChatEngine(model: ready.model)
+            chat = running
+            for await event in running.run(ready.request) {
+                switch event {
+                case .textSnapshot, .thinkingSnapshot, .toolStarted, .toolFinished, .steered, .childStarted, .childEnded: await recorder.record(event)
+                case .failed(let message): failure = message
+                case .cutOff: cutOff = true
+                default: break
+                }
+            }
+        } catch is CancellationError {
+        } catch let error as ChatError {
+            if case .unavailable = error { failure = Self.modelUnavailablePrefix + error.localizedDescription } else { failure = error.localizedDescription }
+        } catch { failure = error.localizedDescription }
+        if let chat, !(await chat.stop(timeout: .seconds(5))) { RickLog.error("The model was still running 5 seconds after task \(job.taskID) ended; continuing without it.") }
+        await prepared?.cleanup()
+        guard !shuttingDown else { return }
+        let stopped = Task.isCancelled
+        if stopped, let chat { for event in [RickEvent.textSnapshot(text: chat.latestText), .thinkingSnapshot(text: chat.latestThinking)] { await recorder.record(event) } }
+        if !stopped, failure == nil, chat?.latestText.isEmpty ?? true { failure = "The model returned no answer. Try again." }
+        await recorder.finish(stopped ? .stopped : failure.map(ReplyEnd.failed) ?? (cutOff ? .cutOff : .complete))
+    }
+
+    private func launchTool(_ name: String, _ json: String, surface: String) async throws -> Payload {
+        guard await host.tools(nil).contains(where: { $0.name == name }) else { throw EngineError(.notFound, "No tool named \(name). List them with: rick tools") }
+        guard let recorder = await TurnRecorder.begin(goal: "tool \(name)", origin: surface, store: host.store) else { throw EngineError(.unavailable, "Rick could not create the task. Check free disk space.") }
+        let id = recorder.taskID
+        guard let record = try await host.store.task(id) else { throw EngineError(.internalError, "The task disappeared.") }
+        runs[id] = Task { [self, host] in
+            let clock = ContinuousClock.now
+            await recorder.record(.toolStarted(name: name, id: "call", argument: json))
+            var end = ReplyEnd.complete, result = ""
+            do {
+                guard let tool = await host.tools(id).first(where: { $0.name == name }) else { throw EngineError(.notFound, "No tool named \(name).") }
+                result = try await Self.call(tool, json)
+            } catch is CancellationError { end = .stopped } catch { end = .failed(error.localizedDescription) }
+            let ms = Int((ContinuousClock.now - clock) / .milliseconds(1))
+            await recorder.record(.toolFinished(name: name, id: "call", status: end == .complete ? .done : .failed, result: String(result.prefix(4000)), ms: ms))
+            if end == .complete { await recorder.record(.textSnapshot(text: result)) }
+            if !shuttingDown { await recorder.finish(end) }
+            finished(id)
+        }
+        return .task(record)
+    }
+
+    private static func call<T: Tool>(_ tool: T, _ json: String) async throws -> String {
+        String(describing: try await tool.call(arguments: T.Arguments(GeneratedContent(json: json))))
+    }
+}

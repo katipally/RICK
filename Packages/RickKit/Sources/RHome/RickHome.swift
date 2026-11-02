@@ -32,6 +32,8 @@ public struct RickHome: Sendable, Equatable {
     public var browser: URL { root.appendingPathComponent("browser", isDirectory: true) }
     /// Prior state of Rick's changes, kept so `rick undo` can reverse them.
     public var undo: URL { root.appendingPathComponent("undo", isDirectory: true) }
+    /// The engine socket and its endpoint file. Owner-only.
+    public var run: URL { root.appendingPathComponent("run", isDirectory: true) }
     public var logFile: URL { logs.appendingPathComponent("rick.log") }
     public var database: URL { data.appendingPathComponent(Self.databaseName) }
 

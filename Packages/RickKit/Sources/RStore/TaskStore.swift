@@ -110,6 +110,11 @@ public actor TaskStore: TaskStoring {
         }
     }
 
+    /// Tasks waiting to run again after a restart, oldest first. Scans the retained tasks, which retention bounds.
+    public func queued() throws -> [TaskRecord] {
+        try writer.read { db in try Row.fetchAll(db, sql: "SELECT * FROM tasks WHERE status = 'queued' ORDER BY created_at, id").compactMap { try? Self.record($0) } }
+    }
+
     /// O(k log n) for k running tasks, via the partial index `tasks_running`. A running row that cannot be read is failed as interrupted.
     public func recoverInterrupted() throws {
         let sent = try writer.write { db -> [EventEnvelope] in

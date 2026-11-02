@@ -1,0 +1,118 @@
+import Foundation
+import RChat
+
+/// What the engine and its clients say to each other: one JSON `Frame` per line. A client starts with `hello` and waits for `helloAck`.
+/// Requests carry a client-chosen `id`; replies and stream frames echo it, so one connection can run several at once.
+public enum Wire {
+    public static let proto = 1
+    /// Longest line either side accepts. Longer input closes the connection.
+    public static let maxLine = 1 << 20
+}
+
+public struct Turn: Codable, Sendable, Equatable {
+    public enum Role: String, Codable, Sendable { case user, assistant }
+    public var role: Role
+    public var text: String
+    public init(role: Role, text: String) { self.role = role; self.text = text }
+}
+
+public struct RunOptions: Codable, Sendable, Equatable {
+    /// Where the task came from, for example `cli:ttys004`. Becomes the task's origin.
+    public var surface: String
+    /// Earlier turns of an interactive chat. The client holds them; the engine keeps no conversation.
+    public var history: [Turn]
+    /// Any approval not already granted is denied instead of asked.
+    public var unattended: Bool
+    public init(surface: String, history: [Turn] = [], unattended: Bool = false) { self.surface = surface; self.history = history; self.unattended = unattended }
+}
+
+public enum LoginAction: String, Codable, Sendable { case enable, disable, status }
+
+/// Every command a client can send. A new case must be handled by the server's exhaustive switch.
+public enum Op: Codable, Sendable, Equatable {
+    case run(goal: String, options: RunOptions)
+    case resume(task: TaskID, surface: String)
+    case stop(task: TaskID)
+    case subscribe(task: TaskID?, since: UInt64)
+    case approve(id: String, decision: ApprovalDecision, surface: String)
+    case approvals
+    case tasks(limit: Int)
+    case task(id: TaskID)
+    case audit(limit: Int)
+    case undo(id: String)
+    case tools
+    case toolCall(name: String, json: String, surface: String)
+    case skills
+    case skillShow(name: String)
+    case skillInstall(path: String)
+    case skillRemove(name: String)
+    case doctor
+    case login(LoginAction)
+    case quit
+}
+
+public struct PendingInfo: Codable, Sendable, Equatable {
+    public var id: String, taskID: TaskID?, tool: String, action: String, summary: String, risk: Risk, expiresAt: Date
+    public init(id: String, taskID: TaskID?, tool: String, action: String, summary: String, risk: Risk, expiresAt: Date) {
+        self.id = id; self.taskID = taskID; self.tool = tool; self.action = action; self.summary = summary; self.risk = risk; self.expiresAt = expiresAt
+    }
+}
+
+public struct AuditRow: Codable, Sendable, Equatable {
+    public var seq: Int64
+    public var entry: AuditEntry
+    public init(seq: Int64, entry: AuditEntry) { self.seq = seq; self.entry = entry }
+}
+
+public struct NamedInfo: Codable, Sendable, Equatable {
+    public var name: String, detail: String
+    public init(name: String, detail: String) { self.name = name; self.detail = detail }
+}
+
+public struct DoctorCheck: Codable, Sendable, Equatable {
+    public enum Level: String, Codable, Sendable { case ok, warn, fail }
+    public var name: String, level: Level, detail: String
+    public init(_ name: String, _ level: Level, _ detail: String) { self.name = name; self.level = level; self.detail = detail }
+}
+
+public struct EngineInfo: Codable, Sendable, Equatable {
+    public var pid: Int32, version: String, startedAt: Date, running: Int
+    /// How clients are vetted, for example `team ABCDE12345` or `unsigned build: every client is refused`.
+    public var peers: String
+    public init(pid: Int32, version: String, startedAt: Date, running: Int, peers: String) {
+        self.pid = pid; self.version = version; self.startedAt = startedAt; self.running = running; self.peers = peers
+    }
+}
+
+public enum Payload: Codable, Sendable, Equatable {
+    case none
+    case task(TaskRecord)
+    case tasks([TaskRecord])
+    /// `truncated`: events before the oldest retained one were pruned, so reload the task before following the tail.
+    case subscribed(truncated: Bool)
+    case approvals([PendingInfo])
+    /// False means another surface answered first.
+    case answered(accepted: Bool)
+    case audit([AuditRow])
+    case text(String)
+    case named([NamedInfo])
+    case doctor([DoctorCheck])
+}
+
+public enum ErrorCode: String, Codable, Sendable { case usage, notFound, unavailable, unsupported, internalError }
+
+/// `overrun`: the client fell too far behind and the stream stopped. Subscribe again with the last `seq` seen.
+public enum EndReason: String, Codable, Sendable { case overrun, closed }
+
+public enum Frame: Codable, Sendable, Equatable {
+    case hello(proto: Int, client: String)
+    case helloAck(proto: Int, info: EngineInfo)
+    case request(id: Int, op: Op)
+    case ok(id: Int, result: Payload)
+    case failure(id: Int, code: ErrorCode, message: String)
+    case event(id: Int, envelope: EventEnvelope)
+    case end(id: Int, reason: EndReason)
+
+    public func line() throws -> Data { try EventEnvelope.encoder.encode(self) + [0x0A] }
+    public static func decode(_ line: Data) throws -> Frame { try EventEnvelope.decoder.decode(Frame.self, from: line) }
+}

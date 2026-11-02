@@ -1,0 +1,196 @@
+import Darwin
+import Foundation
+import RChat
+import RHome
+import RStore
+import Testing
+@testable import REngine
+
+private func connect(_ rig: Rig, name: String = "test") async throws -> EngineClient { try await EngineClient.connect(path: rig.path, name: name) }
+
+private func collect(_ stream: EventStream, until done: @Sendable (EventEnvelope) -> Bool) async -> [EventEnvelope] {
+    var seen: [EventEnvelope] = []
+    do { for try await event in stream.events { seen.append(event); if done(event) { break } } } catch {}
+    return seen
+}
+
+private func isEnd(_ event: EventEnvelope) -> Bool { if case .turnEnded = event.event { true } else { false } }
+
+private func submit(_ client: EngineClient, _ goal: String, surface: String = "cli:test", unattended: Bool = false) async throws -> TaskID {
+    guard case .task(let record) = try await client.request(.run(goal: goal, options: RunOptions(surface: surface, unattended: unattended))) else { throw EngineError(.internalError, "no task") }
+    return record.id
+}
+
+@Test @MainActor func aTaskRunsWithoutAnyWindowAndEveryClientSeesTheSameEvents() async throws {
+    let rig = try Rig()
+    rig.script("hello", say("Hello there"))
+    let watcher = try await connect(rig), runner = try await connect(rig)
+    let all = try await watcher.subscribe(task: nil, since: 0)
+    let id = try await submit(runner, "hello")
+    let own = try await runner.subscribe(task: id, since: 0)
+    let fromTask = await collect(own, until: isEnd), fromAll = await collect(all) { isEnd($0) }
+    #expect(fromTask.map(\.seq) == fromAll.map(\.seq))
+    #expect(fromTask.contains { if case .textDelta("Hello there") = $0.event { true } else if case .textSnapshot("Hello there") = $0.event { true } else { false } })
+    guard case .task(let record) = try await runner.request(.task(id: id)) else { return }
+    #expect(record.status == .completed && record.origin == "cli:test")
+    await rig.stop()
+}
+
+@Test @MainActor func anApprovalFromASecondClientWinsAndALateAnswerIsStale() async throws {
+    let rig = try Rig()
+    rig.script("move", moveFile)
+    let runner = try await connect(rig, name: "runner"), other = try await connect(rig, name: "other")
+    let id = try await submit(runner, "move report.pdf")
+    let stream = try await runner.subscribe(task: id, since: 0)
+    let asked = await collect(stream) { if case .approvalRequested = $0.event { true } else { false } }
+    guard case .approvalRequested(let approvalID, _, _, _, let risk, _)? = asked.last?.event else { Issue.record("no approval"); return }
+    #expect(risk == .externalEffect)
+    guard case .approvals(let pending) = try await other.request(.approvals) else { return }
+    #expect(pending.map(\.id) == [approvalID] && pending.first?.taskID == id)
+    #expect(try await other.request(.approve(id: approvalID, decision: .allowOnce, surface: "cli:other")) == .answered(accepted: true))
+    #expect(try await runner.request(.approve(id: approvalID, decision: .deny, surface: "cli:test")) == .answered(accepted: false))
+    let rest = await collect(stream, until: isEnd)
+    #expect(rest.contains { if case .approvalResolved(_, .allowOnce, let by) = $0.event { by.rawValue == "cli:other" } else { false } })
+    guard case .task(let record) = try await runner.request(.task(id: id)) else { return }
+    #expect(record.status == .completed)
+    await rig.stop()
+}
+
+@Test @MainActor func anUnattendedTaskIsDeniedInsteadOfAsked() async throws {
+    let rig = try Rig()
+    rig.script("move", moveFile)
+    let client = try await connect(rig)
+    let id = try await submit(client, "move report.pdf", unattended: true)
+    let events = await collect(try await client.subscribe(task: id, since: 0), until: isEnd)
+    #expect(events.contains { if case .approvalResolved(_, .deny, let by) = $0.event { by == .policy } else { false } })
+    #expect(await rig.approver.pending.isEmpty)
+    await rig.stop()
+}
+
+@Test @MainActor func stoppingATaskCancelsItCleanly() async throws {
+    let rig = try Rig()
+    rig.script("hang", partialThenHang)
+    let client = try await connect(rig)
+    let id = try await submit(client, "hang")
+    let stream = try await client.subscribe(task: id, since: 0)
+    _ = await collect(stream) { if case .toolStarted = $0.event { true } else { false } }
+    _ = try await client.request(.stop(task: id))
+    _ = await collect(stream, until: isEnd)
+    guard case .task(let record) = try await client.request(.task(id: id)) else { return }
+    #expect(record.status == .cancelled)
+    await #expect(throws: EngineError.self) { try await client.request(.stop(task: id)) }
+    await rig.stop()
+}
+
+@Test @MainActor func resumingBySeqReplaysNothingTwiceAndMissesNothing() async throws {
+    let rig = try Rig()
+    rig.script("move", moveFile)
+    let client = try await connect(rig)
+    let id = try await submit(client, "move report.pdf")
+    let first = await collect(try await client.subscribe(task: id, since: 0)) { if case .approvalRequested = $0.event { true } else { false } }
+    client.close()
+    let again = try await connect(rig)
+    guard case .approvals(let pending) = try await again.request(.approvals), let approval = pending.first else { Issue.record("none pending"); return }
+    _ = try await again.request(.approve(id: approval.id, decision: .allowOnce, surface: "cli:b"))
+    let rest = await collect(try await again.subscribe(task: id, since: first.last!.seq), until: isEnd)
+    let whole = await collect(try await again.subscribe(task: id, since: 0), until: isEnd)
+    #expect(first.map(\.seq) + rest.map(\.seq) == whole.map(\.seq))
+    await rig.stop()
+}
+
+@Test @MainActor func aClientThatNeverReadsIsDisconnectedAndCanResumeBySeq() async throws {
+    let rig = try Rig()
+    let (fd, failure) = try Posix.connect(rig.path)
+    #expect(failure == nil)
+    for line in [try Frame.hello(proto: 1, client: "slow").line(), try Frame.request(id: 1, op: .subscribe(task: nil, since: 0)).line()] { _ = line.withUnsafeBytes { Darwin.write(fd, $0.baseAddress, line.count) } }
+    var spy: EngineClient? = try await connect(rig)
+    let id = try await submit(spy!, "hello")
+    let big = String(repeating: "x", count: 64 * 1024)
+    for index in 0..<400 { _ = try await rig.store.update(id) { _ in [.notice(text: big + "\(index)")] } }
+    // The engine gave up on the unread socket, so draining it reaches end of stream.
+    #expect(await waitUntil(.seconds(20)) { drained(fd) })
+    Darwin.close(fd)
+    spy?.close(); spy = nil
+    let fresh = try await connect(rig)
+    guard case .task(let record) = try await fresh.request(.task(id: id)) else { return }
+    let tail = await collect(try await fresh.subscribe(task: id, since: record.lastSeq - 2)) { $0.seq == record.lastSeq }
+    #expect(tail.map(\.seq) == [record.lastSeq - 1, record.lastSeq])
+    await rig.stop()
+}
+
+@Test @MainActor func aQueuedRerunStartsOnLaunchButAnEffectThatHappenedNeverRepeats() async throws {
+    let rig = try Rig(start: false)
+    rig.script("Check the calendar", say("Rerun done"))
+    let safe = try await rig.store.create(TaskRecord(origin: "cli:t1", goal: "Check the calendar"), events: [.taskCreated(goal: "Check the calendar", origin: "cli:t1")])
+    let acted = try await rig.store.create(TaskRecord(id: "acted", origin: "cli:t2", goal: "Move the file", outwardAt: .now), events: [.taskCreated(goal: "Move the file", origin: "cli:t2")])
+    let chat = try await rig.store.create(TaskRecord(origin: TaskRecord.chatOrigin, goal: "Hello"), events: [.taskCreated(goal: "Hello", origin: "chat")])
+    try await rig.store.recoverInterrupted()
+    #expect(try await rig.store.task(safe.id)?.status == .queued)
+    #expect(try await rig.store.task(acted.id)?.status == .failed)
+    await rig.engine.resumeQueued()
+    #expect(await waitUntil { (try? await rig.store.task(safe.id))?.status == .completed })
+    #expect(try await rig.store.task(acted.id)?.status == .failed)
+    #expect(try await rig.store.task(chat.id)?.status == .queued)
+    #expect(rig.book.prompts.count == 1 && rig.book.prompts[0].contains("Check the calendar") && rig.book.prompts[0].contains("Resuming"))
+    #expect(try await rig.store.task(safe.id)?.restarts == 1)
+    await rig.stop()
+}
+
+@Test @MainActor func resumingATaskTellsTheModelWhatAlreadyRan() async throws {
+    let rig = try Rig()
+    let record = try await rig.store.create(TaskRecord(origin: "cli:t", goal: "Tidy Downloads", status: .failed, outcome: .interrupted, outwardAt: .now), events: [
+        .taskCreated(goal: "Tidy Downloads", origin: "cli:t"),
+        .toolStarted(name: "files.move", id: "1"), .toolFinished(name: "files.move", id: "1", status: .done)])
+    let client = try await connect(rig)
+    _ = try await client.request(.resume(task: record.id, surface: "cli:t"))
+    #expect(await waitUntil { (try? await rig.store.task(record.id))?.status == .completed })
+    #expect(rig.book.prompts.first?.contains("Already done, do not repeat: files.move") == true)
+    await #expect(throws: EngineError.self) { try await client.request(.resume(task: record.id, surface: "cli")) }
+    await rig.stop()
+}
+
+@Test @MainActor func quittingLeavesRunningTasksRunningSoTheyResumeNextLaunch() async throws {
+    let rig = try Rig()
+    rig.script("hang", { _, _, c in c.yield(.textSnapshot("partial")); try await Task.sleep(for: .seconds(60)) })
+    let client = try await connect(rig)
+    let id = try await submit(client, "hang")
+    #expect(await waitUntil { await rig.engine.info().running == 1 })
+    await rig.engine.shutdown()
+    #expect(try await rig.store.task(id)?.status == .running)
+    try await rig.store.recoverInterrupted()
+    #expect(try await rig.store.task(id)?.status == .queued)
+    await rig.stop()
+}
+
+@Test @MainActor func aModelThatCannotStartFailsTheTaskWithAnUnavailableMarker() async throws {
+    let rig = try Rig(unavailable: true)
+    let client = try await connect(rig)
+    let id = try await submit(client, "hello")
+    let events = await collect(try await client.subscribe(task: id, since: 0), until: isEnd)
+    #expect(events.contains { if case .failed(let message) = $0.event { message.hasPrefix(Engine.modelUnavailablePrefix) } else { false } })
+    await rig.stop()
+}
+
+@Test @MainActor func aToolCallRunsAsATaskThroughTheSameStream() async throws {
+    let rig = try Rig()
+    let client = try await connect(rig)
+    guard case .named(let tools) = try await client.request(.tools) else { return }
+    #expect(tools.map(\.name) == ["echo"])
+    guard case .task(let record) = try await client.request(.toolCall(name: "echo", json: #"{"text":"hi"}"#, surface: "cli:t")) else { return }
+    let events = await collect(try await client.subscribe(task: record.id, since: 0), until: isEnd)
+    #expect(events.contains { if case .toolFinished("echo", _, .done?, "echo: hi"?, _) = $0.event { true } else { false } })
+    await #expect(throws: EngineError.self) { try await client.request(.toolCall(name: "nope", json: "{}", surface: "cli")) }
+    await rig.stop()
+}
+
+@Test @MainActor func garbageAndOverlongLinesCloseTheConnectionWithoutHarmingTheEngine() async throws {
+    let rig = try Rig()
+    let (fd, _) = try Posix.connect(rig.path)
+    let junk = Data("not json\n".utf8)
+    _ = junk.withUnsafeBytes { Darwin.write(fd, $0.baseAddress, junk.count) }
+    #expect(await waitUntil { drained(fd) })
+    Darwin.close(fd)
+    let client = try await connect(rig)
+    #expect(client.info.pid == ProcessInfo.processInfo.processIdentifier)
+    await rig.stop()
+}

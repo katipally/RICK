@@ -1,0 +1,131 @@
+import Darwin
+import Foundation
+import FoundationModels
+import os
+import RChat
+import RHome
+import RStore
+import RTools
+@testable import REngine
+
+@MainActor final class SilentPresenter: ApprovalPresenter {
+    func present(_ request: ApprovalRequest) async -> ApprovalDecision {
+        try? await Task.sleep(for: .seconds(600))
+        return .deny
+    }
+}
+
+struct FakeModel: ChatModel {
+    let script: @Sendable (AsyncThrowingStream<ModelStreamEvent, Error>.Continuation) async throws -> Void
+    func stream(_ request: ModelRequest) -> AsyncThrowingStream<ModelStreamEvent, Error> {
+        AsyncThrowingStream { continuation in
+            let work = Task {
+                do { try await script(continuation); continuation.finish() } catch { continuation.finish(throwing: error) }
+            }
+            continuation.onTermination = { _ in work.cancel() }
+        }
+    }
+}
+
+typealias Script = @Sendable (TurnJob, Approver, AsyncThrowingStream<ModelStreamEvent, Error>.Continuation) async throws -> Void
+
+/// Text, then a tool step, which flushes the recorder's owed text so a watcher sees it before the task ends.
+let partialThenHang: Script = { _, _, c in
+    c.yield(.textSnapshot("partial"))
+    c.yield(.toolStep(.started(id: "1", name: "files", argument: "search")))
+    try await Task.sleep(for: .seconds(60))
+}
+
+func say(_ text: String) -> Script { { _, _, c in c.yield(.textSnapshot(text)); c.yield(.stop(.endTurn)) } }
+
+/// Needs one approval for a reversible move, then reports it done.
+let moveFile: Script = { job, approver, c in
+    c.yield(.toolStep(.started(id: "1", name: "files", argument: "move report.pdf")))
+    do { _ = try await approver.authorize(ApprovalRequest(tool: "files", action: "move", summary: "Move report.pdf to Archive/", risk: .externalEffect, taskID: job.taskID, caller: "cli")) }
+    catch is ChatError {
+        c.yield(.toolStep(.finished(id: "1", status: .denied, result: "declined", duration: 0.01)))
+        c.yield(.textSnapshot("Not moved."))
+        c.yield(.stop(.endTurn))
+        return
+    }
+    c.yield(.toolStep(.finished(id: "1", status: .done, result: "moved", duration: 0.01)))
+    c.yield(.textSnapshot("Moved report.pdf to Archive."))
+    c.yield(.stop(.endTurn))
+}
+
+struct EchoTool: Tool {
+    @Generable struct Arguments { var text: String }
+    let name = "echo"
+    let description = "Repeats the text."
+    func call(arguments: Arguments) async throws -> String { "echo: " + arguments.text }
+}
+
+final class ScriptBook: Sendable {
+    private let state = OSAllocatedUnfairLock(initialState: (scripts: [String: Script](), prompts: [String]()))
+    var prompts: [String] { state.withLock { $0.prompts } }
+    func set(_ prefix: String, _ script: @escaping Script) { state.withLock { $0.scripts[prefix] = script } }
+    func pick(_ prompt: String) -> Script { state.withLock { $0.prompts.append(prompt); return $0.scripts.first { prompt.hasPrefix($0.key) }?.value ?? say("ok") } }
+}
+
+/// A store, approver, engine and server on a temp socket. Nothing here touches the real ~/.rick.
+@MainActor final class Rig {
+    let home: RickHome
+    let store: TaskStore
+    let approver: Approver
+    let engine: Engine
+    let server: EngineServer
+    let location: SocketLocation
+    let book = ScriptBook()
+
+    var path: String { location.path }
+
+    init(policy: PeerPolicy = .identifier(PeerPolicy.ownIdentifier() ?? "none"), root: URL? = nil, fallback: URL? = nil, unavailable: Bool = false, start: Bool = true) throws {
+        signal(SIGPIPE, SIG_IGN) // test pipes to a process the engine already refused
+        let root = root ?? URL(fileURLWithPath: NSTemporaryDirectory()).appendingPathComponent("rk" + UUID().uuidString.prefix(6), isDirectory: true)
+        home = RickHome(root: root)
+        try FileManager.default.createDirectory(at: root, withIntermediateDirectories: true)
+        let database = try RickDatabase.inMemory()
+        store = TaskStore(database: database)
+        let settings = ConfigFile(url: root.appendingPathComponent("settings.json"), fallback: RickSettings(), decode: RickSettings.decode, encode: { try $0.encoded() })
+        let approver = Approver(settings: settings, presenter: SilentPresenter(), audit: nil, tasks: store)
+        self.approver = approver
+        let book = book
+        var host = EngineHost(store: store, approver: approver, audit: AuditStore(database: database), skills: SkillLibrary(directory: root.appendingPathComponent("skills"))) { job in
+            if unavailable { throw ChatError.unavailable("No model is ready.") }
+            let script = book.pick(job.prompt)
+            return PreparedTurn(model: FakeModel { c in try await script(job, approver, c) }, request: ModelRequest(messages: job.history + [.user(job.prompt)]))
+        }
+        host.tools = { _ in [EchoTool()] }
+        engine = Engine(host: host)
+        location = try SocketLocation.resolve(home: home, fallbackDirectory: fallback ?? root)
+        server = EngineServer(location: location, policy: policy, backend: engine)
+        if start { try server.start() }
+    }
+
+    func script(_ prefix: String, _ script: @escaping Script) { book.set(prefix, script) }
+
+    func stop() async {
+        server.stop()
+        await engine.shutdown()
+        try? FileManager.default.removeItem(at: home.root)
+    }
+}
+
+func waitUntil(_ timeout: Duration = .seconds(10), _ condition: @Sendable () async -> Bool) async -> Bool {
+    let end = ContinuousClock.now + timeout
+    while ContinuousClock.now < end {
+        if await condition() { return true }
+        try? await Task.sleep(for: .milliseconds(10))
+    }
+    return await condition()
+}
+
+/// True once the peer has closed the socket and everything it sent has been read.
+func drained(_ fd: Int32) -> Bool {
+    var buffer = [UInt8](repeating: 0, count: 1 << 20)
+    while true {
+        let n = recv(fd, &buffer, buffer.count, MSG_DONTWAIT)
+        if n == 0 { return true }
+        if n < 0 { return false }
+    }
+}
