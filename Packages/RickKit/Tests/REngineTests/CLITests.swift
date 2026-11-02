@@ -432,3 +432,13 @@ private struct Offline: LocalizedError { var errorDescription: String? { "Model 
     #expect(no == 0 && refused.out.contains("denied"))
     await rig.stop()
 }
+
+@Test @MainActor func flagsThatAreNotBuiltYetAreUsageErrorsNotSilentlyIgnored() async throws {
+    let rig = try Rig()
+    for args in [["run", "--allow", "files.read:~/Projects", "do it"], ["run", "do it", "--deny"], ["chat", "--allow", "shell:ls"], ["chat", "--agent", "claude"], ["chat", "--cwd", "/tmp"]] {
+        let (code, io) = await rick(rig, args)
+        #expect(code == 2 && (io.err.contains("not built yet") || io.err.contains("cannot hand")), "\(args)")
+    }
+    #expect(rig.book.prompts.isEmpty)
+    await rig.stop()
+}

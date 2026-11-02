@@ -111,7 +111,14 @@ struct Commands {
         return text
     }
 
+    private func refuseUnbuiltFlags() throws {
+        guard !args.flags.contains("allow"), !args.flags.contains("deny") else {
+            throw Failure(exit: .usage, message: "--allow RULE is not built yet, and Rick will not guess what it meant. Answer approvals with: rick approve ID")
+        }
+    }
+
     private func run(_ rest: [String]) async throws -> Exit {
+        try refuseUnbuiltFlags()
         let goal = try await prompt(rest)
         let budget = try args.budget(), model = try args.model(), agent = try args.agent(), folder = try args.folder()
         let client = try await connect()
@@ -133,6 +140,10 @@ struct Commands {
     }
 
     private func chat() async throws -> Exit {
+        try refuseUnbuiltFlags()
+        guard args.values["agent"] == nil, args.values["cwd"] == nil else {
+            throw Failure(exit: .usage, message: "rick chat cannot hand a conversation to Claude Code or Codex yet. Use: rick run --agent claude|codex \"prompt\"")
+        }
         let budget = try args.budget(), model = try args.model()
         var history: [Turn] = []
         var launch = true
