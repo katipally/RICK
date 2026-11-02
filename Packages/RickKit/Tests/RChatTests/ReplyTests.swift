@@ -157,6 +157,14 @@ private struct DenyingModel: ChatModel {
     #expect(reply.end == .stopped)
 }
 
+@Test func anUnavailableModelClosesAsAFailureWithItsOwnOutcome() {
+    let end = ReplyEnd.unavailable("Model unavailable: no model")
+    #expect(end.closing == [.failed(message: "Model unavailable: no model"), .turnEnded(status: .failed, outcome: .modelUnavailable)])
+    var reply = Reply()
+    for event in end.closing { reply.apply(event) }
+    #expect(reply.end == .failed("Model unavailable: no model"))
+}
+
 @Test func replyBlocksRoundTripThroughJSON() throws {
     var reply = Reply()
     reply.apply(snapshot: "Before")

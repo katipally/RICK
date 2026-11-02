@@ -24,7 +24,7 @@ struct Failure: Error {
 let helpText = """
 rick: the command line for Rick. Rick.app runs the work; this talks to it.
 
-  rick chat                          talk to Rick; approvals inline
+  rick chat                          talk to Rick; approvals inline (--stream-json prints every event)
   rick run "prompt" | -              one task; prompt from the argument or stdin
   rick resume [ID | --last]          continue a task
   rick sessions [list|show ID]       tasks from every surface
@@ -40,7 +40,9 @@ rick: the command line for Rick. Rick.app runs the work; this talks to it.
   rick mcp list
 
 Options: --json (one result object), --stream-json (every event as a line), --no-wait (exit 5 instead of waiting
-for an approval), --unattended (deny whatever is not already allowed), --no-launch, -n COUNT.
+for an approval), --unattended (deny whatever is not already allowed), --budget turns=N,tools=N,tokens=N,time=5m
+(lower this task's limits), --model auto|local|pcc|anthropic[:ID]|google[:ID] (pick the route; consent and keys
+still apply, so an unconsented provider falls back with a notice), --no-launch, -n COUNT.
 Exit codes: 0 done, 1 failed, 2 usage, 3 engine not reachable, 4 denied, 5 needs approval, 6 budget used,
 7 stopped, 8 model unavailable, 9 timeout, 130 Ctrl-C.
 Not available yet: agents, routines, waits, stay-awake, pair, mcp add|rm|test|serve.

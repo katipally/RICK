@@ -32,6 +32,8 @@ public enum ReplyPart: Sendable, Equatable {
 public enum ReplyEnd: Sendable, Equatable {
     case complete, stopped, interrupted, cutOff
     case failed(String)
+    /// The model could not be reached or is not ready. The text is what the person reads.
+    case unavailable(String)
 }
 
 /// An assistant reply as ordered text segments and tool steps. Model text arrives
@@ -120,7 +122,7 @@ public struct Reply: Sendable, Equatable {
             let reason: ReplyEnd = switch outcome {
             case .cancelled?: .stopped
             case .interrupted?: .interrupted
-            case .failed?: .failed("Did not finish")
+            case .failed?, .modelUnavailable?: .failed("Did not finish")
             default: .complete
             }
             finish(reason)
@@ -165,13 +167,17 @@ extension ReplyEnd {
         case .stopped: .cancelled
         case .interrupted: .interrupted
         case .failed: .failed
+        case .unavailable: .modelUnavailable
         }
     }
 
     /// The events that close a task's stream with this ending.
     public var closing: [RickEvent] {
         var events: [RickEvent] = []
-        if case .failed(let message) = self { events.append(.failed(message: message)) }
+        switch self {
+        case .failed(let message), .unavailable(let message): events.append(.failed(message: message))
+        default: break
+        }
         if self == .cutOff { events.append(.cutOff) }
         return events + [.turnEnded(status: outcome.status, outcome: outcome)]
     }

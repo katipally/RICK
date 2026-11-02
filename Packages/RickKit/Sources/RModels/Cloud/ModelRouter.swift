@@ -72,6 +72,7 @@ public struct ModelRouter: Sendable {
     /// A working budget below every provider's window, so a long task is compacted before it turns slow and costly. Not a provider limit.
     public static let cloudContextTokens = 200_000
     public static let cloudReplyTokens = 16_000
+    public static let cloudModelStall = Duration.seconds(300)
 
     public var preference: RoutePreference
     public var consent: ConsentLedger
@@ -152,7 +153,7 @@ public struct ModelRouter: Sendable {
         case .local: throw ChatError.invalidRequest("The on-device model answers through the caller's own backend.")
         case .pcc:
             let model = PrivateCloudComputeLanguageModel()
-            return LocalBackend(model: Self.recording(model, box), contextSize: try await model.contextSize, generationOptions: GenerationOptions(), tokenCount: { Wire.estimate($0, $1) })
+            return Self.overNetwork(LocalBackend(model: Self.recording(model, box), contextSize: try await model.contextSize, generationOptions: GenerationOptions(), tokenCount: { Wire.estimate($0, $1) }))
         case .cloud(let provider):
             let transport = CloudTransport(session: session) { [consent, keychain] in
                 guard consent.granted(provider) else { throw CloudBlock.noConsent(provider) }
@@ -164,7 +165,7 @@ public struct ModelRouter: Sendable {
             case .anthropic: Self.recording(AnthropicModel(transport: transport, modelID: id), box)
             case .google: Self.recording(GoogleModel(transport: transport, modelID: id), box)
             }
-            return LocalBackend(model: model, contextSize: Self.cloudContextTokens, generationOptions: GenerationOptions(), tokenCount: { Wire.estimate($0, $1) })
+            return Self.overNetwork(LocalBackend(model: model, contextSize: Self.cloudContextTokens, generationOptions: GenerationOptions(), tokenCount: { Wire.estimate($0, $1) }))
         }
     }
 
@@ -177,6 +178,12 @@ public struct ModelRouter: Sendable {
         case .pcc: ("apple.private-cloud-compute", "apple-pcc")
         case .cloud(let provider): (modelID(provider), provider.rawValue)
         }
+    }
+
+    private static func overNetwork(_ backend: LocalBackend) -> LocalBackend {
+        var backend = backend
+        backend.modelStall = cloudModelStall
+        return backend
     }
 
     private static func recording(_ model: some LanguageModel, _ box: FailureBox) -> any LanguageModel { RecordedModel(base: model, box: box) }

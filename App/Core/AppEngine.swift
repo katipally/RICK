@@ -76,13 +76,15 @@ final class AppEngine {
                                        dependencies: Dictionary(skills.map { ($0.name, $0.mcp) }, uniquingKeysWith: { first, _ in first }), trace: trace))
         }
         if !servers.isEmpty { tools += [MCPFindTool(registry: core.mcp, budget: budget, trace: trace, results: results), MCPCallTool(registry: core.mcp, budget: budget, approve: approveMCP, trace: trace, results: results)] }
-        let request = ModelRequest(system: system, messages: job.history + [.user(job.prompt)], maxTokens: core.maxReplyTokens,
+        var request = ModelRequest(system: system, messages: job.history + [.user(job.prompt)], maxTokens: core.maxReplyTokens,
                                    turnContext: RickTools.nowLine(now: .now, calendar: core.toolSystem.calendar))
+        request.budget = job.budget
         let computer = ComputerTurn(backend: backend, approver: core.approver, trace: trace, instructions: core.customInstructions, maxTokens: request.maxTokens,
                                     journal: core.taskJournal, parentTaskID: job.taskID, skillLibrary: core.skillLibrary, skills: skills, stop: job.stop)
         tools += computer.tools
-        let model = FoundationChatModel(backend: backend, tools: RecoveringTools.wrap(tools), trace: trace, steer: SteerQueue())
-        return PreparedTurn(model: model, request: request) {
+        let wrapped = RecoveringTools.wrap(tools), steer = SteerQueue()
+        let routed = await core.routed(request, local: backend, choice: job.model) { FoundationChatModel(backend: $0, tools: wrapped, trace: trace, steer: steer) }
+        return PreparedTurn(model: routed.model, request: routed.request) {
             await computer.finish()
             await core.finishModel()
         }

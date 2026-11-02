@@ -253,3 +253,121 @@ final class Capture: Sendable {
     #expect(ok == 0 && report.out.contains("\"name\":\"engine\""))
     await rig.stop(); await engine.stop()
 }
+
+private struct Offline: LocalizedError { var errorDescription: String? { "Model unavailable: only a sentence" } }
+
+@Test @MainActor func budgetAndTimeoutExitsComeFromTheStopReasonNotTheReplyText() async throws {
+    let rig = try Rig()
+    let notice = "I stopped before finishing: this turn used its 30 minutes of working time."
+    rig.script("tools", { _, _, c in c.yield(.textSnapshot("partial")); c.yield(.turnStats(rounds: 3, limit: .toolCalls)); c.yield(.stop(.endTurn)) })
+    rig.script("clock", { _, _, c in c.yield(.textSnapshot("partial")); c.yield(.turnStats(rounds: 2, limit: .wallClock)); c.yield(.stop(.endTurn)) })
+    rig.script("quote", { _, _, c in c.yield(.textSnapshot(notice)); c.yield(.turnStats(rounds: 1, limit: nil)); c.yield(.stop(.endTurn)) })
+    for (prompt, exit, rounds) in [("tools", 6, 3), ("clock", 9, 2), ("quote", 0, 1)] {
+        let (code, io) = await rick(rig, ["run", prompt, "--json"])
+        let object = try JSONSerialization.jsonObject(with: Data(io.out.utf8)) as! [String: Any]
+        #expect(code == Int32(exit) && object["exit"] as? Int == exit && object["rounds"] as? Int == rounds)
+    }
+    await rig.stop()
+}
+
+@Test @MainActor func onlyAModelThatCouldNotStartExitsEightNotATextThatSaysSo() async throws {
+    let rig = try Rig()
+    rig.script("boom", { _, _, _ in throw Offline() })
+    let (code, io) = await rick(rig, ["run", "boom"])
+    #expect(code == 1 && io.err.contains("Model unavailable"))
+    await rig.stop()
+}
+
+@Test func budgetFlagLaysLimitsOverTheDefaults() throws {
+    let budget = try #require(try Args(["run", "go", "--budget", "turns=4,tools=7,tokens=900,time=5m"]).budget())
+    #expect(budget.rounds == 4 && budget.toolCalls == 7 && budget.outputTokens == 900 && budget.wallClock == .seconds(300))
+    #expect(try Args(["--budget=time=90s"]).budget()?.wallClock == .seconds(90))
+    #expect(try Args(["--budget=time=2h"]).budget()?.wallClock == .seconds(7200))
+    #expect(try Args(["--budget=time=45"]).budget()?.wallClock == .seconds(45))
+    #expect(try Args(["--budget=tools=3"]).budget()?.rounds == TurnBudget.standard.rounds)
+    #expect(try Args(["run"]).budget() == nil)
+    for bad in ["turns=0", "turns=5m", "time=5x", "time=", "bogus=1", "tools", "tools=-1", "tools=99999999999999999999", "", ","] {
+        #expect(throws: Args.Invalid.self, "\(bad)") { _ = try Args(["--budget", bad]).budget() }
+    }
+    #expect(throws: Args.Invalid.self) { _ = try Args(["--budget"]) }
+}
+
+@Test @MainActor func theBudgetFlagReachesTheTurnAndABadOneNeverConnects() async throws {
+    let rig = try Rig()
+    let seen = OSAllocatedUnfairLock<[TurnBudget?]>(initialState: [])
+    rig.script("limit", { job, _, c in seen.withLock { $0.append(job.budget) }; c.yield(.textSnapshot("ok")); c.yield(.stop(.endTurn)) })
+    let (code, _) = await rick(rig, ["run", "limit", "--budget", "tools=2,time=30s"])
+    #expect(code == 0)
+    _ = await rick(rig, ["run", "limit"])
+    #expect(seen.withLock { $0 }.map { $0?.toolCalls } == [2, nil] && seen.withLock { $0 }.first??.wallClock == .seconds(30))
+    let (bad, io) = await rick(rig, ["run", "limit", "--budget", "turns=0"])
+    #expect(bad == 2 && io.err.contains("--budget") && seen.withLock { $0 }.count == 2)
+    await rig.stop()
+}
+
+@Test @MainActor func chatStreamJsonPrintsEveryTurnsEventsAndNothingElseOnStdout() async throws {
+    let rig = try Rig()
+    rig.script("one", say("First."))
+    rig.script("two", say("Second."))
+    let (code, io) = await rick(rig, ["chat", "--stream-json"], input: ["one", "two"])
+    let events = try io.out.split(separator: "\n").map { try EventEnvelope.decoder.decode(EventEnvelope.self, from: Data($0.utf8)) }
+    #expect(code == 0 && Set(events.map(\.taskID)).count == 2 && events.filter { if case .turnEnded = $0.event { true } else { false } }.count == 2)
+    await rig.stop()
+}
+
+/// `evals/run.py` reads these keys by name, so a rename here must change the runner too.
+@Test @MainActor func streamJsonEventsKeepTheShapeTheBenchmarkRunnerReads() async throws {
+    let rig = try Rig()
+    rig.script("steps", { _, _, c in
+        c.yield(.toolStep(.started(id: "1", name: "files", argument: "search")))
+        c.yield(.toolStep(.finished(id: "1", status: .done, result: "ok", duration: 0.01)))
+        c.yield(.textSnapshot("Done.")); c.yield(.turnStats(rounds: 2, limit: .toolCalls)); c.yield(.stop(.endTurn))
+    })
+    rig.script("move", moveFile)
+    func events(_ args: [String]) async throws -> [[String: Any]] {
+        let (_, io) = await rick(rig, args)
+        return try io.out.split(separator: "\n").map { try JSONSerialization.jsonObject(with: Data($0.utf8)) as! [String: Any] }
+    }
+    func payload(_ lines: [[String: Any]], _ name: String) -> [String: Any]? { lines.lazy.compactMap { ($0["event"] as? [String: Any])?[name] as? [String: Any] }.first }
+    let steps = try await events(["run", "steps", "--stream-json"])
+    #expect(steps.allSatisfy { $0["taskID"] is String && $0["seq"] is Int })
+    #expect(payload(steps, "toolStarted")?["name"] as? String == "files")
+    #expect(payload(steps, "turnStats")?["rounds"] as? Int == 2 && payload(steps, "turnStats")?["limit"] as? String == "toolCalls")
+    #expect(payload(steps, "turnEnded")?["status"] as? String == "completed" && payload(steps, "turnEnded")?["outcome"] as? String == "completed")
+    #expect(payload(steps, "textSnapshot")?["text"] as? String == "Done." || payload(steps, "textDelta")?["text"] is String)
+    let asked = try await events(["run", "move", "--stream-json", "--no-wait"])
+    let request = try #require(payload(asked, "approvalRequested"))
+    #expect(request["id"] is String && request["risk"] as? String == "externalEffect")
+    let resolved = try JSONSerialization.jsonObject(with: EventEnvelope.encoder.encode(EventEnvelope(seq: 1, taskID: "t", turnID: nil, event: .approvalResolved(id: "a", decision: .allowOnce, by: .cli)))) as! [String: Any]
+    let body = ((resolved["event"] as? [String: Any])?["approvalResolved"]) as? [String: Any]
+    #expect(body?["id"] as? String == "a" && body?["decision"] as? String == "allowOnce" && body?["by"] as? String == "cli")
+    await rig.stop()
+}
+
+@Test func modelArgumentTakesARouteOrAProviderWithAnOptionalId() {
+    for good in ["auto", "local", "pcc", "anthropic", "google", "anthropic:claude-opus-5-5", "google:gemini-3.8-flash"] { #expect(ModelArgument(good) != nil, "\(good)") }
+    #expect(ModelArgument("anthropic:claude-opus-5-5")?.route == "anthropic" && ModelArgument("anthropic:claude-opus-5-5")?.model == "claude-opus-5-5" && ModelArgument("auto")?.model == nil)
+    for bad in ["", "gpt", "auto:x", "pcc:x", "local:x", "anthropic:", ":x", "anthropic:a b", "anthropic:a/b", "Anthropic", "anthropic:x:y", "yolo"] { #expect(ModelArgument(bad) == nil, "\(bad)") }
+}
+
+@Test @MainActor func theModelFlagReachesTheTurnAndABadOneNeverStartsATask() async throws {
+    let rig = try Rig()
+    let seen = OSAllocatedUnfairLock<[String?]>(initialState: [])
+    rig.script("pick", { job, _, c in seen.withLock { $0.append(job.model.map { $0.route + ":" + ($0.model ?? "-") }) }; c.yield(.textSnapshot("ok")); c.yield(.stop(.endTurn)) })
+    #expect(await rick(rig, ["run", "pick", "--model", "anthropic:claude-opus-5-5"]).0 == 0)
+    #expect(await rick(rig, ["chat", "--model=pcc"], input: ["pick"]).0 == 0)
+    _ = await rick(rig, ["run", "pick"])
+    #expect(seen.withLock { $0 } == ["anthropic:claude-opus-5-5", "pcc:-", nil])
+    let (code, io) = await rick(rig, ["run", "pick", "--model", "gpt-9"])
+    #expect(code == 2 && io.err.contains("--model") && seen.withLock { $0 }.count == 3)
+    await rig.stop()
+}
+
+@Test @MainActor func theEngineRefusesAModelItCannotParseEvenFromAnotherClient() async throws {
+    let rig = try Rig()
+    let client = try await EngineClient.connect(path: rig.path, name: "test")
+    await #expect(throws: EngineError.self) { _ = try await client.request(.run(goal: "pick", options: RunOptions(surface: "cli", model: "yolo"))) }
+    #expect(rig.book.prompts.isEmpty)
+    client.close()
+    await rig.stop()
+}

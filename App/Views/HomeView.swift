@@ -352,7 +352,7 @@ struct MessageRow: View {
         case .stopped: ReplyNote("Stopped", symbol: "stop.circle")
         case .interrupted: ReplyNote("Interrupted before the reply finished", symbol: "exclamationmark.circle")
         case .cutOff: ReplyNote("Reply cut off at the length limit. Ask Rick to continue or raise the reply budget in Settings.", symbol: "scissors")
-        case .failed(let error): ReplyNote(error, symbol: "exclamationmark.triangle.fill", isError: true, onRetry: onRetry)
+        case .failed(let error), .unavailable(let error): ReplyNote(error, symbol: "exclamationmark.triangle.fill", isError: true, onRetry: onRetry)
         case .complete, nil: EmptyView()
         }
     }

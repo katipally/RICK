@@ -85,11 +85,11 @@ struct Commands {
     private func follow(_ record: TaskRecord, on client: EngineClient, since: UInt64) async -> Exit {
         if output == .human { env.err("task \(record.id) origin=\(record.origin)\n") }
         let summary = await Follower(client: client, env: env, output: output, noWait: args.flags.contains("no-wait"), taskID: record.id).run(since: since)
-        if output == .json { try? print(Summary(task_id: summary.taskID, status: summary.status.rawValue, result: summary.text, steps: summary.steps, approvals: summary.approvals, exit: Int(summary.exit.rawValue))) }
+        if output == .json { try? print(Summary(task_id: summary.taskID, status: summary.status.rawValue, result: summary.text, steps: summary.steps, rounds: summary.rounds, limit: summary.limit?.rawValue, approvals: summary.approvals, exit: Int(summary.exit.rawValue))) }
         return summary.exit
     }
 
-    private struct Summary: Encodable { let task_id: String, status: String, result: String, steps: Int, approvals: [String], exit: Int }
+    private struct Summary: Encodable { let task_id: String, status: String, result: String, steps: Int, rounds: Int, limit: String?, approvals: [String], exit: Int }
 
     private func prompt(_ rest: [String]) async throws -> String {
         var text = rest.joined(separator: " ")
@@ -104,9 +104,10 @@ struct Commands {
 
     private func run(_ rest: [String]) async throws -> Exit {
         let goal = try await prompt(rest)
+        let budget = try args.budget(), model = try args.model()
         let client = try await connect()
         defer { client.close() }
-        let record = try task(try await client.request(.run(goal: goal, options: RunOptions(surface: env.surface, unattended: args.flags.contains("unattended")))))
+        let record = try task(try await client.request(.run(goal: goal, options: RunOptions(surface: env.surface, unattended: args.flags.contains("unattended"), budget: budget, model: model))))
         return await follow(record, on: client, since: 0)
     }
 
@@ -123,6 +124,7 @@ struct Commands {
     }
 
     private func chat() async throws -> Exit {
+        let budget = try args.budget(), model = try args.model()
         var history: [Turn] = []
         var launch = true
         while !Task.isCancelled {
@@ -133,8 +135,8 @@ struct Commands {
             let client = try await connect(launch: launch)
             launch = false
             defer { client.close() }
-            let record = try task(try await client.request(.run(goal: line, options: RunOptions(surface: env.surface, history: history, unattended: args.flags.contains("unattended")))))
-            let summary = await Follower(client: client, env: env, noWait: args.flags.contains("no-wait"), taskID: record.id).run(since: 0)
+            let record = try task(try await client.request(.run(goal: line, options: RunOptions(surface: env.surface, history: history, unattended: args.flags.contains("unattended"), budget: budget, model: model))))
+            let summary = await Follower(client: client, env: env, output: output == .stream ? .stream : .human, noWait: args.flags.contains("no-wait"), taskID: record.id).run(since: 0)
             if summary.exit == .engineDown || summary.exit == .interrupted || summary.exit == .needsApproval { return summary.exit }
             history += [Turn(role: .user, text: line), Turn(role: .assistant, text: summary.text)]
             while history.reduce(0, { $0 + $1.text.count }) > 24_000, history.count > 2 { history.removeFirst(2) }

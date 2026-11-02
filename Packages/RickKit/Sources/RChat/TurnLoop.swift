@@ -44,17 +44,22 @@ struct ContinuingExecutor<Base: LanguageModel>: LanguageModelExecutor {
 }
 
 /// What one turn may spend. It is checked between rounds and between calls, never inside one, so a call that started always finishes.
-struct TurnBudget: Equatable, Sendable {
+public struct TurnBudget: Equatable, Codable, Sendable {
     /// The gate's per-turn call limit does not bound rounds that make few calls, and this does not bound a round that makes many.
-    var rounds = 16
-    var toolCalls = 48
-    var outputTokens = 64_000
+    public var rounds = 16
+    public var toolCalls = 48
+    public var outputTokens = 64_000
     /// Working time, which does not include waiting for the person to answer an approval.
-    var wallClock = Duration.seconds(30 * 60)
+    public var wallClock = Duration.seconds(30 * 60)
     /// Silence from the model after which its round is cancelled and retried. Nothing outward runs inside a round.
     var modelStall = Duration.seconds(90)
     /// Silence from one tool after which Rick stops waiting for it and tells the model it may have partly run.
     var toolStall = Duration.seconds(15 * 60)
+}
+
+extension TurnBudget {
+    /// The limits of a turn nobody tightened. Clients start from this and lower what they need.
+    public static let standard = TurnBudget()
 }
 
 /// Rick's own tool loop. Every round is a new session that ends at the model's first tool call; Rick then runs
@@ -79,19 +84,21 @@ struct TurnLoop: Sendable {
         /// Everything this turn added after `history`: the prompt, the model's output, tool calls and their outputs.
         var added: [Transcript.Entry]
         var outputTokens: Int
+        var rounds = 0
+        /// The budget limit that ended the turn, or nil when the model finished.
+        var limit: TurnLimit?
     }
-
-    private enum Spent { case rounds, toolCalls, outputTokens, wallClock }
 
     func run(history: [Transcript.Entry], prompt: Prompt, promptEntry: Transcript.Entry) async throws -> Outcome {
         var entries = history + [promptEntry], added = [promptEntry]
         var turnStart = history.count
-        var text = "", thinking = "", tokens = 0, spent = 0
+        var text = "", thinking = "", tokens = 0, spent = 0, rounds = 0
         var ran: [String] = []
         let clock = TurnClock()
         for index in 0..<budget.rounds {
             try Task.checkCancellation()
-            if clock.elapsed >= budget.wallClock { return stopped(.wallClock, ran: ran, skipped: [], text: text, added: added, tokens: tokens) }
+            if clock.elapsed >= budget.wallClock { return stopped(.wallClock, rounds: rounds, ran: ran, skipped: [], text: text, added: added, tokens: tokens) }
+            rounds += 1
             var next = index == 0 ? prompt : Prompt(Self.continueMarker)
             var carriesPrompt = index == 0
             let steered = index == 0 ? [] : steer?.drain() ?? []
@@ -134,7 +141,7 @@ struct TurnLoop: Sendable {
                 let notice = "The model returned an empty reply. Ask again, or switch to another model."
                 emit(.textSnapshot(Self.join(text, notice)))
                 added.append(.response(.init(segments: [.text(.init(content: notice))])))
-                return Outcome(added: added, outputTokens: round.outputTokens)
+                return Outcome(added: added, outputTokens: round.outputTokens, rounds: rounds)
             }
             entries += round.produced; added += round.produced
             text += Self.text(of: round.produced)
@@ -142,10 +149,10 @@ struct TurnLoop: Sendable {
             tokens = round.outputTokens; spent += round.outputTokens
             guard case .toolCalls(let calls)? = round.produced.last else {
                 if steer?.pending.isEmpty == false, index + 1 < budget.rounds { continue }
-                return Outcome(added: added, outputTokens: tokens)
+                return Outcome(added: added, outputTokens: tokens, rounds: rounds)
             }
             var skipped: [String] = []
-            var halted = Spent.toolCalls
+            var halted = TurnLimit.toolCalls
             for call in calls {
                 try Task.checkCancellation()
                 let result: String
@@ -163,26 +170,31 @@ struct TurnLoop: Sendable {
                 let entry = Transcript.Entry.toolOutput(.init(id: call.id, toolName: call.toolName, segments: [.text(.init(content: result))]))
                 entries.append(entry); added.append(entry)
             }
-            if !skipped.isEmpty { return stopped(halted, ran: ran, skipped: skipped, text: text, added: added, tokens: tokens) }
-            if spent >= budget.outputTokens { return stopped(.outputTokens, ran: ran, skipped: [], text: text, added: added, tokens: tokens) }
+            if !skipped.isEmpty { return stopped(halted, rounds: rounds, ran: ran, skipped: skipped, text: text, added: added, tokens: tokens) }
+            if spent >= budget.outputTokens { return stopped(.outputTokens, rounds: rounds, ran: ran, skipped: [], text: text, added: added, tokens: tokens) }
         }
-        return stopped(.rounds, ran: ran, skipped: [], text: text, added: added, tokens: tokens)
+        return stopped(.rounds, rounds: rounds, ran: ran, skipped: [], text: text, added: added, tokens: tokens)
     }
 
     /// Ends the turn at an exhausted budget with a plain account of what ran and what did not.
-    private func stopped(_ reason: Spent, ran: [String], skipped: [String], text: String, added: [Transcript.Entry], tokens: Int) -> Outcome {
+    private func stopped(_ reason: TurnLimit, rounds: Int, ran: [String], skipped: [String], text: String, added: [Transcript.Entry], tokens: Int) -> Outcome {
         let limit = switch reason {
         case .rounds: "used its limit of \(budget.rounds) model rounds"
         case .toolCalls: "used its limit of \(budget.toolCalls) tool calls"
         case .outputTokens: "used its limit of \(budget.outputTokens) output tokens"
-        case .wallClock: "used its \(budget.wallClock.components.seconds / 60) minutes of working time"
+        case .wallClock: "used its \(Self.spoken(budget.wallClock)) of working time"
         }
         let counts = ran.reduce(into: (order: [String](), count: [String: Int]())) { if $0.count[$1, default: 0] == 0 { $0.order.append($1) }; $0.count[$1, default: 0] += 1 }
         let done = ran.isEmpty ? "no tool calls ran" : "\(ran.count) tool call\(ran.count == 1 ? "" : "s") ran (" + counts.order.map { "\($0) x\(counts.count[$0]!)" }.joined(separator: ", ") + ")"
         let notDone = (skipped.isEmpty ? "" : "these requested calls did not run: " + skipped.joined(separator: ", ") + "; ") + "the final answer and any later steps"
         let notice = "\n\nI stopped before finishing: this turn \(limit). Done: \(done). Not done: \(notDone). Every call that started has finished, so nothing is half-run. Tell me to continue and I will pick up from there."
         emit(.textSnapshot(text + notice))
-        return Outcome(added: added + [.response(.init(segments: [.text(.init(content: notice))]))], outputTokens: tokens)
+        return Outcome(added: added + [.response(.init(segments: [.text(.init(content: notice))]))], outputTokens: tokens, rounds: rounds, limit: reason)
+    }
+
+    private static func spoken(_ time: Duration) -> String {
+        let seconds = Int(time.components.seconds)
+        return seconds % 60 == 0 ? "\(seconds / 60) minutes" : "\(seconds) seconds"
     }
 
     /// One model round. `produced` ends at the first tool call: anything the model says after it never reaches the transcript.

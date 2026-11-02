@@ -16,6 +16,10 @@ public struct TurnJob: Sendable {
     public let taskID: TaskID
     public let prompt: String
     public let history: [NeutralMessage]
+    /// Limits the person asked for, or nil for the defaults.
+    public let budget: TurnBudget?
+    /// Where the person asked for this task to run, or nil for the route chosen in Settings.
+    public let model: ModelArgument?
     /// Ends this task from inside, for a tool that must stop the turn.
     public let stop: @Sendable () -> Void
 }
@@ -45,7 +49,7 @@ public struct EngineHost: Sendable {
 /// Runs tasks without a window: the headless runner behind the Notch, the CLI and later the phone. It owns no state beyond the live runs;
 /// tasks, events and approvals live in the store and the approver, so any surface sees the same thing.
 public actor Engine: EngineBackend {
-    /// Marks a failure that came from the model being unreachable, so a client can tell it from a failed task.
+    /// Starts the message of a failure that came from the model being unreachable. Clients read the task's `modelUnavailable` outcome, not this text.
     public static let modelUnavailablePrefix = "Model unavailable: "
     private let host: EngineHost
     private let journal: AgentTaskJournal
@@ -89,9 +93,13 @@ public actor Engine: EngineBackend {
         case .run(let goal, let options):
             let text = goal.trimmingCharacters(in: .whitespacesAndNewlines)
             guard !text.isEmpty, text.count <= 6000 else { throw EngineError(.usage, "Give a task of 1 to 6,000 characters.") }
+            let model = try options.model.map { text -> ModelArgument in
+                guard let argument = ModelArgument(text) else { throw EngineError(.usage, "--model takes auto, local, pcc, anthropic[:ID] or google[:ID].") }
+                return argument
+            }
             guard let recorder = await TurnRecorder.begin(goal: text, origin: Self.surface(options.surface), store: host.store) else { throw EngineError(.unavailable, "Rick could not create the task. Check free disk space.") }
             let history = options.history.suffix(40).map { $0.role == .user ? NeutralMessage.user($0.text) : .assistant($0.text) }
-            return .task(try await launch(recorder, prompt: text, history: history, unattended: options.unattended))
+            return .task(try await launch(recorder, prompt: text, history: history, unattended: options.unattended, budget: options.budget, model: model))
         case .resume(let id, let surface):
             return .task(try await restart(id, surface: Self.surface(surface), unattended: false))
         case .stop(let id):
@@ -172,13 +180,13 @@ public actor Engine: EngineBackend {
         return text
     }
 
-    private func launch(_ recorder: TurnRecorder, prompt: String, history: [NeutralMessage], unattended: Bool, record known: TaskRecord? = nil) async throws -> TaskRecord {
+    private func launch(_ recorder: TurnRecorder, prompt: String, history: [NeutralMessage], unattended: Bool, budget: TurnBudget? = nil, model: ModelArgument? = nil, record known: TaskRecord? = nil) async throws -> TaskRecord {
         let id = recorder.taskID
         let stored = try await host.store.task(id)
         guard let record = known ?? stored else { throw EngineError(.internalError, "The task disappeared.") }
         let denier = unattended ? denyApprovals(of: id, since: record.lastSeq) : nil
         runs[id] = Task { [self] in
-            let job = TurnJob(taskID: id, prompt: prompt, history: history, stop: { Task { await self.cancel(id) } })
+            let job = TurnJob(taskID: id, prompt: prompt, history: history, budget: budget, model: model, stop: { Task { await self.cancel(id) } })
             await execute(job, recorder: recorder)
             denier?.cancel()
             finished(id)
@@ -200,7 +208,7 @@ public actor Engine: EngineBackend {
     }
 
     private func execute(_ job: TurnJob, recorder: TurnRecorder) async {
-        var failure: String?, cutOff = false, chat: ChatEngine?, prepared: PreparedTurn?
+        var failure: String?, unavailable = false, cutOff = false, chat: ChatEngine?, prepared: PreparedTurn?
         do {
             let ready = try await host.prepare(job)
             prepared = ready
@@ -208,7 +216,7 @@ public actor Engine: EngineBackend {
             chat = running
             for await event in running.run(ready.request) {
                 switch event {
-                case .textSnapshot, .thinkingSnapshot, .toolStarted, .toolFinished, .steered, .childStarted, .childEnded: await recorder.record(event)
+                case .textSnapshot, .thinkingSnapshot, .toolStarted, .toolFinished, .steered, .childStarted, .childEnded, .turnStats: await recorder.record(event)
                 case .failed(let message): failure = message
                 case .cutOff: cutOff = true
                 default: break
@@ -216,7 +224,7 @@ public actor Engine: EngineBackend {
             }
         } catch is CancellationError {
         } catch let error as ChatError {
-            if case .unavailable = error { failure = Self.modelUnavailablePrefix + error.localizedDescription } else { failure = error.localizedDescription }
+            if case .unavailable = error { failure = Self.modelUnavailablePrefix + error.localizedDescription; unavailable = true } else { failure = error.localizedDescription }
         } catch { failure = error.localizedDescription }
         if let chat, !(await chat.stop(timeout: .seconds(5))) { RickLog.error("The model was still running 5 seconds after task \(job.taskID) ended; continuing without it.") }
         await prepared?.cleanup()
@@ -224,7 +232,7 @@ public actor Engine: EngineBackend {
         let stopped = Task.isCancelled
         if stopped, let chat { for event in [RickEvent.textSnapshot(text: chat.latestText), .thinkingSnapshot(text: chat.latestThinking)] { await recorder.record(event) } }
         if !stopped, failure == nil, chat?.latestText.isEmpty ?? true { failure = "The model returned no answer. Try again." }
-        await recorder.finish(stopped ? .stopped : failure.map(ReplyEnd.failed) ?? (cutOff ? .cutOff : .complete))
+        await recorder.finish(stopped ? .stopped : failure.map(unavailable ? ReplyEnd.unavailable : ReplyEnd.failed) ?? (cutOff ? .cutOff : .complete))
     }
 
     private func launchTool(_ name: String, _ json: String, surface: String) async throws -> Payload {

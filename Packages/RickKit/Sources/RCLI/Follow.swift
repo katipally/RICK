@@ -11,12 +11,12 @@ struct RunSummary {
     var text = ""
     var failure: String?
     var steps = 0
+    var rounds = 0
+    var limit: TurnLimit?
+    var outcome: TaskOutcome?
     var approvals: [String] = []
     var denied = false
 }
-
-/// Text the model wrote when a turn budget ended it. `TurnLoop` has no structured signal for this yet.
-private let budgetMarker = "I stopped before finishing: this turn "
 
 /// Follows one task to its end: prints events as they arrive, asks approvals on the terminal, resumes by `seq` when the stream is cut,
 /// and stops the task cleanly on Ctrl-C.
@@ -57,8 +57,9 @@ struct Follower {
                         if decision == .deny { summary.denied = true }
                         if prompt?.id == id { prompt?.task.cancel(); prompt = nil }
                         note("answered from \(by.rawValue)")
-                    case .turnEnded(let status, _):
-                        summary.status = status
+                    case .turnStats(let rounds, let limit): summary.rounds = rounds; summary.limit = limit
+                    case .turnEnded(let status, let outcome):
+                        summary.status = status; summary.outcome = outcome
                         finish(&summary, printed)
                         return summary
                     default: break
@@ -81,8 +82,8 @@ struct Follower {
         if let failure = summary.failure, output == .human { env.err(failure + "\n") }
         summary.exit = switch summary.status {
         case .cancelled: .stopped
-        case .failed: summary.failure?.hasPrefix(Engine.modelUnavailablePrefix) == true ? .modelUnavailable : .failed
-        case .completed: summary.text.contains(budgetMarker) ? (summary.text.contains("minutes of working time") ? .timeout : .budget) : (summary.denied ? .denied : .completed)
+        case .failed: summary.outcome == .modelUnavailable ? .modelUnavailable : .failed
+        case .completed: summary.limit.map { $0 == .wallClock ? .timeout : .budget } ?? (summary.denied ? .denied : .completed)
         default: .failed
         }
     }

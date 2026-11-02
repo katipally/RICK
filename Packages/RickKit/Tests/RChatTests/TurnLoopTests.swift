@@ -241,6 +241,7 @@ private func shape(_ entries: some Sequence<Transcript.Entry>) -> [String] {
     let outcome = try await run(loop(model, [tool], budget: TurnBudget(rounds: 3), emitted))
     #expect(tool.ran.count == 3)
     #expect(model.log.all.count == 3)
+    #expect(outcome.limit == .rounds && outcome.rounds == 3)
     #expect(emitted.texts.last?.contains("used its limit of 3 model rounds") == true)
     guard case .response(let response)? = outcome.added.last, case .text(let text)? = response.segments.first else {
         Issue.record("The turn must end with the notice"); return
@@ -476,9 +477,24 @@ private func recovering(_ model: ToolScriptModel, _ tools: [any Tool], pauses: P
     let emitted = Emitted()
     let outcome = try await run(recovering(model, [tool], budget: TurnBudget(toolCalls: 2), emitted))
     #expect(tool.ran == ["a", "b"] && model.log.all.count == 1)
+    #expect(outcome.limit == .toolCalls && outcome.rounds == 1)
     let notice = emitted.texts.last ?? ""
     #expect(notice.contains("limit of 2 tool calls") && notice.contains("2 tool calls ran (probe x2)") && notice.contains("did not run: probe"))
     #expect(shape(outcome.added).contains("O:c3=Not run: this turn used its limit of 2 tool calls."))
+}
+
+@Test func aTurnThatFinishesReportsItsRoundsAndNoLimit() async throws {
+    let model = ToolScriptModel(rounds: [[call("c", "once")], [.say("Done.")]])
+    let outcome = try await run(loop(model, [ProbeTool()]))
+    #expect(outcome.rounds == 2 && outcome.limit == nil)
+}
+
+@Test func aWallClockBudgetThatIsNotWholeMinutesIsSpokenInSeconds() async throws {
+    let tool = ProbeTool { _ in try await Task.sleep(for: .milliseconds(1_100)); return "slow" }
+    let model = ToolScriptModel(rounds: [[call("c", "x")], [.say("Unreachable.")]])
+    let emitted = Emitted()
+    _ = try await run(recovering(model, [tool], budget: TurnBudget(wallClock: .seconds(1)), emitted))
+    #expect(emitted.texts.last?.contains("seconds of working time") == true)
 }
 
 @Test func theRoundBudgetNoticeNamesTheToolsThatRan() async throws {
@@ -492,8 +508,8 @@ private func recovering(_ model: ToolScriptModel, _ tools: [any Tool], pauses: P
 @Test func theOutputTokenBudgetEndsTheTurnAfterTheRoundThatPassedIt() async throws {
     let model = ToolScriptModel(rounds: [[.say("one"), .say("two"), call("c", "x")], [.say("Unreachable.")]])
     let emitted = Emitted()
-    _ = try await run(recovering(model, [ProbeTool()], budget: TurnBudget(outputTokens: 1), emitted))
-    #expect(model.log.all.count == 1 && emitted.texts.last?.contains("output tokens") == true)
+    let outcome = try await run(recovering(model, [ProbeTool()], budget: TurnBudget(outputTokens: 1), emitted))
+    #expect(model.log.all.count == 1 && emitted.texts.last?.contains("output tokens") == true && outcome.limit == .outputTokens)
 }
 
 @Test func failuresMapToTheSpecsClassesAndResponses() {
@@ -581,12 +597,13 @@ private let quick = Duration.milliseconds(60)
     let tool = ProbeTool { _ in
         let clock = TurnClock.current
         clock?.pause()
-        try await Task.sleep(for: .milliseconds(400))
+        try await Task.sleep(for: .milliseconds(1_200))
         clock?.resume()
         return "answered"
     }
     let model = ToolScriptModel(rounds: [[call("c1", "ask")], [.say("Done.")]])
-    let outcome = try await run(recovering(model, [tool], budget: TurnBudget(wallClock: .milliseconds(300), toolStall: quick)))
+    // The working-time budget also covers the model rounds, which a loaded machine can stretch past a few hundred milliseconds.
+    let outcome = try await run(recovering(model, [tool], budget: TurnBudget(wallClock: .seconds(1), toolStall: .milliseconds(400))))
     #expect(shape(outcome.added).contains("O:c1=answered") && shape(outcome.added).last == "R:Done.")
 }
 
@@ -595,7 +612,7 @@ private let quick = Duration.milliseconds(60)
     let emitted = Emitted()
     let model = ToolScriptModel(rounds: [[call("c1", "a"), call("c2", "b")], [.say("Unreachable.")]])
     let outcome = try await run(recovering(model, [tool], budget: TurnBudget(wallClock: .milliseconds(500)), emitted))
-    #expect(tool.ran == ["a"] && model.log.all.count == 1)
+    #expect(tool.ran == ["a"] && model.log.all.count == 1 && outcome.limit == .wallClock)
     #expect((emitted.texts.last ?? "").contains("working time"))
     #expect(shape(outcome.added).contains("O:c2=Not run: this turn used its working time."))
 }

@@ -7,8 +7,27 @@ public struct ModelRequest: Sendable {
     /// Facts that change between turns, such as the time. They ride with the latest user message because
     /// anything in `system` precedes the tool schemas and would force the whole prompt to be read again.
     public var turnContext: String
+    /// Limits for this turn, or nil for the defaults.
+    public var budget: TurnBudget?
     public init(system: String = "", messages: [NeutralMessage], maxTokens: Int = 512, turnContext: String = "") {
         self.system = system; self.messages = messages; self.maxTokens = maxTokens; self.turnContext = turnContext
+    }
+}
+
+/// What `--model` asks for: `auto`, `local`, `pcc`, or a provider with an optional model id, such as `anthropic:claude-opus-5-5`.
+/// `route` is the same word Settings stores, so the app reads it with `RoutePreference(setting:)`. It grants nothing: consent and keys still decide.
+public struct ModelArgument: Sendable, Equatable {
+    /// Provider names the route setting accepts besides `auto`, `local` and `pcc`. A test keeps this equal to `CloudProvider`.
+    public static let providers = ["anthropic", "google"]
+    public let route: String
+    public let model: String?
+
+    public init?(_ text: String) {
+        let parts = text.split(separator: ":", maxSplits: 1, omittingEmptySubsequences: false).map(String.init)
+        guard let route = parts.first, parts.count == 1 ? ["auto", "local", "pcc"].contains(route) || Self.providers.contains(route) : Self.providers.contains(route),
+              parts.count == 1 || (!parts[1].isEmpty && parts[1].allSatisfy { $0.isASCII && ($0.isLetter || $0.isNumber || ".-_".contains($0)) }) else { return nil }
+        self.route = route
+        model = parts.count == 2 ? parts[1] : nil
     }
 }
 
@@ -24,6 +43,8 @@ public enum ModelStreamEvent: Sendable, Equatable {
     case notice(String)
     /// A model round failed in a way worth another try. The next round starts after `delay`.
     case retrying(attempt: Int, delay: Duration, reason: String)
+    /// Sent once before `stop`: the model rounds the turn took and the limit that ended it, if any.
+    case turnStats(rounds: Int, limit: TurnLimit?)
     case stop(StopReason)
 }
 public protocol ChatModel: Sendable {

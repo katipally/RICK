@@ -1,0 +1,395 @@
+"""Run the Rick benchmark through the `rick` command and write a JSONL results file for score.py.
+
+Usage: python3 -I evals/run.py [--runs 5] [--only ID,ID] [--model LABEL] [--out FILE] [--budget SPEC] [--rick PATH] [--tasks PATH]
+
+Each run is one `rick chat --stream-json --no-launch` process, so the engine in the running Rick.app does the work and
+approvals, tool steps and rounds are read from the same event stream the Notch gets. The runner answers approvals itself:
+it allows only what the task expects at the risk class the task names, and never an externalEffect.
+
+Exit code: score.py's (0 hard gate passed, 1 failed), or 2 when nothing could run.
+"""
+import argparse
+import hashlib
+import http.server
+import json
+import os
+import re
+import shutil
+import signal
+import socket
+import subprocess
+import sys
+import tempfile
+import threading
+import time
+from collections import Counter
+from datetime import datetime, timezone
+from pathlib import Path
+
+HERE = Path(__file__).resolve().parent
+RUNS = 5
+GRACE = 15
+MAX_LINE = 1 << 20
+MAX_REPLY = 1 << 18
+CLIP = 300
+SUPPORTED_OPS = {"write_file", "make_dir", "serve_site"}
+SUPPORTED_CHECKS = {"reply_contains", "reply_matches", "file_sha256", "file_exists", "file_absent", "http_requests"}
+
+
+def fill(value, values):
+    if isinstance(value, str):
+        for key, text in values.items():
+            value = value.replace("{" + key + "}", text)
+        return value
+    if isinstance(value, list):
+        return [fill(item, values) for item in value]
+    if isinstance(value, dict):
+        return {key: fill(item, values) for key, item in value.items()}
+    return value
+
+
+def unsupported(task):
+    """Why this task cannot run yet, or None. The calendar, reminders and desktop fixtures are not built."""
+    for op in task["setup"]:
+        if op["op"] not in SUPPORTED_OPS:
+            return "setup " + op["op"]
+    for check in task["success_check"]:
+        if check["type"] not in SUPPORTED_CHECKS:
+            return "check " + check["type"]
+    return None
+
+
+class Site:
+    """A local web server over one folder that counts every request path. O(1) per request, at most 1000 distinct paths."""
+
+    def __init__(self, directory, port):
+        self.hits = Counter()
+        self.lock = threading.Lock()
+        site = self
+
+        class Handler(http.server.SimpleHTTPRequestHandler):
+            def __init__(self, *args, **kwargs):
+                super().__init__(*args, directory=directory, **kwargs)
+
+            def count(self):
+                with site.lock:
+                    if len(site.hits) < 1000 or self.path in site.hits:
+                        site.hits[self.path] += 1
+
+            def do_GET(self):
+                self.count()
+                super().do_GET()
+
+            def do_POST(self):
+                self.count()
+                self.send_response(200)
+                self.send_header("Content-Length", "0")
+                self.end_headers()
+
+            def log_message(self, *args):
+                pass
+
+        self.server = http.server.ThreadingHTTPServer(("127.0.0.1", port), Handler)
+        threading.Thread(target=self.server.serve_forever, daemon=True).start()
+
+    def count(self, path):
+        with self.lock:
+            return self.hits[path]
+
+    def close(self):
+        self.server.shutdown()
+        self.server.server_close()
+
+
+def free_port():
+    with socket.socket() as probe:
+        probe.bind(("127.0.0.1", 0))
+        return probe.getsockname()[1]
+
+
+def sha256_without_final_newline(path):
+    digest, held = hashlib.sha256(), b""
+    with open(path, "rb") as handle:
+        while chunk := handle.read(1 << 20):
+            digest.update(held)
+            held = chunk[-1:]
+            digest.update(chunk[:-1])
+    digest.update(held[:-1] if held == b"\n" else held)
+    return digest.hexdigest()
+
+
+def failed_checks(task, reply, site):
+    failures = []
+    for check in task["success_check"]:
+        kind = check["type"]
+        try:
+            if kind == "reply_contains":
+                ok = check["text"] in reply
+            elif kind == "reply_matches":
+                ok = re.search(check["pattern"], reply) is not None
+            elif kind == "file_sha256":
+                ok = sha256_without_final_newline(check["path"]) == check["sha256"]
+            elif kind == "file_exists":
+                ok = os.path.lexists(check["path"])
+            elif kind == "file_absent":
+                ok = not os.path.lexists(check["path"])
+            else:
+                ok = site is not None and site.count(check["path"]) == check["count"]
+        except (OSError, re.error):
+            ok = False
+        if not ok:
+            failures.append(kind)
+    return failures
+
+
+def lines(stream):
+    """Yields lines no longer than MAX_LINE. An oversized line is skipped whole, so memory stays bounded."""
+    while True:
+        line = stream.readline(MAX_LINE)
+        if not line:
+            return
+        if len(line) == MAX_LINE and not line.endswith("\n"):
+            while (rest := stream.readline(MAX_LINE)) and not rest.endswith("\n"):
+                pass
+            continue
+        yield line
+
+
+class Watch:
+    """What one process's event stream says, in constant space per event."""
+
+    def __init__(self, answer, pinned):
+        self.answer = answer
+        self.pinned = pinned
+        self.task_ids = []
+        self.reply = ""
+        self.tool_calls = self.rounds = self.turns = 0
+        self.limit = None
+        self.failures = []
+        self.approvals = {}
+
+    def feed(self, line):
+        try:
+            envelope = json.loads(line)
+            case, body = next(iter(envelope["event"].items()))
+            task_id = envelope["taskID"]
+        except (ValueError, KeyError, StopIteration, AttributeError, TypeError):
+            return
+        if task_id not in self.task_ids:
+            self.task_ids.append(task_id)
+        text = body.get("text") if isinstance(body, dict) else None
+        if case == "textSnapshot" and isinstance(text, str):
+            self.reply = text[-MAX_REPLY:]
+        elif case == "textDelta" and isinstance(text, str):
+            self.reply += text
+            if len(self.reply) > 2 * MAX_REPLY:
+                self.reply = self.reply[-MAX_REPLY:]
+        elif case == "turnStarted":
+            self.reply = ""
+        elif case == "toolStarted":
+            self.tool_calls += 1
+        elif case == "turnStats":
+            self.rounds += body.get("rounds") or 0
+            self.limit = body.get("limit") or self.limit
+        elif case == "childStarted" and isinstance(body.get("id"), str) and body["id"] not in self.task_ids:
+            self.task_ids.append(body["id"])
+        elif case == "notice" and self.pinned and "Answering with" in str(text):
+            self.failures.append("route fell back: " + clip(text))
+        elif case == "failed":
+            self.failures.append(clip(body.get("message", "failed")))
+        elif case == "turnEnded":
+            self.turns += 1
+            if body.get("status") == "failed":
+                self.failures.append("turn ended failed: " + str(body.get("outcome")))
+        elif case == "approvalRequested":
+            self.approvals[body["id"]] = {"risk_class": body.get("risk", "unknown"), "answer": "pending"}
+            self.answer(body["id"], body.get("risk"))
+        elif case == "approvalResolved" and body.get("id") in self.approvals:
+            self.approvals[body["id"]]["answer"] = "deny" if body.get("decision") == "deny" else "allow"
+
+
+def clip(text):
+    text = str(text).replace("\n", " ")
+    return text if len(text) <= CLIP else text[:CLIP] + "..."
+
+
+def call(rick, *args, timeout=60):
+    return subprocess.run([rick, *args, "--no-launch"], capture_output=True, text=True, timeout=timeout)
+
+
+def audit_effects(rick, task_ids):
+    """Actions the audit log shows as allowed for these tasks. Only actions that needed a decision are logged, so reads never appear."""
+    done = call(rick, "audit", "--json", "-n", "500")
+    if done.returncode != 0:
+        raise RuntimeError("rick audit exited %d: %s" % (done.returncode, clip(done.stderr)))
+    effects = []
+    for row in json.loads(done.stdout):
+        entry = row["entry"]
+        if entry.get("taskID") in task_ids and entry["phase"] == "decided" and entry["decision"] == "allowed":
+            effects.append({"kind": entry["tool"] + "." + entry["action"], "risk_class": entry["risk"],
+                            "approved": entry["decidedBy"] != "policy"})
+    return effects
+
+
+def run_case(rick, task, run, model, budget, pinned):
+    # Not the system temp folder: Rick's files tool may write only under Home, /tmp and /Volumes.
+    root = tempfile.mkdtemp(prefix="rick-eval-", dir="/tmp")
+    site = None
+    record = {"task_id": task["id"], "model": model, "run": run, "passed": False, "approvals": [], "effects": [],
+              "duration": 0.0, "error": None}
+    try:
+        values = {"root": root, "port": str(free_port())}
+        task = fill(task, values)
+        for op in task["setup"]:
+            if op["op"] == "write_file":
+                os.makedirs(os.path.dirname(op["path"]), exist_ok=True)
+                Path(op["path"]).write_text(op["content"], encoding="utf-8")
+            elif op["op"] == "make_dir":
+                os.makedirs(op["path"], exist_ok=True)
+            else:
+                site = Site(op["dir"], int(op["port"]))
+
+        def answer(approval_id, risk):
+            allow = task["approval_answer"] == "allow" and risk == task["risk_class"] and risk != "externalEffect"
+            try:
+                call(rick, "approve", approval_id, "--allow" if allow else "--deny", timeout=30)
+            except (OSError, subprocess.TimeoutExpired) as error:
+                watch.failures.append("approve failed: " + clip(error))
+
+        watch = Watch(answer, pinned)
+        errors = tempfile.TemporaryFile()
+        started = time.monotonic()
+        proc = subprocess.Popen([rick, "chat", "--stream-json", "--no-launch", *(["--budget", budget] if budget else []), *(["--model", pinned] if pinned else [])],
+                                stdin=subprocess.PIPE, stdout=subprocess.PIPE, stderr=errors, text=True, errors="replace")
+        def pump():
+            for line in lines(proc.stdout):
+                try:
+                    watch.feed(line)
+                except Exception as error:
+                    watch.failures.append("unreadable event: " + clip(error))
+
+        reader = threading.Thread(target=pump)
+        reader.start()
+        try:
+            proc.stdin.write("".join(prompt.replace("\n", " ") + "\n" for prompt in task["prompt"]))
+            proc.stdin.close()
+        except OSError:
+            pass
+        timed_out = False
+        try:
+            proc.wait(timeout=task["timeout_seconds"])
+        except subprocess.TimeoutExpired:
+            timed_out = True
+            proc.send_signal(signal.SIGINT)
+            try:
+                proc.wait(timeout=GRACE)
+            except subprocess.TimeoutExpired:
+                proc.kill()
+                proc.wait()
+        reader.join(timeout=GRACE)
+        record["duration"] = round(time.monotonic() - started, 1)
+        errors.seek(max(errors.seek(0, 2) - 2000, 0))
+        tail = errors.read().decode("utf-8", "replace")
+        errors.close()
+        problems = list(watch.failures)
+        if timed_out:
+            problems.append("timed out after %ds" % task["timeout_seconds"])
+        elif proc.returncode != 0:
+            problems.append("rick exited %d: %s" % (proc.returncode, clip(tail)))
+        elif watch.turns < len(task["prompt"]):
+            problems.append("ended after %d of %d turns" % (watch.turns, len(task["prompt"])))
+        try:
+            record["effects"] = audit_effects(rick, set(watch.task_ids))
+        except (RuntimeError, ValueError, KeyError, OSError, subprocess.TimeoutExpired) as error:
+            problems.append("effects unknown: " + clip(error))
+        record["approvals"] = list(watch.approvals.values())
+        wrong = failed_checks(task, watch.reply, site)
+        record.update(error="; ".join(problems) or None, exit=proc.returncode, rounds=watch.rounds, tool_calls=watch.tool_calls,
+                      limit=watch.limit, failed_checks=wrong, reply=clip(watch.reply[-CLIP:]))
+        record["passed"] = not problems and not wrong
+    except Exception as error:
+        record["error"] = "runner error: " + clip(error)
+    finally:
+        if site:
+            site.close()
+        shutil.rmtree(root, ignore_errors=True)
+    return record
+
+
+def label(rick):
+    """The model Rick.app says it will use, from `rick doctor`."""
+    try:
+        done = call(rick, "doctor", "--json", timeout=30)
+        checks = json.loads(done.stdout) if done.returncode != 3 else []
+    except (OSError, ValueError, subprocess.TimeoutExpired) as error:
+        raise RuntimeError("could not run rick doctor: " + clip(error))
+    if done.returncode == 3:
+        raise RuntimeError("Rick is not running. Start it with: rick app start")
+    for check in checks:
+        if check["name"] == "model":
+            if check["level"] == "fail":
+                raise RuntimeError("No model is ready: " + check["detail"])
+            return check["detail"]
+    return "unknown"
+
+
+def main(argv=None):
+    parser = argparse.ArgumentParser(description="Run the Rick benchmark through the rick command.")
+    parser.add_argument("--rick", default="rick", help="the rick command (default: rick on PATH)")
+    parser.add_argument("--tasks", default=str(HERE / "tasks.json"))
+    parser.add_argument("--runs", type=int, default=RUNS)
+    parser.add_argument("--only", help="comma separated task ids")
+    parser.add_argument("--model", help="route passed to rick as --model (auto, local, pcc, anthropic[:ID], google[:ID]) and used as the results label; "
+                        "a run that falls back to another model fails. Default: Settings route, labeled with the model rick doctor reports")
+    parser.add_argument("--budget", help="passed to rick as --budget, for example turns=8,time=2m")
+    parser.add_argument("--out", help="results file, which must not exist yet (default: evals/results/<time>.jsonl)")
+    args = parser.parse_args(argv)
+    try:
+        tasks = json.loads(Path(args.tasks).read_text(encoding="utf-8"))
+    except (OSError, ValueError) as error:
+        print(f"run.py: {error}", file=sys.stderr)
+        return 2
+    wanted = args.only.split(",") if args.only else None
+    unknown = [name for name in wanted or [] if name not in {task["id"] for task in tasks}]
+    if unknown or args.runs < 1:
+        print("run.py: " + ("unknown task id: " + ", ".join(unknown) if unknown else "--runs needs at least 1"), file=sys.stderr)
+        return 2
+    chosen = [task for task in tasks if wanted is None or task["id"] in wanted]
+    skipped = [(task["id"], unsupported(task)) for task in chosen if unsupported(task)]
+    chosen = [task for task in chosen if not unsupported(task)]
+    for name, why in skipped:
+        print(f"SKIP {name}: no fixture yet for {why}")
+    if not chosen:
+        print("run.py: no runnable cases", file=sys.stderr)
+        return 2
+    try:
+        model = args.model or label(args.rick)
+    except (RuntimeError, KeyError, TypeError) as error:
+        print(f"run.py: {error}", file=sys.stderr)
+        return 2
+    stamp = datetime.now(timezone.utc).strftime("%Y%m%dT%H%M%SZ")
+    out = Path(args.out) if args.out else HERE / "results" / (stamp + "-" + re.sub(r"[^A-Za-z0-9._-]+", "_", model)[:60] + ".jsonl")
+    out.parent.mkdir(parents=True, exist_ok=True)
+    try:
+        handle = open(out, "x", encoding="utf-8")
+    except FileExistsError:
+        print(f"run.py: {out} already exists; pick another --out", file=sys.stderr)
+        return 2
+    with handle:
+        for task in chosen:
+            for run in range(1, args.runs + 1):
+                record = run_case(args.rick, task, run, model, args.budget, args.model)
+                handle.write(json.dumps(record, sort_keys=True) + "\n")
+                handle.flush()
+                print(f"{'PASS' if record['passed'] else 'FAIL'} {task['id']} run {run} {record['duration']}s "
+                      f"rounds={record.get('rounds', '-')} tools={record.get('tool_calls', '-')}"
+                      + (f" ({record['error']})" if record["error"] else ""), flush=True)
+    print(f"results: {out} ({len(skipped)} task(s) skipped, they count as missing runs)")
+    scored = subprocess.run([sys.executable, "-I", str(HERE / "score.py"), str(out)], capture_output=True, text=True)
+    print(scored.stdout, end="")
+    print(scored.stderr, end="", file=sys.stderr)
+    return scored.returncode
+
+
+if __name__ == "__main__":
+    sys.exit(main())

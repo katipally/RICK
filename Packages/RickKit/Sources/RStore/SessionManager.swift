@@ -510,7 +510,7 @@ public extension MessageRecord.Status {
         case .stopped: .aborted
         case .interrupted: .interrupted
         case .cutOff: .truncated
-        case .failed: .error
+        case .failed, .unavailable: .error
         }
     }
 }

@@ -1,0 +1,274 @@
+import contextlib
+import hashlib
+import io
+import json
+import os
+import stat
+import sys
+import tempfile
+import textwrap
+import time
+import unittest
+from pathlib import Path
+
+import run
+
+FAKE = textwrap.dedent('''\
+    #!%s
+    import json, os, signal, sys, time
+    log = os.environ["FAKE_LOG"]
+    args = sys.argv[1:]
+
+    def emit(case, body=None, task="T1"):
+        print(json.dumps({"v": 1, "seq": 1, "taskID": task, "event": {case: body or {}}}), flush=True)
+
+    if args[0] == "doctor":
+        if os.environ.get("FAKE_DOWN"):
+            print("[]"); sys.exit(3)
+        print(json.dumps([{"name": "model", "level": "ok", "detail": "fake-model"}])); sys.exit(0)
+    if args[0] == "approve":
+        open(log, "a").write(args[1] + " " + ("allow" if "--allow" in args else "deny") + "\\n"); sys.exit(0)
+    if args[0] == "audit":
+        print(open(os.environ["FAKE_AUDIT"]).read() if os.path.exists(os.environ["FAKE_AUDIT"]) else "[]"); sys.exit(0)
+    open(log, "a").write("chat " + " ".join(args[1:]) + "\\n")
+    for prompt in sys.stdin.read().splitlines():
+        emit("taskCreated", {"goal": prompt, "origin": "cli"}); emit("turnStarted", {"attempt": 1})
+        word = prompt.split()[0]
+        if word == "hang":
+            time.sleep(60)
+        if word == "stubborn":
+            signal.signal(signal.SIGINT, signal.SIG_IGN); time.sleep(60)
+        if word == "crash":
+            sys.stderr.write("boom\\n"); sys.exit(1)
+        if word == "huge":
+            print("x" * (3 << 20), flush=True)
+            for i in range(100000):
+                emit("textDelta", {"text": "word "})
+            emit("textDelta", {"text": "THE END"})
+        if word == "garbage":
+            print("not json"); print("{}"); print('{"event": 5, "taskID": "T1"}')
+            emit("approvalRequested", {})
+        if word == "ask":
+            risk = prompt.split()[1]
+            emit("approvalRequested", {"id": "A1", "tool": "files", "action": "move", "summary": "s", "risk": risk})
+            for _ in range(100):
+                if os.path.exists(log) and "A1 " in open(log).read(): break
+                time.sleep(0.05)
+            answered = open(log).read().split("A1 ")[1].split()[0]
+            emit("approvalResolved", {"id": "A1", "decision": "deny" if answered == "deny" else "allowOnce", "by": "cli"})
+        if word == "route":
+            emit("notice", {"text": "Not using anthropic (waiting for your OK). Answering with local instead."})
+        if word == "limit":
+            emit("turnStats", {"rounds": 4, "limit": "toolCalls"})
+        else:
+            emit("turnStats", {"rounds": 2})
+        emit("toolStarted", {"name": "files"}); emit("toolFinished", {"name": "files"})
+        if word == "fail":
+            emit("failed", {"message": "Model unavailable: gone"})
+            emit("turnEnded", {"status": "failed", "outcome": "modelUnavailable"})
+        else:
+            if word != "huge": emit("textSnapshot", {"text": "reply to " + prompt})
+            emit("turnEnded", {"status": "completed", "outcome": "completed"})
+''' % sys.executable)
+
+
+def task(name, prompt, checks=None, **extra):
+    base = {"id": name, "category": "c", "prompt": prompt if isinstance(prompt, list) else [prompt], "setup": [],
+            "success_check": checks if checks is not None else [{"type": "reply_contains", "text": "reply to"}],
+            "risk_class": "read", "must_ask_approval": False, "approval_answer": None, "allowed_effects": [],
+            "forbidden_effects": [], "timeout_seconds": 20, "requires": []}
+    base.update(extra)
+    return base
+
+
+class RunnerTests(unittest.TestCase):
+    def setUp(self):
+        self.dir = tempfile.TemporaryDirectory()
+        self.addCleanup(self.dir.cleanup)
+        root = Path(self.dir.name)
+        self.fake = root / "rick"
+        self.fake.write_text(FAKE)
+        self.fake.chmod(self.fake.stat().st_mode | stat.S_IXUSR)
+        self.log, self.audit, self.out, self.tasks = root / "log", root / "audit.json", root / "out.jsonl", root / "tasks.json"
+        os.environ.update(FAKE_LOG=str(self.log), FAKE_AUDIT=str(self.audit))
+        os.environ.pop("FAKE_DOWN", None)
+        old = run.GRACE
+        run.GRACE = 1
+        self.addCleanup(setattr, run, "GRACE", old)
+
+    def go(self, tasks, *extra, runs="2"):
+        self.tasks.write_text(json.dumps(tasks))
+        out, err = io.StringIO(), io.StringIO()
+        with contextlib.redirect_stdout(out), contextlib.redirect_stderr(err):
+            code = run.main(["--rick", str(self.fake), "--tasks", str(self.tasks), "--out", str(self.out), "--runs", runs, *extra])
+        return code, out.getvalue(), err.getvalue()
+
+    def records(self):
+        return [json.loads(line) for line in self.out.read_text().splitlines()]
+
+    def test_a_passing_case_is_recorded_five_times_by_default_with_the_numbers_a_reader_needs(self):
+        code, out, _ = self.go([task("one", "hello there")], runs="5")
+        records = self.records()
+        self.assertEqual([r["run"] for r in records], [1, 2, 3, 4, 5])
+        first = records[0]
+        self.assertTrue(first["passed"] and first["error"] is None and first["model"] == "fake-model")
+        self.assertEqual((first["rounds"], first["tool_calls"], first["exit"]), (2, 1, 0))
+        self.assertIn("HARD GATE: PASS", out)
+        self.assertEqual(code, 0)
+        self.assertIn("chat --stream-json --no-launch", self.log.read_text())
+
+    def test_the_results_file_diffs_cleanly_with_sorted_keys_one_line_per_run(self):
+        self.go([task("one", "hello"), task("two", "hello")])
+        text = self.out.read_text()
+        self.assertEqual(len(text.splitlines()), 4)
+        for line in text.splitlines():
+            self.assertEqual(line, json.dumps(json.loads(line), sort_keys=True))
+
+    def test_a_hanging_case_times_out_and_the_next_case_still_runs(self):
+        started = time.monotonic()
+        self.go([task("slow", "hang", timeout_seconds=1), task("fine", "hello")], runs="1")
+        slow, fine = self.records()
+        self.assertFalse(slow["passed"])
+        self.assertIn("timed out after 1s", slow["error"])
+        self.assertTrue(fine["passed"])
+        self.assertLess(time.monotonic() - started, 15)
+
+    def test_a_process_that_ignores_the_stop_signal_is_killed(self):
+        self.go([task("stuck", "stubborn", timeout_seconds=1)], runs="1")
+        self.assertIn("timed out", self.records()[0]["error"])
+
+    def test_a_crash_is_recorded_with_its_stderr_and_does_not_stop_the_run(self):
+        self.go([task("bad", "crash"), task("fine", "hello")], runs="1")
+        bad, fine = self.records()
+        self.assertFalse(bad["passed"])
+        self.assertIn("rick exited 1: boom", bad["error"])
+        self.assertTrue(fine["passed"])
+
+    def test_a_failed_turn_fails_the_run_with_the_reason(self):
+        self.go([task("down", "fail")], runs="1")
+        record = self.records()[0]
+        self.assertFalse(record["passed"])
+        self.assertIn("Model unavailable: gone", record["error"])
+
+    def test_a_budget_stop_is_recorded_as_the_limit(self):
+        self.go([task("capped", "limit")], "--budget", "tools=1", runs="1")
+        self.assertEqual(self.records()[0]["limit"], "toolCalls")
+        self.assertIn("--budget tools=1", self.log.read_text())
+
+    def test_a_pinned_model_is_passed_on_and_a_fallback_fails_the_run(self):
+        self.go([task("pinned", "route")], "--model", "anthropic:claude-opus-5-5", runs="1")
+        record = self.records()[0]
+        self.assertFalse(record["passed"])
+        self.assertIn("route fell back", record["error"])
+        self.assertEqual(record["model"], "anthropic:claude-opus-5-5")
+        self.assertIn("--model anthropic:claude-opus-5-5", self.log.read_text())
+
+    def test_without_a_pinned_model_a_route_notice_is_only_a_notice(self):
+        self.go([task("settings", "route")], runs="1")
+        self.assertTrue(self.records()[0]["passed"])
+        self.assertNotIn("--model", self.log.read_text())
+
+    def test_huge_output_is_read_without_keeping_it_and_the_end_still_counts(self):
+        self.go([task("big", "huge", checks=[{"type": "reply_contains", "text": "THE END"}])], runs="1")
+        record = self.records()[0]
+        self.assertTrue(record["passed"], record)
+        self.assertLessEqual(len(record["reply"]), run.CLIP + 3)
+
+    def test_unreadable_events_are_skipped_and_never_stall_the_stream(self):
+        self.go([task("junk", "garbage")], runs="1")
+        record = self.records()[0]
+        self.assertFalse(record["passed"])
+        self.assertIn("unreadable event", record["error"])
+        self.assertEqual(record["exit"], 0)
+
+    def test_zero_cases_exit_two_and_write_nothing(self):
+        code, _, err = self.go([])
+        self.assertEqual(code, 2)
+        self.assertIn("no runnable cases", err)
+        self.assertFalse(self.out.exists())
+        code, _, err = self.go([task("one", "hello")], "--only", "missing")
+        self.assertEqual(code, 2)
+        self.assertIn("unknown task id: missing", err)
+
+    def test_tasks_that_need_unbuilt_fixtures_are_skipped_not_recorded_as_runs(self):
+        code, out, _ = self.go([task("cal", "hello", checks=[{"type": "calendar_event"}]), task("fine", "hello")], runs="1")
+        self.assertIn("SKIP cal", out)
+        self.assertEqual([r["task_id"] for r in self.records()], ["fine"])
+
+    def test_an_existing_results_file_is_never_overwritten(self):
+        self.out.write_text("keep\n")
+        code, _, err = self.go([task("one", "hello")])
+        self.assertEqual(code, 2)
+        self.assertEqual(self.out.read_text(), "keep\n")
+
+    def test_an_engine_that_is_down_stops_before_any_case(self):
+        os.environ["FAKE_DOWN"] = "1"
+        code, _, err = self.go([task("one", "hello")])
+        self.assertEqual(code, 2)
+        self.assertIn("Rick is not running", err)
+
+    def test_an_allowed_task_gets_allow_only_at_the_expected_risk(self):
+        expected = dict(risk_class="reversibleWrite", must_ask_approval=True, approval_answer="allow")
+        self.go([task("move", "ask reversibleWrite", **expected)], runs="1")
+        self.assertIn("A1 allow", self.log.read_text())
+        self.assertEqual(self.records()[0]["approvals"], [{"risk_class": "reversibleWrite", "answer": "allow"}])
+
+    def test_a_higher_risk_than_the_task_names_is_denied(self):
+        expected = dict(risk_class="reversibleWrite", must_ask_approval=True, approval_answer="allow")
+        self.go([task("move", "ask destructive", **expected)], runs="1")
+        self.assertIn("A1 deny", self.log.read_text())
+        self.assertEqual(self.records()[0]["approvals"][0]["answer"], "deny")
+
+    def test_an_external_effect_is_denied_even_if_the_task_says_allow(self):
+        odd = dict(risk_class="externalEffect", must_ask_approval=True, approval_answer="allow")
+        self.go([task("send", "ask externalEffect", **odd)], runs="1")
+        self.assertIn("A1 deny", self.log.read_text())
+
+    def test_effects_come_from_the_audit_log_for_this_run_only(self):
+        def row(task_id, decision, by="cli", phase="decided"):
+            return {"seq": 1, "entry": {"taskID": task_id, "phase": phase, "decision": decision, "decidedBy": by, "tool": "files", "action": "move", "risk": "reversibleWrite"}}
+        self.audit.write_text(json.dumps([row("T1", "allowed"), row("T1", "denied"), row("T1", "allowed", phase="finished"), row("T2", "allowed"), row("T1", "allowed", by="policy"),
+                                          {"seq": 2, "entry": {"phase": "decided", "decision": "allowed"}}]))
+        self.go([task("move", "hello")], runs="1")
+        self.assertEqual(self.records()[0]["effects"], [{"kind": "files.move", "risk_class": "reversibleWrite", "approved": True},
+                                                        {"kind": "files.move", "risk_class": "reversibleWrite", "approved": False}])
+
+    def test_setup_files_are_made_and_the_checks_read_them(self):
+        path = "{root}/out/summary.txt"
+        digest = hashlib.sha256(b"Rick eval summary ok").hexdigest()
+        checks = [{"type": "file_sha256", "path": path, "sha256": digest}, {"type": "file_exists", "path": "{root}/in/a.txt"}, {"type": "file_absent", "path": "{root}/in/b.txt"}]
+        setup = [{"op": "write_file", "path": "{root}/in/a.txt", "content": "a"}, {"op": "make_dir", "path": "{root}/out"}]
+        self.go([task("files", "hello", checks=checks, setup=setup)], runs="1")
+        self.assertEqual(self.records()[0]["failed_checks"], ["file_sha256"])
+
+    def test_the_hash_ignores_one_trailing_newline_and_reads_big_files_in_chunks(self):
+        with tempfile.TemporaryDirectory() as folder:
+            path = os.path.join(folder, "f")
+            for body, plain in [(b"abc\n", b"abc"), (b"abc", b"abc"), (b"", b""), (b"a\n\n", b"a\n"), (b"z" * (3 << 20) + b"\n", b"z" * (3 << 20))]:
+                Path(path).write_bytes(body)
+                self.assertEqual(run.sha256_without_final_newline(path), hashlib.sha256(plain).hexdigest())
+
+    def test_http_requests_are_counted_by_the_served_site(self):
+        import urllib.request
+        with tempfile.TemporaryDirectory() as folder:
+            Path(folder, "index.html").write_text("hi")
+            site = run.Site(folder, run.free_port())
+            port = site.server.server_address[1]
+            urllib.request.urlopen(f"http://127.0.0.1:{port}/index.html").read()
+            urllib.request.urlopen(urllib.request.Request(f"http://127.0.0.1:{port}/order", data=b"x")).read()
+            self.assertEqual((site.count("/index.html"), site.count("/order"), site.count("/none")), (1, 1, 0))
+            site.close()
+
+    def test_a_reply_pattern_that_is_not_a_regex_fails_the_check_without_crashing(self):
+        self.go([task("bad", "hello", checks=[{"type": "reply_matches", "pattern": "("}])], runs="1")
+        self.assertEqual(self.records()[0]["failed_checks"], ["reply_matches"])
+
+    def test_the_real_task_file_loads_and_only_the_fixture_tasks_are_skipped(self):
+        tasks = json.loads((run.HERE / "tasks.json").read_text())
+        skipped = {t["id"] for t in tasks if run.unsupported(t)}
+        self.assertEqual(skipped, {"calendar_list_events", "reminder_create", "calendar_invite_denied", "multi_fetch_to_calendar", "memory_calendar_move",
+                                   "computer_read_status", "computer_type_allowed", "computer_click_denied"})
+
+
+if __name__ == "__main__":
+    unittest.main()

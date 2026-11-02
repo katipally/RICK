@@ -1,9 +1,10 @@
 import Foundation
+import RChat
 
 /// A command line split into words and flags. Only the flags below exist, and there is no flag that skips an approval.
 struct Args {
     static let switches: Set<String> = ["json", "stream-json", "no-wait", "unattended", "last", "allow", "deny", "follow", "help", "no-launch"]
-    static let valued: Set<String> = ["since", "limit"]
+    static let valued: Set<String> = ["since", "limit", "budget", "model"]
 
     var words: [String] = []
     var flags: Set<String> = []
@@ -31,6 +32,36 @@ struct Args {
     private static func value(of flag: String, _ rest: inout ArraySlice<String>) throws -> String {
         guard let value = rest.popFirst() else { throw Invalid(message: "\(flag) needs a value.") }
         return value
+    }
+
+    /// `--budget turns=N,tools=N,tokens=N,time=5m` laid over the default budget. Time takes s, m or h, and bare numbers are seconds.
+    func budget() throws -> TurnBudget? {
+        guard let text = values["budget"] else { return nil }
+        var budget = TurnBudget.standard
+        let bad = Invalid(message: "--budget takes turns=N,tools=N,tokens=N,time=5m with whole numbers of at least 1.")
+        let parts = text.split(separator: ",")
+        guard !parts.isEmpty else { throw bad }
+        for part in parts {
+            let pair = part.split(separator: "=", maxSplits: 1).map(String.init)
+            guard pair.count == 2 else { throw bad }
+            let unit = pair[0] == "time" ? ["s": 1, "m": 60, "h": 3600][String(pair[1].suffix(1))] : nil
+            guard let amount = Int(unit == nil ? pair[1] : String(pair[1].dropLast())), (1...1_000_000_000).contains(amount) else { throw bad }
+            switch pair[0] {
+            case "turns": budget.rounds = amount
+            case "tools": budget.toolCalls = amount
+            case "tokens": budget.outputTokens = amount
+            case "time": budget.wallClock = .seconds(amount * (unit ?? 1))
+            default: throw Invalid(message: "--budget has no limit named \(pair[0]). Use turns, tools, tokens or time.")
+            }
+        }
+        return budget
+    }
+
+    /// `--model auto|local|pcc|anthropic[:ID]|google[:ID]`. It picks a route, never grants consent: a provider the person has not agreed to is still skipped, with a notice.
+    func model() throws -> String? {
+        guard let text = values["model"] else { return nil }
+        guard ModelArgument(text) != nil else { throw Invalid(message: "--model takes auto, local, pcc, anthropic[:ID] or google[:ID].") }
+        return text
     }
 
     func number(_ key: String) throws -> Int? {

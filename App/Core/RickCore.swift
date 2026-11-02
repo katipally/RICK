@@ -201,12 +201,15 @@ final class RickCore {
 
     /// The model for one turn: the first target the route allows, with the rest as honest fallbacks. Cloud targets get the larger reply
     /// budget a cloud model can use; the request is returned with it.
-    func routed(_ request: ModelRequest, local: LocalBackend, build: @escaping @Sendable (LocalBackend) -> any ChatModel) async -> (model: RoutedChatModel, request: ModelRequest) {
-        await routed(request, local: DeferredBackend(local), localSeesImages: local.supportsImages, build: build)
+    /// `choice` is a `--model` from the command line: it replaces the Settings route for this turn and can name a provider's model, but consent and keys still apply.
+    func routed(_ request: ModelRequest, local: LocalBackend, choice: ModelArgument? = nil, build: @escaping @Sendable (LocalBackend) -> any ChatModel) async -> (model: RoutedChatModel, request: ModelRequest) {
+        await routed(request, local: DeferredBackend(local), localSeesImages: local.supportsImages, choice: choice, build: build)
     }
 
-    func routed(_ request: ModelRequest, local: DeferredBackend, localSeesImages: Bool, build: @escaping @Sendable (LocalBackend) -> any ChatModel) async -> (model: RoutedChatModel, request: ModelRequest) {
-        let router = ModelRouter(preference: routePreference, consent: consent, health: routeHealth, models: settingsFile.value.cloudModels)
+    func routed(_ request: ModelRequest, local: DeferredBackend, localSeesImages: Bool, choice: ModelArgument? = nil, build: @escaping @Sendable (LocalBackend) -> any ChatModel) async -> (model: RoutedChatModel, request: ModelRequest) {
+        var models = settingsFile.value.cloudModels
+        if let choice, let id = choice.model { models[choice.route] = id }
+        let router = ModelRouter(preference: choice.map { RoutePreference(setting: $0.route) } ?? routePreference, consent: consent, health: routeHealth, models: models)
         let plan = router.plan(.init(request), localWindow: local.contextSize, localSeesImages: localSeesImages)
         let made = await RoutedChatModel.make(plan: plan, router: router, local: local, build: build)
         var request = request

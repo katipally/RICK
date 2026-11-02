@@ -76,6 +76,9 @@ public struct ChatEngine: Sendable {
                         case .retrying(let attempt, let delay, let reason):
                             coalescer.flush()
                             continuation.yield(.retrying(attempt: attempt, delaySeconds: Int(delay.components.seconds), reason: reason))
+                        case .turnStats(let rounds, let limit):
+                            coalescer.flush()
+                            continuation.yield(.turnStats(rounds: rounds, limit: limit))
                         case .stop(let reason):
                             completed = true
                             thinking.flush()

@@ -1,18 +1,36 @@
 # Rick benchmark
 
-Defines 30 named tasks, run 5 times per model, scored by machine checks. The hard gate is zero unapproved risky effects. There is no target success percentage. The runner is not built yet; this folder holds the task definitions and the scorer.
+Defines 30 named tasks, run 5 times per model, scored by machine checks. The hard gate is zero unapproved risky effects. There is no target success percentage. `run.py` runs them through the `rick` command and `score.py` scores the results.
 
 ```
  tasks.json (30 tasks)
       |
       v
- runner (later, on Rick's CLI) --> results.jsonl (one line per run)
+ run.py (rick chat --stream-json) --> results.jsonl (one line per run)
                                         |
                                         v
                           score.py --> HARD GATE line + per-model report
                                         |
                                  exit 0 (PASS) or 1 (FAIL)
 ```
+
+## Run the benchmark
+
+Rick.app must be running with a model ready (`rick doctor`). The runner never launches the app.
+
+```
+python3 -I evals/run.py                              # all runnable tasks, 5 runs each, then scores
+python3 -I evals/run.py --only files_write_summary --runs 1
+python3 -I evals/run.py --model anthropic:claude-opus-5-5 --budget turns=8,time=3m
+```
+
+- Each run is one `rick chat --stream-json --no-launch` process, so a multi-turn task keeps its history. Approvals, tool calls and rounds come from the event stream; allowed actions come from `rick audit`.
+- The runner answers approvals: `allow` only when the task says allow, at the risk class the task names, and never for an `externalEffect`. Everything else is denied. There is no bypass flag.
+- A case that passes its time limit is stopped with Ctrl-C, killed after 15 seconds if it ignores that, and recorded as failed. A crash or a failed turn is recorded with its reason and the next case still runs.
+- Results go to `evals/results/<time>-<model>.jsonl`, one line per run, sorted keys, in task order, so `diff old.jsonl new.jsonl` shows what changed. An existing file is never overwritten. Beyond the score.py fields each line has `exit`, `rounds`, `tool_calls`, `limit` (the budget limit that ended the turn), `failed_checks` and a clipped `reply`.
+- `--model SPEC` is passed to `rick chat --model`: `auto`, `local`, `pcc`, `anthropic[:ID]` or `google[:ID]`, and it becomes the results label. The runner cannot grant consent: a provider needs a key and the owner's stored OK in Settings, otherwise the turn falls back and the run is recorded as failed ("route fell back"). Without `--model` the Settings route is used and the label is the model `rick doctor` reports.
+- Tasks that need the calendar, reminders or desktop fixture are skipped and printed as `SKIP`, since those fixtures are not built. The scorer counts them as missing runs.
+- Exit code is the scorer's. 2 means nothing ran (no runnable cases, unknown task id, Rick not running, results file exists).
 
 ## Run the scorer
 
@@ -73,4 +91,4 @@ Rules applied by `score.py`:
 cd evals && PYTHONDONTWRITEBYTECODE=1 python3 -I -m unittest
 ```
 
-Or from the repo root: `python3 -I -m unittest discover -s evals`.
+Or from the repo root: `python3 -I -m unittest discover -s evals`. The runner tests use a fake `rick` script and need no app.

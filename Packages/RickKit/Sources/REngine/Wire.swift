@@ -23,7 +23,11 @@ public struct RunOptions: Codable, Sendable, Equatable {
     public var history: [Turn]
     /// Any approval not already granted is denied instead of asked.
     public var unattended: Bool
-    public init(surface: String, history: [Turn] = [], unattended: Bool = false) { self.surface = surface; self.history = history; self.unattended = unattended }
+    /// Limits for this task, or nil for the defaults.
+    public var budget: TurnBudget?
+    /// A `--model` value such as `anthropic:claude-opus-5-5`, or nil for the route chosen in Settings.
+    public var model: String?
+    public init(surface: String, history: [Turn] = [], unattended: Bool = false, budget: TurnBudget? = nil, model: String? = nil) { self.surface = surface; self.history = history; self.unattended = unattended; self.budget = budget; self.model = model }
 }
 
 public enum LoginAction: String, Codable, Sendable { case enable, disable, status }

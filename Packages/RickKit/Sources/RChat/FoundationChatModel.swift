@@ -41,6 +41,8 @@ public struct LocalBackend: Sendable {
     public var tokenCount: @Sendable ([Transcript.Entry], [any Tool]) async throws -> Int
     /// Provider-specific sampling defaults; Apple's backend keeps the OS defaults.
     public var generationOptions: GenerationOptions
+    /// Silence after which a round is cancelled and retried. A model on this Mac answers or fails fast; one over the network can think much longer.
+    public var modelStall = Duration.seconds(90)
 
     public init(model: any LanguageModel, contextSize: Int, unavailableReason: String? = nil,
                 generationOptions: GenerationOptions = GenerationOptions(),
@@ -123,12 +125,13 @@ public struct FoundationChatModel: ChatModel {
                             return 0
                         }
                     }, summarize: { try await Self.summary(of: $0, using: backend.model) })
-                    let loop = TurnLoop(model: backend.model, tools: tools, options: backend.options(maximumResponseTokens: replyBudget), reasons: backend.reasons, context: compactor, steer: steer) { event in
+                    let loop = TurnLoop(model: backend.model, tools: tools, options: backend.options(maximumResponseTokens: replyBudget), reasons: backend.reasons, budget: { var budget = request.budget ?? TurnBudget(); budget.modelStall = backend.modelStall; return budget }(), context: compactor, steer: steer) { event in
                         continuation.yield(event)
                     }
                     stage = "generate a response"
                     let outcome = try await loop.run(history: prepared.instructions + prepared.history, prompt: prepared.prompt, promptEntry: prepared.promptEntry)
                     try Task.checkCancellation()
+                    continuation.yield(.turnStats(rounds: outcome.rounds, limit: outcome.limit))
                     continuation.yield(.stop(outcome.outputTokens >= replyBudget ? .maxTokens : .endTurn))
                     continuation.finish()
                 } catch is CancellationError { continuation.finish(throwing: CancellationError()) }

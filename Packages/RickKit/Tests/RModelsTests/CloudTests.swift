@@ -424,3 +424,16 @@ func realGeminiAnswers() async throws {
     #expect(ErrorClassifier.classify(PrivateCloudComputeLanguageModel.Error.quotaLimitReached(.init(debugDescription: "x"))) == .fatal)
     #expect(HTTPFailure(status: 402, message: "Your credit balance is too low").localizedDescription.contains("credit balance"))
 }
+
+@Test func aModelOverTheNetworkGetsFiveMinutesOfSilenceAndALocalOneKeepsNinetySeconds() async throws {
+    let router = ModelRouter(preference: .cloud(.anthropic), consent: ConsentLedger([.anthropic]), health: RouteHealth(), keychain: Keychain(service: "com.rick.tests.\(UUID().uuidString)"))
+    #expect(try await router.backend(.cloud(.anthropic), local: localBackend(), box: FailureBox()).modelStall == .seconds(300))
+    #expect(try await router.backend(.local, local: localBackend(), box: FailureBox()).modelStall == .seconds(90))
+}
+
+@Test func theModelArgumentNamesExactlyTheRoutesSettingsKnows() {
+    #expect(Set(ModelArgument.providers) == Set(CloudProvider.allCases.map(\.rawValue)))
+    for text in ["auto", "local", "pcc"] + CloudProvider.allCases.map(\.rawValue) {
+        #expect(RoutePreference(setting: ModelArgument(text)!.route).setting == text)
+    }
+}

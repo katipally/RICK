@@ -9,15 +9,20 @@ public enum TaskStatus: String, Codable, Sendable, CaseIterable {
 /// Why a task stopped or paused. `status` is the coarse state every surface shows; this is the reason inside it.
 public enum TaskOutcome: String, Codable, Sendable {
     case completed, needsReview, cancelled, failed, interrupted
+    /// The model could not be reached or is not ready, as opposed to a task that ran and failed.
+    case modelUnavailable
     public var status: TaskStatus {
         switch self {
         case .completed: .completed
         case .needsReview: .needsInput
         case .cancelled: .cancelled
-        case .failed, .interrupted: .failed
+        case .failed, .interrupted, .modelUnavailable: .failed
         }
     }
 }
+
+/// The part of a turn's budget that ended it.
+public enum TurnLimit: String, Codable, Sendable { case rounds, toolCalls, outputTokens, wallClock }
 
 /// Labeled payloads keep the JSON readable and stable for the CLI and phone. A case this build cannot decode is skipped on replay.
 public enum RickEvent: Codable, Sendable, Equatable {
@@ -34,6 +39,8 @@ public enum RickEvent: Codable, Sendable, Equatable {
     case toolFinished(name: String, id: String? = nil, status: ToolStep.Status? = nil, result: String? = nil, ms: Int? = nil)
     /// The model stopped at its token limit, so the reply ends mid-thought.
     case cutOff
+    /// How many model rounds the turn took, and which limit ended it, if one did. A turn that stopped at a limit still ends `completed`.
+    case turnStats(rounds: Int, limit: TurnLimit?)
     case checkpoint(progress: String)
     case approvalRequested(id: String, tool: String, action: String, summary: String, risk: Risk, expiresAt: Date)
     case approvalResolved(id: String, decision: ApprovalDecision, by: Surface)
