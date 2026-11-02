@@ -3,6 +3,7 @@ import FoundationModels
 import Observation
 import RChat
 import RHome
+import RModels
 import RStore
 import RTools
 
@@ -207,9 +208,8 @@ final class ChatStore {
             var failure: String?
             var cutOff = false
             var userPersisted = retry
-            var activated = false
+            var localActivation: LazyActivation?
             var computer: ComputerTurn?
-            var reviewBackend: LocalBackend?
             var recorder: TurnRecorder?
             // Started first so the servers connect while the database and model load.
             var preparing: Task<SkillMCPPlan, Never>?
@@ -237,17 +237,28 @@ final class ChatStore {
                 lastSkillName = skillName
                 lastResumeCheckpointID = resumeID
                 try Task.checkCancellation()
-                let target = core.selectedModel
-                if core.models.ready.contains(target.id), core.loadedModelID != target.id { contextNotice = "Loading \(target.displayName)…" }
-                let activation = await core.activateModel()
-                let results = ResultBudget(contextTokens: activation.backend.contextSize)
-                activated = true
-                reviewBackend = activation.backend
-                contextNotice = activation.choice.banner
+                let local = await core.deferredModel { [weak self] notice in self?.contextNotice = notice }
+                localActivation = local.activation
+                let results = ResultBudget(contextTokens: local.backend.contextSize)
                 try Task.checkCancellation()
-                let spec = activation.choice.spec
-                let modelName = spec.isDownloadable ? spec.id : AppleSystemModel.identifier, provider = spec.isDownloadable ? "mlx-local" : "apple-local"
-                let id = try await sessions.append(role: .assistant, content: [], status: .streaming, model: modelName, provider: provider)
+                let spec = local.choice.spec
+                var routedModel: RoutedChatModel?
+                var answered: (model: String, provider: String)?
+                // What really answered is known only once routing has started a model, and after a fallback it is not what started first.
+                func recordAnswer() async throws {
+                    guard let live else { return }
+                    var target = routedModel?.answeredBy
+                    if target == nil, await local.activation.wasUsed() { target = .local }
+                    let now: (model: String, provider: String)?
+                    if target == .local {
+                        let used = await local.activation.get().choice.spec
+                        now = (used.isDownloadable ? used.id : AppleSystemModel.identifier, used.isDownloadable ? "mlx-local" : "apple-local")
+                    } else { now = routedModel?.recordedAnswer }
+                    guard let now, now != answered ?? ("", "") else { return }
+                    answered = now
+                    try await sessions.updateStatus(messageID: live.id, status: .streaming, model: now.model, provider: now.provider)
+                }
+                let id = try await sessions.append(role: .assistant, content: [], status: .streaming)
                 messages.append(DisplayMessage(id: id, role: .assistant))
                 live = (id, messages.count - 1)
                 if resumeID == nil {
@@ -265,7 +276,7 @@ final class ChatStore {
                 // Apple's 8K window cannot hold every tool schema plus a long skill.
                 let tightContext = !spec.isDownloadable
                 let servers = readOnlyDesktop ? [] : core.mcpServers.filter(\.enabled)
-                var system = SystemPrompt.text(contextTokens: activation.backend.contextSize, customInstructions: core.customInstructions)
+                var system = SystemPrompt.text(contextTokens: local.backend.contextSize, customInstructions: core.customInstructions)
                 if !available.isEmpty {
                     system += "\nAvailable skills (read full instructions with read_skill when relevant):\n" + available.prefix(12).map { "\($0.name): \(String($0.description.prefix(140)))" }.joined(separator: "\n")
                 }
@@ -279,7 +290,7 @@ final class ChatStore {
                 system += "\nWhen the user asks about what they are viewing, use screen_context to read the current app without changing focus or sending input. Do not assume an old screen observation is current."
                 let userWords = transcript.last { $0.role == .user }?.content
                     .compactMap { if case .text(let text) = $0, !text.hasPrefix("Attached file: ") { text } else { nil } }.joined(separator: "\n") ?? ""
-                system += await memoryBlock(segment: context.segmentID, query: userWords, contextTokens: activation.backend.contextSize)
+                system += await memoryBlock(segment: context.segmentID, query: userWords, contextTokens: local.backend.contextSize)
                 let turnContext = [RickTools.nowLine(now: .now, calendar: core.toolSystem.calendar), ScreenContextMonitor.shared.targetHint]
                     .filter { !$0.isEmpty }.joined(separator: "\n")
                 var request = ModelRequest(system: system, messages: transcript, maxTokens: core.maxReplyTokens, turnContext: turnContext)
@@ -293,7 +304,7 @@ final class ChatStore {
                 if !servers.isEmpty {
                     tools += [MCPFindTool(registry: core.mcp, budget: budget, trace: trace, results: results), MCPCallTool(registry: core.mcp, budget: budget, approve: approveMCP, trace: trace, results: results)]
                 }
-                let turn = ComputerTurn(backend: activation.backend, approver: core.approver, trace: trace, instructions: core.customInstructions,
+                let turn = ComputerTurn(backend: local.backend, approver: core.approver, trace: trace, instructions: core.customInstructions,
                     maxTokens: request.maxTokens, journal: core.taskJournal, parentTaskID: recorder?.taskID, skillLibrary: core.skillLibrary, skills: available, readOnly: readOnlyDesktop,
                     stop: { [weak self] in self?.interrupt() })
                 computer = turn
@@ -302,8 +313,9 @@ final class ChatStore {
                 if let resumeID { model = turn.modelForResumingTask(resumeID) }
                 else {
                     let wrapped = RecoveringTools.wrap(tools), queue = steer
-                    let routed = await core.routed(request, local: activation.backend) { FoundationChatModel(backend: $0, tools: wrapped, trace: trace, steer: queue) }
+                    let routed = await core.routed(request, local: local.backend, localSeesImages: local.seesImages) { FoundationChatModel(backend: $0, tools: wrapped, trace: trace, steer: queue) }
                     model = routed.model
+                    routedModel = routed.model
                     request = routed.request
                 }
                 var lastCheckpoint = ContinuousClock.now
@@ -311,6 +323,7 @@ final class ChatStore {
                 engine = running
                 for await event in running.run(request) {
                     track(event)
+                    try await recordAnswer()
                     if retryShown, !isRetry(event) { contextNotice = nil; retryShown = false }
                     var stepBoundary = false
                     switch event {
@@ -329,7 +342,7 @@ final class ChatStore {
                         let userID = try await sessions.append(role: .user, content: [.text(text)], status: .complete)
                         transcript.append(NeutralMessage(role: .user, content: [.text(text)]))
                         messages.append(.user(id: userID, content: [.text(text)]))
-                        let nextID = try await sessions.append(role: .assistant, content: [], status: .streaming, model: modelName, provider: provider)
+                        let nextID = try await sessions.append(role: .assistant, content: [], status: .streaming, model: answered?.model, provider: answered?.provider)
                         messages.append(DisplayMessage(id: nextID, role: .assistant))
                         live = (nextID, messages.count - 1)
                         reply = reply.continued()
@@ -345,6 +358,7 @@ final class ChatStore {
                         checkpoint(reply, id: live?.id)
                     }
                 }
+                try await recordAnswer()
             } catch is CancellationError {
             } catch {
                 failure = error.localizedDescription
@@ -356,7 +370,7 @@ final class ChatStore {
                 RickLog.error("The model was still running 5 seconds after the response ended; continuing without it.")
             }
             computer?.finish()
-            if activated { await core.finishModel() }
+            if let localActivation { await core.finishModel(localActivation) }
             // Stop cancels this task, so cancellation is read once, here.
             let stopped = Task.isCancelled
             // Stop ends the stream with undelivered snapshots dropped; the engine still holds the newest.
@@ -389,7 +403,7 @@ final class ChatStore {
             catch { errorText = "Couldn’t save the response: " + error.localizedDescription }
             pendingSave = nil
             if let message = transcriptMessage(role: .assistant, content: blocks, status: status) { transcript.append(message) }
-            if let reviewBackend { scheduleSkillReview(reply, content: content, backend: reviewBackend) }
+            if let localActivation, await localActivation.wasUsed() { scheduleSkillReview(reply, content: content, backend: await localActivation.get().backend) }
         }
     }
 

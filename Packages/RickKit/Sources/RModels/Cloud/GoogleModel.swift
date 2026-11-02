@@ -69,8 +69,9 @@ struct GoogleModel: LanguageModel {
             }
             func parts(_ segments: [Transcript.Segment]) -> [[String: Any]] {
                 let text = Wire.text(segments)
-                return Wire.images(segments).map { ["inlineData": ["mimeType": "image/png", "data": $0]] } + (text.allSatisfy(\.isWhitespace) ? [] : [["text": text]])
+                return Wire.images(segments, limits: limits).map { ["inlineData": ["mimeType": $0.mediaType, "data": $0.base64]] } + (text.allSatisfy(\.isWhitespace) ? [] : [["text": text]])
             }
+            let limits = ImageLimits.google(images: Wire.imageCount(request.transcript))
             for entry in request.transcript {
                 switch entry {
                 case .instructions(let item): system.append(Wire.text(item.segments))

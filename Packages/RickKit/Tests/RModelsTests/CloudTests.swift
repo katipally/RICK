@@ -343,7 +343,7 @@ private func routed(key: String, session: URLSession, tools: [any Tool] = [], tr
     var r = ModelRouter(preference: .cloud(.anthropic), consent: ConsentLedger([.anthropic]), health: health, keychain: keychain, session: session)
     r.online = { true }; r.pccReady = { false }
     let plan = r.plan(easy, localWindow: 8_192, localSeesImages: false)
-    let made = await RoutedChatModel.make(plan: plan, router: r, local: localBackend(local)) { FoundationChatModel(backend: $0, tools: tools, trace: trace) }
+    let made = await RoutedChatModel.make(plan: plan, router: r, local: DeferredBackend(localBackend(local))) { FoundationChatModel(backend: $0, tools: tools, trace: trace) }
     return (made.model, keychain)
 }
 
@@ -385,7 +385,7 @@ private func drain(_ model: some ChatModel) async -> (events: [ModelStreamEvent]
     var r = ModelRouter(preference: .cloud(.anthropic), consent: ConsentLedger(), health: RouteHealth(), keychain: Keychain(service: "com.rick.tests.\(UUID().uuidString)"))
     r.online = { false }; r.pccReady = { false }
     let plan = r.plan(easy, localWindow: 8_192, localSeesImages: false)
-    let made = await RoutedChatModel.make(plan: plan, router: r, local: localBackend(local)) { FoundationChatModel(backend: $0) }
+    let made = await RoutedChatModel.make(plan: plan, router: r, local: DeferredBackend(localBackend(local))) { FoundationChatModel(backend: $0) }
     let result = await drain(made.model)
     #expect(result.error == nil && local.log.count == 1)
 }

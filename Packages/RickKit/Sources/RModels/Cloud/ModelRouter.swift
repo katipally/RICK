@@ -143,23 +143,39 @@ public struct ModelRouter: Sendable {
 
     /// The backend a target answers with. `box` collects what its provider throws, so a failure keeps its real class.
     func backend(_ target: RouteTarget, local: LocalBackend, box: FailureBox) async throws -> LocalBackend {
+        target == .local ? local : try await remote(target, box: box)
+    }
+
+    /// The backend of a target that is not on this Mac. `.local` is not one, and the caller activates it only when a turn lands there.
+    func remote(_ target: RouteTarget, box: FailureBox) async throws -> LocalBackend {
         switch target {
-        case .local: return local
+        case .local: throw ChatError.invalidRequest("The on-device model answers through the caller's own backend.")
         case .pcc:
             let model = PrivateCloudComputeLanguageModel()
             return LocalBackend(model: Self.recording(model, box), contextSize: try await model.contextSize, generationOptions: GenerationOptions(), tokenCount: { Wire.estimate($0, $1) })
         case .cloud(let provider):
-            let id = models[provider.rawValue] ?? provider.defaultModel
             let transport = CloudTransport(session: session) { [consent, keychain] in
                 guard consent.granted(provider) else { throw CloudBlock.noConsent(provider) }
                 guard let key = try keychain.read(provider.rawValue), !key.isEmpty else { throw CloudBlock.noKey(provider) }
                 return key
             }
+            let id = modelID(provider)
             let model: any LanguageModel = switch provider {
             case .anthropic: Self.recording(AnthropicModel(transport: transport, modelID: id), box)
             case .google: Self.recording(GoogleModel(transport: transport, modelID: id), box)
             }
             return LocalBackend(model: model, contextSize: Self.cloudContextTokens, generationOptions: GenerationOptions(), tokenCount: { Wire.estimate($0, $1) })
+        }
+    }
+
+    func modelID(_ provider: CloudProvider) -> String { models[provider.rawValue] ?? provider.defaultModel }
+
+    /// What a message row records for a reply a remote target wrote, or nil for the on-device model, which the caller knows by its own name.
+    public func recorded(_ target: RouteTarget) -> (model: String, provider: String)? {
+        switch target {
+        case .local: nil
+        case .pcc: ("apple.private-cloud-compute", "apple-pcc")
+        case .cloud(let provider): (modelID(provider), provider.rawValue)
         }
     }
 
@@ -169,7 +185,11 @@ public struct ModelRouter: Sendable {
 /// The error a provider actually threw. The chat layer rewrites errors into sentences, and the router needs the class they had.
 final class FailureBox: Hashable, Sendable {
     private let error = OSAllocatedUnfairLock<Error?>(initialState: nil)
+    private let toolRound = OSAllocatedUnfairLock(initialState: false)
     func record(_ failure: Error?) { error.withLock { $0 = failure } }
+    /// A round that finished while tools were on offer may have called one, and a tool that ran cannot be proven not to have, so the turn is not replayed.
+    func finishedRound(offeringTools: Bool) { if offeringTools { toolRound.withLock { $0 = true } } }
+    var toolsMayHaveRun: Bool { toolRound.withLock { $0 } }
     func take() -> Error? { error.withLock { defer { $0 = nil }; return $0 } }
     static func == (a: FailureBox, b: FailureBox) -> Bool { a === b }
     func hash(into hasher: inout Hasher) { hasher.combine(ObjectIdentifier(self)) }
@@ -194,7 +214,7 @@ struct RecordedExecutor<Base: LanguageModel>: LanguageModelExecutor {
     func prewarm(model: Model, transcript: Transcript) { inner.prewarm(model: model.base, transcript: transcript) }
 
     func respond(to request: LanguageModelExecutorGenerationRequest, model: Model, streamingInto channel: LanguageModelExecutorGenerationChannel) async throws {
-        do { try await inner.respond(to: request, model: model.base, streamingInto: channel); box.record(nil) }
+        do { try await inner.respond(to: request, model: model.base, streamingInto: channel); box.record(nil); box.finishedRound(offeringTools: !request.enabledToolDefinitions.isEmpty) }
         catch { box.record(error); throw error }
     }
 }

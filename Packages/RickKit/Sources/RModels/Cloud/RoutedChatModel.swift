@@ -3,30 +3,39 @@ import RChat
 import os
 
 /// Runs a turn on the first target of a plan and, when that target fails before the turn has done anything outside the chat,
-/// on the next, saying so. A turn that already ran a tool or took a steer is never replayed: that would repeat an outward action.
+/// on the next, saying so. A turn that may already have run a tool, or took a steer, is never replayed: that would repeat an outward action.
 public struct RoutedChatModel: ChatModel {
-    struct Attempt: Sendable { var target: RouteTarget; var backend: LocalBackend; var failures: FailureBox }
+    struct Attempt: Sendable { var target: RouteTarget; var backend: DeferredBackend; var failures: FailureBox }
 
     private let attempts: [Attempt]
     private let notices: [String]
     private let health: RouteHealth
+    private let recorder: @Sendable (RouteTarget) -> (model: String, provider: String)?
     private let build: @Sendable (LocalBackend) -> any ChatModel
     private let started = OSAllocatedUnfairLock(initialState: [any ChatModel]())
+    private let answering = OSAllocatedUnfairLock<RouteTarget?>(initialState: nil)
+
+    /// The target whose model the turn is running on now, which is the one that answers once a fallback has happened.
+    public var answeredBy: RouteTarget? { answering.withLock { $0 } }
+
+    /// What a message row records for that answer, or nil while nothing has started and for the on-device model, which the caller names itself.
+    public var recordedAnswer: (model: String, provider: String)? { answeredBy.flatMap(recorder) }
 
     /// Backends the plan's targets could not provide (a cloud model that will not start) are left out and named in the first notice.
-    public static func make(plan: ModelRouter.Plan, router: ModelRouter, local: LocalBackend, build: @escaping @Sendable (LocalBackend) -> any ChatModel) async -> (model: RoutedChatModel, backends: [RouteTarget: LocalBackend]) {
+    /// `local` is activated only when a turn lands on it.
+    public static func make(plan: ModelRouter.Plan, router: ModelRouter, local: DeferredBackend, build: @escaping @Sendable (LocalBackend) -> any ChatModel) async -> (model: RoutedChatModel, backends: [RouteTarget: DeferredBackend]) {
         var attempts: [Attempt] = [], notices = plan.notice.isEmpty ? [] : [plan.notice]
         for target in plan.targets {
             let box = FailureBox()
-            do { attempts.append(Attempt(target: target, backend: try await router.backend(target, local: local, box: box), failures: box)) }
+            do { attempts.append(Attempt(target: target, backend: target == .local ? local : DeferredBackend(try await router.remote(target, box: box)), failures: box)) }
             catch { notices.append("\(target.name.prefix(1).uppercased() + target.name.dropFirst()) could not start: \(error.localizedDescription)") }
         }
         if attempts.isEmpty { attempts = [Attempt(target: .local, backend: local, failures: FailureBox())] }
-        return (RoutedChatModel(attempts: attempts, notices: notices, health: router.health, build: build), Dictionary(attempts.map { ($0.target, $0.backend) }) { first, _ in first })
+        return (RoutedChatModel(attempts: attempts, notices: notices, health: router.health, recorder: { router.recorded($0) }, build: build), Dictionary(attempts.map { ($0.target, $0.backend) }) { first, _ in first })
     }
 
-    private init(attempts: [Attempt], notices: [String], health: RouteHealth, build: @escaping @Sendable (LocalBackend) -> any ChatModel) {
-        self.attempts = attempts; self.notices = notices; self.health = health; self.build = build
+    private init(attempts: [Attempt], notices: [String], health: RouteHealth, recorder: @escaping @Sendable (RouteTarget) -> (model: String, provider: String)?, build: @escaping @Sendable (LocalBackend) -> any ChatModel) {
+        self.attempts = attempts; self.notices = notices; self.health = health; self.recorder = recorder; self.build = build
     }
 
     public func stream(_ request: ModelRequest) -> AsyncThrowingStream<ModelStreamEvent, Error> {
@@ -34,7 +43,8 @@ public struct RoutedChatModel: ChatModel {
             let task = Task {
                 for notice in notices { continuation.yield(.notice(notice)) }
                 for (position, attempt) in attempts.enumerated() {
-                    let model = build(attempt.backend)
+                    answering.withLock { $0 = attempt.target }
+                    let model = build(await attempt.backend())
                     started.withLock { $0.append(model) }
                     var committed = false
                     do {
@@ -47,7 +57,7 @@ public struct RoutedChatModel: ChatModel {
                         let real = attempt.failures.take() ?? error
                         var kind = ErrorClassifier.classify(real)
                         if kind == .cancelled && !Task.isCancelled { kind = .retryable }
-                        guard !committed, position + 1 < attempts.count, Self.fallsBack.contains(kind) else { return continuation.finish(throwing: error) }
+                        guard !committed, !attempt.failures.toolsMayHaveRun, position + 1 < attempts.count, Self.fallsBack.contains(kind) else { return continuation.finish(throwing: error) }
                         health.fail(attempt.target, for: kind == .auth || kind == .fatal && attempt.target == .pcc ? RouteHealth.untilFixed : RouteHealth.cooldown)
                         continuation.yield(.notice("\(attempt.target.name.prefix(1).uppercased() + attempt.target.name.dropFirst()) could not answer: \(Self.reason(kind, real, target: attempt.target)) Answering with \(attempts[position + 1].target.name) instead."))
                     }

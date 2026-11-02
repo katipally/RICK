@@ -165,3 +165,16 @@ private func segmentID(_ database: RickDatabase) async throws -> String {
     #expect(await sessions.messages(inSegment: fresh.segmentID).isEmpty)
     #expect(await sessions.messages(inSegment: first).count == 1)
 }
+
+@Test func aRowRecordsWhatAnsweredOnceItIsKnownAndKeepsItThroughLaterSaves() async throws {
+    let database = try RickDatabase.inMemory()
+    let sessions = SessionManager(database: database)
+    let id = try await assistantRow(sessions)
+    func row() async throws -> MessageRecord { try #require(try await database.writer.read { try MessageRecord.fetchOne($0, key: id) }) }
+    let before = try await row()
+    #expect(before.model == nil && before.provider == nil)
+    try await sessions.updateStatus(messageID: id, status: .streaming, model: "claude-fable-5-1", provider: "anthropic")
+    try await sessions.updateStatus(messageID: id, status: .complete, content: partialReply().blocks)
+    let after = try await row()
+    #expect(after.model == "claude-fable-5-1" && after.provider == "anthropic" && after.status == MessageRecord.Status.complete.rawValue)
+}

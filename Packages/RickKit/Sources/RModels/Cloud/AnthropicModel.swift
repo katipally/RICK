@@ -1,27 +1,43 @@
 import Foundation
 import FoundationModels
 import RChat
+import os
 
 /// Claude through the Messages API with the user's own key. Streams text, thinking and tool calls into a `LanguageModelSession`.
 struct AnthropicModel: LanguageModel {
     static let version = "2026-10-21"
+    /// Lets a request say what to do with a thinking block that the API no longer accepts. Source: platform.claude.com thinking-troubleshooting, 2026-11-01.
+    static let bindingBeta = "thinking-binding-controls-2026-08-01"
     var transport: CloudTransport
     var modelID: String
     var capabilities: LanguageModelCapabilities { LanguageModelCapabilities([.toolCalling, .reasoning, .vision]) }
-    var executorConfiguration: Executor.Configuration { .init(transport: transport, modelID: modelID, clock: TurnClockRef()) }
+    var binding = ThinkingBinding()
+    var executorConfiguration: Executor.Configuration { .init(transport: transport, modelID: modelID, clock: TurnClockRef(), binding: binding) }
 
     struct Executor: LanguageModelExecutor {
-        struct Configuration: Hashable, Sendable { var transport: CloudTransport; var modelID: String; var clock: TurnClockRef }
+        struct Configuration: Hashable, Sendable { var transport: CloudTransport; var modelID: String; var clock: TurnClockRef; var binding: ThinkingBinding }
         typealias Model = AnthropicModel
         let configuration: Configuration
         init(configuration: Configuration) throws { self.configuration = configuration }
 
+        /// A refusal over a thinking block bound to another conversation arrives before any event, so the round is sent again once with the
+        /// API's own remedy, and every later round of the turn asks for it up front.
         func respond(to request: LanguageModelExecutorGenerationRequest, model: AnthropicModel, streamingInto channel: LanguageModelExecutorGenerationChannel) async throws {
+            do { try await send(request, streamingInto: channel) }
+            catch let failure as HTTPFailure where !configuration.binding.dropsMismatched && failure.isBoundThinking {
+                configuration.binding.dropMismatched()
+                try await send(request, streamingInto: channel)
+            }
+        }
+
+        private func send(_ request: LanguageModelExecutorGenerationRequest, streamingInto channel: LanguageModelExecutorGenerationChannel) async throws {
             let key = try configuration.transport.apiKey()
+            let drops = configuration.binding.dropsMismatched
             var http = URLRequest(url: URL(string: "https://api.anthropic.com/v1/messages")!)
             http.httpMethod = "POST"
-            http.httpBody = try JSONSerialization.data(withJSONObject: Self.body(request, model: configuration.modelID))
+            http.httpBody = try JSONSerialization.data(withJSONObject: Self.body(request, model: configuration.modelID, dropMismatched: drops))
             for (name, value) in ["x-api-key": key, "anthropic-version": AnthropicModel.version, "content-type": "application/json"] { http.setValue(value, forHTTPHeaderField: name) }
+            if drops { http.setValue(AnthropicModel.bindingBeta, forHTTPHeaderField: "anthropic-beta") }
 
             enum Block { case text(String), thinking(String), tool(id: String, name: String, sent: Int) }
             var blocks: [Int: Block] = [:]
@@ -79,7 +95,7 @@ struct AnthropicModel: LanguageModel {
 
         /// The Messages request for one model round. Only the latest tool-using turn replays its thinking, which the API requires there
         /// and ignores elsewhere, so a compacted history never carries a block the provider has not seen in that position.
-        static func body(_ request: LanguageModelExecutorGenerationRequest, model: String) -> [String: Any] {
+        static func body(_ request: LanguageModelExecutorGenerationRequest, model: String, dropMismatched: Bool = false) -> [String: Any] {
             var system: [String] = [], messages: [(role: String, content: [[String: Any]])] = []
             func add(_ role: String, _ blocks: [[String: Any]]) {
                 guard !blocks.isEmpty else { return }
@@ -87,7 +103,7 @@ struct AnthropicModel: LanguageModel {
             }
             func parts(_ segments: [Transcript.Segment]) -> [[String: Any]] {
                 let text = Wire.text(segments)
-                return Wire.images(segments).map { ["type": "image", "source": ["type": "base64", "media_type": "image/png", "data": $0]] }
+                return Wire.images(segments, limits: .anthropic).map { ["type": "image", "source": ["type": "base64", "media_type": $0.mediaType, "data": $0.base64]] }
                     + (text.allSatisfy(\.isWhitespace) ? [] : [["type": "text", "text": text]])
             }
             let lastPrompt = request.transcript.lastIndex { if case .prompt = $0 { true } else { false } } ?? -1
@@ -108,11 +124,13 @@ struct AnthropicModel: LanguageModel {
                 }
             }
             if messages.first?.role == "assistant" { messages.insert(("user", [["type": "text", "text": "(The conversation so far was shortened.)"]]), at: 0) }
+            var thinking: [String: Any] = ["type": "adaptive", "display": "summarized"]
+            if dropMismatched { thinking["block_binding"] = ["prefix_mismatch_behavior": "drop_block"] }
             var body: [String: Any] = [
                 "model": model, "stream": true,
                 "max_tokens": request.generationOptions.maximumResponseTokens ?? 16_000,
                 "messages": messages.map { ["role": $0.role, "content": $0.content] },
-                "thinking": ["type": "adaptive", "display": "summarized"],
+                "thinking": thinking,
             ]
             if !system.isEmpty { body["system"] = system.joined(separator: "\n\n") }
             if !request.enabledToolDefinitions.isEmpty {
@@ -124,4 +142,17 @@ struct AnthropicModel: LanguageModel {
         /// Tool ids may hold only letters, digits, `_` and `-`; another model's ids are mapped the same way on the call and on its result.
         private static func id(_ raw: String) -> String { raw.replacing(/[^A-Za-z0-9_\-]/, with: "_") }
     }
+}
+
+/// Whether this turn's requests ask the API to drop thinking blocks it can no longer verify, which happens after a mid-turn compaction rewrote earlier history.
+final class ThinkingBinding: Hashable, Sendable {
+    private let drops = OSAllocatedUnfairLock(initialState: false)
+    var dropsMismatched: Bool { drops.withLock { $0 } }
+    func dropMismatched() { drops.withLock { $0 = true } }
+    static func == (a: ThinkingBinding, b: ThinkingBinding) -> Bool { a === b }
+    func hash(into hasher: inout Hasher) { hasher.combine(ObjectIdentifier(self)) }
+}
+
+extension HTTPFailure {
+    var isBoundThinking: Bool { status == 400 && message.localizedCaseInsensitiveContains("bound to a different conversation") }
 }

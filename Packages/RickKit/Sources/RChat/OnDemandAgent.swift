@@ -140,7 +140,7 @@ struct WorkerTool<Base: Tool>: Tool where Base.Arguments: Sendable, Base.Output:
 /// factory receives only the worker's explicitly bounded tools; delegate is never in that list.
 @MainActor
 final class OnDemandAgentSession {
-    typealias Factory = (WorkerToolBudget) throws -> any ChatModel
+    typealias Factory = (WorkerToolBudget) async throws -> any ChatModel
     typealias CompletionCheck = (String, String, [TaskVerificationReceipt]) async throws -> CompletionVerdict
     private let workflowInstructions: String
     private let factory: Factory
@@ -189,7 +189,7 @@ final class OnDemandAgentSession {
         admitted = true
         defer { admitted = false }
         let budget = WorkerToolBudget()
-        let model = try factory(budget)
+        let model = try await factory(budget)
         if checkpointID != nil, journal == nil { throw SoftFailure("Task recovery is unavailable in this host.") }
         let checkpoint = try await journal?.start(goal: task, resuming: checkpointID, parent: parentTaskID)
         let goal = checkpoint?.goal ?? task

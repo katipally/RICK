@@ -207,11 +207,14 @@ public actor SessionManager {
         return id
     }
 
-    public func updateStatus(messageID: String, status: MessageRecord.Status, content: [ContentBlock]? = nil) async throws {
+    /// `model` and `provider` correct what a reply records once it is known what answered it.
+    public func updateStatus(messageID: String, status: MessageRecord.Status, content: [ContentBlock]? = nil, model: String? = nil, provider: String? = nil) async throws {
         let owner = try await database.writer.write { db -> String? in
             guard var record = try MessageRecord.fetchOne(db, key: messageID) else { return nil }
             record.status = status.rawValue
             if let content { record.contentJson = encodeContentStatic(content) }
+            if let model { record.model = model }
+            if let provider { record.provider = provider }
             try record.update(db)
             return record.segmentId
         }

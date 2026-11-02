@@ -134,6 +134,26 @@ final class RickCore {
     }
     func finishModel() async { await runtime.finish() }
 
+    /// What a reply on this Mac would use, decided without loading it. `activation` loads it the first time a turn lands on it;
+    /// pair with `finishModel(_:)`. The window and tool set follow the model asked for; a load that then fails falls back to Apple's.
+    /// `notice` is told when a load starts and, once it ends, why another model answered, if one did.
+    func deferredModel(notice: @escaping @MainActor @Sendable (String?) -> Void) async -> (backend: DeferredBackend, activation: LazyActivation, choice: ModelChoice, seesImages: Bool) {
+        let settings = settingsFile.value
+        let choice = await runtime.choice(for: selectedModel, contextTokens: settings.contextTokens)
+        let window = ModelCatalog.contextTokens(for: choice.spec, override: settings.contextTokens) ?? LocalBackend.apple.contextSize
+        let activation = LazyActivation { [self] in await activateModel(notice: notice) }
+        let seesImages = choice.spec.isDownloadable ? choice.spec.capabilities.contains(.vision) : supportsImages
+        return (DeferredBackend(contextSize: window) { await activation.get().backend }, activation, choice, seesImages)
+    }
+    private func activateModel(notice: @MainActor @Sendable (String?) -> Void) async -> ModelRuntime.Activation {
+        let target = selectedModel
+        if models.ready.contains(target.id), loadedModelID != target.id { notice("Loading \(target.displayName)…") }
+        let loaded = await activateModel()
+        notice(loaded.choice.banner)
+        return loaded
+    }
+    func finishModel(_ activation: LazyActivation) async { if await activation.wasUsed() { await finishModel() } }
+
     /// Warms the selected model when the panel opens. Loads only what is already on disk.
     func prewarmModel() {
         let settings = settingsFile.value
@@ -181,9 +201,13 @@ final class RickCore {
 
     /// The model for one turn: the first target the route allows, with the rest as honest fallbacks. Cloud targets get the larger reply
     /// budget a cloud model can use; the request is returned with it.
-    func routed(_ request: ModelRequest, local: LocalBackend, build: @escaping @Sendable (LocalBackend) -> any ChatModel) async -> (model: any ChatModel, request: ModelRequest) {
+    func routed(_ request: ModelRequest, local: LocalBackend, build: @escaping @Sendable (LocalBackend) -> any ChatModel) async -> (model: RoutedChatModel, request: ModelRequest) {
+        await routed(request, local: DeferredBackend(local), localSeesImages: local.supportsImages, build: build)
+    }
+
+    func routed(_ request: ModelRequest, local: DeferredBackend, localSeesImages: Bool, build: @escaping @Sendable (LocalBackend) -> any ChatModel) async -> (model: RoutedChatModel, request: ModelRequest) {
         let router = ModelRouter(preference: routePreference, consent: consent, health: routeHealth, models: settingsFile.value.cloudModels)
-        let plan = router.plan(.init(request), localWindow: local.contextSize, localSeesImages: local.supportsImages)
+        let plan = router.plan(.init(request), localWindow: local.contextSize, localSeesImages: localSeesImages)
         let made = await RoutedChatModel.make(plan: plan, router: router, local: local, build: build)
         var request = request
         if let first = plan.targets.first, first != .local { request.maxTokens = ModelRouter.cloudReplyTokens }

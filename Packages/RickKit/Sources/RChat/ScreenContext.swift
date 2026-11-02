@@ -196,8 +196,9 @@ final class ScreenContextSession {
     private var busy = false
     private var stopped = false
 
-    convenience init(backend: LocalBackend, trace: ToolTrace) {
-        self.init(reader: MacScreenContextReader(), trace: trace, maxPixels: ImageBudget.maxPixels(contextSize: backend.contextSize)) { capture, question in
+    convenience init(backend deferred: DeferredBackend, trace: ToolTrace) {
+        self.init(reader: MacScreenContextReader(), trace: trace, maxPixels: ImageBudget.maxPixels(contextSize: deferred.contextSize)) { capture, question in
+            let backend = await deferred()
             guard backend.supportsImages else { throw ChatError.imagesUnavailable }
             // Describing someone's own screen transforms untrusted text, which Apple's permissive mode covers.
             let model: any LanguageModel = backend.model is SystemLanguageModel ? SystemLanguageModel(guardrails: .permissiveContentTransformations) : backend.model

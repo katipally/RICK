@@ -1,8 +1,6 @@
 import Foundation
 import FoundationModels
-import ImageIO
 import RChat
-import UniformTypeIdentifiers
 
 /// A third party that answers with the user's own API key.
 public enum CloudProvider: String, CaseIterable, Sendable, Identifiable {
@@ -37,14 +35,23 @@ enum Wire {
         segments.compactMap { if case .text(let text) = $0 { text.content } else { nil } }.joined()
     }
 
-    /// Screenshots and attached images as PNG. O(pixels) per image.
-    static func images(_ segments: [Transcript.Segment]) -> [String] {
+    /// Screenshots and attached images, shrunk to `limits`. An image that cannot be made to fit is left out.
+    static func images(_ segments: [Transcript.Segment], limits: ImageLimits) -> [WireImage] {
         segments.compactMap { segment in
             guard case .attachment(let attachment) = segment, case .image(let image) = attachment.content else { return nil }
-            let data = NSMutableData()
-            guard let target = CGImageDestinationCreateWithData(data, UTType.png.identifier as CFString, 1, nil) else { return nil }
-            CGImageDestinationAddImage(target, image.cgImage, nil)
-            return CGImageDestinationFinalize(target) ? (data as Data).base64EncodedString() : nil
+            return CloudImage.encode(image.cgImage, limits: limits)
+        }
+    }
+
+    static func imageCount(_ entries: some Sequence<Transcript.Entry>) -> Int {
+        func count(_ segments: [Transcript.Segment]) -> Int { segments.filter { if case .attachment(let a) = $0, case .image = a.content { true } else { false } }.count }
+        return entries.reduce(0) { total, entry in
+            switch entry {
+            case .prompt(let item): total + count(item.segments)
+            case .response(let item): total + count(item.segments)
+            case .toolOutput(let item): total + count(item.segments)
+            default: total
+            }
         }
     }
 
