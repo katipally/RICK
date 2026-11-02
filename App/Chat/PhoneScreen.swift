@@ -1,8 +1,10 @@
+import AppKit
 import CoreImage
 import Foundation
 import REngine
 import RLink
 import ScreenCaptureKit
+import SwiftUI
 
 /// The main display as small JPEG stills for a phone that turned the screen on. It starts only on that request, and `access` never prompts: Screen Recording is granted in System Settings.
 final class PhoneScreen: NSObject, ScreenSource, SCStreamOutput, @unchecked Sendable {
@@ -26,11 +28,13 @@ final class PhoneScreen: NSObject, ScreenSource, SCStreamOutput, @unchecked Send
         try stream.addStreamOutput(self, type: .screen, sampleHandlerQueue: .global(qos: .utility))
         running.withLock { state = Running(stream: stream, emit: onFrame) }
         try await stream.startCapture()
+        await MainActor.run { ScreenSharingBadge.shared.show() }
     }
 
     func stop() async {
         let stream = running.withLock { () -> SCStream? in defer { state = Running() }; return state.stream }
         try? await stream?.stopCapture()
+        await MainActor.run { ScreenSharingBadge.shared.hide() }
     }
 
     func stream(_ stream: SCStream, didOutputSampleBuffer buffer: CMSampleBuffer, of type: SCStreamOutputType) {
@@ -40,4 +44,31 @@ final class PhoneScreen: NSObject, ScreenSource, SCStreamOutput, @unchecked Send
               let jpeg = context.jpegRepresentation(of: image, colorSpace: space, options: [kCGImageDestinationLossyCompressionQuality as CIImageRepresentationOption: 0.5]) else { return }
         emit(ScreenFrame(jpeg: jpeg, width: Int(image.extent.width), height: Int(image.extent.height)))
     }
+}
+
+/// A badge on the Mac's own screen for as long as the phone is watching, so the person at the Mac knows without relying on the small recording dot in the menu bar.
+/// It ignores the mouse and never takes focus, and it is in the picture the phone sees.
+@MainActor
+final class ScreenSharingBadge {
+    static let shared = ScreenSharingBadge()
+    private var panel: NSPanel?
+
+    func show() {
+        guard panel == nil, let screen = NSScreen.main else { return }
+        let content = NSHostingView(rootView: Label("Your iPhone is watching this screen", systemImage: "record.circle.fill")
+            .font(.callout.weight(.medium)).foregroundStyle(.white).padding(.horizontal, 14).padding(.vertical, 8)
+            .background(.red.gradient, in: .capsule))
+        let size = content.fittingSize
+        let made = NSPanel(contentRect: NSRect(x: screen.visibleFrame.midX - size.width / 2, y: screen.visibleFrame.maxY - size.height - 8, width: size.width, height: size.height),
+                           styleMask: [.borderless, .nonactivatingPanel], backing: .buffered, defer: false)
+        made.contentView = content
+        made.isOpaque = false; made.backgroundColor = .clear; made.hasShadow = true
+        made.level = .statusBar; made.ignoresMouseEvents = true; made.isReleasedWhenClosed = false
+        made.collectionBehavior = [.canJoinAllSpaces, .fullScreenAuxiliary, .stationary]
+        made.setAccessibilityLabel("Your iPhone is watching this screen")
+        made.orderFrontRegardless()
+        panel = made
+    }
+
+    func hide() { panel?.close(); panel = nil }
 }
