@@ -56,6 +56,17 @@ private func settingsFile(_ home: RickHome) -> ConfigFile<RickSettings> {
     #expect(try RickSettings.decode(data) == off)
 }
 
+@Test func browserConsentIsUnsetByDefaultAndRoundTripsByName() throws {
+    #expect(try RickSettings.decode(Data("{}".utf8)).browserConsent == nil)
+    var settings = RickSettings()
+    settings.browserConsent = ["Google Chrome", "Brave Browser"]
+    let text = String(decoding: try settings.encoded(), as: UTF8.self)
+    #expect(text.contains("browser_consent"))
+    #expect(try RickSettings.decode(Data(text.utf8)).browserConsent == ["Google Chrome", "Brave Browser"])
+    settings.browserConsent = []
+    #expect(try RickSettings.decode(settings.encoded()).browserConsent == [])
+}
+
 @MainActor @Test func atomicWriteRoundTripsAndLeavesNoTemporaryFiles() throws {
     let home = tempHome()
     defer { try? FileManager.default.removeItem(at: home.root) }

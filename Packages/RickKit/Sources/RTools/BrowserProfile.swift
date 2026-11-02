@@ -20,17 +20,23 @@ enum BrowserLocator {
     ]
     static let defaultFolders = [URL(filePath: "/Applications"), FileManager.default.homeDirectoryForCurrentUser.appending(path: "Applications")]
 
-    static func find(in folders: [URL] = defaultFolders) -> BrowserInstall? {
-        for browser in known {
-            for folder in folders {
+    /// Every supported browser installed in `folders`, in preference order.
+    static func installed(in folders: [URL] = defaultFolders) -> [BrowserInstall] {
+        known.compactMap { browser in
+            folders.lazy.compactMap { folder -> BrowserInstall? in
                 let bundle = folder.appending(path: browser.app + ".app")
                 guard let info = NSDictionary(contentsOf: bundle.appending(path: "Contents/Info.plist")),
-                      info["CFBundleIdentifier"] as? String == browser.id, let executable = info["CFBundleExecutable"] as? String else { continue }
+                      info["CFBundleIdentifier"] as? String == browser.id, let executable = info["CFBundleExecutable"] as? String else { return nil }
                 let url = bundle.appending(path: "Contents/MacOS/" + executable)
-                if FileManager.default.isExecutableFile(atPath: url.path) { return BrowserInstall(name: browser.app, executable: url, support: browser.support) }
-            }
+                return FileManager.default.isExecutableFile(atPath: url.path) ? BrowserInstall(name: browser.app, executable: url, support: browser.support) : nil
+            }.first
         }
-        return nil
+    }
+
+    /// The first installed browser the user agreed to, else the first installed.
+    static func find(in folders: [URL] = defaultFolders, preferring agreed: (String) -> Bool = { _ in false }) -> BrowserInstall? {
+        let found = installed(in: folders)
+        return found.first { agreed($0.name) } ?? found.first
     }
 
     static let missing = ChatError.unavailable("No supported browser is installed. Ask the user to install Google Chrome from google.com/chrome, then try again.")

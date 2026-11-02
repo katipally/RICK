@@ -73,6 +73,18 @@ struct BrowserLocatorTests {
         #expect(chrome.name == "Google Chrome" && chrome.support == "Google/Chrome" && chrome.executable.lastPathComponent == "Runner")
     }
 
+    @Test func theBrowserTheUserAgreedToWinsAndNoneAgreedFallsBackToTheFirstInstalled() throws {
+        let folder = temporaryFolder()
+        defer { try? FileManager.default.removeItem(at: folder) }
+        try makeApp(folder, "Google Chrome", id: "com.google.Chrome")
+        try makeApp(folder, "Brave Browser", id: "com.brave.Browser")
+        #expect(BrowserLocator.installed(in: [folder]).map(\.name) == ["Google Chrome", "Brave Browser"])
+        #expect(BrowserLocator.find(in: [folder], preferring: { $0 == "Brave Browser" })?.name == "Brave Browser")
+        #expect(BrowserLocator.find(in: [folder], preferring: { _ in false })?.name == "Google Chrome")
+        #expect(BrowserLocator.find(in: [folder], preferring: { $0 == "Chromium" })?.name == "Google Chrome")
+        #expect(BrowserLocator.installed(in: []).isEmpty)
+    }
+
     @Test func refusesPreReleaseChannelsEvenWhenRenamed() throws {
         let folder = temporaryFolder()
         defer { try? FileManager.default.removeItem(at: folder) }

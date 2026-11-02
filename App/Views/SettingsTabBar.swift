@@ -1,7 +1,7 @@
 import SwiftUI
 
 enum SettingsTab: String, CaseIterable, Identifiable {
-    case general, models, voice, permissions, extensions, agentTasks, about
+    case general, models, voice, permissions, connections, memory, extensions, agentTasks, about
 
     var id: String { rawValue }
     var index: Int { Self.allCases.firstIndex(of: self) ?? 0 }
@@ -12,6 +12,8 @@ enum SettingsTab: String, CaseIterable, Identifiable {
         case .models: "Models"
         case .voice: "Voice"
         case .permissions: "Permissions"
+        case .connections: "Connections"
+        case .memory: "Memory"
         case .extensions: "Extensions"
         case .agentTasks: "Agent tasks"
         case .about: "About"
@@ -24,6 +26,8 @@ enum SettingsTab: String, CaseIterable, Identifiable {
         case .models: "cpu"
         case .voice: "mic"
         case .permissions: "lock.shield"
+        case .connections: "square.grid.2x2"
+        case .memory: "brain"
         case .extensions: "puzzlepiece.extension"
         case .agentTasks: "checklist"
         case .about: "info.circle"

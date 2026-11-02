@@ -11,7 +11,7 @@ final class SettingsTabTests: XCTestCase {
 
     func testEveryTabHasItsOwnLabelAndSymbol() {
         let tabs = SettingsTab.allCases
-        XCTAssertEqual(tabs.count, 7)
+        XCTAssertEqual(tabs.count, 9)
         XCTAssertEqual(Set(tabs.map(\.label)).count, tabs.count)
         XCTAssertEqual(Set(tabs.map(\.symbol)).count, tabs.count)
         XCTAssertEqual(tabs.map(\.index), Array(0..<tabs.count))

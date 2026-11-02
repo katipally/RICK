@@ -64,7 +64,8 @@ final class RickCore {
         let settings = ConfigFile(url: home.settings, fallback: RickSettings(), decode: RickSettings.decode, encode: { try $0.encoded() })
         settingsFile = settings
         approver = Approver(settings: settings, presenter: approvals, audit: audit, tasks: tasks)
-        toolSystem = .live(rickHome: home, fileIndex: fileIndex, useRealProfile: { await MainActor.run { settings.value.browserUseRealProfile } })
+        toolSystem = .live(rickHome: home, fileIndex: fileIndex, useRealProfile: { await MainActor.run { settings.value.browserUseRealProfile } },
+                            allowedBrowsers: { await MainActor.run { settings.value.browserConsent.map(Set.init) } })
         mcpFile = ConfigFile(url: home.mcp, fallback: [], decode: MCPServerConfig.decodeFile, encode: MCPServerConfig.fileData)
         skillLibrary = SkillLibrary(directory: home.skills, builtins: DesktopWorkflows.skills)
         models = ModelLibrary(folders: ModelFolders(root: home.models))
@@ -249,6 +250,18 @@ final class RickCore {
     func setBrowserUseRealProfile(_ enabled: Bool) async throws {
         try settingsFile.update { $0.browserUseRealProfile = enabled }
         if !enabled { try await toolSystem.browser?.revokeRealProfile() }
+    }
+
+    /// The browsers whose logins may be copied: the user's choice, or the one Rick uses first when none was made.
+    func consentedBrowsers(installed: [String]) -> Set<String> {
+        settingsFile.value.browserConsent.map(Set.init) ?? Set(installed.prefix(1))
+    }
+    /// Withdrawing a browser deletes the login copy, which the next launch remakes from the browsers still agreed to.
+    func setBrowserConsent(_ browser: String, granted: Bool, installed: [String]) async throws {
+        var chosen = consentedBrowsers(installed: installed)
+        if granted { chosen.insert(browser) } else { chosen.remove(browser) }
+        try settingsFile.update { $0.browserConsent = chosen.sorted() }
+        if !granted { try await toolSystem.browser?.revokeRealProfile() }
     }
 
     func setSessionGap(_ minutes: Int) async throws {

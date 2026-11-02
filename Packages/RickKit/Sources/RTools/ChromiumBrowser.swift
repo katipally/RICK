@@ -57,6 +57,7 @@ public actor ChromiumBrowser: BrowserDriving {
     private let support: URL
     private let applications: [URL]
     private let wantsRealProfile: @Sendable () async -> Bool
+    private let allowedBrowsers: @Sendable () async -> Set<String>?
     private let extraArguments: [String]
     private let displays: @Sendable () async -> [CGRect]
     private let idleLimit: Duration
@@ -79,14 +80,15 @@ public actor ChromiumBrowser: BrowserDriving {
     private var raised: String?
 
     /// `root` holds `clean` and `real`. `wantsRealProfile` is asked at every launch, so turning consent off takes effect at once.
-    public init(root: URL, wantsRealProfile: @escaping @Sendable () async -> Bool) {
-        self.init(root: root, wantsRealProfile: wantsRealProfile, support: FileManager.default.urls(for: .applicationSupportDirectory, in: .userDomainMask)[0],
+    /// `allowedBrowsers` names the browsers whose logins may be copied, or is nil for any; it is asked at every launch too.
+    public init(root: URL, wantsRealProfile: @escaping @Sendable () async -> Bool, allowedBrowsers: @escaping @Sendable () async -> Set<String>? = { nil }) {
+        self.init(root: root, wantsRealProfile: wantsRealProfile, allowedBrowsers: allowedBrowsers, support: FileManager.default.urls(for: .applicationSupportDirectory, in: .userDomainMask)[0],
                   applications: BrowserLocator.defaultFolders, extraArguments: [], displays: ChromiumBrowser.screens, idleLimit: .seconds(600))
     }
 
-    init(root: URL, wantsRealProfile: @escaping @Sendable () async -> Bool, support: URL, applications: [URL], extraArguments: [String],
-         displays: @escaping @Sendable () async -> [CGRect], idleLimit: Duration) {
-        self.root = root; self.wantsRealProfile = wantsRealProfile; self.support = support; self.applications = applications
+    init(root: URL, wantsRealProfile: @escaping @Sendable () async -> Bool, allowedBrowsers: @escaping @Sendable () async -> Set<String>? = { nil },
+         support: URL, applications: [URL], extraArguments: [String], displays: @escaping @Sendable () async -> [CGRect], idleLimit: Duration) {
+        self.root = root; self.wantsRealProfile = wantsRealProfile; self.allowedBrowsers = allowedBrowsers; self.support = support; self.applications = applications
         self.extraArguments = extraArguments; self.displays = displays; self.idleLimit = idleLimit
     }
 
@@ -106,6 +108,9 @@ public actor ChromiumBrowser: BrowserDriving {
     }
 
     // MARK: Lifecycle
+
+    /// Names of the supported browsers installed on this Mac, in the order Rick prefers them.
+    public static func installedBrowsers() -> [String] { BrowserLocator.installed().map(\.name) }
 
     var processID: pid_t? { (running?.transport ?? launching)?.pid }
 
@@ -162,11 +167,12 @@ public actor ChromiumBrowser: BrowserDriving {
             await close()
             notes.append("The browser was closed or crashed, so Rick started a new one. Earlier tabs are gone.")
         }
-        guard let install = BrowserLocator.find(in: applications) else { throw BrowserLocator.missing }
+        let allowed = await allowedBrowsers()
+        guard let install = BrowserLocator.find(in: applications, preferring: { allowed?.contains($0) ?? false }) else { throw BrowserLocator.missing }
         let real = root.appending(path: "real"), clean = root.appending(path: "clean"), epoch = epoch
         try RealProfileCopy.secureFolder(root)
         var useReal = false
-        let wantsReal = await wantsRealProfile()
+        let wantsReal = await wantsRealProfile() && (allowed?.contains(install.name) ?? true)
         guard epoch == self.epoch else { throw Self.closedWhileStarting }
         if wantsReal {
             do {

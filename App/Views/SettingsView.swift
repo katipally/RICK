@@ -63,6 +63,8 @@ struct SettingsView: View {
         case .models: scrolling { ModelsSettingsView(core: core) }
         case .voice: scrolling { VoiceSettingsView(core: core) }
         case .permissions: scrolling { PermissionsSettingsView() }
+        case .connections: scrolling { ConnectionsSettingsView(core: core) }
+        case .memory: scrolling { MemorySettingsView(core: core) }
         case .extensions: scrolling { ExtensionsSettingsView(core: core, draft: draft) }
         case .agentTasks:
             scrolling {
@@ -93,6 +95,7 @@ struct SettingsView: View {
             }))
             Text("Rick's browser starts from a copy of your last-used browser profile's cookies and logins, so pages you are already signed in to stay signed in. Your own browser is never touched. Turning this off deletes the copy.")
                 .font(.rickFootnote).foregroundStyle(Color.rickTextTertiary)
+            if core.settingsFile.value.browserUseRealProfile { BrowserConsentView(core: core) }
             Picker("New conversation after", selection: Binding(get: { core.sessionGapMinutes }, set: { value in
                 perform { try await core.setSessionGap(value) }
             })) {
