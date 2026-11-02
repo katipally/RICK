@@ -285,7 +285,7 @@ private struct ModelsSettingsView: View {
             if !core.modelStatus.isAvailable {
                 Button("Open Apple Intelligence Settings") { openAppleIntelligenceSettings() }
             }
-            Text("AI inference runs on this Mac. Rick has no cloud model, API key, or provider account.")
+            Text("By default AI inference runs on this Mac and nothing is sent anywhere. Cloud models below are off until you pick one, add your own key and agree.")
                 .font(.rickFootnote).foregroundStyle(Color.rickTextTertiary)
             RickSectionHeader(title: "Models")
             if let notice = core.modelChoice.banner {
@@ -303,6 +303,7 @@ private struct ModelsSettingsView: View {
             }
             Text("Models download only when you press Download, into ~/.rick/models, and run on this Mac. A model that is missing or cannot load falls back to the Apple on-device model, so Rick keeps working offline. Loaded models are released after \(core.settingsFile.value.modelIdleMinutes) idle minutes or when memory runs low. Edit context_tokens and model_idle_minutes in settings.json.")
                 .font(.rickFootnote).foregroundStyle(Color.rickTextTertiary)
+            CloudSettingsView(core: core)
         }
         .confirmationDialog("Delete this model?", isPresented: Binding(get: { pendingDelete != nil }, set: { if !$0 { pendingDelete = nil } })) {
             if let spec = pendingDelete { Button("Delete \(spec.displayName)", role: .destructive) { perform { try await core.deleteModel(spec) }; pendingDelete = nil } }
@@ -367,6 +368,71 @@ private struct ModelsSettingsView: View {
 
     private func perform(_ operation: @escaping @MainActor () async throws -> Void) {
         Task { do { try await operation(); error = nil } catch { self.error = error.localizedDescription } }
+    }
+}
+
+private struct CloudSettingsView: View {
+    @Bindable var core: RickCore
+    @State private var error: String?
+    @State private var keys: [CloudProvider: String] = [:]
+    @State private var asking: CloudProvider?
+
+    var body: some View {
+        VStack(alignment: .leading, spacing: RickSpacing.md) {
+            RickSectionHeader(title: "Cloud models")
+            Picker("Replies come from", selection: Binding(get: { core.routePreference.setting }, set: { value in perform { try core.setRoute(RoutePreference(setting: value)) } })) {
+                Text("This Mac only").tag("local")
+                Text("Automatic").tag("auto")
+                Text("Apple Private Cloud Compute").tag("pcc")
+                ForEach(CloudProvider.allCases) { Text($0.company).tag($0.rawValue) }
+            }
+            Text("Automatic answers on this Mac and uses a cloud model only when a request is too large for it or has images it cannot read. A chosen provider falls back to Apple’s cloud, then this Mac, and Rick says so when it does.")
+                .font(.rickFootnote).foregroundStyle(Color.rickTextTertiary)
+            VStack(alignment: .leading, spacing: RickSpacing.xs) {
+                Text("Apple Private Cloud Compute").font(.rickCaption.weight(.semibold))
+                Text(ModelRouter.pccNote).font(.rickFootnote).foregroundStyle(Color.rickTextSecondary).fixedSize(horizontal: false, vertical: true)
+            }.rickCard(padding: RickSpacing.sm, radius: RickRadius.inset)
+            ForEach(CloudProvider.allCases) { provider in card(provider) }
+            if let message = error { Text(message).font(.rickCaption).foregroundStyle(Color.rickError).textSelection(.enabled) }
+        }
+        .confirmationDialog("Send data to \(asking?.company ?? "this provider")?", isPresented: Binding(get: { asking != nil }, set: { if !$0 { asking = nil } }), titleVisibility: .visible, presenting: asking) { provider in
+            Button("Agree and allow") { perform { try core.setConsent(provider, granted: true) }; asking = nil }
+            Button("Cancel", role: .cancel) { asking = nil }
+        } message: { Text($0.disclosure) }
+    }
+
+    private func card(_ provider: CloudProvider) -> some View {
+        let keyed = core.keyedProviders.contains(provider), allowed = core.hasConsent(provider)
+        return VStack(alignment: .leading, spacing: RickSpacing.xs) {
+            HStack(alignment: .firstTextBaseline, spacing: RickSpacing.sm) {
+                Text(provider.company).font(.rickCaption.weight(.semibold))
+                Spacer(minLength: RickSpacing.sm)
+                Text(keyed && allowed ? "Ready" : keyed ? "Needs your OK" : "No key").font(.rickFootnote)
+                    .foregroundStyle(keyed && allowed ? Color.rickSuccess : Color.rickTextTertiary)
+            }
+            HStack(spacing: RickSpacing.sm) {
+                SecureField(keyed ? "Replace key" : "API key", text: Binding(get: { keys[provider, default: ""] }, set: { keys[provider] = $0 }))
+                Button("Save") { perform { try core.saveKey(keys[provider, default: ""], for: provider); keys[provider] = nil } }
+                    .disabled(keys[provider, default: ""].trimmingCharacters(in: .whitespaces).isEmpty)
+                if keyed { Button("Remove", role: .destructive) { perform { try core.removeKey(for: provider) } } }
+            }.font(.rickCaption)
+            Picker("Model", selection: Binding(get: { core.cloudModel(for: provider) }, set: { id in perform { try core.setCloudModel(id, for: provider) } })) {
+                ForEach(provider.models, id: \.self) { Text($0).tag($0) }
+            }.font(.rickCaption)
+            HStack {
+                Text(allowed ? "You allowed Rick to send data to \(provider.company)." : "Nothing is sent to \(provider.company) until you agree.")
+                    .font(.rickFootnote).foregroundStyle(Color.rickTextSecondary).fixedSize(horizontal: false, vertical: true)
+                Spacer(minLength: RickSpacing.sm)
+                if allowed { Button("Withdraw") { perform { try core.setConsent(provider, granted: false) } } }
+                else { Button("Review…") { asking = provider } }
+            }.font(.rickCaption)
+            Text("The key stays in your Keychain, is sent only to \(provider.host), and never appears in logs, history or task files.")
+                .font(.rickFootnote).foregroundStyle(Color.rickTextTertiary).fixedSize(horizontal: false, vertical: true)
+        }.rickCard(padding: RickSpacing.sm, radius: RickRadius.inset)
+    }
+
+    private func perform(_ operation: @escaping @MainActor () throws -> Void) {
+        do { try operation(); error = nil } catch { self.error = error.localizedDescription }
     }
 }
 

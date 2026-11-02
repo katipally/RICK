@@ -1,0 +1,65 @@
+import Foundation
+import RChat
+
+/// The turn's clock as it was when the session was built, since the session runs the executor outside the turn's task-local scope.
+final class TurnClockRef: Hashable, Sendable {
+    let clock: TurnClock?
+    init(_ clock: TurnClock? = TurnClock.current) { self.clock = clock }
+    static func == (a: TurnClockRef, b: TurnClockRef) -> Bool { a === b }
+    func hash(into hasher: inout Hasher) { hasher.combine(ObjectIdentifier(self)) }
+}
+
+/// One provider's connection: the session that carries requests and the only place its key is read.
+final class CloudTransport: Hashable, Sendable {
+    let session: URLSession
+    /// Checks consent and reads the Keychain at the moment of the request, so a withdrawn consent or a replaced key applies at once.
+    let apiKey: @Sendable () throws -> String
+
+    init(session: URLSession = .shared, apiKey: @escaping @Sendable () throws -> String) { self.session = session; self.apiKey = apiKey }
+    static func == (a: CloudTransport, b: CloudTransport) -> Bool { a === b }
+    func hash(into hasher: inout Hasher) { hasher.combine(ObjectIdentifier(self)) }
+
+    /// Posts `request` and calls `handle` with the JSON of every `data:` line of the reply, a keep-alive ping included, so the caller
+    /// each line is progress for `clock`, which the turn's stall watchdog reads. Memory is one line at a time, so a reply of any length streams.
+    func stream(_ request: URLRequest, key: String, clock: TurnClockRef = TurnClockRef(nil), handle: ([String: Any]) async throws -> Void) async throws {
+        let (bytes, response) = try await session.bytes(for: request)
+        guard let http = response as? HTTPURLResponse else { throw HTTPFailure(status: 502, message: "The provider sent no HTTP answer.") }
+        guard (200..<300).contains(http.statusCode) else {
+            var body = Data()
+            for try await byte in bytes { body.append(byte); if body.count >= 16_384 { break } }
+            let retry = http.value(forHTTPHeaderField: "retry-after").flatMap(Int.init).map { Duration.seconds($0) }
+            throw HTTPFailure(status: http.statusCode, retryAfter: retry, message: Self.scrub(Self.message(in: body) ?? "", key: key))
+        }
+        for try await line in bytes.lines {
+            clock.clock?.touch()
+            guard line.hasPrefix("data:"), let payload = try? JSONSerialization.jsonObject(with: Data(line.dropFirst(5).utf8)) as? [String: Any] else { continue }
+            try await handle(payload)
+        }
+    }
+
+    private static func message(in body: Data) -> String? {
+        let error = (try? JSONSerialization.jsonObject(with: body) as? [String: Any])?["error"] as? [String: Any]
+        return error?["message"] as? String ?? String(data: body, encoding: .utf8)
+    }
+
+    /// Removes the key itself and anything shaped like a provider key, then bounds the length.
+    static func scrub(_ text: String, key: String) -> String {
+        var clean = key.isEmpty ? text : text.replacingOccurrences(of: key, with: "[key]")
+        clean = clean.replacing(/sk-ant-[A-Za-z0-9_\-]{8,}|AIza[0-9A-Za-z_\-]{20,}/, with: "[key]")
+        return String(clean.prefix(400))
+    }
+
+    /// An error event inside a 200 stream, as the status it would have had outside one.
+    static func failure(inStream error: [String: Any], key: String) -> HTTPFailure {
+        let status = switch error["type"] as? String {
+        case "overloaded_error": 529
+        case "rate_limit_error": 429
+        case "authentication_error": 401
+        case "permission_error": 403
+        case "request_too_large": 413
+        case "invalid_request_error": 400
+        default: 500
+        }
+        return HTTPFailure(status: status, message: scrub(error["message"] as? String ?? "", key: key))
+    }
+}

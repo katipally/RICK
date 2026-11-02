@@ -26,6 +26,10 @@ final class RickCore {
     private(set) var mcpStatus: [String: String] = [:]
     private(set) var dependencyStatus: [String: MCPDependencyStatus] = [:]
     var extensionError: String?
+    let consent = ConsentLedger()
+    let routeHealth = RouteHealth()
+    /// Providers that have a key in the Keychain, for Settings. The key itself is never held here.
+    private(set) var keyedProviders: Set<CloudProvider> = []
     private(set) var modelStatus = AppleSystemModel.status
     private(set) var modelChoice: ModelChoice
     private(set) var loadedModelID: String?
@@ -65,7 +69,9 @@ final class RickCore {
         models = ModelLibrary(folders: ModelFolders(root: home.models))
         runtime = ModelRuntime(folders: models.folders)
         modelChoice = ModelSelection.choose(requested: ModelCatalog.standard, isDownloaded: models.folders.isDownloaded, availableMemory: SystemMemory.availableBytes())
+        consent.replace(with: settings.value.cloudConsent)
         settingsFile.onChange = { [unowned self] settings in
+            consent.replace(with: settings.cloudConsent)
             onSessionGapChange?(settings.sessionGapMinutes)
             onVoiceChange?()
             if !settings.browserUseRealProfile { Task { do { try await toolSystem.browser?.revokeRealProfile() } catch { RickLog.error("Browser login copy: \(error.localizedDescription)") } } }
@@ -82,6 +88,7 @@ final class RickCore {
         try await taskJournal.recoverInterrupted()
         do { _ = try await taskStore.enforceRetention() } catch { RickLog.error("Could not prune old tasks: \(error.localizedDescription)") }
         settingsFile.start()
+        keyedProviders = Set(CloudProvider.allCases.filter { (try? CloudProvider.keychain.read($0.rawValue)) != nil })
         mcpFile.start()
         await mcp.configure(mcpServers)
         await refreshSkills()
@@ -150,6 +157,37 @@ final class RickCore {
         if models.isDownloading(spec) { return .downloading(0) }
         if loadedModelID == spec.id { return .loaded }
         return models.ready.contains(spec.id) ? .ready : .notDownloaded
+    }
+
+    var routePreference: RoutePreference { RoutePreference(setting: settingsFile.value.route) }
+    func setRoute(_ preference: RoutePreference) throws { try settingsFile.update { $0.route = preference.setting } }
+    func cloudModel(for provider: CloudProvider) -> String { settingsFile.value.cloudModels[provider.rawValue] ?? provider.defaultModel }
+    func setCloudModel(_ id: String, for provider: CloudProvider) throws { try settingsFile.update { $0.cloudModels[provider.rawValue] = id } }
+    func hasConsent(_ provider: CloudProvider) -> Bool { settingsFile.value.cloudConsent.contains(provider.rawValue) }
+    /// Records the user's agreement, or withdraws it. Nothing goes to a provider while it is withdrawn.
+    func setConsent(_ provider: CloudProvider, granted: Bool) throws {
+        try settingsFile.update { $0.cloudConsent.removeAll { $0 == provider.rawValue }; if granted { $0.cloudConsent.append(provider.rawValue) } }
+        consent.replace(with: settingsFile.value.cloudConsent)
+    }
+    func saveKey(_ key: String, for provider: CloudProvider) throws {
+        try CloudProvider.keychain.save(key.trimmingCharacters(in: .whitespacesAndNewlines), for: provider.rawValue)
+        keyedProviders.insert(provider)
+        routeHealth.reset(.cloud(provider))
+    }
+    func removeKey(for provider: CloudProvider) throws {
+        try CloudProvider.keychain.delete(provider.rawValue)
+        keyedProviders.remove(provider)
+    }
+
+    /// The model for one turn: the first target the route allows, with the rest as honest fallbacks. Cloud targets get the larger reply
+    /// budget a cloud model can use; the request is returned with it.
+    func routed(_ request: ModelRequest, local: LocalBackend, build: @escaping @Sendable (LocalBackend) -> any ChatModel) async -> (model: any ChatModel, request: ModelRequest) {
+        let router = ModelRouter(preference: routePreference, consent: consent, health: routeHealth, models: settingsFile.value.cloudModels)
+        let plan = router.plan(.init(request), localWindow: local.contextSize, localSeesImages: local.supportsImages)
+        let made = await RoutedChatModel.make(plan: plan, router: router, local: local, build: build)
+        var request = request
+        if let first = plan.targets.first, first != .local { request.maxTokens = ModelRouter.cloudReplyTokens }
+        return (made.model, request)
     }
 
     func setVoice(enabled: Bool, key: PushToTalkKey) throws {

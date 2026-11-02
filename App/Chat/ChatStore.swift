@@ -282,7 +282,7 @@ final class ChatStore {
                 system += await memoryBlock(segment: context.segmentID, query: userWords, contextTokens: activation.backend.contextSize)
                 let turnContext = [RickTools.nowLine(now: .now, calendar: core.toolSystem.calendar), ScreenContextMonitor.shared.targetHint]
                     .filter { !$0.isEmpty }.joined(separator: "\n")
-                let request = ModelRequest(system: system, messages: transcript, maxTokens: core.maxReplyTokens, turnContext: turnContext)
+                var request = ModelRequest(system: system, messages: transcript, maxTokens: core.maxReplyTokens, turnContext: turnContext)
                 var tools: [any Tool] = RickTools.make(core.toolSystem, approver: core.approver, trace: trace,
                     omitting: tightContext ? RickTools.tightContextOmitted : [], results: results, readOnly: readOnlyDesktop, userWords: userWords, taskID: recorder?.taskID)
                 if !available.isEmpty {
@@ -300,7 +300,12 @@ final class ChatStore {
                 tools += turn.tools
                 let model: any ChatModel
                 if let resumeID { model = turn.modelForResumingTask(resumeID) }
-                else { model = FoundationChatModel(backend: activation.backend, tools: RecoveringTools.wrap(tools), trace: trace, steer: steer) }
+                else {
+                    let wrapped = RecoveringTools.wrap(tools), queue = steer
+                    let routed = await core.routed(request, local: activation.backend) { FoundationChatModel(backend: $0, tools: wrapped, trace: trace, steer: queue) }
+                    model = routed.model
+                    request = routed.request
+                }
                 var lastCheckpoint = ContinuousClock.now
                 let running = ChatEngine(model: model)
                 engine = running

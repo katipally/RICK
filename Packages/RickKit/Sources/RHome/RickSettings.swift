@@ -22,11 +22,17 @@ public struct RickSettings: Codable, Sendable, Equatable {
     public var autoOpenOnAnswer = true
     /// Lets the chat browser start from a copy of the user's browser logins. Off until the user agrees; turning it off deletes the copy.
     public var browserUseRealProfile = false
+    /// Where a reply may be generated: `local`, `auto`, `pcc`, `anthropic` or `google`. Anything else means `local`, so nothing leaves this Mac unasked.
+    public var route = "local"
+    /// Providers the user agreed may receive their messages, files and screenshots. Sending to a provider needs its entry here.
+    public var cloudConsent: [String] = []
+    /// Model id per cloud provider; a provider without an entry uses its default.
+    public var cloudModels: [String: String] = [:]
     /// Keys this version does not know, as JSON fragments, so a hand-added key survives a rewrite.
     private var unknown: [String: Data] = [:]
 
     private enum CodingKeys: String, CodingKey, CaseIterable {
-        case sessionGapMinutes, localReplyTokens, customInstructions, disabledSkills, alwaysAllow, model, contextTokens, modelIdleMinutes, voiceEnabled, voiceKey, autoOpenOnAnswer, browserUseRealProfile
+        case sessionGapMinutes, localReplyTokens, customInstructions, disabledSkills, alwaysAllow, model, contextTokens, modelIdleMinutes, voiceEnabled, voiceKey, autoOpenOnAnswer, browserUseRealProfile, route, cloudConsent, cloudModels
     }
     /// Switches that no longer exist; a rewrite drops them.
     private static let retiredKeys: Set<String> = ["computerUseEnabled", "visualComputerUseEnabled", "deepMode"]
@@ -48,6 +54,9 @@ public struct RickSettings: Codable, Sendable, Equatable {
         voiceKey = try c.decodeIfPresent(String.self, forKey: .voiceKey) ?? defaults.voiceKey
         autoOpenOnAnswer = try c.decodeIfPresent(Bool.self, forKey: .autoOpenOnAnswer) ?? defaults.autoOpenOnAnswer
         browserUseRealProfile = try c.decodeIfPresent(Bool.self, forKey: .browserUseRealProfile) ?? defaults.browserUseRealProfile
+        route = try c.decodeIfPresent(String.self, forKey: .route) ?? defaults.route
+        cloudConsent = try c.decodeIfPresent([String].self, forKey: .cloudConsent) ?? defaults.cloudConsent
+        cloudModels = try c.decodeIfPresent([String: String].self, forKey: .cloudModels) ?? defaults.cloudModels
     }
 
     public static func decode(_ data: Data) throws -> RickSettings {

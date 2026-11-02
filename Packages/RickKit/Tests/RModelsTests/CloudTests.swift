@@ -1,0 +1,426 @@
+import Foundation
+import FoundationModels
+import RHome
+import Testing
+@testable import RChat
+@testable import RModels
+
+// MARK: Request and stream shapes
+
+@Test func claudeStreamsThinkingAndAToolCallThroughTheLoopAndReplaysThemNextRound() async throws {
+    let key = freshKey(), seen = Seen(), tool = CloudProbe()
+    let session = StubCloud.session(key: key) { request, body in
+        seen.add(request, body)
+        return seen.count == 1 ? StubCloud.Reply(chunks: claudeToolUse(id: "toolu_1", name: "probe", json: [#"{"que"#, #"ry":"alpha"}"#])) : StubCloud.Reply(chunks: claudeText("Found alpha."))
+    }
+    let emitted = CloudEmitted()
+    let outcome = try await runCloud(cloudLoop(claudeModel(session, key: key), tools: [tool], emitted))
+    #expect(tool.ran == ["alpha"])
+    #expect(emitted.texts.last == "Found alpha.")
+    #expect(outcome.outputTokens == 5)
+    let first = try #require(seen.requests.first), second = seen.requests[1].body
+    #expect(first.request.value(forHTTPHeaderField: "anthropic-version") == "2026-10-21")
+    #expect(first.request.value(forHTTPHeaderField: "x-api-key") == key)
+    #expect(first.request.url?.absoluteString.contains(key) == false)
+    #expect(first.body["temperature"] == nil && first.body["top_p"] == nil && first.body["top_k"] == nil)
+    #expect((first.body["thinking"] as? [String: String])?["type"] == "adaptive")
+    #expect(first.body["model"] as? String == "claude-sonnet-5-5" && first.body["stream"] as? Bool == true)
+    #expect((first.body["tools"] as? [[String: Any]])?.first?["name"] as? String == "probe")
+    let messages = try #require(second["messages"] as? [[String: Any]])
+    #expect(messages.map { $0["role"] as? String } == ["user", "assistant", "user"])
+    let assistant = try #require(messages[1]["content"] as? [[String: Any]])
+    #expect(assistant.map { $0["type"] as? String } == ["thinking", "tool_use"])
+    #expect(assistant[0]["signature"] as? String == "SIG1")
+    #expect((assistant[1]["input"] as? [String: String]) == ["query": "alpha"])
+    let result = try #require((messages[2]["content"] as? [[String: Any]])?.first)
+    #expect(result["type"] as? String == "tool_result" && result["tool_use_id"] as? String == "toolu_1" && result["content"] as? String == "RESULT:alpha")
+}
+
+@Test func aToolCallWithNoArgumentsGoesThroughAsAnEmptyObject() async throws {
+    let key = freshKey(), seen = Seen()
+    let session = StubCloud.session(key: key) { request, body in
+        seen.add(request, body)
+        return seen.count == 1 ? StubCloud.Reply(chunks: claudeToolUse(id: "toolu_9", name: "probe", json: [""])) : StubCloud.Reply(chunks: claudeText("ok"))
+    }
+    _ = try? await runCloud(cloudLoop(claudeModel(session, key: key), tools: [CloudProbe()]))
+    let messages = try #require(seen.requests.last?.body["messages"] as? [[String: Any]])
+    #expect(((messages[1]["content"] as? [[String: Any]])?.last?["input"] as? [String: Any])?.isEmpty == true)
+}
+
+@Test func geminiStreamsAFunctionCallAndSendsItsThoughtSignatureBack() async throws {
+    let key = freshKey("AIzaTest"), seen = Seen(), tool = CloudProbe()
+    let session = StubCloud.session(key: key) { request, body in
+        seen.add(request, body)
+        return seen.count == 1 ? StubCloud.Reply(chunks: geminiCall(name: "probe", args: ["query": "beta"], signature: "SIGG")) : StubCloud.Reply(chunks: geminiText("Found beta."))
+    }
+    let emitted = CloudEmitted()
+    _ = try await runCloud(cloudLoop(geminiModel(session, key: key), tools: [tool], emitted))
+    #expect(tool.ran == ["beta"] && emitted.texts.last == "Found beta.")
+    let first = try #require(seen.requests.first)
+    #expect(first.request.url?.absoluteString.contains(key) == false)
+    #expect(first.request.url?.path.hasSuffix("models/gemini-4-argon:streamGenerateContent") == true && first.request.url?.query == "alt=sse")
+    #expect(first.request.value(forHTTPHeaderField: "x-goog-api-key") == key)
+    let contents = try #require(seen.requests[1].body["contents"] as? [[String: Any]])
+    #expect(contents.map { $0["role"] as? String } == ["user", "model", "user"])
+    let call = try #require((contents[1]["parts"] as? [[String: Any]])?.first)
+    #expect(call["thoughtSignature"] as? String == "SIGG" && (call["functionCall"] as? [String: Any])?["name"] as? String == "probe")
+    let response = try #require(((contents[2]["parts"] as? [[String: Any]])?.first?["functionResponse"]) as? [String: Any])
+    #expect(response["name"] as? String == "probe" && (response["response"] as? [String: String])?["result"] == "RESULT:beta")
+}
+
+@Test func theToolSchemasReachBothProvidersAsJSONSchema() async throws {
+    let key = freshKey(), seen = Seen()
+    let claude = StubCloud.session(key: key) { request, body in seen.add(request, body); return StubCloud.Reply(chunks: claudeText("x")) }
+    _ = try await runCloud(cloudLoop(claudeModel(claude, key: key), tools: [CloudProbe()]))
+    let schema = try #require(((seen.requests[0].body["tools"] as? [[String: Any]])?.first?["input_schema"]) as? [String: Any])
+    #expect(schema["type"] as? String == "object" && (schema["properties"] as? [String: Any])?["query"] != nil)
+    let gkey = freshKey("AIzaTest"), gseen = Seen()
+    let google = StubCloud.session(key: gkey) { request, body in gseen.add(request, body); return StubCloud.Reply(chunks: geminiText("x")) }
+    _ = try await runCloud(cloudLoop(geminiModel(google, key: gkey), tools: [CloudProbe()]))
+    let declaration = try #require((((gseen.requests[0].body["tools"] as? [[String: Any]])?.first?["functionDeclarations"]) as? [[String: Any]])?.first)
+    #expect((declaration["parametersJsonSchema"] as? [String: Any])?["type"] as? String == "object")
+}
+
+// MARK: Real failures reach the loop's recovery
+
+private func claudeFailing(_ first: StubCloud.Reply, then: [String] = claudeText("Recovered."), pauses: CloudPauses, context: ContextCompactor? = nil, history: [Transcript.Entry] = [], seen: Seen = Seen()) async throws -> TurnLoop.Outcome {
+    let key = freshKey()
+    let session = StubCloud.session(key: key) { request, body in seen.add(request, body); return seen.count == 1 ? first : StubCloud.Reply(chunks: then) }
+    return try await runCloud(cloudLoop(claudeModel(session, key: key), tools: [CloudProbe()], pauses: pauses, context: context), history: history)
+}
+
+@Test func aRateLimitWaitsForTheProvidersRetryAfterThenSucceeds() async throws {
+    let pauses = CloudPauses()
+    _ = try await claudeFailing(claudeError(429, "rate_limit_error", "slow down", headers: ["retry-after": "30"]), pauses: pauses)
+    #expect(pauses.delays == [.seconds(30)])
+}
+
+@Test func anOverloadedProviderIsRetriedWithBackoff() async throws {
+    let pauses = CloudPauses()
+    _ = try await claudeFailing(claudeError(529, "overloaded_error", "Overloaded"), pauses: pauses)
+    #expect(pauses.delays == [.seconds(1)])
+}
+
+@Test func anOverloadErrorInsideAnOpenStreamIsRetriedToo() async throws {
+    let pauses = CloudPauses()
+    let midStream = claudeText("par")[..<3] + sse([["type": "error", "error": ["type": "overloaded_error", "message": "Overloaded"]]])
+    let outcome = try await claudeFailing(StubCloud.Reply(chunks: Array(midStream)), pauses: pauses)
+    #expect(pauses.delays == [.seconds(1)] && !outcome.added.isEmpty)
+}
+
+@Test func aRejectedKeyStopsAtOnceWithTheAuthClassAndNoRetry() async {
+    let pauses = CloudPauses(), seen = Seen()
+    do { _ = try await claudeFailing(claudeError(401, "authentication_error", "invalid x-api-key"), pauses: pauses, seen: seen); Issue.record("expected a throw") }
+    catch let failure as HTTPFailure { #expect(failure.status == 401 && ErrorClassifier.classify(failure) == .auth) }
+    catch { Issue.record("wrong error \(error)") }
+    #expect(pauses.delays.isEmpty && seen.count == 1)
+}
+
+@Test func aNetworkDropIsRetriedAndAnOfflineMacIsToo() async throws {
+    for code in [URLError.Code.networkConnectionLost, .notConnectedToInternet, .timedOut] {
+        let pauses = CloudPauses()
+        _ = try await claudeFailing(StubCloud.Reply(failure: code), pauses: pauses)
+        #expect(pauses.delays == [.seconds(1)])
+    }
+}
+
+@Test func aPromptTooLongAnswerShrinksTheTranscriptAndRetriesTheSameRound() async throws {
+    let pauses = CloudPauses(), seen = Seen()
+    let history = (0..<20).flatMap { [Transcript.Entry.prompt(.init(segments: [.text(.init(content: "q\($0) " + String(repeating: "w", count: 400)))])), .response(.init(segments: [.text(.init(content: "a"))]))] }
+    let context = ContextCompactor(limit: 1_000_000, count: { $0.reduce(0) { total, entry in total + "\(entry)".count / 4 } })
+    _ = try await claudeFailing(claudeError(400, "invalid_request_error", "prompt is too long: 210000 tokens > 200000 maximum"), pauses: pauses, context: context, history: history, seen: seen)
+    #expect(seen.count == 2 && pauses.delays.isEmpty)
+    let sizes = seen.requests.map { ($0.body["messages"] as? [Any])?.count ?? 0 }
+    #expect(sizes[1] < sizes[0])
+}
+
+@Test func aStreamThatGoesSilentHitsTheModelStallBudgetAndIsRetried() async throws {
+    let key = freshKey(), seen = Seen()
+    let session = StubCloud.session(key: key) { request, body in
+        seen.add(request, body)
+        return seen.count == 1 ? StubCloud.Reply(hang: true) : StubCloud.Reply(chunks: claudeText("Back."))
+    }
+    var budget = TurnBudget(); budget.modelStall = .milliseconds(200)
+    let pauses = CloudPauses()
+    _ = try await runCloud(cloudLoop(claudeModel(session, key: key), tools: [], pauses: pauses, budget: budget))
+    #expect(seen.count == 2 && pauses.delays == [.seconds(1)])
+}
+
+@Test func keepAlivePingsKeepASlowStreamFromCountingAsAStall() async throws {
+    let key = freshKey(), seen = Seen()
+    // The padding comment makes URLSession hand each chunk over at once, as a real connection does; tiny chunks to a stub are batched.
+    let pings = Array(repeating: ": " + String(repeating: "p", count: 3_000) + "\nevent: ping\ndata: {\"type\": \"ping\"}\n\n", count: 8) + claudeText("Worth the wait.")
+    let session = StubCloud.session(key: key) { request, body in seen.add(request, body); return StubCloud.Reply(chunks: pings, gap: .milliseconds(60)) }
+    var budget = TurnBudget(); budget.modelStall = .milliseconds(250)
+    let pauses = CloudPauses(), emitted = CloudEmitted()
+    _ = try await runCloud(cloudLoop(claudeModel(session, key: key), tools: [], pauses: pauses, budget: budget, emitted))
+    #expect(seen.count == 1 && pauses.delays.isEmpty && emitted.texts.last == "Worth the wait.")
+}
+
+@Test func geminiRateLimitsAndMalformedCallsAreClassified() async throws {
+    let key = freshKey("AIzaTest"), pauses = CloudPauses(), seen = Seen()
+    let session = StubCloud.session(key: key) { request, body in
+        seen.add(request, body)
+        switch seen.count {
+        case 1: return StubCloud.Reply(status: 429, headers: ["retry-after": "7"], chunks: [#"{"error":{"code":429,"message":"quota","status":"RESOURCE_EXHAUSTED"}}"#])
+        case 2: return StubCloud.Reply(chunks: sse([["candidates": [["content": ["parts": []], "finishReason": "MALFORMED_FUNCTION_CALL"]]]]))
+        default: return StubCloud.Reply(chunks: geminiText("Fine."))
+        }
+    }
+    let emitted = CloudEmitted()
+    _ = try await runCloud(cloudLoop(geminiModel(session, key: key), tools: [], pauses: pauses, emitted))
+    #expect(pauses.delays == [.seconds(7), .seconds(1)] && emitted.texts.last == "Fine.")
+}
+
+@Test func aRefusalIsAGuardrailNotARetry() async {
+    let key = freshKey(), pauses = CloudPauses()
+    let refusal = sse([["type": "message_start", "message": ["usage": ["input_tokens": 1]]], ["type": "message_delta", "delta": ["stop_reason": "refusal"], "usage": ["output_tokens": 0]]])
+    let session = StubCloud.session(key: key) { _, _ in StubCloud.Reply(chunks: refusal) }
+    do { _ = try await runCloud(cloudLoop(claudeModel(session, key: key), tools: [], pauses: pauses)); Issue.record("expected a throw") }
+    catch { #expect(ErrorClassifier.classify(error) == .guardrail && pauses.delays.isEmpty) }
+}
+
+@Test func enormousRepliesStreamWithoutBufferingAndArriveWhole() async throws {
+    let key = freshKey()
+    let pieces = (0..<400).map { "chunk\($0) " + String(repeating: "x", count: 2_000) }
+    let events = sse([["type": "content_block_start", "index": 0, "content_block": ["type": "text", "text": ""]]]) + pieces.flatMap { sse([["type": "content_block_delta", "index": 0, "delta": ["type": "text_delta", "text": $0]]]) } + sse([["type": "message_delta", "delta": ["stop_reason": "end_turn"], "usage": ["output_tokens": 9]]])
+    let session = StubCloud.session(key: key) { _, _ in StubCloud.Reply(chunks: events) }
+    let emitted = CloudEmitted()
+    _ = try await runCloud(cloudLoop(claudeModel(session, key: key), tools: [], emitted))
+    #expect(emitted.texts.last == pieces.joined())
+}
+
+// MARK: Keys never leak
+
+@Test func noProviderErrorCanCarryTheKeyInItsMessage() async {
+    let key = freshKey()
+    let echoes: [(String, StubCloud.Reply)] = [
+        ("json", claudeError(401, "authentication_error", "invalid x-api-key \(key) and sk-ant-api03-OTHERSECRETVALUE9999")),
+        ("plain", StubCloud.Reply(status: 502, chunks: ["upstream said: key=\(key)"])),
+        ("google", StubCloud.Reply(status: 400, chunks: [#"{"error":{"code":400,"message":"API key not valid: AIzaSyEXAMPLEEXAMPLEEXAMPLE123 \#(key)"}}"#])),
+        ("stream", StubCloud.Reply(chunks: sse([["type": "error", "error": ["type": "api_error", "message": "boom \(key)"]]]))),
+    ]
+    for (label, reply) in echoes {
+        let session = StubCloud.session(key: key) { _, _ in reply }
+        let model: any LanguageModel = label == "google" ? geminiModel(session, key: key) : claudeModel(session, key: key)
+        var budget = TurnBudget(); budget.rounds = 1
+        do {
+            _ = try await runCloud(TurnLoop(model: model, tools: [], options: GenerationOptions(), reasons: false, budget: budget, pause: { _ in }) { _ in })
+            Issue.record("\(label): expected a throw")
+        } catch {
+            let shown = [error.localizedDescription, "\(error)", String(reflecting: error), ChatError.explaining(error, stage: "test").localizedDescription, (error as? HTTPFailure)?.message ?? ""]
+            for text in shown {
+                #expect(!text.contains(key), "\(label) leaked the key: \(text)")
+                #expect(!text.contains("OTHERSECRETVALUE") && !text.contains("AIzaSyEXAMPLE"), "\(label) leaked a key-shaped value: \(text)")
+            }
+        }
+    }
+}
+
+@Test func theKeyTravelsOnlyInAHeaderNeverTheURLOrTheBody() async throws {
+    let key = freshKey(), seen = Seen()
+    let session = StubCloud.session(key: key) { request, body in seen.add(request, body); return StubCloud.Reply(chunks: claudeText("ok")) }
+    _ = try await runCloud(cloudLoop(claudeModel(session, key: key), tools: []))
+    let request = try #require(seen.requests.first)
+    #expect(request.request.url?.absoluteString.contains(key) == false)
+    #expect(!String(decoding: try JSONSerialization.data(withJSONObject: request.body), as: UTF8.self).contains(key))
+}
+
+@Test func scrubRemovesTheKeyAndKeyShapedText() {
+    let cleaned = CloudTransport.scrub("a SECRET b sk-ant-api03-abcdefghijk c AIzaSyAbcdefghijklmnopqrstu", key: "SECRET")
+    #expect(cleaned == "a [key] b [key] c [key]")
+    #expect(CloudTransport.scrub(String(repeating: "z", count: 5_000), key: "").count == 400)
+}
+
+@Test func keysAreStoredInTheKeychainAndRemovedWhenDeleted() throws {
+    let keychain = Keychain(service: "com.rick.tests.\(UUID().uuidString)")
+    defer { try? keychain.delete("anthropic") }
+    #expect(try keychain.read("anthropic") == nil)
+    try keychain.save("first", for: "anthropic")
+    try keychain.save("second", for: "anthropic")
+    #expect(try keychain.read("anthropic") == "second")
+    try keychain.delete("anthropic")
+    #expect(try keychain.read("anthropic") == nil)
+}
+
+// MARK: Consent and routing
+
+private func router(_ preference: RoutePreference, keys: Set<CloudProvider> = [], consent: Set<CloudProvider> = [], online: Bool = true, pcc: Bool = true, health: RouteHealth = RouteHealth()) -> ModelRouter {
+    var router = ModelRouter(preference: preference, consent: ConsentLedger(consent), health: health, hasKey: { keys.contains($0) })
+    router.online = { online }; router.pccReady = { pcc }
+    return router
+}
+private let easy = ModelRouter.Need(tokens: 200, images: false)
+private let huge = ModelRouter.Need(tokens: 50_000, images: false)
+
+@Test func withoutConsentNothingIsSentAndTheBlockIsSaidPlainly() async throws {
+    let keychain = Keychain(service: "com.rick.tests.\(UUID().uuidString)"), key = freshKey(), seen = Seen()
+    try keychain.save(key, for: "anthropic")
+    defer { try? keychain.delete("anthropic") }
+    let session = StubCloud.session(key: key) { request, body in seen.add(request, body); return StubCloud.Reply(chunks: claudeText("leaked")) }
+    let consent = ConsentLedger()
+    let backend = try await ModelRouter(preference: .cloud(.anthropic), consent: consent, health: RouteHealth(), keychain: keychain, session: session).backend(.cloud(.anthropic), local: localBackend(), box: FailureBox())
+    var budget = TurnBudget(); budget.rounds = 1
+    let loop = TurnLoop(model: backend.model, tools: [], options: GenerationOptions(), reasons: false, budget: budget, pause: { _ in }) { _ in }
+    await #expect(throws: ChatError.self) { try await runCloud(loop) }
+    #expect(seen.count == 0)
+    consent.replace(with: ["anthropic"])
+    let outcome = try await runCloud(loop)
+    #expect(seen.count == 1 && !outcome.added.isEmpty)
+    consent.replace(with: [])
+    await #expect(throws: ChatError.self) { try await runCloud(loop) }
+    #expect(seen.count == 1)
+}
+
+@Test func withoutAKeyTheRequestIsNeverBuilt() async throws {
+    let keychain = Keychain(service: "com.rick.tests.\(UUID().uuidString)"), seen = Seen()
+    let session = StubCloud.session(key: "") { request, body in seen.add(request, body); return StubCloud.Reply(chunks: claudeText("x")) }
+    let backend = try await ModelRouter(preference: .cloud(.google), consent: ConsentLedger([.google]), health: RouteHealth(), keychain: keychain, session: session).backend(.cloud(.google), local: localBackend(), box: FailureBox())
+    let loop = TurnLoop(model: backend.model, tools: [], options: GenerationOptions(), reasons: false, pause: { _ in }) { _ in }
+    do { _ = try await runCloud(loop); Issue.record("expected a throw") }
+    catch let error as ChatError { #expect(error.localizedDescription.contains("API key")) }
+    #expect(seen.count == 0)
+}
+
+@Test func localOnlyNeverTouchesTheCloudWhateverIsConfigured() {
+    let plan = router(.local, keys: [.anthropic, .google], consent: [.anthropic, .google]).plan(huge, localWindow: 8_192, localSeesImages: false)
+    #expect(plan.targets == [.local] && plan.notice.isEmpty)
+}
+
+@Test func autoStaysLocalForEverydayRequestsAndGoesToTheCloudForHardOnes() {
+    let r = router(.auto, keys: [.anthropic], consent: [.anthropic])
+    #expect(r.plan(easy, localWindow: 8_192, localSeesImages: false).targets == [.local])
+    #expect(r.plan(huge, localWindow: 8_192, localSeesImages: false).targets == [.pcc, .cloud(.anthropic), .local])
+    #expect(r.plan(.init(tokens: 10, images: true), localWindow: 8_192, localSeesImages: false).targets == [.pcc, .cloud(.anthropic), .local])
+    #expect(r.plan(.init(tokens: 10, images: true), localWindow: 8_192, localSeesImages: true).targets == [.local])
+}
+
+@Test func aProviderWithoutAKeyOrConsentIsSkippedWithAnHonestNotice() {
+    let noKey = router(.cloud(.anthropic), keys: [], consent: [.anthropic]).plan(easy, localWindow: 8_192, localSeesImages: false)
+    #expect(noKey.targets == [.pcc, .local] && noKey.notice.contains("no API key") && noKey.notice.contains("Anthropic"))
+    let noConsent = router(.cloud(.google), keys: [.google], consent: [], pcc: false).plan(easy, localWindow: 8_192, localSeesImages: false)
+    #expect(noConsent.targets == [.local] && noConsent.notice.contains("waiting for your OK") && noConsent.notice.contains("not available on this Mac"))
+}
+
+@Test func offlineLeavesOnlyTheLocalModel() {
+    let plan = router(.cloud(.anthropic), keys: [.anthropic], consent: [.anthropic], online: false).plan(easy, localWindow: 8_192, localSeesImages: false)
+    #expect(plan.targets == [.local] && plan.notice.contains("offline"))
+}
+
+@Test func aProviderThatRejectedTheKeyStaysOutUntilTheKeyIsReplaced() {
+    let health = RouteHealth()
+    health.fail(.cloud(.anthropic), for: RouteHealth.untilFixed)
+    let r = router(.cloud(.anthropic), keys: [.anthropic], consent: [.anthropic], health: health)
+    #expect(!r.plan(easy, localWindow: 8_192, localSeesImages: false).targets.contains(.cloud(.anthropic)))
+    health.reset(.cloud(.anthropic))
+    #expect(r.plan(easy, localWindow: 8_192, localSeesImages: false).targets.first == .cloud(.anthropic))
+}
+
+@Test func anExplicitProviderNeverFallsToTheOtherProvider() {
+    let plan = router(.cloud(.anthropic), keys: [.anthropic, .google], consent: [.anthropic, .google]).plan(easy, localWindow: 8_192, localSeesImages: false)
+    #expect(plan.targets == [.cloud(.anthropic), .pcc, .local])
+}
+
+@Test func theRouteSettingRoundTripsAndAnUnknownValueMeansLocal() {
+    for preference in [RoutePreference.local, .auto, .pcc, .cloud(.anthropic), .cloud(.google)] { #expect(RoutePreference(setting: preference.setting) == preference) }
+    #expect(RoutePreference(setting: "openai") == .local && RoutePreference(setting: "") == .local)
+}
+
+@Test func routeConsentAndModelsSurviveTheSettingsFile() throws {
+    var settings = RickSettings()
+    #expect(settings.route == "local" && settings.cloudConsent.isEmpty)
+    settings.route = "auto"; settings.cloudConsent = ["anthropic"]; settings.cloudModels = ["google": "gemini-3.8-flash"]
+    let back = try RickSettings.decode(settings.encoded())
+    #expect(back.route == "auto" && back.cloudConsent == ["anthropic"] && back.cloudModels == ["google": "gemini-3.8-flash"])
+    #expect(try RickSettings.decode(Data("{}".utf8)).route == "local")
+}
+
+// MARK: Fallback at run time
+
+private func routed(key: String, session: URLSession, tools: [any Tool] = [], trace: ToolTrace = ToolTrace(), local: EchoModel = EchoModel(), health: RouteHealth = RouteHealth()) async throws -> (RoutedChatModel, Keychain) {
+    let keychain = Keychain(service: "com.rick.tests.\(UUID().uuidString)")
+    try keychain.save(key, for: "anthropic")
+    var r = ModelRouter(preference: .cloud(.anthropic), consent: ConsentLedger([.anthropic]), health: health, keychain: keychain, session: session)
+    r.online = { true }; r.pccReady = { false }
+    let plan = r.plan(easy, localWindow: 8_192, localSeesImages: false)
+    let made = await RoutedChatModel.make(plan: plan, router: r, local: localBackend(local)) { FoundationChatModel(backend: $0, tools: tools, trace: trace) }
+    return (made.model, keychain)
+}
+
+private func drain(_ model: some ChatModel) async -> (events: [ModelStreamEvent], error: Error?) {
+    var events: [ModelStreamEvent] = []
+    do { for try await event in model.stream(ModelRequest(messages: [.user("hi")])) { events.append(event) } }
+    catch { return (events, error) }
+    return (events, nil)
+}
+
+@Test func aRejectedKeyFallsBackToTheLocalModelWithANoticeAndMarksTheProviderDown() async throws {
+    let key = freshKey(), health = RouteHealth(), local = EchoModel()
+    let session = StubCloud.session(key: key) { _, _ in claudeError(401, "authentication_error", "invalid x-api-key") }
+    let (model, keychain) = try await routed(key: key, session: session, local: local, health: health)
+    defer { try? keychain.delete("anthropic") }
+    let result = await drain(model)
+    #expect(result.error == nil && local.log.count == 1)
+    let notices = result.events.compactMap { if case .notice(let text) = $0 { text } else { nil } }
+    #expect(notices.contains { $0.contains("Anthropic") && $0.contains("key was rejected") && $0.contains("on-device") })
+    #expect(result.events.contains { $0 == .textSnapshot("Local says hi.") })
+    #expect(health.isDown(.cloud(.anthropic)))
+    await model.finished()
+}
+
+@Test func aTurnThatAlreadyRanAToolIsNeverReplayedOnAnotherModel() async throws {
+    let key = freshKey(), seen = Seen(), trace = ToolTrace(), tool = CloudProbe(trace: trace), local = EchoModel()
+    let session = StubCloud.session(key: key) { request, body in
+        seen.add(request, body)
+        return seen.count == 1 ? StubCloud.Reply(chunks: claudeToolUse(id: "toolu_1", name: "probe", json: [#"{"query":"alpha"}"#])) : claudeError(401, "authentication_error", "invalid x-api-key")
+    }
+    let (model, keychain) = try await routed(key: key, session: session, tools: [tool], trace: trace, local: local)
+    defer { try? keychain.delete("anthropic") }
+    let result = await drain(model)
+    #expect(tool.ran == ["alpha"] && local.log.count == 0 && result.error != nil)
+}
+
+@Test func theLocalModelIsLastSoOfflineWithNoKeyStillAnswers() async throws {
+    let local = EchoModel()
+    var r = ModelRouter(preference: .cloud(.anthropic), consent: ConsentLedger(), health: RouteHealth(), keychain: Keychain(service: "com.rick.tests.\(UUID().uuidString)"))
+    r.online = { false }; r.pccReady = { false }
+    let plan = r.plan(easy, localWindow: 8_192, localSeesImages: false)
+    let made = await RoutedChatModel.make(plan: plan, router: r, local: localBackend(local)) { FoundationChatModel(backend: $0) }
+    let result = await drain(made.model)
+    #expect(result.error == nil && local.log.count == 1)
+}
+
+// MARK: Not run by default
+
+@Test(.enabled(if: ProcessInfo.processInfo.environment["RICK_RUN_LIVE_PCC_TESTS"] == "1"))
+func realPrivateCloudComputeAnswersOrFailsHonestly() async throws {
+    let model = PrivateCloudComputeLanguageModel()
+    print("PCC availability:", model.availability, "isAvailable:", model.isAvailable)
+    do { print("PCC reply:", try await LanguageModelSession(model: model).respond(to: "Reply with the single word ok.").content) }
+    catch { print("PCC error:", String(reflecting: error), "class:", ErrorClassifier.classify(error)) }
+}
+
+@Test(.enabled(if: ProcessInfo.processInfo.environment["RICK_LIVE_ANTHROPIC_KEY"] != nil))
+func realClaudeAnswers() async throws {
+    let key = ProcessInfo.processInfo.environment["RICK_LIVE_ANTHROPIC_KEY"]!
+    let model = AnthropicModel(transport: CloudTransport { key }, modelID: CloudProvider.anthropic.models.last!)
+    print("CLAUDE reply:", try await LanguageModelSession(model: model).respond(to: "Reply with the single word ok.").content)
+}
+
+@Test(.enabled(if: ProcessInfo.processInfo.environment["RICK_LIVE_GOOGLE_KEY"] != nil))
+func realGeminiAnswers() async throws {
+    let key = ProcessInfo.processInfo.environment["RICK_LIVE_GOOGLE_KEY"]!
+    let model = GoogleModel(transport: CloudTransport { key }, modelID: CloudProvider.google.models.last!)
+    print("GEMINI reply:", try await LanguageModelSession(model: model).respond(to: "Reply with the single word ok.").content)
+}
+
+@Test func providerFailuresMapToTheSpecsClasses() {
+    #expect(ErrorClassifier.classify(HTTPFailure(status: 400, message: "prompt is too long: 9 > 8")) == .contextOverflow)
+    #expect(ErrorClassifier.classify(HTTPFailure(status: 400, message: "The input token count exceeds the maximum number of tokens allowed")) == .contextOverflow)
+    #expect(ErrorClassifier.classify(HTTPFailure(status: 400, message: "bad field")) == .fatal)
+    #expect(ErrorClassifier.classify(HTTPFailure(status: 402)) == .fatal)
+    #expect(ErrorClassifier.classify(HTTPFailure(status: 504)) == .retryable)
+    #expect(ErrorClassifier.classify(PrivateCloudComputeLanguageModel.Error.networkFailure(.init(debugDescription: "x"))) == .retryable)
+    #expect(ErrorClassifier.classify(PrivateCloudComputeLanguageModel.Error.quotaLimitReached(.init(debugDescription: "x"))) == .fatal)
+    #expect(HTTPFailure(status: 402, message: "Your credit balance is too low").localizedDescription.contains("credit balance"))
+}

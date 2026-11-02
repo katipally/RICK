@@ -1,11 +1,18 @@
 import Foundation
 import FoundationModels
 
-/// A failed provider call, for backends that speak HTTP. The router phase throws this for cloud models.
-public struct HTTPFailure: Error, Equatable {
+/// A failed provider call, for backends that speak HTTP. `message` is the provider's own words with any credential already removed.
+public struct HTTPFailure: Error, LocalizedError, Equatable {
     public var status: Int
     public var retryAfter: Duration?
-    public init(status: Int, retryAfter: Duration? = nil) { self.status = status; self.retryAfter = retryAfter }
+    public var message: String
+    public init(status: Int, retryAfter: Duration? = nil, message: String = "") { self.status = status; self.retryAfter = retryAfter; self.message = message }
+
+    /// Providers answer an oversized prompt with 400 or 413 and say so only in words.
+    public var overflowsContext: Bool {
+        status == 413 || status == 400 && ["too long", "exceeds the maximum", "context window", "token count exceeds"].contains { message.localizedCaseInsensitiveContains($0) }
+    }
+    public var errorDescription: String? { message.isEmpty ? "The model provider answered HTTP \(status)." : "The model provider answered HTTP \(status): \(message)" }
 }
 
 public enum ErrorClass: Hashable, Sendable {
@@ -52,10 +59,16 @@ public enum ErrorClassifier {
             case .guardrailViolation, .refusal: return .guardrail
             default: return .fatal
             }
+        case let pcc as PrivateCloudComputeLanguageModel.Error:
+            switch pcc {
+            case .networkFailure, .serviceUnavailable: return .retryable
+            case .quotaLimitReached: return .fatal
+            @unknown default: return .fatal
+            }
         case let http as HTTPFailure:
+            if http.overflowsContext { return .contextOverflow }
             switch http.status {
             case 401, 403: return .auth
-            case 413: return .contextOverflow
             case 429: return .rateLimited
             case 408, 409, 500...599: return .retryable
             default: return .fatal
