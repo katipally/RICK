@@ -1,0 +1,75 @@
+import Foundation
+import FoundationModels
+import RChat
+
+extension CapabilityCatalog {
+    private enum Need { case access(Access), app(String), command(String) }
+
+    /// What a built-in tool depends on outside Rick. A tool not listed has nothing to check.
+    private static let needs: [String: [Need]] = [
+        "calendar": [.access(.calendar)], "reminders": [.access(.reminders)], "contacts": [.access(.contacts)],
+        "mail": [.app("com.apple.mail")], "messages": [.app("com.apple.MobileSMS")], "shortcuts": [.command("shortcuts")],
+        "computer": [.access(.accessibility)], "type_text": [.access(.accessibility)], "screen_context": [.access(.screenRecording)],
+        "computer_use": [.access(.accessibility), .access(.screenRecording)]
+    ]
+
+    /// The catalog for one turn. Without a `snapshot` nothing has been probed, so tools count as ready, as they did before probes existed;
+    /// with one, a tool is ready only when what it needs was seen to work, and is never called missing on the strength of a probe that did not finish.
+    public init(tools: [any Tool], skills: [RickSkill], servers: [String: MCPDependencyStatus], snapshot: ProbeSnapshot?, commands: [KnownCommand] = KnownCommand.standard) {
+        let probed = Set(commands.map(\.name))
+        var entries = tools.map { tool in
+            Capability(kind: .tool, name: tool.name, summary: tool.description, status: snapshot.map { Self.status(of: Self.needs[tool.name] ?? [], $0, probed: probed) } ?? .ready)
+        }
+        entries += skills.map { skill in
+            let broken = skill.mcp.map(\.server).filter { servers[$0].map { $0 != .connected && $0 != .configured } ?? true }
+            return Capability(kind: .skill, name: skill.name, summary: skill.description,
+                              status: broken.isEmpty ? .ready : .needsSetup("needs the MCP server \(broken.joined(separator: ", "))"))
+        }
+        entries += servers.sorted { $0.key < $1.key }.map { name, status in
+            let state: Capability.Status = switch status {
+            case .connected, .configured: .ready
+            case .disabled: .unavailable("turned off in Settings")
+            case .missing: .unavailable("not in mcp.json")
+            case .error(let why): .unavailable(String(why.prefix(120)))
+            }
+            return Capability(kind: .mcp, name: name, summary: "MCP server. List its tools with find_mcp_tools, then call one with call_mcp_tool.", status: state)
+        }
+        if let snapshot {
+            entries += snapshot.apps.map { app in
+                Capability(kind: .app, name: app.name, summary: "Installed app \(app.bundleID). Open it with the apps tool or work in it with computer use.", keywords: [app.bundleID])
+            }
+            entries += commands.map { command in
+                guard let found = snapshot.commands[command.name] else {
+                    return Capability(kind: .cli, name: command.name, summary: command.summary,
+                                      status: .unavailable(snapshot.unfinished.contains("commands") ? "not checked yet" : "not installed"))
+                }
+                return Capability(kind: .cli, name: command.name, summary: command.summary + (found.version.map { " (\($0))" } ?? "") + ". Run it with the shell tool.")
+            }
+        }
+        self.init(entries)
+    }
+
+    private static func status(of needs: [Need], _ snapshot: ProbeSnapshot, probed: Set<String>) -> Capability.Status {
+        for need in needs {
+            switch need {
+            case .access(let access):
+                if snapshot.grants[access] == .denied { return .needsSetup("\(label(access)) access is off in System Settings, Privacy and Security") }
+            case .app(let id):
+                if !snapshot.apps.contains(where: { $0.bundleID == id }), !snapshot.appsTruncated, !snapshot.unfinished.contains("apps") { return .unavailable("the app is not installed") }
+            case .command(let name):
+                if probed.contains(name), snapshot.commands[name] == nil, !snapshot.unfinished.contains("commands") { return .unavailable("\(name) is not installed") }
+            }
+        }
+        return .ready
+    }
+
+    private static func label(_ access: Access) -> String {
+        switch access {
+        case .calendar: "Calendar"
+        case .reminders: "Reminders"
+        case .contacts: "Contacts"
+        case .accessibility: "Accessibility"
+        case .screenRecording: "Screen recording"
+        }
+    }
+}

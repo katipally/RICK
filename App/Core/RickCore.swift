@@ -28,6 +28,7 @@ final class RickCore {
     var extensionError: String?
     let consent = ConsentLedger()
     let routeHealth = RouteHealth()
+    let probes = CapabilityProbes()
     /// Providers that have a key in the Keychain, for Settings. The key itself is never held here.
     private(set) var keyedProviders: Set<CloudProvider> = []
     private(set) var modelStatus = AppleSystemModel.status
@@ -91,6 +92,7 @@ final class RickCore {
         keyedProviders = Set(CloudProvider.allCases.filter { (try? CloudProvider.keychain.read($0.rawValue)) != nil })
         mcpFile.start()
         await mcp.configure(mcpServers)
+        Task { _ = await probes.refresh() }
         await refreshSkills()
         onSessionGapChange?(sessionGapMinutes)
         refreshModelStatus()
