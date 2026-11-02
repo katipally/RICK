@@ -56,6 +56,8 @@ public actor MemoryStore {
 
     private let directory: URL
     private let journalDirectory: URL
+    /// Journal ids sort by time, so two changes in one millisecond must still order the way they happened.
+    private var lastStamp = 0
     private let now: @Sendable () -> Date
 
     public init(directory: URL, now: @escaping @Sendable () -> Date = { Date() }) {
@@ -146,7 +148,8 @@ public actor MemoryStore {
         let url = file(id)
         let before = try? String(contentsOf: url, encoding: .utf8)
         try FileManager.default.createDirectory(at: journalDirectory, withIntermediateDirectories: true)
-        let entry = MemoryJournalEntry(id: "\(Int(now().timeIntervalSince1970 * 1000))-\(Self.newID())", date: now(), operation: operation, factID: id, before: before, after: text)
+        lastStamp = max(Int(now().timeIntervalSince1970 * 1000), lastStamp + 1)
+        let entry = MemoryJournalEntry(id: "\(lastStamp)-\(Self.newID())", date: now(), operation: operation, factID: id, before: before, after: text)
         try JSONEncoder().encode(entry).write(to: journalDirectory.appendingPathComponent(entry.id + ".json"), options: .atomic)
         if let text { try Data(text.utf8).write(to: url, options: .atomic) } else { try? FileManager.default.removeItem(at: url) }
         for stale in files(in: journalDirectory, ext: "json").sorted(by: { $0.lastPathComponent > $1.lastPathComponent }).dropFirst(Self.journalLimit) {

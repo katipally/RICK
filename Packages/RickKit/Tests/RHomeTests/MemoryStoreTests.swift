@@ -227,3 +227,14 @@ private func store(_ directory: URL) -> MemoryStore { MemoryStore(directory: dir
     #expect(MemoryStore.snapshotCharacters(contextTokens: 0) == 0)
     #expect(MemoryStore.snapshotCharacters(contextTokens: -5) == 0)
 }
+
+@Test func changesInTheSameMillisecondStayInTheOrderTheyHappened() async throws {
+    let folder = tempDirectory()
+    defer { try? FileManager.default.removeItem(at: folder) }
+    let memory = MemoryStore(directory: folder, now: { Date(timeIntervalSince1970: 1_800_000_000) })
+    for number in 0..<20 {
+        let fact = try await memory.remember("Fact \(number) about cats.", source: "fact \(number)")
+        try await memory.forget(id: fact.id)
+        #expect(try #require(await memory.journal().first).operation == "forget")
+    }
+}
