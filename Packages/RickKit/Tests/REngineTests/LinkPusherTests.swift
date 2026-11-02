@@ -79,3 +79,32 @@ private func approval(_ id: String) -> EventEnvelope {
     let status = await pusher.status
     #expect(!status.ok && !status.text.isEmpty)
 }
+
+@Test func aRunningTaskUpdatesOrStartsEachPhonesLiveActivityAndItsEndEndsIt() async throws {
+    let sent = Sent()
+    let (pusher, store, id) = pusher(sent, key: true, token: nil)
+    store.update { _ = $0.report(id, PushRegistration(startToken: "5747", sandbox: true), at: .now) }
+    func created(_ seq: UInt64) -> EventEnvelope { EventEnvelope(seq: seq, taskID: "t1", turnID: nil, event: .taskCreated(goal: "Sort Downloads", origin: "cli")) }
+    await pusher.handle(created(1)) { _ in nil }
+    func event(_ request: URLRequest?) throws -> String? { ((try JSONSerialization.jsonObject(with: request?.httpBody ?? Data()) as? [String: Any])?["aps"] as? [String: Any])?["event"] as? String }
+    #expect(sent.requests.count == 1 && sent.requests[0].value(forHTTPHeaderField: "apns-push-type") == "liveactivity")
+    #expect(try event(sent.requests[0]) == "start")
+    store.update { _ = $0.report(id, PushRegistration(liveActivityToken: "ac71", startToken: "5747", sandbox: true), at: .now.addingTimeInterval(5)) }
+    await pusher.handle(approval("a_1")) { _ in nil }
+    #expect(sent.requests.contains { $0.url?.lastPathComponent == "ac71" && (try? event($0)) == "update" })
+    await pusher.handle(created(1)) { _ in nil }
+    let count = sent.requests.count
+    await pusher.handle(EventEnvelope(seq: 9, taskID: "t1", turnID: nil, event: .textDelta(text: "x"))) { _ in nil }
+    #expect(sent.requests.count == count, "text changes nothing the activity shows")
+    await pusher.handle(EventEnvelope(seq: 10, taskID: "t1", turnID: nil, event: .approvalResolved(id: "a_1", decision: .allowOnce, by: .notch))) { _ in nil }
+    await pusher.handle(EventEnvelope(seq: 11, taskID: "t1", turnID: nil, event: .taskStatus(status: .completed, reason: nil))) { _ in nil }
+    #expect(try event(sent.requests.last { $0.value(forHTTPHeaderField: "apns-push-type") == "liveactivity" }) == "end")
+}
+
+@Test func withoutAKeyNoLiveActivityPushIsSent() async {
+    let sent = Sent()
+    let (pusher, store, id) = pusher(sent, key: false, token: nil)
+    store.update { _ = $0.report(id, PushRegistration(liveActivityToken: "ac71", sandbox: true), at: .now) }
+    await pusher.handle(EventEnvelope(seq: 1, taskID: "t1", turnID: nil, event: .taskCreated(goal: "g", origin: "cli"))) { _ in nil }
+    #expect(sent.requests.isEmpty)
+}

@@ -1,3 +1,4 @@
+import RLink
 import SwiftUI
 import UIKit
 import UserNotifications
@@ -5,8 +6,18 @@ import UserNotifications
 @main
 struct RickPhoneApp: App {
     @UIApplicationDelegateAdaptor private var delegate: PushDelegate
-    @State private var model = PhoneModel(vault: Vault(store: KeychainStore()))
+    @State private var model = PhoneModel.shared
+    @State private var activity = ActivityController()
     @Environment(\.scenePhase) private var phase
+
+    init() {
+        ApprovalBridge.answer = { id, allow in await PhoneModel.shared.answer(approval: id, allow: allow) }
+    }
+
+    private struct Shown: Hashable {
+        let state: RunActivity?
+        let connected: Bool
+    }
 
     var body: some Scene {
         WindowGroup {
@@ -15,8 +26,12 @@ struct RickPhoneApp: App {
                 .onChange(of: phase, initial: true) { _, now in
                     if now == .active { model.start() } else if now == .background { model.stop() }
                 }
+                .task(id: Shown(state: model.activity, connected: phase == .active && model.link.isOnline)) {
+                    await activity.show(model.activity, connected: phase == .active && model.link.isOnline)
+                }
                 .task(id: model.mac?.macID) {
                     delegate.model = model
+                    if model.mac != nil { activity.listen { live, start in Task { @MainActor in model.registerPush(liveActivity: live, start: start) } } }
                     #if DEBUG
                     let code = ProcessInfo.processInfo.environment["RICK_PAIR"]
                     if model.mac != nil, code == nil { await delegate.askForAlerts() }

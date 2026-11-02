@@ -141,10 +141,12 @@ targets:
     dependencies:
       - package: RickKit
         products: [RCore, RLink]
+      - target: RickPhoneWidgets
     info:
       path: Phone/Info.plist
       properties:
         CFBundleDisplayName: Rick
+        NSSupportsLiveActivities: true
         UILaunchScreen: {}
         UIApplicationSceneManifest:
           UIApplicationSupportsMultipleScenes: false
@@ -166,6 +168,32 @@ targets:
         CURRENT_PROJECT_VERSION: "2"
         CODE_SIGN_STYLE: Automatic
         ENABLE_PREVIEWS: YES
+  RickPhoneWidgets:
+    type: app-extension
+    platform: iOS
+    deploymentTarget: "27.0"
+    sources:
+      - path: Widgets
+      - path: Phone/Shared
+    dependencies:
+      - package: RickKit
+        products: [RLink]
+    info:
+      path: Widgets/Info.plist
+      properties:
+        CFBundleDisplayName: Rick
+        NSExtension:
+          NSExtensionPointIdentifier: com.apple.widgetkit-extension
+    settings:
+      base:
+        PRODUCT_NAME: RickWidgets
+        PRODUCT_BUNDLE_IDENTIFIER: com.rick.phone.widgets
+        TARGETED_DEVICE_FAMILY: "1"
+        SWIFT_VERSION: "6.0"
+        MARKETING_VERSION: "0.2.0"
+        CURRENT_PROJECT_VERSION: "2"
+        CODE_SIGN_STYLE: Automatic
+        SKIP_INSTALL: YES
   RickPhoneTests:
     type: bundle.unit-test
     platform: iOS

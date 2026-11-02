@@ -161,3 +161,39 @@ import Testing
     #expect(model.screen == .needsPermission && model.screenFrame == nil)
     model.stop()
 }
+
+@Test @MainActor func theLockScreenShowsRunningTasksAndTheApprovalThatExpiresFirst() async {
+    let link = FakeLink()
+    link.tasks = [TaskRecord(id: "t_1", origin: "phone", goal: "Sort Downloads", status: .running), TaskRecord(id: "t_0", origin: "phone", goal: "Done", status: .completed)]
+    link.approvals = [ApprovalCard(id: "a_1", taskID: "t_1", tool: "files", action: "Move 3 files?", summary: "secret path", risk: .reversibleWrite, expiresAt: .distantFuture)]
+    let model = pairedModel(FakeDialer([.success(link)]))
+    #expect(model.activity == nil)
+    model.start()
+    #expect(await waitUntil { model.activity?.ask != nil })
+    #expect(model.activity?.running == 1 && model.activity?.title == "Sort Downloads" && model.activity?.ask?.id == "a_1")
+    model.stop()
+}
+
+@Test @MainActor func aLockScreenAnswerConnectsAnswersOnceAndHangsUp() async {
+    let link = FakeLink()
+    let dialer = FakeDialer([.success(link)])
+    let model = pairedModel(dialer)
+    await model.answer(approval: "a_9", allow: true)
+    #expect(link.sent.contains(.approve(id: "a_9", decision: .allowOnce)))
+    #expect(!link.sent.contains(.approve(id: "a_9", decision: .alwaysAllow)))
+    try? await Task.sleep(for: .milliseconds(100))
+    #expect(dialer.dials == 1, "it hangs up and does not redial a link the app never asked to keep")
+}
+
+@Test @MainActor func tokensFromDifferentCallbacksMergeIntoOneReport() async {
+    let link = FakeLink()
+    let model = pairedModel(FakeDialer([.success(link)]))
+    model.registerPush(token: "ab12", allowed: true)
+    model.registerPush(liveActivity: "cd34")
+    model.registerPush(start: "ef56")
+    model.start()
+    #expect(await waitUntil { link.sent.contains { if case .registerPush(let push) = $0 { push.startToken == "ef56" } else { false } } })
+    let report = link.sent.compactMap { if case .registerPush(let push) = $0 { push } else { nil } }.last
+    #expect(report?.alertToken == "ab12" && report?.liveActivityToken == "cd34" && report?.allowed == true)
+    model.stop()
+}

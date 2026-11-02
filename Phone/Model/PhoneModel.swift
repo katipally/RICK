@@ -16,7 +16,10 @@ enum PairingFailure: LocalizedError {
 
 @MainActor @Observable
 final class PhoneModel {
-    enum Link: Hashable { case unpaired, connecting, online(ConnectionMode), offline(String), revoked }
+    enum Link: Hashable {
+        case unpaired, connecting, online(ConnectionMode), offline(String), revoked
+        var isOnline: Bool { if case .online = self { true } else { false } }
+    }
 
     private(set) var link: Link
     private(set) var mac: PairedMac?
@@ -26,6 +29,8 @@ final class PhoneModel {
     private(set) var screenFrame: Data?
     private(set) var screen = ScreenState.off
     private var watcher: Task<Void, Never>?
+    /// What the Lock Screen shows: the tasks Rick is running and the approval that runs out first. Nil when there is nothing to show.
+    var activity: RunActivity? { RunActivity(goals: feed.turns.filter { $0.isLive }.map(\.goal), asks: feed.pendingApprovals) }
     /// A short message for the person, shown once: a stale answer, a refused command.
     var notice: String?
 
@@ -33,8 +38,10 @@ final class PhoneModel {
     private let dialer: any MacDialer
     private var loop: Task<Void, Never>?
     private var client: (any MacLink)?
-    private var pushToken: String?
-    private var pushAllowed: Bool?
+    private var push: PushRegistration?
+
+    /// The one instance the app uses, so a Lock Screen button that launches the app in the background answers through the same model.
+    static let shared = PhoneModel(vault: Vault(store: KeychainStore()))
 
     init(vault: Vault, dialer: any MacDialer = LiveDialer()) {
         self.vault = vault; self.dialer = dialer
@@ -177,14 +184,31 @@ final class PhoneModel {
     }
 
     /// Only a one-time answer is offered: remembering "always" is a decision for the Mac.
-    func answer(_ card: ApprovalCard, allow: Bool) async {
+    func answer(_ card: ApprovalCard, allow: Bool) async { await respond(to: card.id, allow: allow) }
+
+    private func respond(to id: String, allow: Bool) async {
         do {
-            guard case .answered(let accepted) = try await call(.approve(id: card.id, decision: allow ? .allowOnce : .deny)) else { return }
-            feed.resolve(card.id)
+            guard case .answered(let accepted) = try await call(.approve(id: id, decision: allow ? .allowOnce : .deny)) else { return }
+            feed.resolve(id)
             if !accepted { notice = "Another device answered first." }
         } catch {
             notice = "Your answer did not reach the Mac. " + Self.describe(error)
         }
+    }
+
+    /// A Lock Screen button. With no open link it connects first and gives up after the 25 s an approval is worth; no answer means the Mac denies.
+    func answer(approval id: String, allow: Bool) async {
+        let wasRunning = loop != nil
+        start()
+        defer { if !wasRunning { stop() } }
+        guard await connected(within: .seconds(25)) else { notice = "Your answer did not reach the Mac. " + Self.describe(LinkClientError.timedOut); return }
+        await respond(to: id, allow: allow)
+    }
+
+    private func connected(within limit: Duration) async -> Bool {
+        let end = ContinuousClock.now + limit
+        while client == nil, ContinuousClock.now < end, link != .revoked { try? await Task.sleep(for: .milliseconds(100)) }
+        return client != nil
     }
 
     func press(_ card: WidgetCard, action: String, values: [String: String]) async {
@@ -221,19 +245,27 @@ final class PhoneModel {
 
     // MARK: Alerts
 
-    func registerPush(token: String?, allowed: Bool?) {
-        pushToken = token; pushAllowed = allowed
+    /// Merges what iOS reported. A token or flag left nil keeps what was known, since each arrives from a different callback.
+    func registerPush(token: String? = nil, allowed: Bool? = nil, liveActivity: String? = nil, start: String? = nil) {
+        var next = push ?? PushRegistration(sandbox: Self.sandbox)
+        next.alertToken = token ?? next.alertToken; next.allowed = allowed ?? next.allowed
+        next.liveActivityToken = liveActivity ?? next.liveActivityToken; next.startToken = start ?? next.startToken
+        push = next
         guard let client else { return }
         Task { try? await sendPush(over: client) }
     }
 
-    private func sendPush(over link: any MacLink) async throws {
-        guard pushToken != nil || pushAllowed != nil else { return }
+    private static var sandbox: Bool {
         #if DEBUG
-        let sandbox = true
+        true
         #else
-        let sandbox = false
+        false
         #endif
-        _ = try await link.request(.registerPush(PushRegistration(alertToken: pushToken, sandbox: sandbox, allowed: pushAllowed, updatedAt: .now)))
+    }
+
+    private func sendPush(over link: any MacLink) async throws {
+        guard var report = push else { return }
+        report.updatedAt = .now
+        _ = try await link.request(.registerPush(report))
     }
 }

@@ -95,6 +95,26 @@ public enum APNs {
         post(url: try endpoint(deviceToken: deviceToken, sandbox: sandbox), jwt: jwt, pushType: "background", topic: bundleID, priority: 5, expiration: Int(now.timeIntervalSince1970) + 3600, body: try JSONEncoder().encode(RetractPayload(retract: ids)))
     }
 
+    public enum LiveActivityEvent: String, Sendable { case start, update, end }
+
+    /// A Live Activity push. `start` goes to the phone's push-to-start token, `update` and `end` to the running activity's own token. An update goes stale after an hour,
+    /// so a Mac that stops sending is shown as stale and not as live. Approvals are sent at once; other changes can wait.
+    public static func liveActivityRequest(deviceToken: String, jwt: String, bundleID: String, event: LiveActivityEvent, state: RunActivity, sandbox: Bool, now: Date) throws -> URLRequest {
+        struct Aps: Encodable {
+            var timestamp: Int, event: String, contentState: RunActivity, staleDate: Int?, dismissalDate: Int?
+            var attributesType: String?, attributes: [String: String]?, alert: AlertPayload.Aps.Alert?
+            enum CodingKeys: String, CodingKey {
+                case timestamp, event, contentState = "content-state", staleDate = "stale-date", dismissalDate = "dismissal-date", attributesType = "attributes-type", attributes, alert
+            }
+        }
+        let stamp = Int(now.timeIntervalSince1970)
+        let starting = event == .start
+        let aps = Aps(timestamp: stamp, event: event.rawValue, contentState: state, staleDate: event == .end ? nil : stamp + 3600, dismissalDate: event == .end ? stamp : nil,
+                      attributesType: starting ? RunActivity.attributesType : nil, attributes: starting ? [:] : nil, alert: starting ? .init(title: "Rick", body: state.title) : nil)
+        let body = try JSONEncoder().encode(["aps": aps])
+        return post(url: try endpoint(deviceToken: deviceToken, sandbox: sandbox), jwt: jwt, pushType: "liveactivity", topic: bundleID + ".push-type.liveactivity", priority: state.ask == nil ? 5 : 10, expiration: stamp + 3600, body: body)
+    }
+
     private static func endpoint(deviceToken: String, sandbox: Bool) throws -> URL {
         guard isToken(deviceToken), let url = URL(string: "https://\(host(sandbox: sandbox))/3/device/\(deviceToken)") else { throw URLError(.badURL) }
         return url
