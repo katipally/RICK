@@ -54,6 +54,11 @@ targets:
           subpath: Contents/Helpers
       - package: MarkdownUI
         products: [MarkdownUI]
+    info:
+      path: App/Info.plist
+      properties:
+        NSLocalNetworkUsageDescription: Rick lets your paired iPhone find this Mac on your network to chat and approve what Rick asks.
+        NSBonjourServices: [_rick._tcp]
     entitlements:
       path: App/Rick.entitlements
       properties:
