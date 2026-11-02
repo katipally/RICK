@@ -1,6 +1,7 @@
 import AppKit
 import FoundationModels
 import RChat
+import os
 import RHome
 import REngine
 import RStore
@@ -12,8 +13,12 @@ final class AppEngine {
     static let clientIdentifiers = ["com.rick.app", "com.rick.cli", "rick"]
     private let engine: Engine
     private let server: EngineServer
+    private let link = OSAllocatedUnfairLock<LinkHost?>(initialState: nil)
+    private let awake = StayAwake()
+    private var observers: [(center: NotificationCenter, token: any NSObjectProtocol)] = []
 
     init(core: RickCore) throws {
+        let waits = WaitStore(database: core.database)
         let tools: @Sendable (TaskID?) async -> [any Tool] = { taskID in
             // A task started by `rick mcp serve` has the origin `mcp:NAME`; its audit rows say who asked.
             let store = await MainActor.run { core.taskStore }
@@ -22,8 +27,11 @@ final class AppEngine {
             return await MainActor.run { RickTools.make(core.toolSystem, approver: core.approver, trace: ToolTrace(), taskID: taskID, caller: caller) }
         }
         var host = EngineHost(store: core.taskStore, approver: core.approver, audit: core.audit, skills: core.skillLibrary) { job in
-            try await Self.prepare(job, core: core)
+            try await Self.prepare(job, core: core, waits: waits)
         }
+        host.routines = RoutineStore(database: core.database)
+        host.waits = waits
+        host.waitProbe = WaitProbe(fetcher: core.toolSystem.fetcher)
         host.tools = tools
         host.agents = AgentCatalog.live(home: core.home, rick: CommandLineTool.helper)
         host.undo = { id in
@@ -36,7 +44,22 @@ final class AppEngine {
             return skill.name
         }
         host.removeSkill = { name in try await core.removeSkill(name) }
-        host.doctor = { await Self.checks(core) }
+        host.doctor = { [link, awake] in
+            let hosted = link.withLock { $0 }
+            return await Self.checks(core) + (await hosted?.doctor() ?? []) + [DoctorCheck("stay-awake", .ok, awake.since().map { "on since \($0.formatted(date: .omitted, time: .shortened)); the Mac will not idle-sleep" } ?? "off")]
+        }
+        host.stayAwake = { [awake] action in
+            switch action {
+            case .on(let seconds): try awake.on(seconds: seconds); RickLog.info("Stay-awake on for up to \(seconds) s.")
+            case .off: awake.off(); RickLog.info("Stay-awake off.")
+            case .status: break
+            }
+            return awake.since()
+        }
+        host.pair = { [link] action in
+            guard let hosted = link.withLock({ $0 }) else { throw EngineError(.unavailable, "The phone link is not running.") }
+            return try await hosted.perform(action)
+        }
         host.login = { await LoginItem.perform($0) }
         host.quit = { NSApp.terminate(nil) }
         host.version = Bundle.main.object(forInfoDictionaryKey: "CFBundleShortVersionString") as? String ?? "dev"
@@ -44,31 +67,44 @@ final class AppEngine {
         host.peers = policy.description
         engine = Engine(host: host)
         server = EngineServer(location: try SocketLocation.resolve(home: core.home), policy: policy, backend: engine)
+        link.withLock { $0 = LinkHost(home: core.home, backend: engine) }
     }
 
     /// Starts accepting clients, then reruns tasks the restart policy queued. Throws when another Rick already serves.
     func start() async throws {
         try server.start()
+        do { _ = try await link.withLock { $0 }?.start() } catch { RickLog.error("The phone link is off: \(error.localizedDescription)") }
         await engine.resumeQueued()
+        await engine.startScheduler()
+        // Sleep, wake and a changed clock or zone are read from the clock at every tick; these only make the next check come at once.
+        let nudge: @Sendable (Notification) -> Void = { [engine] _ in Task { await engine.tick() } }
+        let workspace = NSWorkspace.shared.notificationCenter, center = NotificationCenter.default
+        observers = [(workspace, workspace.addObserver(forName: NSWorkspace.didWakeNotification, object: nil, queue: nil, using: nudge))]
+            + [NSNotification.Name.NSSystemClockDidChange, .NSSystemTimeZoneDidChange].map { (center, center.addObserver(forName: $0, object: nil, queue: nil, using: nudge)) }
     }
 
     /// Stops remote access first, then leaves running tasks running in the store so they resume at the next launch.
     func stop() async {
+        observers.forEach { $0.center.removeObserver($0.token) }
+        observers = []
+        link.withLock { $0 }?.stop()
+        awake.off()
         server.stop()
         await engine.shutdown()
     }
 
-    private static func prepare(_ job: TurnJob, core: RickCore) async throws -> PreparedTurn {
+    private static func prepare(_ job: TurnJob, core: RickCore, waits: WaitStore) async throws -> PreparedTurn {
         core.refreshModelStatus()
         guard core.canChat else { throw ChatError.unavailable(core.modelStatus.detail) }
         let local = await core.deferredModel { notice in if let notice { RickLog.info(notice) } }
         let kit = await core.turnKit(local: local.backend, localSeesImages: local.seesImages, model: job.model, messages: job.history + [.user(job.prompt)],
-                                     turnContext: RickTools.nowLine(now: .now, calendar: core.toolSystem.calendar), userWords: job.prompt, taskID: job.taskID, caller: "cli", stop: job.stop)
+                                     turnContext: RickTools.nowLine(now: .now, calendar: core.toolSystem.calendar), userWords: job.storedPrompt ? "" : job.prompt, taskID: job.taskID, caller: job.storedPrompt ? "routine" : "cli", stop: job.stop)
         var request = kit.request
         request.budget = job.budget
         let fits = kit.fits, steer = SteerQueue(), trace = kit.trace
+        let wait = waits.tool(system: core.toolSystem, approver: core.approver, trace: trace, taskID: job.taskID, caller: job.storedPrompt ? "routine" : "cli")
         let routed = await core.routed(request, local: local.backend, localSeesImages: local.seesImages, choice: job.model, adapt: fits.adapt) {
-            FoundationChatModel(backend: $0, tools: RecoveringTools.wrap(fits.fit(window: $0.contextSize).tools), trace: trace, steer: steer)
+            FoundationChatModel(backend: $0, tools: RecoveringTools.wrap(fits.fit(window: $0.contextSize).tools + [wait]), trace: trace, steer: steer)
         }
         let model = AnswerNoted(base: routed.model) { await core.answer(of: routed.model, local: local.activation) }
         return PreparedTurn(model: model, request: routed.request) {

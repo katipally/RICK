@@ -90,6 +90,8 @@ struct MemorySettingsView: View {
             if model.facts.count >= 300 {
                 Text("Showing the newest 300. Older memories stay in the folder.").font(.rickFootnote).foregroundStyle(Color.rickTextTertiary)
             }
+            Divider().padding(.vertical, RickSpacing.sm)
+            RoutinesSettingsView(core: core)
         }
         .task { await model.load() }
     }

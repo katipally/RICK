@@ -1,0 +1,119 @@
+@testable import Rick
+import Foundation
+import RChat
+import RStore
+import XCTest
+
+@MainActor
+final class RoutinesPaneTests: XCTestCase {
+    private let utc = TimeZone(identifier: "UTC")!
+
+    private func draft(_ name: String = "Morning", prompt: String = "Read my calendar", schedule: RoutineSchedule = .every(seconds: 3600), check: RoutineCheck? = nil) -> RoutineDraft {
+        RoutineDraft(name: name, prompt: prompt, schedule: schedule, zone: "UTC", check: check)
+    }
+
+    func testNoRoutinesLoadsAsEmptyAndWithoutAStoreStaysEmpty() async throws {
+        let model = RoutinesModel(store: RoutineStore(database: try .inMemory()))
+        XCTAssertFalse(model.loaded)
+        await model.load()
+        XCTAssertTrue(model.loaded && model.routines.isEmpty && model.error == nil)
+        let bare = RoutinesModel(store: nil)
+        await bare.load()
+        XCTAssertTrue(bare.loaded && bare.routines.isEmpty)
+        let saved = await bare.add(draft())
+        XCTAssertTrue(saved, "with no store there is nothing to refuse, and nothing is kept")
+    }
+
+    func testAddingSwitchingRunningAndRemovingGoThroughTheStore() async throws {
+        let model = RoutinesModel(store: RoutineStore(database: try .inMemory()))
+        let saved = await model.add(draft())
+        XCTAssertTrue(saved)
+        await model.load()
+        let routine = try XCTUnwrap(model.routines.first)
+        await model.setEnabled(routine, false)
+        XCTAssertEqual(model.routines.first?.enabled, false)
+        await model.runNow(routine)
+        XCTAssertNotNil(model.error, "a switched-off routine cannot run now, and the pane says so")
+        await model.setEnabled(routine, true)
+        await model.runNow(routine)
+        XCTAssertNil(model.error)
+        await model.remove(routine)
+        XCTAssertTrue(model.routines.isEmpty)
+    }
+
+    func testARefusedRoutineSaysWhyAndIsNotKept() async throws {
+        let model = RoutinesModel(store: RoutineStore(database: try .inMemory()))
+        let saved = await model.add(draft(""))
+        XCTAssertFalse(saved)
+        XCTAssertEqual(model.error, "A routine name takes 1 to 80 characters on one line.")
+        await model.load()
+        XCTAssertTrue(model.routines.isEmpty)
+    }
+
+    func testAFullListLoadsAndAddingOneMoreIsRefused() async throws {
+        let store = RoutineStore(database: try .inMemory())
+        for number in 0..<RoutineStore.maxRoutines { _ = try await store.add(draft("R\(number)"), now: .now, system: utc) }
+        let model = RoutinesModel(store: store)
+        await model.load()
+        XCTAssertEqual(model.routines.count, RoutineStore.maxRoutines)
+        let saved = await model.add(draft("one more"))
+        XCTAssertFalse(saved)
+        XCTAssertNotNil(model.error)
+    }
+
+    func testTheLinesSayWhatHappenedInPlainWords() async throws {
+        let database = try RickDatabase.inMemory()
+        let store = RoutineStore(database: database), tasks = TaskStore(database: database)
+        let plain = try await store.add(draft("plain"), now: .now, system: utc)
+        let watched = try await store.add(draft("watched", check: .fileChanged(path: "/tmp/budget.csv")), now: .now, system: utc)
+        XCTAssertEqual(RoutinesModel.lastLine(plain), "Has not run yet")
+        XCTAssertEqual(RoutinesModel.modeLine(plain), "Runs every time")
+        XCTAssertTrue(RoutinesModel.modeLine(watched).contains("budget.csv"))
+        _ = try await store.settle(watched.id, slot: .now, next: .now.addingTimeInterval(3600), kind: .quiet, note: "Nothing changed.", now: .now)
+        let quiet = try await store.routine(watched.id)!
+        XCTAssertTrue(RoutinesModel.lastLine(quiet).hasPrefix("Quiet check, no change"))
+        let task = try await tasks.create(TaskRecord(origin: Routine.origin, goal: "g"), events: [.taskCreated(goal: "g", origin: Routine.origin)])
+        let run = try await store.settle(plain.id, slot: .now, next: .now.addingTimeInterval(3600), kind: .ran, note: "", now: .now)!
+        try await store.attach(run, task: task.id)
+        var latest = try await store.routine(plain.id)!
+        XCTAssertTrue(RoutinesModel.lastLine(latest).hasPrefix("Running now"))
+        _ = try await tasks.update(task.id) { $0.status = .failed; $0.outcome = .interrupted; return [] }
+        latest = try await store.routine(plain.id)!
+        XCTAssertTrue(RoutinesModel.lastLine(latest).hasPrefix("Interrupted"))
+        try await store.setEnabled(plain.id, false)
+        latest = try await store.routine(plain.id)!
+        XCTAssertEqual(RoutinesModel.nextLine(latest), "Off")
+        XCTAssertTrue(RoutinesModel.nextLine(watched).hasPrefix("Next run "))
+    }
+
+    func testVeryLongTextStaysWithinTheStoreLimitsAndIsKeptWhole() async throws {
+        let model = RoutinesModel(store: RoutineStore(database: try .inMemory()))
+        let long = String(String(repeating: "Check the quarterly numbers and summarise them. ", count: 120).prefix(5900)).trimmingCharacters(in: .whitespaces)
+        let saved = await model.add(draft(String(repeating: "N", count: 80), prompt: long))
+        XCTAssertTrue(saved)
+        await model.load()
+        XCTAssertEqual(model.routines.first?.prompt, long)
+    }
+
+    func testTheFormMakesTheDraftItDescribes() {
+        var form = RoutineForm()
+        form.name = "  Walk  "; form.prompt = "Remind me"
+        form.kind = .every; form.amount = 3; form.unit = .hours
+        XCTAssertEqual(form.draft().schedule, .every(seconds: 10_800))
+        form.kind = .daily; form.days = [6, 2]
+        var calendar = Calendar(identifier: .gregorian)
+        calendar.timeZone = TimeZone(identifier: "Europe/Berlin")!
+        form.time = calendar.date(from: DateComponents(year: 2026, month: 11, day: 2, hour: 17, minute: 30))!
+        form.pinZone = true
+        let daily = form.draft(calendar: calendar)
+        XCTAssertEqual(daily.schedule, .daily(hour: 17, minute: 30, weekdays: [2, 6]))
+        XCTAssertEqual(daily.zone, "Europe/Berlin")
+        form.runWhenMissed = false; form.watching = true; form.path = "~/Budget.csv"
+        let watched = form.draft(calendar: calendar)
+        XCTAssertEqual(watched.missed, .skip)
+        XCTAssertEqual(watched.check, .fileChanged(path: NSHomeDirectory() + "/Budget.csv"))
+        form.watching = false
+        XCTAssertNil(form.draft().check)
+        XCTAssertNil(RoutineForm().draft().zone)
+    }
+}

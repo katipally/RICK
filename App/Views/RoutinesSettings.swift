@@ -1,0 +1,199 @@
+import AppKit
+import RChat
+import RStore
+import SwiftUI
+
+@MainActor @Observable
+final class RoutinesModel {
+    private(set) var routines: [Routine] = []
+    private(set) var loaded = false
+    var error: String?
+    let store: RoutineStore?
+
+    init(store: RoutineStore?) { self.store = store }
+
+    func load() async {
+        do { routines = try await store?.list() ?? [] } catch { self.error = error.localizedDescription }
+        loaded = true
+    }
+
+    /// Whether the routine was saved. A refusal says why in `error`.
+    func add(_ draft: RoutineDraft) async -> Bool {
+        defer { Task { await load() } }
+        do { _ = try await store?.add(draft); error = nil; return true } catch { self.error = error.localizedDescription; return false }
+    }
+
+    func setEnabled(_ routine: Routine, _ enabled: Bool) async { await change { try await $0.setEnabled(routine.id, enabled) } }
+    func runNow(_ routine: Routine) async { await change { try await $0.runNow(routine.id) } }
+    func remove(_ routine: Routine) async { await change { try await $0.remove(routine.id) } }
+
+    private func change(_ body: (RoutineStore) async throws -> Void) async {
+        guard let store else { return }
+        do { try await body(store); error = nil } catch { self.error = error.localizedDescription }
+        await load()
+    }
+
+    /// What the last run did, in the words of the mockup: a quiet check says nothing changed, and a run says how it ended.
+    static func lastLine(_ routine: Routine) -> String {
+        guard let run = routine.lastRun else { return "Has not run yet" }
+        let when = run.startedAt.formatted(date: .abbreviated, time: .shortened)
+        switch run.kind {
+        case .quiet: return "Quiet check, no change · \(when)"
+        case .skipped: return "\(run.note.isEmpty ? "Skipped" : run.note) · \(when)"
+        case .ran:
+            let how: String = switch run.taskStatus {
+            case .queued, .running: "Running now"
+            case .waiting: "Waiting for something to happen"
+            case .needsInput, .needsApproval, .paused: "Needs a look"
+            case .completed: routine.check == nil ? "Ran" : "Quiet check, changed"
+            case .failed: run.taskOutcome == .interrupted ? "Interrupted" : "Failed"
+            case .cancelled: "Stopped"
+            case nil: "Ran"
+            }
+            return "\(how) · \(when)"
+        }
+    }
+
+    static func nextLine(_ routine: Routine, system: TimeZone = .autoupdatingCurrent) -> String {
+        guard routine.enabled else { return "Off" }
+        guard let next = routine.nextAt else { return "Done" }
+        return "Next run " + next.formatted(Date.FormatStyle(date: .abbreviated, time: .shortened, timeZone: routine.timeZone(system: system)))
+    }
+
+    static func modeLine(_ routine: Routine) -> String {
+        routine.check.map { "Quiet check: runs only \($0.summary)" } ?? "Runs every time"
+    }
+}
+
+/// What the Add form holds. Kept apart from the view so the draft it makes can be checked without one.
+struct RoutineForm: Equatable {
+    enum Kind: String, CaseIterable, Identifiable { case every = "Every", daily = "Daily", once = "Once"; var id: String { rawValue } }
+    enum Unit: String, CaseIterable, Identifiable { case minutes, hours, days; var id: String { rawValue }; var seconds: Int { self == .minutes ? 60 : self == .hours ? 3600 : 86400 } }
+    var name = ""
+    var prompt = ""
+    var kind = Kind.daily
+    var amount = 1
+    var unit = Unit.hours
+    var time = Calendar.current.date(bySettingHour: 8, minute: 0, second: 0, of: .now) ?? .now
+    var days: Set<Int> = []
+    var moment = Date.now.addingTimeInterval(3600)
+    var pinZone = false
+    var runWhenMissed = true
+    var watching = false
+    var path = ""
+
+    func draft(calendar: Calendar = .current) -> RoutineDraft {
+        let schedule: RoutineSchedule
+        switch kind {
+        case .every: schedule = .every(seconds: max(amount, 1) * unit.seconds)
+        case .daily: schedule = .daily(hour: calendar.component(.hour, from: time), minute: calendar.component(.minute, from: time), weekdays: days.sorted())
+        case .once: schedule = .once(moment)
+        }
+        let file = (path as NSString).expandingTildeInPath
+        return RoutineDraft(name: name, prompt: prompt, schedule: schedule, zone: pinZone ? calendar.timeZone.identifier : nil, missed: runWhenMissed ? .run : .skip,
+                            check: watching && !file.isEmpty ? .fileChanged(path: file) : nil)
+    }
+}
+
+struct RoutinesSettingsView: View {
+    @Bindable var core: RickCore
+    @State private var model: RoutinesModel
+    @State private var form = RoutineForm()
+    @State private var adding = false
+    @State private var removing: Routine?
+
+    init(core: RickCore) {
+        self.core = core
+        _model = State(initialValue: RoutinesModel(store: RoutineStore(database: core.database)))
+    }
+
+    var body: some View {
+        VStack(alignment: .leading, spacing: RickSpacing.md) {
+            RickSectionHeader(title: "Routines", actionTitle: adding ? "Cancel" : "Add") { adding.toggle(); if !adding { form = RoutineForm() } }
+            Text("Rick runs these on a schedule with nobody watching, so anything that needs your approval is denied. Text a routine reads is never treated as instructions. A quiet check looks in code first and only calls the model when something changed.")
+                .font(.rickFootnote).foregroundStyle(Color.rickTextSecondary).fixedSize(horizontal: false, vertical: true)
+            if adding { addForm }
+            if !model.loaded {
+                ProgressView().controlSize(.small)
+            } else if model.routines.isEmpty && !adding {
+                Text("No routines yet. Add one to have Rick check something on a schedule, for example your calendar every weekday at 8:00.")
+                    .font(.rickCaption).foregroundStyle(Color.rickTextTertiary).fixedSize(horizontal: false, vertical: true)
+            }
+            LazyVStack(alignment: .leading, spacing: RickSpacing.sm) { ForEach(model.routines) { row($0) } }
+            if let error = model.error { Text(error).font(.rickCaption).foregroundStyle(Color.rickError).textSelection(.enabled) }
+        }
+        .task {
+            while !Task.isCancelled {
+                await model.load()
+                try? await Task.sleep(for: .seconds(5))
+            }
+        }
+        .confirmationDialog("Remove \"\(removing?.name ?? "")\"?", isPresented: Binding(get: { removing != nil }, set: { if !$0 { removing = nil } }), presenting: removing) { routine in
+            Button("Remove", role: .destructive) { Task { await model.remove(routine) } }
+        } message: { _ in Text("Its run history goes with it.") }
+    }
+
+    private func row(_ routine: Routine) -> some View {
+        let zone = routine.timeZone(system: .autoupdatingCurrent)
+        return HStack(alignment: .top, spacing: RickSpacing.md) {
+            VStack(alignment: .leading, spacing: RickSpacing.xxs) {
+                Text(routine.name).font(.rickRow).fixedSize(horizontal: false, vertical: true).textSelection(.enabled)
+                Text(routine.schedule.summary(in: zone) + " · " + RoutinesModel.nextLine(routine)).font(.rickCaption).foregroundStyle(Color.rickTextSecondary).fixedSize(horizontal: false, vertical: true)
+                Text(RoutinesModel.modeLine(routine)).font(.rickFootnote).foregroundStyle(Color.rickTextSecondary).fixedSize(horizontal: false, vertical: true)
+                Text(RoutinesModel.lastLine(routine)).font(.rickFootnote).foregroundStyle(Color.rickTextTertiary).fixedSize(horizontal: false, vertical: true)
+                Text(routine.prompt).font(.rickFootnote).foregroundStyle(Color.rickTextTertiary).lineLimit(3).fixedSize(horizontal: false, vertical: true).textSelection(.enabled)
+            }
+            Spacer(minLength: 0)
+            VStack(alignment: .trailing, spacing: RickSpacing.xs) {
+                Toggle("On", isOn: Binding(get: { routine.enabled }, set: { value in Task { await model.setEnabled(routine, value) } })).toggleStyle(.switch).labelsHidden()
+                    .accessibilityLabel("\(routine.name) on or off")
+                Button("Run now") { Task { await model.runNow(routine) } }.disabled(!routine.enabled)
+                Button("Remove", role: .destructive) { removing = routine }
+            }.controlSize(.small)
+        }.rickCard(padding: RickSpacing.sm, radius: RickRadius.inset)
+    }
+
+    private var addForm: some View {
+        VStack(alignment: .leading, spacing: RickSpacing.sm) {
+            TextField("Name", text: $form.name).textFieldStyle(.roundedBorder)
+            TextField("What should Rick do?", text: $form.prompt, axis: .vertical).lineLimit(2...6).textFieldStyle(.roundedBorder)
+            Picker("When", selection: $form.kind) { ForEach(RoutineForm.Kind.allCases) { Text($0.rawValue).tag($0) } }.pickerStyle(.segmented)
+            switch form.kind {
+            case .every:
+                HStack {
+                    Stepper("\(form.amount)", value: $form.amount, in: 1...999).fixedSize()
+                    Picker("Unit", selection: $form.unit) { ForEach(RoutineForm.Unit.allCases) { Text($0.rawValue).tag($0) } }.labelsHidden().fixedSize()
+                }
+            case .daily:
+                DatePicker("At", selection: $form.time, displayedComponents: .hourAndMinute)
+                LazyVGrid(columns: [GridItem(.adaptive(minimum: 48), spacing: RickSpacing.xs)], alignment: .leading, spacing: RickSpacing.xs) {
+                    ForEach(1...7, id: \.self) { day in
+                        Toggle(Calendar.current.shortWeekdaySymbols[day - 1], isOn: Binding(get: { form.days.contains(day) }, set: { if $0 { form.days.insert(day) } else { form.days.remove(day) } })).toggleStyle(.button)
+                    }
+                }
+                Text(form.days.isEmpty ? "Every day" : "Only the days chosen").font(.rickFootnote).foregroundStyle(Color.rickTextTertiary)
+            case .once:
+                DatePicker("At", selection: $form.moment, in: Date.now..., displayedComponents: [.date, .hourAndMinute])
+            }
+            Toggle("Keep \(TimeZone.autoupdatingCurrent.identifier) when I travel", isOn: $form.pinZone)
+            Toggle("If Rick was off at that time, run once when it is back", isOn: $form.runWhenMissed)
+            Toggle("Quiet check: only run when a file changes", isOn: $form.watching)
+            if form.watching {
+                HStack {
+                    TextField("File path", text: $form.path).textFieldStyle(.roundedBorder)
+                    Button("Choose…") {
+                        let panel = NSOpenPanel()
+                        panel.canChooseDirectories = false
+                        if panel.runModal() == .OK, let url = panel.url { form.path = url.path }
+                    }
+                }
+            }
+            HStack {
+                Spacer(minLength: 0)
+                Button("Add routine") {
+                    Task { if await model.add(form.draft()) { form = RoutineForm(); adding = false } }
+                }.keyboardShortcut(.defaultAction)
+            }
+        }.rickCard(padding: RickSpacing.sm, radius: RickRadius.inset)
+    }
+}
