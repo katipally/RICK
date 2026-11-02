@@ -6,6 +6,7 @@ options:
   bundleIdPrefix: com.rick
   deploymentTarget:
     macOS: "27.0"
+    iOS: "27.0"
 packages:
   RickKit:
     path: Packages/RickKit
@@ -126,7 +127,66 @@ targets:
         TEST_HOST: $(BUILT_PRODUCTS_DIR)/Rick.app/Contents/MacOS/Rick
         BUNDLE_LOADER: $(TEST_HOST)
         SWIFT_VERSION: "6.0"
+  RickPhone:
+    type: application
+    platform: iOS
+    deploymentTarget: "27.0"
+    sources:
+      - path: Phone
+    dependencies:
+      - package: RickKit
+        products: [RCore, RLink]
+    info:
+      path: Phone/Info.plist
+      properties:
+        CFBundleDisplayName: Rick
+        UILaunchScreen: {}
+        UIApplicationSceneManifest:
+          UIApplicationSupportsMultipleScenes: false
+        UISupportedInterfaceOrientations: [UIInterfaceOrientationPortrait, UIInterfaceOrientationLandscapeLeft, UIInterfaceOrientationLandscapeRight]
+        UIBackgroundModes: [remote-notification]
+        CFBundleURLTypes:
+          - CFBundleURLName: com.rick.phone.pair
+            CFBundleURLSchemes: [rick]
+        NSLocalNetworkUsageDescription: Rick finds your Mac on this network to chat with it and approve what it asks.
+        NSBonjourServices: [_rick._tcp]
+        NSCameraUsageDescription: Rick scans the pairing code your Mac shows.
+    settings:
+      base:
+        PRODUCT_NAME: Rick
+        PRODUCT_BUNDLE_IDENTIFIER: com.rick.phone
+        TARGETED_DEVICE_FAMILY: "1"
+        SWIFT_VERSION: "6.0"
+        MARKETING_VERSION: "0.2.0"
+        CURRENT_PROJECT_VERSION: "2"
+        CODE_SIGN_STYLE: Automatic
+        ENABLE_PREVIEWS: YES
+  RickPhoneTests:
+    type: bundle.unit-test
+    platform: iOS
+    deploymentTarget: "27.0"
+    sources:
+      - path: PhoneTests
+    dependencies:
+      - target: RickPhone
+    settings:
+      base:
+        GENERATE_INFOPLIST_FILE: YES
+        PRODUCT_BUNDLE_IDENTIFIER: com.rick.phone.tests
+        SWIFT_VERSION: "6.0"
+        TEST_HOST: $(BUILT_PRODUCTS_DIR)/Rick.app/Rick
+        BUNDLE_LOADER: $(TEST_HOST)
 schemes:
+  RickPhone:
+    build:
+      targets:
+        RickPhone: all
+    run:
+      config: Debug
+    test:
+      config: Debug
+      targets:
+        - RickPhoneTests
   Rick:
     build:
       targets:

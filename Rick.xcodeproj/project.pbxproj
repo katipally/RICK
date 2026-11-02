@@ -22,23 +22,25 @@
 		168C43A93B585370E06A68A6 /* WordPacer.swift in Sources */ = {isa = PBXBuildFile; fileRef = AFEC99283F3DFB108749CC40 /* WordPacer.swift */; };
 		18ECD7464073A6F54A721764 /* PushToTalkMonitor.swift in Sources */ = {isa = PBXBuildFile; fileRef = 217B0C94E5595FD4535DA5D8 /* PushToTalkMonitor.swift */; };
 		19C14E81000693C88E557B77 /* NotchShape.swift in Sources */ = {isa = PBXBuildFile; fileRef = D4AF1DBFB1948959D0C16657 /* NotchShape.swift */; };
+		1C10148B3CC4E7E836F0871D /* RCore in Frameworks */ = {isa = PBXBuildFile; productRef = C05427E4FE5EBA740EF87540 /* RCore */; };
 		1DB8E4E3DBEE1D6C9228E5C6 /* REngine in Frameworks */ = {isa = PBXBuildFile; productRef = B403B739DCEB31BBB2CECC2E /* REngine */; };
 		20A1A026E8407713A20D9713 /* ChatSessionTests.swift in Sources */ = {isa = PBXBuildFile; fileRef = A5DE77413472690CB132DC80 /* ChatSessionTests.swift */; };
 		22AE8B6C1A2BFF1F7AA14D23 /* VoiceControllerTests.swift in Sources */ = {isa = PBXBuildFile; fileRef = 76BC8C3E4227C721C9D3B8B1 /* VoiceControllerTests.swift */; };
+		24717C633C9F146F3D71D61F /* RickPhoneApp.swift in Sources */ = {isa = PBXBuildFile; fileRef = 3215167ECAE7C38B307DA4E4 /* RickPhoneApp.swift */; };
 		2737E7881B5E454B2E877B89 /* MentionCategories.swift in Sources */ = {isa = PBXBuildFile; fileRef = 88EED7B90FE99CC1B39A3FC8 /* MentionCategories.swift */; };
 		27DF4CED9AF877635D0D5616 /* RickCLI in Embed Dependencies */ = {isa = PBXBuildFile; fileRef = 621DCCC366832952C46074FC /* RickCLI */; settings = {ATTRIBUTES = (CodeSignOnCopy, RemoveHeadersOnCopy, ); }; };
+		2A054DB4E8428519080F8BB4 /* RLink in Frameworks */ = {isa = PBXBuildFile; productRef = 909E0053155CC8126C729736 /* RLink */; };
 		2E379AC3007B1D89B9E02A83 /* SettingsPanesTests.swift in Sources */ = {isa = PBXBuildFile; fileRef = 8340FFF5CAB999E270D42143 /* SettingsPanesTests.swift */; };
-		634C05E9FD04CBA8CCB4105D /* RoutinesPaneTests.swift in Sources */ = {isa = PBXBuildFile; fileRef = D3080CC62E0BF64D4052885A /* RoutinesPaneTests.swift */; };
 		31239084147BF91622163590 /* SettingsTabBar.swift in Sources */ = {isa = PBXBuildFile; fileRef = 6680FA0237160CC7C3D6C492 /* SettingsTabBar.swift */; };
 		36AC6FDB743006F1C66A6EAF /* PillState.swift in Sources */ = {isa = PBXBuildFile; fileRef = E6310557BA73932155ACF256 /* PillState.swift */; };
 		3901B711E28356B74145E045 /* MemoryConnectionsSettings.swift in Sources */ = {isa = PBXBuildFile; fileRef = F8DC6FD7063B5C36367624D9 /* MemoryConnectionsSettings.swift */; };
-		A2BA58B7352D23988BF470E6 /* RoutinesSettings.swift in Sources */ = {isa = PBXBuildFile; fileRef = 907C9E9760E8E5FBBFABEC8B /* RoutinesSettings.swift */; };
 		40133CB278BED06268C5CCF4 /* RCLI in Frameworks */ = {isa = PBXBuildFile; productRef = 094DD2C6724A7E43DBD9172E /* RCLI */; };
 		4376B3C8978A41C0A22E68FF /* CommandLineTool.swift in Sources */ = {isa = PBXBuildFile; fileRef = 94C6B433EF89B94DC3D16A5D /* CommandLineTool.swift */; };
 		4426491F15FEBAFA70CB8C94 /* AttachCard.swift in Sources */ = {isa = PBXBuildFile; fileRef = D6439653C223EFF2EEE552A6 /* AttachCard.swift */; };
 		47B274E5882BC62855ECFF25 /* MentionLive.swift in Sources */ = {isa = PBXBuildFile; fileRef = 6C240CFC3D79B5ABB6C49B6D /* MentionLive.swift */; };
 		4C5A8FDF41666593F56BA933 /* NotchSurface.swift in Sources */ = {isa = PBXBuildFile; fileRef = 8A60C7BFE7908152E74BCD68 /* NotchSurface.swift */; };
 		4F1CECA021F314C98EABC6BB /* BandAnalyzerTests.swift in Sources */ = {isa = PBXBuildFile; fileRef = CB799895E27C02D05FB591BD /* BandAnalyzerTests.swift */; };
+		4FE3C51F2FBF1EE5D0EE63B9 /* RoutinesSettings.swift in Sources */ = {isa = PBXBuildFile; fileRef = B282D2FFF5A177005C25BE5A /* RoutinesSettings.swift */; };
 		53540D241B27AAF9F615F6F0 /* ComputerDriverHostTests.swift in Sources */ = {isa = PBXBuildFile; fileRef = E8B2EBDEE894B409270C574A /* ComputerDriverHostTests.swift */; };
 		56DFF4B6DD52466904200385 /* RHome in Frameworks */ = {isa = PBXBuildFile; productRef = D8E0F95B8515EAB9B29EEACF /* RHome */; };
 		56E49423637A7F8DB9E5389D /* PillStateTests.swift in Sources */ = {isa = PBXBuildFile; fileRef = 96181F803CF9D8E773D3B606 /* PillStateTests.swift */; };
@@ -53,6 +55,7 @@
 		7AA36280EE9DED67D1D20755 /* HistoryFeed.swift in Sources */ = {isa = PBXBuildFile; fileRef = 45FCA00965EBD00422D056A3 /* HistoryFeed.swift */; };
 		7C68BB4E4247A1E1DE23ECFA /* com.rick.app.engine.plist in CopyFiles */ = {isa = PBXBuildFile; fileRef = 0C6834E529B2437D90498EFA /* com.rick.app.engine.plist */; };
 		7C9AC0854ADD7ADFDF94B840 /* SandboxedHTML.swift in Sources */ = {isa = PBXBuildFile; fileRef = F36A41F4545035DC5ABAB441 /* SandboxedHTML.swift */; };
+		7CB4D0375943C093E46729CF /* PlaceholderTests.swift in Sources */ = {isa = PBXBuildFile; fileRef = 9D19E993EE882042C5206A17 /* PlaceholderTests.swift */; };
 		7E7391CEA48182B8D5EC6AC3 /* NotchView.swift in Sources */ = {isa = PBXBuildFile; fileRef = A10E73A26E5AA7E6EA99814A /* NotchView.swift */; };
 		82F9A8E54BB722D975594411 /* TurnKitTests.swift in Sources */ = {isa = PBXBuildFile; fileRef = 3E2035303CB0592D6AE111B8 /* TurnKitTests.swift */; };
 		868610DA59618DEAE672BDAE /* RTools in Frameworks */ = {isa = PBXBuildFile; productRef = 14B556FD3ED099A0D49CBCFC /* RTools */; };
@@ -73,6 +76,7 @@
 		B6B1B4074774804C13FA2588 /* MarkdownTheme.swift in Sources */ = {isa = PBXBuildFile; fileRef = CE320C0716987DA375CA8353 /* MarkdownTheme.swift */; };
 		B711368B65C3A2D5664F14FD /* SpeechAnalyzerEngine.swift in Sources */ = {isa = PBXBuildFile; fileRef = 07077107C6D0102F181563BF /* SpeechAnalyzerEngine.swift */; };
 		BB3F060E81D72EEFF45C55DC /* NotchAutoOpen.swift in Sources */ = {isa = PBXBuildFile; fileRef = D665786783125B762F2E395C /* NotchAutoOpen.swift */; };
+		BCD5C656D007BE39426846C0 /* RoutinesPaneTests.swift in Sources */ = {isa = PBXBuildFile; fileRef = 5D08DDAF9F49EC8B78DBA2A1 /* RoutinesPaneTests.swift */; };
 		C263EA6764EB0BE52BE96907 /* WidgetView.swift in Sources */ = {isa = PBXBuildFile; fileRef = 7ED384BF59B15BA8D3F5CB8F /* WidgetView.swift */; };
 		C2D987CAEAAE74816A637272 /* AttachmentLoader.swift in Sources */ = {isa = PBXBuildFile; fileRef = EF22B2EA58DA831B4A61D2F4 /* AttachmentLoader.swift */; };
 		C4114D931F6830BEA2793DEB /* WordFade.swift in Sources */ = {isa = PBXBuildFile; fileRef = A111FE3D93B153F61A26F93C /* WordFade.swift */; };
@@ -115,6 +119,13 @@
 			remoteGlobalIDString = D8DFD9586E45926644C605E0;
 			remoteInfo = Rick;
 		};
+		DD0163B6D9956953A01CC78E /* PBXContainerItemProxy */ = {
+			isa = PBXContainerItemProxy;
+			containerPortal = 30CCCAC0870755BF3F99029A /* Project object */;
+			proxyType = 1;
+			remoteGlobalIDString = 0C6FE432971EE5F2EBD55972;
+			remoteInfo = RickPhone;
+		};
 /* End PBXContainerItemProxy section */
 
 /* Begin PBXCopyFilesBuildPhase section */
@@ -152,9 +163,12 @@
 		217B0C94E5595FD4535DA5D8 /* PushToTalkMonitor.swift */ = {isa = PBXFileReference; lastKnownFileType = sourcecode.swift; path = PushToTalkMonitor.swift; sourceTree = "<group>"; };
 		25634409169CE86443645470 /* NotchComposerTests.swift */ = {isa = PBXFileReference; lastKnownFileType = sourcecode.swift; path = NotchComposerTests.swift; sourceTree = "<group>"; };
 		2A242670692F2660B1881095 /* MentionCategoriesTests.swift */ = {isa = PBXFileReference; lastKnownFileType = sourcecode.swift; path = MentionCategoriesTests.swift; sourceTree = "<group>"; };
+		2AEB3AD12738EAE992026A72 /* RickPhoneTests.xctest */ = {isa = PBXFileReference; includeInIndex = 0; lastKnownFileType = wrapper.cfbundle; path = RickPhoneTests.xctest; sourceTree = BUILT_PRODUCTS_DIR; };
 		2DBF10B6191B7E98DB5B4C27 /* MentionMatch.swift */ = {isa = PBXFileReference; lastKnownFileType = sourcecode.swift; path = MentionMatch.swift; sourceTree = "<group>"; };
 		2F2809CAA5C8E7667ADAB2A5 /* BandAnalyzer.swift */ = {isa = PBXFileReference; lastKnownFileType = sourcecode.swift; path = BandAnalyzer.swift; sourceTree = "<group>"; };
 		2F5E237B903A0D8ABA7C314E /* HistoryView.swift */ = {isa = PBXFileReference; lastKnownFileType = sourcecode.swift; path = HistoryView.swift; sourceTree = "<group>"; };
+		3215167ECAE7C38B307DA4E4 /* RickPhoneApp.swift */ = {isa = PBXFileReference; lastKnownFileType = sourcecode.swift; path = RickPhoneApp.swift; sourceTree = "<group>"; };
+		351BBAB099D5FF0B65862F48 /* RickPhone.app */ = {isa = PBXFileReference; includeInIndex = 0; lastKnownFileType = wrapper.application; path = RickPhone.app; sourceTree = BUILT_PRODUCTS_DIR; };
 		3A6A2F596C0D28AE00DF414A /* StreamingBenchTests.swift */ = {isa = PBXFileReference; lastKnownFileType = sourcecode.swift; path = StreamingBenchTests.swift; sourceTree = "<group>"; };
 		3E2035303CB0592D6AE111B8 /* TurnKitTests.swift */ = {isa = PBXFileReference; lastKnownFileType = sourcecode.swift; path = TurnKitTests.swift; sourceTree = "<group>"; };
 		45FCA00965EBD00422D056A3 /* HistoryFeed.swift */ = {isa = PBXFileReference; lastKnownFileType = sourcecode.swift; path = HistoryFeed.swift; sourceTree = "<group>"; };
@@ -165,6 +179,7 @@
 		50A4A5B93CE6E663D6BBDFAE /* RickApp.swift */ = {isa = PBXFileReference; lastKnownFileType = sourcecode.swift; path = RickApp.swift; sourceTree = "<group>"; };
 		5180B15EC1CEC5EDA7B4DFF6 /* Rick.app */ = {isa = PBXFileReference; explicitFileType = wrapper.application; includeInIndex = 0; path = Rick.app; sourceTree = BUILT_PRODUCTS_DIR; };
 		53B143E74777F80B1CD0915D /* SettledPrefixTests.swift */ = {isa = PBXFileReference; lastKnownFileType = sourcecode.swift; path = SettledPrefixTests.swift; sourceTree = "<group>"; };
+		5D08DDAF9F49EC8B78DBA2A1 /* RoutinesPaneTests.swift */ = {isa = PBXFileReference; lastKnownFileType = sourcecode.swift; path = RoutinesPaneTests.swift; sourceTree = "<group>"; };
 		621DCCC366832952C46074FC /* RickCLI */ = {isa = PBXFileReference; includeInIndex = 0; path = RickCLI; sourceTree = BUILT_PRODUCTS_DIR; };
 		624DEC7FA159BC5EFE68ADCC /* WorkingStatusTests.swift */ = {isa = PBXFileReference; lastKnownFileType = sourcecode.swift; path = WorkingStatusTests.swift; sourceTree = "<group>"; };
 		64F6DE75BCA338373E1F75E5 /* HomeView.swift */ = {isa = PBXFileReference; lastKnownFileType = sourcecode.swift; path = HomeView.swift; sourceTree = "<group>"; };
@@ -183,7 +198,6 @@
 		7BAC43C9161D52E7859AF68B /* MentionSources.swift */ = {isa = PBXFileReference; lastKnownFileType = sourcecode.swift; path = MentionSources.swift; sourceTree = "<group>"; };
 		7ED384BF59B15BA8D3F5CB8F /* WidgetView.swift */ = {isa = PBXFileReference; lastKnownFileType = sourcecode.swift; path = WidgetView.swift; sourceTree = "<group>"; };
 		8340FFF5CAB999E270D42143 /* SettingsPanesTests.swift */ = {isa = PBXFileReference; lastKnownFileType = sourcecode.swift; path = SettingsPanesTests.swift; sourceTree = "<group>"; };
-		D3080CC62E0BF64D4052885A /* RoutinesPaneTests.swift */ = {isa = PBXFileReference; lastKnownFileType = sourcecode.swift; path = RoutinesPaneTests.swift; sourceTree = "<group>"; };
 		869ECDE2BE25A4E6FD543D66 /* LoginItem.swift */ = {isa = PBXFileReference; lastKnownFileType = sourcecode.swift; path = LoginItem.swift; sourceTree = "<group>"; };
 		88EED7B90FE99CC1B39A3FC8 /* MentionCategories.swift */ = {isa = PBXFileReference; lastKnownFileType = sourcecode.swift; path = MentionCategories.swift; sourceTree = "<group>"; };
 		89F5209ED27C4518F702EC10 /* MentionTests.swift */ = {isa = PBXFileReference; lastKnownFileType = sourcecode.swift; path = MentionTests.swift; sourceTree = "<group>"; };
@@ -194,6 +208,7 @@
 		99466160CD2163315D53D76C /* VoiceCaptureTests.swift */ = {isa = PBXFileReference; lastKnownFileType = sourcecode.swift; path = VoiceCaptureTests.swift; sourceTree = "<group>"; };
 		9AE7DB2A3FE00FF5969A091C /* NotchVisibilityPolicy.swift */ = {isa = PBXFileReference; lastKnownFileType = sourcecode.swift; path = NotchVisibilityPolicy.swift; sourceTree = "<group>"; };
 		9AEDAF56428B39B8054437FD /* PillContent.swift */ = {isa = PBXFileReference; lastKnownFileType = sourcecode.swift; path = PillContent.swift; sourceTree = "<group>"; };
+		9D19E993EE882042C5206A17 /* PlaceholderTests.swift */ = {isa = PBXFileReference; lastKnownFileType = sourcecode.swift; path = PlaceholderTests.swift; sourceTree = "<group>"; };
 		9EC3F90773F7BCC4C0580722 /* ChatStore.swift */ = {isa = PBXFileReference; lastKnownFileType = sourcecode.swift; path = ChatStore.swift; sourceTree = "<group>"; };
 		A02FD3F183EBC9D57D4F7EA8 /* ListeningView.swift */ = {isa = PBXFileReference; lastKnownFileType = sourcecode.swift; path = ListeningView.swift; sourceTree = "<group>"; };
 		A08E8EC2DCB5CBF216C5D1EC /* TurnKit.swift */ = {isa = PBXFileReference; lastKnownFileType = sourcecode.swift; path = TurnKit.swift; sourceTree = "<group>"; };
@@ -204,8 +219,10 @@
 		AFEC99283F3DFB108749CC40 /* WordPacer.swift */ = {isa = PBXFileReference; lastKnownFileType = sourcecode.swift; path = WordPacer.swift; sourceTree = "<group>"; };
 		B002C1C9F1F2E725530CBA37 /* Motion.swift */ = {isa = PBXFileReference; lastKnownFileType = sourcecode.swift; path = Motion.swift; sourceTree = "<group>"; };
 		B2072FD05056F355585A25EC /* RickAppTests.xctest */ = {isa = PBXFileReference; explicitFileType = wrapper.cfbundle; includeInIndex = 0; path = RickAppTests.xctest; sourceTree = BUILT_PRODUCTS_DIR; };
+		B282D2FFF5A177005C25BE5A /* RoutinesSettings.swift */ = {isa = PBXFileReference; lastKnownFileType = sourcecode.swift; path = RoutinesSettings.swift; sourceTree = "<group>"; };
 		BF4527E5616339BF35913E64 /* HistoryBrowser.swift */ = {isa = PBXFileReference; lastKnownFileType = sourcecode.swift; path = HistoryBrowser.swift; sourceTree = "<group>"; };
 		C094BC3782F708DDE2E70666 /* HistoryRows.swift */ = {isa = PBXFileReference; lastKnownFileType = sourcecode.swift; path = HistoryRows.swift; sourceTree = "<group>"; };
+		C245C8431112E62FB4F9C452 /* Info.plist */ = {isa = PBXFileReference; lastKnownFileType = text.plist; path = Info.plist; sourceTree = "<group>"; };
 		CA9CFDA7669E738D0C6608B1 /* AppEngine.swift */ = {isa = PBXFileReference; lastKnownFileType = sourcecode.swift; path = AppEngine.swift; sourceTree = "<group>"; };
 		CB799895E27C02D05FB591BD /* BandAnalyzerTests.swift */ = {isa = PBXFileReference; lastKnownFileType = sourcecode.swift; path = BandAnalyzerTests.swift; sourceTree = "<group>"; };
 		CE320C0716987DA375CA8353 /* MarkdownTheme.swift */ = {isa = PBXFileReference; lastKnownFileType = sourcecode.swift; path = MarkdownTheme.swift; sourceTree = "<group>"; };
@@ -227,7 +244,6 @@
 		F36A41F4545035DC5ABAB441 /* SandboxedHTML.swift */ = {isa = PBXFileReference; lastKnownFileType = sourcecode.swift; path = SandboxedHTML.swift; sourceTree = "<group>"; };
 		F73E6BE3287FBD7AF0A8FEEF /* NotchWindow.swift */ = {isa = PBXFileReference; lastKnownFileType = sourcecode.swift; path = NotchWindow.swift; sourceTree = "<group>"; };
 		F8DC6FD7063B5C36367624D9 /* MemoryConnectionsSettings.swift */ = {isa = PBXFileReference; lastKnownFileType = sourcecode.swift; path = MemoryConnectionsSettings.swift; sourceTree = "<group>"; };
-		907C9E9760E8E5FBBFABEC8B /* RoutinesSettings.swift */ = {isa = PBXFileReference; lastKnownFileType = sourcecode.swift; path = RoutinesSettings.swift; sourceTree = "<group>"; };
 		F9EC214919F6CC6B3164A51B /* SettledPrefix.swift */ = {isa = PBXFileReference; lastKnownFileType = sourcecode.swift; path = SettledPrefix.swift; sourceTree = "<group>"; };
 		FB6F474F33ECDF7AC27D3A52 /* TranscriberEngine.swift */ = {isa = PBXFileReference; lastKnownFileType = sourcecode.swift; path = TranscriberEngine.swift; sourceTree = "<group>"; };
 /* End PBXFileReference section */
@@ -255,6 +271,15 @@
 			);
 			runOnlyForDeploymentPostprocessing = 0;
 		};
+		5BADA418F239940F2A8823CA /* Frameworks */ = {
+			isa = PBXFrameworksBuildPhase;
+			buildActionMask = 2147483647;
+			files = (
+				1C10148B3CC4E7E836F0871D /* RCore in Frameworks */,
+				2A054DB4E8428519080F8BB4 /* RLink in Frameworks */,
+			);
+			runOnlyForDeploymentPostprocessing = 0;
+		};
 /* End PBXFrameworksBuildPhase section */
 
 /* Begin PBXGroup section */
@@ -269,7 +294,6 @@
 				A02FD3F183EBC9D57D4F7EA8 /* ListeningView.swift */,
 				CE320C0716987DA375CA8353 /* MarkdownTheme.swift */,
 				F8DC6FD7063B5C36367624D9 /* MemoryConnectionsSettings.swift */,
-				907C9E9760E8E5FBBFABEC8B /* RoutinesSettings.swift */,
 				DDFE785D1671288B1369AA74 /* MentionList.swift */,
 				B002C1C9F1F2E725530CBA37 /* Motion.swift */,
 				6D65D173C71DBB7EBBB55414 /* NotchComposer.swift */,
@@ -277,6 +301,7 @@
 				9AEDAF56428B39B8054437FD /* PillContent.swift */,
 				E6310557BA73932155ACF256 /* PillState.swift */,
 				1278BD93DD45021228E14CAF /* RickToggleStyle.swift */,
+				B282D2FFF5A177005C25BE5A /* RoutinesSettings.swift */,
 				F36A41F4545035DC5ABAB441 /* SandboxedHTML.swift */,
 				6680FA0237160CC7C3D6C492 /* SettingsTabBar.swift */,
 				76B2F21CB41E2548E4965D76 /* SettingsView.swift */,
@@ -296,6 +321,8 @@
 				5180B15EC1CEC5EDA7B4DFF6 /* Rick.app */,
 				B2072FD05056F355585A25EC /* RickAppTests.xctest */,
 				621DCCC366832952C46074FC /* RickCLI */,
+				351BBAB099D5FF0B65862F48 /* RickPhone.app */,
+				2AEB3AD12738EAE992026A72 /* RickPhoneTests.xctest */,
 			);
 			name = Products;
 			sourceTree = "<group>";
@@ -351,6 +378,8 @@
 				2D6DA598551FC852A6F82C09 /* Config */,
 				A7C404E20BA20DF94F5E3F0C /* LaunchAgents */,
 				A62BE11492F6813E24B6B18A /* Packages */,
+				BE5AD86059750866A908FC30 /* Phone */,
+				EEC6E8439607A29B733C2B26 /* PhoneTests */,
 				2C66CEA2CD4BC91B98BEA426 /* Products */,
 			);
 			sourceTree = "<group>";
@@ -384,6 +413,15 @@
 				32587524AB3D0E9812465D56 /* Voice */,
 			);
 			path = App;
+			sourceTree = "<group>";
+		};
+		BE5AD86059750866A908FC30 /* Phone */ = {
+			isa = PBXGroup;
+			children = (
+				C245C8431112E62FB4F9C452 /* Info.plist */,
+				3215167ECAE7C38B307DA4E4 /* RickPhoneApp.swift */,
+			);
+			path = Phone;
 			sourceTree = "<group>";
 		};
 		C50316F799FBBCECC6291B25 /* Chat */ = {
@@ -433,9 +471,9 @@
 				032467C4EFF73A05BAA99A5C /* NotchHoverTests.swift */,
 				96181F803CF9D8E773D3B606 /* PillStateTests.swift */,
 				4BB8BDF5B5780537D8A77CE7 /* PushToTalkMonitorTests.swift */,
+				5D08DDAF9F49EC8B78DBA2A1 /* RoutinesPaneTests.swift */,
 				5059323ABA9615BD5322CA0A /* SandboxedHTMLTests.swift */,
 				8340FFF5CAB999E270D42143 /* SettingsPanesTests.swift */,
-				D3080CC62E0BF64D4052885A /* RoutinesPaneTests.swift */,
 				4B4314DA9A78FCBC7C984180 /* SettingsTabTests.swift */,
 				53B143E74777F80B1CD0915D /* SettledPrefixTests.swift */,
 				3A6A2F596C0D28AE00DF414A /* StreamingBenchTests.swift */,
@@ -449,9 +487,37 @@
 			path = AppTests;
 			sourceTree = "<group>";
 		};
+		EEC6E8439607A29B733C2B26 /* PhoneTests */ = {
+			isa = PBXGroup;
+			children = (
+				9D19E993EE882042C5206A17 /* PlaceholderTests.swift */,
+			);
+			path = PhoneTests;
+			sourceTree = "<group>";
+		};
 /* End PBXGroup section */
 
 /* Begin PBXNativeTarget section */
+		0C6FE432971EE5F2EBD55972 /* RickPhone */ = {
+			isa = PBXNativeTarget;
+			buildConfigurationList = D5E4869B6E1A057A561C6316 /* Build configuration list for PBXNativeTarget "RickPhone" */;
+			buildPhases = (
+				1A0AA54F3D88C039D3C56DCA /* Sources */,
+				5BADA418F239940F2A8823CA /* Frameworks */,
+			);
+			buildRules = (
+			);
+			dependencies = (
+			);
+			name = RickPhone;
+			packageProductDependencies = (
+				C05427E4FE5EBA740EF87540 /* RCore */,
+				909E0053155CC8126C729736 /* RLink */,
+			);
+			productName = RickPhone;
+			productReference = 351BBAB099D5FF0B65862F48 /* RickPhone.app */;
+			productType = "com.apple.product-type.application";
+		};
 		5443840207E5242E43E88ED2 /* RickAppTests */ = {
 			isa = PBXNativeTarget;
 			buildConfigurationList = 20130FB927A4CC34059AD4F1 /* Build configuration list for PBXNativeTarget "RickAppTests" */;
@@ -468,6 +534,24 @@
 			);
 			productName = RickAppTests;
 			productReference = B2072FD05056F355585A25EC /* RickAppTests.xctest */;
+			productType = "com.apple.product-type.bundle.unit-test";
+		};
+		5A1DD83143668B61C71DFADD /* RickPhoneTests */ = {
+			isa = PBXNativeTarget;
+			buildConfigurationList = F843DF565822D1954F20241D /* Build configuration list for PBXNativeTarget "RickPhoneTests" */;
+			buildPhases = (
+				E86861D241465A02B2033CAA /* Sources */,
+			);
+			buildRules = (
+			);
+			dependencies = (
+				6C83EE7F1680818F44BA22F6 /* PBXTargetDependency */,
+			);
+			name = RickPhoneTests;
+			packageProductDependencies = (
+			);
+			productName = RickPhoneTests;
+			productReference = 2AEB3AD12738EAE992026A72 /* RickPhoneTests.xctest */;
 			productType = "com.apple.product-type.bundle.unit-test";
 		};
 		D8DFD9586E45926644C605E0 /* Rick */ = {
@@ -527,7 +611,13 @@
 				BuildIndependentTargetsInParallel = YES;
 				LastUpgradeCheck = 1430;
 				TargetAttributes = {
+					0C6FE432971EE5F2EBD55972 = {
+						ProvisioningStyle = Automatic;
+					};
 					5443840207E5242E43E88ED2 = {
+						ProvisioningStyle = Manual;
+					};
+					5A1DD83143668B61C71DFADD = {
 						ProvisioningStyle = Manual;
 					};
 					D8DFD9586E45926644C605E0 = {
@@ -559,6 +649,8 @@
 				D8DFD9586E45926644C605E0 /* Rick */,
 				5443840207E5242E43E88ED2 /* RickAppTests */,
 				F5F8BD0D6107974357968CEE /* RickCLI */,
+				0C6FE432971EE5F2EBD55972 /* RickPhone */,
+				5A1DD83143668B61C71DFADD /* RickPhoneTests */,
 			);
 		};
 /* End PBXProject section */
@@ -615,9 +707,9 @@
 				F738088F2260BD301D0C42F8 /* NotchHoverTests.swift in Sources */,
 				56E49423637A7F8DB9E5389D /* PillStateTests.swift in Sources */,
 				0E83A1E88E8CB354C6466BC3 /* PushToTalkMonitorTests.swift in Sources */,
+				BCD5C656D007BE39426846C0 /* RoutinesPaneTests.swift in Sources */,
 				057FCFB90D4D3F2399DA033E /* SandboxedHTMLTests.swift in Sources */,
 				2E379AC3007B1D89B9E02A83 /* SettingsPanesTests.swift in Sources */,
-				634C05E9FD04CBA8CCB4105D /* RoutinesPaneTests.swift in Sources */,
 				FBE2842AD3FC9E998C06CEEB /* SettingsTabTests.swift in Sources */,
 				A9FCD6EE2AA0BD3518A5C9FB /* SettledPrefixTests.swift in Sources */,
 				EDFDBB63BA2EC215647A8219 /* StreamingBenchTests.swift in Sources */,
@@ -627,6 +719,14 @@
 				5C75EFD98E150C74309E5BC9 /* WordFadeTests.swift in Sources */,
 				E187B76B282ED2B32E6CAF82 /* WordPacerTests.swift in Sources */,
 				FC9AEC2FE8AC8A05D402B7E9 /* WorkingStatusTests.swift in Sources */,
+			);
+			runOnlyForDeploymentPostprocessing = 0;
+		};
+		1A0AA54F3D88C039D3C56DCA /* Sources */ = {
+			isa = PBXSourcesBuildPhase;
+			buildActionMask = 2147483647;
+			files = (
+				24717C633C9F146F3D71D61F /* RickPhoneApp.swift in Sources */,
 			);
 			runOnlyForDeploymentPostprocessing = 0;
 		};
@@ -650,7 +750,6 @@
 				0A692DCAA3584CF722262786 /* LoginItem.swift in Sources */,
 				B6B1B4074774804C13FA2588 /* MarkdownTheme.swift in Sources */,
 				3901B711E28356B74145E045 /* MemoryConnectionsSettings.swift in Sources */,
-				A2BA58B7352D23988BF470E6 /* RoutinesSettings.swift in Sources */,
 				2737E7881B5E454B2E877B89 /* MentionCategories.swift in Sources */,
 				D8DD1D8961E2CE33041CAD40 /* MentionList.swift in Sources */,
 				47B274E5882BC62855ECFF25 /* MentionLive.swift in Sources */,
@@ -672,6 +771,7 @@
 				E4B46F35DFE5A63786E865C5 /* RickApp.swift in Sources */,
 				D94DFB401BE9B4A376668135 /* RickCore.swift in Sources */,
 				5930BF39DD3656B6A5530E51 /* RickToggleStyle.swift in Sources */,
+				4FE3C51F2FBF1EE5D0EE63B9 /* RoutinesSettings.swift in Sources */,
 				7C9AC0854ADD7ADFDF94B840 /* SandboxedHTML.swift in Sources */,
 				31239084147BF91622163590 /* SettingsTabBar.swift in Sources */,
 				0C28B0008B09F61BA8FD85E4 /* SettingsView.swift in Sources */,
@@ -699,6 +799,14 @@
 			);
 			runOnlyForDeploymentPostprocessing = 0;
 		};
+		E86861D241465A02B2033CAA /* Sources */ = {
+			isa = PBXSourcesBuildPhase;
+			buildActionMask = 2147483647;
+			files = (
+				7CB4D0375943C093E46729CF /* PlaceholderTests.swift in Sources */,
+			);
+			runOnlyForDeploymentPostprocessing = 0;
+		};
 /* End PBXSourcesBuildPhase section */
 
 /* Begin PBXTargetDependency section */
@@ -711,6 +819,11 @@
 			isa = PBXTargetDependency;
 			target = F5F8BD0D6107974357968CEE /* RickCLI */;
 			targetProxy = 79381FAA6EA1588F672805E3 /* PBXContainerItemProxy */;
+		};
+		6C83EE7F1680818F44BA22F6 /* PBXTargetDependency */ = {
+			isa = PBXTargetDependency;
+			target = 0C6FE432971EE5F2EBD55972 /* RickPhone */;
+			targetProxy = DD0163B6D9956953A01CC78E /* PBXContainerItemProxy */;
 		};
 /* End PBXTargetDependency section */
 
@@ -767,12 +880,12 @@
 				GCC_WARN_UNINITIALIZED_AUTOS = YES_AGGRESSIVE;
 				GCC_WARN_UNUSED_FUNCTION = YES;
 				GCC_WARN_UNUSED_VARIABLE = YES;
+				IPHONEOS_DEPLOYMENT_TARGET = 27.0;
 				MACOSX_DEPLOYMENT_TARGET = 27.0;
 				MTL_ENABLE_DEBUG_INFO = INCLUDE_SOURCE;
 				MTL_FAST_MATH = YES;
 				ONLY_ACTIVE_ARCH = YES;
 				PRODUCT_NAME = "$(TARGET_NAME)";
-				SDKROOT = macosx;
 				SWIFT_ACTIVE_COMPILATION_CONDITIONS = DEBUG;
 				SWIFT_OPTIMIZATION_LEVEL = "-Onone";
 				SWIFT_VERSION = 5.0;
@@ -796,6 +909,28 @@
 				SDKROOT = macosx;
 				SWIFT_VERSION = 6.0;
 				TEST_HOST = "$(BUILT_PRODUCTS_DIR)/Rick.app/Contents/MacOS/Rick";
+			};
+			name = Release;
+		};
+		2BB962AF9737239C8833ED3C /* Release */ = {
+			isa = XCBuildConfiguration;
+			buildSettings = {
+				ASSETCATALOG_COMPILER_APPICON_NAME = AppIcon;
+				CODE_SIGN_STYLE = Automatic;
+				CURRENT_PROJECT_VERSION = 2;
+				ENABLE_PREVIEWS = YES;
+				INFOPLIST_FILE = Phone/Info.plist;
+				IPHONEOS_DEPLOYMENT_TARGET = 27.0;
+				LD_RUNPATH_SEARCH_PATHS = (
+					"$(inherited)",
+					"@executable_path/Frameworks",
+				);
+				MARKETING_VERSION = 0.2.0;
+				PRODUCT_BUNDLE_IDENTIFIER = com.rick.phone;
+				PRODUCT_NAME = Rick;
+				SDKROOT = iphoneos;
+				SWIFT_VERSION = 6.0;
+				TARGETED_DEVICE_FAMILY = 1;
 			};
 			name = Release;
 		};
@@ -886,6 +1021,47 @@
 			};
 			name = Debug;
 		};
+		831A6C246E1DC695E5706581 /* Release */ = {
+			isa = XCBuildConfiguration;
+			buildSettings = {
+				BUNDLE_LOADER = "$(TEST_HOST)";
+				GENERATE_INFOPLIST_FILE = YES;
+				IPHONEOS_DEPLOYMENT_TARGET = 27.0;
+				LD_RUNPATH_SEARCH_PATHS = (
+					"$(inherited)",
+					"@executable_path/Frameworks",
+					"@loader_path/Frameworks",
+				);
+				PRODUCT_BUNDLE_IDENTIFIER = com.rick.phone.tests;
+				SDKROOT = iphoneos;
+				SWIFT_VERSION = 6.0;
+				TARGETED_DEVICE_FAMILY = "1,2";
+				TEST_HOST = "$(BUILT_PRODUCTS_DIR)/Rick.app/Rick";
+			};
+			name = Release;
+		};
+		A41C316BD975DF790250C175 /* Debug */ = {
+			isa = XCBuildConfiguration;
+			buildSettings = {
+				ASSETCATALOG_COMPILER_APPICON_NAME = AppIcon;
+				CODE_SIGN_STYLE = Automatic;
+				CURRENT_PROJECT_VERSION = 2;
+				ENABLE_PREVIEWS = YES;
+				INFOPLIST_FILE = Phone/Info.plist;
+				IPHONEOS_DEPLOYMENT_TARGET = 27.0;
+				LD_RUNPATH_SEARCH_PATHS = (
+					"$(inherited)",
+					"@executable_path/Frameworks",
+				);
+				MARKETING_VERSION = 0.2.0;
+				PRODUCT_BUNDLE_IDENTIFIER = com.rick.phone;
+				PRODUCT_NAME = Rick;
+				SDKROOT = iphoneos;
+				SWIFT_VERSION = 6.0;
+				TARGETED_DEVICE_FAMILY = 1;
+			};
+			name = Debug;
+		};
 		A83E807426C440B4E431FBF7 /* Debug */ = {
 			isa = XCBuildConfiguration;
 			buildSettings = {
@@ -971,16 +1147,35 @@
 				GCC_WARN_UNINITIALIZED_AUTOS = YES_AGGRESSIVE;
 				GCC_WARN_UNUSED_FUNCTION = YES;
 				GCC_WARN_UNUSED_VARIABLE = YES;
+				IPHONEOS_DEPLOYMENT_TARGET = 27.0;
 				MACOSX_DEPLOYMENT_TARGET = 27.0;
 				MTL_ENABLE_DEBUG_INFO = NO;
 				MTL_FAST_MATH = YES;
 				PRODUCT_NAME = "$(TARGET_NAME)";
-				SDKROOT = macosx;
 				SWIFT_COMPILATION_MODE = wholemodule;
 				SWIFT_OPTIMIZATION_LEVEL = "-O";
 				SWIFT_VERSION = 5.0;
 			};
 			name = Release;
+		};
+		E44C2D52B850A4D2E97EF275 /* Debug */ = {
+			isa = XCBuildConfiguration;
+			buildSettings = {
+				BUNDLE_LOADER = "$(TEST_HOST)";
+				GENERATE_INFOPLIST_FILE = YES;
+				IPHONEOS_DEPLOYMENT_TARGET = 27.0;
+				LD_RUNPATH_SEARCH_PATHS = (
+					"$(inherited)",
+					"@executable_path/Frameworks",
+					"@loader_path/Frameworks",
+				);
+				PRODUCT_BUNDLE_IDENTIFIER = com.rick.phone.tests;
+				SDKROOT = iphoneos;
+				SWIFT_VERSION = 6.0;
+				TARGETED_DEVICE_FAMILY = "1,2";
+				TEST_HOST = "$(BUILT_PRODUCTS_DIR)/Rick.app/Rick";
+			};
+			name = Debug;
 		};
 		F1E6FCFD6A61EA6010C6E1AB /* Debug */ = {
 			isa = XCBuildConfiguration;
@@ -1032,11 +1227,29 @@
 			defaultConfigurationIsVisible = 0;
 			defaultConfigurationName = Debug;
 		};
+		D5E4869B6E1A057A561C6316 /* Build configuration list for PBXNativeTarget "RickPhone" */ = {
+			isa = XCConfigurationList;
+			buildConfigurations = (
+				A41C316BD975DF790250C175 /* Debug */,
+				2BB962AF9737239C8833ED3C /* Release */,
+			);
+			defaultConfigurationIsVisible = 0;
+			defaultConfigurationName = Debug;
+		};
 		F30EE00FD05CEF50FE7EE0AE /* Build configuration list for PBXProject "Rick" */ = {
 			isa = XCConfigurationList;
 			buildConfigurations = (
 				19C151336D862A63437D44C9 /* Debug */,
 				A87AE2800B4627141BA731BE /* Release */,
+			);
+			defaultConfigurationIsVisible = 0;
+			defaultConfigurationName = Debug;
+		};
+		F843DF565822D1954F20241D /* Build configuration list for PBXNativeTarget "RickPhoneTests" */ = {
+			isa = XCConfigurationList;
+			buildConfigurations = (
+				E44C2D52B850A4D2E97EF275 /* Debug */,
+				831A6C246E1DC695E5706581 /* Release */,
 			);
 			defaultConfigurationIsVisible = 0;
 			defaultConfigurationName = Debug;
@@ -1078,9 +1291,17 @@
 			isa = XCSwiftPackageProductDependency;
 			productName = RModels;
 		};
+		909E0053155CC8126C729736 /* RLink */ = {
+			isa = XCSwiftPackageProductDependency;
+			productName = RLink;
+		};
 		B403B739DCEB31BBB2CECC2E /* REngine */ = {
 			isa = XCSwiftPackageProductDependency;
 			productName = REngine;
+		};
+		C05427E4FE5EBA740EF87540 /* RCore */ = {
+			isa = XCSwiftPackageProductDependency;
+			productName = RCore;
 		};
 		D8E0F95B8515EAB9B29EEACF /* RHome */ = {
 			isa = XCSwiftPackageProductDependency;
