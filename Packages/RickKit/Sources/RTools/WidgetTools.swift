@@ -8,10 +8,24 @@ final class WidgetBoard: Sendable {
     static let perTurn = 6
     private let cards = OSAllocatedUnfairLock(initialState: [String: WidgetCard]())
     private let trace: ToolTrace
+    private let sources: CardSources?
+    private let taskID: TaskID?
+    private let userWords: String
 
-    init(trace: ToolTrace) { self.trace = trace }
+    init(trace: ToolTrace, sources: CardSources? = nil, taskID: TaskID? = nil, userWords: String = "") {
+        self.trace = trace; self.sources = sources; self.taskID = taskID; self.userWords = userWords
+    }
 
-    func show(_ tree: WidgetTree, summary: String) throws -> WidgetCard {
+    /// Reads the card's live lists once, with the person present. With no sources they stay unread and say "Not available".
+    private func read(_ tree: WidgetTree) async throws -> WidgetTree {
+        guard let sources, !tree.sources.isEmpty else { return tree }
+        try sources.vet(tree, userWords: userWords)
+        let own = try WidgetTree(root: tree.root.rebuilt { if $0.source?.kind == .task, $0.source?.target.nonEmpty == nil { $0.source?.target = taskID } })
+        return await own.filled(at: sources.now()) { await sources.read($0, opening: true) }.tree
+    }
+
+    func show(_ tree: WidgetTree, summary: String) async throws -> WidgetCard {
+        let tree = try await read(tree)
         let card = WidgetCard(id: "w" + UUID().uuidString.prefix(6).lowercased(), tree: tree, fallback: WidgetCard.fallback(summary, for: tree))
         let kept = cards.withLock { cards in
             guard cards.count < Self.perTurn else { return false }
@@ -23,17 +37,24 @@ final class WidgetBoard: Sendable {
         return card
     }
 
-    func update(_ id: String, _ patch: WidgetPatch, summary: String) throws {
+    func update(_ id: String, _ patch: WidgetPatch, summary: String) async throws {
         guard let card = cards.withLock({ $0[id] }) else {
             throw ChatError.invalidRequest("No card \(id) was shown this turn. Cards: \(cards.withLock { $0.keys.sorted().joined(separator: ", ") }).")
         }
-        let next = try card.applying(patch, fallback: summary)
+        let applied = try card.applying(patch, fallback: summary)
+        let next: WidgetCard, sent: WidgetPatch
+        if applied.tree.sources.isEmpty { next = applied; sent = patch } else {
+            // Reading changes what the card holds beyond the part the model replaced, so the whole card goes out.
+            let tree = try await read(applied.tree)
+            next = WidgetCard(id: id, tree: tree, fallback: WidgetCard.fallback(summary, for: tree))
+            sent = WidgetPatch(target: nil, node: tree.root)
+        }
         cards.withLock { $0[id] = next }
-        trace.report(child: .widgetUpdate(id: id, patch: patch, fallback: next.fallback))
+        trace.report(child: .widgetUpdate(id: id, patch: sent, fallback: next.fallback))
     }
 }
 
-private let nodeTypes = "text(text,style title|body|caption|mono) row col card(text=title) list(items:[{title,detail}]) table(columns,rows) chart(chart bar|line,points:[{label,value}]) button(text,action,payload) input(name,text,placeholder) slider(name,text,min,max,value) image(symbol) progress(text,value 0 to 1) html(html: plain HTML and CSS, no script, no network)"
+private let nodeTypes = "text(text,style title|body|caption|mono) row col card(text=title) list(items:[{title,detail}]; or source:{kind calendar|reminders|files|task, target folder or task id, limit} for live items the app reads and refreshes itself: you never see them, so write no items) table(columns,rows) chart(chart bar|line,points:[{label,value}]) button(text,action,payload) input(name,text,placeholder) slider(name,text,min,max,value) image(symbol) progress(text,value 0 to 1) html(html: plain HTML and CSS, no script, no network)"
 
 @Generable public struct RenderUIArguments: Sendable {
     @Guide(description: "One JSON object, for example {\"type\":\"col\",\"children\":[{\"type\":\"text\",\"text\":\"Hi\"}]}. Parts: \(nodeTypes). Give ids to parts you may change. Limits: 32 KB, 250 parts, 10 deep, 60 table rows, 100 chart points, 6 images.") public var tree: String
@@ -48,7 +69,7 @@ public struct RenderUITool: Tool {
 
     public func call(arguments a: RenderUIArguments) async throws -> String {
         try await gate.run(name, "show", Page.clip(a.summary, 60), ask: { nil }) {
-            let card = try board.show(try WidgetTree(json: a.tree), summary: a.summary)
+            let card = try await board.show(try WidgetTree(json: a.tree), summary: a.summary)
             return "Shown to the user as card \(card.id). Do not repeat its content in text. Change it with update_ui."
         }
     }
@@ -70,7 +91,7 @@ public struct UpdateUITool: Tool {
     public func call(arguments a: UpdateUIArguments) async throws -> String {
         try await gate.run(name, "change", a.card, ask: { nil }) {
             let node = try WidgetTree(json: a.tree).root
-            try board.update(a.card, WidgetPatch(target: a.part.isEmpty ? nil : a.part, node: node), summary: a.summary)
+            try await board.update(a.card, WidgetPatch(target: a.part.isEmpty ? nil : a.part, node: node), summary: a.summary)
             return "Card \(a.card) changed."
         }
     }

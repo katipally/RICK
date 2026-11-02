@@ -71,7 +71,7 @@ extension RickCore {
             var wait: [any Tool] = []
             if let waits, let taskID { wait = [waits.tool(system: toolSystem, approver: approver, trace: trace, taskID: taskID, caller: caller)] }
             let split = ToolDeferral.split(RickTools.make(toolSystem, approver: approver, trace: trace, results: results, readOnly: readOnly, userWords: userWords, taskID: taskID, caller: caller)
-                                           + RickTools.cards(approver: approver, trace: trace, results: results, taskID: taskID, caller: caller) + wait,
+                                           + RickTools.cards(sources: cardSources, approver: approver, trace: trace, results: results, userWords: userWords, taskID: taskID, caller: caller) + wait,
                                            budgetTokens: window / 8)
             var tools: [any Tool] = split.direct
             if !available.isEmpty {

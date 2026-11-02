@@ -1,6 +1,12 @@
 import Charts
 import RChat
+import RTools
 import SwiftUI
+
+extension EnvironmentValues {
+    /// Where a live card reads from. Without it a card keeps the snapshot it was drawn with.
+    @Entry var cardSources: CardSources?
+}
 
 /// A card the model drew with `render_ui`, from a closed set of native parts. Every size follows the width it is given, text wraps, and a long list scrolls with the chat.
 /// A press does not run anything: it hands the message to `send`, and Rick answers it like anything the user typed.
@@ -10,14 +16,25 @@ struct WidgetView: View {
     let send: ((String) -> Bool)?
     @State private var values: [String: String] = [:]
     @State private var pressed: String?
+    @State private var live: WidgetTree?
+    @Environment(\.cardSources) private var sources
+    @Environment(\.rickContentHidden) private var hidden
+
+    private struct Reading: Equatable { let tree: WidgetTree, hidden: Bool }
 
     var body: some View {
-        WidgetNodeView(node: card.tree.root, values: $values, pressed: pressed, canPress: send != nil) { action in
+        WidgetNodeView(node: (live ?? card.tree).root, values: $values, pressed: pressed, canPress: send != nil) { action in
             guard pressed == nil, let message = card.press(action, values: values), send?(message) == true else { return }
             pressed = action
         }
         .accessibilityElement(children: .contain)
         .accessibilityLabel(card.fallback)
+        // Ends when the view goes or the notch closes, so a card out of sight reads nothing.
+        .task(id: Reading(tree: card.tree, hidden: hidden)) {
+            guard !hidden else { return }
+            live = nil
+            await sources?.keepFresh(card.tree) { live = $0 }
+        }
     }
 }
 
@@ -56,6 +73,7 @@ private struct WidgetNodeView: View {
                     }
                     .frame(maxWidth: .infinity, alignment: .leading)
                 }
+                ForEach(node.liveNotes, id: \.self) { Text($0).font(.rickCaption).foregroundStyle(Color.rickTextSecondary) }
             }
         case .table:
             ScrollView(.horizontal) {

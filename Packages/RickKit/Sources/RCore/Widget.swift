@@ -9,7 +9,7 @@ public struct WidgetError: Error, LocalizedError, Equatable {
 }
 
 public enum WidgetLimits {
-    public static let bytes = 32_000, nodes = 250, depth = 10, tableRows = 60, tableColumns = 12, chartPoints = 100, images = 6, actionPayload = 2_000, html = 16_000
+    public static let bytes = 32_000, nodes = 250, depth = 10, tableRows = 60, tableColumns = 12, chartPoints = 100, images = 6, actionPayload = 2_000, html = 16_000, sources = 4, sourceItems = 20, sourceTarget = 1_024
 }
 
 /// One part of a card. The kinds are a closed set the app knows how to draw; each uses only the fields it names.
@@ -55,6 +55,8 @@ public struct WidgetNode: Codable, Sendable, Equatable {
     public var symbol: String?
     /// Level 4: free-form HTML shown in a sandbox with no script, no network and no way back into Rick.
     public var html: String?
+    /// A list only: where the app reads its items from, again and again, with no model call.
+    public var source: WidgetSource?
 
     public init(_ type: Kind, id: String? = nil, text: String? = nil, children: [WidgetNode]? = nil) {
         self.type = type; self.id = id; self.text = text; self.children = children
@@ -88,6 +90,7 @@ extension WidgetNode {
         max = try c.decodeIfPresent(Double.self, forKey: .max)
         symbol = try c.decodeIfPresent(String.self, forKey: .symbol)
         html = try string(.html)
+        source = try c.decodeIfPresent(WidgetSource.self, forKey: .source)
     }
 
     private static func secretKey(_ key: String) -> Bool {
@@ -112,7 +115,7 @@ public struct WidgetTree: Codable, Sendable, Equatable {
         guard json.utf8.count <= WidgetLimits.bytes else {
             throw WidgetError("The widget is \(json.utf8.count) bytes and the limit is \(WidgetLimits.bytes). Show less: fewer rows and shorter text. Then call render_ui again.")
         }
-        do { try self.init(root: JSONDecoder().decode(WidgetNode.self, from: Data(json.utf8))) }
+        do { try self.init(root: JSONDecoder().decode(WidgetNode.self, from: Data(json.utf8)).rebuilt { $0.unread() }) }
         catch let error as WidgetError { throw error }
         catch { throw WidgetError(Self.describe(error)) }
     }
@@ -126,6 +129,9 @@ public struct WidgetTree: Codable, Sendable, Equatable {
         while let node = stack.popLast() { out.append(node); stack += (node.children ?? []).reversed() }
         return out
     }
+
+    /// The card in words for the person, such as on the command line. Unlike `WidgetCard.fallback`, it includes what live lists read.
+    public var text: String { nodes.flatMap { $0.spoken(live: true) }.joined(separator: "\n") }
 
     private static func describe(_ error: Error) -> String {
         let kinds = WidgetNode.Kind.allCases.map(\.rawValue).joined(separator: ", ")
@@ -144,7 +150,7 @@ public struct WidgetTree: Codable, Sendable, Equatable {
 
     /// Walks the tree once, O(n) in its parts. Everything it refuses names what is wrong and the limit, so the model can correct it.
     private static func check(_ root: WidgetNode) throws {
-        var stack = [(node: root, depth: 1)], count = 0, images = 0, names = Set<String>()
+        var stack = [(node: root, depth: 1)], count = 0, images = 0, sources = 0, names = Set<String>()
         while let (node, depth) = stack.popLast() {
             count += 1 + (node.items?.count ?? 0)
             guard depth <= WidgetLimits.depth else { throw WidgetError("The widget nests \(depth) levels deep and the limit is \(WidgetLimits.depth). Flatten it, then call render_ui again.") }
@@ -156,6 +162,11 @@ public struct WidgetTree: Codable, Sendable, Equatable {
             switch node.type {
             case .text where node.text?.isEmpty ?? true: throw WidgetError("A text part needs \"text\".")
             case .list where node.items == nil: throw WidgetError("A list part needs \"items\", each with a \"title\".")
+            case _ where node.source != nil:
+                sources += 1
+                guard node.type == .list, sources <= WidgetLimits.sources, let source = node.source, source.isValid else {
+                    throw WidgetError("Only a list can have a \"source\", at most \(WidgetLimits.sources) per widget. A files source needs \"target\", a folder; \"limit\" is 1 to \(WidgetLimits.sourceItems).")
+                }
             case .table:
                 guard let columns = node.columns, !columns.isEmpty, columns.count <= WidgetLimits.tableColumns else { throw WidgetError("A table needs 1 to \(WidgetLimits.tableColumns) \"columns\".") }
                 guard let rows = node.rows, rows.count <= WidgetLimits.tableRows else { throw WidgetError("A table needs \"rows\" and at most \(WidgetLimits.tableRows) of them. Show the top rows and say the rest in text.") }
@@ -204,7 +215,7 @@ public struct WidgetCard: Codable, Sendable, Equatable, Identifiable {
     /// What the card says in words: the model's own line when it gave one, else the card's text.
     public static func fallback(_ given: String, for tree: WidgetTree) -> String {
         let own = given.trimmingCharacters(in: .whitespacesAndNewlines)
-        let words = own.isEmpty ? tree.nodes.flatMap(\.spoken).joined(separator: "\n") : WidgetNode.redact(own)
+        let words = own.isEmpty ? tree.nodes.flatMap { $0.spoken(live: false) }.joined(separator: "\n") : WidgetNode.redact(own)
         return String(words.prefix(600))
     }
 
@@ -258,15 +269,22 @@ public struct WidgetCard: Codable, Sendable, Equatable, Identifiable {
 
 extension WidgetNode {
     /// The lines this part adds to a card's text form.
-    fileprivate var spoken: [String] {
+    fileprivate func spoken(live: Bool) -> [String] {
         switch type {
         case .text, .card: text.map { [$0] } ?? []
         case .button: text.map { ["[\($0)]"] } ?? []
         case .progress: [(text.map { "\($0) " } ?? "") + "\(Int(((value ?? 0) * 100).rounded()))%"]
-        case .list: (items ?? []).map { item in "- " + item.title + (item.detail.map { ": " + $0 } ?? "") }
+        case .list: listLines(live: live)
         case .table: [(columns ?? []).joined(separator: " | ")] + (rows ?? []).prefix(8).map { $0.joined(separator: " | ") }
         case .chart: ["Chart: " + (points ?? []).prefix(8).map { "\($0.label) \($0.value.formatted())" }.joined(separator: ", ")]
         default: []
         }
+    }
+
+    /// What a live list reads is for the person; the words that stand in for the card in later turns say only that it is live.
+    private func listLines(live: Bool) -> [String] {
+        let lines = (items ?? []).map { item in "- " + item.title + (item.detail.map { ": " + $0 } ?? "") }
+        guard let source else { return lines }
+        return live ? lines + liveNotes : ["[live \(source.kind.rawValue) list]"]
     }
 }

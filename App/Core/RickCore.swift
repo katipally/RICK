@@ -16,6 +16,7 @@ final class RickCore {
     let approver: Approver
     let approvals = InlineApprovalPresenter()
     let toolSystem: ToolSystem
+    let cardSources: CardSources
     let models: ModelLibrary
     let runtime: ModelRuntime
     let mcp = MCPRegistry()
@@ -68,9 +69,11 @@ final class RickCore {
         let settings = ConfigFile(url: home.settings, fallback: RickSettings(), decode: RickSettings.decode, encode: { try $0.encoded() })
         settingsFile = settings
         approver = Approver(settings: settings, presenter: approvals, audit: audit, tasks: tasks)
-        toolSystem = .live(rickHome: home, fileIndex: fileIndex, useRealProfile: { await MainActor.run { settings.value.browserUseRealProfile } },
+        let system = ToolSystem.live(rickHome: home, fileIndex: fileIndex, useRealProfile: { await MainActor.run { settings.value.browserUseRealProfile } },
                             allowedBrowsers: { await MainActor.run { settings.value.browserConsent.map(Set.init) } },
                             agreeToDownload: { [approver] card in try await approver.authorize(ApprovalRequest(tool: "browse", action: "download", summary: card, risk: .system, caller: "browser")) })
+        toolSystem = system
+        cardSources = CardSources(system, tasks: tasks)
         mcpFile = ConfigFile(url: home.mcp, fallback: [], decode: MCPServerConfig.decodeFile, encode: MCPServerConfig.fileData)
         skillLibrary = SkillLibrary(directory: home.skills, builtins: DesktopWorkflows.skills)
         models = ModelLibrary(folders: ModelFolders(root: home.models))

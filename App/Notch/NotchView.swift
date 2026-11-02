@@ -111,6 +111,7 @@ struct NotchView: View {
                     ZStack(alignment: .top) {
                         content
                             .environment(\.attachmentStore, chat?.sessions.attachments)
+                            .environment(\.cardSources, core?.cardSources)
                             .padding(.horizontal, NotchMetrics.bodyInset).padding(.top, 8).padding(.bottom, 16)
                             .frame(width: layoutSize.width,
                                    height: max(0, layoutSize.height - vm.closedNotchSize.height), alignment: .top)

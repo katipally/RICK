@@ -75,8 +75,9 @@ public enum RickTools {
 
     /// `render_ui` and `update_ui`, built for one turn. They are kept out of `make` so a small window defers them with the other rarely used tools,
     /// and they are never asked about: a card only shows something, and a press on it comes back as the user's own message.
-    public static func cards(approver: Approver, trace: ToolTrace, results: ResultBudget = .fallback, taskID: TaskID? = nil, caller: String = "chat") -> [any Tool] {
-        let gate = ToolGate(approver: approver, trace: trace, results: results, taskID: taskID, caller: caller), board = WidgetBoard(trace: trace)
+    public static func cards(sources: CardSources? = nil, approver: Approver, trace: ToolTrace, results: ResultBudget = .fallback, userWords: String = "", taskID: TaskID? = nil, caller: String = "chat") -> [any Tool] {
+        let gate = ToolGate(approver: approver, trace: trace, results: results, taskID: taskID, caller: caller)
+        let board = WidgetBoard(trace: trace, sources: sources, taskID: taskID, userWords: userWords)
         return [RenderUITool(gate: gate, board: board), UpdateUITool(gate: gate, board: board)]
     }
 

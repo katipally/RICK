@@ -46,6 +46,7 @@ private struct WidgetNodeView: View {
                         if let detail = item.detail { Text(detail).font(.caption).foregroundStyle(.secondary) }
                     }
                 }
+                ForEach(node.liveNotes, id: \.self) { Text($0).font(.caption).foregroundStyle(.secondary) }
             }
             .frame(maxWidth: .infinity, alignment: .leading)
         case .table: table

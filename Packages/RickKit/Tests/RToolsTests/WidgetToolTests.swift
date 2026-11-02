@@ -65,4 +65,83 @@ struct WidgetToolTests {
         let render = RenderUITool(gate: gate, board: WidgetBoard(trace: h.trace))
         #expect(try await render.call(arguments: .init(tree: list, summary: "")).contains("card w"))
     }
+
+    private func liveTools(_ h: Harness, words: String = "", tasks: (any TaskStoring)? = nil) -> (RenderUITool, UpdateUITool) {
+        let sources = CardSources(h.system, tasks: tasks, grant: { _ in .granted })
+        let board = WidgetBoard(trace: h.trace, sources: sources, taskID: "chat1", userWords: words)
+        return (RenderUITool(gate: h.gate, board: board), UpdateUITool(gate: h.gate, board: board))
+    }
+
+    private let agenda = #"{"type":"card","text":"Today","children":[{"type":"list","id":"next","source":{"kind":"calendar","limit":2}},{"type":"text","id":"t","text":"Plan"}]}"#
+
+    @Test func aLiveCardCarriesItsFirstSnapshotButTheModelAndLaterTurnsNeverSeeIt() async throws {
+        let h = Harness()
+        defer { h.cleanUp() }
+        await h.events.seed(events: (1...3).map { EventItem(id: "e\($0)", title: "Meeting \($0)", start: testNow().addingTimeInterval(Double($0) * 600), end: testNow().addingTimeInterval(Double($0) * 600 + 300)) })
+        let (render, _) = liveTools(h)
+        let reply = try await render.call(arguments: .init(tree: agenda, summary: ""))
+        #expect(!reply.contains("Meeting") && reply.contains("card w"))
+        guard case .widget(_, let tree, let fallback)? = widgets(h).first else { Issue.record("no card event"); return }
+        let list = tree.nodes.first { $0.id == "next" }!
+        #expect(list.items?.map(\.title) == ["Meeting 1", "Meeting 2"] && list.source?.more == 1 && list.source?.asOf == testNow())
+        #expect(!fallback.contains("Meeting") && fallback.contains("[live calendar list]"))
+        #expect(!h.log.results.joined().contains("Meeting"))
+    }
+
+    @Test func aLiveCardWithNoGrantShowsNotAvailableAndAsksForNothing() async throws {
+        let h = Harness()
+        defer { h.cleanUp() }
+        let board = WidgetBoard(trace: h.trace, sources: CardSources(h.system, tasks: nil, grant: { _ in .notAsked }))
+        _ = try await RenderUITool(gate: h.gate, board: board).call(arguments: .init(tree: agenda, summary: ""))
+        guard case .widget(_, let tree, _)? = widgets(h).first else { Issue.record("no card event"); return }
+        #expect(tree.nodes.first { $0.id == "next" }!.liveNotes == ["Not available"] && h.presenter.asked.isEmpty)
+        #expect(await h.events.calls.isEmpty)
+    }
+
+    @Test func aFilesListOutsideTheWorkspaceIsRefusedWithTheReasonAndShowsNothing() async throws {
+        let h = Harness()
+        defer { h.cleanUp() }
+        let files = #"{"type":"list","source":{"kind":"files","target":"~/Documents"}}"#
+        let (render, _) = liveTools(h)
+        #expect(try await render.call(arguments: .init(tree: files, summary: "")).contains("neither"))
+        #expect(widgets(h).isEmpty)
+        let named = liveTools(h, words: "what changed in ~/Documents today?").0
+        #expect(try await named.call(arguments: .init(tree: files, summary: "")).contains("card w"))
+    }
+
+    @Test func aTaskListWithNoTargetShowsTheTaskThatDrewTheCard() async throws {
+        let h = Harness()
+        defer { h.cleanUp() }
+        let store = FakeTaskStore()
+        await store.put(TaskRecord(id: "chat1", goal: "Plan the week", status: .running, progress: "Reading the calendar"))
+        let (render, _) = liveTools(h, tasks: store)
+        _ = try await render.call(arguments: .init(tree: #"{"type":"list","source":{"kind":"task"}}"#, summary: ""))
+        guard case .widget(_, let tree, _)? = widgets(h).first else { Issue.record("no card event"); return }
+        #expect(tree.root.source?.target == "chat1" && tree.root.items?.first?.detail == "running: Reading the calendar")
+    }
+
+    @Test func updatingALiveCardReadsAgainAndSendsTheWholeFilledCard() async throws {
+        let h = Harness()
+        defer { h.cleanUp() }
+        await h.events.seed(events: [EventItem(id: "e1", title: "Standup", start: testNow().addingTimeInterval(600), end: testNow().addingTimeInterval(900))])
+        let (render, update) = liveTools(h)
+        _ = try await render.call(arguments: .init(tree: agenda, summary: ""))
+        guard case .widget(let id, _, _)? = widgets(h).first else { Issue.record("no card event"); return }
+        _ = try await update.call(arguments: .init(card: id, part: "t", tree: #"{"type":"text","text":"Replan"}"#, summary: ""))
+        guard case .widgetUpdate(_, let patch, _)? = widgets(h).last else { Issue.record("no update event"); return }
+        let tree = try WidgetTree(root: patch.node)
+        #expect(patch.target == nil && tree.nodes.contains { $0.text == "Replan" } && tree.nodes.first { $0.id == "next" }!.items?.first?.title == "Standup")
+    }
+}
+
+actor FakeTaskStore: TaskStoring {
+    private var records: [String: TaskRecord] = [:]
+    func put(_ record: TaskRecord) { records[record.id] = record }
+    func create(_ record: TaskRecord, events: [RickEvent]) -> TaskRecord { record }
+    func update(_ id: TaskID, _ change: @Sendable (inout TaskRecord) throws -> [RickEvent]) -> TaskRecord? { nil }
+    func task(_ id: TaskID) -> TaskRecord? { records[id] }
+    func knows(_ id: TaskID) -> Bool { records[id] != nil }
+    func recent(limit: Int, excluding origin: String?) -> [TaskRecord] { [] }
+    func recoverInterrupted() {}
+    func importRecords(_ records: [TaskRecord]) -> Int { 0 }
 }
