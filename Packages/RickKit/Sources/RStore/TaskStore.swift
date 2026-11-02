@@ -80,6 +80,26 @@ public actor TaskStore: TaskStoring {
         }
     }
 
+    /// Deletes a finished task, its sub-agent tasks and their events, and remembers the ids as retention does. The audit table is not touched.
+    /// Throws when any of them is still going. O(log n + k) for k tasks removed.
+    @discardableResult
+    public func remove(_ id: TaskID) throws -> Int {
+        try writer.write { db in
+            let rows = try Row.fetchAll(db, sql: "SELECT id, status FROM tasks WHERE id = ? OR root_id = ?", arguments: [id, id])
+            guard !rows.isEmpty else { throw TaskStoreError("No task \(id).") }
+            if let live = rows.first(where: { !["completed", "failed", "cancelled"].contains($0["status"] as String) }) {
+                throw TaskStoreError("Task \(live["id"] as String) is \(live["status"] as String). Stop it first, then remove it.")
+            }
+            let tree = "SELECT id FROM tasks WHERE id = ? OR root_id = ?"
+            try db.execute(sql: "INSERT OR IGNORE INTO task_tombstones (id) \(tree)", arguments: [id, id])
+            if let newest = try Int64.fetchOne(db, sql: "SELECT MAX(seq) FROM task_events WHERE task_id IN (\(tree))", arguments: [id, id]) {
+                try db.execute(sql: "UPDATE event_clock SET pruned_through = MAX(pruned_through, ?)", arguments: [newest])
+            }
+            try db.execute(sql: "DELETE FROM tasks WHERE id IN (\(tree))", arguments: [id, id])
+            return db.changesCount
+        }
+    }
+
     public func knows(_ id: TaskID) throws -> Bool {
         try writer.read { db in try Bool.fetchOne(db, sql: "SELECT EXISTS (SELECT 1 FROM tasks WHERE id = ?) OR EXISTS (SELECT 1 FROM task_tombstones WHERE id = ?)", arguments: [id, id])! }
     }
@@ -251,4 +271,10 @@ public actor TaskStore: TaskStoring {
                           lastSeq: UInt64(clamping: row["last_seq"] as Int64), createdAt: row["created_at"], updatedAt: row["updated_at"],
                           parentID: row["parent_id"], rootID: row["root_id"])
     }
+}
+
+public struct TaskStoreError: Error, LocalizedError {
+    public let message: String
+    init(_ message: String) { self.message = message }
+    public var errorDescription: String? { message }
 }

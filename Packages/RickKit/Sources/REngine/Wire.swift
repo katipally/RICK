@@ -62,6 +62,10 @@ public enum Op: Codable, Sendable, Equatable {
     case approvals
     case tasks(limit: Int)
     case task(id: TaskID)
+    /// Deletes a finished task and its events. The audit log keeps its rows. Only a person at a terminal may ask: `human` is that claim, and a script's is refused.
+    case taskRemove(id: TaskID, surface: String, human: Bool)
+    /// The task and its events as scrubbed JSON text.
+    case taskExport(id: TaskID)
     case audit(limit: Int)
     case undo(id: String)
     case tools

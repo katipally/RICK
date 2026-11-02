@@ -205,6 +205,27 @@ public actor Engine: EngineBackend {
         case .task(let id):
             guard let record = try await host.store.task(id) else { throw EngineError(.notFound, "No task \(id).") }
             return .task(record)
+        case .taskRemove(let id, let surface, let human):
+            guard case .socket = channel, human else { throw EngineError(.usage, "Removing a session needs a person at a terminal. Run: rick sessions rm ID") }
+            guard let record = try await host.store.task(id) else { throw EngineError(.notFound, "No task \(id).") }
+            let by = Self.surface(surface, via: channel)
+            let shown = "Remove session \(id) and its events: " + String(Redaction.redact(record.goal).prefix(200))
+            var entry = AuditEntry(at: host.now(), phase: .decided, taskID: id, caller: by, tool: "sessions", action: "remove", risk: .destructive, summary: shown, argsDigest: Redaction.digest("sessions\nremove\n" + shown),
+                                   decision: .allowed, decidedBy: by, result: nil, outward: true, ref: nil, undo: nil)
+            let decided: Int64
+            do { decided = try await host.audit.append(entry) } catch { throw EngineError(.unavailable, "Rick could not write its audit log, so it did not remove the session. Check free disk space.") }
+            do { try await host.store.remove(id) } catch {
+                entry.phase = .finished; entry.ref = decided; entry.result = "error: \(error.localizedDescription)"
+                _ = try? await host.audit.append(entry)
+                if error is TaskStoreError { throw EngineError(.usage, error.localizedDescription) }
+                throw error
+            }
+            entry.phase = .finished; entry.ref = decided; entry.result = "ok"
+            _ = try? await host.audit.append(entry)
+            return .none
+        case .taskExport(let id):
+            guard let record = try await host.store.task(id) else { throw EngineError(.notFound, "No task \(id).") }
+            return .text(try SessionExport.json(record, events: try await host.store.events(of: id, limit: SessionExport.maxEvents), now: host.now()))
         case .audit(let limit):
             return .audit(try await host.audit.recent(limit: min(max(limit, 1), 500)).map { AuditRow(seq: $0.seq, entry: $0.entry) })
         case .undo(let id):

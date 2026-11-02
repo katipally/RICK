@@ -180,7 +180,30 @@ struct Commands {
             let record = try task(try await client.request(.task(id: rest[1])))
             if output != .human { try print(record) }
             else { env.out("\(record.id)  \(record.origin)  \(record.status.rawValue)\ngoal: \(record.goal)\nprogress: \(record.progress)\n" + (record.report.isEmpty ? "" : "\n\(record.report)\n")) }
-        default: throw Failure(exit: .usage, message: "rick sessions \(rest[0]) is not available yet.")
+        case "rm":
+            guard rest.count == 2 else { throw Failure(exit: .usage, message: "Usage: rick sessions rm ID") }
+            guard env.terminal else { throw Failure(exit: .usage, message: "Removing a session needs a person at a terminal, and a script cannot do it.") }
+            let client = try await connect()
+            defer { client.close() }
+            let record = try task(try await client.request(.task(id: rest[1])))
+            env.err("Remove session \(record.id) (\(record.status.rawValue)) and its events?\n\(Layout.paint(Layout.wrap(record.goal, width: env.width), "1", env.color))\nThe audit log keeps every row it has, and records this removal.\n")
+            try await Task.sleep(for: env.armingDelay)
+            env.err("Type y to remove: ")
+            guard ["y", "yes"].contains(await env.readLine()?.trimmingCharacters(in: .whitespaces).lowercased() ?? "") else { env.out("kept \(record.id)\n"); return .denied }
+            _ = try await client.request(.taskRemove(id: record.id, surface: env.surface, human: true))
+            env.out("removed \(record.id)\n")
+        case "export":
+            guard rest.count == 2 else { throw Failure(exit: .usage, message: "Usage: rick sessions export ID [--out FILE]") }
+            let client = try await connect()
+            defer { client.close() }
+            guard case .text(let body) = try await client.request(.taskExport(id: rest[1])) else { return .failed }
+            let named = ((args.values["out"] ?? "rick-session-\(rest[1]).json") as NSString).expandingTildeInPath
+            let path = ((named.hasPrefix("/") ? named : FileManager.default.currentDirectoryPath + "/" + named) as NSString).standardizingPath
+            let descriptor = open(path, O_WRONLY | O_CREAT | O_EXCL, 0o600)
+            guard descriptor >= 0 else { throw Failure(exit: .failed, message: "Could not create \(path): \(String(cString: strerror(errno))). Rick does not overwrite a file; choose another with --out.") }
+            try FileHandle(fileDescriptor: descriptor, closeOnDealloc: true).write(contentsOf: Data(body.utf8))
+            env.out("wrote \(path)\n")
+        default: throw Failure(exit: .usage, message: "Usage: rick sessions [list | show ID | rm ID | export ID [--out FILE]]")
         }
         return .completed
     }

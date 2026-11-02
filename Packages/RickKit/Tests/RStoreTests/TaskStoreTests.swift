@@ -247,3 +247,15 @@ private func counters(_ db: Database, _ id: String?) throws -> [Int64] {
         #expect(running.joined().contains("tasks_running"))
     }
 }
+
+@Test func removingATaskTakesItsSubAgentsAndEventsRemembersTheIdsAndRefusesALiveOne() async throws {
+    let store = TaskStore(database: try .inMemory())
+    let root = try await started(store), child = try await store.create(TaskRecord(goal: "Child", parentID: root.id, rootID: root.id), events: [.taskStatus(status: .running, reason: nil)]), other = try await started(store, goal: "Other")
+    do { _ = try await store.remove(root.id); Issue.record("a running task was removed") } catch let error as TaskStoreError { #expect(error.message.contains("Stop it first")) }
+    for id in [root.id, child.id] { _ = try await store.update(id) { $0.status = .completed; return [.taskStatus(status: .completed, reason: nil)] } }
+    #expect(try await store.remove(root.id) == 2)
+    let gone = try await store.task(root.id), goneChild = try await store.task(child.id), kept = try await store.task(other.id), remembered = try await store.knows(root.id)
+    #expect(gone == nil && goneChild == nil && kept != nil && remembered)
+    #expect(try await store.events(of: root.id).events.isEmpty)
+    do { _ = try await store.remove("missing"); Issue.record("an unknown task was removed") } catch let error as TaskStoreError { #expect(error.message.contains("No task")) }
+}

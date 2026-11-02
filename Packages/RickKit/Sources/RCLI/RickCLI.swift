@@ -34,6 +34,9 @@ rick: the command line for Rick. Rick.app runs the work; this talks to it.
   rick agents                        whether Claude Code and Codex are installed and logged in
   rick resume [ID | --last]          continue a task
   rick sessions [list|show ID]       tasks from every surface
+  rick sessions rm ID                remove a finished task and its events (a person at a terminal types y; the audit log keeps its rows)
+  rick sessions export ID [--out FILE]
+                                     save a task and its events as JSON, credential-looking lines replaced (default ./rick-session-ID.json)
   rick approvals                     approvals waiting for an answer
   rick approve [ID] [--allow|--deny] answer one (first answer wins). At a terminal it shows the whole card and you type y.
                                      A script can only deny, unless Settings has Allow scripts to answer approvals on.

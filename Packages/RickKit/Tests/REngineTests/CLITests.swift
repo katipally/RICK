@@ -442,3 +442,56 @@ private struct Offline: LocalizedError { var errorDescription: String? { "Model 
     #expect(rig.book.prompts.isEmpty)
     await rig.stop()
 }
+
+// MARK: sessions rm and export
+
+@MainActor private func finishedTask(_ rig: Rig, _ answer: String = "Hi") async throws -> String {
+    rig.script("hello", say(answer))
+    let (_, io) = await rick(rig, ["run", "hello", "--json"])
+    return try #require((try JSONSerialization.jsonObject(with: Data(io.out.utf8)) as? [String: Any])?["task_id"] as? String)
+}
+
+@Test @MainActor func removingASessionNeedsAPersonAndATypedYAndLeavesTheAuditChainWhole() async throws {
+    let rig = try Rig()
+    let id = try await finishedTask(rig)
+    let (script, refused) = await rick(rig, ["sessions", "rm", id])
+    let afterScript = try await rig.store.task(id)
+    #expect(script == 2 && refused.err.contains("person at a terminal") && afterScript != nil)
+    let (no, kept) = await rick(rig, ["sessions", "rm", id], input: ["n"], interactive: true)
+    let afterNo = try await rig.store.task(id)
+    #expect(no == 4 && kept.out.contains("kept \(id)") && afterNo != nil)
+    let (yes, gone) = await rick(rig, ["sessions", "rm", id], input: ["y"], interactive: true)
+    let afterYes = try await rig.store.task(id), events = try await rig.store.events(of: id).events
+    #expect(yes == 0 && gone.out.contains("removed \(id)") && afterYes == nil && events.isEmpty)
+    let rows = try await rig.host.audit.recent().filter { $0.entry.tool == "sessions" }
+    let chain = try await rig.host.audit.verify()
+    #expect(rows.count == 2 && rows.contains { $0.entry.phase == .finished && $0.entry.result == "ok" } && chain.isIntact)
+    await rig.stop()
+}
+
+@Test @MainActor func aTaskThatIsStillRunningCannotBeRemoved() async throws {
+    let rig = try Rig()
+    let running = try #require(await TurnRecorder.begin(goal: "still going", store: rig.store))
+    let (code, said) = await rick(rig, ["sessions", "rm", running.taskID], input: ["y"], interactive: true)
+    let after = try await rig.store.task(running.taskID)
+    #expect(code == 2 && said.err.contains("Stop it first") && after != nil)
+    await rig.stop()
+}
+
+@Test @MainActor func exportingASessionWritesAPrivateFileWithoutCredentialsAndNeverOverwrites() async throws {
+    let rig = try Rig()
+    let id = try await finishedTask(rig, "The token is sk-live-0123456789abcdefghij and the report is done.\nSecond line stays.")
+    let file = rig.home.root.appendingPathComponent("out.json").path
+    let (code, io) = await rick(rig, ["sessions", "export", id, "--out", file])
+    #expect(code == 0 && io.out.contains("wrote \(file)"))
+    let text = try String(contentsOfFile: file, encoding: .utf8)
+    #expect(!text.contains("sk-live") && text.contains("Second line stays.") && text.contains("[redacted]") && text.contains(id))
+    let object = try #require(try JSONSerialization.jsonObject(with: Data(text.utf8)) as? [String: Any])
+    #expect(object["format"] as? String == "rick-session-1" && (object["events"] as? [Any])?.isEmpty == false)
+    #expect((try FileManager.default.attributesOfItem(atPath: file)[.posixPermissions] as? Int) == 0o600)
+    let (again, refused) = await rick(rig, ["sessions", "export", id, "--out", file])
+    #expect(again == 1 && refused.err.contains("does not overwrite"))
+    let (missing, _) = await rick(rig, ["sessions", "export", "t_nope", "--out", file + "2"])
+    #expect(missing != 0 && !FileManager.default.fileExists(atPath: file + "2"))
+    await rig.stop()
+}
