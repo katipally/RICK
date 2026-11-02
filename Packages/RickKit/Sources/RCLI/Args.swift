@@ -1,11 +1,12 @@
 import Foundation
 import RAgents
 import RChat
+import RStore
 
 /// A command line split into words and flags. Only the flags below exist, and there is no flag that skips an approval.
 struct Args {
     static let switches: Set<String> = ["json", "stream-json", "no-wait", "unattended", "last", "allow", "deny", "follow", "help", "no-launch", "approve-only"]
-    static let valued: Set<String> = ["since", "limit", "budget", "model", "agent", "cwd"]
+    static let valued: Set<String> = ["since", "limit", "budget", "model", "agent", "cwd", "every", "at", "days", "zone", "once", "missed", "watch", "for", "key", "key-id", "team-id", "bundle-id"]
 
     var words: [String] = []
     var flags: Set<String> = []
@@ -33,6 +34,14 @@ struct Args {
     private static func value(of flag: String, _ rest: inout ArraySlice<String>) throws -> String {
         guard let value = rest.popFirst() else { throw Invalid(message: "\(flag) needs a value.") }
         return value
+    }
+
+    /// `--for 90m`: a whole number of seconds with s, m or h, or bare seconds.
+    func seconds(_ key: String) throws -> Int? {
+        guard let text = values[key] else { return nil }
+        let unit = ["s": 1, "m": 60, "h": 3600][String(text.suffix(1))]
+        guard let amount = Int(unit == nil ? text : String(text.dropLast())), amount >= 1 else { throw Invalid(message: "--\(key) takes a length like 90m, 2h or 3600.") }
+        return amount * (unit ?? 1)
     }
 
     /// `--budget turns=N,tools=N,tokens=N,time=5m` laid over the default budget. Time takes s, m or h, and bare numbers are seconds.
@@ -80,6 +89,31 @@ struct Args {
         }
         let path = ((values["cwd"] ?? FileManager.default.currentDirectoryPath) as NSString).expandingTildeInPath
         return ((path.hasPrefix("/") ? path : FileManager.default.currentDirectoryPath + "/" + path) as NSString).standardizingPath
+    }
+
+    /// The routine a `rick routines add` line describes. `NAME` and the prompt are words; the schedule is one of --every, --at (with --days) or --once.
+    func routine(name: String, prompt: String) throws -> RoutineDraft {
+        let zone = values["zone"]
+        if let zone, TimeZone(identifier: zone) == nil { throw Invalid(message: "--zone takes a name such as Europe/Berlin.") }
+        let timeZone = zone.flatMap(TimeZone.init(identifier:)) ?? .autoupdatingCurrent
+        let schedules = try [values["every"].map(RoutineSchedule.interval), values["at"].map { try RoutineSchedule.daily(at: $0, days: values["days"]) }, values["once"].map { try Self.moment($0, in: timeZone) }].compactMap { $0 }
+        guard schedules.count == 1 else { throw Invalid(message: "Give one schedule: --every 30m, --at 08:00 [--days weekdays], or --once 2026-12-24T09:00.") }
+        guard values["days"] == nil || values["at"] != nil else { throw Invalid(message: "--days goes with --at.") }
+        let missed = try values["missed"].map { text -> MissedPolicy in
+            guard let policy = MissedPolicy(rawValue: text) else { throw Invalid(message: "--missed takes run (once, on return) or skip.") }
+            return policy
+        }
+        let path = values["watch"].map { (($0 as NSString).expandingTildeInPath.hasPrefix("/") ? ($0 as NSString).expandingTildeInPath : FileManager.default.currentDirectoryPath + "/" + $0) as NSString }
+        return RoutineDraft(name: name, prompt: prompt, schedule: schedules[0], zone: zone, missed: missed ?? .run, check: path.map { .fileChanged(path: $0.standardizingPath) })
+    }
+
+    /// A full ISO 8601 time, or a local `2026-12-24T09:00` in `zone`.
+    private static func moment(_ text: String, in zone: TimeZone) throws -> RoutineSchedule {
+        if let date = try? Date(text, strategy: .iso8601) { return .once(date) }
+        let local = DateFormatter()
+        local.locale = Locale(identifier: "en_US_POSIX"); local.timeZone = zone; local.dateFormat = "yyyy-MM-dd'T'HH:mm"
+        guard let date = local.date(from: text) else { throw Invalid(message: "--once takes a time such as 2026-12-24T09:00.") }
+        return .once(date)
     }
 
     func number(_ key: String) throws -> Int? {

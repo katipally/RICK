@@ -67,6 +67,15 @@ final class ScriptBook: Sendable {
     func pick(_ prompt: String) -> Script { state.withLock { $0.prompts.append(prompt); return $0.scripts.first { prompt.hasPrefix($0.key) }?.value ?? say("ok") } }
 }
 
+/// A clock and a system time zone the test moves by hand.
+final class TestTime: Sendable {
+    private let state: OSAllocatedUnfairLock<(now: Date, zone: TimeZone)>
+    init(_ start: Date, zone: TimeZone = TimeZone(identifier: "UTC")!) { state = OSAllocatedUnfairLock(initialState: (start, zone)) }
+    var now: Date { get { state.withLock { $0.now } } set { state.withLock { $0.now = newValue } } }
+    var zone: TimeZone { get { state.withLock { $0.zone } } set { state.withLock { $0.zone = newValue } } }
+    func advance(_ seconds: TimeInterval) { state.withLock { $0.now = $0.now.addingTimeInterval(seconds) } }
+}
+
 /// A store, approver, engine and server on a temp socket. Nothing here touches the real ~/.rick.
 @MainActor final class Rig {
     let home: RickHome
@@ -76,15 +85,18 @@ final class ScriptBook: Sendable {
     let server: EngineServer
     let location: SocketLocation
     let book = ScriptBook()
+    let host: EngineHost
+    let database: RickDatabase
 
     var path: String { location.path }
 
-    init(policy: PeerPolicy = .identifier(PeerPolicy.ownIdentifier() ?? "none"), root: URL? = nil, fallback: URL? = nil, unavailable: Bool = false, start: Bool = true, agents: AgentCatalog = AgentCatalog(), tools: (@Sendable (Approver, TaskID?) -> [any Tool])? = nil) throws {
+    init(policy: PeerPolicy = .identifier(PeerPolicy.ownIdentifier() ?? "none"), root: URL? = nil, fallback: URL? = nil, unavailable: Bool = false, start: Bool = true, agents: AgentCatalog = AgentCatalog(), tools: (@Sendable (Approver, TaskID?) -> [any Tool])? = nil, time: TestTime? = nil, probe: WaitProbe? = nil) throws {
         signal(SIGPIPE, SIG_IGN) // test pipes to a process the engine already refused
         let root = root ?? URL(fileURLWithPath: NSTemporaryDirectory()).appendingPathComponent("rk" + UUID().uuidString.prefix(6), isDirectory: true)
         home = RickHome(root: root)
         try FileManager.default.createDirectory(at: root, withIntermediateDirectories: true)
         let database = try RickDatabase.inMemory()
+        self.database = database
         store = TaskStore(database: database)
         let settings = ConfigFile(url: root.appendingPathComponent("settings.json"), fallback: RickSettings(), decode: RickSettings.decode, encode: { try $0.encoded() })
         let approver = Approver(settings: settings, presenter: SilentPresenter(), audit: nil, tasks: store)
@@ -97,6 +109,14 @@ final class ScriptBook: Sendable {
         }
         host.tools = { id in [EchoTool()] + (tools?(approver, id) ?? []) }
         host.agents = agents
+        if let time {
+            host.routines = RoutineStore(database: database)
+            host.waits = WaitStore(database: database)
+            host.now = { time.now }
+            host.systemZone = { time.zone }
+        }
+        if let probe { host.waitProbe = probe }
+        self.host = host
         engine = Engine(host: host)
         location = try SocketLocation.resolve(home: home, fallbackDirectory: fallback ?? root)
         server = EngineServer(location: location, policy: policy, backend: engine)

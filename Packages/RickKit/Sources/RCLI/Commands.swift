@@ -3,6 +3,7 @@ import Foundation
 import RChat
 import REngine
 import RHome
+import RStore
 
 struct Commands {
     let env: CLIEnvironment
@@ -34,12 +35,18 @@ struct Commands {
             case "mcp" where rest.first == "list": return try mcpList()
             case "mcp" where rest.first == "serve": return await mcpServe()
             case "agents": return try await agents()
-            case "mcp", "routines", "waits", "stay-awake", "pair": throw Failure(exit: .usage, message: "rick \(name)\(rest.first.map { " " + $0 } ?? "") is not available yet.")
+            case "routines": return try await routines(rest)
+            case "waits": return try await waits(rest)
+            case "stay-awake": return try await stayAwake(rest)
+            case "pair": return try await pair(rest)
+            case "mcp": throw Failure(exit: .usage, message: "rick \(name)\(rest.first.map { " " + $0 } ?? "") is not available yet.")
             default: throw Failure(exit: .usage, message: "Unknown command \(name). Run: rick --help")
             }
         } catch let failure as Failure {
             env.err(failure.message + "\n"); return failure.exit
         } catch let invalid as Args.Invalid {
+            env.err(invalid.message + "\n"); return .usage
+        } catch let invalid as RoutineError {
             env.err(invalid.message + "\n"); return .usage
         } catch let error as EngineError {
             env.err(error.message + "\n")
@@ -254,6 +261,137 @@ struct Commands {
         defer { client.close() }
         guard case .text(let said) = try await client.request(.undo(id: rest[0])) else { return .failed }
         env.out(said + "\n")
+        return .completed
+    }
+
+    // MARK: phone
+
+    private func stayAwake(_ rest: [String]) async throws -> Exit {
+        let action: StayAwakeAction
+        switch rest.first ?? "status" {
+        case "on": action = .on(seconds: try args.seconds("for") ?? 8 * 3600)
+        case "off": action = .off
+        case "status": action = .status
+        default: throw Failure(exit: .usage, message: "Usage: rick stay-awake on [--for 2h] | off | status")
+        }
+        let client = try await connect()
+        defer { client.close() }
+        guard case .awake(let since) = try await client.request(.stayAwake(action)) else { return .failed }
+        if output != .human { try print(StayAwakeStatus(awake: since != nil, since: since)) }
+        else if let since { env.out("Stay-awake is on, since \(since.formatted(date: .omitted, time: .shortened)). The Mac will not sleep on its own until it ends or you run: rick stay-awake off\n") }
+        else { env.out("Stay-awake is off. The Mac sleeps as usual.\n") }
+        return .completed
+    }
+
+    private struct StayAwakeStatus: Encodable { let awake: Bool, since: Date? }
+
+    private func pair(_ rest: [String]) async throws -> Exit {
+        let action: PairAction
+        switch rest.first ?? "start" {
+        case "start": action = .start
+        case "list": action = .list
+        case "revoke":
+            guard rest.count == 2 else { throw Failure(exit: .usage, message: "Usage: rick pair revoke ID") }
+            action = .revoke(id: rest[1])
+        case "apns":
+            guard let path = args.values["key"], let id = args.values["key-id"], let team = args.values["team-id"], let bundle = args.values["bundle-id"] else { throw Failure(exit: .usage, message: "Usage: rick pair apns --key FILE.p8 --key-id ID --team-id ID --bundle-id ID") }
+            guard let pem = try? String(contentsOfFile: (path as NSString).expandingTildeInPath, encoding: .utf8) else { throw Failure(exit: .usage, message: "Could not read \(path).") }
+            action = .apns(pem: pem, keyID: id, teamID: team, bundleID: bundle)
+        default: throw Failure(exit: .usage, message: "Usage: rick pair [list | revoke ID | apns ...]")
+        }
+        let client = try await connect()
+        defer { client.close() }
+        switch try await client.request(.pair(action)) {
+        case .text(let said) where action == .start:
+            if output != .human { try print(["link": said]); return .completed }
+            if env.width != nil, let code = QRCode.lines(said) { env.out(code.joined(separator: "\n") + "\n") }
+            env.out("Scan this with the Rick app, or open the link on the phone. It works once, for 5 minutes, on the same Wi-Fi.\n\(said)\n")
+        case .text(let said): env.out(said + "\n")
+        case .named(let phones):
+            if output != .human { try print(phones) }
+            else if phones.isEmpty { env.out("No phone is paired. Run: rick pair\n") }
+            else { env.out(Layout.table(["PHONE", "STATE"], phones.map { [$0.name, $0.detail] }, width: env.width)) }
+        default: return .failed
+        }
+        return .completed
+    }
+
+    // MARK: routines and waits
+
+    private func routines(_ rest: [String]) async throws -> Exit {
+        let usage = Failure(exit: .usage, message: "Usage: rick routines [list | add NAME PROMPT --every 30m|--at 08:00 [--days weekdays] [--once TIME] | on ID | off ID | rm ID | run ID | runs ID]")
+        var draft: RoutineDraft?
+        if rest.first == "add" {
+            guard rest.count >= 3 else { throw usage }
+            draft = try args.routine(name: rest[1], prompt: rest.dropFirst(2).joined(separator: " "))
+        }
+        let client = try await connect()
+        defer { client.close() }
+        switch (rest.first ?? "list", rest.dropFirst().first) {
+        case ("list", _):
+            guard case .routines(let all) = try await client.request(.routines) else { return .failed }
+            if output != .human { try print(all) }
+            else if all.isEmpty { env.out("No routines. Add one: rick routines add \"Morning calendar\" \"Read my calendar and tell me what is on\" --at 08:00 --days weekdays\n") }
+            else { env.out(Layout.table(["ID", "NAME", "WHEN", "NEXT", "LAST"], all.map { [$0.id, $0.name, Self.when($0), Self.next($0), Self.last($0)] }, width: env.width)) }
+        case ("add", _):
+            guard case .routine(let routine) = try await client.request(.routineAdd(draft!)) else { return .failed }
+            if output != .human { try print(routine) } else { env.out("added \(routine.id): \(Self.when(routine)), next \(Self.next(routine))\n") }
+        case ("on", let id?), ("off", let id?):
+            _ = try await client.request(.routineSet(id: id, enabled: rest[0] == "on"))
+            env.out("\(id) \(rest[0])\n")
+        case ("rm", let id?):
+            _ = try await client.request(.routineRemove(id: id))
+            env.out("removed \(id)\n")
+        case ("run", let id?):
+            _ = try await client.request(.routineRun(id: id))
+            env.out("\(id) is running now. Follow it with: rick sessions\n")
+        case ("runs", let id?):
+            guard case .routineRuns(let runs) = try await client.request(.routineRuns(id: id, limit: try args.number("limit") ?? 20)) else { return .failed }
+            let clock = Date.FormatStyle(date: .abbreviated, time: .shortened)
+            if output != .human { try print(runs) }
+            else if runs.isEmpty { env.out("No runs yet.\n") }
+            else { env.out(Layout.table(["WHEN", "RESULT", "TASK", "NOTE"], runs.map { [$0.startedAt.formatted(clock), Self.result($0), $0.taskID.map { String($0.prefix(8)) } ?? "-", $0.note] }, width: env.width)) }
+        default: throw usage
+        }
+        return .completed
+    }
+
+    private static func when(_ routine: Routine) -> String {
+        routine.schedule.summary(in: routine.timeZone(system: .autoupdatingCurrent)) + (routine.check.map { " " + $0.summary } ?? "") + (routine.enabled ? "" : " (off)")
+    }
+
+    private static func next(_ routine: Routine) -> String {
+        guard routine.enabled else { return "off" }
+        return routine.nextAt?.formatted(Date.FormatStyle(date: .abbreviated, time: .shortened, timeZone: routine.timeZone(system: .autoupdatingCurrent))) ?? "done"
+    }
+
+    private static func last(_ routine: Routine) -> String { routine.lastRun.map(result) ?? "never" }
+
+    private static func result(_ run: RoutineRun) -> String {
+        switch run.kind {
+        case .ran: (run.taskStatus?.rawValue ?? "ran") + (run.taskOutcome.map { $0 == .completed ? "" : " (\($0.rawValue))" } ?? "")
+        case .quiet: "quiet, no change"
+        case .skipped: "skipped"
+        }
+    }
+
+    private func waits(_ rest: [String]) async throws -> Exit {
+        let client = try await connect()
+        defer { client.close() }
+        switch (rest.first ?? "list", rest.dropFirst().first) {
+        case ("list", _):
+            guard case .waits(let all) = try await client.request(.waits) else { return .failed }
+            if output != .human { try print(all) }
+            else if all.isEmpty { env.out("Nothing is waiting.\n") }
+            else {
+                let clock = Date.FormatStyle(date: .abbreviated, time: .shortened)
+                env.out(Layout.table(["ID", "TASK", "STATE", "UNTIL", "WAITING FOR"], all.map { [$0.id, String($0.taskID.prefix(8)), $0.state.rawValue, $0.state == .pending ? $0.deadlineAt.formatted(clock) : ($0.endedAt?.formatted(clock) ?? "-"), $0.summary] }, width: env.width))
+            }
+        case ("cancel", let id?):
+            _ = try await client.request(.waitCancel(id: id))
+            env.out("cancelled \(id)\n")
+        default: throw Failure(exit: .usage, message: "Usage: rick waits [list | cancel ID]")
+        }
         return .completed
     }
 

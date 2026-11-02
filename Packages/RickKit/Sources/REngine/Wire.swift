@@ -1,5 +1,6 @@
 import Foundation
 import RChat
+import RStore
 
 /// What the engine and its clients say to each other: one JSON `Frame` per line. A client starts with `hello` and waits for `helloAck`.
 /// Requests carry a client-chosen `id`; replies and stream frames echo it, so one connection can run several at once.
@@ -62,6 +63,15 @@ public enum Op: Codable, Sendable, Equatable {
     case skillRemove(name: String)
     case doctor
     case login(LoginAction)
+    case routines
+    case routineAdd(RoutineDraft)
+    case routineSet(id: String, enabled: Bool)
+    case routineRemove(id: String)
+    /// Makes the routine due now; it runs by the same rules as a scheduled run.
+    case routineRun(id: String)
+    case routineRuns(id: String, limit: Int)
+    case waits
+    case waitCancel(id: String)
     case quit
 }
 
@@ -115,6 +125,10 @@ public enum Payload: Codable, Sendable, Equatable {
     case doctor([DoctorCheck])
     /// The answer to `agentApproval`. False also covers "no one answered in time" and "Rick never does this".
     case verdict(allowed: Bool, message: String)
+    case routine(Routine)
+    case routines([Routine])
+    case routineRuns([RoutineRun])
+    case waits([WaitRecord])
 }
 
 public enum ErrorCode: String, Codable, Sendable { case usage, notFound, unavailable, unsupported, internalError }

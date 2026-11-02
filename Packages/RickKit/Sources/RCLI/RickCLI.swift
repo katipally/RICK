@@ -40,7 +40,18 @@ rick: the command line for Rick. Rick.app runs the work; this talks to it.
   rick undo ID                       reverse a change
   rick doctor                        what works right now
   rick app start|stop|status         the engine host; login on|off|status starts it at login
+  rick routines [list]               scheduled tasks, each with its next time and last result
+  rick routines add NAME PROMPT --every 30m | --at 08:00 [--days weekdays|mon,wed] | --once 2026-12-24T09:00
+                                     [--zone Europe/Berlin] [--missed run|skip] [--watch FILE: run only when it changes]
+  rick routines on|off|rm|run|runs ID
+  rick waits [list | cancel ID]      tasks paused until a file, page or process changes
   rick logs [-n COUNT] [--follow]
+  rick pair                          a one-time code and QR for pairing an iPhone (good 5 minutes, one phone)
+  rick pair list | revoke ID         the paired phones, or remove one
+  rick pair apns --key FILE.p8 --key-id ID --team-id ID --bundle-id ID
+                                     your Apple push key, so a phone with Rick closed still gets alerts
+  rick stay-awake on [--for 2h] | off | status
+                                     keep the Mac from idle sleep so the phone can reach it (default 8h, never longer than 24h)
   rick mcp list
   rick mcp serve                     Rick's tools as an MCP server on stdin and stdout, behind the same approvals
 
@@ -50,5 +61,5 @@ for an approval), --unattended (deny whatever is not already allowed), --budget 
 still apply, so an unconsented provider falls back with a notice), --no-launch, -n COUNT.
 Exit codes: 0 done, 1 failed, 2 usage, 3 engine not reachable, 4 denied, 5 needs approval, 6 budget used,
 7 stopped, 8 model unavailable, 9 timeout, 130 Ctrl-C.
-Not available yet: routines, waits, stay-awake, pair, mcp add|rm|test.
+Routines run unattended: whatever needs an approval is denied. Not available yet: mcp add|rm|test.
 """

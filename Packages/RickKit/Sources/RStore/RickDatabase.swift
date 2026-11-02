@@ -181,6 +181,10 @@ public final class RickDatabase: Sendable {
             try db.execute(sql: "ALTER TABLE tasks ADD COLUMN root_id TEXT")
             try db.execute(sql: "CREATE INDEX tasks_parent ON tasks (parent_id) WHERE parent_id IS NOT NULL")
         }
+        migrator.registerMigration("v11_routines_waits") { db in
+            try RoutineStore.install(in: db)
+            try WaitStore.install(in: db)
+        }
         return migrator
     }
 }

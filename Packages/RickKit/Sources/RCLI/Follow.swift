@@ -82,8 +82,10 @@ struct Follower {
     private func finish(_ summary: inout RunSummary, _ printed: String) {
         if output == .human, !printed.isEmpty, !printed.hasSuffix("\n") { env.out("\n") }
         if let failure = summary.failure, output == .human { env.err(failure + "\n") }
+        if summary.status == .waiting { note("Waiting. The task continues by itself when its wait ends. See: rick waits") }
         summary.exit = switch summary.status {
         case .cancelled: .stopped
+        case .waiting: .completed
         case .failed: summary.outcome == .modelUnavailable ? .modelUnavailable : .failed
         case .completed: summary.limit.map { $0 == .wallClock ? .timeout : .budget } ?? (summary.denied ? .denied : .completed)
         default: .failed

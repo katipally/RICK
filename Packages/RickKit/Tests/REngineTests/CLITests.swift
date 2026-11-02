@@ -198,7 +198,7 @@ final class Capture: Sendable {
         let (code, io) = await rick(rig, ["run", "hello", flag])
         #expect(code == 2 && io.err.contains("Unknown option"))
     }
-    for command in ["routines", "waits", "stay-awake", "pair", "mcp"] {
+    for command in ["mcp"] {
         let (code, io) = await rick(rig, [command])
         #expect(code == 2 && io.err.contains("not available yet"))
     }
