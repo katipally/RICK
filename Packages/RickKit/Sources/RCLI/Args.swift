@@ -6,7 +6,7 @@ import RStore
 /// A command line split into words and flags. Only the flags below exist, and there is no flag that skips one of Rick's approvals.
 struct Args {
     static let switches: Set<String> = ["json", "stream-json", "no-wait", "unattended", "last", "allow", "deny", "follow", "help", "no-launch", "approve-only"]
-    static let valued: Set<String> = ["since", "limit", "budget", "model", "agent", "cwd", "every", "at", "days", "zone", "once", "missed", "watch", "for", "key", "key-id", "team-id", "bundle-id", "out", "protocol"]
+    static let valued: Set<String> = ["since", "limit", "budget", "model", "agent", "cwd", "every", "at", "days", "zone", "once", "missed", "watch", "for", "key", "key-id", "team-id", "bundle-id", "out", "protocol", "session"]
 
     var words: [String] = []
     var flags: Set<String> = []
@@ -82,12 +82,13 @@ struct Args {
         return text
     }
 
-    /// `--cwd FOLDER` for an agent, as an absolute path; the current folder when not given.
+    /// `--cwd FOLDER` for an agent, as an absolute path; the current folder when not given. Continuing a `--session` without `--cwd` uses the folder that session worked in.
     func folder() throws -> String? {
         guard values["agent"] != nil else {
             guard values["cwd"] == nil else { throw Invalid(message: "--cwd goes with --agent.") }
             return nil
         }
+        guard values["cwd"] != nil || values["session"] == nil else { return nil }
         let path = ((values["cwd"] ?? FileManager.default.currentDirectoryPath) as NSString).expandingTildeInPath
         return ((path.hasPrefix("/") ? path : FileManager.default.currentDirectoryPath + "/" + path) as NSString).standardizingPath
     }

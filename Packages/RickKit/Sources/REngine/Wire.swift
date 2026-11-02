@@ -32,8 +32,10 @@ public struct RunOptions: Codable, Sendable, Equatable {
     public var agent: String?
     /// The folder an agent works in: absolute, and it must exist.
     public var cwd: String?
-    public init(surface: String, history: [Turn] = [], unattended: Bool = false, budget: TurnBudget? = nil, model: String? = nil, agent: String? = nil, cwd: String? = nil) {
-        self.surface = surface; self.history = history; self.unattended = unattended; self.budget = budget; self.model = model; self.agent = agent; self.cwd = cwd
+    /// With `agent`: the earlier task whose agent session this prompt continues. Its folder is used unless `cwd` is given.
+    public var session: TaskID?
+    public init(surface: String, history: [Turn] = [], unattended: Bool = false, budget: TurnBudget? = nil, model: String? = nil, agent: String? = nil, cwd: String? = nil, session: TaskID? = nil) {
+        self.surface = surface; self.history = history; self.unattended = unattended; self.budget = budget; self.model = model; self.agent = agent; self.cwd = cwd; self.session = session
     }
 }
 

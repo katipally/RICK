@@ -90,7 +90,7 @@ private let hangs: @Sendable (Scene) async -> Void = { scene in
 @MainActor private func cli(_ rig: Rig, _ args: [String], input: [String] = []) async -> (Int32, Capture) {
     let capture = Capture(input: input)
     let (interrupts, _) = AsyncStream<Void>.makeStream()
-    var env = CLIEnvironment(home: rig.home, out: { capture.write(out: $0) }, err: { capture.write(err: $0) }, readLine: { nil }, interactive: false, width: nil, color: false, surface: "cli:test",
+    var env = CLIEnvironment(home: rig.home, out: { capture.write(out: $0) }, err: { capture.write(err: $0) }, readLine: { capture.next() }, interactive: false, width: nil, color: false, surface: "cli:test",
                              launchApp: { false }, appRunning: { true }, interrupts: interrupts, socketPath: rig.path)
     env.launchWait = .seconds(2)
     return (await RickCLI.main(args, env: env), capture)
@@ -201,12 +201,12 @@ private func folder() -> String { FileManager.default.temporaryDirectory.path }
     await rig.stop()
 }
 
-@Test @MainActor func resumingAnAgentTaskIsRefusedInsteadOfRerunningItWithTheWrongBrain() async throws {
+@Test @MainActor func anAgentTaskThatNeverReportedASessionCannotBeResumedAndSaysWhy() async throws {
     let rig = try Rig(agents: .fake([.codex: ScriptedAdapter(script: { $0.updates.yield(.finished(.failed("boom"))) })]))
     _ = await cli(rig, ["run", "--agent", "codex", "--cwd", folder(), "x"])
     let id = try #require(try await rig.store.recent(limit: 5, excluding: nil).first?.id)
     let (code, io) = await cli(rig, ["resume", id])
-    #expect(code == 2 && io.err.contains("external agent"))
+    #expect(code == 2 && io.err.contains("never reported a session id"))
     await rig.stop()
 }
 
@@ -229,5 +229,71 @@ private func folder() -> String { FileManager.default.temporaryDirectory.path }
     #expect(message.contains("never does this") && !rig.approver.pending.contains { $0.request.summary.contains("sudo") })
     #expect(try await rig.engine.perform(.agentApproval(task: "t_nope", tool: "Bash", input: "{}", toolUseID: "x")) == .verdict(allowed: false, message: "Rick is not running an agent for task t_nope, so this was declined."))
     running.cancel()
+    await rig.stop()
+}
+
+// MARK: sessions
+
+private let startsThenCrashes: @Sendable (Scene) async -> Void = { scene in
+    scene.updates.yield(.session("s1"))
+    scene.updates.yield(.finished(.failed("Codex exited (status 2) before it finished.")))
+}
+
+private func taskID(_ rig: Rig) async throws -> String { try #require(try await rig.store.recent(limit: 1, excluding: nil).first?.id) }
+
+@Test @MainActor func resumingAnAgentTaskContinuesTheAgentsOwnSessionInItsFolderAndTellsItToCheckFirst() async throws {
+    let calls = OSAllocatedUnfairLock(initialState: 0)
+    let adapter = ScriptedAdapter(script: { scene in
+        if calls.withLock({ $0 += 1; return $0 }) == 1 { await startsThenCrashes(scene) } else { await finishes(scene) }
+    })
+    let rig = try Rig(agents: .fake([.codex: adapter]))
+    let (crashed, _) = await cli(rig, ["run", "--agent", "codex", "--cwd", folder(), "fix it"])
+    let id = try await taskID(rig)
+    let (code, io) = await cli(rig, ["resume", id])
+    let turn = try #require(adapter.sessions.last?.scene.turn)
+    let after = try await rig.store.task(id)
+    #expect(crashed == 1 && code == 0 && io.out == "All done\n" && adapter.sessions.count == 2)
+    #expect(turn.resume == "s1" && turn.cwd.path == folder() && turn.prompt.contains("check the current state") && turn.taskID == id)
+    #expect(after?.status == .completed && after?.attempts == 2)
+    await rig.stop()
+}
+
+@Test @MainActor func aSessionContinuesTheNamedTasksAgentSessionAndAnythingElseIsRefused() async throws {
+    let adapter = ScriptedAdapter(script: finishes)
+    let rig = try Rig(agents: .fake([.codex: adapter, .claude: ScriptedAdapter(.claude, script: finishes)]))
+    _ = await cli(rig, ["run", "--agent", "codex", "--cwd", folder(), "first"])
+    let id = try await taskID(rig)
+    let (code, io) = await cli(rig, ["run", "--agent", "codex", "--session", id, "second"])
+    #expect(code == 0 && io.out == "All done\n")
+    let turn = try #require(adapter.sessions.last?.scene.turn)
+    #expect(turn.resume == "s1" && turn.prompt == "second" && turn.cwd.path == folder())
+    let (wrong, wrongSaid) = await cli(rig, ["run", "--agent", "claude", "--session", id, "second"])
+    #expect(wrong == 2 && wrongSaid.err.contains("no Claude Code session"))
+    let (missing, _) = await cli(rig, ["run", "--agent", "codex", "--session", "t_nope", "second"])
+    #expect(missing != 0)
+    let (bare, _) = await cli(rig, ["run", "--session", id, "second"])
+    #expect(bare == 0 && adapter.sessions.count == 2)
+    await rig.stop()
+}
+
+@Test @MainActor func runningWithASessionAndNoAgentStartsFromThatTasksRequestAndAnswer() async throws {
+    let seen = OSAllocatedUnfairLock(initialState: [[NeutralMessage]]())
+    let rig = try Rig()
+    rig.script("first", say("Found 3 files."))
+    rig.script("second") { job, _, c in seen.withLock { $0.append(job.history) }; c.yield(.textSnapshot("ok")); c.yield(.stop(.endTurn)) }
+    _ = await cli(rig, ["run", "first"])
+    let id = try await taskID(rig)
+    let (code, _) = await cli(rig, ["run", "--session", id, "second"])
+    let history = try #require(seen.withLock { $0.first })
+    #expect(code == 0 && history.count == 2)
+    await rig.stop()
+}
+
+@Test @MainActor func chattingWithAnAgentContinuesItsSessionLineAfterLine() async throws {
+    let adapter = ScriptedAdapter(script: finishes)
+    let rig = try Rig(agents: .fake([.codex: adapter]))
+    let (code, _) = await cli(rig, ["chat", "--agent", "codex", "--cwd", folder()], input: ["one", "two"])
+    #expect(code == 0 && adapter.sessions.count == 2)
+    #expect(adapter.sessions[0].scene.turn.resume == nil && adapter.sessions[1].scene.turn.resume == "s1" && adapter.sessions[1].scene.turn.prompt == "two")
     await rig.stop()
 }

@@ -49,7 +49,7 @@ public actor AgentRun {
             for await update in live.updates {
                 idle = .zero
                 switch update {
-                case .session(let value): id = value
+                case .session(let value): id = value; await emit(.notice(text: "\(kind.title) session \(value)"))
                 case .text(let delta):
                     guard text.count < Self.maxText else { continue }
                     text += delta

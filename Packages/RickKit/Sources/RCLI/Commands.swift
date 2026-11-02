@@ -120,11 +120,18 @@ struct Commands {
     private func run(_ rest: [String]) async throws -> Exit {
         try refuseUnbuiltFlags()
         let goal = try await prompt(rest)
-        let budget = try args.budget(), model = try args.model(), agent = try args.agent(), folder = try args.folder()
+        let budget = try args.budget(), model = try args.model(), agent = try args.agent(), folder = try args.folder(), session = args.values["session"]
         let client = try await connect()
         defer { client.close() }
-        let record = try task(try await client.request(.run(goal: goal, options: RunOptions(surface: env.surface, unattended: args.flags.contains("unattended"), budget: budget, model: model, agent: agent, cwd: folder))))
+        let history = session != nil && agent == nil ? try await earlier(session!, on: client) : []
+        let record = try task(try await client.request(.run(goal: goal, options: RunOptions(surface: env.surface, history: history, unattended: args.flags.contains("unattended"), budget: budget, model: model, agent: agent, cwd: folder, session: agent == nil ? nil : session))))
         return await follow(record, on: client, since: 0)
+    }
+
+    /// Without `--agent`, `--session ID` carries that task's request and answer into the new one, as the lines of a chat are carried.
+    private func earlier(_ id: String, on client: EngineClient) async throws -> [Turn] {
+        let record = try task(try await client.request(.task(id: id)))
+        return [Turn(role: .user, text: record.goal)] + (record.report.isEmpty ? [] : [Turn(role: .assistant, text: record.report)])
     }
 
     private func resume(_ rest: [String]) async throws -> Exit {
@@ -141,12 +148,17 @@ struct Commands {
 
     private func chat() async throws -> Exit {
         try refuseUnbuiltFlags()
-        guard args.values["agent"] == nil, args.values["cwd"] == nil else {
-            throw Failure(exit: .usage, message: "rick chat cannot hand a conversation to Claude Code or Codex yet. Use: rick run --agent claude|codex \"prompt\"")
-        }
-        let budget = try args.budget(), model = try args.model()
+        let budget = try args.budget(), model = try args.model(), agent = try args.agent(), folder = try args.folder()
+        // An agent keeps its own conversation: each line continues the CLI session of the line before. Rick's own loop is sent the lines so far.
+        var session = args.values["session"]
         var history: [Turn] = []
         var launch = true
+        if agent == nil, let session {
+            let client = try await connect()
+            defer { client.close() }
+            history = try await earlier(session, on: client)
+            launch = false
+        }
         while !Task.isCancelled {
             if env.interactive { env.err("you> ") }
             guard let line = await env.readLine()?.trimmingCharacters(in: .whitespaces) else { break }
@@ -155,9 +167,10 @@ struct Commands {
             let client = try await connect(launch: launch)
             launch = false
             defer { client.close() }
-            let record = try task(try await client.request(.run(goal: line, options: RunOptions(surface: env.surface, history: history, unattended: args.flags.contains("unattended"), budget: budget, model: model))))
+            let record = try task(try await client.request(.run(goal: line, options: RunOptions(surface: env.surface, history: history, unattended: args.flags.contains("unattended"), budget: budget, model: model, agent: agent, cwd: folder, session: agent == nil ? nil : session))))
             let summary = await Follower(client: client, env: env, output: output == .stream ? .stream : .human, noWait: args.flags.contains("no-wait"), taskID: record.id).run(since: 0)
             if summary.exit == .engineDown || summary.exit == .interrupted || summary.exit == .needsApproval { return summary.exit }
+            if agent != nil { if summary.exit == .completed { session = record.id }; continue }
             history += [Turn(role: .user, text: line), Turn(role: .assistant, text: summary.text)]
             while history.reduce(0, { $0 + $1.text.count }) > 24_000, history.count > 2 { history.removeFirst(2) }
         }

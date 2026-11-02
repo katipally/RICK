@@ -175,6 +175,7 @@ public actor Engine: EngineBackend {
                 return argument
             }
             if let agent = options.agent { return try await launchAgent(agent, goal: text, options: options, surface: Self.surface(options.surface, via: channel)) }
+            guard options.session == nil else { throw EngineError(.usage, "--session continues an agent's own session, so it goes with --agent.") }
             guard let recorder = await TurnRecorder.begin(goal: text, origin: Self.surface(options.surface, via: channel), store: host.store) else { throw EngineError(.unavailable, "Rick could not create the task. Check free disk space.") }
             let history = options.history.suffix(40).map { $0.role == .user ? NeutralMessage.user($0.text) : .assistant($0.text) }
             return .task(try await launch(recorder, prompt: text, userWords: text, history: history, unattended: options.unattended, budget: options.budget, model: model))
@@ -380,9 +381,7 @@ public actor Engine: EngineBackend {
             throw EngineError(.usage, "Task \(id) is waiting and continues by itself. Cancel the wait with: rick waits cancel ID")
         }
         let events = (try? await host.store.events(of: id, limit: 1000).events) ?? []
-        if events.contains(where: { if case .notice(let text) = $0.event { text.hasPrefix(Self.agentNotice) } else { false } }) {
-            throw EngineError(.unsupported, "Task \(id) ran in an external agent, and resuming one is not built yet. Start it again with: rick run --agent")
-        }
+        if let trail = Self.agentTrail(in: events) { return try await resumeAgent(record, trail, unattended: unattended) }
         var prompt = await Self.resumePrompt(record, events: events)
         if let afterWait { prompt += "\n" + afterWait + (record.report.isEmpty ? "" : "\nWhat you had said before waiting: " + record.report) }
         let routine = record.origin == Routine.origin
@@ -426,25 +425,69 @@ public actor Engine: EngineBackend {
         return record
     }
 
+    /// What a finished agent task left in its notices: who ran, the CLI's own session id, and the folder it worked in.
+    struct AgentTrail { var kind: AgentKind, session: String?, folder: String? }
+
+    private static let folderNotice = "Agent folder: "
+
+    static func agentTrail(in events: [EventEnvelope]) -> AgentTrail? {
+        var trail: AgentTrail?
+        for case .notice(let text) in events.map(\.event) {
+            if text.hasPrefix(agentNotice), let kind = AgentKind.allCases.first(where: { $0.title == text.dropFirst(agentNotice.count) }) { trail = AgentTrail(kind: kind, session: trail?.kind == kind ? trail?.session : nil, folder: trail?.folder) }
+            else if let kind = trail?.kind, text.hasPrefix(kind.title + " session ") { trail?.session = String(text.dropFirst(kind.title.count + 9)) }
+            else if text.hasPrefix(folderNotice) { trail?.folder = String(text.dropFirst(folderNotice.count)) }
+        }
+        return trail
+    }
+
+    private func existingFolder(_ path: String?) throws -> String {
+        var isFolder: ObjCBool = false
+        guard let path, path.hasPrefix("/"), FileManager.default.fileExists(atPath: path, isDirectory: &isFolder), isFolder.boolValue else { throw EngineError(.usage, "--cwd must be an existing folder, as an absolute path.") }
+        return path
+    }
+
     /// The CLI is the whole loop: Rick records its stream, asks its approvals, audits its actions and ends the task honestly.
     /// A task that Rick quit under ends `interrupted`, never queued, because a rerun would start a second agent beside work that may have half happened.
+    /// With `options.session` the prompt continues that task's CLI session, in the folder it used unless `--cwd` names another.
     private func launchAgent(_ name: String, goal: String, options: RunOptions, surface: String) async throws -> Payload {
         guard let kind = AgentKind(rawValue: name) else { throw EngineError(.usage, "--agent takes claude or codex.") }
         guard let adapter = host.agents.adapters[kind] else { throw EngineError(.unsupported, "\(kind.title) is not available in this build.") }
-        var isFolder: ObjCBool = false
-        guard let folder = options.cwd, folder.hasPrefix("/"), FileManager.default.fileExists(atPath: folder, isDirectory: &isFolder), isFolder.boolValue else { throw EngineError(.usage, "--cwd must be an existing folder, as an absolute path.") }
+        var prior: AgentTrail?
+        if let earlier = options.session {
+            guard let record = try await host.store.task(earlier) else { throw EngineError(.notFound, "No task \(earlier).") }
+            guard record.status != .running else { throw EngineError(.usage, "Task \(earlier) is still running.") }
+            let found = Self.agentTrail(in: (try? await host.store.events(of: earlier, limit: 1000).events) ?? [])
+            guard let found, found.kind == kind, found.session != nil else { throw EngineError(.usage, "Task \(earlier) has no \(kind.title) session to continue.") }
+            prior = found
+        }
+        let folder = try existingFolder(options.cwd ?? prior?.folder)
         guard let recorder = await TurnRecorder.begin(goal: goal, origin: surface, store: host.store) else { throw EngineError(.unavailable, "Rick could not create the task. Check free disk space.") }
+        guard let record = try await host.store.task(recorder.taskID) else { throw EngineError(.internalError, "The task disappeared.") }
+        return .task(await runAgent(kind, adapter, recorder, record, prompt: goal, folder: folder, resume: prior?.session, unattended: options.unattended, limit: options.budget.map(\.wallClock)))
+    }
+
+    /// `rick resume` on an agent task continues the CLI's own session and tells it to check what already happened. Only a person asks for this; Rick never reruns an agent task by itself.
+    private func resumeAgent(_ record: TaskRecord, _ trail: AgentTrail, unattended: Bool) async throws -> TaskRecord {
+        guard let adapter = host.agents.adapters[trail.kind] else { throw EngineError(.unsupported, "\(trail.kind.title) is not available in this build.") }
+        guard let session = trail.session else { throw EngineError(.usage, "\(trail.kind.title) never reported a session id for task \(record.id), so it cannot be resumed. Start it again with: rick run --agent \(trail.kind.rawValue)") }
+        let folder = try existingFolder(trail.folder)
+        let resumed: TaskRecord
+        do { resumed = try await journal.start(goal: "", resuming: record.id) } catch { throw EngineError(.usage, error.localizedDescription) }
+        return await runAgent(trail.kind, adapter, TurnRecorder.attach(to: record.id, store: host.store), resumed, prompt: "Continue where you stopped. Some steps may already have run: check the current state before repeating anything that changes something.",
+                              folder: folder, resume: session, unattended: unattended, limit: nil)
+    }
+
+    private func runAgent(_ kind: AgentKind, _ adapter: any AgentAdapter, _ recorder: TurnRecorder, _ record: TaskRecord, prompt: String, folder: String, resume: String?, unattended: Bool, limit: Duration?) async -> TaskRecord {
         let id = recorder.taskID, store = host.store
-        guard let record = try await store.task(id) else { throw EngineError(.internalError, "The task disappeared.") }
-        _ = try? await store.update(id) { _ in [.notice(text: Self.agentNotice + kind.title), .notice(text: kind.ownRules)] }
-        let denier = options.unattended ? denyApprovals(of: id, since: record.lastSeq) : nil
-        if options.unattended { await host.approver.setUnattended(id, true) }
-        let run = AgentRun(adapter: adapter, taskID: id, approver: host.approver, audit: host.audit, limit: options.budget.map(\.wallClock) ?? .seconds(7200)) { event in
+        _ = try? await store.update(id) { _ in [.notice(text: Self.agentNotice + kind.title), .notice(text: kind.ownRules), .notice(text: Self.folderNotice + folder)] }
+        let denier = unattended ? denyApprovals(of: id, since: record.lastSeq) : nil
+        if unattended { await host.approver.setUnattended(id, true) }
+        let run = AgentRun(adapter: adapter, taskID: id, approver: host.approver, audit: host.audit, limit: limit ?? .seconds(7200)) { event in
             if case .notice = event { _ = try? await store.update(id) { _ in [event] } } else { await recorder.record(event) }
         }
         agentRuns[id] = run
         runs[id] = Task { [self] in
-            let outcome = await run.run(prompt: goal, cwd: URL(fileURLWithPath: folder, isDirectory: true))
+            let outcome = await run.run(prompt: prompt, cwd: URL(fileURLWithPath: folder, isDirectory: true), resume: resume)
             denier?.cancel()
             await host.approver.setUnattended(id, false)
             var end = outcome.end
@@ -452,12 +495,11 @@ public actor Engine: EngineBackend {
                 end = .interrupted
                 _ = try? await store.update(id) { _ in [.notice(text: "Rick quit while \(kind.title) was working. It was stopped, and this task will not run again by itself.")] }
             }
-            if let session = outcome.session { _ = try? await store.update(id) { _ in [.notice(text: "\(kind.title) session \(session)")] } }
             await recorder.finish(end)
             agentRuns[id] = nil
             finished(id)
         }
-        return .task(record)
+        return record
     }
 
     /// A routine run is an unattended task with origin `routine`. Its stored prompt follows a fixed notice and is never the user's words in the turn,
