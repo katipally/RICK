@@ -3,7 +3,7 @@ import RAgents
 import RChat
 import RStore
 
-/// A command line split into words and flags. Only the flags below exist, and there is no flag that skips an approval.
+/// A command line split into words and flags. Only the flags below exist, and there is no flag that skips one of Rick's approvals.
 struct Args {
     static let switches: Set<String> = ["json", "stream-json", "no-wait", "unattended", "last", "allow", "deny", "follow", "help", "no-launch", "approve-only"]
     static let valued: Set<String> = ["since", "limit", "budget", "model", "agent", "cwd", "every", "at", "days", "zone", "once", "missed", "watch", "for", "key", "key-id", "team-id", "bundle-id"]

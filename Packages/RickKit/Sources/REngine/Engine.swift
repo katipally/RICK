@@ -346,7 +346,7 @@ public actor Engine: EngineBackend {
         guard let recorder = await TurnRecorder.begin(goal: goal, origin: surface, store: host.store) else { throw EngineError(.unavailable, "Rick could not create the task. Check free disk space.") }
         let id = recorder.taskID, store = host.store
         guard let record = try await store.task(id) else { throw EngineError(.internalError, "The task disappeared.") }
-        _ = try? await store.update(id) { _ in [.notice(text: Self.agentNotice + kind.title)] }
+        _ = try? await store.update(id) { _ in [.notice(text: Self.agentNotice + kind.title), .notice(text: kind.ownRules)] }
         let denier = options.unattended ? denyApprovals(of: id, since: record.lastSeq) : nil
         if options.unattended { await host.approver.setUnattended(id, true) }
         let run = AgentRun(adapter: adapter, taskID: id, approver: host.approver, audit: host.audit, limit: options.budget.map(\.wallClock) ?? .seconds(7200)) { event in

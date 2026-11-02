@@ -28,7 +28,9 @@ rick: the command line for Rick. Rick.app runs the work; this talks to it.
   rick run "prompt" | -              one task; prompt from the argument or stdin
   rick run --agent claude|codex "prompt"
                                      hand the task to Claude Code or Codex in --cwd FOLDER (default: here)
-                                     Its approvals come to you like any other. Rick never lets it skip them.
+                                     The approvals it asks Rick for come to you like any other. Its own allow rules (~/.claude/settings.json,
+                                     ~/.codex/rules) still apply and run without asking; Rick shows those steps as agent-policy.
+                                     Codex also edits files in its working folder without asking (workspace-write sandbox).
   rick agents                        whether Claude Code and Codex are installed and logged in
   rick resume [ID | --last]          continue a task
   rick sessions [list|show ID]       tasks from every surface

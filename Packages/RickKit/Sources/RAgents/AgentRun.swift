@@ -4,6 +4,7 @@ import RHome
 
 /// One agent task from launch to its last update: maps the CLI's stream to Rick's events, routes every ask through the approver (first answer wins,
 /// no answer denies), writes what the agent did to the audit log, and ends honestly when the agent hangs, crashes, floods, or Rick stops it.
+/// Only asks the agent sends reach the approver. The agent's own allow rules answer before that, so a step they allow runs unasked; it is shown as a notice and audited as `agent-policy`.
 public actor AgentRun {
     public struct Outcome: Sendable, Equatable {
         public var end: ReplyEnd
@@ -129,6 +130,7 @@ public actor AgentRun {
         await emit(.toolFinished(name: name, id: key, status: ok ? .done : .failed, result: result, ms: ms))
         if let authorization = granted.removeValue(forKey: key) { await approver.finish(authorization, error: ok ? nil : result, undo: "none"); return }
         guard let audit, let step else { return }
+        if step.risk != .read { await emit(.notice(text: "Allowed by \(kind.title)'s own rules, Rick was not asked: \(step.name) \(step.argument.prefix { !$0.isNewline }.prefix(160))")) }
         let shown = Redaction.redact("\(step.name) \(step.argument)")
         let entry = AuditEntry(at: .now, phase: .decided, taskID: taskID, caller: "external:\(kind.rawValue)", tool: kind.rawValue, action: step.name, risk: step.risk,
                                summary: String(shown.prefix { !$0.isNewline }.prefix(200)), argsDigest: Redaction.digest("\(kind.rawValue)\n\(shown)"), decision: .allowed, decidedBy: "agent-policy",

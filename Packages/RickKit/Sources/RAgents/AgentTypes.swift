@@ -6,6 +6,15 @@ public enum AgentKind: String, CaseIterable, Codable, Sendable {
 
     public var title: String { self == .claude ? "Claude Code" : "Codex" }
     public var loginCommand: String { self == .claude ? "claude auth login" : "codex login" }
+
+    /// What Rick cannot switch off in this CLI, said at the start of every run. Neither CLI offers a supported way to leave out the owner's own allow rules
+    /// and keep the stored login, so those rules run before Rick's approver is asked.
+    public var ownRules: String {
+        switch self {
+        case .claude: "Claude Code's own allow rules (~/.claude/settings.json) still apply: what they allow, and its reads, run without asking Rick. Rick lists those steps as allowed by agent-policy."
+        case .codex: "Codex's own rules (~/.codex/rules) still apply: what they allow runs without asking Rick, and Codex edits files in its working folder under its workspace-write sandbox without asking. Rick lists those steps as allowed by agent-policy."
+        }
+    }
 }
 
 public struct AgentProbe: Sendable, Equatable {

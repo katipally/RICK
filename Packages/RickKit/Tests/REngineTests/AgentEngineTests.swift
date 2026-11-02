@@ -106,6 +106,8 @@ private func folder() -> String { FileManager.default.temporaryDirectory.path }
     let (code, io) = await cli(rig, ["run", "--agent", "codex", "--cwd", folder(), "fix the bug"])
     #expect(code == 0 && io.out == "All done\n")
     #expect(io.err.contains("> shell ls") && io.err.contains("shell done"))
+    #expect(io.err.contains("Codex's own rules (~/.codex/rules) still apply") && io.err.contains("workspace-write"))
+    #expect(io.err.contains("Allowed by Codex's own rules, Rick was not asked: shell ls"))
     #expect(adapter.sessions.first?.scene.turn.prompt == "fix the bug" && adapter.sessions.first?.scene.turn.cwd.path == folder())
     let tasks = try await rig.store.recent(limit: 5, excluding: nil)
     let id = try #require(tasks.first?.id)
