@@ -10,8 +10,9 @@ public enum SpokenAnswer: Equatable, Sendable {
     private static let denying: Set<String> = ["deny", "no", "stop", "cancel"]
 
     public init(heard: String) {
-        let words = heard.lowercased().split { !$0.isLetter && $0 != "'" }.map(String.init)
-        self = words.count == 1 ? (Self.approving.contains(words[0]) ? .confirm : Self.denying.contains(words[0]) ? .deny : .unclear) : .unclear
+        var said = heard.lowercased().trimmingCharacters(in: .whitespacesAndNewlines)
+        while let last = said.last, last.isPunctuation || last.isWhitespace { said.removeLast() }
+        self = Self.approving.contains(said) ? .confirm : Self.denying.contains(said) ? .deny : .unclear
     }
 }
 
@@ -56,9 +57,15 @@ public enum SpokenText {
         return (String(head.lastIndex(where: \.isWhitespace).map { head[..<$0] } ?? head).trimmingCharacters(in: .whitespaces), true)
     }
 
-    /// What Rick says before it listens for a yes. Says what will happen and how to answer; it never says a secret or a full path.
+    /// What Rick says before it listens for a yes: every line of the card up to its first blank line, so the command, recipient or destination is heard,
+    /// not only the title. Text after the blank line (a mail body, file contents) stays on screen. Code over several lines is never read, so it cannot be approved by voice.
+    /// It never says a secret or a full path.
     public static func readBack(_ request: ApprovalRequest, key: String, limit: Int = 240) -> Line {
-        let spoken = speakable(request.headline.trimmingCharacters(in: .whitespaces))
+        let lines = (request.summary.components(separatedBy: "\n\n").first ?? "").split(whereSeparator: \.isNewline).map { $0.trimmingCharacters(in: .whitespaces) }.filter { !$0.isEmpty }
+        let parts = lines.map(speakable)
+        let verbatim = lines.first?.hasSuffix(":") == true && lines.count > 2
+        let spoken = Line(text: parts.reduce("") { $0.isEmpty ? $1.text : $0 + ($0.hasSuffix(":") ? " " : ". ") + $1.text },
+                          complete: parts.allSatisfy(\.complete) && !verbatim && lines.last?.hasSuffix("…") != true)
         let clipped = clip(spoken.text, to: limit)
         let body = clipped.text.trimmingCharacters(in: CharacterSet(charactersIn: ".:; "))
         guard spoken.complete, !clipped.cut else {

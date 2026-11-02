@@ -114,6 +114,14 @@ struct ApproverPolicyTests {
         #expect(!stored.contains("abcdefghijklmnop"))
     }
 
+    @Test func theAuditKeepsEverythingTheUserWasShownNotTheFirstLine() async throws {
+        let audit = AuditStore(database: try .inMemory())
+        let approver = Approver(settings: try settings(), presenter: AnsweringPresenter(.allowOnce), audit: audit)
+        try await approver.authorize(request(.system, tool: "shell", action: "run", summary: "Run in /tmp:\nrm -rf build\ntoken=hunter2hunter2hunter2hunter2hunter2\nmake deploy-prod"))
+        let stored = try #require(try await audit.recent().first?.entry.summary)
+        #expect(stored.contains("rm -rf build") && stored.contains("make deploy-prod") && !stored.contains("hunter2hunter2"))
+    }
+
     @Test func requestsAndAnswersAreOnTheTaskStreamWithTheirRisk() async throws {
         let tasks = TaskStore(database: try .inMemory())
         let record = try await tasks.create(TaskRecord(goal: "Send it"), events: [.taskCreated(goal: "Send it", origin: "test")])

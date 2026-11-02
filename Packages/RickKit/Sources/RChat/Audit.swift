@@ -21,7 +21,7 @@ public struct AuditEntry: Codable, Sendable, Equatable {
     public var tool: String
     public var action: String
     public var risk: Risk
-    /// The first line of what the user was shown, redacted and clipped.
+    /// All of what the user was shown, with credential lines redacted.
     public var summary: String
     /// SHA-256 of the redacted request, so two identical requests match without the text being kept.
     public var argsDigest: String

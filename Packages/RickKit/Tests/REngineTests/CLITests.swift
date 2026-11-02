@@ -86,6 +86,27 @@ final class Capture: Sendable {
     await rig.stop()
 }
 
+private let shellAsk: Script = { job, approver, c in
+    _ = try? await approver.authorize(ApprovalRequest(tool: "shell", action: "run", summary: "Run in /tmp:\nrm -rf build\nmake deploy-prod", risk: .system, taskID: job.taskID, caller: "cli"))
+    c.yield(.textSnapshot("done")); c.yield(.stop(.endTurn))
+}
+
+@Test @MainActor func anApprovalCardIsPrintedInFullAndWrappedToTheTerminalNeverCut() async throws {
+    let rig = try Rig()
+    rig.script("shell", shellAsk)
+    let (code, io) = await rick(rig, ["run", "shell it", "--no-wait"])
+    #expect(code == 5 && io.err.contains("rm -rf build\nmake deploy-prod"))
+    await rig.stop()
+    let narrow = try Rig()
+    narrow.script("shell", shellAsk)
+    let (_, wrapped) = await rick(narrow, ["run", "shell it"], input: ["n"], interactive: true, width: 12)
+    #expect(wrapped.err.contains("rm -rf build\nmake\ndeploy-prod"))
+    #expect(Layout.wrap("aaaaaaaaaaaaaaaaaaaa", width: 8).split(separator: "\n").map(String.init) == ["aaaaaaaa", "aaaaaaaa", "aaaa"])
+    #expect(Layout.wrap("one two three four", width: 9) == "one two\nthree\nfour")
+    #expect(Layout.wrap("anything at all", width: nil) == "anything at all")
+    await narrow.stop()
+}
+
 @Test @MainActor func aTerminalApprovalAnswersFromTheCLIAndNoAnswersDeny() async throws {
     let rig = try Rig()
     rig.script("move", moveFile)

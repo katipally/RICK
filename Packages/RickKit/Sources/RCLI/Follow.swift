@@ -49,7 +49,7 @@ struct Follower {
                     case .approvalRequested(let id, let tool, _, let text, let risk, _):
                         summary.approvals.append(id)
                         if noWait {
-                            note("Approval needed \(id): \(tool)\n\(String(text.prefix { !$0.isNewline }))\nexit 5 (needs approval, not waiting). Answer with: rick approve \(id) --allow")
+                            note("Approval needed \(id): \(tool)\n\(Layout.wrap(text, width: env.width))\nexit 5 (needs approval, not waiting). Answer with: rick approve \(id)")
                             summary.exit = .needsApproval; summary.status = .needsApproval
                             return summary
                         }
@@ -116,8 +116,8 @@ struct Follower {
     private func note(_ text: String) { if output == .human { env.err(text + "\n") } }
 
     private func ask(_ id: String, _ text: String, _ risk: Risk) async {
-        env.err("Approval needed \(id)\n\(Layout.paint(String(text.prefix { !$0.isNewline }), "1", env.color))\nrisk: \(risk.rawValue). The Notch and other surfaces can answer too; first answer wins.\n")
-        guard env.interactive else { env.err("Waiting for an answer. Use: rick approve \(id) --allow or --deny\n"); return }
+        env.err("Approval needed \(id)\n\(Layout.paint(Layout.wrap(text, width: env.width), "1", env.color))\nrisk: \(risk.rawValue). The Notch and other surfaces can answer too; first answer wins.\n")
+        guard env.interactive else { env.err("Waiting for an answer. Use: rick approve \(id)\n"); return }
         env.err("Allow? [y/n] ")
         guard let answer = await env.readLine() else { return }
         let decision: ApprovalDecision = ["y", "yes"].contains(answer.trimmingCharacters(in: .whitespaces).lowercased()) ? .allowOnce : .deny

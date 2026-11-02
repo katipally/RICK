@@ -135,5 +135,19 @@ enum Layout {
         }.joined(separator: "\n") + "\n"
     }
 
+    /// Breaks each line at `width`, at a space when there is one, so nothing is cut off. Without a width the text is returned as it is.
+    static func wrap(_ text: String, width: Int?) -> String {
+        guard let width, width >= 8 else { return text }
+        return text.split(separator: "\n", omittingEmptySubsequences: false).map { line in
+            var rows: [Substring] = [], rest = Substring(line)
+            while rest.count > width {
+                let head = rest.prefix(width)
+                let cut = head.lastIndex(of: " ").map { head.distance(from: head.startIndex, to: $0) }.flatMap { $0 > 0 ? $0 : nil } ?? width
+                rows.append(rest.prefix(cut)); rest = rest.dropFirst(cut).drop { $0 == " " }
+            }
+            return (rows + [rest]).joined(separator: "\n")
+        }.joined(separator: "\n")
+    }
+
     static func paint(_ text: String, _ code: String, _ on: Bool) -> String { on ? "\u{1B}[\(code)m\(text)\u{1B}[0m" : text }
 }

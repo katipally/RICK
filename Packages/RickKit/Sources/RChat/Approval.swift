@@ -161,7 +161,7 @@ public final class Approver {
     private static func row(_ request: ApprovalRequest, _ decision: AuditEntry.Decision, by surface: Surface) -> AuditEntry {
         let shown = Redaction.redact(request.summary)
         return AuditEntry(at: .now, phase: .decided, taskID: request.taskID, caller: request.caller, tool: request.tool, action: request.action, risk: request.risk,
-                          summary: String(shown.prefix { !$0.isNewline }.prefix(200)), argsDigest: Redaction.digest("\(request.tool)\n\(request.action)\n" + shown),
+                          summary: shown, argsDigest: Redaction.digest("\(request.tool)\n\(request.action)\n" + shown),
                           decision: decision, decidedBy: surface.rawValue, result: nil, outward: request.risk.isOutward, ref: nil, undo: nil)
     }
 
