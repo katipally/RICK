@@ -186,19 +186,28 @@ struct Commands {
         return .completed
     }
 
+    /// Shows the card, then needs a person: at a terminal, a typed y after a short wait. A script can only deny, unless the person turned on
+    /// Allow scripts to answer approvals in Settings, which the engine checks.
     private func approve(_ rest: [String]) async throws -> Exit {
-        guard args.flags.contains("allow") != args.flags.contains("deny") else { throw Failure(exit: .usage, message: "Say which: rick approve [ID] --allow or --deny.") }
+        let allow = args.flags.contains("allow"), deny = args.flags.contains("deny")
+        guard !(allow && deny), allow || deny || env.terminal else { throw Failure(exit: .usage, message: "Say which: rick approve [ID] --allow or --deny.") }
         let client = try await connect()
         defer { client.close() }
-        var id = rest.first
-        if id == nil {
-            guard case .approvals(let pending) = try await client.request(.approvals), pending.count == 1 else { throw Failure(exit: .usage, message: "Name the approval: rick approvals lists them.") }
-            id = pending[0].id
+        guard case .approvals(let pending) = try await client.request(.approvals) else { return .failed }
+        let named = rest.first
+        let card: PendingInfo? = named.map { id in pending.first { $0.id == id } } ?? (pending.count == 1 ? pending[0] : nil)
+        guard let id = named ?? card?.id else { throw Failure(exit: .usage, message: "Name the approval: rick approvals lists them.") }
+        if let card { env.err("Approval \(card.id): \(card.tool) \(card.action), risk \(card.risk.rawValue)\n\(Layout.paint(Layout.wrap(card.summary, width: env.width), "1", env.color))\n") }
+        var decision: ApprovalDecision = deny ? .deny : .allowOnce
+        if !deny, env.terminal {
+            try await Task.sleep(for: env.armingDelay)
+            env.err("Type y to allow: ")
+            let typed = await env.readLine()?.trimmingCharacters(in: .whitespaces).lowercased()
+            if !["y", "yes"].contains(typed ?? "") { decision = .deny }
         }
-        let decision: ApprovalDecision = args.flags.contains("allow") ? .allowOnce : .deny
-        guard case .answered(let accepted) = try await client.request(.approve(id: id!, decision: decision, surface: env.surface)) else { return .failed }
-        if accepted { env.out("\(args.flags.contains("allow") ? "allowed" : "denied") \(id!)\n"); return .completed }
-        throw Failure(exit: .failed, message: "stale: \(id!) was already answered or expired.")
+        guard case .answered(let accepted) = try await client.request(.approve(id: id, decision: decision, surface: env.surface, human: env.terminal)) else { return .failed }
+        if accepted { env.out("\(decision == .deny ? "denied" : "allowed") \(id)\n"); return .completed }
+        throw Failure(exit: .failed, message: "stale: \(id) was already answered or expired.")
     }
 
     // MARK: tools, skills, audit, undo
@@ -334,9 +343,11 @@ struct Commands {
             else if all.isEmpty { env.out("No routines. Add one: rick routines add \"Morning calendar\" \"Read my calendar and tell me what is on\" --at 08:00 --days weekdays\n") }
             else { env.out(Layout.table(["ID", "NAME", "WHEN", "NEXT", "LAST"], all.map { [$0.id, $0.name, Self.when($0), Self.next($0), Self.last($0)] }, width: env.width)) }
         case ("add", _):
+            if env.interactive { env.err("A card with the whole routine is waiting for you in Rick. Allow it there, or with: rick approve\n") }
             guard case .routine(let routine) = try await client.request(.routineAdd(draft!)) else { return .failed }
             if output != .human { try print(routine) } else { env.out("added \(routine.id): \(Self.when(routine)), next \(Self.next(routine))\n") }
         case ("on", let id?), ("off", let id?):
+            if rest[0] == "on", env.interactive { env.err("A card with the routine is waiting for you in Rick. Allow it there, or with: rick approve\n") }
             _ = try await client.request(.routineSet(id: id, enabled: rest[0] == "on"))
             env.out("\(id) \(rest[0])\n")
         case ("rm", let id?):

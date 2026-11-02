@@ -17,6 +17,10 @@ public struct CLIEnvironment: Sendable {
     public var readLine: @Sendable () async -> String?
     /// Stdin is a person at a terminal, so approvals can be asked there.
     public var interactive: Bool
+    /// Stdin and stdout are both a terminal, so a person is reading what is printed and typing the answers.
+    public var terminal: Bool
+    /// How long `rick approve` waits before it takes a typed y, so a key already being pressed cannot answer.
+    public var armingDelay: Duration = .seconds(2)
     /// Columns of the terminal, or nil when output is piped.
     public var width: Int?
     public var color: Bool
@@ -34,7 +38,8 @@ public struct CLIEnvironment: Sendable {
 
     public init(home: RickHome, out: @escaping @Sendable (String) -> Void, err: @escaping @Sendable (String) -> Void, readLine: @escaping @Sendable () async -> String?,
                 interactive: Bool, width: Int?, color: Bool, surface: String, launchApp: @escaping @Sendable () async -> Bool, appRunning: @escaping @Sendable () -> Bool,
-                interrupts: AsyncStream<Void>, socketPath: String? = nil, variables: [String: String] = [:]) {
+                interrupts: AsyncStream<Void>, socketPath: String? = nil, variables: [String: String] = [:], terminal: Bool? = nil) {
+        self.terminal = terminal ?? interactive
         self.home = home; self.out = out; self.err = err; self.readLine = readLine; self.interactive = interactive; self.width = width; self.color = color
         self.surface = surface; self.launchApp = launchApp; self.appRunning = appRunning; self.interrupts = interrupts; self.socketPath = socketPath; self.variables = variables
     }
@@ -56,7 +61,7 @@ public struct CLIEnvironment: Sendable {
             surface: terminal.map { "cli:" + $0 } ?? "cli",
             launchApp: { await Self.openApp() },
             appRunning: { !Self.pids().isEmpty },
-            interrupts: Self.sigint(), variables: environment)
+            interrupts: Self.sigint(), variables: environment, terminal: isatty(0) == 1 && isatty(1) == 1)
     }
 
     enum StdinLine: Equatable { case line(String), end, tooLong }

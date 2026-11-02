@@ -150,7 +150,9 @@ public struct FilesTool: Tool {
 
     private func approval(_ a: FilesArguments) throws -> ToolGate.Ask? {
         switch a.action {
-        case .search, .list, .read, .reveal: return nil
+        case .search, .list, .read, .reveal:
+            guard gate.askReads, !paths.inWorkspace((try? paths.resolve(a.path ?? "~")) ?? paths.home) else { return nil }
+            return Ask("Read files outside your workspace: \(a.action.rawValue) \(a.path ?? a.query ?? "your home folder")", .read)
         case .write:
             let url = try paths.resolve(a.path)
             try paths.checkChangeable(url)

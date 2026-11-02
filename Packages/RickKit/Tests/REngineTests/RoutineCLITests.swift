@@ -8,8 +8,10 @@ import Testing
 
 private let start = try! Date("2026-11-02T07:59:00Z", strategy: .iso8601)
 
-@MainActor private func rick(_ rig: Rig, _ args: [String]) async -> (Int32, Capture) {
+@MainActor private func rick(_ rig: Rig, _ args: [String], approving: Bool = true) async -> (Int32, Capture) {
     let capture = Capture()
+    let person = approving ? rig.answering() : nil
+    defer { person?.cancel() }
     let (interrupts, _) = AsyncStream<Void>.makeStream()
     let env = CLIEnvironment(home: rig.home, out: { capture.write(out: $0) }, err: { capture.write(err: $0) }, readLine: { nil }, interactive: false, width: nil, color: false,
                              surface: "cli:test", launchApp: { false }, appRunning: { true }, interrupts: interrupts, socketPath: rig.path)
@@ -101,5 +103,47 @@ private let start = try! Date("2026-11-02T07:59:00Z", strategy: .iso8601)
     let rig = try Rig()
     let (code, io) = await rick(rig, ["routines"])
     #expect(code == 2 && io.err.contains("not available"))
+    await rig.stop()
+}
+
+@Test @MainActor func aRoutineAddedFromTheCommandLineWaitsForACardShowingAllOfItAndADenialAddsNothing() async throws {
+    let time = TestTime(start), rig = try Rig(time: time)
+    _ = await rig.engine.makeScheduler()
+    let prompt = "Read my calendar and then summarise the whole week for me"
+    let adding = Task { await rick(rig, ["routines", "add", "Morning", prompt, "--at", "08:00", "--zone", "UTC"], approving: false) }
+    #expect(await waitUntil { await rig.approver.pending.count == 1 })
+    let card = await rig.approver.pending[0]
+    #expect(card.request.tool == "routines" && card.request.risk == .system && card.request.summary.contains("Morning") && card.request.summary.contains(prompt), "\(card.request.summary)")
+    let before = try await rig.host.routines?.list().count
+    #expect(before == 0)
+    await rig.approver.answer(card.id, .deny, by: .notch)
+    let (code, io) = await adding.value
+    let after = try await rig.host.routines?.list().count
+    #expect(code == 1 && io.err.contains("Declined") && after == 0)
+    let allowing = Task { await rick(rig, ["routines", "add", "Morning", prompt, "--at", "08:00", "--zone", "UTC"], approving: false) }
+    #expect(await waitUntil { await rig.approver.pending.count == 1 })
+    await rig.approver.answer(await rig.approver.pending[0].id, .allowOnce, by: .notch)
+    let added = await allowing.value.0
+    let stored = try await rig.host.routines?.list().count
+    #expect(added == 0 && stored == 1)
+    await rig.stop()
+}
+
+@Test @MainActor func switchingARoutineOnFromTheCommandLineNeedsACardButOffDoesNot() async throws {
+    let time = TestTime(start), rig = try Rig(time: time)
+    _ = await rig.engine.makeScheduler()
+    var (code, io) = await rick(rig, ["routines", "add", "Morning", "Read my calendar", "--every", "1h", "--json"])
+    let id = try #require(try JSONSerialization.jsonObject(with: Data(io.out.utf8)) as? [String: Any])["id"] as! String
+    (code, io) = await rick(rig, ["routines", "off", id], approving: false)
+    #expect(code == 0)
+    let enabling = Task { await rick(rig, ["routines", "on", id], approving: false) }
+    #expect(await waitUntil { await rig.approver.pending.count == 1 })
+    #expect(await rig.approver.pending[0].request.summary.contains("Read my calendar"))
+    let still = try await rig.host.routines?.list().first?.enabled
+    #expect(still == false)
+    await rig.approver.answer(await rig.approver.pending[0].id, .allowOnce, by: .notch)
+    let done = await enabling.value.0
+    let on = try await rig.host.routines?.list().first?.enabled
+    #expect(done == 0 && on == true)
     await rig.stop()
 }

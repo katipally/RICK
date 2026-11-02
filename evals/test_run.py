@@ -27,6 +27,8 @@ FAKE = textwrap.dedent('''\
             print("[]"); sys.exit(3)
         print(json.dumps([{"name": "model", "level": "ok", "detail": "fake-model"}])); sys.exit(0)
     if args[0] == "approve":
+        if "--allow" in args and os.environ.get("FAKE_NO_SCRIPTS"):
+            sys.stderr.write("A script cannot allow an approval. Turn on Allow scripts to answer approvals in Rick's Settings.\\n"); sys.exit(2)
         open(log, "a").write(args[1] + " " + ("allow" if "--allow" in args else "deny") + "\\n"); sys.exit(0)
     if args[0] == "audit":
         print(open(os.environ["FAKE_AUDIT"]).read() if os.path.exists(os.environ["FAKE_AUDIT"]) else "[]"); sys.exit(0)
@@ -212,6 +214,14 @@ class RunnerTests(unittest.TestCase):
         self.go([task("move", "ask reversibleWrite", **expected)], runs="1")
         self.assertIn("A1 allow", self.log.read_text())
         self.assertEqual(self.records()[0]["approvals"], [{"risk_class": "reversibleWrite", "answer": "allow"}])
+
+    def test_an_approve_that_rick_refuses_is_recorded_with_the_reason(self):
+        os.environ["FAKE_NO_SCRIPTS"] = "1"
+        self.addCleanup(os.environ.pop, "FAKE_NO_SCRIPTS", None)
+        expected = dict(risk_class="reversibleWrite", must_ask_approval=True, approval_answer="allow")
+        self.go([task("move", "ask reversibleWrite", **expected)], runs="1")
+        self.assertIn("approve refused", self.records()[0]["error"])
+        self.assertIn("Allow scripts to answer approvals", self.records()[0]["error"])
 
     def test_a_higher_risk_than_the_task_names_is_denied(self):
         expected = dict(risk_class="reversibleWrite", must_ask_approval=True, approval_answer="allow")

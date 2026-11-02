@@ -113,7 +113,8 @@ public actor RoutineStore {
 
     // MARK: editing
 
-    public func add(_ draft: RoutineDraft, now: Date = .now, system: TimeZone = .autoupdatingCurrent) throws -> Routine {
+    /// Throws what `add` would throw about the draft itself, so a person is never asked to approve one that cannot be stored.
+    public static func validate(_ draft: RoutineDraft, now: Date = .now) throws {
         let name = draft.name.trimmingCharacters(in: .whitespacesAndNewlines), prompt = draft.prompt.trimmingCharacters(in: .whitespacesAndNewlines)
         guard (1...80).contains(name.count), !name.contains(where: \.isNewline) else { throw RoutineError("A routine name takes 1 to 80 characters on one line.") }
         guard (1...6000).contains(prompt.count) else { throw RoutineError("A routine prompt takes 1 to 6,000 characters.") }
@@ -121,6 +122,11 @@ public actor RoutineStore {
         if let zone = draft.zone, TimeZone(identifier: zone) == nil { throw RoutineError("\(zone) is not a time zone name such as Europe/Berlin.") }
         if case .once(let date) = draft.schedule, date <= now { throw RoutineError("That time has already passed.") }
         if case .fileChanged(let path)? = draft.check, !path.hasPrefix("/") || path.count > 1024 { throw RoutineError("A watched file needs an absolute path.") }
+    }
+
+    public func add(_ draft: RoutineDraft, now: Date = .now, system: TimeZone = .autoupdatingCurrent) throws -> Routine {
+        try Self.validate(draft, now: now)
+        let name = draft.name.trimmingCharacters(in: .whitespacesAndNewlines), prompt = draft.prompt.trimmingCharacters(in: .whitespacesAndNewlines)
         let zone = draft.zone.flatMap(TimeZone.init(identifier:)) ?? system
         let schedule = String(decoding: try Self.encoder.encode(draft.schedule), as: UTF8.self)
         let check = try draft.check.map { String(decoding: try Self.encoder.encode($0), as: UTF8.self) }

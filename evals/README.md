@@ -16,7 +16,7 @@ Defines 30 named tasks, run 5 times per model, scored by machine checks. The har
 
 ## Run the benchmark
 
-Rick.app must be running with a model ready (`rick doctor`). The runner never launches the app.
+Rick.app must be running with a model ready (`rick doctor`). The runner never launches the app. It answers approvals with `rick approve` from a script, which Rick refuses unless you turn on Allow scripts to answer approvals in Settings. Turn it on for the run and off after; while it is on, any program of yours can allow Rick's actions.
 
 ```
 python3 -I evals/run.py                              # all runnable tasks, 5 runs each, then scores

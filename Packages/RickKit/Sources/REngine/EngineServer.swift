@@ -11,11 +11,25 @@ public struct EngineError: Error, LocalizedError, Equatable {
     public var errorDescription: String? { message }
 }
 
+/// Who is on the other end of an op. What a client says about itself is only a hint; the engine decides from the channel.
+public enum Channel: Sendable, Equatable {
+    /// Code inside Rick.app: the notch, and the phone link, which has already paired and named its device.
+    case app
+    /// Any process of this user that got through the peer check.
+    case socket(pid: Int32)
+}
+
 /// What the server needs from the engine. `perform` answers every op except `subscribe`, which streams.
 public protocol EngineBackend: Sendable {
     func info() async -> EngineInfo
     func subscribe(task: TaskID?, since: UInt64) async throws -> EventSubscription
     func perform(_ op: Op) async throws -> Payload
+    func perform(_ op: Op, via channel: Channel) async throws -> Payload
+}
+
+extension EngineBackend {
+    /// For a backend that does not tell channels apart.
+    public func perform(_ op: Op, via channel: Channel) async throws -> Payload { try await perform(op) }
 }
 
 /// Where the socket is. `~/.rick/run/rick.sock` unless that path cannot fit in `sun_path`, then `rick-<uid>.sock` in a per-user temp folder.
@@ -113,7 +127,7 @@ public final class EngineServer: @unchecked Sendable {
 
     private func serve(_ connection: Connection) {
         let key = ObjectIdentifier(connection)
-        let session = Session(connection: connection, backend: backend)
+        let session = Session(connection: connection, backend: backend, channel: .socket(pid: connection.peerPID))
         guard state.withLock({ s in s.running ? { s.connections[key] = connection; return true }() : false }) else { connection.discard(); return }
         connection.start(onLine: { session.receive($0) }, onClose: { [state] in
             session.closed()
@@ -126,9 +140,10 @@ public final class EngineServer: @unchecked Sendable {
 private final class Session: @unchecked Sendable {
     private let connection: Connection
     private let backend: any EngineBackend
+    private let channel: Channel
     private let work = OSAllocatedUnfairLock(initialState: (greeted: false, over: false, tasks: [UUID: Task<Void, Never>]()))
 
-    init(connection: Connection, backend: any EngineBackend) { self.connection = connection; self.backend = backend }
+    init(connection: Connection, backend: any EngineBackend, channel: Channel) { self.connection = connection; self.backend = backend; self.channel = channel }
 
     func receive(_ line: Data) {
         guard let frame = try? Frame.decode(line) else { return reject(id: 0, "That line is not a frame.") }
@@ -173,7 +188,7 @@ private final class Session: @unchecked Sendable {
                 }
                 if !Task.isCancelled { send(.end(id: id, reason: .overrun)) }
             } else {
-                send(.ok(id: id, result: try await backend.perform(op)))
+                send(.ok(id: id, result: try await backend.perform(op, via: channel)))
             }
         } catch let error as EngineError {
             send(.failure(id: id, code: error.code, message: error.message))

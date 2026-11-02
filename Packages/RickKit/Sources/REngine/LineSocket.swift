@@ -45,6 +45,8 @@ enum Posix {
 final class Connection: @unchecked Sendable {
     private struct State { var chunks: [Data] = [], queued = 0, closed = false, live = 2 }
     private let fd: Int32
+    /// The process on the other end, as the kernel reports it. Zero when it cannot say.
+    let peerPID: Int32
     private let state = OSAllocatedUnfairLock(initialState: State())
     private let wake = DispatchSemaphore(value: 0)
     private let outboundCap: Int
@@ -52,6 +54,9 @@ final class Connection: @unchecked Sendable {
 
     init(fd: Int32, outboundCap: Int = 8 << 20, writeTimeout: Duration = .seconds(10)) {
         self.fd = fd; self.outboundCap = outboundCap
+        var pid: pid_t = 0, size = socklen_t(MemoryLayout<pid_t>.size)
+        // LOCAL_PEERPID is 0x002 and not exported to Swift.
+        peerPID = getsockopt(fd, SOL_LOCAL, 0x002, &pid, &size) == 0 ? pid : 0
         self.writeTimeout = Int32(min(writeTimeout.components.seconds * 1000, Int64(Int32.max)))
     }
 

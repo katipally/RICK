@@ -50,7 +50,7 @@ private func submit(_ client: EngineClient, _ goal: String, surface: String = "c
     #expect(try await other.request(.approve(id: approvalID, decision: .allowOnce, surface: "cli:other")) == .answered(accepted: true))
     #expect(try await runner.request(.approve(id: approvalID, decision: .deny, surface: "cli:test")) == .answered(accepted: false))
     let rest = await collect(stream, until: isEnd)
-    #expect(rest.contains { if case .approvalResolved(_, .allowOnce, let by) = $0.event { by.rawValue == "cli:other" } else { false } })
+    #expect(rest.contains { if case .approvalResolved(_, .allowOnce, let by) = $0.event { by.rawValue == "cli:\(getpid())" } else { false } })
     guard case .task(let record) = try await runner.request(.task(id: id)) else { return }
     #expect(record.status == .completed)
     await rig.stop()
@@ -207,4 +207,43 @@ private func submit(_ client: EngineClient, _ goal: String, surface: String = "c
     let seen = await collect(try await client.subscribe(task: id, since: 0), until: isEnd)
     #expect(seen.contains { if case .notice("Answered by test-model (test).") = $0.event { true } else { false } })
     await rig.stop()
+}
+
+@Test @MainActor func theEngineNamesWhoAnsweredFromTheConnectionNotFromWhatTheClientClaims() async throws {
+    let rig = try Rig()
+    rig.script("move", moveFile)
+    let runner = try await connect(rig), forger = try await connect(rig)
+    let id = try await submit(runner, "move report.pdf", surface: "notch")
+    guard case .task(let record) = try await runner.request(.task(id: id)) else { return }
+    #expect(record.origin == "cli:pid\(getpid())")
+    let stream = try await runner.subscribe(task: id, since: 0)
+    let asked = await collect(stream) { if case .approvalRequested = $0.event { true } else { false } }
+    guard case .approvalRequested(let approvalID, _, _, _, _, _)? = asked.last?.event else { Issue.record("no approval"); return }
+    _ = try await forger.request(.approve(id: approvalID, decision: .allowOnce, surface: "phone:abcd1234"))
+    let rest = await collect(stream, until: isEnd)
+    #expect(rest.contains { if case .approvalResolved(_, .allowOnce, let by) = $0.event { by.rawValue == "cli:\(getpid())" } else { false } })
+    await rig.stop()
+}
+
+@Test @MainActor func aScriptCannotAllowAnApprovalUnlessTheSettingIsOnButCanAlwaysDeny() async throws {
+    for allowed in [false, true] {
+        let rig = try Rig(scripts: allowed)
+        rig.script("move", moveFile)
+        let client = try await connect(rig)
+        let id = try await submit(client, "move report.pdf")
+        #expect(await waitUntil { await rig.approver.pending.count == 1 })
+        let card = await rig.approver.pending[0].id
+        do {
+            _ = try await client.request(.approve(id: card, decision: .allowOnce, surface: "cli:x", human: false))
+            #expect(allowed)
+        } catch let error as EngineError { #expect(!allowed && error.message.contains("Allow scripts to answer approvals")) }
+        if !allowed {
+            #expect(await rig.approver.pending.count == 1)
+            #expect(try await client.request(.approve(id: card, decision: .deny, surface: "cli:x", human: false)) == .answered(accepted: true))
+        }
+        #expect(await waitUntil { (try? await rig.store.task(id))?.status != .running })
+        let events = try await rig.store.events(of: id, limit: 100).events.map(\.event)
+        #expect(events.contains { if case .approvalResolved(_, let decision, let by) = $0 { decision == (allowed ? .allowOnce : .deny) && by.rawValue == "script:\(getpid())" } else { false } })
+        await rig.stop()
+    }
 }

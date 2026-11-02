@@ -30,11 +30,13 @@ public struct RickSettings: Codable, Sendable, Equatable {
     public var cloudConsent: [String] = []
     /// Model id per cloud provider; a provider without an entry uses its default.
     public var cloudModels: [String: String] = [:]
+    /// Lets a script, such as the benchmark runner, allow an approval through `rick approve`. Off until the person turns it on in Settings, because any program of theirs could then allow actions.
+    public var scriptsMayAnswerApprovals = false
     /// Keys this version does not know, as JSON fragments, so a hand-added key survives a rewrite.
     private var unknown: [String: Data] = [:]
 
     private enum CodingKeys: String, CodingKey, CaseIterable {
-        case sessionGapMinutes, localReplyTokens, customInstructions, disabledSkills, alwaysAllow, model, contextTokens, modelIdleMinutes, voiceEnabled, voiceKey, autoOpenOnAnswer, browserUseRealProfile, browserConsent, route, cloudConsent, cloudModels
+        case sessionGapMinutes, localReplyTokens, customInstructions, disabledSkills, alwaysAllow, model, contextTokens, modelIdleMinutes, voiceEnabled, voiceKey, autoOpenOnAnswer, browserUseRealProfile, browserConsent, route, cloudConsent, cloudModels, scriptsMayAnswerApprovals
     }
     /// Switches that no longer exist; a rewrite drops them.
     private static let retiredKeys: Set<String> = ["computerUseEnabled", "visualComputerUseEnabled", "deepMode"]
@@ -60,6 +62,7 @@ public struct RickSettings: Codable, Sendable, Equatable {
         route = try c.decodeIfPresent(String.self, forKey: .route) ?? defaults.route
         cloudConsent = try c.decodeIfPresent([String].self, forKey: .cloudConsent) ?? defaults.cloudConsent
         cloudModels = try c.decodeIfPresent([String: String].self, forKey: .cloudModels) ?? defaults.cloudModels
+        scriptsMayAnswerApprovals = try c.decodeIfPresent(Bool.self, forKey: .scriptsMayAnswerApprovals) ?? defaults.scriptsMayAnswerApprovals
     }
 
     public static func decode(_ data: Data) throws -> RickSettings {

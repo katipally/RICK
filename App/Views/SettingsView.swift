@@ -90,6 +90,11 @@ struct SettingsView: View {
             }))
             Text("A closed notch opens by itself, without taking the keyboard, when an answer starts, a reply fails or an approval needs you. It closes again after the reply if you leave it alone.")
                 .font(.rickFootnote).foregroundStyle(Color.rickTextTertiary)
+            Toggle("Allow scripts to answer approvals", isOn: Binding(get: { core.settingsFile.value.scriptsMayAnswerApprovals }, set: { value in
+                perform { try core.setScriptsMayAnswerApprovals(value) }
+            }))
+            Text("Lets a program on this Mac allow Rick's approvals with rick approve, as the benchmark runner does. Risk: any program running as you could then allow a send, a delete or a shell command with no one watching. Keep it off unless you are running a benchmark.")
+                .font(.rickFootnote).foregroundStyle(Color.rickTextTertiary)
             Toggle("Use a copy of my browser logins", isOn: Binding(get: { core.settingsFile.value.browserUseRealProfile }, set: { value in
                 perform { try await core.setBrowserUseRealProfile(value) }
             }))

@@ -50,9 +50,9 @@ public enum RickTools {
     static let readOnlyOmitted: Set<String> = ["shell", "notify", "remember", "forget"]
 
     /// One tool per domain, built for a single chat turn. `omitting` removes tools by name.
-    /// A `readOnly` turn keeps every tool's reads and refuses its changes. `userWords` is the user's latest message. `taskID` and `caller` tag every audit row of the turn.
-    public static func make(_ system: ToolSystem, approver: Approver, trace: ToolTrace, omitting: Set<String> = [], results: ResultBudget = .fallback, readOnly: Bool = false, userWords: String = "", taskID: TaskID? = nil, caller: String = "chat") -> [any Tool] {
-        let gate = ToolGate(approver: approver, trace: trace, results: results, readOnly: readOnly, undo: system.undo, taskID: taskID, caller: caller)
+    /// A `readOnly` turn keeps every tool's reads and refuses its changes. `userWords` is the user's latest message. `taskID` and `caller` tag every audit row of the turn. `askReads` is for calls that do not come from the person's chat.
+    public static func make(_ system: ToolSystem, approver: Approver, trace: ToolTrace, omitting: Set<String> = [], results: ResultBudget = .fallback, readOnly: Bool = false, userWords: String = "", taskID: TaskID? = nil, caller: String = "chat", askReads: Bool = false) -> [any Tool] {
+        let gate = ToolGate(approver: approver, trace: trace, results: results, readOnly: readOnly, undo: system.undo, taskID: taskID, caller: caller, askReads: askReads)
         let paths = FilePaths(home: system.home, protected: system.protectedFolders, userWords: userWords)
         let script = AppleScript(process: system.process)
         let tools: [any Tool] = [

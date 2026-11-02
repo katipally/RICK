@@ -59,13 +59,13 @@ public enum SpokenText {
 
     /// What Rick says before it listens for a yes: every line of the card up to its first blank line, so the command, recipient or destination is heard,
     /// not only the title. Text after the blank line (a mail body, file contents) stays on screen. Code over several lines is never read, so it cannot be approved by voice.
-    /// It never says a secret or a full path.
+    /// A routine's prompt will run later on its own, so it is never approved by voice. It never says a secret or a full path.
     public static func readBack(_ request: ApprovalRequest, key: String, limit: Int = 240) -> Line {
         let lines = (request.summary.components(separatedBy: "\n\n").first ?? "").split(whereSeparator: \.isNewline).map { $0.trimmingCharacters(in: .whitespaces) }.filter { !$0.isEmpty }
         let parts = lines.map(speakable)
         let verbatim = lines.first?.hasSuffix(":") == true && lines.count > 2
         let spoken = Line(text: parts.reduce("") { $0.isEmpty ? $1.text : $0 + ($0.hasSuffix(":") ? " " : ". ") + $1.text },
-                          complete: parts.allSatisfy(\.complete) && !verbatim && lines.last?.hasSuffix("…") != true)
+                          complete: parts.allSatisfy(\.complete) && !verbatim && lines.last?.hasSuffix("…") != true && request.tool != "routines")
         let clipped = clip(spoken.text, to: limit)
         let body = clipped.text.trimmingCharacters(in: CharacterSet(charactersIn: ".:; "))
         guard spoken.complete, !clipped.cut else {

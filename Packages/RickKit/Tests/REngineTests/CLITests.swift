@@ -25,6 +25,7 @@ final class Capture: Sendable {
         return nil
     }, interactive: interactive, width: width, color: false, surface: "cli:test", launchApp: launch, appRunning: { true }, interrupts: interrupts, socketPath: socket ?? rig.path)
     env.launchWait = .seconds(2)
+    env.armingDelay = .milliseconds(20)
     return (env, capture, signal)
 }
 
@@ -78,8 +79,8 @@ final class Capture: Sendable {
     #expect(pending.count == 1)
     let (_, listing) = await rick(rig, ["approvals"])
     #expect(listing.out.contains(pending[0].id) && listing.out.contains("externalEffect"))
-    let (allowed, said) = await rick(rig, ["approve", pending[0].id, "--allow"])
-    #expect(allowed == 0 && said.out.contains("allowed"))
+    let (allowed, said) = await rick(rig, ["approve", pending[0].id, "--allow"], input: ["y"], interactive: true)
+    #expect(allowed == 0 && said.out.contains("allowed") && said.err.contains("Move report.pdf to Archive/"))
     let (stale, why) = await rick(rig, ["approve", pending[0].id, "--deny"])
     #expect(stale == 1 && why.err.contains("stale"))
     #expect(await waitUntil { (try? await rig.store.recent(limit: 5, excluding: nil))?.first?.status == .completed })
@@ -111,9 +112,9 @@ private let shellAsk: Script = { job, approver, c in
     let rig = try Rig()
     rig.script("move", moveFile)
     let (yes, allowed) = await rick(rig, ["run", "move report.pdf"], input: ["y"], interactive: true)
-    #expect(yes == 0 && allowed.err.contains("Allow? [y/n]") && allowed.err.contains("answered from cli:test") && allowed.out == "Moved report.pdf to Archive.\n")
+    #expect(yes == 0 && allowed.err.contains("Allow? [y/n]") && allowed.err.contains("answered from cli:") && allowed.out == "Moved report.pdf to Archive.\n")
     let (no, denied) = await rick(rig, ["run", "move report.pdf"], input: ["n"], interactive: true)
-    #expect(no == 4 && denied.err.contains("answered from cli:test"))
+    #expect(no == 4 && denied.err.contains("answered from cli:"))
     await rig.stop()
 }
 
@@ -390,5 +391,44 @@ private struct Offline: LocalizedError { var errorDescription: String? { "Model 
     await #expect(throws: EngineError.self) { _ = try await client.request(.run(goal: "pick", options: RunOptions(surface: "cli", model: "yolo"))) }
     #expect(rig.book.prompts.isEmpty)
     client.close()
+    await rig.stop()
+}
+
+@Test @MainActor func approveFromAScriptIsRefusedShowsWhatItIsApprovingAndStillLetsAScriptDeny() async throws {
+    let rig = try Rig()
+    rig.script("shell", shellAsk)
+    _ = await rick(rig, ["run", "shell it", "--no-wait"])
+    let (code, io) = await rick(rig, ["approve", "--allow"])
+    #expect(code == 2 && io.err.contains("rm -rf build") && io.err.contains("Allow scripts to answer approvals") && io.out.isEmpty)
+    #expect(await rig.approver.pending.count == 1)
+    let (unflagged, usage) = await rick(rig, ["approve"])
+    #expect(unflagged == 2 && usage.err.contains("Say which"))
+    let (denied, said) = await rick(rig, ["approve", "--deny"])
+    #expect(denied == 0 && said.out.contains("denied") && said.err.contains("make deploy-prod"))
+    await rig.stop()
+}
+
+@Test @MainActor func aSettingThatAllowsScriptsLetsApproveAllowFromAPipe() async throws {
+    let rig = try Rig(scripts: true)
+    rig.script("shell", shellAsk)
+    _ = await rick(rig, ["run", "shell it", "--no-wait"])
+    let (code, io) = await rick(rig, ["approve", "--allow"])
+    #expect(code == 0 && io.out.contains("allowed"))
+    await rig.stop()
+}
+
+@Test @MainActor func approveAtATerminalNeedsATypedYAfterTheArmingDelay() async throws {
+    let rig = try Rig()
+    rig.script("shell", shellAsk)
+    _ = await rick(rig, ["run", "shell it", "--no-wait"])
+    var (env, io, _) = environment(rig, input: ["y"], interactive: true)
+    env.armingDelay = .milliseconds(300)
+    let began = ContinuousClock.now
+    let code = await RickCLI.main(["approve"], env: env)
+    #expect(code == 0 && ContinuousClock.now - began >= .milliseconds(300) && io.err.contains("Type y to allow") && io.out.contains("allowed"))
+    let again = await rick(rig, ["run", "shell it", "--no-wait"])
+    #expect(again.0 == 5)
+    let (no, refused) = await rick(rig, ["approve", "--allow"], input: ["nope"], interactive: true)
+    #expect(no == 0 && refused.out.contains("denied"))
     await rig.stop()
 }

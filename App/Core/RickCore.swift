@@ -255,6 +255,7 @@ final class RickCore {
     }
 
     func setAutoOpenOnAnswer(_ enabled: Bool) throws { try settingsFile.update { $0.autoOpenOnAnswer = enabled } }
+    func setScriptsMayAnswerApprovals(_ enabled: Bool) throws { try settingsFile.update { $0.scriptsMayAnswerApprovals = enabled } }
     /// Consent to start Rick's browser from a copy of the user's browser logins. Turning it off deletes the copy.
     func setBrowserUseRealProfile(_ enabled: Bool) async throws {
         try settingsFile.update { $0.browserUseRealProfile = enabled }

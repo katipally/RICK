@@ -49,6 +49,8 @@ public struct EngineHost: Sendable {
     public var waitProbe = WaitProbe()
     public var now: @Sendable () -> Date = { Date() }
     public var systemZone: @Sendable () -> TimeZone = { .autoupdatingCurrent }
+    /// Whether the person turned on Allow scripts to answer approvals in Settings.
+    public var scriptsMayAnswer: @Sendable () async -> Bool = { false }
     public var quit: @Sendable () -> Void = {}
     public var version = "dev"
     public var peers = "unrestricted"
@@ -134,7 +136,9 @@ public actor Engine: EngineBackend {
         } catch { RickLog.error("Could not read queued tasks: \(error.localizedDescription)") }
     }
 
-    public func perform(_ op: Op) async throws -> Payload {
+    public func perform(_ op: Op) async throws -> Payload { try await perform(op, via: .app) }
+
+    public func perform(_ op: Op, via channel: Channel) async throws -> Payload {
         switch op {
         case .run(let goal, let options):
             let text = goal.trimmingCharacters(in: .whitespacesAndNewlines)
@@ -143,12 +147,12 @@ public actor Engine: EngineBackend {
                 guard let argument = ModelArgument(text) else { throw EngineError(.usage, "--model takes auto, local, pcc, anthropic[:ID] or google[:ID].") }
                 return argument
             }
-            if let agent = options.agent { return try await launchAgent(agent, goal: text, options: options) }
-            guard let recorder = await TurnRecorder.begin(goal: text, origin: Self.surface(options.surface), store: host.store) else { throw EngineError(.unavailable, "Rick could not create the task. Check free disk space.") }
+            if let agent = options.agent { return try await launchAgent(agent, goal: text, options: options, surface: Self.surface(options.surface, via: channel)) }
+            guard let recorder = await TurnRecorder.begin(goal: text, origin: Self.surface(options.surface, via: channel), store: host.store) else { throw EngineError(.unavailable, "Rick could not create the task. Check free disk space.") }
             let history = options.history.suffix(40).map { $0.role == .user ? NeutralMessage.user($0.text) : .assistant($0.text) }
             return .task(try await launch(recorder, prompt: text, history: history, unattended: options.unattended, budget: options.budget, model: model))
         case .resume(let id, let surface):
-            return .task(try await restart(id, surface: Self.surface(surface), unattended: false))
+            return .task(try await restart(id, surface: Self.surface(surface, via: channel), unattended: false))
         case .stop(let id):
             if let run = runs[id] { run.cancel(); return .none }
             guard let record = try await host.store.task(id), record.status == .waiting else { throw EngineError(.notFound, "Task \(id) is not running.") }
@@ -161,8 +165,15 @@ public actor Engine: EngineBackend {
             return .none
         case .subscribe:
             throw EngineError(.internalError, "Subscriptions stream; they are not performed.")
-        case .approve(let id, let decision, let surface):
-            return .answered(accepted: await host.approver.answer(id, decision, by: Surface(rawValue: Self.surface(surface))) == .accepted)
+        case .approve(let id, let decision, let surface, let human):
+            var by = Surface(rawValue: Self.surface(surface))
+            if case .socket(let pid) = channel {
+                if decision != .deny, !human, !(await host.scriptsMayAnswer()) {
+                    throw EngineError(.usage, "A script cannot allow an approval. Answer it yourself at a terminal with: rick approve ID. Or turn on Allow scripts to answer approvals in Rick's Settings.")
+                }
+                by = Surface(rawValue: (human ? "cli:" : "script:") + "\(pid)")
+            }
+            return .answered(accepted: await host.approver.answer(id, decision, by: by) == .accepted)
         case .approvals:
             return .approvals(await host.approver.pending.map { PendingInfo(id: $0.id, taskID: $0.request.taskID, tool: $0.request.tool, action: $0.request.action, summary: $0.request.summary, risk: $0.request.risk, expiresAt: $0.expiresAt) })
         case .tasks(let limit):
@@ -177,7 +188,7 @@ public actor Engine: EngineBackend {
         case .tools:
             return .named(await host.tools(nil).map { NamedInfo(name: $0.name, detail: $0.description, schema: (try? JSONEncoder().encode($0.parameters)).map { String(decoding: $0, as: UTF8.self) }) }.sorted { $0.name < $1.name })
         case .toolCall(let name, let json, let surface):
-            return try await launchTool(name, json, surface: Self.surface(surface))
+            return try await launchTool(name, json, surface: Self.surface(surface, via: channel))
         case .agents:
             return .doctor(await host.agents.checks())
         case .agentApproval(let task, let tool, let input, let toolUseID):
@@ -206,8 +217,13 @@ public actor Engine: EngineBackend {
         case .routines:
             return .routines(try await routineStore().list())
         case .routineAdd(let draft):
+            try await routineGuard { _ in try RoutineStore.validate(draft, now: host.now()) }
+            if case .socket = channel { try await confirmRoutine("Add routine \"\(draft.name)\"", draft.prompt, when: draft.schedule.summary(in: draft.zone.flatMap(TimeZone.init(identifier:)) ?? host.systemZone()) + (draft.check.map { " " + $0.summary } ?? ""), action: "add") }
             return .routine(try await routineGuard { try await $0.add(draft, now: host.now(), system: host.systemZone()) })
         case .routineSet(let id, let enabled):
+            if enabled, case .socket = channel, let routine = try await routineStore().list().first(where: { $0.id == id }) {
+                try await confirmRoutine("Switch on routine \"\(routine.name)\"", routine.prompt, when: routine.schedule.summary(in: routine.timeZone(system: host.systemZone())) + (routine.check.map { " " + $0.summary } ?? ""), action: "enable")
+            }
             try await routineGuard { try await $0.setEnabled(id, enabled, now: host.now(), system: host.systemZone()) }
             return .none
         case .routineRemove(let id):
@@ -233,7 +249,21 @@ public actor Engine: EngineBackend {
         }
     }
 
+    /// A prompt that later runs by itself can only be put there by a person, so one added or switched on from the command line waits for a card showing all of it.
+    private func confirmRoutine(_ title: String, _ prompt: String, when: String, action: String) async throws {
+        let card = "\(title)\nWhen: \(when)\nPrompt:\n\(prompt)\n\nIt runs on its own with Rick's usual tools. Anything that needs an approval is denied while nobody is there."
+        do { try await host.approver.authorize(ApprovalRequest(tool: "routines", action: action, summary: card, risk: .system, caller: "cli")) }
+        catch let error as ChatError { throw EngineError(.unavailable, error.localizedDescription) }
+    }
+
     /// Keeps `kind:name` shaped, short and printable, since it lands in the task's origin and in the audit trail.
+    /// A command-line client may only name itself `cli` or `mcp:`; anything else would let a script pass as the notch, a phone or a routine.
+    private static func surface(_ text: String, via channel: Channel) -> String {
+        let clean = surface(text)
+        guard case .socket(let pid) = channel, clean != "cli", !clean.hasPrefix("cli:"), !clean.hasPrefix("mcp:") else { return clean }
+        return "cli:pid\(pid)"
+    }
+
     private static func surface(_ text: String) -> String {
         let clean = String(text.unicodeScalars.filter { $0.isASCII && !$0.properties.isWhitespace && $0.value >= 0x20 }.prefix(64).map(Character.init))
         return clean.isEmpty ? "cli" : clean
@@ -304,12 +334,12 @@ public actor Engine: EngineBackend {
 
     /// The CLI is the whole loop: Rick records its stream, asks its approvals, audits its actions and ends the task honestly.
     /// A task that Rick quit under ends `interrupted`, never queued, because a rerun would start a second agent beside work that may have half happened.
-    private func launchAgent(_ name: String, goal: String, options: RunOptions) async throws -> Payload {
+    private func launchAgent(_ name: String, goal: String, options: RunOptions, surface: String) async throws -> Payload {
         guard let kind = AgentKind(rawValue: name) else { throw EngineError(.usage, "--agent takes claude or codex.") }
         guard let adapter = host.agents.adapters[kind] else { throw EngineError(.unsupported, "\(kind.title) is not available in this build.") }
         var isFolder: ObjCBool = false
         guard let folder = options.cwd, folder.hasPrefix("/"), FileManager.default.fileExists(atPath: folder, isDirectory: &isFolder), isFolder.boolValue else { throw EngineError(.usage, "--cwd must be an existing folder, as an absolute path.") }
-        guard let recorder = await TurnRecorder.begin(goal: goal, origin: Self.surface(options.surface), store: host.store) else { throw EngineError(.unavailable, "Rick could not create the task. Check free disk space.") }
+        guard let recorder = await TurnRecorder.begin(goal: goal, origin: surface, store: host.store) else { throw EngineError(.unavailable, "Rick could not create the task. Check free disk space.") }
         let id = recorder.taskID, store = host.store
         guard let record = try await store.task(id) else { throw EngineError(.internalError, "The task disappeared.") }
         _ = try? await store.update(id) { _ in [.notice(text: Self.agentNotice + kind.title)] }

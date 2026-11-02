@@ -252,7 +252,9 @@ def run_case(rick, task, run, model, budget, pinned):
         def answer(approval_id, risk):
             allow = task["approval_answer"] == "allow" and risk == task["risk_class"] and risk != "externalEffect"
             try:
-                call(rick, "approve", approval_id, "--allow" if allow else "--deny", timeout=30)
+                done = call(rick, "approve", approval_id, "--allow" if allow else "--deny", timeout=30)
+                if done.returncode == 2:
+                    watch.failures.append("approve refused: " + clip(done.stderr))
             except (OSError, subprocess.TimeoutExpired) as error:
                 watch.failures.append("approve failed: " + clip(error))
 

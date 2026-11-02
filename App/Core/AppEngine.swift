@@ -24,7 +24,7 @@ final class AppEngine {
             let store = await MainActor.run { core.taskStore }
             let origin = taskID == nil ? nil : try? await store.task(taskID ?? "")?.origin
             let caller = origin.flatMap { $0.hasPrefix("mcp:") ? "external:" + $0.dropFirst(4) : nil } ?? "cli"
-            return await MainActor.run { RickTools.make(core.toolSystem, approver: core.approver, trace: ToolTrace(), taskID: taskID, caller: caller) }
+            return await MainActor.run { RickTools.make(core.toolSystem, approver: core.approver, trace: ToolTrace(), taskID: taskID, caller: caller, askReads: true) }
         }
         var host = EngineHost(store: core.taskStore, approver: core.approver, audit: core.audit, skills: core.skillLibrary) { job in
             try await Self.prepare(job, core: core, waits: waits)
@@ -61,6 +61,7 @@ final class AppEngine {
             return try await hosted.perform(action)
         }
         host.login = { await LoginItem.perform($0) }
+        host.scriptsMayAnswer = { await MainActor.run { core.settingsFile.value.scriptsMayAnswerApprovals } }
         host.quit = { NSApp.terminate(nil) }
         host.version = Bundle.main.object(forInfoDictionaryKey: "CFBundleShortVersionString") as? String ?? "dev"
         let policy = PeerPolicy.sameTeam(identifiers: Self.clientIdentifiers)

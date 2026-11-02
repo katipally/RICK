@@ -90,7 +90,7 @@ final class TestTime: Sendable {
 
     var path: String { location.path }
 
-    init(policy: PeerPolicy = .identifier(PeerPolicy.ownIdentifier() ?? "none"), root: URL? = nil, fallback: URL? = nil, unavailable: Bool = false, start: Bool = true, agents: AgentCatalog = AgentCatalog(), tools: (@Sendable (Approver, TaskID?) -> [any Tool])? = nil, time: TestTime? = nil, probe: WaitProbe? = nil) throws {
+    init(policy: PeerPolicy = .identifier(PeerPolicy.ownIdentifier() ?? "none"), root: URL? = nil, fallback: URL? = nil, unavailable: Bool = false, start: Bool = true, agents: AgentCatalog = AgentCatalog(), tools: (@Sendable (Approver, TaskID?) -> [any Tool])? = nil, time: TestTime? = nil, probe: WaitProbe? = nil, scripts: Bool = false) throws {
         signal(SIGPIPE, SIG_IGN) // test pipes to a process the engine already refused
         let root = root ?? URL(fileURLWithPath: NSTemporaryDirectory()).appendingPathComponent("rk" + UUID().uuidString.prefix(6), isDirectory: true)
         home = RickHome(root: root)
@@ -116,6 +116,7 @@ final class TestTime: Sendable {
             host.systemZone = { time.zone }
         }
         if let probe { host.waitProbe = probe }
+        host.scriptsMayAnswer = { scripts }
         self.host = host
         engine = Engine(host: host)
         location = try SocketLocation.resolve(home: home, fallbackDirectory: fallback ?? root)
@@ -124,6 +125,16 @@ final class TestTime: Sendable {
     }
 
     func script(_ prefix: String, _ script: @escaping Script) { book.set(prefix, script) }
+
+    /// Plays the person at the notch: answers every approval that appears until cancelled.
+    func answering(_ decision: ApprovalDecision = .allowOnce) -> Task<Void, Never> {
+        Task { [approver] in
+            while !Task.isCancelled {
+                for card in approver.pending { approver.answer(card.id, decision, by: .notch) }
+                try? await Task.sleep(for: .milliseconds(5))
+            }
+        }
+    }
 
     func stop() async {
         server.stop()

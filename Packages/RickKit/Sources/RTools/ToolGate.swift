@@ -16,11 +16,14 @@ public final class ToolGate: Sendable {
     let undo: UndoJournal?
     let taskID: TaskID?
     let caller: String
+    /// Set for a call that comes from a script or another program, not the person's chat: its reads of data Rick's grants hold ask first.
+    let askReads: Bool
+    static let grantHeld: Set<String> = ["calendar", "reminders", "contacts", "mail", "messages"]
     private let calls = OSAllocatedUnfairLock(initialState: 0)
 
-    public init(approver: Approver, trace: ToolTrace, results: ResultBudget = .fallback, readOnly: Bool = false, undo: UndoJournal? = nil, taskID: TaskID? = nil, caller: String = "chat") {
+    public init(approver: Approver, trace: ToolTrace, results: ResultBudget = .fallback, readOnly: Bool = false, undo: UndoJournal? = nil, taskID: TaskID? = nil, caller: String = "chat", askReads: Bool = false) {
         self.approver = approver; self.trace = trace; self.results = results; self.readOnly = readOnly
-        self.undo = undo; self.taskID = taskID; self.caller = caller
+        self.undo = undo; self.taskID = taskID; self.caller = caller; self.askReads = askReads
     }
 
     /// One page of text: the usual page, or less in a small context, leaving room for the paging hint.
@@ -62,7 +65,8 @@ public final class ToolGate: Sendable {
                 guard calls.withLock({ $0 += 1; return $0 }) <= Self.callLimit else {
                     throw ChatError.invalidRequest("Tool call limit for this turn reached. Summarize progress for the user.")
                 }
-                let asked = try await ask?() ?? (ask == nil ? Ask("Run \(tool) \(action) \(detail)", .system) : nil)
+                var asked = try await ask?() ?? (ask == nil ? Ask("Run \(tool) \(action) \(detail)", .system) : nil)
+                if asked == nil, askReads, Self.grantHeld.contains(tool) { asked = Ask("Read your \(tool) data: \(action) \(detail)", .read) }
                 guard let asked else { return results.cap(try await body()) }
                 if readOnly { throw ChatError.invalidRequest("The user asked for no changes this turn, so nothing was changed. Describe the change in chat instead.") }
                 let authorization = try await approver.authorize(ApprovalRequest(tool: tool, action: action, summary: asked.summary, risk: asked.risk,

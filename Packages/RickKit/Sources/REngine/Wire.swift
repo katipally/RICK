@@ -57,7 +57,8 @@ public enum Op: Codable, Sendable, Equatable {
     case resume(task: TaskID, surface: String)
     case stop(task: TaskID)
     case subscribe(task: TaskID?, since: UInt64)
-    case approve(id: String, decision: ApprovalDecision, surface: String)
+    /// `human` is the client saying a person at a terminal gave this answer. A script's `allow` also needs the Settings switch for scripts.
+    case approve(id: String, decision: ApprovalDecision, surface: String, human: Bool = true)
     case approvals
     case tasks(limit: Int)
     case task(id: TaskID)

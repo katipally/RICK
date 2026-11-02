@@ -36,6 +36,26 @@ struct ApprovalTests {
         #expect(try await web.call(arguments: .init(action: .fetch, url: "https://example.com/post")).contains("Sunny"))
     }
 
+    @Test func aCallFromAScriptAsksBeforeReadingDataRickHoldsGrantsFor() async throws {
+        let h = Harness([.deny, .deny, .deny, .allowOnce])
+        defer { h.cleanUp() }
+        await h.events.seed(events: [EventItem(id: "e1", title: "Standup", start: testNow(), end: testNow().addingTimeInterval(1800))])
+        try FileManager.default.createDirectory(at: h.home.appending(path: "Rick"), withIntermediateDirectories: true)
+        try "inside".write(to: h.home.appending(path: "Rick/in.txt"), atomically: true, encoding: .utf8)
+        try "outside".write(to: h.home.appending(path: "private.txt"), atomically: true, encoding: .utf8)
+        let tools = Dictionary(uniqueKeysWithValues: RickTools.make(h.system, approver: h.approver, trace: h.trace, caller: "cli", askReads: true).map { ($0.name, $0) })
+        let calendar = try #require(tools["calendar"] as? CalendarTool), files = try #require(tools["files"] as? FilesTool), contacts = try #require(tools["contacts"] as? ContactsTool)
+        #expect(try await calendar.call(arguments: .init(action: .list, start: "today")).contains("Declined"))
+        #expect(try await contacts.call(arguments: .init(query: "Ana")).contains("Declined"))
+        #expect(try await files.call(arguments: .init(action: .read, path: "private.txt")).contains("Declined"))
+        #expect(h.presenter.asked.map(\.tool) == ["calendar", "contacts", "files"] && h.presenter.asked.allSatisfy { $0.risk == .read && $0.caller == "cli" })
+        #expect(try await files.call(arguments: .init(action: .read, path: "Rick/in.txt")).contains("inside"))
+        #expect(h.presenter.asked.count == 3)
+        #expect(try await files.call(arguments: .init(action: .read, path: "private.txt")).contains("outside"))
+        let chat = try #require(RickTools.make(h.system, approver: h.approver, trace: h.trace).first { $0.name == "calendar" } as? CalendarTool)
+        #expect(try await chat.call(arguments: .init(action: .list, start: "today")).contains("Standup") && h.presenter.asked.count == 4)
+    }
+
     @Test func toolsMadeForATaskTagTheirApprovalsWithTheTaskAndCaller() async throws {
         let h = Harness([.allowOnce, .allowOnce])
         defer { h.cleanUp() }
