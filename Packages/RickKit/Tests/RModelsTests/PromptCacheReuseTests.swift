@@ -1,3 +1,4 @@
+import CoreGraphics
 import Foundation
 import os
 import FoundationModels
@@ -229,5 +230,27 @@ struct PromptCacheReuseTests {
         await runtime.finish()
         await runtime.unload()
         #expect(MLXLanguageModel.promptCacheFootprint == nil, "Unloading the model must free the cache")
+    }
+
+    /// The count the context budget uses must land on the prompt the model prefills: tools, markup and an image included.
+    @Test func theTokenCountMatchesWhatTheModelPrefills() async throws {
+        let (runtime, backend, _) = try await activate()
+        let model = try #require(backend.model as? MLXLanguageModel)
+        let tools: [any FoundationModels.Tool] = Array(syntheticTools.prefix(3))
+        let context = try #require(CGContext(data: nil, width: 1000, height: 700, bitsPerComponent: 8, bytesPerRow: 0, space: CGColorSpaceCreateDeviceRGB(), bitmapInfo: CGImageAlphaInfo.premultipliedLast.rawValue))
+        context.setFillColor(CGColor(red: 0.2, green: 0.5, blue: 0.8, alpha: 1))
+        context.fill(CGRect(x: 0, y: 0, width: 1000, height: 700))
+        let image = try #require(context.makeImage())
+        let instructions = Transcript.Entry.instructions(.init(segments: [.text(.init(content: "You are Rick. Answer briefly."))], toolDefinitions: []))
+        let text = Transcript.Entry.prompt(.init(segments: [.text(.init(content: "What is the code for the lookup?"))]))
+        let withImage = Transcript.Entry.prompt(.init(segments: [.attachment(.init(content: .image(.init(image)))), .text(.init(content: "What colour is this?"))]))
+        for entries in [[instructions, text], [instructions, withImage]] {
+            let exact = try await model.promptTokenCount(for: entries, tools: tools.map { Transcript.ToolDefinition(tool: $0) })
+            let counted = try await backend.tokenCount(entries, tools)
+            print("TOKEN_COUNT exact=\(exact) counted=\(counted)")
+            #expect(counted >= exact - 1 && counted - exact <= 12, "counted \(counted), prefilled \(exact)")
+        }
+        await runtime.finish()
+        await runtime.unload()
     }
 }

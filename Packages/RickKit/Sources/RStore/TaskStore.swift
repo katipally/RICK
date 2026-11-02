@@ -130,16 +130,21 @@ public actor TaskStore: TaskStoring {
         }
     }
 
+    /// When the newest completed or failed task not from `origin` last changed. O(log n + k) on `tasks_updated`, k the newer rows that are still working or are from `origin`.
+    public func lastFinished(excluding origin: String) throws -> Date? {
+        try writer.read { db in try Date.fetchOne(db, sql: "SELECT updated_at FROM tasks WHERE status IN ('completed', 'failed') AND origin <> ? ORDER BY updated_at DESC LIMIT 1", arguments: [origin]) }
+    }
+
     /// Tasks waiting to run again after a restart, oldest first. Scans the retained tasks, which retention bounds.
     public func queued() throws -> [TaskRecord] {
         try writer.read { db in try Row.fetchAll(db, sql: "SELECT * FROM tasks WHERE status = 'queued' ORDER BY created_at, id").compactMap { try? Self.record($0) } }
     }
 
-    /// O(k log n) for k running tasks, via the partial index `tasks_running`. A running row that cannot be read is failed as interrupted.
+    /// O(k log n) for k running tasks, via the partial indexes `tasks_running` and `tasks_approving`. A running row that cannot be read is failed as interrupted.
     public func recoverInterrupted() throws {
         let sent = try writer.write { db -> [EventEnvelope] in
             var sent: [EventEnvelope] = []
-            for row in try Row.fetchAll(db, sql: "SELECT * FROM tasks WHERE status = 'running'") {
+            for row in try Row.fetchAll(db, sql: "SELECT * FROM tasks WHERE status = 'running' UNION ALL SELECT * FROM tasks WHERE status = 'needsApproval'") {
                 guard var record = try? Self.record(row) else {
                     try db.execute(sql: "UPDATE tasks SET status = 'failed', outcome = 'interrupted', pending_tool = NULL WHERE id = ?", arguments: [row["id"] as String])
                     continue

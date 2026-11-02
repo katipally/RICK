@@ -23,6 +23,7 @@ struct TurnView: View {
                 case .widget(let card): WidgetCardView(card: card) { action, values in Task { await model.press(card, action: action, values: values) } }
                 }
             }
+            if turn.reply.end != nil, !turn.reply.parts.isEmpty, let ranOn = turn.reply.ranOn { Text(ranOn).font(.footnote).foregroundStyle(.secondary) }
             if let end = turn.reply.end { EndNote(end: end) } else if turn.isLive { Working(turn: turn, model: model) }
             else if turn.reply.parts.isEmpty { Text(turn.status.phrase).font(.footnote).foregroundStyle(.secondary) }
         }
@@ -95,13 +96,21 @@ private struct ToolRow: View {
 private struct Working: View {
     let turn: Turn
     let model: PhoneModel
+    @State private var steering = false
+    @State private var words = ""
 
     var body: some View {
         HStack {
             ProgressView().controlSize(.small)
             Text(turn.status.phrase).font(.footnote).foregroundStyle(.secondary)
             Spacer()
+            if turn.status.isWorking { Button("Steer") { steering = true }.font(.footnote).buttonStyle(.bordered) }
             Button("Stop") { Task { await model.stop(turn.id) } }.font(.footnote).buttonStyle(.bordered)
+        }
+        .alert("Tell Rick", isPresented: $steering) {
+            TextField("Added after the current step", text: $words)
+            Button("Send") { let text = words; words = ""; Task { await model.steer(turn.id, text) } }
+            Button("Cancel", role: .cancel) { words = "" }
         }
     }
 }

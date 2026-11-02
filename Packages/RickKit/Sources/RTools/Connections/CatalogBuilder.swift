@@ -13,12 +13,32 @@ extension CapabilityCatalog {
         "computer_use": [.access(.accessibility), .access(.screenRecording)]
     ]
 
+    /// Plain words a request uses for a tool that its name and description do not hold, so find_tools reaches it from "what meetings do I have tomorrow".
+    private static let synonyms: [String: [String]] = [
+        "calendar": ["meeting", "event", "schedule", "appointment", "agenda", "tomorrow", "today"],
+        "reminders": ["remind", "todo", "task", "deadline"],
+        "files": ["file", "folder", "pdf", "document", "move", "find", "copy", "rename", "archive"],
+        "web": ["search", "look up", "news", "weather", "website", "internet", "online"],
+        "mail": ["email", "inbox", "send"],
+        "messages": ["text", "imessage", "sms", "chat"],
+        "contacts": ["person", "phone", "number", "address"],
+        "shell": ["terminal", "command", "script", "run"],
+        "clipboard": ["copy", "paste", "copied"],
+        "browse": ["chrome", "page", "website", "tab"],
+        "apps": ["open", "launch", "quit", "application"],
+        "notify": ["notification", "alert"],
+        "remember": ["memory", "note", "save", "preference"],
+        "computer": ["click", "type", "menu", "button", "window", "app"],
+        "type_text": ["type", "write", "enter", "field"],
+        "screen_context": ["screen", "viewing", "looking", "visible", "window"]
+    ]
+
     /// The catalog for one turn. Without a `snapshot` nothing has been probed, so tools count as ready, as they did before probes existed;
     /// with one, a tool is ready only when what it needs was seen to work, and is never called missing on the strength of a probe that did not finish.
     public init(tools: [any Tool], skills: [RickSkill], servers: [String: MCPDependencyStatus], snapshot: ProbeSnapshot?, commands: [KnownCommand] = KnownCommand.standard) {
         let probed = Set(commands.map(\.name))
         var entries = tools.map { tool in
-            Capability(kind: .tool, name: tool.name, summary: tool.description, status: snapshot.map { Self.status(of: Self.needs[tool.name] ?? [], $0, probed: probed) } ?? .ready)
+            Capability(kind: .tool, name: tool.name, summary: tool.description, keywords: Self.synonyms[tool.name] ?? [], status: snapshot.map { Self.status(of: Self.needs[tool.name] ?? [], $0, probed: probed) } ?? .ready)
         }
         entries += skills.map { skill in
             let broken = skill.mcp.map(\.server).filter { servers[$0].map { $0 != .connected && $0 != .configured } ?? true }

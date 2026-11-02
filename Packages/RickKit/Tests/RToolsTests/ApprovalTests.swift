@@ -165,4 +165,21 @@ struct ApprovalTests {
         for _ in 0...ToolGate.callLimit { last = try await gate.run("t", "a") { "ok" } }
         #expect(last.contains("limit"))
     }
+
+    @Test func insideATurnTheGateCountsAgainstTheTurnsOwnBudget() async throws {
+        let h = Harness()
+        defer { h.cleanUp() }
+        #expect(ToolGate.callLimit == TurnBudget.standard.toolCalls)
+        let tight = h.gate, wide = h.gate
+        var results: [String] = []
+        try await TurnClock.$current.withValue(TurnClock(toolCalls: 3)) {
+            for _ in 0..<4 { results.append(try await tight.run("t", "a") { "ok" }) }
+        }
+        #expect(results == ["ok", "ok", "ok", results[3]] && results[3].contains("limit"))
+        var last = ""
+        try await TurnClock.$current.withValue(TurnClock(toolCalls: ToolGate.callLimit * 2)) {
+            for _ in 0...ToolGate.callLimit { last = try await wide.run("t", "a") { "ok" } }
+        }
+        #expect(last == "ok", "a budget above the default is not cut short by the gate")
+    }
 }

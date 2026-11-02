@@ -180,6 +180,34 @@ struct IndexHarness {
         #expect(h.index.lexicalSearch("ooba", limit: 500).count == FileIndex.substringCap)
     }
 
+    @Test func aShortWordNeverTriggersTheSubstringScan() async throws {
+        let h = try IndexHarness(); defer { h.clean() }
+        try h.make("Apps/Safari.txt")
+        await h.crawl()
+        #expect(h.names("fa").isEmpty, "two letters only match at the start of a word")
+        #expect(h.names("fari") == ["Apps/Safari.txt"])
+    }
+
+    @Test func aPlentifulWordIndexResultSkipsTheSubstringScan() async throws {
+        let h = try IndexHarness(); defer { h.clean() }
+        for i in 0..<FileIndex.substringBelow { try h.make("many/report \(i).txt") }
+        try h.make("many/xreportx.txt")
+        await h.crawl()
+        let found = h.names("report")
+        #expect(found.count == FileIndex.substringBelow && !found.contains("many/xreportx.txt"))
+    }
+
+    @Test func allWordsMustMatchBeforeAnyWordDoes() async throws {
+        let h = try IndexHarness(); defer { h.clean() }
+        try h.make("a/alpha beta notes.txt")
+        try h.make("b/alpha gamma.txt")
+        try h.make("c/beta delta.txt")
+        await h.crawl()
+        #expect(h.index.lexicalSearch("alpha beta", limit: 1).map(\.name) == ["alpha beta notes.txt"])
+        let wide = h.index.lexicalSearch("alpha beta", limit: 10).map(\.name)
+        #expect(wide.first == "alpha beta notes.txt" && Set(wide) == ["alpha beta notes.txt", "alpha gamma.txt", "beta delta.txt"])
+    }
+
     @Test func midWordQueriesStillFindTheFile() async throws {
         let h = try IndexHarness(); defer { h.clean() }
         try h.make("Apps/Safari.txt")
@@ -290,5 +318,40 @@ struct IndexHarness {
         for _ in 0..<200 where h.names("arrival").isEmpty { try await Task.sleep(for: .milliseconds(100)) }
         #expect(h.names("arrival") == ["live/arrival.txt"])
         await h.index.stop()
+    }
+
+    @Test func eventIDsAreSavedOnlyOnceTheEventsAreAppliedAndOnlyForTheSameRootsAndVolume() async throws {
+        let h = try IndexHarness(); defer { h.clean() }
+        try h.make("seed.txt")
+        await h.crawl()
+        #expect(await h.index.savedResume() == nil)
+        try h.make("new.txt")
+        await h.index.receive([.init(path: h.home.appending(path: "new.txt").path, rescan: false, id: 4_242)])
+        await h.index.drain()
+        #expect(await h.index.savedResume() == 4_242)
+        #expect(h.names("new") == ["new.txt"])
+    }
+
+    @Test func aResumeIsUsableOnlyForTheSameRootsAndVolumeAndNotWhenOld() {
+        let now = Date(timeIntervalSince1970: 2_000_000_000)
+        let saved = EventResume(id: 9, key: "a|v", at: now.timeIntervalSince1970 - 3_600)
+        #expect(saved.isUsable(key: "a|v", now: now))
+        #expect(!saved.isUsable(key: "b|v", now: now), "other roots")
+        #expect(!saved.isUsable(key: "a|w", now: now), "another volume")
+        #expect(!saved.isUsable(key: nil, now: now), "roots across volumes")
+        #expect(!saved.isUsable(key: "a|v", now: now + EventResume.maxAge), "too old")
+        #expect(!EventResume(id: 9, key: "a|v", at: now.timeIntervalSince1970 + 60).isUsable(key: "a|v", now: now), "a clock set back")
+        #expect(EventResume.key(roots: []) == nil)
+        #expect(EventResume.key(roots: ["/"]) != nil)
+    }
+
+    @Test func eventsThatDistrustTheHistoryRescanEveryRoot() async throws {
+        let h = try IndexHarness(); defer { h.clean() }
+        try h.make("a/one.txt")
+        await h.crawl()
+        try h.make("a/two.txt")
+        await h.index.receive([.init(path: "/", rescan: true, everything: true, id: 1)])
+        await h.index.drain()
+        #expect(h.names("two") == ["a/two.txt"])
     }
 }

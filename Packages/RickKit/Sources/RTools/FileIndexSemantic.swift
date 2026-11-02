@@ -4,8 +4,23 @@ import GRDB
 
 /// Names embedded in the background and searched by meaning, beside the text index.
 /// Vectors are keyed by entry id and made from the name alone, so a move keeps its vector and a rename, or an id that now belongs to another name, is embedded again.
-/// The embedding pass is a merge join of two id-ordered streams (entries and vectors), O(N) per pass and O(batch) memory.
+/// A pass embeds only what changed since the last one. `embedded_through` in the text index's `meta` is the highest id already queued into `embed_todo`,
+/// and triggers queue any renamed, deleted or reused id at or below it, so a pass costs O(changed + new) and O(batch) memory; a new index or vector file costs one O(N).
 actor SemanticIndex {
+    /// Run on every open; the vector file's `epoch` decides whether what these record still describes it.
+    static let tracking = """
+        CREATE TABLE IF NOT EXISTS embed_todo (id INTEGER PRIMARY KEY);
+        CREATE TRIGGER IF NOT EXISTS entry_embed_new AFTER INSERT ON entry
+            WHEN new.id <= COALESCE((SELECT CAST(value AS INTEGER) FROM meta WHERE key = 'embedded_through'), 0)
+            BEGIN INSERT OR IGNORE INTO embed_todo VALUES (new.id); END;
+        CREATE TRIGGER IF NOT EXISTS entry_embed_renamed AFTER UPDATE OF name ON entry
+            WHEN new.name <> old.name AND new.id <= COALESCE((SELECT CAST(value AS INTEGER) FROM meta WHERE key = 'embedded_through'), 0)
+            BEGIN INSERT OR IGNORE INTO embed_todo VALUES (new.id); END;
+        CREATE TRIGGER IF NOT EXISTS entry_embed_gone AFTER DELETE ON entry
+            WHEN old.id <= COALESCE((SELECT CAST(value AS INTEGER) FROM meta WHERE key = 'embedded_through'), 0)
+            BEGIN INSERT OR IGNORE INTO embed_todo VALUES (old.id); END;
+        """
+
     /// A match needs both: a cosine of at least `cosineFloor`, and a z score (distance above the mean of every vector's score, in standard deviations) past `zGate(rows)`.
     /// The best of n unrelated names sits near sqrt(2 ln n) deviations out, so the bar follows the corpus: 5.1 at 400 rows, 6.5 at 200,000.
     /// Measured on real names: gibberish queries top out near that noise level (median z 5.0 at 200,000 rows), real queries and concepts mostly above 6.5.
@@ -32,12 +47,26 @@ actor SemanticIndex {
     private var matrix: VectorMatrix?
     private var matrixIdle: Task<Void, Never>?
     private var installFailed = false
+    /// Set by the app: a chat turn holds the model and the GPU, so embedding waits for it to end.
+    private var turn: (isActive: @Sendable () -> Bool, waitForEnd: @Sendable () async -> Void)?
 
     init(embedder: any EntryEmbedder, store: VectorStore, maxVectors: Int, settle: Duration = .seconds(20), gate: IndexGate, pool: @escaping @Sendable () -> DatabasePool?, report: @escaping @Sendable (Int, Bool) -> Void) {
         self.embedder = embedder; self.store = store; self.maxVectors = maxVectors; self.settle = settle; self.gate = gate; self.pool = pool; self.report = report
     }
 
     nonisolated func nudge() { wake.continuation.yield() }
+
+    func pauseDuringTurns(isActive: @escaping @Sendable () -> Bool, waitForEnd: @escaping @Sendable () async -> Void) {
+        turn = (isActive, waitForEnd)
+    }
+
+    private func clear() async {
+        while !Task.isCancelled {
+            await gate.clear()
+            guard let turn, turn.isActive() else { return }
+            await turn.waitForEnd()
+        }
+    }
 
     func start() {
         guard worker == nil else { return }
@@ -88,25 +117,41 @@ actor SemanticIndex {
         try? await Task.sleep(for: delay)
     }
 
-    /// Embeds every entry whose vector is missing or made from another name, lowest id first, in committed batches, so a stop loses at most one batch.
+    /// Embeds the queued ids whose vector is missing or made from another name, lowest id first, in committed batches, so a stop loses at most one batch.
+    /// An id leaves the queue only once its vector matches the name it has now; a rename that lands mid-batch stays queued for the next round.
     private func pass() async throws {
-        var cursor: Int64 = 0
+        guard let first = pool() else { return }
+        let epoch = store.epoch
+        try await first.write { db in
+            guard try String.fetchOne(db, sql: "SELECT value FROM meta WHERE key = 'embedded_epoch'") != epoch else { return }
+            try db.execute(sql: "DELETE FROM embed_todo")
+            try db.execute(sql: "INSERT OR REPLACE INTO meta VALUES ('embedded_through', '0'), ('embedded_epoch', ?)", arguments: [epoch])
+        }
         while !Task.isCancelled {
-            await gate.clear()
+            await clear()
             guard let main = pool() else { return }
-            let after = cursor
-            let entries = try await main.read { db in
-                try Row.fetchAll(db, sql: "SELECT id, name FROM entry WHERE id > ? ORDER BY id LIMIT \(Self.passBatch)", arguments: [after]).map { ($0["id"] as Int64, $0["name"] as String) }
+            let (ids, names) = try await main.write { db -> ([Int64], [Int64: String]) in
+                let tail = try Int64.fetchAll(db, sql: """
+                    SELECT id FROM entry WHERE id > (SELECT CAST(value AS INTEGER) FROM meta WHERE key = 'embedded_through') ORDER BY id LIMIT \(Self.passBatch)
+                    """)
+                if let top = tail.last {
+                    try db.execute(sql: "INSERT OR IGNORE INTO embed_todo SELECT value FROM json_each(?)", arguments: [VectorStore.json(tail)])
+                    try db.execute(sql: "UPDATE meta SET value = ? WHERE key = 'embedded_through'", arguments: [String(top)])
+                }
+                let ids = try Int64.fetchAll(db, sql: "SELECT id FROM embed_todo ORDER BY id LIMIT \(Self.passBatch)")
+                let names = Dictionary(uniqueKeysWithValues: try Row.fetchAll(db, sql: "SELECT id, name FROM entry WHERE id IN (SELECT value FROM json_each(?))", arguments: [VectorStore.json(ids)]).map { ($0["id"] as Int64, $0["name"] as String) })
+                return (ids, names)
             }
-            guard let last = entries.last?.0 else { break }
-            let have = try store.names(in: (cursor + 1)...last)
-            let live = Set(entries.map(\.0))
-            let orphans = have.keys.filter { !live.contains($0) }
+            guard !ids.isEmpty else { break }
+            let have = try store.names(of: ids)
+            let orphans = have.keys.filter { names[$0] == nil }
             if !orphans.isEmpty { try store.delete(Array(orphans)) }
             let room = max(maxVectors - store.count, 0)
-            let pending = entries.filter { have[$0.0] != $0.1 }
+            let pending = ids.compactMap { id in names[id].flatMap { have[id] == $0 ? nil : (id, $0) } }
             try await embed(Array(pending.prefix(room)), replacing: pending.contains { have[$0.0] != nil })
-            cursor = last
+            try await main.write { db in
+                for id in ids { try db.execute(sql: "DELETE FROM embed_todo WHERE id = ?1 AND (SELECT name FROM entry WHERE id = ?1) IS ?2", arguments: [id, names[id]]) }
+            }
         }
     }
 
@@ -118,7 +163,7 @@ actor SemanticIndex {
         let fresh = Array(Set(pending.map(\.1)).subtracting(made.keys))
         report(store.count, true)
         for start in stride(from: 0, to: fresh.count, by: Self.embedBatch) {
-            await gate.clear()
+            await clear()
             try Task.checkCancellation()
             let names = Array(fresh[start..<min(start + Self.embedBatch, fresh.count)])
             for (name, vector) in zip(names, try await embedder.embed(names, as: .document)) { made[name] = VectorStore.quantize(vector) }

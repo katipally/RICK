@@ -70,9 +70,23 @@ private let all: @Sendable (ModelSpec) -> Bool = { _ in true }
 }
 
 @Test func lowMemoryBannerNamesTheModelThatAnswersAndWhy() {
-    let choice = ModelSelection.choose(requested: ModelCatalog.standard, isDownloaded: all, availableMemory: 0)
+    let free: Int64 = 2_800_000_000
+    let choice = ModelSelection.choose(requested: ModelCatalog.standard, isDownloaded: all, availableMemory: free)
+    let needed = ModelSelection.requiredBytes(ModelCatalog.standard)
     #expect(choice.spec == ModelCatalog.apple && choice.problem == .lowMemory)
-    #expect(choice.banner == "Answering with \(ModelCatalog.apple.displayName). Not enough free memory for \(ModelCatalog.standard.displayName).")
+    #expect(choice.shortfall == MemoryShortfall(needed: needed, available: free))
+    #expect(choice.banner == "Answering with \(ModelCatalog.apple.displayName). Not enough free memory for \(ModelCatalog.standard.displayName): it needs about \(MemoryShortfall.format(needed)), but only \(MemoryShortfall.format(free)) is free.")
+}
+
+@Test func availableMemoryIsReadFromTheSystemAndNeverExceedsIt() {
+    let available = SystemMemory.availableBytes()
+    #expect(available > 0 && available <= Int64(ProcessInfo.processInfo.physicalMemory))
+}
+
+@Test func gemmaE2BNeedsItsMeasuredFootprintPlusHalfAGigabyte() {
+    #expect(ModelCatalog.gemmaE2B.memoryBytes == 4_700_000_000 && ModelSelection.headroomBytes == 512_000_000)
+    #expect(ModelSelection.fitsInMemory(ModelCatalog.gemmaE2B, available: 5_212_000_000))
+    #expect(!ModelSelection.fitsInMemory(ModelCatalog.gemmaE2B, available: 5_211_999_999))
 }
 
 @Test func failedLoadsAreSkipped() {

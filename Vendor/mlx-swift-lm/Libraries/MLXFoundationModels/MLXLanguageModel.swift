@@ -16,6 +16,7 @@ import FoundationModels
 import MLXLMCommon
 import MLX
 import MLXGuidedGeneration
+import os
 
 // MARK: - MLXLanguageModel
 
@@ -73,6 +74,14 @@ public struct MLXLanguageModel: FoundationModels.LanguageModel, Sendable {
     /// Shared model cache - thread-safe via actor isolation.
     /// Without caching, model loading takes 2-30 seconds per request.
     private static let cache = ModelCache()
+
+    /// Rick fork: see ``setDefaultTopK(_:)``.
+    fileprivate static let defaultTopK = OSAllocatedUnfairLock<Int?>(initialState: nil)
+
+    /// Sets the top-k used when a request names none, on top of the top-p it does name; `nil` restores upstream behavior.
+    /// FoundationModels' `SamplingMode` carries one filter, while Gemma's model card recommends top-p 0.95 with top-k 64.
+    /// Process wide, like ``setPromptCacheAdmission(_:)``; a greedy request is unaffected.
+    public static func setDefaultTopK(_ topK: Int?) { defaultTopK.withLock { $0 = topK } }
 
     /// The configuration identifying and parameterizing the model to load.
     public let configuration: ModelConfiguration
@@ -554,6 +563,10 @@ public struct MLXLanguageModel: FoundationModels.LanguageModel, Sendable {
                 clampedTemperature: clampedTemperature(requestedTemperature)
             ).apply(to: &parameters)
             parameters.seed = samplingConfiguration?.seed
+            // Rick fork: a top-k the request did not name, for models whose card recommends top-p and top-k together.
+            if parameters.topK == 0, parameters.temperature > 0, let topK = MLXLanguageModel.defaultTopK.withLock({ $0 }) {
+                parameters.topK = topK
+            }
             return parameters
         }
 

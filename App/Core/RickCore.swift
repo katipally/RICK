@@ -27,6 +27,7 @@ final class RickCore {
     var voiceApprovals: VoiceApprovals?
     let audit: AuditStore
     private(set) var skillCatalog: [RickSkill] = []
+    @ObservationIgnored private(set) lazy var skillReviewer = SkillReviewer(library: skillLibrary) { [unowned self] in await refreshSkills() }
     private(set) var mcpStatus: [String: String] = [:]
     private(set) var dependencyStatus: [String: MCPDependencyStatus] = [:]
     var extensionError: String?
@@ -40,6 +41,7 @@ final class RickCore {
     private(set) var loadedModelID: String?
     private var refreshTask: Task<Void, Never>?
     private var prewarmTask: Task<Void, Never>?
+    private var sessionWarmTask: Task<Void, Never>?
     private var modelKeys = RickCore.modelKeys(of: RickSettings())
     private(set) var modelName = "Apple on-device model"
     private(set) var supportsImages = false
@@ -77,7 +79,9 @@ final class RickCore {
         mcpFile = ConfigFile(url: home.mcp, fallback: [], decode: MCPServerConfig.decodeFile, encode: MCPServerConfig.fileData)
         skillLibrary = SkillLibrary(directory: home.skills, builtins: DesktopWorkflows.skills)
         models = ModelLibrary(folders: ModelFolders(root: home.models))
-        runtime = ModelRuntime(folders: models.folders)
+        let modelRuntime = ModelRuntime(folders: models.folders)
+        runtime = modelRuntime
+        fileIndex?.pauseEmbeddingDuringTurns(isActive: { modelRuntime.isAnswering }, waitForEnd: { await modelRuntime.waitForIdle() })
         modelChoice = ModelSelection.choose(requested: ModelCatalog.standard, isDownloaded: models.folders.isDownloaded, availableMemory: SystemMemory.availableBytes())
         consent.replace(with: settings.value.cloudConsent)
         settingsFile.onChange = { [unowned self] settings in
@@ -176,6 +180,22 @@ final class RickCore {
         }
     }
 
+    /// Warms Apple's on-device session when the panel opens, with the instructions and tools the next message will most likely get.
+    /// A route that starts elsewhere, an MLX model (its prewarm ignores the prompt) and a turn already running are left alone. One warm-up at a time.
+    func prewarmSession() {
+        guard canChat, sessionWarmTask == nil, !FoundationChatModel.isRunning else { return }
+        sessionWarmTask = Task {
+            defer { sessionWarmTask = nil }
+            let local = await deferredModel { _ in }
+            guard !local.choice.spec.isDownloadable else { return }
+            let kit = await turnKit(local: local.backend, localSeesImages: local.seesImages, messages: [], turnContext: "", userWords: "", taskID: nil, caller: "chat",
+                                    notes: await memoryNote(matching: "", contextTokens: local.backend.contextSize), stop: {})
+            guard !Task.isCancelled, startsOnDevice(kit.request, local: local.backend, localSeesImages: local.seesImages) else { return }
+            let fit = kit.fits.fit(window: local.backend.contextSize)
+            FoundationChatModel.prewarm(backend: .apple, system: fit.system, tools: RecoveringTools.wrap(fit.tools))
+        }
+    }
+
     func deleteModel(_ spec: ModelSpec) async throws {
         guard await runtime.unload(spec) else { throw ModelError.inUse(spec.displayName) }
         try await models.delete(spec)
@@ -196,8 +216,12 @@ final class RickCore {
     func setCloudModel(_ id: String, for provider: CloudProvider) throws { try settingsFile.update { $0.cloudModels[provider.rawValue] = id } }
     func hasConsent(_ provider: CloudProvider) -> Bool { settingsFile.value.cloudConsent.contains(provider.rawValue) }
     /// Records the user's agreement, or withdraws it. Nothing goes to a provider while it is withdrawn.
-    func setConsent(_ provider: CloudProvider, granted: Bool) throws {
-        try settingsFile.update { $0.cloudConsent.removeAll { $0 == provider.rawValue }; if granted { $0.cloudConsent.append(provider.rawValue) } }
+    func setConsent(_ provider: CloudProvider, granted: Bool) throws { try setConsent(named: provider.rawValue, granted: granted) }
+    var allowsPrivateCloud: Bool { settingsFile.value.cloudConsent.contains(ConsentLedger.privateCloudKey) }
+    /// Lets Automatic and a failed provider fall back to Apple's Private Cloud Compute. Off until the user turns it on.
+    func setPrivateCloud(allowed: Bool) throws { try setConsent(named: ConsentLedger.privateCloudKey, granted: allowed) }
+    private func setConsent(named name: String, granted: Bool) throws {
+        try settingsFile.update { $0.cloudConsent.removeAll { $0 == name }; if granted { $0.cloudConsent.append(name) } }
         consent.replace(with: settingsFile.value.cloudConsent)
     }
     func saveKey(_ key: String, for provider: CloudProvider) throws {
@@ -231,6 +255,10 @@ final class RickCore {
         var models = settingsFile.value.cloudModels
         if let choice, let id = choice.model { models[choice.route] = id }
         return ModelRouter(preference: choice.map { RoutePreference(setting: $0.route) } ?? routePreference, consent: consent, health: routeHealth, models: models)
+    }
+
+    func startsOnDevice(_ request: ModelRequest, local: DeferredBackend, localSeesImages: Bool) -> Bool {
+        router(choice: nil).plan(.init(request), localWindow: local.contextSize, localSeesImages: localSeesImages).targets.first == .local
     }
 
     /// The window of the target a turn would start on, so the tool list is sized for the model that reads it.

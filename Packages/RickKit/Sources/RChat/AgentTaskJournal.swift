@@ -16,7 +16,7 @@ public actor AgentTaskJournal {
     public func start(goal: String, resuming id: String? = nil, parent: TaskID? = nil) async throws -> TaskRecord {
         if let id {
             return try await modify(id) { record in
-                guard record.status != .running, record.status != .completed else {
+                guard !record.status.isWorking, record.status != .completed else {
                     throw SoftFailure("This task is already running or completed. Inspect its report before starting a new task.")
                 }
                 // A model cannot replace the durable goal by supplying a different task alongside its ID.
@@ -39,7 +39,7 @@ public actor AgentTaskJournal {
     /// Any tool above `read` may change the world, so it is recorded before the call and a crash inside it is never rerun.
     public func beginTool(id: String, name: String, risk: Risk, progress: String) async throws {
         _ = try await modify(id) { record in
-            guard record.status == .running else { return [] }
+            guard record.status.isWorking else { return [] }
             record.pendingTool = name; record.progress = String(progress.prefix(1000)); record.updatedAt = .now
             if risk.isOutward, record.outwardAt == nil { record.outwardAt = .now }
             return [.toolStarted(name: name, risk: risk)]
@@ -48,14 +48,14 @@ public actor AgentTaskJournal {
     /// One checkpoint per finished tool call.
     public func endTool(id: String, name: String, progress: String) async throws {
         _ = try await modify(id) { record in
-            guard record.status == .running else { return [] }
+            guard record.status.isWorking else { return [] }
             record.pendingTool = nil; record.progress = String(progress.prefix(1000)); record.updatedAt = .now
             return [.toolFinished(name: name), .checkpoint(progress: record.progress)]
         }
     }
     public func finish(id: String, outcome: TaskOutcome, report: String, verification: AgentTaskVerification? = nil) async throws {
         _ = try await modify(id) { record in
-            guard record.status == .running else { return [] }
+            guard record.status.isWorking else { return [] }
             // A finished text stream is not a completed task, including for older callers.
             let age = verification.map { Date.now.timeIntervalSince($0.checkedAt) }
             let verified = verification?.satisfied == true && !(verification?.evidence.trimmingCharacters(in: .whitespacesAndNewlines).isEmpty ?? true)

@@ -6,7 +6,8 @@ import RChat
 /// changes something, audited, and counted. Failures come back as short results so the model can
 /// recover; only cancellation propagates.
 public final class ToolGate: Sendable {
-    static let callLimit = 24
+    /// The limit when no turn is running, as for a single call from `rick tools call`. Inside a turn the limit is the turn budget's.
+    static let callLimit = TurnBudget.standard.toolCalls
     let approver: Approver
     let trace: ToolTrace
     let results: ResultBudget
@@ -62,7 +63,7 @@ public final class ToolGate: Sendable {
         do {
             return try await trace.run(tool, [action, detail].filter { !$0.isEmpty }.joined(separator: " "), summary: { $0 }) {
                 try Task.checkCancellation()
-                guard calls.withLock({ $0 += 1; return $0 }) <= Self.callLimit else {
+                guard calls.withLock({ $0 += 1; return $0 }) <= (TurnClock.current?.toolCalls ?? Self.callLimit) else {
                     throw ChatError.invalidRequest("Tool call limit for this turn reached. Summarize progress for the user.")
                 }
                 var asked = try await ask?() ?? (ask == nil ? Ask("Run \(tool) \(action) \(detail)", .system) : nil)

@@ -186,3 +186,24 @@ private struct DenyingModel: ChatModel {
     #expect(blocks == [.text("hello"), .thinking("hm", signature: nil)])
     #expect(Reply(blocks: blocks, end: .complete).text == "hello")
 }
+
+@Test func aReplySaysWhereItRanInPlainWordsAndNothingWhenItIsNotKnown() {
+    let words = ["apple-local": "On device", "mlx-local": "On device", "apple-pcc": "Private Cloud", "anthropic": "Your key, Claude", "google": "Your key, Gemini"]
+    for (provider, said) in words { #expect(Reply(blocks: [], end: .complete, provider: provider).ranOn == said) }
+    #expect(Reply(blocks: [], end: .complete).ranOn == nil)
+    #expect(Reply(blocks: [], end: .complete, provider: "something-new").ranOn == nil)
+}
+
+@Test func theAnsweringModelFollowsTheReplyThroughAFallbackAndASteer() {
+    var reply = Reply()
+    reply.apply(.answered(model: "claude-fable-5-1", provider: "anthropic"))
+    #expect(reply.ranOn == "Your key, Claude")
+    reply.apply(.answered(model: "apple.private-cloud-compute", provider: "apple-pcc"))
+    #expect(reply.ranOn == "Private Cloud" && reply.continued().ranOn == "Private Cloud")
+    #expect(Reply().ranOn == nil)
+}
+
+@Test func theAnsweredEventSurvivesTheWire() throws {
+    let event = RickEvent.answered(model: "gemma", provider: "mlx-local")
+    #expect(try JSONDecoder().decode(RickEvent.self, from: JSONEncoder().encode(event)) == event)
+}

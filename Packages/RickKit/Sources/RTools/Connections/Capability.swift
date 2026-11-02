@@ -48,6 +48,9 @@ public struct CapabilityCatalog: Sendable {
         self.entries = entries; self.postings = postings; words = postings.keys.sorted()
     }
 
+    /// Words that say nothing about which capability is meant, so a query such as "what is on my calendar" does not match a name that contains "on".
+    private static let stopWords: Set<String> = ["the", "and", "for", "with", "you", "are", "not", "this", "that", "from", "into", "what", "how", "can", "all", "any", "has", "have", "was", "but", "use", "via", "on", "to", "my", "do", "is", "of", "in", "it", "me", "an", "or"]
+
     static func words(in text: String) -> [String] {
         text.lowercased().split { !$0.isLetter && !$0.isNumber }.compactMap { piece in
             let word = String(piece)
@@ -64,10 +67,11 @@ public struct CapabilityCatalog: Sendable {
     }
 
     /// Entries that share words with `query`, best first; ready ones ahead of blocked ones at equal score. An empty query lists everything ready first.
-    /// A word also matches longer words it begins, at half weight. O(postings of the query's words and their prefixes, sorted).
-    public func search(_ query: String, kinds: Set<Capability.Kind> = Set(Capability.Kind.allCases), offset: Int = 0, limit: Int = 8) -> Page {
+    /// A word also matches longer words it begins, at half weight. Entries scoring below `minimumScore` are left out; a name or keyword hit scores 6 or 8, a word in the summary 2.
+    /// O(postings of the query's words and their prefixes, sorted).
+    public func search(_ query: String, kinds: Set<Capability.Kind> = Set(Capability.Kind.allCases), offset: Int = 0, limit: Int = 8, minimumScore: Int = 0) -> Page {
         var score: [Int: Int] = [:]
-        let asked = Self.words(in: query)
+        let asked = Self.words(in: query).filter { !Self.stopWords.contains($0) }
         for word in asked {
             if let hits = postings[word] { for hit in hits { score[hit.entry, default: 0] += hit.weight * 2 } }
             guard word.count >= 3 else { continue }
@@ -78,7 +82,7 @@ public struct CapabilityCatalog: Sendable {
             }
         }
         let candidates = asked.isEmpty ? Array(entries.indices) : Array(score.keys)
-        let ranked = candidates.filter { kinds.contains(entries[$0].kind) }.sorted {
+        let ranked = candidates.filter { kinds.contains(entries[$0].kind) && score[$0, default: 0] >= minimumScore }.sorted {
             let (a, b) = (entries[$0], entries[$1])
             if score[$0] != score[$1] { return score[$0, default: 0] > score[$1, default: 0] }
             if a.status.isReady != b.status.isReady { return a.status.isReady }
@@ -91,8 +95,8 @@ public struct CapabilityCatalog: Sendable {
     public func entry(_ kind: Capability.Kind, _ name: String) -> Capability? { entries.first { $0.kind == kind && $0.name == name } }
 
     /// What is not working right now, for the system prompt, so the model does not promise it. Empty when everything is.
-    public func blockedLine(limit: Int = 6) -> String {
-        let blocked = entries.filter { !$0.status.isReady && $0.kind != .app && $0.kind != .cli }
+    public func blockedLine(limit: Int = 6, excluding hidden: Set<String> = []) -> String {
+        let blocked = entries.filter { !$0.status.isReady && $0.kind != .app && $0.kind != .cli && !hidden.contains($0.name) }
         guard !blocked.isEmpty else { return "" }
         let shown = blocked.prefix(limit).map { "\($0.name) (\($0.status.reason ?? "unavailable"))" }.joined(separator: "; ")
         return "Not working right now: \(shown)\(blocked.count > limit ? "; and \(blocked.count - limit) more" : ""). Say so instead of trying them."

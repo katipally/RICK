@@ -74,7 +74,7 @@ enum Wire {
                 }
             }
         }
-        var total = tools.reduce(0.0) { $0 + Double((try? JSONEncoder().encode($1.parameters).count) ?? 0 + $1.description.utf8.count + $1.name.utf8.count) / 3.5 }
+        var total = tools.reduce(0.0) { $0 + Double(((try? JSONEncoder().encode($1.parameters).count) ?? 0) + $1.description.utf8.count + $1.name.utf8.count) / 3.5 }
         for entry in entries {
             switch entry {
             case .instructions(let item): total += size(item.segments)

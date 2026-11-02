@@ -68,8 +68,9 @@ final class FakeDialer: MacDialer, @unchecked Sendable {
     private var script: [Result<FakeLink, Error>]
     private var count = 0
     private var used: [Data?] = []
+    private let kind: Endpoint.Kind
 
-    init(_ script: [Result<FakeLink, Error>]) { self.script = script }
+    init(_ script: [Result<FakeLink, Error>], kind: Endpoint.Kind = .lan) { self.script = script; self.kind = kind }
     var dials: Int { lock.withLock { count } }
     var secrets: [Data?] { lock.withLock { used } }
 
@@ -78,7 +79,7 @@ final class FakeDialer: MacDialer, @unchecked Sendable {
             count += 1; used.append(secret)
             return script.count > 1 ? script.removeFirst() : script[0]
         }
-        return Dialed(link: try next.get(), endpoint: Endpoint(host: "10.0.0.2", port: 6768, kind: .lan))
+        return Dialed(link: try next.get(), endpoint: Endpoint(host: "10.0.0.2", port: 6768, kind: kind))
     }
 }
 

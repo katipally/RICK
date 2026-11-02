@@ -37,12 +37,19 @@ public enum RoutePreference: Sendable, Equatable {
     }
 }
 
-/// Providers the user agreed to send data to. The Keychain-reading closure and the router both ask it, so withdrawing applies to the next request.
+/// Providers the user agreed to send data to, and whether Private Cloud Compute may answer without being chosen by name. The Keychain-reading closure and the router both ask it, so withdrawing applies to the next request.
 public final class ConsentLedger: Sendable {
+    /// How the Private Cloud choice is stored beside the provider names, and what a message row records as its provider.
+    public static let privateCloudKey = "apple-pcc"
     private let state: OSAllocatedUnfairLock<Set<CloudProvider>>
-    public init(_ granted: Set<CloudProvider> = []) { state = .init(initialState: granted) }
+    private let privateCloudState: OSAllocatedUnfairLock<Bool>
+    public init(_ granted: Set<CloudProvider> = [], privateCloud: Bool = false) { state = .init(initialState: granted); privateCloudState = .init(initialState: privateCloud) }
     public func granted(_ provider: CloudProvider) -> Bool { state.withLock { $0.contains(provider) } }
-    public func replace(with names: [String]) { state.withLock { $0 = Set(names.compactMap(CloudProvider.init(rawValue:))) } }
+    public var privateCloud: Bool { privateCloudState.withLock { $0 } }
+    public func replace(with names: [String]) {
+        state.withLock { $0 = Set(names.compactMap(CloudProvider.init(rawValue:))) }
+        privateCloudState.withLock { $0 = names.contains(Self.privateCloudKey) }
+    }
 }
 
 /// Targets that failed, and until when. A key the provider rejected stays down until the key changes; a limit or an outage, for a while.
@@ -125,13 +132,14 @@ public struct ModelRouter: Sendable {
     }
 
     /// Auto uses a cloud model only when the request would crowd the on-device window or carries images that model cannot read.
+    /// Private Cloud Compute answers only when it is chosen by name or the user turned Private Cloud on, so an unconsented request stays on this Mac.
     public func plan(_ need: Need, localWindow: Int, localSeesImages: Bool) -> Plan {
         let providers = CloudProvider.allCases.map(RouteTarget.cloud)
         let chain: [RouteTarget] = switch preference {
         case .local: [.local]
         case .pcc: [.pcc, .local]
         case .cloud(let provider): [.cloud(provider), .pcc, .local]
-        case .auto: need.tokens > localWindow / 2 || need.images && !localSeesImages ? [.pcc] + providers + [.local] : [.local]
+        case .auto: need.tokens > localWindow / 2 || need.images && !localSeesImages ? (consent.privateCloud ? [.pcc] : []) + providers + [.local] : [.local]
         }
         var skipped: [String] = [], targets: [RouteTarget] = []
         for target in chain {
@@ -145,7 +153,8 @@ public struct ModelRouter: Sendable {
     private func unusable(_ target: RouteTarget) -> String? {
         switch target {
         case .local: nil
-        case .pcc: !online() ? "offline" : health.isDown(target) ? "it failed earlier" : pccReady() ? nil : "not available on this Mac"
+        case .pcc:
+            !online() ? "offline" : health.isDown(target) ? "it failed earlier" : !pccReady() ? "not available on this Mac" : preference == .pcc || consent.privateCloud ? nil : "waiting for your OK"
         case .cloud(let provider):
             !online() ? "offline" : !hasKey(provider) ? "no API key" : !consent.granted(provider) ? "waiting for your OK" : health.isDown(target) ? "it was rejecting or limiting requests" : nil
         }
@@ -184,7 +193,7 @@ public struct ModelRouter: Sendable {
     public func recorded(_ target: RouteTarget) -> (model: String, provider: String)? {
         switch target {
         case .local: nil
-        case .pcc: ("apple.private-cloud-compute", "apple-pcc")
+        case .pcc: ("apple.private-cloud-compute", ConsentLedger.privateCloudKey)
         case .cloud(let provider): (modelID(provider), provider.rawValue)
         }
     }

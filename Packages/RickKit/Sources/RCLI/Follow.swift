@@ -44,6 +44,7 @@ struct Follower {
                     case .toolStarted(let name, _, _, let argument): summary.steps += 1; note("> \(name) \(argument.map { String($0.prefix { !$0.isNewline }.prefix(120)) } ?? "")")
                     case .toolFinished(let name, _, let status, _, let ms): note("  \(name) \(status?.rawValue ?? "done")" + (ms.map { " \($0) ms" } ?? ""))
                     case .notice(let text), .retrying(_, _, let text): note(text)
+                    case .answered(let model, let provider): note("Answered by \(model) (\(provider)).")
                     case .widget(let id, let tree, let fallback): note("card \(id): \(tree.sources.isEmpty ? fallback : tree.text)")
                     case .widgetUpdate(let id, _, let fallback): note("card \(id) changed: \(fallback)")
                     case .failed(let message): summary.failure = message
@@ -100,7 +101,7 @@ struct Follower {
             _ = try? await client.request(.stop(task: taskID))
             let deadline = ContinuousClock.now + .seconds(5)
             while ContinuousClock.now < deadline {
-                if case .task(let record)? = try? await client.request(.task(id: taskID)), record.status != .running { break }
+                if case .task(let record)? = try? await client.request(.task(id: taskID)), !record.status.isWorking { break }
                 try? await Task.sleep(for: .milliseconds(100))
             }
         }.value

@@ -66,10 +66,33 @@ struct FileStat {
     }
 }
 
-/// File-level FSEvents for some folders. Paths that need a rescan (events the kernel or the stream dropped) arrive with `rescan` true.
+/// Where the last run's event stream ended, so a launch can replay what happened since instead of crawling everything.
+/// `key` names the roots and the one volume under them: event ids only mean something on the volume that made them.
+struct EventResume: Codable, Equatable {
+    /// Past this the system may have dropped its event history, so a crawl is the safe answer.
+    static let maxAge: TimeInterval = 7 * 86400
+    let id: UInt64
+    let key: String
+    let at: Double
+
+    func isUsable(key current: String?, now: Date) -> Bool {
+        key == current && (0..<Self.maxAge).contains(now.timeIntervalSince1970 - at)
+    }
+
+    /// Nil when the roots span several volumes (their event ids are not comparable) or a volume has no identity.
+    static func key(roots: [String]) -> String? {
+        let volumes = roots.map { FileEventStream.volumeID(of: $0) }
+        guard let first = volumes.first, let volume = first, volumes.allSatisfy({ $0 == volume }) else { return nil }
+        return roots.joined(separator: "\n") + "|" + volume
+    }
+}
+
+/// File-level FSEvents for some folders. Paths that need a rescan (events the kernel or the stream dropped) arrive with `rescan` true,
+/// and `everything` when the whole history is untrustworthy (ids wrapped, a root moved).
 final class FileEventStream: @unchecked Sendable {
-    struct Event: Sendable { let path: String; let rescan: Bool }
+    struct Event: Sendable { let path: String; let rescan: Bool; var everything = false; var id: UInt64 = 0 }
     static let latency: CFTimeInterval = 0.25
+    private static let untrusted = FSEventStreamEventFlags(kFSEventStreamEventFlagEventIdsWrapped | kFSEventStreamEventFlagRootChanged)
     private static let dropped = FSEventStreamEventFlags(kFSEventStreamEventFlagMustScanSubDirs | kFSEventStreamEventFlagUserDropped | kFSEventStreamEventFlagKernelDropped
         | kFSEventStreamEventFlagEventIdsWrapped | kFSEventStreamEventFlagRootChanged | kFSEventStreamEventFlagMount | kFSEventStreamEventFlagUnmount)
 
@@ -77,18 +100,25 @@ final class FileEventStream: @unchecked Sendable {
     private let handler: Handler
     private final class Handler { let call: @Sendable ([Event]) -> Void; init(_ call: @escaping @Sendable ([Event]) -> Void) { self.call = call } }
 
-    init?(paths: [String], handler: @escaping @Sendable ([Event]) -> Void) {
+    /// The persistent identity of the volume holding `path`; it changes when the volume is erased or replaced.
+    static func volumeID(of path: String) -> String? {
+        guard let device = FileStat.lstat(path)?.dev, let uuid = FSEventsCopyUUIDForDevice(dev_t(truncatingIfNeeded: device)) else { return nil }
+        return CFUUIDCreateString(nil, uuid) as String?
+    }
+
+    /// `since` replays the events after that id before going live; nil starts at now.
+    init?(paths: [String], since: UInt64? = nil, handler: @escaping @Sendable ([Event]) -> Void) {
         guard !paths.isEmpty else { return nil }
         let box = Handler(handler)
         var context = FSEventStreamContext(version: 0, info: Unmanaged.passUnretained(box).toOpaque(), retain: nil, release: nil, copyDescription: nil)
-        let callback: FSEventStreamCallback = { _, info, count, rawPaths, flags, _ in
+        let callback: FSEventStreamCallback = { _, info, count, rawPaths, flags, ids in
             guard let info else { return }
             let paths = unsafeBitCast(rawPaths, to: NSArray.self) as? [String] ?? []
-            let events = (0..<min(count, paths.count)).map { Event(path: paths[$0], rescan: flags[$0] & FileEventStream.dropped != 0) }
+            let events = (0..<min(count, paths.count)).map { Event(path: paths[$0], rescan: flags[$0] & FileEventStream.dropped != 0, everything: flags[$0] & FileEventStream.untrusted != 0, id: ids[$0]) }
             Unmanaged<Handler>.fromOpaque(info).takeUnretainedValue().call(events)
         }
         let options = FSEventStreamCreateFlags(kFSEventStreamCreateFlagFileEvents | kFSEventStreamCreateFlagNoDefer | kFSEventStreamCreateFlagUseCFTypes | kFSEventStreamCreateFlagWatchRoot)
-        guard let stream = FSEventStreamCreate(nil, callback, &context, paths as CFArray, FSEventStreamEventId(kFSEventStreamEventIdSinceNow), Self.latency, options) else { return nil }
+        guard let stream = FSEventStreamCreate(nil, callback, &context, paths as CFArray, since ?? FSEventStreamEventId(kFSEventStreamEventIdSinceNow), Self.latency, options) else { return nil }
         self.stream = stream
         self.handler = box
         FSEventStreamSetDispatchQueue(stream, DispatchQueue(label: "rick.file-index.events", qos: .utility))

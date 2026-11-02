@@ -177,3 +177,35 @@ else:
     #expect(CUADesktopDriver.safeKeyboardTarget(focused: field, underPoint: nil))
     #expect(CUADesktopDriver.safeKeyboardTarget(focused: nil, underPoint: [field]))
 }
+
+@Test func onlyMacDesktopDriverPostsToTheGlobalHIDTap() throws {
+    let sources = URL(fileURLWithPath: #filePath).deletingLastPathComponent().deletingLastPathComponent().deletingLastPathComponent().appendingPathComponent("Sources")
+    let files = try #require(FileManager.default.enumerator(at: sources, includingPropertiesForKeys: nil))
+    var posting: [String] = []
+    for case let file as URL in files where file.pathExtension == "swift" {
+        if try String(contentsOf: file, encoding: .utf8).contains(".cghidEventTap") { posting.append(file.lastPathComponent) }
+    }
+    #expect(posting == ["MacDesktopDriver.swift"])
+}
+
+@Test func copiesLeftByDeadProcessesAreSweptAndNothingElseInTheFolderIs() throws {
+    let root = try testFolder(); defer { try? FileManager.default.removeItem(at: root) }
+    let files = FileManager.default
+    for name in ["rick-cua-bin-111-A", "rick-cua-bin-222-B", "rick-cua-bin-OLD-FORMAT", "rick-cua-333", "rick-cua-bin", "not-rick-cua-bin-111-C"] {
+        try files.createDirectory(at: root.appendingPathComponent(name), withIntermediateDirectories: true)
+    }
+    try Data().write(to: root.appendingPathComponent("rick-cua-bin-111-file"))
+    try files.createSymbolicLink(at: root.appendingPathComponent("rick-cua-bin-111-link"), withDestinationURL: root.appendingPathComponent("rick-cua-333"))
+    VerifiedDriverCopies.sweepStale(in: root, alive: { $0 == 222 })
+    #expect(try files.contentsOfDirectory(atPath: root.path).sorted() == ["not-rick-cua-bin-111-C", "rick-cua-333", "rick-cua-bin", "rick-cua-bin-111-file", "rick-cua-bin-111-link", "rick-cua-bin-222-B"])
+    VerifiedDriverCopies.sweepStale(in: root.appendingPathComponent("missing"))
+}
+
+@Test func aDriverCopyIsNamedForItsOwnerSoNoOtherRickSweepsItWhileItLives() throws {
+    let (folder, package) = try driverFile(Data("owned".utf8)); defer { try? FileManager.default.removeItem(at: folder) }
+    let copies = VerifiedDriverCopies(); defer { copies.removeAll() }
+    let copy = try copies.executable(for: package)
+    #expect(copy.deletingLastPathComponent().lastPathComponent.hasPrefix("rick-cua-bin-\(getpid())-"))
+    VerifiedDriverCopies.sweepStale(in: copy.deletingLastPathComponent().deletingLastPathComponent())
+    #expect(FileManager.default.fileExists(atPath: copy.path))
+}

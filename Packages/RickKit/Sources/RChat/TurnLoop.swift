@@ -1,5 +1,6 @@
 import Foundation
 import FoundationModels
+import RHome
 
 /// Thrown by `YieldShim` to end a round at the model's tool call, so Rick runs the call instead of the session.
 struct StepYield: Error {}
@@ -45,7 +46,7 @@ struct ContinuingExecutor<Base: LanguageModel>: LanguageModelExecutor {
 
 /// What one turn may spend. It is checked between rounds and between calls, never inside one, so a call that started always finishes.
 public struct TurnBudget: Equatable, Codable, Sendable {
-    /// The gate's per-turn call limit does not bound rounds that make few calls, and this does not bound a round that makes many.
+    /// Rounds bound a turn whose rounds make few calls, and tool calls bound a round that makes many. A tool gate counts against `toolCalls` too.
     public var rounds = 16
     public var toolCalls = 48
     public var outputTokens = 64_000
@@ -62,8 +63,8 @@ extension TurnBudget {
     public static let standard = TurnBudget()
 }
 
-/// Rick's own tool loop. Every round is a new session that ends at the model's first tool call; Rick then runs
-/// the calls in the order the model made them and starts the next round from the extended transcript.
+/// Rick's own tool loop. Every round ends at the model's first tool call; Rick then runs the calls in the order the model
+/// made them and starts the next round from the extended transcript, in the same session so its key-value cache survives.
 struct TurnLoop: Sendable {
     static let continueMarker = "\u{1}rick-continue"
     /// The same tool with the same arguments this many times in a row is a loop, not progress.
@@ -78,6 +79,8 @@ struct TurnLoop: Sendable {
     var context: ContextCompactor?
     /// Messages sent during the turn. They join the transcript between rounds, and the turn does not end while one waits.
     var steer: SteerQueue?
+    /// Where the turn's session comes from and goes to. The default keeps nothing past the turn.
+    var sessions = SessionKeeper()
     var pause: @Sendable (Duration) async throws -> Void = { try await Task.sleep(for: $0) }
     /// Text and thinking snapshots, cumulative across rounds.
     let emit: @Sendable (ModelStreamEvent) -> Void
@@ -97,7 +100,9 @@ struct TurnLoop: Sendable {
         var text = "", thinking = "", tokens = 0, spent = 0, rounds = 0
         var ran: [String] = []
         var lastCall: (key: String, count: Int) = ("", 0), looping = false
-        let clock = TurnClock()
+        let clock = TurnClock(toolCalls: budget.toolCalls)
+        let lease = sessions.lease(model: model, tools: tools)
+        defer { lease.end() }
         for index in 0..<budget.rounds {
             try Task.checkCancellation()
             if clock.elapsed >= budget.wallClock { return stopped(.wallClock, rounds: rounds, ran: ran, skipped: [], text: text, added: added, tokens: tokens) }
@@ -116,7 +121,7 @@ struct TurnLoop: Sendable {
             func modelRound() async throws -> (produced: [Transcript.Entry], outputTokens: Int) {
                 var failures: [ErrorClass: Int] = [:], squeeze = 1.0
                 while true {
-                    if let context {
+                    if let context, squeeze < 1 || !lease.fits(entries, limit: context.limit) {
                         let fitted = try await context.fit(entries, turnStart: turnStart, squeeze: squeeze)
                         if fitted.changed {
                             entries = fitted.entries; turnStart = fitted.turnStart
@@ -124,7 +129,7 @@ struct TurnLoop: Sendable {
                             emit(.contextTrimmed)
                         }
                     }
-                    do { return try await step(carriesPrompt ? Array(entries.dropLast()) : entries, prompt: next, text: text, thinking: thinking, clock: clock) }
+                    do { return try await step(carriesPrompt ? Array(entries.dropLast()) : entries, prompt: next, text: text, thinking: thinking, clock: clock, lease: lease) }
                     catch {
                         let kind = ErrorClassifier.classify(error)
                         switch ErrorClassifier.recovery(for: error, attempt: failures[kind, default: 0]) {
@@ -213,21 +218,25 @@ struct TurnLoop: Sendable {
     }
 
     /// One model round. `produced` ends at the first tool call: anything the model says after it never reaches the transcript.
-    private func step(_ entries: [Transcript.Entry], prompt: Prompt, text: String, thinking: String, clock: TurnClock) async throws -> (produced: [Transcript.Entry], outputTokens: Int) {
+    private func step(_ entries: [Transcript.Entry], prompt: Prompt, text: String, thinking: String, clock: TurnClock, lease: SessionKeeper.Lease) async throws -> (produced: [Transcript.Entry], outputTokens: Int) {
         try await stallGuarded(clock, limit: budget.modelStall, onStall: ModelStall(limit: budget.modelStall)) {
-            try await self.stream(entries, prompt: prompt, text: text, thinking: thinking, clock: clock)
+            try await self.stream(entries, prompt: prompt, text: text, thinking: thinking, clock: clock, lease: lease)
         }
     }
 
-    private func stream(_ entries: [Transcript.Entry], prompt: Prompt, text: String, thinking: String, clock: TurnClock) async throws -> (produced: [Transcript.Entry], outputTokens: Int) {
-        let session = Self.session(model, tools.map { YieldShim(base: $0) }, entries)
-        session.transcriptErrorHandlingPolicy = .preserveTranscript
+    private func stream(_ entries: [Transcript.Entry], prompt: Prompt, text: String, thinking: String, clock: TurnClock, lease: SessionKeeper.Lease) async throws -> (produced: [Transcript.Entry], outputTokens: Int) {
+        let session = lease.take(entries) ?? Self.session(model, lease.tools, entries)
         var shown = text, shownThinking = thinking, tokens = 0, called = false
+        let started = ContinuousClock.now
+        var firstToken: Duration?, input = (total: 0, cached: 0), reasoned = 0
+        defer { RickLog.info("model round: \(input.total) input tokens, \(input.cached) cached, \(reasoned) reasoning tokens, first token \(firstToken.map { $0.formatted(.units(allowed: [.milliseconds], width: .abbreviated)) } ?? "never")") }
         do {
             for try await snapshot in session.streamResponse(to: prompt, options: options) {
                 try Task.checkCancellation()
                 clock.touch()
-                tokens = snapshot.usage.output.totalTokenCount
+                firstToken = firstToken ?? ContinuousClock.now - started
+                input = (snapshot.usage.input.totalTokenCount, snapshot.usage.input.cachedTokenCount)
+                tokens = snapshot.usage.output.totalTokenCount; reasoned = snapshot.usage.output.reasoningTokenCount
                 called = called || snapshot.transcriptEntries.contains(where: Self.isCalls)
                 guard !called else { continue }
                 if reasons {
@@ -239,6 +248,8 @@ struct TurnLoop: Sendable {
             }
         } catch let error as LanguageModelSession.ToolCallError where error.underlyingError is StepYield {}
         try Task.checkCancellation()
+        lease.keep(session)
+        if input.total > 0 { lease.record(tokens: input.total, of: entries) }
         // The session may add entries of its own before the prompt, so the model's output is whatever follows the last prompt.
         let transcript = Array(session.transcript)
         let start = transcript.lastIndex { if case .prompt = $0 { true } else { false } }.map { $0 + 1 } ?? transcript.count
@@ -284,8 +295,10 @@ struct TurnLoop: Sendable {
     }
 
     /// Opens the `any LanguageModel` existential so the decorator can wrap it.
-    private static func session(_ model: some LanguageModel, _ tools: [any Tool], _ entries: [Transcript.Entry]) -> LanguageModelSession {
-        LanguageModelSession(model: ContinuingModel(base: model), tools: tools, transcript: Transcript(entries: entries))
+    static func session(_ model: some LanguageModel, _ tools: [any Tool], _ entries: [Transcript.Entry]) -> LanguageModelSession {
+        let session = LanguageModelSession(model: ContinuingModel(base: model), tools: tools, transcript: Transcript(entries: entries))
+        session.transcriptErrorHandlingPolicy = .preserveTranscript
+        return session
     }
 
     /// A round that ends the turn without a call or any visible text.

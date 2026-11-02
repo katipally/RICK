@@ -19,7 +19,7 @@ An unsigned simulator build cannot use the Keychain, so pairing on one needs ad 
 
 ## What works without any Apple setup
 
-Same network (Bonjour `_rick._tcp`, then the addresses saved from the code): chat, tasks, live replies, approvals, widget cards, `@` mentions, stay-awake.
+Same network (Bonjour `_rick._tcp`, then the addresses saved from the code): chat, tasks, live replies, Steer on a running task (adds a message after its current step), approvals, widget cards, `@` mentions, stay-awake.
 
 Offline outbox: a message written while the Mac cannot be reached is kept (in the Keychain, up to 20), shown as "Waiting for your Mac" with a Cancel, and sent in order when the link returns. Each carries a key; the Mac starts a task once per key, even across a Mac restart, so a retry after a lost answer cannot run the task twice.
 
@@ -38,4 +38,18 @@ These are not in the project, because an entitlement that needs a provisioning p
 - Phone signing: put `DEVELOPMENT_TEAM = <team id>` in `Config/Signing.local.xcconfig` (git-ignored).
 - Alerts with the app closed: give `RickPhone` the Push Notifications capability (adds `aps-environment`), then on the Mac run `rick pair apns` with your `.p8` key, key id, team id and `com.rick.phone`.
 - Live Activity updates from the Mac while the app is closed: the same capability and key. The Mac then sends `liveactivity` pushes (topic `com.rick.phone.push-type.liveactivity`) to the activity's token, or to the phone's push-to-start token when none is running. Until then `rick doctor` reports "phone alerts" as a warning and nothing is sent. The `RickWidgets` extension is signed with the same team as the app.
-- Away from home (iCloud offer and answer, then STUN and a UDP punch): give both Rick.app and `RickPhone` the iCloud capability with CloudKit and the container `iCloud.com.rick.app`. Until then `rick doctor` reports "phone away from home" as a warning and the phone stays on the local network.
+- Away from home: give both Rick.app and `RickPhone` the iCloud capability with CloudKit and the container `iCloud.com.rick.app`, signed into the same Apple account. Nothing else in the code changes; see the next section. Until then `rick doctor` reports "phone away from home" as "iCloud not configured (LAN only)" and the phone stays on the local network.
+
+## Away from home
+
+The code for it is complete and switches on by itself when a build carries the iCloud container. The phone always tries the local network first (saved addresses, then Bonjour). Only if the Mac is not found there, and the phone's build has the container and an iCloud account, it makes one bounded attempt:
+
+1. The phone gathers its public address with STUN, makes a certificate for this meeting, and leaves an offer (address candidates, a nonce, the certificate's fingerprint) in your private iCloud database. Fields that describe where it is are encrypted.
+2. The Mac looks for offers every 10 s, but only while a phone is paired and an iCloud account is signed in. It answers an offer from a paired phone for this Mac, once: its own candidates, the same nonce, and the fingerprint of its own fresh certificate.
+3. Both sides send UDP probes proved with the nonce until the path works both ways, then open a QUIC stream from the same port. Each side presents its certificate and refuses a peer whose certificate is not the one named in the other's record, so a stranger is turned away in the TLS handshake. Then the same handshake as on the local network runs inside the stream, and the phone gets the same commands.
+
+The attempt is limited to 20 s on the phone (the Lock Screen buttons wait 25 s for a link in all) and 25 s on the Mac, and is not retried within itself. The phone's normal reconnect loop starts a new one with its usual back-off. The chip in the app says "Same Wi-Fi", "Direct" or "Offline"; a direct address is never saved. A Mac or phone behind a symmetric NAT with no IPv6 cannot be punched, and the phone then says "Offline" as before. Without push (see above) the Mac finds an offer on its 10 s poll, so a first connection away from home can take up to about 15 s.
+
+`rick doctor` shows one line for it: "iCloud not configured (LAN only)", "iCloud ready", or why the account cannot be used (not signed in, restricted, or the error).
+
+Not built: the Mac does not publish its calling card to iCloud, and a new phone can still only pair over the local network with a code.

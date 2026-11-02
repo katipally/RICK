@@ -1,5 +1,6 @@
 import Foundation
 import GRDB
+import Synchronization
 import Testing
 @testable import RTools
 
@@ -119,6 +120,76 @@ private func fill(_ h: IndexHarness, _ count: Int = 80) throws {
         #expect(await eventually { await h.index.search("bill").isEmpty })
     }
 
+    @Test func aPassEmbedsOnlyWhatChangedAndRemembersHowFarItGot() async throws {
+        let fake = FakeEmbedder()
+        let h = try IndexHarness(embedder: fake); defer { h.clean() }
+        await h.index.semantic?.start()
+        try fill(h, 30)
+        try h.make("a/invoice march.pdf")
+        await h.crawl()
+        #expect(await eventually { h.index.status.vectors == h.index.status.entries })
+        func tracking() throws -> (through: Int64?, queued: Int) {
+            try h.index.pool.read { db in
+                (try String.fetchOne(db, sql: "SELECT value FROM meta WHERE key = 'embedded_through'").flatMap(Int64.init), try Int.fetchOne(db, sql: "SELECT count(*) FROM embed_todo") ?? -1)
+            }
+        }
+        let top = try await h.index.pool.read { try Int64.fetchOne($0, sql: "SELECT max(id) FROM entry") }
+        var state = try tracking()
+        #expect(state.through == top && state.queued == 0)
+
+        let before = await fake.embedded().count
+        h.index.semantic?.nudge()
+        try await Task.sleep(for: .milliseconds(300))
+        #expect(await fake.embedded().count == before)
+
+        try h.make("a/photo of a lagoon.jpg")
+        await h.crawl()
+        #expect(await eventually { h.index.status.vectors == h.index.status.entries })
+        #expect(await fake.embedded().count == before + 1)
+        state = try tracking()
+        #expect(state.queued == 0)
+    }
+
+    @Test func aDeletedFileLosesItsVectorAndAReusedIdIsEmbeddedAgain() async throws {
+        let fake = FakeEmbedder()
+        let h = try IndexHarness(embedder: fake); defer { h.clean() }
+        await h.index.semantic?.start()
+        try fill(h, 20)
+        try h.make("z/last file.txt")
+        await h.crawl()
+        #expect(await eventually { h.index.status.vectors == h.index.status.entries })
+        let lastID = try #require(try h.id(of: "z/last file.txt"))
+
+        try FileManager.default.removeItem(at: h.home.appending(path: "z/last file.txt"))
+        await h.index.receive([.init(path: h.home.appending(path: "z/last file.txt").path, rescan: false)])
+        await h.index.applyDirty()
+        #expect(await eventually { h.index.status.vectors == h.index.status.entries })
+
+        try h.make("z/fresh invoice.txt")
+        await h.index.receive([.init(path: h.home.appending(path: "z/fresh invoice.txt").path, rescan: false)])
+        await h.index.applyDirty()
+        #expect(try h.id(of: "z/fresh invoice.txt") == lastID)
+        #expect(await eventually { await fake.embedded().contains("fresh invoice.txt") })
+        #expect(await eventually { h.index.status.vectors == h.index.status.entries })
+    }
+
+    @Test func embeddingWaitsOutAChatTurn() async throws {
+        let fake = FakeEmbedder()
+        let h = try IndexHarness(embedder: fake); defer { h.clean() }
+        let answering = Mutex(true)
+        await h.index.semantic?.start()
+        await h.index.semantic?.pauseDuringTurns(isActive: { answering.withLock { $0 } }, waitForEnd: {
+            while answering.withLock({ $0 }) { try? await Task.sleep(for: .milliseconds(10)) }
+        })
+        try fill(h, 10)
+        await h.crawl()
+        try await Task.sleep(for: .milliseconds(400))
+        #expect(h.index.status.vectors == 0)
+        #expect(await fake.embedded().isEmpty)
+        answering.withLock { $0 = false }
+        #expect(await eventually { h.index.status.vectors == h.index.status.entries && h.index.status.entries > 0 })
+    }
+
     @Test func secretAndJunkFoldersAreNeverEmbedded() async throws {
         let fake = FakeEmbedder()
         let h = try IndexHarness(embedder: fake); defer { h.clean() }
@@ -191,6 +262,32 @@ private func fill(_ h: IndexHarness, _ count: Int = 80) throws {
         #expect(first.count == 1)
         #expect(try #require(VectorStore.open(url, signature: "a", dimensions: 4)).count == 1)
         #expect(try #require(VectorStore.open(url, signature: "b", dimensions: 4)).count == 0)
+    }
+
+    @Test func aNewVectorFileOrSignatureGetsANewEpoch() throws {
+        let url = FileManager.default.temporaryDirectory.appending(path: "rick-vec-\(UUID().uuidString).sqlite")
+        defer { VectorStore.removeFiles(url) }
+        let first = try #require(VectorStore.open(url, signature: "a", dimensions: 4))
+        let epoch = first.epoch
+        #expect(!epoch.isEmpty)
+        #expect(try #require(VectorStore.open(url, signature: "a", dimensions: 4)).epoch == epoch)
+        #expect(try #require(VectorStore.open(url, signature: "b", dimensions: 4)).epoch != epoch)
+    }
+
+    @Test func aMatrixReadFromStoredBytesScoresLikeOneBuiltFromCodes() throws {
+        let url = FileManager.default.temporaryDirectory.appending(path: "rick-vec-\(UUID().uuidString).sqlite")
+        defer { VectorStore.removeFiles(url) }
+        let store = try #require(VectorStore.open(url, signature: "a", dimensions: 4))
+        let rows: [[Float]] = [[1, 0, 0, 0], [0.6, 0.8, 0, 0], [-0.5, 0.5, 0.5, -0.5]]
+        var built = VectorMatrix(dimensions: 4)
+        for (i, row) in rows.enumerated() {
+            let q = VectorStore.quantize(row)
+            try store.put([(Int64(i + 1), "n\(i)", q.scale, q.codes)])
+            built.append(id: Int64(i + 1), scale: q.scale, codes: q.codes)
+        }
+        let loaded = try store.loadMatrix()
+        #expect(loaded.ids == built.ids)
+        #expect(loaded.scores(for: [0.6, 0.8, 0, 0]) == built.scores(for: [0.6, 0.8, 0, 0]))
     }
 
     @Test func theScanMatchesExactCosinesAndKeepsRowOrder() throws {

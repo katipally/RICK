@@ -27,6 +27,7 @@ struct VectorStore: Sendable {
                 if try String.fetchOne(db, sql: "SELECT value FROM meta WHERE key = 'signature'") != signature {
                     try db.execute(sql: "DELETE FROM entry_vec")
                     try db.execute(sql: "INSERT OR REPLACE INTO meta VALUES ('signature', ?)", arguments: [signature])
+                    try db.execute(sql: "INSERT OR REPLACE INTO meta VALUES ('epoch', ?)", arguments: [UUID().uuidString])
                 }
             }
             return VectorStore(pool: pool, dimensions: dimensions)
@@ -45,6 +46,9 @@ struct VectorStore: Sendable {
         let peak = max(vector.map(abs).max() ?? 0, 1e-9)
         return (peak / 127, vector.map { Int8(($0 / peak * 127).rounded()) })
     }
+
+    /// Names this set of vectors: it changes whenever the file is made again or emptied, which voids what the text index recorded about them.
+    var epoch: String { (try? pool.read { try String.fetchOne($0, sql: "SELECT value FROM meta WHERE key = 'epoch'") }).flatMap { $0 } ?? "" }
 
     var count: Int { (try? pool.read { try Int.fetchOne($0, sql: "SELECT count(*) FROM entry_vec") }).flatMap { $0 } ?? 0 }
 
@@ -80,7 +84,7 @@ struct VectorStore: Sendable {
         try pool.read { db in
             try Row.fetchOne(db, sql: "SELECT scale, vec FROM entry_vec WHERE name = ? LIMIT 1", arguments: [name]).flatMap { row in
                 let data: Data = row["vec"]
-                return data.count == dimensions ? (Float(row["scale"] as Double), data.map { Int8(bitPattern: $0) }) : nil
+                return data.count == dimensions ? (Float(row["scale"] as Double), data.withUnsafeBytes { Array($0.bindMemory(to: Int8.self)) }) : nil
             }
         }
     }
@@ -91,7 +95,7 @@ struct VectorStore: Sendable {
             let cursor = try Row.fetchCursor(db, sql: "SELECT id, scale, vec FROM entry_vec")
             while let row = try cursor.next() {
                 let data: Data = row["vec"]
-                if data.count == dimensions { matrix.append(id: row["id"], scale: Float(row["scale"] as Double), codes: data.map { Int8(bitPattern: $0) }) }
+                if data.count == dimensions { matrix.append(id: row["id"], scale: Float(row["scale"] as Double), bytes: data) }
             }
         }
         return matrix
@@ -113,6 +117,12 @@ struct VectorMatrix {
         ids.append(id)
         scales.append(scale)
         codes.append(contentsOf: row)
+    }
+
+    mutating func append(id: Int64, scale: Float, bytes: Data) {
+        ids.append(id)
+        scales.append(scale)
+        bytes.withUnsafeBytes { codes.append(contentsOf: $0.bindMemory(to: Int8.self)) }
     }
 
     /// Cosine of the unit vector `query` with every row, in row order. Blocks of rows are widened to float and multiplied with BLAS on all cores.

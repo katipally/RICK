@@ -234,6 +234,18 @@ private func counters(_ db: Database, _ id: String?) throws -> [Int64] {
     #expect(String(decoding: try EventEnvelope.encoder.encode(events[7]), as: UTF8.self).contains(#""toolStarted":{"name":"n","risk":"externalEffect"}"#))
 }
 
+@Test func aTaskHeldAtAnApprovalWhenRickDiesIsRecoveredLikeARunningOneThroughItsOwnIndex() async throws {
+    let database = try RickDatabase.inMemory()
+    let store = TaskStore(database: database)
+    let held = try await started(store)
+    _ = try await store.update(held.id) { $0.status = .needsApproval; return [.taskStatus(status: .needsApproval, reason: "approval")] }
+    let plan = try await database.writer.read { db in try Row.fetchAll(db, sql: "EXPLAIN QUERY PLAN SELECT * FROM tasks WHERE status = 'needsApproval'").map { $0["detail"] as String } }
+    #expect(plan.joined().contains("tasks_approving"))
+    try await store.recoverInterrupted()
+    let recovered = try #require(await store.task(held.id))
+    #expect(recovered.status == .queued && recovered.restarts == 1)
+}
+
 @Test func replayUsesTheKeyAndRecentUsesTheIndex() async throws {
     let database = try RickDatabase.inMemory()
     try await database.writer.read { db in
@@ -258,4 +270,19 @@ private func counters(_ db: Database, _ id: String?) throws -> [Int64] {
     #expect(gone == nil && goneChild == nil && kept != nil && remembered)
     #expect(try await store.events(of: root.id).events.isEmpty)
     do { _ = try await store.remove("missing"); Issue.record("an unknown task was removed") } catch let error as TaskStoreError { #expect(error.message.contains("No task")) }
+}
+
+@Test func theNewestFinishedTaskIgnoresOneOriginAndWorkInProgressAndIsReadFromTheUpdatedIndex() async throws {
+    let database = try RickDatabase.inMemory(), store = TaskStore(database: database)
+    #expect(try await store.lastFinished(excluding: "routine") == nil)
+    let base = Date(timeIntervalSince1970: 1_800_000_000)
+    for (origin, status, offset) in [("cli", TaskStatus.completed, 1.0), ("cli", .failed, 2), ("routine", .completed, 3), ("cli", .running, 4), ("cli", .cancelled, 5)] {
+        let task = try await store.create(TaskRecord(origin: origin, goal: "g"), events: [.taskCreated(goal: "g", origin: origin)])
+        _ = try await store.update(task.id) { $0.status = status; $0.updatedAt = base.addingTimeInterval(offset); return [] }
+    }
+    #expect(try await store.lastFinished(excluding: "routine") == base.addingTimeInterval(2))
+    let plan = try await database.writer.read { db in
+        try Row.fetchAll(db, sql: "EXPLAIN QUERY PLAN SELECT updated_at FROM tasks WHERE status IN ('completed', 'failed') AND origin <> ? ORDER BY updated_at DESC LIMIT 1", arguments: ["routine"]).map { $0["detail"] as String }.joined()
+    }
+    #expect(plan.contains("tasks_updated"))
 }

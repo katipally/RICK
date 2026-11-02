@@ -1,4 +1,5 @@
 import Foundation
+import os
 
 public struct ModelRequest: Sendable {
     public var system: String
@@ -9,9 +10,32 @@ public struct ModelRequest: Sendable {
     public var turnContext: String
     /// Limits for this turn, or nil for the defaults.
     public var budget: TurnBudget?
-    public init(system: String = "", messages: [NeutralMessage], maxTokens: Int = 512, turnContext: String = "") {
-        self.system = system; self.messages = messages; self.maxTokens = maxTokens; self.turnContext = turnContext
+    /// Where a local turn keeps the summary it wrote for the start of this conversation, so the next turn reuses it.
+    public var folds: FoldMemory?
+    /// False for a turn of small talk: the model keeps its tool list, so the cached prompt prefix holds, but may not call any of them.
+    public var toolsAllowed = true
+    public init(system: String = "", messages: [NeutralMessage], maxTokens: Int = 512, turnContext: String = "", folds: FoldMemory? = nil) {
+        self.system = system; self.messages = messages; self.maxTokens = maxTokens; self.turnContext = turnContext; self.folds = folds
     }
+}
+
+/// The oldest `turns` user turns of a conversation as one summary, written when they stopped fitting the model's context.
+struct ContextFold: Sendable {
+    var turns: Int
+    var summary: String
+    /// The context limit it was written for.
+    var limit: Int
+}
+
+/// The newest fold of one conversation. Folding is an extra model call and a new summary breaks the cached prompt prefix,
+/// so a turn that has to fold writes it here and every later turn starts from the same summary text. The messages stay whole;
+/// only what a local model reads is shortened. The owner of the conversation resets it when the conversation changes.
+public final class FoldMemory: Sendable {
+    private let fold = OSAllocatedUnfairLock<ContextFold?>(initialState: nil)
+    public init() {}
+    var current: ContextFold? { fold.withLock { $0 } }
+    func remember(_ value: ContextFold) { fold.withLock { $0 = value } }
+    public func reset() { fold.withLock { $0 = nil } }
 }
 
 /// What `--model` asks for: `auto`, `local`, `pcc`, or a provider with an optional model id, such as `anthropic:claude-opus-5-5`.
@@ -41,6 +65,8 @@ public enum ModelStreamEvent: Sendable, Equatable {
     case steered(String)
     /// A quiet line for the person, such as a watchdog giving up on a tool.
     case notice(String)
+    /// The model that is answering, as a message row records it. A fallback sends it again.
+    case answered(model: String, provider: String)
     /// A model round failed in a way worth another try. The next round starts after `delay`.
     case retrying(attempt: Int, delay: Duration, reason: String)
     /// Sent once before `stop`: the model rounds the turn took and the limit that ended it, if any.

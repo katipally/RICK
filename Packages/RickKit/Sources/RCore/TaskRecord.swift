@@ -42,7 +42,7 @@ public struct TaskRecord: Codable, Sendable, Identifiable, Equatable {
 
     /// A task still `running` at launch lost its process. With no outward action it reruns once; after one, or any outward action, it is failed and never repeated.
     public mutating func recoverAfterCrash(now: Date = .now) -> [RickEvent] {
-        guard status == .running else { return [] }
+        guard status.isWorking else { return [] }
         pendingTool = nil; updatedAt = now
         // A sub-agent never reruns alone: its parent decides whether to delegate again.
         if outwardAt == nil, restarts == 0, parentID == nil {

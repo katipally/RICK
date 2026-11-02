@@ -11,7 +11,11 @@ public struct PreparedTurn: Sendable {
     public var model: any ChatModel
     public var request: ModelRequest
     public var cleanup: @Sendable () async -> Void
-    public init(model: any ChatModel, request: ModelRequest, cleanup: @escaping @Sendable () async -> Void = {}) { self.model = model; self.request = request; self.cleanup = cleanup }
+    /// Told of a task's turn once it ended on its own, with the steps it took, so the app can review it for a skill.
+    public var reviewed: (@Sendable (SkillReview.Turn) async -> Void)?
+    public init(model: any ChatModel, request: ModelRequest, cleanup: @escaping @Sendable () async -> Void = {}, reviewed: (@Sendable (SkillReview.Turn) async -> Void)? = nil) {
+        self.model = model; self.request = request; self.cleanup = cleanup; self.reviewed = reviewed
+    }
 }
 
 public struct TurnJob: Sendable {
@@ -26,6 +30,8 @@ public struct TurnJob: Sendable {
     public let model: ModelArgument?
     /// Ends this task from inside, for a tool that must stop the turn.
     public let stop: @Sendable () -> Void
+    /// Messages sent to this task while it runs. The turn loop drains it between rounds.
+    public let steer: SteerQueue
     /// The prompt was written earlier by someone else, as a routine's is, so it cannot count as the user's words in this turn: it names no folder as theirs and asks for no memory.
     public let storedPrompt: Bool
 }
@@ -52,6 +58,7 @@ public struct EngineHost: Sendable {
     public var routines: RoutineStore?
     public var waits: WaitStore?
     public var waitProbe = WaitProbe()
+    public var routineProbe = RoutineProbe()
     public var now: @Sendable () -> Date = { Date() }
     public var systemZone: @Sendable () -> TimeZone = { .autoupdatingCurrent }
     /// Whether the person turned on Allow scripts to answer approvals in Settings.
@@ -70,7 +77,7 @@ extension WaitStore {
     @MainActor public func tool(system: ToolSystem, approver: Approver, trace: ToolTrace, taskID: TaskID, caller: String) -> WaitTool {
         WaitTool(system: system, approver: approver, trace: trace, taskID: taskID, caller: caller) { spec, summary, deadline in
             let json = String(decoding: try JSONEncoder().encode(spec), as: UTF8.self)
-            return try await self.add(task: taskID, kind: spec.kind.rawValue, spec: json, summary: summary, deadline: deadline, checkEvery: WaitProbe.interval(spec.kind)).id
+            return try await self.add(task: taskID, kind: spec.kind.rawValue, spec: json, summary: summary, deadline: deadline, checkEvery: WaitProbe.interval(spec.kind), now: system.now()).id
         }
     }
 }
@@ -107,6 +114,7 @@ public actor Engine: EngineBackend {
     private let journal: AgentTaskJournal
     private let startedAt = Date.now
     private var runs: [TaskID: Task<Void, Never>] = [:]
+    private var steers: [TaskID: SteerQueue] = [:]
     private var agentRuns: [TaskID: AgentRun] = [:]
     private var shuttingDown = false
     private var scheduler: Scheduler?
@@ -190,6 +198,10 @@ public actor Engine: EngineBackend {
                 record.status = .cancelled; record.outcome = .cancelled; record.updatedAt = .now
                 return [.turnEnded(status: .cancelled, outcome: .cancelled), .taskStatus(status: .cancelled, reason: TaskOutcome.cancelled.rawValue)]
             }
+            return .none
+        case .steer(let id, let text):
+            guard let queue = steers[id] else { throw runs[id] == nil ? EngineError(.notFound, "Task \(id) is not running.") : EngineError(.unsupported, "Task \(id) is not Rick's own model turn, so there is nothing to add to.") }
+            guard queue.push(text) != nil else { throw EngineError(.usage, "Give a message of up to \(SteerQueue.maxCharacters.formatted()) characters. The task may already hold as many as it takes at once.") }
             return .none
         case .subscribe:
             throw EngineError(.internalError, "Subscriptions stream; they are not performed.")
@@ -376,7 +388,7 @@ public actor Engine: EngineBackend {
     private func restart(_ id: TaskID, surface: String, unattended: Bool, afterWait: String? = nil) async throws -> TaskRecord {
         guard let record = try await host.store.task(id) else { throw EngineError(.notFound, "No task \(id).") }
         guard record.parentID == nil, record.origin != "subagent" else { throw EngineError(.unsupported, "A sub-agent task runs only inside its parent.") }
-        guard runs[id] == nil, record.status != .running, record.status != .completed else { throw EngineError(.usage, "Task \(id) is already \(record.status == .completed ? "completed" : "running").") }
+        guard runs[id] == nil, !record.status.isWorking, record.status != .completed else { throw EngineError(.usage, "Task \(id) is already \(record.status == .completed ? "completed" : "running").") }
         if afterWait == nil, record.status == .waiting, try await host.waits?.pending(of: id).isEmpty == false {
             throw EngineError(.usage, "Task \(id) is waiting and continues by itself. Cancel the wait with: rick waits cancel ID")
         }
@@ -415,8 +427,10 @@ public actor Engine: EngineBackend {
         guard let record = known ?? stored else { throw EngineError(.internalError, "The task disappeared.") }
         let denier = unattended ? denyApprovals(of: id, since: record.lastSeq) : nil
         if unattended { await host.approver.setUnattended(id, true) }
+        let steer = SteerQueue()
+        steers[id] = steer
         runs[id] = Task { [self] in
-            let job = TurnJob(taskID: id, prompt: prompt, userWords: userWords, history: history, budget: budget, model: model, stop: { Task { await self.cancel(id) } }, storedPrompt: storedPrompt)
+            let job = TurnJob(taskID: id, prompt: prompt, userWords: userWords, history: history, budget: budget, model: model, stop: { Task { await self.cancel(id) } }, steer: steer, storedPrompt: storedPrompt)
             await execute(job, recorder: recorder)
             denier?.cancel()
             await host.approver.setUnattended(id, false)
@@ -455,7 +469,7 @@ public actor Engine: EngineBackend {
         var prior: AgentTrail?
         if let earlier = options.session {
             guard let record = try await host.store.task(earlier) else { throw EngineError(.notFound, "No task \(earlier).") }
-            guard record.status != .running else { throw EngineError(.usage, "Task \(earlier) is still running.") }
+            guard !record.status.isWorking else { throw EngineError(.usage, "Task \(earlier) is still running.") }
             let found = Self.agentTrail(in: (try? await host.store.events(of: earlier, limit: 1000).events) ?? [])
             guard let found, found.kind == kind, found.session != nil else { throw EngineError(.usage, "Task \(earlier) has no \(kind.title) session to continue.") }
             prior = found
@@ -518,7 +532,7 @@ public actor Engine: EngineBackend {
     }
 
     private func cancel(_ id: TaskID) { runs[id]?.cancel() }
-    private func finished(_ id: TaskID) { runs[id] = nil }
+    private func finished(_ id: TaskID) { runs[id] = nil; steers[id] = nil }
 
     /// An unattended task never waits on a person: whatever it asks that is not already allowed is denied.
     private func denyApprovals(of id: TaskID, since: UInt64) -> Task<Void, Never> {
@@ -531,7 +545,7 @@ public actor Engine: EngineBackend {
     }
 
     private func execute(_ job: TurnJob, recorder: TurnRecorder) async {
-        var failure: String?, unavailable = false, cutOff = false, chat: ChatEngine?, prepared: PreparedTurn?
+        var failure: String?, unavailable = false, cutOff = false, chat: ChatEngine?, prepared: PreparedTurn?, reply = Reply()
         do {
             let ready = try await host.prepare(job)
             prepared = ready
@@ -539,7 +553,7 @@ public actor Engine: EngineBackend {
             chat = running
             for await event in running.run(ready.request) {
                 switch event {
-                case .textSnapshot, .thinkingSnapshot, .toolStarted, .toolFinished, .steered, .childStarted, .childEnded, .turnStats, .notice, .widget, .widgetUpdate: await recorder.record(event)
+                case .textSnapshot, .thinkingSnapshot, .toolStarted, .toolFinished, .steered, .childStarted, .childEnded, .turnStats, .notice, .answered, .widget, .widgetUpdate: reply.apply(event); await recorder.record(event)
                 case .failed(let message): failure = message
                 case .cutOff: cutOff = true
                 default: break
@@ -552,12 +566,19 @@ public actor Engine: EngineBackend {
         if let chat, !(await chat.stop(timeout: .seconds(5))) { RickLog.error("The model was still running 5 seconds after task \(job.taskID) ended; continuing without it.") }
         await prepared?.cleanup()
         guard !shuttingDown else { return }
+        let late = job.steer.drain()
+        if !late.isEmpty { await recorder.record(.notice(text: "Not applied, because the task ended first: " + SteerQueue.joined(late))) }
         let stopped = Task.isCancelled
         if !stopped, failure == nil, let waits = host.waits, await waits.park(job.taskID, recorder: recorder, text: chat?.latestText ?? "", store: host.store) { return }
         _ = try? await host.waits?.cancelAll(of: job.taskID, reason: "The task ended.", now: host.now())
         if stopped, let chat { for event in [RickEvent.textSnapshot(text: chat.latestText), .thinkingSnapshot(text: chat.latestThinking)] { await recorder.record(event) } }
         if !stopped, failure == nil, chat?.latestText.isEmpty ?? true { failure = "The model returned no answer. Try again." }
-        await recorder.finish(stopped ? .stopped : failure.map(unavailable ? ReplyEnd.unavailable : ReplyEnd.failed) ?? (cutOff ? .cutOff : .complete))
+        let end: ReplyEnd = stopped ? .stopped : failure.map(unavailable ? ReplyEnd.unavailable : ReplyEnd.failed) ?? (cutOff ? .cutOff : .complete)
+        await recorder.finish(end)
+        // Routines have no words of the person's to learn from.
+        if end == .complete, !job.userWords.isEmpty {
+            await prepared?.reviewed?(SkillReview.Turn(request: job.userWords, steps: reply.parts.compactMap { if case .tool(let step) = $0 { step } else { nil } }, reply: chat?.latestText ?? ""))
+        }
     }
 
     private func launchTool(_ name: String, _ json: String, surface: String) async throws -> Payload {

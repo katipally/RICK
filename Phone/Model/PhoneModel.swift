@@ -120,7 +120,7 @@ final class PhoneModel {
     }
 
     private func remember(_ endpoint: Endpoint) {
-        guard var saved = mac, saved.endpoints.first != endpoint else { return }
+        guard endpoint.kind != .direct, var saved = mac, saved.endpoints.first != endpoint else { return }
         saved.endpoints = [endpoint] + saved.endpoints.filter { $0 != endpoint }
         mac = saved
         vault.save(saved)
@@ -222,6 +222,10 @@ final class PhoneModel {
         do { _ = try await call(.stop(task: task)) } catch { notice = "Could not stop it. " + Self.describe(error) }
     }
 
+    func steer(_ task: TaskID, _ text: String) async {
+        do { _ = try await call(.steer(task: task, text: text)) } catch { notice = "Not sent to the task. " + Self.describe(error) }
+    }
+
     /// Only a one-time answer is offered: remembering "always" is a decision for the Mac.
     func answer(_ card: ApprovalCard, allow: Bool) async { await respond(to: card.id, allow: allow) }
 
@@ -235,7 +239,7 @@ final class PhoneModel {
         }
     }
 
-    /// A Lock Screen button. With no open link it connects first and gives up after the 25 s an approval is worth; no answer means the Mac denies.
+    /// A Lock Screen button. With no open link it connects first and gives up after 25 s. The Mac keeps the request until it expires, then denies it.
     func answer(approval id: String, allow: Bool) async {
         let wasRunning = loop != nil
         start()

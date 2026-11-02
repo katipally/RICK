@@ -236,3 +236,12 @@ schemes:
         RICK_BACKGROUND_EVALUATION_OUT: $(RICK_BACKGROUND_EVALUATION_OUT)
       targets:
         - RickAppTests
+        - package: RickKit/RCoreTests
+        - package: RickKit/RHomeTests
+        - package: RickKit/RLinkTests
+        - package: RickKit/RChatTests
+        - package: RickKit/RToolsTests
+        - package: RickKit/RModelsTests
+        - package: RickKit/RStoreTests
+        - package: RickKit/RAgentsTests
+        - package: RickKit/REngineTests

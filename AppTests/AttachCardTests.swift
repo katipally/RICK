@@ -1,6 +1,7 @@
 @testable import Rick
 import RHome
 import AppKit
+import ImageIO
 import RStore
 import XCTest
 
@@ -27,27 +28,48 @@ final class AttachCardTests: XCTestCase {
         return card
     }
 
-    func testPicksStayInTheCardUntilAdd() throws {
+    func testPicksStayInTheCardUntilAdd() async throws {
         let card = openCard()
-        card.take([try file("a.txt", Data("hello".utf8))])
+        await card.take([try file("a.txt", Data("hello".utf8))])
         XCTAssertEqual(card.picks.map(\.filename), ["a.txt"])
         XCTAssertTrue(card.canAdd)
     }
 
-    func testUnreadableAndOversizedFilesFailInlineWhileTheRestLoad() throws {
+    func testUnreadableAndOversizedFilesFailInlineWhileTheRestLoad() async throws {
         let card = openCard()
-        card.take([try file("ok.txt", Data("fine".utf8)),
+        await card.take([try file("ok.txt", Data("fine".utf8)),
                    try file("big.txt", Data(count: AttachmentLoader.maxTextBytes + 1)),
                    try file("bin.dat", Data([0xFF, 0xFE, 0x00]))])
         XCTAssertEqual(card.picks.map(\.filename), ["ok.txt"])
         XCTAssertTrue(card.error?.contains("big.txt") == true && card.error?.contains("bin.dat") == true)
-        card.take([try file("next.txt", Data("more".utf8))])
+        await card.take([try file("next.txt", Data("more".utf8))])
         XCTAssertNil(card.error)
     }
 
-    func testClosingDiscardsPicksAndErrors() throws {
+    func testALargeImageIsDownscaledToTheLimitAndEncodedAsJPEG() async throws {
+        let (width, height) = (4000, 2000)
+        let context = try XCTUnwrap(CGContext(data: nil, width: width, height: height, bitsPerComponent: 8, bytesPerRow: 0,
+                                              space: CGColorSpaceCreateDeviceRGB(), bitmapInfo: CGImageAlphaInfo.premultipliedLast.rawValue))
+        context.setFillColor(CGColor(red: 1, green: 0, blue: 0, alpha: 1))
+        context.fill(CGRect(x: 0, y: 0, width: width, height: height))
+        let url = root.appendingPathComponent("big.png")
+        let png = try XCTUnwrap(CGImageDestinationCreateWithURL(url as CFURL, "public.png" as CFString, 1, nil))
+        CGImageDestinationAddImage(png, try XCTUnwrap(context.makeImage()), nil)
+        XCTAssertTrue(CGImageDestinationFinalize(png))
+
         let card = openCard()
-        card.take([try file("a.txt", Data("x".utf8)), try file("b.dat", Data([0xFF, 0x00]))])
+        await card.take([url])
+        let image = try XCTUnwrap(card.picks.first?.image)
+        XCTAssertEqual(image.mediaType, "image/jpeg")
+        let source = try XCTUnwrap(CGImageSourceCreateWithData(try XCTUnwrap(Data(base64Encoded: image.base64Data)) as CFData, nil))
+        let size = try XCTUnwrap(CGImageSourceCopyPropertiesAtIndex(source, 0, nil) as? [CFString: Any])
+        XCTAssertEqual(size[kCGImagePropertyPixelWidth] as? Int, Int(AttachmentLoader.maxImageDimension))
+        XCTAssertEqual(size[kCGImagePropertyPixelHeight] as? Int, Int(AttachmentLoader.maxImageDimension) / 2)
+    }
+
+    func testClosingDiscardsPicksAndErrors() async throws {
+        let card = openCard()
+        await card.take([try file("a.txt", Data("x".utf8)), try file("b.dat", Data([0xFF, 0x00]))])
         card.close()
         XCTAssertFalse(card.isOpen)
         XCTAssertTrue(card.picks.isEmpty)
@@ -56,26 +78,26 @@ final class AttachCardTests: XCTestCase {
         XCTAssertFalse(card.canAdd)
     }
 
-    func testAClosedCardIgnoresLatePicks() throws {
+    func testAClosedCardIgnoresLatePicks() async throws {
         let card = AttachCard()
-        card.take([try file("a.txt", Data("x".utf8))])
+        await card.take([try file("a.txt", Data("x".utf8))])
         XCTAssertFalse(card.canAdd)
     }
 
-    func testRemoveDropsOnlyThatPick() throws {
+    func testRemoveDropsOnlyThatPick() async throws {
         let card = openCard()
-        card.take([try file("a.txt", Data("a".utf8)), try file("b.txt", Data("b".utf8))])
+        await card.take([try file("a.txt", Data("a".utf8)), try file("b.txt", Data("b".utf8))])
         card.remove(card.picks[0].id)
         XCTAssertEqual(card.picks.map(\.filename), ["b.txt"])
     }
 
-    func testAddMovesPicksToTheChatAndShrinksHome() throws {
+    func testAddMovesPicksToTheChatAndShrinksHome() async throws {
         let home = RickHome(root: root.appendingPathComponent("home"))
         try home.prepare()
         let database = try RickDatabase.inMemory()
         let chat = ChatStore(core: RickCore(database: database, home: home), sessions: SessionManager(database: database))
         let card = openCard()
-        card.take([try file("a.txt", Data("a".utf8)), try file("b.txt", Data("b".utf8))])
+        await card.take([try file("a.txt", Data("a".utf8)), try file("b.txt", Data("b".utf8))])
         card.commit(into: chat)
         XCTAssertEqual(chat.attachments.map(\.filename), ["a.txt", "b.txt"])
         XCTAssertFalse(card.isOpen)

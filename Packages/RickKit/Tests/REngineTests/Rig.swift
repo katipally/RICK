@@ -53,6 +53,24 @@ let moveFile: Script = { job, approver, c in
     c.yield(.stop(.endTurn))
 }
 
+/// A tool step first, so a watcher knows the task is in flight, then waits for a steer, applies it the way the turn loop does between rounds, and ends.
+let applySteer: Script = { job, _, c in
+    c.yield(.toolStep(.started(id: "1", name: "files", argument: "search")))
+    var items: [SteerQueue.Item] = []
+    while items.isEmpty { try await Task.sleep(for: .milliseconds(10)); items = job.steer.drain() }
+    c.yield(.toolStep(.finished(id: "1", status: .done, result: "ok", duration: 0.01)))
+    c.yield(.steered(SteerQueue.joined(items)))
+    c.yield(.textSnapshot("Switched.")); c.yield(.stop(.endTurn))
+}
+
+/// The same wait, but the message is never applied: the turn ends with it still queued.
+let ignoreSteer: Script = { job, _, c in
+    c.yield(.toolStep(.started(id: "1", name: "files", argument: "search")))
+    while job.steer.pending.isEmpty { try await Task.sleep(for: .milliseconds(10)) }
+    c.yield(.toolStep(.finished(id: "1", status: .done, result: "ok", duration: 0.01)))
+    c.yield(.textSnapshot("Done.")); c.yield(.stop(.endTurn))
+}
+
 struct EchoTool: Tool {
     @Generable struct Arguments { var text: String }
     let name = "echo"
@@ -74,6 +92,7 @@ final class TestTime: Sendable {
     init(_ start: Date, zone: TimeZone = TimeZone(identifier: "UTC")!) { state = OSAllocatedUnfairLock(initialState: (start, zone)) }
     var now: Date { get { state.withLock { $0.now } } set { state.withLock { $0.now = newValue } } }
     var zone: TimeZone { get { state.withLock { $0.zone } } set { state.withLock { $0.zone = newValue } } }
+    var clock: @Sendable () -> Date { { self.now } }
     func advance(_ seconds: TimeInterval) { state.withLock { $0.now = $0.now.addingTimeInterval(seconds) } }
 }
 

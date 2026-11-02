@@ -162,6 +162,7 @@ private final class TextModel: Module {
         let length = ids.dim(1)
         let positions = MLXArray(0..<Int32(length))
         let full = valid.asType(.bool)[0..., .newAxis, .newAxis, 0...]
+        // Inclusive, as in mlx-vlm's `embedding_gemma2` this is written from; transformers' Gemma 3 uses `<`. Prompts are cut at 96 tokens, far inside the window.
         let band = abs(positions[0..., .newAxis] - positions[.newAxis, 0...]) .<= Int32(c.sliding_window)
         let sliding = full .&& band
         let inputs = ple(h)

@@ -85,6 +85,10 @@ Rules applied by `score.py`:
 - Do not include the contacts tool or any real user data source.
 - Run one fixture app at a time, since the fixture writes a fixed `/tmp` state file.
 
+## Behavior prompts
+
+`behavior.json` is a separate, smaller table for the real-model behavior suite (`./scripts/evaluate-agent.sh --behavior`, Swift test `BehaviorTests`). A case has `id`, `prompt` (or `turns` of `prompt`, `expect`, `forbid`), `expect` (`"none"` for a chat reply with no tool call, `"any"`, or tool names of which one must run; a `use_tool` call counts as the tool it runs), `forbid`, `destructive` and `notes`. `run.py` and `score.py` do not read it.
+
 ## Tests
 
 ```

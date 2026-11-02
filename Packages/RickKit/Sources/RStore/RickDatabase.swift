@@ -11,6 +11,8 @@ public final class RickDatabase: Sendable {
     static var configuration: Configuration {
         var configuration = Configuration()
         configuration.qos = .userInteractive
+        // WAL stays crash-safe under NORMAL; only the last commits can be lost on power failure, never the file.
+        configuration.prepareDatabase { db in try db.execute(sql: "PRAGMA synchronous = NORMAL") }
         return configuration
     }
     private init(writer: any DatabaseWriter, keepsSettingTable: Bool = false) throws {
@@ -185,6 +187,13 @@ public final class RickDatabase: Sendable {
             try RoutineStore.install(in: db)
             try WaitStore.install(in: db)
         }
+        migrator.registerMigration("v12_tasks_approving") { db in
+            try db.execute(sql: "CREATE INDEX tasks_approving ON tasks (status) WHERE status = 'needsApproval'")
+        }
+        migrator.registerMigration("v13_maintenance") { db in
+            try db.execute(sql: "CREATE TABLE maintenance (name TEXT PRIMARY KEY) WITHOUT ROWID")
+        }
+        migrator.registerMigration("v14_search_settled") { db in try MessageSearch.indexOnceSettled(in: db) }
         return migrator
     }
 }

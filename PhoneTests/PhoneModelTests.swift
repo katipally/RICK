@@ -270,3 +270,23 @@ import Testing
     #expect(report?.alertToken == "ab12" && report?.liveActivityToken == "cd34" && report?.allowed == true)
     model.stop()
 }
+
+@Test @MainActor func aDirectLinkShowsAsDirectAndItsAddressIsNeverSaved() async {
+    let store = MemoryStore()
+    let vault = Vault(store: store)
+    let saved = Endpoint(host: "10.0.0.2", port: 6768, kind: .lan)
+    vault.save(PairedMac(macID: UUID(), name: "Studio", publicKey: Identity().publicKey, endpoints: [saved], deviceID: UUID()))
+    let model = PhoneModel(vault: vault, dialer: FakeDialer([.success(FakeLink())], kind: .direct))
+    model.start()
+    #expect(await waitUntil { model.link == .online(.direct) })
+    #expect(Vault(store: store).mac()?.endpoints == [saved], "a direct address belongs to one meeting and is not kept")
+    model.stop()
+}
+
+@Test func iCloudIsUsedOnlyWhenTheBuildCarriesTheContainer() {
+    let full: [String: Any] = ["com.apple.developer.icloud-services": ["CloudKit"], "com.apple.developer.icloud-container-identifiers": [Relay.containerID]]
+    #expect(ICloud.configured(by: full))
+    #expect(!ICloud.configured(by: nil) && !ICloud.configured(by: [:]))
+    #expect(!ICloud.configured(by: ["com.apple.developer.icloud-services": ["CloudKit"]]))
+    #expect(!ICloud.configured(by: ["com.apple.developer.icloud-services": ["CloudKit"], "com.apple.developer.icloud-container-identifiers": ["iCloud.other"]]))
+}

@@ -15,9 +15,11 @@ public final class TurnClock: Sendable {
     }
     private let state = OSAllocatedUnfairLock(initialState: State())
     private let parent: TurnClock?
+    /// The turn's tool-call limit, so a tool gate inside the turn counts against the same number the loop does.
+    public let toolCalls: Int
 
     /// A clock made inside another turn's work (a sub-agent) reports its waits and progress to that turn too.
-    public init(parent: TurnClock? = TurnClock.current) { self.parent = parent }
+    public init(toolCalls: Int = TurnBudget.standard.toolCalls, parent: TurnClock? = TurnClock.current) { self.toolCalls = toolCalls; self.parent = parent }
 
     public func touch() {
         state.withLock { $0.touched = .now }

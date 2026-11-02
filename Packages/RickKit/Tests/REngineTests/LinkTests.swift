@@ -219,6 +219,31 @@ private actor Recorder: EngineBackend {
     #expect(ops == [.approve(id: "a_1", decision: .allowOnce, surface: LinkBridge.surface(device)), .stayAwake(.on(seconds: LinkServer.phoneStayAwake))])
 }
 
+@Test func aPhoneSteersARunningTaskAsAnOrdinaryEngineSteerWithItsWordsUnchanged() async throws {
+    let recorder = Recorder()
+    let store = LinkStore(directory: URL(fileURLWithPath: NSTemporaryDirectory()).appendingPathComponent("lk" + UUID().uuidString.prefix(6), isDirectory: true))
+    let device = PairedDevice(id: UUID(), name: "P", publicKey: Identity().publicKey, created: .now)
+    let reply = try await LinkBridge.perform(.steer(task: "t-1", text: "use the other folder"), from: device, backend: recorder, store: store)
+    let ops = await recorder.ops
+    #expect(reply == .none && ops == [.steer(task: "t-1", text: "use the other folder")])
+}
+
+@Test @MainActor func aPhoneSteersARunningTaskOverTheLinkAndHearsWhyWhenItIsOver() async throws {
+    let rig = try Rig()
+    rig.script("steer", applySteer)
+    let link = try await LinkRig(rig)
+    let (client, _) = try await link.pair(Phone())
+    guard case .task(let record) = try await client.request(.run(goal: "steer me")) else { Issue.record("no task"); return }
+    let stream = try await client.subscribe(task: record.id, since: 0)
+    _ = await collect(stream) { if case .toolStarted = $0.event { true } else { false } }
+    #expect(try await client.request(.steer(task: record.id, text: "use the other folder")) == LinkReply.none)
+    let seen = await collect(stream, until: ended)
+    #expect(seen.contains { if case .steered("use the other folder") = $0.event { true } else { false } })
+    do { _ = try await client.request(.steer(task: record.id, text: "late")); Issue.record("steered a finished task") }
+    catch LinkClientError.remote(let code, let why) { #expect(code == .notFound && why.contains("not running")) }
+    await link.stop()
+}
+
 @Test func aPhoneCanAskWhetherTheMacStaysAwakeWithoutChangingIt() async throws {
     let recorder = Recorder()
     let store = LinkStore(directory: URL(fileURLWithPath: NSTemporaryDirectory()).appendingPathComponent("lk" + UUID().uuidString.prefix(6), isDirectory: true))
@@ -266,7 +291,7 @@ private final class FakeScreen: ScreenSource, @unchecked Sendable {
     private var starts = 0, stops = 0, allowed: Bool
     init(allowed: Bool) { self.allowed = allowed }
     func access() -> Bool { lock.withLock { allowed } }
-    func start(_ onFrame: @escaping @Sendable (ScreenFrame) -> Void, onEnd: @escaping @Sendable () -> Void) async throws { lock.withLock { starts += 1; emit = onFrame; died = onEnd } }
+    func start(_ onFrame: @escaping @Sendable (ScreenFrame) -> Void, canTake: @escaping @Sendable () -> Bool, onEnd: @escaping @Sendable () -> Void) async throws { lock.withLock { starts += 1; emit = onFrame; died = onEnd } }
     func stop() async { lock.withLock { stops += 1; emit = nil; died = nil } }
     func push() { lock.withLock { emit }?(ScreenFrame(jpeg: Data([1, 2, 3]), width: 4, height: 3)) }
     func revokePermission() { lock.withLock { allowed = false } }

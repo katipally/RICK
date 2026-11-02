@@ -45,6 +45,8 @@ public struct Reply: Sendable, Equatable {
     /// The model's reasoning, shown apart from the answer.
     public private(set) var thinking = ""
     public private(set) var end: ReplyEnd?
+    /// The provider a message row records for the model that answered, such as `apple-local` or `anthropic`. Nil until known, and on rows saved before it was recorded.
+    public private(set) var provider: String?
     /// UTF-8 length of the newest snapshot, and the prefix of it that closed segments already hold.
     private var seen = 0
     private var committed = 0
@@ -55,7 +57,7 @@ public struct Reply: Sendable, Equatable {
     /// A fresh reply for what the model says next in the same turn. Its snapshots are cumulative, so this one skips what this reply holds.
     public func continued() -> Reply {
         var next = Reply()
-        next.seen = seen; next.committed = seen; next.thinkingCommitted = thinkingCommitted + thinking.count
+        next.seen = seen; next.committed = seen; next.thinkingCommitted = thinkingCommitted + thinking.count; next.provider = provider
         return next
     }
 
@@ -64,7 +66,8 @@ public struct Reply: Sendable, Equatable {
         end = .complete
     }
 
-    public init(blocks: [ContentBlock], end: ReplyEnd?) {
+    public init(blocks: [ContentBlock], end: ReplyEnd?, provider: String? = nil) {
+        self.provider = provider
         for block in blocks {
             switch block {
             case .text(let text) where !text.isEmpty: parts.append(.text(text))
@@ -75,6 +78,17 @@ public struct Reply: Sendable, Equatable {
             }
         }
         self.end = end
+    }
+
+    /// Where the reply ran, in the words the person reads, or nil when the provider is unknown.
+    public var ranOn: String? {
+        switch provider {
+        case "apple-local", "mlx-local": "On device"
+        case "apple-pcc": "Private Cloud"
+        case "anthropic": "Your key, Claude"
+        case "google": "Your key, Gemini"
+        default: nil
+        }
     }
 
     public var text: String {
@@ -125,6 +139,7 @@ public struct Reply: Sendable, Equatable {
             guard let index = parts.lastIndex(where: { if case .widget(let card) = $0 { card.id == id } else { false } }), case .widget(let card) = parts[index],
                   let next = try? card.applying(patch, fallback: fallback) else { return }
             parts[index] = .widget(next)
+        case .answered(_, let provider): self.provider = provider
         case .cutOff: if end == nil { finish(.cutOff) }
         case .failed(let message): if end == nil { finish(.failed(message)) }
         case .turnEnded(_, let outcome):

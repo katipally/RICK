@@ -13,12 +13,25 @@ public enum MissedPolicy: String, Codable, Sendable, CaseIterable {
 /// A check made in code before any model runs. A routine whose check finds nothing new costs no tokens.
 public enum RoutineCheck: Codable, Sendable, Equatable {
     case fileChanged(path: String)
+    /// Events starting within the next `hours` were added, moved, renamed or removed, or one came into that window.
+    case calendarChanged(hours: Int)
+    /// Any of Rick's own tasks, other than routine runs, completed or failed.
+    case taskFinished
 
-    public func fingerprint() -> String {
-        switch self { case .fileChanged(let path): FileFingerprint.of(path) }
+    public static let defaultLookAhead = 24, maxLookAhead = 24 * 14
+
+    /// A check that reads only the file system. The others need a source, so their first reading is the baseline.
+    public func fingerprint() -> String? {
+        if case .fileChanged(let path) = self { FileFingerprint.of(path) } else { nil }
     }
 
-    public var summary: String { switch self { case .fileChanged(let path): "when \((path as NSString).abbreviatingWithTildeInPath) changes" } }
+    public var summary: String {
+        switch self {
+        case .fileChanged(let path): "when \((path as NSString).abbreviatingWithTildeInPath) changes"
+        case .calendarChanged(let hours): "when the next \(hours) hours of calendar change"
+        case .taskFinished: "when one of Rick's tasks finishes"
+        }
+    }
 }
 
 public struct RoutineDraft: Codable, Sendable, Equatable {
@@ -35,6 +48,7 @@ public struct RoutineDraft: Codable, Sendable, Equatable {
 }
 
 public struct RoutineRun: Codable, Sendable, Equatable, Identifiable {
+    public static let nothingChanged = "Nothing changed."
     /// `ran` started a task, `quiet` found nothing to do and cost no model call, `skipped` did not run, with the reason in `note`.
     public enum Kind: String, Codable, Sendable { case ran, quiet, skipped }
     public var id: Int64
@@ -121,7 +135,11 @@ public actor RoutineStore {
         try draft.schedule.validate()
         if let zone = draft.zone, TimeZone(identifier: zone) == nil { throw RoutineError("\(zone) is not a time zone name such as Europe/Berlin.") }
         if case .once(let date) = draft.schedule, date <= now { throw RoutineError("That time has already passed.") }
-        if case .fileChanged(let path)? = draft.check, !path.hasPrefix("/") || path.count > 1024 { throw RoutineError("A watched file needs an absolute path.") }
+        switch draft.check {
+        case .fileChanged(let path)?: if !path.hasPrefix("/") || path.count > 1024 { throw RoutineError("A watched file needs an absolute path.") }
+        case .calendarChanged(let hours)?: if !(1...RoutineCheck.maxLookAhead).contains(hours) { throw RoutineError("A calendar look-ahead takes 1 to \(RoutineCheck.maxLookAhead) hours.") }
+        case .taskFinished?, nil: break
+        }
     }
 
     public func add(_ draft: RoutineDraft, now: Date = .now, system: TimeZone = .autoupdatingCurrent) throws -> Routine {
@@ -232,8 +250,12 @@ public actor RoutineStore {
         }
     }
 
-    /// Routines that follow this Mac's zone get their next time from the new zone. Missed runs are not made up. O(R).
+    /// Routines that follow this Mac's zone get their next time from the new zone. Missed runs are not made up. O(R) when one needs it; a tick with none costs a read, not the write lock.
     public func rezone(now: Date, system: TimeZone) throws {
+        let needed = try writer.read { db in
+            try Bool.fetchOne(db, sql: "SELECT EXISTS (SELECT 1 FROM routines r WHERE r.enabled = 1 AND r.zone IS NULL AND COALESCE(r.computed_zone, '') <> ?)", arguments: [system.identifier])
+        }
+        guard needed == true else { return }
         try writer.write { db in
             for routine in try Row.fetchAll(db, sql: Self.select + " WHERE r.enabled = 1 AND r.zone IS NULL AND COALESCE(r.computed_zone, '') <> ?", arguments: [system.identifier]).map(Self.routine) {
                 try db.execute(sql: "UPDATE routines SET next_at = ?, computed_zone = ? WHERE id = ?", arguments: [routine.schedule.next(after: now, in: system), system.identifier, routine.id])

@@ -58,4 +58,15 @@ enum MessageSearch {
             END
             """)
     }
+
+    /// A reply checkpoints its text about once a second while it streams; indexing waits for the update that settles its status.
+    static func indexOnceSettled(in db: Database) throws {
+        try db.execute(sql: "DROP TRIGGER message_search_update")
+        try db.execute(sql: """
+            CREATE TRIGGER message_search_update AFTER UPDATE OF content_json, active, status ON message WHEN new.status <> 'streaming' BEGIN
+                DELETE FROM message_fts WHERE rowid = (SELECT id FROM message_key WHERE message_id = new.id);
+                \(index("new"))
+            END
+            """)
+    }
 }

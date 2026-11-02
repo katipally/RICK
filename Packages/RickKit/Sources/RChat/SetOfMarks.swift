@@ -95,8 +95,8 @@ enum SetOfMarks {
 
 /// How large a screenshot the active model can afford.
 enum ImageBudget {
-    /// One image may take about a sixteenth of the context, the same cost MLXBackend assumes per image, and
-    /// one vision token covers roughly a 28 by 28 patch for Qwen-class encoders.
+    /// One image may take about a sixteenth of the context, at one vision token per 28 by 28 patch as Qwen-class
+    /// encoders cost it. Gemma 4 resizes to its own fixed budget, so for it this only bounds the pixels handed over.
     static func maxPixels(contextSize: Int) -> Int {
         min(max(contextSize / 16, 512), 2048) * 28 * 28
     }

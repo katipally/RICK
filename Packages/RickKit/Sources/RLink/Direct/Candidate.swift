@@ -130,12 +130,17 @@ public struct PunchInfo: Codable, Equatable, Sendable {
     public var nonce: Data
     public var nat: NAT
     public var candidates: [Candidate]
+    /// The fingerprint of the certificate this side's stream will present (`DirectIdentity.fingerprint`). The other side refuses a stream whose certificate is not this one.
+    public var certificate: Data?
 
-    public init(nonce: Data = newNonce(), nat: NAT, candidates: [Candidate]) { (self.nonce, self.nat, self.candidates) = (nonce, nat, candidates) }
+    public init(nonce: Data = newNonce(), nat: NAT, candidates: [Candidate], certificate: Data? = nil) { (self.nonce, self.nat, self.candidates, self.certificate) = (nonce, nat, candidates, certificate) }
 
-    public init(nonce: Data = newNonce(), _ gathering: Gathering) { self.init(nonce: nonce, nat: gathering.nat, candidates: gathering.candidates) }
+    public init(nonce: Data = newNonce(), _ gathering: Gathering, certificate: Data? = nil) { self.init(nonce: nonce, nat: gathering.nat, candidates: gathering.candidates, certificate: certificate) }
 
     public var isValid: Bool { nonce.count == Self.nonceSize }
+
+    /// What a stream can be pinned to: the whole SHA-256 fingerprint, or nothing.
+    public var pin: Data? { certificate.flatMap { $0.count == 32 ? $0 : nil } }
 
     /// The candidates worth sending to, whatever the peer wrote.
     public var usable: [Candidate] { Candidates.tidy(candidates) }

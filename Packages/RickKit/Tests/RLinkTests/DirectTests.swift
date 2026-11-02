@@ -346,6 +346,17 @@ struct PunchProtocolTests {
 
 @Suite("Direct loopback", .serialized)
 struct DirectLoopbackTests {
+    /// Two meetings' worth of certificates, each side pinned to the other's.
+    private let pair = Pair()
+
+    private struct Pair {
+        let phone: DirectTrust, mac: DirectTrust
+        init() {
+            let (a, b) = (try! DirectIdentity(), try! DirectIdentity())
+            (phone, mac) = (DirectTrust(identity: a, peer: b.fingerprint), DirectTrust(identity: b, peer: a.fingerprint))
+        }
+    }
+
     /// Two sockets on this machine that probe each other the way two NATed peers would, then a QUIC stream between the same two ports.
     private func punched(nonce: Data) async throws -> (phone: Punched, mac: Punched) {
         let phone = try PunchSockets(), mac = try PunchSockets()
@@ -379,9 +390,9 @@ struct DirectLoopbackTests {
         let (phonePath, macPath) = try await punched(nonce: nonce)
         #expect(phonePath.remote.port == macPath.port && macPath.remote.port == phonePath.port)
 
-        let listener = try await Direct.listen(macPath, nonce: nonce)
+        let listener = try await Direct.listen(macPath, nonce: nonce, trust: pair.mac)
         defer { listener.cancel() }
-        let phone = try await Direct.connect(phonePath, nonce: nonce)
+        let phone = try await Direct.connect(phonePath, nonce: nonce, trust: pair.phone)
         defer { phone.cancel() }
 
         let hello = Framing.encode(Data("hello mac".utf8))
@@ -403,18 +414,18 @@ struct DirectLoopbackTests {
     @Test func aHandshakeThatDoesNotNameTheNonceNeverGetsAStream() async throws {
         let nonce = PunchInfo.newNonce()
         let (phonePath, macPath) = try await punched(nonce: nonce)
-        let listener = try await Direct.listen(macPath, nonce: nonce)
+        let listener = try await Direct.listen(macPath, nonce: nonce, trust: pair.mac)
         defer { listener.cancel() }
-        await #expect(throws: DirectError.timeout) { try await Direct.connect(phonePath, nonce: PunchInfo.newNonce(), window: 1.5) }
+        await #expect(throws: DirectError.timeout) { try await Direct.connect(phonePath, nonce: PunchInfo.newNonce(), trust: pair.phone, window: 1.5) }
         await #expect(throws: DirectError.timeout) { try await listener.accept(window: 0.5) }
     }
 
     @Test func aPhoneThatStartsBeforeTheListenerStillGetsThroughByTryingAgain() async throws {
         let nonce = PunchInfo.newNonce()
         let (phonePath, macPath) = try await punched(nonce: nonce)
-        async let phone = Direct.connect(phonePath, nonce: nonce)
+        async let phone = Direct.connect(phonePath, nonce: nonce, trust: pair.phone)
         try await Task.sleep(for: .seconds(1.2))
-        let listener = try await Direct.listen(macPath, nonce: nonce)
+        let listener = try await Direct.listen(macPath, nonce: nonce, trust: pair.mac)
         defer { listener.cancel() }
         let connection = try await phone
         connection.cancel()
@@ -424,10 +435,10 @@ struct DirectLoopbackTests {
         let sockets = try PunchSockets()
         let path = Punched(port: sockets.port, remote: HostPort(host: "127.0.0.1", port: 1)!)
         sockets.close()
-        let open = Task { try await Direct.listen(path, nonce: PunchInfo.newNonce()) }
+        let open = Task { try await Direct.listen(path, nonce: PunchInfo.newNonce(), trust: pair.mac) }
         open.cancel()
         await #expect(throws: (any Error).self) { try await open.value }
-        let again = try await Direct.listen(path, nonce: PunchInfo.newNonce())
+        let again = try await Direct.listen(path, nonce: PunchInfo.newNonce(), trust: pair.mac)
         again.cancel()
     }
 
@@ -435,7 +446,7 @@ struct DirectLoopbackTests {
         let sockets = try PunchSockets()
         let port = sockets.port
         sockets.close()
-        let listener = try await Direct.listen(Punched(port: port, remote: HostPort(host: "127.0.0.1", port: 1)!), nonce: PunchInfo.newNonce())
+        let listener = try await Direct.listen(Punched(port: port, remote: HostPort(host: "127.0.0.1", port: 1)!), nonce: PunchInfo.newNonce(), trust: pair.mac)
         await #expect(throws: DirectError.timeout) { try await listener.accept(window: 0.3) }
     }
 
@@ -445,5 +456,31 @@ struct DirectLoopbackTests {
         let found = await sockets.gather(servers: [Stun.Server(host: "stun.invalid", port: 3478)])
         #expect(ContinuousClock.now - started < .seconds(6))
         #expect(found.nat == .unknown && found.candidates.allSatisfy { $0.kind == .host && $0.address.port == sockets.port })
+    }
+
+    @Test func aPeerWhoseCertificateIsNotTheOneNamedIsRefusedInTheTlsHandshake() async throws {
+        let nonce = PunchInfo.newNonce()
+        let (phonePath, macPath) = try await punched(nonce: nonce)
+        let listener = try await Direct.listen(macPath, nonce: nonce, trust: pair.mac)
+        defer { listener.cancel() }
+        let stranger = DirectTrust(identity: try DirectIdentity(), peer: pair.phone.peer)
+        let connection = try? await Direct.connect(phonePath, nonce: nonce, trust: stranger, window: 2)
+        defer { connection?.cancel() }
+        if let connection { await write(connection, Framing.encode(Data("hello mac".utf8))) }
+        await #expect(throws: DirectError.timeout) { try await listener.accept(window: 1.5) }
+    }
+
+    @Test func aMacWhoseCertificateIsNotTheOneNamedIsRefusedByThePhone() async throws {
+        let nonce = PunchInfo.newNonce()
+        let (phonePath, macPath) = try await punched(nonce: nonce)
+        let impostor = DirectTrust(identity: try DirectIdentity(), peer: pair.mac.peer)
+        let listener = try await Direct.listen(macPath, nonce: nonce, trust: impostor)
+        defer { listener.cancel() }
+        await #expect(throws: DirectError.timeout) { try await Direct.connect(phonePath, nonce: nonce, trust: pair.phone, window: 2) }
+    }
+
+    @Test func eachMeetingMakesItsOwnCertificate() throws {
+        let (a, b) = (try DirectIdentity(), try DirectIdentity())
+        #expect(a.fingerprint.count == 32 && a.fingerprint != b.fingerprint)
     }
 }

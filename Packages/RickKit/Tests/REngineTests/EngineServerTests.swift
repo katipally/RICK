@@ -1,5 +1,6 @@
 import Darwin
 import Foundation
+import os
 import RChat
 import RHome
 import RStore
@@ -79,6 +80,97 @@ private func submit(_ client: EngineClient, _ goal: String, surface: String = "c
     guard case .task(let record) = try await client.request(.task(id: id)) else { return }
     #expect(record.status == .cancelled)
     await #expect(throws: EngineError.self) { try await client.request(.stop(task: id)) }
+    await rig.stop()
+}
+
+@Test @MainActor func aMessageSentToARunningTaskIsAppliedAndRecordedAndASentOneAfterTheEndIsRefused() async throws {
+    let rig = try Rig()
+    rig.script("steer", applySteer)
+    let client = try await connect(rig)
+    let id = try await submit(client, "steer me")
+    let stream = try await client.subscribe(task: id, since: 0)
+    _ = await collect(stream) { if case .toolStarted = $0.event { true } else { false } }
+    #expect(try await client.request(.steer(task: id, text: "  use the other folder  ")) == .none)
+    let seen = await collect(stream, until: isEnd)
+    #expect(seen.contains { if case .steered("use the other folder") = $0.event { true } else { false } })
+    #expect(try await rig.store.task(id)?.status == .completed)
+    await #expect(throws: EngineError.self) { try await client.request(.steer(task: id, text: "too late")) }
+    await rig.stop()
+}
+
+@Test @MainActor func aSteerNeedsARunningTaskOfRicksOwnAndRealWords() async throws {
+    let rig = try Rig()
+    rig.script("hang", partialThenHang)
+    let client = try await connect(rig)
+    do { _ = try await client.request(.steer(task: "missing", text: "hello")); Issue.record("steered a task that does not exist") }
+    catch let error as EngineError { #expect(error.code == .notFound && error.message.contains("not running")) }
+    let id = try await submit(client, "hang")
+    _ = await collect(try await client.subscribe(task: id, since: 0)) { if case .toolStarted = $0.event { true } else { false } }
+    for blank in ["", "  \n "] {
+        do { _ = try await client.request(.steer(task: id, text: blank)); Issue.record("took a blank message") }
+        catch let error as EngineError { #expect(error.code == .usage) }
+    }
+    _ = try await client.request(.stop(task: id))
+    await rig.stop()
+}
+
+@Test @MainActor func aMessageTheTurnNeverReachedIsSaidSoInsteadOfLost() async throws {
+    let rig = try Rig()
+    rig.script("ignore", ignoreSteer)
+    let client = try await connect(rig)
+    let id = try await submit(client, "ignore me")
+    _ = await collect(try await client.subscribe(task: id, since: 0)) { if case .toolStarted = $0.event { true } else { false } }
+    _ = try await client.request(.steer(task: id, text: "and also this"))
+    #expect(await waitUntil { (try? await rig.store.task(id))?.status == .completed })
+    let notices = try await rig.store.events(of: id, limit: 100).events.compactMap { if case .notice(let text) = $0.event { text } else { nil } }
+    #expect(notices.contains { $0.contains("Not applied") && $0.contains("and also this") })
+    await rig.stop()
+}
+
+@Test @MainActor func onlyATaskThatEndedOnItsOwnIsOfferedForSkillReview() async throws {
+    let offered = OSAllocatedUnfairLock(initialState: [SkillReview.Turn]())
+    let rig = try Rig(adjust: { host in
+        let inner = host.prepare
+        host.prepare = { job in
+            var turn = try await inner(job)
+            turn.reviewed = { review in offered.withLock { $0.append(review) } }
+            return turn
+        }
+    })
+    rig.script("tidy", { _, _, c in
+        c.yield(.toolStep(.started(id: "1", name: "files", argument: "list Rick/")))
+        c.yield(.toolStep(.finished(id: "1", status: .done, result: "3 items", duration: 0.01)))
+        c.yield(.textSnapshot("Tidied.")); c.yield(.stop(.endTurn))
+    })
+    rig.script("break", { _, _, _ in throw ChatError.invalidRequest("boom") })
+    rig.script("hang", partialThenHang)
+    let client = try await connect(rig)
+    for goal in ["tidy the desk", "break it"] {
+        let id = try await submit(client, goal)
+        _ = await collect(try await client.subscribe(task: id, since: 0), until: isEnd)
+    }
+    let hanging = try await submit(client, "hang")
+    _ = await collect(try await client.subscribe(task: hanging, since: 0)) { if case .toolStarted = $0.event { true } else { false } }
+    _ = try await client.request(.stop(task: hanging))
+    #expect(await waitUntil { (try? await rig.store.task(hanging))?.status == .cancelled })
+    let seen = offered.withLock { $0 }
+    #expect(seen.count == 1 && seen[0].request == "tidy the desk" && seen[0].reply == "Tidied." && seen[0].steps.map(\.name) == ["files"] && seen[0].steps.map(\.status) == [.done])
+    await rig.stop()
+}
+
+@Test @MainActor func aTaskShowsNeedsApprovalWhileItWaitsAndRunsAgainAfterTheAnswer() async throws {
+    let rig = try Rig()
+    rig.script("move", moveFile)
+    let client = try await connect(rig)
+    let id = try await submit(client, "move report.pdf")
+    #expect(await waitUntil { (try? await rig.store.task(id))?.status == .needsApproval })
+    guard case .tasks(let listed) = try await client.request(.tasks(limit: 5)) else { return }
+    #expect(listed.first { $0.id == id }?.status == .needsApproval)
+    let card = await rig.approver.pending[0].id
+    _ = try await client.request(.approve(id: card, decision: .allowOnce, surface: "cli:test"))
+    #expect(await waitUntil { (try? await rig.store.task(id))?.status == .completed })
+    let changes = try await rig.store.events(of: id, limit: 100).events.compactMap { if case .taskStatus(let status, _) = $0.event { status } else { nil } }
+    #expect(changes == [.running, .needsApproval, .running, .completed])
     await rig.stop()
 }
 
@@ -241,7 +333,7 @@ private func submit(_ client: EngineClient, _ goal: String, surface: String = "c
             #expect(await rig.approver.pending.count == 1)
             #expect(try await client.request(.approve(id: card, decision: .deny, surface: "cli:x", human: false)) == .answered(accepted: true))
         }
-        #expect(await waitUntil { (try? await rig.store.task(id))?.status != .running })
+        #expect(await waitUntil { (try? await rig.store.task(id))?.status.isWorking == false })
         let events = try await rig.store.events(of: id, limit: 100).events.map(\.event)
         #expect(events.contains { if case .approvalResolved(_, let decision, let by) = $0 { decision == (allowed ? .allowOnce : .deny) && by.rawValue == "script:\(getpid())" } else { false } })
         await rig.stop()

@@ -32,6 +32,8 @@ final class VerifiedDriverCopies: Sendable {
     }()
 
     private struct Entry { let executable: URL; let stamp: [Int] }
+    private static let folderPrefix = "rick-cua-bin-"
+    private static let temporary = URL(fileURLWithPath: "/private/tmp", isDirectory: true)
     private let entries = OSAllocatedUnfairLock(initialState: [String: Entry]())
 
     /// O(1) on a hit. On a miss, one streaming pass over the binary in constant memory: O(size).
@@ -42,7 +44,8 @@ final class VerifiedDriverCopies: Sendable {
         return try entries.withLock { entries in
             if let entry = entries[package.sha256], Self.stamp(entry.executable) == entry.stamp { return entry.executable }
             if let stale = entries.removeValue(forKey: package.sha256) { try? FileManager.default.removeItem(at: stale.executable.deletingLastPathComponent()) }
-            let folder = URL(fileURLWithPath: "/private/tmp", isDirectory: true).appendingPathComponent("rick-cua-bin-" + UUID().uuidString, isDirectory: true)
+            Self.sweepStale(in: Self.temporary)
+            let folder = Self.temporary.appendingPathComponent(Self.folderPrefix + "\(getpid())-" + UUID().uuidString, isDirectory: true)
             try FileManager.default.createDirectory(at: folder, withIntermediateDirectories: false, attributes: [.posixPermissions: 0o700])
             do {
                 let copy = folder.appendingPathComponent("cua-driver")
@@ -64,6 +67,18 @@ final class VerifiedDriverCopies: Sendable {
                 entries[package.sha256] = Entry(executable: copy, stamp: stamp)
                 return copy
             } catch { try? FileManager.default.removeItem(at: folder); throw error }
+        }
+    }
+
+    /// Removes the copies of crashed or killed Rick processes, which never reached `removeAll`. A folder is named for its owner's pid
+    /// (`rick-cua-bin-PID-UUID`); one with no live owner, or in the older name without a pid, goes. O(entries in `directory`).
+    static func sweepStale(in directory: URL, alive: (Int32) -> Bool = { kill($0, 0) == 0 || errno == EPERM }) {
+        let names = (try? FileManager.default.contentsOfDirectory(atPath: directory.path)) ?? []
+        for name in names where name.hasPrefix(folderPrefix) {
+            let url = directory.appendingPathComponent(name, isDirectory: true)
+            guard let kind = try? url.resourceValues(forKeys: [.isDirectoryKey, .isSymbolicLinkKey]), kind.isDirectory == true, kind.isSymbolicLink != true else { continue }
+            if let owner = Int32(name.dropFirst(folderPrefix.count).prefix { $0.isNumber }), alive(owner) { continue }
+            try? FileManager.default.removeItem(at: url)
         }
     }
 
@@ -214,6 +229,8 @@ actor EmbeddedCUADriver: CUACalling {
 /// Read-only diagnostics exercise the shipped process/permission-attribution path, without capturing
 /// the screen, enabling browser debugging, or sending input to any app.
 public enum ComputerDriverDiagnostics {
+    public static var isBundled: Bool { CUADriverPackage.bundled() != nil }
+
     public static func check() async -> String {
         RickLog.info("Starting read-only background driver diagnostics.")
         guard let package = CUADriverPackage.bundled() else { return "Background driver is not bundled. Prepare it and rebuild Rick." }

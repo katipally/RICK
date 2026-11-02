@@ -1,11 +1,12 @@
 import Foundation
 import FoundationModels
+import os
 import RChat
 
 /// Keeps as many tools in the prompt as their schemas allow and leaves the rest to be found by `find_tools`, so a small window is not spent on tools the turn never uses.
 public enum ToolDeferral {
     /// Most used first. A tool not listed goes after these, in the order it was given.
-    public static let priority = ["files", "web", "calendar", "reminders", "shell", "apps", "browse", "remember", "forget", "contacts", "clipboard", "shortcuts", "mail", "messages", "notify"]
+    public static let priority = ["files", "web", "calendar", "reminders", "remember", "shell", "apps", "browse", "forget", "contacts", "clipboard", "shortcuts", "mail", "messages", "notify"]
 
     /// Tokens a tool costs in the prompt: its name, description and argument schema at 3.5 characters a token, the estimate the rest of Rick uses.
     static func cost(_ tool: any Tool) -> Int {
@@ -27,6 +28,14 @@ public enum ToolDeferral {
     }
 }
 
+/// The deferred tools one turn's `find_tools` has shown, which are the only ones `use_tool` will run that turn.
+public final class FoundTools: Sendable {
+    private let names = OSAllocatedUnfairLock(initialState: Set<String>())
+    public init() {}
+    func add(_ name: String) { names.withLock { _ = $0.insert(name) } }
+    func contains(_ name: String) -> Bool { names.withLock { $0.contains(name) } }
+}
+
 @Generable public struct FindToolsArguments: Sendable {
     @Guide(description: "What you want to do or the thing to work with, in a few words, for example: send an email, calendar, installed apps. Empty lists what is available.") public var query: String
     @Guide(description: "Where to continue a long list. Use the next offset a previous result gave. Start at 0.") public var offset: Int
@@ -41,9 +50,10 @@ public struct FindToolsTool: Tool {
     let deferred: [String: any Tool]
     let trace: ToolTrace
     let results: ResultBudget
+    let found: FoundTools
 
-    public init(catalog: CapabilityCatalog, deferred: [any Tool], trace: ToolTrace = ToolTrace(), results: ResultBudget = .fallback) {
-        self.catalog = catalog; self.deferred = Dictionary(deferred.map { ($0.name, $0) }, uniquingKeysWith: { first, _ in first }); self.trace = trace; self.results = results
+    public init(catalog: CapabilityCatalog, deferred: [any Tool], trace: ToolTrace = ToolTrace(), results: ResultBudget = .fallback, found: FoundTools = FoundTools()) {
+        self.catalog = catalog; self.deferred = Dictionary(deferred.map { ($0.name, $0) }, uniquingKeysWith: { first, _ in first }); self.trace = trace; self.results = results; self.found = found
     }
 
     public func call(arguments: FindToolsArguments) async throws -> String {
@@ -55,12 +65,15 @@ public struct FindToolsTool: Tool {
         let limit = min(8_000, results.characters)
         var shown = 0
         for entry in page.matches {
+            var offered: String?
             var line = "\n\(entry.kind.rawValue) \(entry.name): " + (entry.status.reason.map { "NOT WORKING, \($0). " } ?? "works now. ") + String(entry.summary.prefix(200))
             if entry.kind == .tool, entry.status.isReady, let tool = deferred[entry.name] {
                 line += "\nuse with use_tool, arguments schema: " + ((try? JSONEncoder().encode(tool.parameters)).flatMap { String(data: $0, encoding: .utf8) } ?? "{}")
+                offered = entry.name
             }
             if shown > 0, out.utf8.count + line.utf8.count > limit { break }
             out += line + "\n"; shown += 1
+            if let offered { found.add(offered) }
         }
         return out + "\nNext offset: \(page.offset + shown). End: \(page.offset + shown >= page.total)."
     }
@@ -71,20 +84,25 @@ public struct FindToolsTool: Tool {
     @Guide(description: "JSON object text with the tool's arguments, for example {\"action\":\"list\"}. No Markdown or extra quoting.") public var argumentsJSON: String
 }
 
-/// Runs a tool that was not sent this turn. The tool is the same object with the same gate, so a change still asks the user and is audited as before.
+/// Runs a tool that was not sent this turn and that this turn's `find_tools` showed. The tool is the same object with the same gate, so a change still asks the user and is audited as before.
 public struct UseToolTool: Tool {
     public let name = "use_tool"
     public let description = "Run a tool that find_tools showed you. Not for tools already in your tool list."
     let catalog: CapabilityCatalog
     let deferred: [String: any Tool]
+    let found: FoundTools
 
-    public init(catalog: CapabilityCatalog, deferred: [any Tool]) {
-        self.catalog = catalog; self.deferred = Dictionary(deferred.map { ($0.name, $0) }, uniquingKeysWith: { first, _ in first })
+    public init(catalog: CapabilityCatalog, deferred: [any Tool], found: FoundTools = FoundTools()) {
+        self.catalog = catalog; self.deferred = Dictionary(deferred.map { ($0.name, $0) }, uniquingKeysWith: { first, _ in first }); self.found = found
     }
 
     public func call(arguments: UseToolArguments) async throws -> String {
-        guard let tool = deferred[arguments.tool] else { throw ChatError.invalidRequest("No tool named \(arguments.tool) can be used this way. Search with find_tools.") }
+        guard let tool = deferred[arguments.tool] else {
+            if catalog.entry(.tool, arguments.tool) != nil { throw ChatError.invalidRequest("\(arguments.tool) is already in your tool list. Call it directly, not through use_tool.") }
+            throw ChatError.invalidRequest("No tool named \(arguments.tool) can be used this way. Search with find_tools.")
+        }
         if let reason = catalog.entry(.tool, arguments.tool)?.status.reason { throw ChatError.invalidRequest("\(arguments.tool) is not working right now: \(reason). Tell the user.") }
+        guard found.contains(arguments.tool) else { throw ChatError.invalidRequest("Run find_tools for \(arguments.tool) first, then use_tool with the schema it shows.") }
         return try await Self.invoke(tool, arguments.argumentsJSON)
     }
 

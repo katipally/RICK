@@ -129,7 +129,7 @@ private func hits(_ sessions: SessionManager, _ query: String) async throws -> [
     #expect(try await hits(sessions, "bravo").isEmpty)
 
     try await sessions.updateStatus(messageID: reply, status: .streaming, content: [.text("bravo answer")])
-    #expect(try await hits(sessions, "bravo").first?.messageID == reply)
+    #expect(try await hits(sessions, "bravo").isEmpty)
     try await sessions.updateStatus(messageID: reply, status: .complete, content: [.text("charlie answer")])
     #expect(try await hits(sessions, "bravo").isEmpty)
     #expect(try await hits(sessions, "charlie").count == 1)
@@ -143,6 +143,32 @@ private func hits(_ sessions: SessionManager, _ query: String) async throws -> [
         (try Int.fetchOne(db, sql: "SELECT COUNT(*) FROM message_fts")!, try Int.fetchOne(db, sql: "SELECT COUNT(*) FROM message_key")!)
     }
     #expect(leftovers.0 == 0 && leftovers.1 == 0)
+}
+
+@Test func aStreamingReplyIsIndexedOnceWhenItSettlesNotOnEveryCheckpoint() async throws {
+    let database = try RickDatabase.inMemory()
+    let sessions = SessionManager(database: database)
+    try await converse(sessions, at: origin, ["question"])
+    let reply = try await sessions.append(role: .assistant, content: [], status: .streaming, now: origin + 5)
+    let keys = { try await database.reader.read { try Int.fetchAll($0, sql: "SELECT rowid FROM message_fts") } }
+    let before = try await keys()
+    for words in ["delta", "delta echo", "delta echo foxtrot"] {
+        try await sessions.updateStatus(messageID: reply, status: .streaming, content: [.text(words)])
+        #expect(try await keys() == before)
+    }
+    #expect(try await hits(sessions, "foxtrot").isEmpty)
+    try await sessions.updateStatus(messageID: reply, status: .complete, content: [.text("delta echo foxtrot")])
+    #expect(try await hits(sessions, "foxtrot").map(\.messageID) == [reply])
+    #expect(try await keys().count == before.count + 1)
+}
+
+@Test func anInterruptedReplyBecomesSearchableWhenItsStatusSettles() async throws {
+    let sessions = SessionManager(database: try RickDatabase.inMemory())
+    try await converse(sessions, at: origin, ["question"])
+    let reply = try await sessions.append(role: .assistant, content: [], status: .streaming, now: origin + 5)
+    try await sessions.updateStatus(messageID: reply, status: .streaming, content: [.text("partial golf")])
+    try await sessions.updateStatus(messageID: reply, status: .interrupted)
+    #expect(try await hits(sessions, "golf").map(\.messageID) == [reply])
 }
 
 @Test func hostileAndOddQueriesAreHarmless() async throws {
@@ -477,4 +503,27 @@ private func sessionsWithStore(_ database: RickDatabase) -> (SessionManager, Att
     let tail = try await sessions.page(inSegment: segment, after: 22, limit: 5)
     #expect(tail.rows.map(\.message.seq) == [23, 24] && !tail.hasMore)
     #expect(try await sessions.page(inSegment: "missing").rows.isEmpty)
+}
+
+@Test func movedImagesAreRecordedSoLaterLaunchesSkipTheScan() async throws {
+    let directory = tempDirectory()
+    defer { try? FileManager.default.removeItem(at: directory) }
+    let images = try makeLegacyDatabase(in: directory, conversations: 6)
+    let database = try RickDatabase.open(directory: directory)
+    let store = AttachmentStore(directory: directory.appendingPathComponent("attachments"))
+    #expect(try await store.moveInlineImages(from: database) == images.count)
+    #expect(try await database.reader.read { try Int.fetchOne($0, sql: "SELECT COUNT(*) FROM maintenance WHERE name = 'inline_images_moved'") } == 1)
+
+    // An inline image that appears after the record is not looked for again.
+    try await database.writer.write { try $0.execute(sql: "UPDATE message SET content_json = ? WHERE id = 'm0-0'", arguments: [encodeContent([.text("again"), .image(image(9))])]) }
+    #expect(try await store.moveInlineImages(from: database) == 0)
+    #expect(try await database.reader.read { try Int.fetchOne($0, sql: #"SELECT COUNT(*) FROM message WHERE content_json LIKE '%base64Data%'"#) } == 1)
+}
+
+@Test func theDatabaseCommitsWithoutAnFsyncPerTransaction() async throws {
+    #expect(try await RickDatabase.inMemory().reader.read { try Int.fetchOne($0, sql: "PRAGMA synchronous") } == 1)
+    let directory = tempDirectory()
+    defer { try? FileManager.default.removeItem(at: directory) }
+    let file = try RickDatabase.open(directory: directory)
+    #expect(try await file.reader.read { try Int.fetchOne($0, sql: "PRAGMA synchronous") } == 1)
 }

@@ -102,7 +102,11 @@ import Testing
     #expect(DesktopRequestPolicy.requiresReadOnly("Show the draft here only; do not change the fixture."))
     #expect(DesktopRequestPolicy.requiresReadOnly("READ ONLY: summarize the page"))
     #expect(!DesktopRequestPolicy.requiresReadOnly("Type hi into Fixture input. Leave it unsent and do not click Apply."))
-    #expect(DesktopRequestPolicy.requiresReadOnly("Don't change my calendar, just tell me the weather"))
+    #expect(DesktopRequestPolicy.requiresReadOnly("Don't change anything on my calendar, just tell me the weather"))
+    #expect(DesktopRequestPolicy.requiresReadOnly("Don’t change anything"))
+    #expect(DesktopRequestPolicy.requiresReadOnly("Read-only: check my files"))
+    #expect(!DesktopRequestPolicy.requiresReadOnly("Move it but don't change the name"))
+    #expect(!DesktopRequestPolicy.requiresReadOnly("Make report.txt read only"))
     #expect(!DesktopRequestPolicy.requiresReadOnly("What is the weather in Paris?"))
     let fixture = FixtureApp()
     var approvals = 0

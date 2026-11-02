@@ -38,7 +38,7 @@ final class RoutinesModel {
         guard let run = routine.lastRun else { return "Has not run yet" }
         let when = run.startedAt.formatted(date: .abbreviated, time: .shortened)
         switch run.kind {
-        case .quiet: return "Quiet check, no change · \(when)"
+        case .quiet: return "Quiet check, no change" + (run.note == RoutineRun.nothingChanged || run.note.isEmpty ? "" : ": " + run.note) + " · \(when)"
         case .skipped: return "\(run.note.isEmpty ? "Skipped" : run.note) · \(when)"
         case .ran:
             let how: String = switch run.taskStatus {
@@ -68,6 +68,7 @@ final class RoutinesModel {
 /// What the Add form holds. Kept apart from the view so the draft it makes can be checked without one.
 struct RoutineForm: Equatable {
     enum Kind: String, CaseIterable, Identifiable { case every = "Every", daily = "Daily", once = "Once"; var id: String { rawValue } }
+    enum Watch: String, CaseIterable, Identifiable { case file = "A file changes", calendar = "My calendar changes", tasks = "A task of Rick's finishes"; var id: String { rawValue } }
     enum Unit: String, CaseIterable, Identifiable { case minutes, hours, days; var id: String { rawValue }; var seconds: Int { self == .minutes ? 60 : self == .hours ? 3600 : 86400 } }
     var name = ""
     var prompt = ""
@@ -80,7 +81,9 @@ struct RoutineForm: Equatable {
     var pinZone = false
     var runWhenMissed = true
     var watching = false
+    var watch = Watch.file
     var path = ""
+    var lookAheadHours = RoutineCheck.defaultLookAhead
 
     func draft(calendar: Calendar = .current) -> RoutineDraft {
         let schedule: RoutineSchedule
@@ -90,8 +93,12 @@ struct RoutineForm: Equatable {
         case .once: schedule = .once(moment)
         }
         let file = (path as NSString).expandingTildeInPath
-        return RoutineDraft(name: name, prompt: prompt, schedule: schedule, zone: pinZone ? calendar.timeZone.identifier : nil, missed: runWhenMissed ? .run : .skip,
-                            check: watching && !file.isEmpty ? .fileChanged(path: file) : nil)
+        let check: RoutineCheck? = switch watch {
+        case .file: file.isEmpty ? nil : .fileChanged(path: file)
+        case .calendar: .calendarChanged(hours: lookAheadHours)
+        case .tasks: .taskFinished
+        }
+        return RoutineDraft(name: name, prompt: prompt, schedule: schedule, zone: pinZone ? calendar.timeZone.identifier : nil, missed: runWhenMissed ? .run : .skip, check: watching ? check : nil)
     }
 }
 
@@ -177,15 +184,24 @@ struct RoutinesSettingsView: View {
             }
             Toggle("Keep \(TimeZone.autoupdatingCurrent.identifier) when I travel", isOn: $form.pinZone)
             Toggle("If Rick was off at that time, run once when it is back", isOn: $form.runWhenMissed)
-            Toggle("Quiet check: only run when a file changes", isOn: $form.watching)
+            Toggle("Quiet check: only run when something changes", isOn: $form.watching)
             if form.watching {
-                HStack {
-                    TextField("File path", text: $form.path).textFieldStyle(.roundedBorder)
-                    Button("Choose…") {
-                        let panel = NSOpenPanel()
-                        panel.canChooseDirectories = false
-                        if panel.runModal() == .OK, let url = panel.url { form.path = url.path }
+                Picker("Run when", selection: $form.watch) { ForEach(RoutineForm.Watch.allCases) { Text($0.rawValue).tag($0) } }
+                switch form.watch {
+                case .file:
+                    HStack {
+                        TextField("File path", text: $form.path).textFieldStyle(.roundedBorder)
+                        Button("Choose…") {
+                            let panel = NSOpenPanel()
+                            panel.canChooseDirectories = false
+                            if panel.runModal() == .OK, let url = panel.url { form.path = url.path }
+                        }
                     }
+                case .calendar:
+                    Stepper("Looking \(form.lookAheadHours) hours ahead", value: $form.lookAheadHours, in: 1...RoutineCheck.maxLookAhead)
+                    Text("Uses the Calendar access Rick already has. Without it the check stays quiet.").font(.rickFootnote).foregroundStyle(Color.rickTextTertiary)
+                case .tasks:
+                    Text("Routine runs do not count, so a routine cannot start itself.").font(.rickFootnote).foregroundStyle(Color.rickTextTertiary)
                 }
             }
             HStack {

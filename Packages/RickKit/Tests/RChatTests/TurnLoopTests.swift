@@ -8,7 +8,11 @@ import os
 private final class RequestLog: Hashable, @unchecked Sendable {
     private let lock = NSLock()
     private var requests: [[Transcript.Entry]] = []
+    private var made = 0
     func add(_ transcript: [Transcript.Entry]) { lock.withLock { requests.append(transcript) } }
+    func executorMade() { lock.withLock { made += 1 } }
+    /// Sessions the model has served, since a session makes its executor once.
+    var executors: Int { lock.withLock { made } }
     var all: [[Transcript.Entry]] { lock.withLock { requests } }
     static func == (a: RequestLog, b: RequestLog) -> Bool { a === b }
     func hash(into hasher: inout Hasher) { hasher.combine(ObjectIdentifier(self)) }
@@ -16,6 +20,8 @@ private final class RequestLog: Hashable, @unchecked Sendable {
 
 private enum Move: Hashable, Sendable {
     case reason(String), say(String), call(id: String, tool: String, json: String)
+    /// The model's own count of the request it just read.
+    case read(tokens: Int)
 }
 
 /// A `LanguageModel` that plays one list of moves per round. A round is the number of tool calls already
@@ -36,7 +42,7 @@ private struct ToolScriptModel: LanguageModel {
         struct Configuration: Hashable, Sendable { var rounds: [[Move]]; var byRequest: Bool; var failures: [Int]; var stalls: Int; var log: RequestLog }
         typealias Model = ToolScriptModel
         let configuration: Configuration
-        init(configuration: Configuration) throws { self.configuration = configuration }
+        init(configuration: Configuration) throws { self.configuration = configuration; configuration.log.executorMade() }
 
         func respond(to request: LanguageModelExecutorGenerationRequest, model: ToolScriptModel, streamingInto channel: LanguageModelExecutorGenerationChannel) async throws {
             let transcript = Array(request.transcript)
@@ -52,6 +58,7 @@ private struct ToolScriptModel: LanguageModel {
             let round = configuration.byRequest ? configuration.log.all.count - 1 : made
             for move in configuration.rounds[min(round, configuration.rounds.count - 1)] {
                 switch move {
+                case .read(let tokens): await channel.send(.response(entryID: responseID, action: .updateUsage(input: .init(totalTokenCount: tokens, cachedTokenCount: 0), output: .init(totalTokenCount: 0, reasoningTokenCount: 0))))
                 case .reason(let text): await channel.send(.reasoning(entryID: reasoningID, action: .appendText(text, tokenCount: 1)))
                 case .say(let text): await channel.send(.response(entryID: responseID, action: .appendText(text, tokenCount: 1)))
                 case .call(let id, let tool, let json):
@@ -101,8 +108,8 @@ private final class Emitted: @unchecked Sendable {
 private let userPrompt = "Look up alpha"
 private let promptEntry = Transcript.Entry.prompt(.init(segments: [.text(.init(content: userPrompt))]))
 
-private func loop(_ model: ToolScriptModel, _ tools: [any Tool], budget: TurnBudget = TurnBudget(), _ emitted: Emitted = Emitted()) -> TurnLoop {
-    TurnLoop(model: model, tools: tools, options: GenerationOptions(), reasons: true, budget: budget) { emitted.add($0) }
+private func loop(_ model: ToolScriptModel, _ tools: [any Tool], budget: TurnBudget = TurnBudget(), sessions: SessionKeeper = SessionKeeper(), _ emitted: Emitted = Emitted()) -> TurnLoop {
+    TurnLoop(model: model, tools: tools, options: GenerationOptions(), reasons: true, budget: budget, sessions: sessions) { emitted.add($0) }
 }
 
 private func run(_ loop: TurnLoop, history: [Transcript.Entry] = []) async throws -> TurnLoop.Outcome {
@@ -694,4 +701,77 @@ private let quick = Duration.milliseconds(400)
     var next = first.continued()
     next.apply(snapshot: "First part.Second part."); next.apply(thinking: "plan one\n\nplan two")
     #expect(first.text == "First part." && next.text == "Second part." && next.thinking == "\n\nplan two")
+}
+
+@Test func aToolTurnKeepsOneSessionForAllItsRounds() async throws {
+    let model = ToolScriptModel(rounds: [[call("c1", "alpha")], [call("c2", "beta")], [.say("Done.")]])
+    let outcome = try await run(loop(model, [ProbeTool()]))
+    #expect(outcome.rounds == 3 && model.log.all.count == 3)
+    #expect(model.log.executors == 1)
+}
+
+@Test func theNextTurnTakesTheParkedSessionOnlyWhileTheToolDefinitionsAreTheSame() async throws {
+    let sessions = SessionKeeper()
+    let model = ToolScriptModel(rounds: [[call("c1", "alpha")], [.say("First.")]])
+    let first = try await run(loop(model, [ProbeTool()], sessions: sessions))
+    _ = try await run(loop(model, [ProbeTool()], sessions: sessions), history: first.added)
+    #expect(model.log.executors == 1)
+    let seen = shape(model.log.all.last!).filter { $0 != "I:" }
+    #expect(seen.prefix(5) == ["P:Look up alpha", "C:c1=probe", "O:c1=RESULT:alpha", "R:First.", "P:Look up alpha"])
+    let quiet = ToolScriptModel(rounds: [[.say("Hi.")]], log: model.log)
+    _ = try await run(loop(quiet, [ProbeTool(name: "other")], sessions: sessions), history: first.added)
+    #expect(model.log.executors == 2)
+}
+
+@Test func aSessionIsWarmedOnlyWhenNoTurnIsRunning() async throws {
+    let sessions = SessionKeeper()
+    let model = ToolScriptModel(rounds: [[.say("Hi.")]])
+    let running = sessions.lease(model: model, tools: [ProbeTool()])
+    sessions.prewarm(model: model, system: "You are Rick.", tools: [ProbeTool()])
+    running.end()
+    #expect(!sessions.isRunning)
+    _ = try await run(loop(model, [ProbeTool()], sessions: sessions))
+    #expect(model.log.executors == 1)
+    sessions.prewarm(model: model, system: "You are Rick.", tools: [ProbeTool()])
+    _ = try await run(loop(model, [ProbeTool()], sessions: sessions))
+    #expect(model.log.executors == 1)
+}
+
+@Test func aParkedSessionIsDroppedAfterTheIdlePeriodAndWhenMemoryRunsShort() async throws {
+    let sessions = SessionKeeper()
+    let model = ToolScriptModel(rounds: [[.say("Hi.")]])
+    func waitUntilDropped() async throws { for _ in 0..<500 where sessions.holdsSession { try await Task.sleep(for: .milliseconds(10)) } }
+    sessions.keepParked(for: .milliseconds(30))
+    _ = try await run(loop(model, [ProbeTool()], sessions: sessions))
+    try await waitUntilDropped()
+    #expect(!sessions.holdsSession)
+    _ = try await run(loop(model, [ProbeTool()], sessions: sessions))
+    try await waitUntilDropped()
+    #expect(model.log.executors == 2)
+
+    sessions.keepParked(for: .seconds(600))
+    _ = try await run(loop(model, [ProbeTool()], sessions: sessions))
+    #expect(sessions.holdsSession)
+    sessions.dropParked()
+    #expect(!sessions.holdsSession)
+    _ = try await run(loop(model, [ProbeTool()], sessions: sessions))
+    #expect(model.log.executors == 4)
+}
+
+@Test func aSmallTranscriptIsNotCountedByTheModelBeforeEachRound() async throws {
+    let counts = OSAllocatedUnfairLock(initialState: 0)
+    let model = ToolScriptModel(rounds: [[.read(tokens: 400), call("c1", "alpha")], [.read(tokens: 450), .say("Done.")]])
+    var small = loop(model, [ProbeTool()])
+    small.context = ContextCompactor(limit: 1_000_000, count: { _ in counts.withLock { $0 += 1 }; return 100 })
+    _ = try await run(small)
+    #expect(counts.withLock { $0 } == 0)
+}
+
+@Test func aTranscriptTheModelReportedAsLargeIsCountedBeforeTheNextRound() async throws {
+    let counts = OSAllocatedUnfairLock(initialState: 0)
+    let model = ToolScriptModel(rounds: [[.read(tokens: 900_000), .say("Checking."), call("c1", "alpha")], [.say("Done.")]])
+    var large = loop(model, [ProbeTool()])
+    large.context = ContextCompactor(limit: 1_000_000, count: { _ in counts.withLock { $0 += 1 }; return 100 })
+    _ = try await run(large)
+    #expect(counts.withLock { $0 } == 1)
 }

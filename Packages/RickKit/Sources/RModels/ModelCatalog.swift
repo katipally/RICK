@@ -20,6 +20,8 @@ public struct ModelSpec: Sendable, Equatable, Identifiable {
     public let extraEOSTokens: Set<String>
     /// Gemma's recommended sampling temperature.
     public let temperature: Double?
+    /// Gemma's recommended top-k, applied beside the top-p the backend sets.
+    public let topK: Int?
     /// Extra-context KV estimate from the attention shapes, with allocator margin.
     public let contextBytesPerToken: Int64
 
@@ -37,13 +39,15 @@ public struct ModelSpec: Sendable, Equatable, Identifiable {
 
 public enum ModelCatalog {
     public static let apple = ModelSpec(id: "apple", displayName: "Apple on-device model", huggingFaceID: nil, diskBytes: 0, memoryBytes: 0,
-        capabilities: [.toolCalling, .guidedGeneration], contextCap: nil, extraEOSTokens: [], temperature: nil, contextBytesPerToken: 0)
+        capabilities: [.toolCalling, .guidedGeneration], contextCap: nil, extraEOSTokens: [], temperature: nil, topK: nil, contextBytesPerToken: 0)
+    // E2B: the process footprint peaked at 4.07 GB over the baseline (weights 2.94 GB, then a 12K token prompt), measured on a 16 GB M4 on 2026-11-02; plus 15%.
+    // E4B is not measured: the same ratios on its 5.2 GB download give about 6.8 GB.
     public static let gemmaE2B = ModelSpec(id: "gemma4-e2b", displayName: "Gemma 4 E2B", huggingFaceID: "mlx-community/gemma-4-e2b-it-4bit",
-        diskBytes: 3_583_086_498, memoryBytes: 5_000_000_000,
-        capabilities: [.toolCalling, .guidedGeneration, .reasoning, .vision], contextCap: 16_384, extraEOSTokens: ["<turn|>"], temperature: 1.0, contextBytesPerToken: 32_768)
+        diskBytes: 3_583_086_498, memoryBytes: 4_700_000_000,
+        capabilities: [.toolCalling, .guidedGeneration, .reasoning, .vision], contextCap: 16_384, extraEOSTokens: ["<turn|>"], temperature: 1.0, topK: 64, contextBytesPerToken: 32_768)
     public static let gemmaE4B = ModelSpec(id: "gemma4-e4b", displayName: "Gemma 4 E4B", huggingFaceID: "mlx-community/gemma-4-e4b-it-4bit",
         diskBytes: 5_179_239_349, memoryBytes: 7_000_000_000,
-        capabilities: [.toolCalling, .guidedGeneration, .reasoning, .vision], contextCap: 16_384, extraEOSTokens: ["<turn|>"], temperature: 1.0, contextBytesPerToken: 49_152)
+        capabilities: [.toolCalling, .guidedGeneration, .reasoning, .vision], contextCap: 16_384, extraEOSTokens: ["<turn|>"], temperature: 1.0, topK: 64, contextBytesPerToken: 49_152)
 
     public static let all = [apple, gemmaE2B, gemmaE4B]
     /// What a fresh install selects, and what a removed or unknown id falls back to.

@@ -110,20 +110,20 @@ public final class ComputerTurn {
 
     public convenience init(backend: LocalBackend, approver: Approver, trace: ToolTrace, instructions: String, maxTokens: Int,
                 journal: AgentTaskJournal? = nil, parentTaskID: TaskID? = nil, caller: String = "chat", skillLibrary: SkillLibrary? = nil, skills: [RickSkill] = [], readOnly: Bool = false,
-                stop: @escaping @MainActor @Sendable () -> Void) {
+                intent: TurnIntent = .desktop, stop: @escaping @MainActor @Sendable () -> Void) {
         self.init(backend: DeferredBackend(backend), approver: approver, trace: trace, instructions: instructions, maxTokens: maxTokens, journal: journal,
-                  parentTaskID: parentTaskID, caller: caller, skillLibrary: skillLibrary, skills: skills, readOnly: readOnly, stop: stop)
+                  parentTaskID: parentTaskID, caller: caller, skillLibrary: skillLibrary, skills: skills, readOnly: readOnly, intent: intent, stop: stop)
     }
 
     public init(backend: DeferredBackend, approver: Approver, trace: ToolTrace, instructions: String, maxTokens: Int,
                 journal: AgentTaskJournal? = nil, parentTaskID: TaskID? = nil, caller: String = "chat", skillLibrary: SkillLibrary? = nil, skills: [RickSkill] = [], readOnly: Bool = false,
-                ownBrowser: (any OwnBrowserInput)? = nil, stop: @escaping @MainActor @Sendable () -> Void) {
+                intent: TurnIntent = .desktop, ownBrowser: (any OwnBrowserInput)? = nil, stop: @escaping @MainActor @Sendable () -> Void) {
         self.ownBrowser = ownBrowser
         self.backend = backend; self.trace = trace; self.instructions = instructions; self.maxTokens = maxTokens; self.stop = stop
         consent = AppConsent(approveApp: approver.approval(tool: "computer", action: "app", risk: .system, taskID: parentTaskID, caller: caller),
                              approveAction: approver.approval(tool: "computer", action: "act", risk: .destructive, taskID: parentTaskID, caller: caller))
         access = ComputerUseSession(consent: consent, budget: budget, trace: trace, results: ResultBudget(contextTokens: backend.contextSize))
-        screen = ScreenContextSession(backend: backend, trace: trace)
+        screen = ScreenContextSession(backend: backend, trace: trace, intent: intent)
         self.journal = journal; self.parentTaskID = parentTaskID
         self.skillLibrary = skillLibrary; self.skills = skills
         self.readOnly = readOnly

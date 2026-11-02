@@ -64,14 +64,30 @@ actor Scheduler {
         if try await store.isRunning(routine.id) { _ = try await claim(.skipped, "Skipped: the previous run was still going."); return }
         var changed: String?
         if let check = routine.check {
-            let seen = check.fingerprint()
-            if seen == (try await store.checkState(routine.id)) { _ = try await claim(.quiet, "Nothing changed."); return }
+            let seen: String
+            switch await reading(check, now: now) {
+            case .unavailable(let why): _ = try await claim(.quiet, why); return
+            case .state(let state): seen = state
+            }
+            let before = try await store.checkState(routine.id)
+            if seen == before { _ = try await claim(.quiet, RoutineRun.nothingChanged); return }
+            if before == nil { _ = try await claim(.quiet, "Watching from now.", checkState: seen); return }
             changed = seen
         }
         guard try await store.runningCount() < Self.maxConcurrent else { return }
         guard let run = try await claim(.ran, late ? "Ran late: Rick was off or asleep at \(slot.formatted(clock))." : "", checkState: changed) else { return }
         do { try await store.attach(run, task: try await launch(routine)) }
         catch { try await store.attach(run, task: nil, failure: "Could not start: \(error.localizedDescription)") }
+    }
+
+    private func reading(_ check: RoutineCheck, now: Date) async -> RoutineProbe.Reading {
+        switch check {
+        case .fileChanged(let path): return .state(FileFingerprint.of(path))
+        case .calendarChanged(let hours): return await host.routineProbe.calendar(hours: hours, now: now)
+        case .taskFinished:
+            do { return .state(try await host.store.lastFinished(excluding: Routine.origin).map { String($0.timeIntervalSince1970) } ?? "none") }
+            catch { return .unavailable("Rick's tasks could not be read: \(error.localizedDescription)") }
+        }
     }
 
     private func settle(_ wait: WaitRecord, _ store: WaitStore, now: Date) async throws {

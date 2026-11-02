@@ -9,6 +9,8 @@ final class LinkSession: @unchecked Sendable {
 
     private let connection: NWConnection
     private let server: LinkServer
+    /// Ends whatever else keeps this connection's road open, once the session is over.
+    private let release: @Sendable () -> Void
     let opened = Date()
     private(set) var device: PairedDevice?
     var isReady: Bool { ready && !closed }
@@ -25,7 +27,7 @@ final class LinkSession: @unchecked Sendable {
     private var lastHeard = Date()
     private var streams: [Int: Task<Void, Never>] = [:]
 
-    init(connection: NWConnection, server: LinkServer) { self.connection = connection; self.server = server }
+    init(connection: NWConnection, server: LinkServer, release: @escaping @Sendable () -> Void = {}) { self.connection = connection; self.server = server; self.release = release }
 
     func start() {
         connection.stateUpdateHandler = { [self] state in
@@ -41,6 +43,7 @@ final class LinkSession: @unchecked Sendable {
         streams.values.forEach { $0.cancel() }
         streams = [:]
         connection.cancel()
+        release()
         server.linkClosed(self)
     }
 
@@ -170,8 +173,10 @@ final class LinkSession: @unchecked Sendable {
     }
 
     /// A frame is a picture of now, so one that finds the link busy is dropped instead of queued behind approvals and replies.
+    var canShow: Bool { watching && isReady && pending <= 1 }
+
     func show(_ frame: ScreenFrame) {
-        guard watching, isReady, pending <= 1 else { return }
+        guard canShow else { return }
         send(.frame(frame))
     }
 
@@ -236,6 +241,7 @@ enum LinkBridge {
             return .task(record)
         case .resume(let id): return .task(try task(await backend.perform(.resume(task: id, surface: surface))))
         case .stop(let id): _ = try await backend.perform(.stop(task: id)); return .none
+        case .steer(let id, let text): _ = try await backend.perform(.steer(task: id, text: text)); return .none
         case .approve(let id, let decision):
             // A phone answers for one action. Remembering "always" is a decision for the Mac.
             guard case .answered(let accepted) = try await backend.perform(.approve(id: id, decision: decision == .alwaysAllow ? .allowOnce : decision, surface: surface)) else { throw unexpected }

@@ -58,6 +58,8 @@ public enum Op: Codable, Sendable, Equatable {
     case run(goal: String, options: RunOptions)
     case resume(task: TaskID, surface: String)
     case stop(task: TaskID)
+    /// Adds a message to a running task of Rick's own. It joins the task after the step in progress, as one sent in the Notch during a reply does.
+    case steer(task: TaskID, text: String)
     case subscribe(task: TaskID?, since: UInt64)
     /// `human` is the client saying a person at a terminal gave this answer. A script's `allow` also needs the Settings switch for scripts.
     case approve(id: String, decision: ApprovalDecision, surface: String, human: Bool = true)

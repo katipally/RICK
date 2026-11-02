@@ -140,13 +140,14 @@ struct NotchView: View {
             .contentShape(revealShape)
             .dropDestination(for: URL.self) { urls, _ in
                 guard let chat else { return false }
-                var added = false
-                for url in urls {
-                    if let attachment = AttachmentLoader.load(url: url) { chat.addAttachment(attachment); added = true }
-                    else { chat.errorText = "Couldn’t read \(url.lastPathComponent). Use an image or UTF-8 text file." }
-                }
                 vm.open(on: .home)
-                return added
+                Task {
+                    for url in urls {
+                        if let attachment = await AttachmentLoader.loadOffMain(url: url) { chat.addAttachment(attachment) }
+                        else { chat.errorText = "Couldn’t read \(url.lastPathComponent). Use an image or UTF-8 text file." }
+                    }
+                }
+                return !urls.isEmpty
             }
         }
         .animation(dropper.curve, value: dropper.progress)

@@ -76,11 +76,6 @@ public final class LinkServer: @unchecked Sendable {
                 listener.newConnectionHandler = { [weak self] in self?.accept($0) }
                 self.listener = listener
                 listener.start(queue: queue)
-                let timer = DispatchSource.makeTimerSource(queue: queue)
-                timer.schedule(deadline: .now() + 5, repeating: 5)
-                timer.setEventHandler { [weak self] in self?.tick() }
-                timer.resume()
-                beat = timer
             }
         }
     }
@@ -127,6 +122,7 @@ public final class LinkServer: @unchecked Sendable {
 
     func linkClosed(_ link: LinkSession) {
         links.removeValue(forKey: ObjectIdentifier(link))
+        if links.isEmpty { beat?.cancel(); beat = nil }
         link.watchEnds = nil
         stopScreenIfUnwatched()
     }
@@ -141,6 +137,7 @@ public final class LinkServer: @unchecked Sendable {
         if running { return .on }
         do {
             try await screen.start({ [weak self] frame in self?.queue.async { self?.links.values.forEach { $0.show(frame) } } },
+                                   canTake: { [weak self] in self?.queue.sync { self?.links.values.contains { $0.canShow } ?? false } ?? false },
                                    onEnd: { [weak self] in self?.queue.async { self?.endScreens(.unavailable) } })
             queue.async { self.stopScreenIfUnwatched() }
             return .on
@@ -162,13 +159,29 @@ public final class LinkServer: @unchecked Sendable {
         Task { await screen.stop() }
     }
 
-    private func accept(_ connection: NWConnection) {
+    /// A stream that arrived by another road than the listener, such as a direct meeting. It gets the same session and the same handshake. `release` runs when the session ends.
+    func adopt(_ connection: NWConnection, release: @escaping @Sendable () -> Void) {
+        queue.async { [self] in accept(connection, release: release) }
+    }
+
+    private func accept(_ connection: NWConnection, release: @escaping @Sendable () -> Void = {}) {
         let waiting = links.values.filter { !$0.isReady }
         if waiting.count >= Self.maxUnauthenticated { waiting.min { $0.opened < $1.opened }?.close() }
-        guard listener != nil, links.count < Self.maxLinks else { return connection.cancel() }
-        let link = LinkSession(connection: connection, server: self)
+        guard listener != nil, links.count < Self.maxLinks else { connection.cancel(); return release() }
+        let link = LinkSession(connection: connection, server: self, release: release)
         links[ObjectIdentifier(link)] = link
         link.start()
+        armBeat()
+    }
+
+    /// The tick serves open links (heartbeats, handshake and screen limits), so it runs only while one exists: an idle Mac with no phone connected has no timer.
+    private func armBeat() {
+        guard beat == nil else { return }
+        let timer = DispatchSource.makeTimerSource(queue: queue)
+        timer.schedule(deadline: .now() + 5, repeating: 5)
+        timer.setEventHandler { [weak self] in self?.tick() }
+        timer.resume()
+        beat = timer
     }
 
     func tick() {

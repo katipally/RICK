@@ -46,11 +46,13 @@ final class AttachCard {
     func remove(_ id: String) { picks.removeAll { $0.id == id } }
 
     /// The one loader path for the picker and for drops on the card.
-    func take(_ urls: [URL]) {
+    func take(_ urls: [URL]) async {
         guard isOpen else { return }
         var failed: [String] = []
         for url in urls {
-            if let attachment = AttachmentLoader.load(url: url) { picks.append(attachment) } else { failed.append(url.lastPathComponent) }
+            let attachment = await AttachmentLoader.loadOffMain(url: url)
+            guard isOpen else { return }
+            if let attachment { picks.append(attachment) } else { failed.append(url.lastPathComponent) }
         }
         error = failed.isEmpty ? nil : "Couldn’t read \(failed.formatted()). Attach an image or a UTF-8 text file."
     }
@@ -66,7 +68,7 @@ final class AttachCard {
             Task { @MainActor in
                 self?.isPicking = false
                 if let host = self?.host, host.canBecomeKey { host.makeKey() }
-                if result == .OK { self?.take(panel.urls) }
+                if result == .OK { await self?.take(panel.urls) }
             }
         }
     }
@@ -227,7 +229,7 @@ struct AttachCardView: View {
             }
             .contentShape(Rectangle())
             .dropDestination(for: URL.self) { urls, _ in
-                card.take(urls)
+                Task { await card.take(urls) }
                 return !urls.isEmpty
             } isTargeted: { targeted = $0 }
             .rickAnimation(RickMotion.micro, value: targeted)

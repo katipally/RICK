@@ -249,6 +249,7 @@ Per model type:
  rick resume [ID | --last]      continue a task or session
  rick sessions [list|show|rm|export]       (task records, same ones Notch and phone show)
  rick approve [ID] [--allow|--deny]        and: rick approvals (list pending)
+ rick steer ID "message"                   add a message to a running task, applied after the step in progress
  rick tools [list | call NAME --json]      call runs through the Gate like any tool
  rick mcp [list|add|rm|test|serve]
  rick skills [list|install|rm|show]

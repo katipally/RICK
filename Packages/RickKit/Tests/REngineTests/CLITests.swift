@@ -87,6 +87,29 @@ final class Capture: Sendable {
     await rig.stop()
 }
 
+@Test @MainActor func steerAddsAMessageToARunningTaskNeverLaunchesTheAppAndSaysWhyWhenItCannot() async throws {
+    let rig = try Rig()
+    rig.script("steer", applySteer)
+    guard case .task(let record) = try await rig.engine.perform(.run(goal: "steer me", options: RunOptions(surface: "cli:test"))) else { Issue.record("no task"); return }
+    #expect(await waitUntil { (try? await rig.store.events(of: record.id, limit: 50).events)?.contains { if case .toolStarted = $0.event { true } else { false } } == true })
+    let (blank, _) = await rick(rig, ["steer", record.id, "  "])
+    #expect(blank == 2)
+    let (code, io) = await rick(rig, ["steer", record.id, "use", "the", "other", "folder"])
+    #expect(code == 0 && io.out == "steered \(record.id)\n")
+    #expect(await waitUntil { (try? await rig.store.task(record.id))?.status == .completed })
+    let steered = try await rig.store.events(of: record.id, limit: 100).events.compactMap { if case .steered(let text) = $0.event { text } else { nil } }
+    #expect(steered == ["use the other folder"])
+    let (gone, why) = await rick(rig, ["steer", record.id, "again"])
+    #expect(gone == 1 && why.err.contains("is not running"))
+    let (usage, hint) = await rick(rig, ["steer", record.id])
+    #expect(usage == 2 && hint.err.contains("Usage: rick steer ID"))
+    let (env, capture, _) = environment(rig, socket: rig.path + ".none", launch: { true })
+    #expect(await RickCLI.main(["steer", record.id, "hello"], env: env) == 3)
+    #expect(!capture.err.contains("launching") && capture.err.contains("Start Rick with: rick app start"))
+    #expect(helpText.contains("rick steer ID"))
+    await rig.stop()
+}
+
 private let shellAsk: Script = { job, approver, c in
     _ = try? await approver.authorize(ApprovalRequest(tool: "shell", action: "run", summary: "Run in /tmp:\nrm -rf build\nmake deploy-prod", risk: .system, taskID: job.taskID, caller: "cli"))
     c.yield(.textSnapshot("done")); c.yield(.stop(.endTurn))

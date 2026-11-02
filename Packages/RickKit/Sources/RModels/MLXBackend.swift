@@ -50,21 +50,24 @@ extension ModelCapability {
 }
 
 enum MLXBackend {
-    /// Minimum reserve per image. Larger previews need more visual context.
-    static let imageTokens = 1_024
-    static func imageTokenBudget(width: Int, height: Int) -> Int {
-        // Qwen's merged patches cover 28 x 28 pixels; include template overhead.
-        // This is a conservative fitting estimate, not a measured tokenizer count.
-        max(imageTokens, ((width + 27) / 28) * ((height + 27) / 28) + 256)
+    /// Gemma 4's default image budget (280 soft tokens) plus the begin and end markers, for when the processor settings are unknown.
+    static let imageTokens = 282
+
+    /// Tokens one image takes, as `Gemma4Processor.prepare` expands its placeholder: the soft tokens of the aspect-preserving
+    /// resize it applies (a fixed budget of `maxSoftTokens`, 280 in the shipped config, at any size) between the begin and end markers.
+    static func imageTokenBudget(width: Int, height: Int, processor: Gemma4ProcessorConfiguration) -> Int {
+        let size = processor.aspectPreservingTargetSize(for: CGSize(width: width, height: height))
+        return processor.softTokenCount(height: Int(size.height), width: Int(size.width)) + (processor.eoiTokenId == nil ? 1 : 2)
     }
     /// Chat-template markup around each message.
     static let messageOverhead = 8
 
     struct Loaded: Sendable {
         let model: MLXLanguageModel
-        let tokenCount: @Sendable ([Transcript.Entry], [any FoundationModels.Tool]) -> Int
+        let tokenCount: @Sendable ([Transcript.Entry], [any FoundationModels.Tool]) async throws -> Int
         func backend(contextSize: Int, spec: ModelSpec) -> LocalBackend {
             PromptCacheBudget.configure(contextTokens: contextSize, spec: spec)
+            MLXLanguageModel.setDefaultTopK(spec.topK)
             return LocalBackend(model: model, contextSize: contextSize,
                 generationOptions: GenerationOptions(samplingMode: .random(probabilityThreshold: 0.95),
                     temperature: spec.temperature),
@@ -88,10 +91,19 @@ enum MLXBackend {
             })
         let tokenizer = try await model.loadContainer().tokenizer
         let cache = TokenCountCache { tokenizer.encode(text: $0, addSpecialTokens: false).count }
-        return Loaded(model: model) { entries, tools in tokenCount(entries, tools, tokenizer: tokenizer, cache: cache) }
+        let vision = try? JSONDecoder().decode(Gemma4ProcessorConfiguration.self, from: Data(contentsOf: directory.appendingPathComponent("processor_config.json")))
+        let prefix = PrefixTokens()
+        return Loaded(model: model) { entries, tools in
+            // The instructions and tool declarations are most of a short chat and the part an estimate gets wrong, so the model's own template counts them.
+            let lead = entries.prefix { if case .instructions = $0 { true } else { false } }
+            guard let exact = try? await prefix.count(Array(lead), tools, model: model) else {
+                return tokenCount(entries, tools, tokenizer: tokenizer, cache: cache, vision: vision)
+            }
+            return exact + tokenCount(Array(entries.dropFirst(lead.count)), [], tokenizer: tokenizer, cache: cache, vision: vision)
+        }
     }
 
-    static func tokenCount(_ entries: [Transcript.Entry], _ tools: [any FoundationModels.Tool], tokenizer: any MLXLMCommon.Tokenizer, cache: TokenCountCache? = nil) -> Int {
+    static func tokenCount(_ entries: [Transcript.Entry], _ tools: [any FoundationModels.Tool], tokenizer: any MLXLMCommon.Tokenizer, cache: TokenCountCache? = nil, vision: Gemma4ProcessorConfiguration? = nil) -> Int {
         func count(_ text: String) -> Int { cache?.count(text) ?? tokenizer.encode(text: text, addSpecialTokens: false).count }
         func count(_ segments: [Transcript.Segment]) -> Int {
             segments.reduce(0) { total, segment in
@@ -99,8 +111,8 @@ enum MLXBackend {
                 case .text(let text): total + count(text.content)
                 case .structure(let structure): total + count(structure.content.jsonString)
                 case .attachment(let attachment):
-                    if case .image(let image) = attachment.content {
-                        total + imageTokenBudget(width: image.cgImage.width, height: image.cgImage.height)
+                    if case .image(let image) = attachment.content, let vision {
+                        total + imageTokenBudget(width: image.cgImage.width, height: image.cgImage.height, processor: vision)
                     } else { total + imageTokens }
                 @unknown default: total
                 }
@@ -111,7 +123,10 @@ enum MLXBackend {
             case .instructions(let item): total + messageOverhead + count(item.segments)
             case .prompt(let item): total + messageOverhead + count(item.segments)
             case .response(let item): total + messageOverhead + count(item.segments)
-            default: total
+            case .reasoning(let item): total + messageOverhead + count(item.segments)
+            case .toolOutput(let item): total + messageOverhead + count(item.segments)
+            case .toolCalls(let calls): total + messageOverhead + calls.reduce(0) { $0 + count($1.toolName + $1.arguments.jsonString) }
+            @unknown default: total
             }
         }
         let schemas = tools.reduce(0) { total, tool in
@@ -119,5 +134,26 @@ enum MLXBackend {
             return total + count(tool.name + tool.description + schema)
         }
         return history + schemas
+    }
+}
+
+/// The exact prefill length of the instructions and tool declarations every request repeats, recounted only when they change.
+private actor PrefixTokens {
+    private var last: (key: Int, count: Int)?
+
+    func count(_ instructions: [Transcript.Entry], _ tools: [any FoundationModels.Tool], model: MLXLanguageModel) async throws -> Int {
+        let encoder = JSONEncoder()
+        encoder.outputFormatting = .sortedKeys
+        var hasher = Hasher()
+        for case .instructions(let item) in instructions { for case .text(let text) in item.segments { hasher.combine(text.content) } }
+        for tool in tools {
+            hasher.combine(tool.name); hasher.combine(tool.description)
+            hasher.combine((try? encoder.encode(tool.parameters)) ?? Data())
+        }
+        let key = hasher.finalize()
+        if let last, last.key == key { return last.count }
+        let count = try await model.promptTokenCount(for: instructions, tools: tools.map { Transcript.ToolDefinition(tool: $0) })
+        last = (key, count)
+        return count
     }
 }

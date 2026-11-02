@@ -28,7 +28,7 @@ public final class InlineApprovalPresenter: ApprovalPresenter {
     @ObservationIgnored private var arming: Task<Void, Never>?
     @ObservationIgnored private var answeredAt: ContinuousClock.Instant?
 
-    public init(armingDelay: Duration = .milliseconds(500), advanceDelay: Duration = .milliseconds(350)) {
+    public init(armingDelay: Duration = Risk.armingDelay, advanceDelay: Duration = .milliseconds(350)) {
         self.armingDelay = armingDelay
         self.advanceDelay = advanceDelay
     }

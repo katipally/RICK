@@ -116,4 +116,23 @@ final class RoutinesPaneTests: XCTestCase {
         XCTAssertNil(form.draft().check)
         XCTAssertNil(RoutineForm().draft().zone)
     }
+
+    func testTheFormMakesCalendarAndTaskChecksOnlyWhileTheQuietCheckIsOn() {
+        var form = RoutineForm()
+        form.name = "Agenda"; form.prompt = "Read it"; form.watch = .calendar; form.lookAheadHours = 48
+        XCTAssertNil(form.draft().check)
+        form.watching = true
+        XCTAssertEqual(form.draft().check, .calendarChanged(hours: 48))
+        form.watch = .tasks
+        XCTAssertEqual(form.draft().check, .taskFinished)
+    }
+
+    func testAQuietCheckThatCouldNotReadItsSourceSaysWhy() async throws {
+        let store = RoutineStore(database: try .inMemory())
+        let routine = try await store.add(draft("agenda", check: .calendarChanged(hours: 24)), now: .now, system: utc)
+        _ = try await store.settle(routine.id, slot: .now, next: .now.addingTimeInterval(3600), kind: .quiet, note: "Calendar access is off for Rick, so nothing was checked.", now: .now)
+        let line = RoutinesModel.lastLine(try await store.list()[0])
+        XCTAssertTrue(line.hasPrefix("Quiet check, no change: Calendar access is off"))
+        XCTAssertEqual(RoutinesModel.modeLine(routine), "Quiet check: runs only when the next 24 hours of calendar change")
+    }
 }

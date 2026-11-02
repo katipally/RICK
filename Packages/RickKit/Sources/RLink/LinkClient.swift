@@ -37,7 +37,7 @@ public struct LinkStream: Sendable {
 public final class LinkClient: Sendable {
     private enum Phase { case reply, ack, ready }
     private struct State {
-        var phase = Phase.reply, over = false, next = 1, lastHeard = Date()
+        var phase = Phase.reply, over = false, greeted = false, next = 1, lastHeard = Date()
         var decoder = FrameDecoder()
         var channel: SecureChannel?
         var handshake: ClientHandshake?
@@ -59,25 +59,32 @@ public final class LinkClient: Sendable {
     /// Connects, authenticates and greets. `pairingSecret` set means a first meeting with a code from `rick pair`; nil means this phone is already paired with `macPublicKey`.
     public static func connect(to endpoint: Endpoint, device: Identity, deviceID: UUID, name: String, macPublicKey: Data, pairingSecret: Data? = nil, timeout: Duration = .seconds(8)) async throws -> LinkClient {
         guard let port = NWEndpoint.Port(rawValue: endpoint.port) else { throw LinkClientError.unreachable("That port is not valid.") }
-        let connection = NWConnection(host: NWEndpoint.Host(endpoint.host), port: port, using: Self.parameters)
+        return try await connect(over: NWConnection(host: NWEndpoint.Host(endpoint.host), port: port, using: Self.parameters), device: device, deviceID: deviceID, name: name, macPublicKey: macPublicKey, pairingSecret: pairingSecret, timeout: timeout)
+    }
+
+    /// The same over a connection that is not started, or is ready already, such as the stream a direct meeting opens. It runs the same handshake, and `close` cancels the connection.
+    public static func connect(over connection: NWConnection, device: Identity, deviceID: UUID, name: String, macPublicKey: Data, pairingSecret: Data? = nil, timeout: Duration = .seconds(8)) async throws -> LinkClient {
         let handshake = ClientHandshake(device: device, deviceID: deviceID, name: name, macPublicKey: macPublicKey, pairingSecret: pairingSecret)
         let state = OSAllocatedUnfairLock(initialState: State())
         state.withLock { $0.handshake = handshake }
         let queue = DispatchQueue(label: "com.rick.link.client")
         let (macID, macName): (UUID, String) = try await withCheckedThrowingContinuation { greeting in
             state.withLock { $0.greeting = greeting }
+            let begin: @Sendable () -> Void = {
+                guard state.withLock({ let first = !$0.greeted; $0.greeted = true; return first }) else { return }
+                guard let hello = try? LinkJSON.encode(handshake.hello) else { return Self.fail(state, connection, LinkClientError.disconnected) }
+                connection.send(content: Framing.encode(hello), completion: .contentProcessed { error in if error != nil { Self.fail(state, connection, LinkClientError.disconnected) } })
+                Self.receive(connection, state)
+            }
             connection.stateUpdateHandler = { change in
                 switch change {
-                case .ready:
-                    guard let hello = try? LinkJSON.encode(handshake.hello) else { return Self.fail(state, connection, LinkClientError.disconnected) }
-                    connection.send(content: Framing.encode(hello), completion: .contentProcessed { error in if error != nil { Self.fail(state, connection, LinkClientError.disconnected) } })
-                    Self.receive(connection, state)
+                case .ready: begin()
                 case .failed(let error), .waiting(let error): Self.fail(state, connection, LinkClientError.unreachable(error.localizedDescription))
                 case .cancelled: Self.fail(state, connection, LinkClientError.disconnected)
                 default: break
                 }
             }
-            connection.start(queue: queue)
+            if connection.state == .ready { begin() } else { connection.start(queue: queue) }
             Task {
                 try? await Task.sleep(for: timeout)
                 if state.withLock({ $0.greeting != nil }) { Self.fail(state, connection, LinkClientError.timedOut) }

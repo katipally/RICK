@@ -13,8 +13,11 @@ public struct FileHit: Sendable, Equatable {
 extension FileIndex {
     /// Candidates read from the index per query, before ranking.
     static let candidateCap = 500
-    /// Rows a name-substring scan may add when the word index found fewer than `limit`: the shortest names that start with the text, then the shortest that contain it.
+    /// Rows a name-substring scan may add: the shortest names that start with the text, then the shortest that contain it.
     static let substringCap = 300
+    /// The scan reads every row, so it runs only for a single word of at least `substringMinimum` letters, and only when the word index found fewer rows than `substringBelow`.
+    static let substringBelow = 10
+    static let substringMinimum = 3
     static let maxWords = 8
 
     /// Words in `text`, lowercased and without accents, split where a letter or digit ends.
@@ -69,8 +72,9 @@ extension FileIndex {
     }
 
     /// Keyword matches for `query`, or nothing when nothing clears the bar. `scope` limits results to a folder.
-    /// Reads at most `candidateCap` rows by bm25 (name weighted 3x, newest first among equals), then ranks them in O(c log c). The word index costs O(matches) for a rare word and
-    /// is bounded by the prefix index for a short one; the substring scan is O(N + m log s) for m name matches kept to the best s = `substringCap`, and only runs when the words found too few rows.
+    /// Reads at most `candidateCap` rows by bm25 (name weighted 3x, newest first among equals), then ranks them in O(c log c).
+    /// Several words must all match first; only when that finds fewer than `limit` rows does a second read let any one word match. The word index costs O(matches) for a rare word and
+    /// is bounded by the prefix index for a short one; the substring scan is O(N + m log s) for m name matches kept to the best s = `substringCap`, and only runs when a lone word found too few rows.
     /// The result is one plain list, best first, so another ranked list can be merged with it by position.
     /// A row clears the bar when it covers at least half the query words or sits two standard deviations above the other candidates.
     nonisolated func lexicalSearch(_ query: String, under scope: String? = nil, limit: Int = 50) -> [FileHit] {
@@ -78,16 +82,23 @@ extension FileIndex {
         guard !words.isEmpty, limit > 0 else { return [] }
         let range = Self.range(of: scope)
         let scopeSQL = range == nil ? "" : " AND e.path > ? AND e.path < ?"
-        let match = words.map { "\"\($0)\"*" }.joined(separator: " OR ")
+        let terms = words.map { "\"\($0)\"*" }
         var candidates: [(row: Row, bm25: Double?)] = []
         do {
             try pool.read { db in
-                let found = try Row.fetchAll(db, sql: """
-                    SELECT e.path, e.name, e.is_dir, e.size, e.mtime, bm25(entry_fts, 3.0, 1.0) AS score FROM entry_fts JOIN entry e ON e.id = entry_fts.rowid
-                    WHERE entry_fts MATCH ?\(scopeSQL) ORDER BY score, e.mtime DESC LIMIT \(Self.candidateCap)
-                    """, arguments: StatementArguments([match] + (range ?? [])))
+                func matches(_ match: String) throws -> [Row] {
+                    try Row.fetchAll(db, sql: """
+                        SELECT e.path, e.name, e.is_dir, e.size, e.mtime, bm25(entry_fts, 3.0, 1.0) AS score FROM entry_fts JOIN entry e ON e.id = entry_fts.rowid
+                        WHERE entry_fts MATCH ?\(scopeSQL) ORDER BY score, e.mtime DESC LIMIT \(Self.candidateCap)
+                        """, arguments: StatementArguments([match] + (range ?? [])))
+                }
+                var found = try matches(terms.joined(separator: " AND "))
+                if found.count < limit, terms.count > 1 {
+                    let have = Set(found.map { $0["path"] as String })
+                    found += try matches(terms.joined(separator: " OR ")).filter { !have.contains($0["path"]) }
+                }
                 candidates = found.map { ($0, -($0["score"] as Double)) }
-                guard found.count < limit, words.count == 1 else { return }
+                guard found.count < Self.substringBelow, words.count == 1, words[0].count >= Self.substringMinimum else { return }
                 let have = Set(found.map { $0["path"] as String })
                 let pattern = "%" + words[0].replacing("\\", with: "\\\\").replacing("%", with: "\\%").replacing("_", with: "\\_") + "%"
                 let extra = try Row.fetchAll(db, sql: """

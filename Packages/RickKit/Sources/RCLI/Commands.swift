@@ -25,6 +25,7 @@ struct Commands {
             case "sessions": return try await sessions(rest)
             case "approvals": return try await approvals()
             case "approve": return try await approve(rest)
+            case "steer": return try await steer(rest)
             case "tools": return try await tools(rest)
             case "skills": return try await skills(rest)
             case "audit": return try await audit()
@@ -139,7 +140,7 @@ struct Commands {
         defer { client.close() }
         var id = rest.first
         if args.flags.contains("last") || id == nil {
-            guard case .tasks(let all) = try await client.request(.tasks(limit: 100)), let latest = all.first(where: { $0.status != .running && $0.status != .completed }) else { throw Failure(exit: .failed, message: "No task to resume.") }
+            guard case .tasks(let all) = try await client.request(.tasks(limit: 100)), let latest = all.first(where: { !$0.status.isWorking && $0.status != .completed }) else { throw Failure(exit: .failed, message: "No task to resume.") }
             id = latest.id
         }
         let record = try task(try await client.request(.resume(task: id!, surface: env.surface)))
@@ -261,6 +262,16 @@ struct Commands {
         guard case .answered(let accepted) = try await client.request(.approve(id: id, decision: decision, surface: env.surface, human: env.terminal)) else { return .failed }
         if accepted { env.out("\(decision == .deny ? "denied" : "allowed") \(id)\n"); return .completed }
         throw Failure(exit: .failed, message: "stale: \(id) was already answered or expired.")
+    }
+
+    /// Adds a message to a task that is running now, so it never launches the app: a task it started would not be there.
+    private func steer(_ rest: [String]) async throws -> Exit {
+        guard rest.count >= 2 else { throw Failure(exit: .usage, message: "Usage: rick steer ID \"message\"") }
+        let client = try await connect(launch: false)
+        defer { client.close() }
+        _ = try await client.request(.steer(task: rest[0], text: rest.dropFirst().joined(separator: " ")))
+        env.out("steered \(rest[0])\n")
+        return .completed
     }
 
     // MARK: tools, skills, audit, undo

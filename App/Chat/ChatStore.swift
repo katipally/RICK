@@ -20,6 +20,8 @@ struct DisplayMessage: Identifiable, Equatable {
     }
 
     var text: String { reply.text }
+    /// `!text.isEmpty` without joining the segments.
+    var hasText: Bool { reply.parts.contains { if case .text(let text) = $0 { !text.isEmpty } else { false } } }
     var thinking: String { reply.thinking }
     var isStreaming: Bool { reply.end == nil }
 
@@ -79,13 +81,12 @@ final class ChatStore {
     @ObservationIgnored private var openTask: Task<Void, Never>?
     @ObservationIgnored private var task: Task<Void, Never>?
     @ObservationIgnored private var transcript: [NeutralMessage] = []
+    /// The summary a local turn wrote for the start of `transcript`, kept so later turns reuse it instead of folding again.
+    @ObservationIgnored private let folds = FoldMemory()
     @ObservationIgnored private var pendingSave: Task<Void, Never>?
     private(set) var activeSegmentID: String?
     /// Messages sent during a reply. They join it at the next safe step, or start the next turn if the reply ends first.
     @ObservationIgnored private let steer = SteerQueue()
-    @ObservationIgnored private var reviewTask: Task<Void, Never>?
-    @ObservationIgnored private var lastReview: ContinuousClock.Instant?
-    @ObservationIgnored private var turnsSinceReview = 0
     private(set) var queued: [SteerQueue.Item] = []
     private var lastPrompt: [ContentBlock]?
     private static let appleSkillTokens = 2_000
@@ -173,7 +174,7 @@ final class ChatStore {
     var canResumeTask: Bool { phase == .idle && input.trimmingCharacters(in: .whitespacesAndNewlines).isEmpty && attachments.isEmpty && core.canChat }
 
     func resumeTask(_ record: TaskRecord) {
-        guard canResumeTask, record.status != .running, record.status != .completed else { return }
+        guard canResumeTask, !record.status.isWorking, record.status != .completed else { return }
         start(content: [.text("Resume saved task: " + record.goal)], resuming: record.id)
     }
 
@@ -181,7 +182,7 @@ final class ChatStore {
     private func start(content: [ContentBlock], retry: Bool = false, resuming checkpointID: String? = nil, unsent: String? = nil) {
         guard phase == .idle else { return }
         let resumeID = retry ? lastResumeCheckpointID : checkpointID
-        let readOnlyDesktop = DesktopRequestPolicy.requiresReadOnly(content.compactMap { if case .text(let text) = $0 { text } else { nil } }.joined(separator: " "))
+        let readOnlyDesktop = DesktopRequestPolicy.requiresReadOnly(content.compactMap { if case .text(let text) = $0, !text.hasPrefix("Attached file: ") { WidgetCard.typedWords(text) } else { nil } }.joined(separator: " "))
         let mentioned = RickSkill.invocation(in: content.compactMap { if case .text(let text) = $0 { text } else { nil } }.joined(separator: " "))
         let skillName = resumeID == nil ? (retry ? (lastSkillName ?? mentioned) : mentioned) : nil
         let pickedSkill = core.enabledSkills.first { $0.name == skillName }
@@ -195,8 +196,7 @@ final class ChatStore {
             return
         }
         phase = .responding
-        // The review shares the on-device model, so it never runs beside a turn.
-        reviewTask?.cancel(); reviewTask = nil
+        core.skillReviewer.cancel()
         runID += 1
         beginWorking()
         errorText = nil
@@ -233,7 +233,7 @@ final class ChatStore {
                 }
                 let context = try await sessions.beginUserTurn()
                 activeSegmentID = context.segmentID
-                if context.startedNewSegment { transcript = []; messages = [] }
+                if context.startedNewSegment { transcript = []; messages = []; folds.reset() }
                 if !retry {
                     let userID = try await sessions.append(role: .user, content: content, status: .complete)
                     userPersisted = true
@@ -251,12 +251,15 @@ final class ChatStore {
                 let spec = local.choice.spec
                 var routedModel: RoutedChatModel?
                 var answered: (model: String, provider: String)?
+                var providerChanged = false
                 // What really answered is known only once routing has started a model, and after a fallback it is not what started first.
                 func recordAnswer() async throws {
                     guard let live else { return }
                     let now = await core.answer(of: routedModel, local: local.activation)
                     guard let now, now != answered ?? ("", "") else { return }
                     answered = now
+                    reply.apply(.answered(model: now.model, provider: now.provider))
+                    providerChanged = true
                     try await sessions.updateStatus(messageID: live.id, status: .streaming, model: now.model, provider: now.provider)
                 }
                 let id = try await sessions.append(role: .assistant, content: [], status: .streaming)
@@ -273,13 +276,16 @@ final class ChatStore {
                 let userWords = transcript.last { $0.role == .user }?.content
                     .compactMap { if case .text(let text) = $0, !text.hasPrefix("Attached file: ") { WidgetCard.typedWords(text) } else { nil } }.joined(separator: "\n") ?? ""
                 let skillNote = pickedSkill.map { "\nThe user selected \($0.name). Follow this workflow within the user's request and available tools:\n\(tightContext ? $0.instructions(maxTokens: Self.appleSkillTokens) : $0.instructions)" } ?? ""
-                let notes = "\nWhen the user asks about what they are viewing, use screen_context to read the current app without changing focus or sending input. Do not assume an old screen observation is current."
-                    + (await memoryBlock(segment: context.segmentID, query: userWords, contextTokens: local.backend.contextSize))
-                let turnContext = [RickTools.nowLine(now: .now, calendar: core.toolSystem.calendar), ScreenContextMonitor.shared.targetHint]
+                let notes = await memoryBlock(segment: context.segmentID, query: userWords, contextTokens: local.backend.contextSize)
+                let intent = TurnIntent.classify(userWords, history: transcript, desktop: readOnlyDesktop || pickedSkill != nil)
+                let turnContext = [RickTools.nowLine(now: .now, calendar: core.toolSystem.calendar), intent == .desktop ? ScreenContextMonitor.shared.targetHint : ""]
                     .filter { !$0.isEmpty }.joined(separator: "\n")
+                // The message keeps its context line, so the next turn replays it unchanged and the prompt prefix holds.
+                if !turnContext.isEmpty, let latest = transcript.lastIndex(where: { $0.role == .user }) { transcript[latest].context = turnContext }
                 let kit = await core.turnKit(local: local.backend, localSeesImages: local.seesImages, messages: transcript, turnContext: turnContext, userWords: userWords, taskID: recorder?.taskID,
                                              caller: "chat", readOnly: readOnlyDesktop, waits: core.waitStore, plan: plan, skillNote: skillNote, notes: notes, stop: { [weak self] in self?.interrupt() })
                 var request = kit.request
+                request.folds = folds
                 let trace = kit.trace, turn = kit.computer
                 computer = turn
                 let model: any ChatModel
@@ -301,11 +307,12 @@ final class ChatStore {
                     try await recordAnswer()
                     if retryShown, !isRetry(event) { contextNotice = nil; retryShown = false }
                     var stepBoundary = false
+                    var changed = true
                     switch event {
                     case .textSnapshot, .thinkingSnapshot: reply.apply(event); await recorder?.record(event)
                     case .toolStarted, .toolFinished: reply.apply(event); await recorder?.record(event); stepBoundary = true
-                    case .notice(let text): contextNotice = text
-                    case .retrying(let attempt, let seconds, let reason): contextNotice = "Retrying in \(seconds) s, attempt \(attempt): \(reason)."; retryShown = true
+                    case .notice(let text): contextNotice = text; changed = false
+                    case .retrying(let attempt, let seconds, let reason): contextNotice = "Retrying in \(seconds) s, attempt \(attempt): \(reason)."; retryShown = true; changed = false
                     case .steered(let text):
                         queued = steer.pending
                         reply.finish(.complete)
@@ -323,12 +330,12 @@ final class ChatStore {
                         reply = reply.continued()
                         await recorder?.record(event)
                     case .widget, .widgetUpdate: reply.apply(event); await recorder?.record(event); stepBoundary = true
-                    case .childStarted, .childEnded: await recorder?.record(event)
-                    case .failed(let error): failure = error
-                    case .cutOff: cutOff = true
-                    default: break
+                    case .childStarted, .childEnded: await recorder?.record(event); changed = false
+                    case .failed(let error): failure = error; changed = false
+                    case .cutOff: cutOff = true; changed = false
+                    default: changed = false
                     }
-                    publish(reply, to: live)
+                    if changed || providerChanged { publish(reply, to: live); providerChanged = false }
                     if stepBoundary || ContinuousClock.now - lastCheckpoint >= .seconds(1) {
                         lastCheckpoint = .now
                         checkpoint(reply, id: live?.id)
@@ -391,32 +398,18 @@ final class ChatStore {
         }
     }
 
-    /// Runs after the reply is saved and shown, at background priority, and only for a clean multi-step turn that is not too soon after the last review.
+    /// Runs after the reply is saved and shown; the reviewer decides whether the turn is worth it.
     private func scheduleSkillReview(_ reply: Reply, content: [ContentBlock], backend: LocalBackend) {
-        turnsSinceReview += 1
         let steps = reply.parts.compactMap { if case .tool(let step) = $0 { step } else { nil } }
-        let system = ProcessInfo.processInfo
-        guard SkillReview.qualifies(steps: steps, end: reply.end), turnsSinceReview >= 3,
-              lastReview.map({ ContinuousClock.now - $0 >= SkillReview.cooldown }) ?? true,
-              !system.isLowPowerModeEnabled, system.thermalState.rawValue < ProcessInfo.ThermalState.serious.rawValue else { return }
-        lastReview = .now; turnsSinceReview = 0
         let request = content.compactMap { if case .text(let text) = $0, !text.hasPrefix("Attached file: ") { text } else { nil } }.joined(separator: "\n")
-        let turn = SkillReview.Turn(request: request, steps: steps, reply: reply.text)
-        let review = SkillReview(model: backend.model, library: core.skillLibrary)
-        reviewTask = Task.detached(priority: .background) { [core] in
-            do {
-                guard try await review.run(turn) != nil else { return }
-                await core.refreshSkills()
-            } catch is CancellationError {
-            } catch { RickLog.error("Skill review did not save a skill: \(error.localizedDescription)") }
-        }
+        core.skillReviewer.schedule(SkillReview.Turn(request: request, steps: steps, reply: reply.text), end: reply.end, backend: backend)
     }
 
     private func memoryBlock(segment: String, query: String, contextTokens: Int) async -> String {
         if let frozenMemory, frozenMemory.segmentID == segment { return frozenMemory.block }
-        let block = await core.toolSystem.memory?.snapshot(matching: query, characters: MemoryStore.snapshotCharacters(contextTokens: contextTokens)) ?? ""
-        frozenMemory = (segment, block.isEmpty ? "" : "\n" + block)
-        return frozenMemory?.block ?? ""
+        let block = await core.memoryNote(matching: query, contextTokens: contextTokens)
+        frozenMemory = (segment, block)
+        return block
     }
 
     private func publish(_ reply: Reply, to live: (id: String, index: Int)?) {
@@ -493,7 +486,7 @@ final class ChatStore {
     /// Clear all state tied to a conversation together, including retry metadata
     /// and drafts, so a new/deleted chat cannot inherit another chat's task.
     private func resetConversation() {
-        transcript = []; messages = []; lastPrompt = nil; activeSegmentID = nil
+        transcript = []; messages = []; folds.reset(); lastPrompt = nil; activeSegmentID = nil
         lastSkillName = nil; lastResumeCheckpointID = nil; unsentRun = nil
         steer.drain(); queued = []
         input = ""; attachments = []; errorText = nil; contextNotice = nil

@@ -100,26 +100,33 @@ final class AppEngine {
     private static func prepare(_ job: TurnJob, core: RickCore) async throws -> PreparedTurn {
         core.refreshModelStatus()
         guard core.canChat else { throw ChatError.unavailable(core.modelStatus.detail) }
+        core.skillReviewer.cancel()
         let local = await core.deferredModel { notice in if let notice { RickLog.info(notice) } }
         let kit = await core.turnKit(local: local.backend, localSeesImages: local.seesImages, model: job.model, messages: job.history + [.user(job.prompt)],
-                                     turnContext: RickTools.nowLine(now: .now, calendar: core.toolSystem.calendar), userWords: job.userWords, taskID: job.taskID, caller: job.storedPrompt ? "routine" : "cli", waits: core.waitStore, stop: job.stop)
+                                     turnContext: RickTools.nowLine(now: .now, calendar: core.toolSystem.calendar), userWords: job.userWords, taskID: job.taskID, caller: job.storedPrompt ? "routine" : "cli", readOnly: DesktopRequestPolicy.requiresReadOnly(job.userWords), waits: core.waitStore,
+                                     notes: await core.memoryNote(matching: job.userWords, contextTokens: local.backend.contextSize), stop: job.stop)
         var request = kit.request
         request.budget = job.budget
-        let fits = kit.fits, steer = SteerQueue(), trace = kit.trace
+        let fits = kit.fits, steer = job.steer, trace = kit.trace
         let routed = await core.routed(request, local: local.backend, localSeesImages: local.seesImages, choice: job.model, adapt: fits.adapt) {
             FoundationChatModel(backend: $0, tools: RecoveringTools.wrap(fits.fit(window: $0.contextSize).tools), trace: trace, steer: steer)
         }
         let model = AnswerNoted(base: routed.model) { await core.answer(of: routed.model, local: local.activation) }
-        return PreparedTurn(model: model, request: routed.request) {
+        return PreparedTurn(model: model, request: routed.request, cleanup: {
             await kit.computer.finish()
             await core.finishModel(local.activation)
-        }
+        }, reviewed: { turn in
+            guard await local.activation.wasUsed() else { return }
+            let backend = await local.activation.get().backend
+            await core.skillReviewer.schedule(turn, end: .complete, backend: backend)
+        })
     }
 
     private static func checks(_ core: RickCore) async -> [DoctorCheck] {
         let model = core.modelStatus
         let permissions = ComputerPermissions.current
         let identity = ComputerAppIdentity.current
+        let driverBundled = ComputerDriverDiagnostics.isBundled
         let findings = ProbeSnapshot.findings(await core.probes.refresh())
         let probes = ProbeFinding.Group.allCases.map { group -> DoctorCheck in
             let items = findings.filter { $0.group == group }
@@ -131,6 +138,7 @@ final class AppEngine {
             DoctorCheck("accessibility", permissions.accessibility ? .ok : .warn, permissions.accessibility ? "granted to Rick" : "not granted: computer control is off"),
             DoctorCheck("screen", permissions.screenRecording ? .ok : .warn, permissions.screenRecording ? "granted to Rick" : "not granted: screen reading is off"),
             DoctorCheck("signing", identity.adHoc == false ? .ok : .warn, identity.signingSummary),
+            DoctorCheck("computer driver", driverBundled ? .ok : .warn, driverBundled ? "bundled" : "not bundled: background computer control is off. Rebuild Rick with prepare-cua-driver.sh"),
             DoctorCheck("login", .ok, await LoginItem.perform(.status))
         ] + probes
     }
@@ -150,7 +158,7 @@ private struct AnswerNoted: ChatModel {
                 func note() async {
                     guard let now = await answer(), now != noted ?? ("", "") else { return }
                     noted = now
-                    continuation.yield(.notice("Answered by \(now.model) (\(now.provider))."))
+                    continuation.yield(.answered(model: now.model, provider: now.provider))
                 }
                 do {
                     for try await event in base.stream(request) { await note(); continuation.yield(event) }

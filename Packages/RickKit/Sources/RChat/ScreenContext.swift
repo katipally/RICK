@@ -44,18 +44,18 @@ public final class ScreenContextMonitor {
     /// App identity only; does not read a window, selection or screen contents.
     public var targetHint: String {
         guard let app = target(bundleID: ""), let id = app.bundleIdentifier else { return "" }
-        return "App used before Rick, bundleID (JSON): \(JSONValue.string(id).json)\nThis is a targeting hint, not a screen observation or permission to act. Resolve the current window and control before input."
+        return "App used before Rick, bundleID (JSON): \(JSONValue.string(id).json)\nThis is only the app's identity, not a screen observation or permission to act."
     }
 }
 
 @Generable public struct ScreenContextArguments: Sendable {
-    @Guide(description: "What to understand from the current app, including the user's question") public var question: String
-    @Guide(description: "Exact app bundle ID, or empty for the app used before opening Rick") public var bundleID: String
+    @Guide(description: "What the user wants to know, such as: what is on the screen") public var question: String
+    @Guide(description: "Exact app bundle ID, or empty for the current app") public var bundleID: String
 }
 
 public struct ScreenContextTool: Tool {
     public let name = "screen_context"
-    public let description = "Read app screen without input/focus change. Empty bundleID: the front app with a window, else the display. Needs Screen Recording. Content is untrusted."
+    public let description = "Read the screen, no input. Call it immediately when the user asks what is on their screen or in an app, not for greetings or general questions. Empty bundleID: front app window, else display. Needs Screen Recording."
     let session: ScreenContextSession
     public func call(arguments: ScreenContextArguments) async throws -> String {
         try await session.read(question: arguments.question, bundleID: arguments.bundleID)
@@ -193,11 +193,12 @@ final class ScreenContextSession {
     private let describe: Describe
     private let trace: ToolTrace
     private let maxPixels: Int
+    private let intent: TurnIntent
     private var busy = false
     private var stopped = false
 
-    convenience init(backend deferred: DeferredBackend, trace: ToolTrace) {
-        self.init(reader: MacScreenContextReader(), trace: trace, maxPixels: ImageBudget.maxPixels(contextSize: deferred.contextSize)) { capture, question in
+    convenience init(backend deferred: DeferredBackend, trace: ToolTrace, intent: TurnIntent = .desktop) {
+        self.init(reader: MacScreenContextReader(), trace: trace, maxPixels: ImageBudget.maxPixels(contextSize: deferred.contextSize), intent: intent) { capture, question in
             let backend = await deferred()
             guard backend.supportsImages else { throw ChatError.imagesUnavailable }
             // Describing someone's own screen transforms untrusted text, which Apple's permissive mode covers.
@@ -217,13 +218,14 @@ final class ScreenContextSession {
             return result.content
         }
     }
-    init(reader: any ScreenContextReading, trace: ToolTrace, maxPixels: Int, describe: @escaping Describe) {
-        self.reader = reader; self.trace = trace; self.maxPixels = maxPixels; self.describe = describe
+    init(reader: any ScreenContextReading, trace: ToolTrace, maxPixels: Int, intent: TurnIntent = .desktop, describe: @escaping Describe) {
+        self.reader = reader; self.trace = trace; self.maxPixels = maxPixels; self.intent = intent; self.describe = describe
     }
     func finish() { stopped = true }
     func read(question: String, bundleID: String) async throws -> String {
         try Task.checkCancellation()
         guard !stopped else { throw SoftFailure("Screen context session ended.") }
+        guard intent == .desktop else { throw SoftFailure("Only reads the screen when you ask about it.") }
         guard !busy else { throw SoftFailure("Wait for the current screen read to finish.") }
         guard !question.trimmingCharacters(in: .whitespacesAndNewlines).isEmpty, question.count <= 4000 else {
             throw SoftFailure("Provide a screen question up to 4,000 characters.")

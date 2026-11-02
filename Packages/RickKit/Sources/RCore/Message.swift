@@ -49,6 +49,9 @@ public enum MessageRole: String, Sendable, Codable {
 public struct NeutralMessage: Sendable, Codable, Equatable {
     public var role: MessageRole
     public var content: [ContentBlock]
+    /// What Rick added to this user message when it was sent, such as the time. It rides with the message each time the conversation
+    /// is replayed, so the history a model reads stays byte-identical from turn to turn.
+    public var context: String?
 
     public init(role: MessageRole, content: [ContentBlock]) {
         self.role = role

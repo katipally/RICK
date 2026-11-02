@@ -59,6 +59,8 @@ struct NotchComposer: View {
     @State private var files: [MentionItem] = []
     /// Attachments, People, Photos and Windows for the current query.
     @State private var categories: [MentionItem] = []
+    /// The saved attachments, read once per `@` session: sending or closing the token clears them, and nothing else can change them meanwhile.
+    @State private var savedAttachments: [SavedAttachment]?
     /// Bumped when a permission prompt closes, so the categories are read again.
     @State private var accessChanges = 0
     /// The row the keyboard or pointer is on, by id so a refreshed list keeps it; nil means the first row.
@@ -176,7 +178,7 @@ struct NotchComposer: View {
         }
         .onChange(of: mention != nil, initial: true) { _, open in
             onMentionOpen(open)
-            if !open { highlighted = nil }
+            if !open { (highlighted, savedAttachments) = (nil, nil) }
         }
         .onDisappear { onMentionOpen(false) }
         .task(id: fileQuery) {
@@ -189,7 +191,12 @@ struct NotchComposer: View {
         .task(id: mention.map { "\(accessChanges)|\($0.query)" }) {
             guard let query = mention?.query else { categories = []; return }
             guard (try? await Task.sleep(for: .milliseconds(150))) != nil else { return }
-            let found = await MentionCategories.items(for: query, seams: mentionSeams)
+            var seams = mentionSeams
+            let saved = if let savedAttachments { savedAttachments } else { await seams.recentAttachments() }
+            guard !Task.isCancelled else { return }
+            seams.recentAttachments = { saved }
+            savedAttachments = saved
+            let found = await MentionCategories.items(for: query, seams: seams)
             guard !Task.isCancelled else { return }
             categories = found
         }

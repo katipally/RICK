@@ -1,4 +1,5 @@
 import AppKit
+import ImageIO
 import RChat
 import UniformTypeIdentifiers
 
@@ -23,14 +24,21 @@ enum AttachmentLoader {
         return loadText(url: url)
     }
 
+    /// `load(url:)` off the main thread, which a large image or file would otherwise block.
+    static func loadOffMain(url: URL) async -> Attachment? { await Task.detached { load(url: url) }.value }
+
+    /// Decodes at reduced size, so a large photo is never held in memory at full resolution.
     static func loadImage(url: URL) -> Attachment? {
-        guard let image = NSImage(contentsOf: url) else { return nil }
-        guard let source = encodeImage(image) else { return nil }
-        return Attachment(filename: url.lastPathComponent, image: source)
+        let options = [kCGImageSourceCreateThumbnailFromImageAlways: true, kCGImageSourceThumbnailMaxPixelSize: maxImageDimension,
+                       kCGImageSourceCreateThumbnailWithTransform: true] as CFDictionary
+        guard let source = CGImageSourceCreateWithURL(url as CFURL, nil),
+              let image = CGImageSourceCreateThumbnailAtIndex(source, 0, options),
+              let encoded = encodeImage(image) else { return nil }
+        return Attachment(filename: url.lastPathComponent, image: encoded)
     }
 
     static func loadImage(_ image: NSImage, filename: String) -> Attachment? {
-        guard let source = encodeImage(image) else { return nil }
+        guard let cgImage = image.cgImage(forProposedRect: nil, context: nil, hints: nil), let source = encodeImage(cgImage) else { return nil }
         return Attachment(filename: filename, image: source)
     }
 
@@ -40,28 +48,12 @@ enum AttachmentLoader {
         return Attachment(filename: url.lastPathComponent, text: text)
     }
 
-    private static func encodeImage(_ image: NSImage) -> ImageSource? {
-        let scaled = downscale(image, maxDimension: maxImageDimension)
-        guard let tiff = scaled.tiffRepresentation,
-              let rep = NSBitmapImageRep(data: tiff),
-              let jpeg = rep.representation(using: .jpeg, properties: [.compressionFactor: 0.7]) else {
-            return nil
-        }
-        return ImageSource(mediaType: "image/jpeg", base64Data: jpeg.base64EncodedString())
-    }
-
-    private static func downscale(_ image: NSImage, maxDimension: CGFloat) -> NSImage {
-        let size = image.size
-        let longest = max(size.width, size.height)
-        guard longest > maxDimension else { return image }
-        let scale = maxDimension / longest
-        let newSize = NSSize(width: size.width * scale, height: size.height * scale)
-        let result = NSImage(size: newSize)
-        result.lockFocus()
-        image.draw(in: NSRect(origin: .zero, size: newSize),
-                   from: NSRect(origin: .zero, size: size),
-                   operation: .copy, fraction: 1.0)
-        result.unlockFocus()
-        return result
+    private static func encodeImage(_ image: CGImage) -> ImageSource? {
+        let data = NSMutableData()
+        guard let destination = CGImageDestinationCreateWithData(data, UTType.jpeg.identifier as CFString, 1, nil) else { return nil }
+        CGImageDestinationAddImage(destination, image, [kCGImageDestinationLossyCompressionQuality: 0.7,
+                                                       kCGImageDestinationImageMaxPixelSize: maxImageDimension] as CFDictionary)
+        guard CGImageDestinationFinalize(destination) else { return nil }
+        return ImageSource(mediaType: "image/jpeg", base64Data: (data as Data).base64EncodedString())
     }
 }

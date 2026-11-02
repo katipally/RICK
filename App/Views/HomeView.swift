@@ -69,9 +69,9 @@ struct HomeView: View {
             accessories
         }
         .dropDestination(for: URL.self) { urls, _ in
-            for url in urls {
-                if let attachment = AttachmentLoader.load(url: url) {
-                    chat.addAttachment(attachment)
+            Task {
+                for url in urls {
+                    if let attachment = await AttachmentLoader.loadOffMain(url: url) { chat.addAttachment(attachment) }
                 }
             }
             return true
@@ -363,38 +363,34 @@ struct MessageRow: View {
     var body: some View {
         switch message.role {
         case .user:
-            HStack {
-                Spacer(minLength: 40)
-                VStack(alignment: .trailing, spacing: RickSpacing.xxs) {
-                    if !message.images.isEmpty {
-                        HStack(spacing: RickSpacing.xxs) {
-                            ForEach(Array(message.images.enumerated()), id: \.offset) { index, image in
-                                ImageThumbnail(image: image, cacheKey: "\(message.id)#\(index)", size: 44)
-                            }
+            VStack(alignment: .trailing, spacing: RickSpacing.xxs) {
+                if !message.images.isEmpty {
+                    HStack(spacing: RickSpacing.xxs) {
+                        ForEach(Array(message.images.enumerated()), id: \.offset) { index, image in
+                            ImageThumbnail(image: image, cacheKey: "\(message.id)#\(index)", size: 44)
                         }
                     }
-                    if !message.text.isEmpty {
+                }
+                if !message.text.isEmpty {
+                    BubbleWidth {
                         Text(message.text)
                             .font(.rickBody)
                             .foregroundStyle(Color.rickTextPrimary)
-                            .frame(maxWidth: NotchMetrics.readingWidth)
+                            .multilineTextAlignment(.leading)
                             .padding(.horizontal, RickSpacing.md)
                             .padding(.vertical, RickSpacing.sm)
-                            .background(
-                                RoundedRectangle(cornerRadius: RickRadius.card, style: .continuous)
-                                    .fill(Color.rickSurfaceActive)
-                                    .strokeBorder(Color.rickStroke, lineWidth: 1)
-                            )
+                            .background(Color.rickAccent.opacity(0.2), in: RoundedRectangle(cornerRadius: RickRadius.panel, style: .continuous))
                             .contextMenu {
                                 Button("Copy", action: copyText)
                             }
                     }
                 }
             }
+            .frame(maxWidth: .infinity, alignment: .trailing)
         default:
             VStack(alignment: .leading, spacing: RickSpacing.xs) {
                 if !message.thinking.isEmpty {
-                    ThinkingDisclosure(text: message.thinking, duration: thinkingDuration, isStreaming: message.isStreaming && message.text.isEmpty)
+                    ThinkingDisclosure(text: message.thinking, duration: thinkingDuration, isStreaming: message.isStreaming && !message.hasText)
                 }
                 // Parts only ever append, so position is a stable identity: a text
                 // segment keeps its Markdown view from the first token to restore.
@@ -416,6 +412,9 @@ struct MessageRow: View {
                     }
                 }
                 if message.isStreaming, message.thinking.isEmpty, shownParts == 0 { StatusSpace() }
+                if !message.isStreaming, shownParts > 0, let ranOn = message.reply.ranOn {
+                    Text(ranOn).font(.rickFootnote).foregroundStyle(Color.rickTextSecondary)
+                }
                 footer
             }
             .frame(maxWidth: .infinity, alignment: .leading)
@@ -427,8 +426,8 @@ struct MessageRow: View {
             .onChange(of: message.thinking.isEmpty) { _, isEmpty in
                 if !isEmpty, thinkingStartedAt == nil { thinkingStartedAt = Date() }
             }
-            .onChange(of: message.text.isEmpty) { _, textEmpty in
-                if !textEmpty, thinkingDuration == nil, let start = thinkingStartedAt {
+            .onChange(of: message.hasText) { _, hasText in
+                if hasText, thinkingDuration == nil, let start = thinkingStartedAt {
                     thinkingDuration = Date.now.timeIntervalSince(start)
                 }
             }
@@ -726,6 +725,21 @@ private struct NaturalWidth: Layout {
 
     func placeSubviews(in bounds: CGRect, proposal: ProposedViewSize, subviews: Subviews, cache: inout ()) {
         subviews[0].place(at: bounds.origin, proposal: ProposedViewSize(width: proposal.width, height: nil))
+    }
+}
+
+/// Hugs its one child, which wraps at 80% of the width offered or the reading width, whichever is less.
+private struct BubbleWidth: Layout {
+    private func capped(_ proposal: ProposedViewSize) -> ProposedViewSize {
+        ProposedViewSize(width: min((proposal.width ?? .infinity) * 0.8, NotchMetrics.readingWidth), height: proposal.height)
+    }
+
+    func sizeThatFits(proposal: ProposedViewSize, subviews: Subviews, cache: inout ()) -> CGSize {
+        subviews[0].sizeThatFits(capped(proposal))
+    }
+
+    func placeSubviews(in bounds: CGRect, proposal: ProposedViewSize, subviews: Subviews, cache: inout ()) {
+        subviews[0].place(at: bounds.origin, proposal: capped(proposal))
     }
 }
 

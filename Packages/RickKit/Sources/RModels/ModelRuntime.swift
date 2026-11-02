@@ -4,6 +4,7 @@ import FoundationModels
 import MLXFoundationModels
 import RChat
 import RHome
+import Synchronization
 
 /// Owns the one loaded MLX model: loads it on demand, picks fallbacks, and releases it when idle or when memory runs short.
 public actor ModelRuntime {
@@ -18,7 +19,11 @@ public actor ModelRuntime {
     private var loaded: (id: String, model: MLXBackend.Loaded)?
     private var loadingID: String?
     private var failures: [String: String] = [:]
-    private var inUse = 0
+    private let activeTurns = Mutex(0)
+    private var inUse: Int {
+        get { activeTurns.withLock { $0 } }
+        set { activeTurns.withLock { $0 = newValue } }
+    }
     private var idleWaiters: [CheckedContinuation<Void, Never>] = []
     private var idleLimit = Duration.seconds(600)
     private var idleTask: Task<Void, Never>?
@@ -37,6 +42,9 @@ public actor ModelRuntime {
 
     public var loadedModelID: String? { loaded?.id }
 
+    /// True from `activate` to `finish`, readable from any thread, so background work can stay out of a reply's way.
+    public nonisolated var isAnswering: Bool { activeTurns.withLock { $0 > 0 } }
+
     /// What would answer right now, without loading anything.
     public func choice(for requested: ModelSpec, contextTokens: Int? = nil) -> ModelChoice {
         // A resident model, or one still loading, is already counted out of free memory, and it is evicted before any other loads.
@@ -52,7 +60,7 @@ public actor ModelRuntime {
         return await activateHoldingLock(requested: requested, contextTokens: contextTokens, idleMinutes: idleMinutes)
     }
 
-    func waitForIdle() async {
+    public func waitForIdle() async {
         guard inUse > 0 else { return }
         await withCheckedContinuation { idleWaiters.append($0) }
     }
@@ -66,11 +74,13 @@ public actor ModelRuntime {
         inUse += 1
         idleTask?.cancel()
         idleLimit = .seconds(min(max(idleMinutes, 1), 10_080) * 60)
+        FoundationChatModel.keepParkedSession(for: idleLimit)
+        armPressureSource()
         if Task.isCancelled {
             return Activation(choice: ModelChoice(spec: ModelCatalog.apple, requested: requested, problem: nil), backend: .apple)
         }
         while true {
-            let choice = choice(for: requested, contextTokens: contextTokens)
+            let choice = await roomyChoice(for: requested, contextTokens: contextTokens)
             guard let context = ModelCatalog.contextTokens(for: choice.spec, override: contextTokens), let directory = folders.directory(for: choice.spec) else {
                 return Activation(choice: choice, backend: .apple)
             }
@@ -92,6 +102,16 @@ public actor ModelRuntime {
                 failures[choice.spec.id] = error.localizedDescription
             }
         }
+    }
+
+    /// `choice`, after a file search model that is holding memory has given it back when that is what stands between the chat model and a load.
+    private func roomyChoice(for requested: ModelSpec, contextTokens: Int?) async -> ModelChoice {
+        var choice = choice(for: requested, contextTokens: contextTokens)
+        if choice.problem == .lowMemory, await EmbeddingGemma.unloadAll() { choice = self.choice(for: requested, contextTokens: contextTokens) }
+        if let shortfall = choice.shortfall {
+            RickLog.info("\(requested.displayName) needs \(MemoryShortfall.format(shortfall.needed)), \(MemoryShortfall.format(shortfall.available)) available, using \(choice.spec.displayName)")
+        }
+        return choice
     }
 
     /// Loads the model and compiles its GPU kernels ahead of the first message.
@@ -166,6 +186,7 @@ public actor ModelRuntime {
     private func handlePressure() async {
         lastPressure = .now
         MLXLanguageModel.dropPromptCache()
+        FoundationChatModel.dropParkedSession()
         await acquire()
         defer { release() }
         if inUse > 0 { releaseWhenIdle = true } else { await unloadNow() }

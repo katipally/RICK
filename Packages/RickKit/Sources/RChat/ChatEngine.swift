@@ -73,6 +73,9 @@ public struct ChatEngine: Sendable {
                         case .notice(let text):
                             coalescer.flush()
                             continuation.yield(.notice(text: text))
+                        case .answered(let model, let provider):
+                            coalescer.flush()
+                            continuation.yield(.answered(model: model, provider: provider))
                         case .retrying(let attempt, let delay, let reason):
                             coalescer.flush()
                             continuation.yield(.retrying(attempt: attempt, delaySeconds: Int(delay.components.seconds), reason: reason))

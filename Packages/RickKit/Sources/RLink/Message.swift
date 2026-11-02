@@ -8,6 +8,8 @@ public enum LinkCommand: Codable, Sendable, Equatable {
     case run(goal: String, key: String? = nil)
     case resume(task: TaskID)
     case stop(task: TaskID)
+    /// Adds a message to a task that is running now. It joins the task after the step in progress.
+    case steer(task: TaskID, text: String)
     /// Replays events with `seq` above `since`, then follows live. `task` nil follows every task.
     case subscribe(task: TaskID?, since: UInt64)
     case approve(id: String, decision: ApprovalDecision)

@@ -47,12 +47,30 @@ private let start = try! Date("2026-11-02T07:59:00Z", strategy: .iso8601)
     await rig.stop()
 }
 
+@Test @MainActor func codeChecksAreAddedWithWhenAndShownInTheList() async throws {
+    let rig = try Rig(time: TestTime(start))
+    _ = await rig.engine.makeScheduler()
+    var (code, io) = await rick(rig, ["routines", "add", "Agenda", "Read the day", "--every", "1h", "--when", "calendar-changes", "--ahead", "48", "--json"])
+    #expect(code == 0 && io.out.contains("calendarChanged"))
+    (code, io) = await rick(rig, ["routines", "add", "Done", "Tell me", "--every", "1h", "--when", "task-finished"])
+    #expect(code == 0)
+    let checks = try await rig.host.routines?.list().reduce(into: [String: RoutineCheck?]()) { $0[$1.name] = $1.check }
+    #expect(checks?["Agenda"] == .calendarChanged(hours: 48) && checks?["Done"] == .taskFinished)
+    (code, io) = await rick(rig, ["routines", "add", "Default", "Read the day", "--every", "1h", "--when", "calendar-changes"])
+    #expect(try await rig.host.routines?.list().first { $0.name == "Default" }?.check == .calendarChanged(hours: RoutineCheck.defaultLookAhead))
+    (code, io) = await rick(rig, ["routines"])
+    #expect(code == 0 && io.out.contains("calendar change") && io.out.contains("tasks finishes"))
+    await rig.stop()
+}
+
 @Test @MainActor func badRoutineArgumentsAreUsageErrorsBeforeAnythingIsSent() async throws {
     let rig = try Rig(time: TestTime(start))
     for args in [["routines", "add"], ["routines", "add", "Only a name"], ["routines", "add", "N", "P"], ["routines", "add", "N", "P", "--every", "30m", "--at", "08:00"],
                  ["routines", "add", "N", "P", "--every", "5s"], ["routines", "add", "N", "P", "--at", "25:00"], ["routines", "add", "N", "P", "--days", "mon"],
                  ["routines", "add", "N", "P", "--every", "1h", "--zone", "Nowhere/City"], ["routines", "add", "N", "P", "--every", "1h", "--missed", "maybe"],
-                 ["routines", "add", "N", "P", "--once", "yesterday"], ["routines", "on"], ["routines", "bogus"], ["waits", "cancel"], ["waits", "bogus"]] {
+                 ["routines", "add", "N", "P", "--once", "yesterday"],
+                 ["routines", "add", "N", "P", "--every", "1h", "--when", "mail-arrives"], ["routines", "add", "N", "P", "--every", "1h", "--when", "task-finished", "--ahead", "4"],
+                 ["routines", "add", "N", "P", "--every", "1h", "--when", "task-finished", "--watch", "/tmp/x"], ["routines", "on"], ["routines", "bogus"], ["waits", "cancel"], ["waits", "bogus"]] {
         let (code, io) = await rick(rig, args)
         #expect(code == 2, "\(args) exited \(code): \(io.err)")
     }

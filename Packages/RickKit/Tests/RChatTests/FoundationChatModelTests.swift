@@ -158,7 +158,8 @@ private func joinedReasoning(_ entries: [Transcript.Entry]) -> String {
 }
 
 @Test func oversizedHistoryIsTrimmedBeforeGeneration() async throws {
-    let request = ModelRequest(messages: [.user("one"), .assistant("a1"), .user("two"), .assistant("a2"), .user("three")], maxTokens: 128)
+    let long = String(repeating: "x", count: 80)
+    let request = ModelRequest(messages: [.user(long), .assistant(long), .user(long), .assistant(long), .user(long)], maxTokens: 128)
     // 10 tokens per entry, a 128 token reply and a 64 token reserve: five entries overflow 230, three fit.
     let tight = backend(.init(script: [.say("ok")]), contextSize: 230)
     let events = try await collect(FoundationChatModel(backend: tight), request)
@@ -197,8 +198,19 @@ private struct OverflowProbeTool: Tool {
         return 100
     }
     let model = FoundationChatModel(backend: backend, tools: [OverflowProbeTool()])
-    let events = try await collect(model, ModelRequest(messages: [.user("one"), .assistant("answer"), .user("two")]))
+    let long = String(repeating: "x", count: 8000)
+    let events = try await collect(model, ModelRequest(messages: [.user(long), .assistant("answer"), .user("two")]))
     #expect(calls.value == 1)
+    #expect(events.contains(.textSnapshot("ok")))
+}
+
+@Test func conversationFarBelowTheWindowIsNotMeasuredAtAll() async throws {
+    let calls = CountCalls()
+    var scripted = ScriptedLanguageModel(script: [.say("ok")])
+    scripted.capabilities = LanguageModelCapabilities([.toolCalling])
+    let backend = LocalBackend(model: scripted, contextSize: 4096) { _, _ in calls.hit(); return 100 }
+    let events = try await collect(FoundationChatModel(backend: backend, tools: [OverflowProbeTool()]), ModelRequest(messages: [.user("one"), .assistant("answer"), .user("two")]))
+    #expect(calls.value == 0)
     #expect(events.contains(.textSnapshot("ok")))
 }
 
@@ -324,4 +336,65 @@ private func countedTrim(turns: Int, tokens: @escaping @Sendable ([Transcript.En
         let kept = capped.components(separatedBy: "\n[Result cut").first!
         #expect(kept == String(repeating: unit, count: 3_584) && kept.unicodeScalars.count == 3_584 * unit.unicodeScalars.count)
     }
+}
+
+private final class RequestLog: Hashable, @unchecked Sendable {
+    private let lock = NSLock()
+    private var all: [[String]] = []
+    func add(_ texts: [String]) { lock.withLock { all.append(texts) } }
+    var requests: [[String]] { lock.withLock { all } }
+    static func == (a: RequestLog, b: RequestLog) -> Bool { a === b }
+    func hash(into hasher: inout Hasher) { hasher.combine(ObjectIdentifier(self)) }
+}
+
+/// Answers "ok" and records the text of every transcript it is sent, summarizer calls included.
+private struct RecordingLanguageModel: LanguageModel {
+    var log = RequestLog()
+    var capabilities = LanguageModelCapabilities([])
+    var executorConfiguration: Executor.Configuration { .init(log: log) }
+    struct Executor: LanguageModelExecutor {
+        struct Configuration: Hashable, Sendable { var log: RequestLog }
+        typealias Model = RecordingLanguageModel
+        let configuration: Configuration
+        init(configuration: Configuration) throws { self.configuration = configuration }
+        func respond(to request: LanguageModelExecutorGenerationRequest, model: RecordingLanguageModel, streamingInto channel: LanguageModelExecutorGenerationChannel) async throws {
+            configuration.log.add(request.transcript.flatMap { entry -> [String] in
+                switch entry {
+                case .instructions(let item): item.segments.compactMap { if case .text(let text) = $0 { text.content } else { nil } }
+                case .prompt(let item): item.segments.compactMap { if case .text(let text) = $0 { text.content } else { nil } }
+                case .response(let item): item.segments.compactMap { if case .text(let text) = $0 { text.content } else { nil } }
+                default: []
+                }
+            })
+            await channel.send(.response(entryID: UUID().uuidString, action: .appendText("ok", tokenCount: 1)))
+        }
+    }
+}
+
+@Test func twoOverLimitTurnsSummarizeOnceAndTheSecondPromptStartsWithTheFirst() async throws {
+    let model = RecordingLanguageModel()
+    let backend = LocalBackend(model: model, contextSize: 4_096) { entries, _ in
+        entries.reduce(0) { total, entry in
+            switch entry {
+            case .prompt(let item): total + 8 + item.segments.reduce(0) { if case .text(let text) = $1 { $0 + text.content.count / 4 } else { $0 } }
+            case .response(let item): total + 8 + item.segments.reduce(0) { if case .text(let text) = $1 { $0 + text.content.count / 4 } else { $0 } }
+            default: total
+            }
+        }
+    }
+    func messages(_ turns: Int, next: String) -> [NeutralMessage] {
+        (0..<turns).flatMap { [NeutralMessage.user("question \($0) " + String(repeating: "q", count: 400)), .assistant("answer \($0) " + String(repeating: "a", count: 400))] } + [.user(next)]
+    }
+    let folds = FoldMemory()
+    let chatModel = FoundationChatModel(backend: backend)
+    _ = try await collect(chatModel, ModelRequest(system: "You are Rick.", messages: messages(20, next: "first"), maxTokens: 128, turnContext: "Now: 10:01.", folds: folds))
+    _ = try await collect(chatModel, ModelRequest(system: "You are Rick.", messages: messages(20, next: "second"), maxTokens: 128, turnContext: "Now: 10:02.", folds: folds))
+    let asked = model.log.requests
+    let summaries = asked.filter { $0.first?.hasPrefix("Rewrite the notes") == true }
+    let turns = asked.filter { $0.first == "You are Rick." }
+    #expect(summaries.count == 1 && turns.count == 2)
+    let summaryAt = try #require(turns[0].firstIndex { $0.hasPrefix("[Earlier in this conversation") })
+    // The last two strings of a request are the new message and its context line.
+    #expect(Array(turns[1].prefix(turns[0].count - 2)) == Array(turns[0].dropLast(2)), "Everything before the new message is byte-identical, summary included")
+    #expect(summaryAt == 1)
 }

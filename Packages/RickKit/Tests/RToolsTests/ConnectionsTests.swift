@@ -273,7 +273,9 @@ private func catalog(tools: [any Tool] = [], skills: [RickSkill] = [], servers: 
     let h = Harness([.deny])
     let all = tools(h)
     let c = catalog(tools: all)
-    let use = UseToolTool(catalog: c, deferred: all)
+    let found = FoundTools()
+    _ = try await FindToolsTool(catalog: c, deferred: all, found: found).call(arguments: .init(query: "notification", offset: 0))
+    let use = UseToolTool(catalog: c, deferred: all, found: found)
     _ = try? await use.call(arguments: .init(tool: "notify", argumentsJSON: #"{"title":"Hi"}"#))
     #expect(h.presenter.asked.count == 1 && h.notifier.titles.isEmpty)
     h.presenter.decisions = [.allowOnce]
@@ -285,7 +287,10 @@ private func catalog(tools: [any Tool] = [], skills: [RickSkill] = [], servers: 
     let h = Harness()
     let all = tools(h)
     var snapshot = ProbeSnapshot(); snapshot.grants = [.calendar: .denied]
-    let use = UseToolTool(catalog: catalog(tools: all, snapshot: snapshot), deferred: all)
+    let c = catalog(tools: all, snapshot: snapshot)
+    let found = FoundTools()
+    _ = try await FindToolsTool(catalog: c, deferred: all, found: found).call(arguments: .init(query: "notification", offset: 0))
+    let use = UseToolTool(catalog: c, deferred: all, found: found)
     func message(_ name: String, _ json: String) async -> String {
         do { _ = try await use.call(arguments: .init(tool: name, argumentsJSON: json)); return "ran" } catch { return error.localizedDescription }
     }
@@ -294,6 +299,23 @@ private func catalog(tools: [any Tool] = [], skills: [RickSkill] = [], servers: 
     #expect(await message("notify", #"{"wrong":1}"#).contains("do not match"))
     #expect(await message("calendar", #"{"action":"list"}"#).contains("not working right now"))
     #expect(h.presenter.asked.isEmpty && h.notifier.titles.isEmpty)
+}
+
+@MainActor @Test func useToolRefusesADeferredToolUntilFindToolsHasShownItThisTurn() async throws {
+    let h = Harness([.allowOnce])
+    let all = tools(h)
+    let c = catalog(tools: all)
+    let found = FoundTools()
+    let use = UseToolTool(catalog: c, deferred: all, found: found)
+    do { _ = try await use.call(arguments: .init(tool: "notify", argumentsJSON: #"{"title":"Hi"}"#)); Issue.record("ran an unfound tool") }
+    catch { #expect(error.localizedDescription.contains("Run find_tools for notify first")) }
+    #expect(h.presenter.asked.isEmpty && h.notifier.titles.isEmpty)
+    _ = try await FindToolsTool(catalog: c, deferred: all, found: found).call(arguments: .init(query: "mail", offset: 0))
+    do { _ = try await use.call(arguments: .init(tool: "notify", argumentsJSON: #"{"title":"Hi"}"#)); Issue.record("another tool's search unlocked notify") }
+    catch { #expect(error.localizedDescription.contains("find_tools")) }
+    _ = try await FindToolsTool(catalog: c, deferred: all, found: found).call(arguments: .init(query: "notification", offset: 0))
+    _ = try await use.call(arguments: .init(tool: "notify", argumentsJSON: #"{"title":"Hi"}"#))
+    #expect(h.notifier.titles == ["Hi"])
 }
 
 // MARK: Findings for Settings and doctor

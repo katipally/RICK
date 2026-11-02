@@ -1,5 +1,6 @@
 import Foundation
 import FoundationModels
+import os
 
 /// Keeps one turn's transcript inside the model's context so a turn does not fail because the window is full.
 ///
@@ -7,7 +8,8 @@ import FoundationModels
 /// order and stop at the first that fits:
 /// 1. Prune: tool outputs older than the live round shrink to a stub, oldest first.
 /// 2. Fold: the oldest turns, then this turn's earlier rounds, become one summary the model writes from a digest; if the
-///    model fails or says nothing, the digest itself is the summary.
+///    model fails or says nothing, the digest itself is the summary. Folding aims at `foldedShare` of the limit, so the turns
+///    that follow fit without folding again, and a fold of earlier turns is kept in `memory` for the next turn to start from.
 /// 3. Clip: the largest remaining text of the request or the live round is cut in the middle. Only a window too small for the
 ///    instructions and tool definitions alone, or a request made of attachments, still fails with `contextTooLarge`.
 /// The instructions, this turn's request and the live round (the last tool calls and their outputs, which the next model step
@@ -25,7 +27,18 @@ struct ContextCompactor: Sendable {
     let limit: Int
     let count: @Sendable ([Transcript.Entry]) async throws -> Int
     var summarize: (@Sendable (String) async throws -> String)?
+    var memory: FoldMemory?
+    /// How many user turns the summary at the head of the entries stands for, or nil once a fold has mixed this turn into it.
+    private let headTurns: OSAllocatedUnfairLock<Int?>
 
+    init(limit: Int, count: @escaping @Sendable ([Transcript.Entry]) async throws -> Int, summarize: (@Sendable (String) async throws -> String)? = nil,
+         memory: FoldMemory? = nil, summarizedTurns: Int = 0) {
+        self.limit = limit; self.count = count; self.summarize = summarize; self.memory = memory; headTurns = .init(initialState: summarizedTurns)
+    }
+
+    /// The share of the limit a fold leaves used. A fold costs a model call and moves the prompt prefix, so it is worth making large.
+    private static let foldedShare = 0.6
+    static let summaryHeader = "[Earlier in this conversation, shortened by Rick to fit the model’s context]\n"
     private static let stubThreshold = 600
     private static let stubKeeps = 160
     private static let minimumKept = 200
@@ -61,7 +74,12 @@ struct ContextCompactor: Sendable {
         }
         var folded = Fitted(entries: entries, turnStart: start, changed: true)
         if units > 0 {
-            let unit = try await Self.smallest(units) { try await count(rebuilt($0, Self.digest(region($0), cap: cap)).entries) <= limit } ?? units
+            func fits(_ unit: Int, _ target: Int) async throws -> Bool { try await count(rebuilt(unit, Self.digest(region(unit), cap: cap)).entries) <= target }
+            let calm = Int(Double(limit) * Self.foldedShare)
+            var chosen = try await Self.smallest(ends.count) { try await fits($0, calm) }
+            if chosen == nil, ends.count > 0, try await fits(ends.count, limit) { chosen = ends.count }
+            if chosen == nil { chosen = try await Self.smallest(units) { try await fits($0, limit) } }
+            let unit = chosen ?? units
             let digest = Self.digest(region(unit), cap: cap)
             var summary = digest
             do {
@@ -71,8 +89,21 @@ struct ContextCompactor: Sendable {
             catch {}
             let result = rebuilt(unit, summary)
             folded = Fitted(entries: result.entries, turnStart: result.turnStart, changed: true)
+            remember(unit <= ends.count ? entries[headEnd..<ends[unit - 1]] : nil, summary: summary)
         }
         return try await Self.clipping(folded, limit: limit, count: count)
+    }
+
+    /// Keeps a fold of earlier turns for the next turn. `folded` is the entries the summary replaced, which may begin with an earlier summary.
+    /// A fold that took in this turn's own rounds is not kept, and nothing after it this turn is either.
+    private func remember(_ folded: ArraySlice<Transcript.Entry>?, summary: String) {
+        let total = headTurns.withLock { head -> Int? in
+            guard let folded, let base = head else { head = nil; return nil }
+            let prompts = folded.reduce(0) { $0 + (Self.isPrompt($1) ? 1 : 0) }
+            head = prompts + max(base - 1, 0)
+            return head
+        }
+        if let total { memory?.remember(ContextFold(turns: total, summary: summary, limit: limit)) }
     }
 
     private static func clipping(_ fitted: Fitted, limit: Int, count: ([Transcript.Entry]) async throws -> Int) async throws -> Fitted {
@@ -164,8 +195,8 @@ struct ContextCompactor: Sendable {
         }, only: true)
     }
 
-    private static func summary(_ text: String) -> [Transcript.Entry] {
-        [.prompt(.init(segments: [.text(.init(content: "[Earlier in this conversation, shortened by Rick to fit the model’s context]\n" + text))])),
+    static func summary(_ text: String) -> [Transcript.Entry] {
+        [.prompt(.init(segments: [.text(.init(content: summaryHeader + text))])),
          .response(.init(segments: [.text(.init(content: "Understood."))]))]
     }
 
@@ -179,7 +210,9 @@ struct ContextCompactor: Sendable {
         var lines: [String] = []
         for entry in region {
             switch entry {
-            case .prompt: lines.append("User: " + brief(text(entry), 240))
+            case .prompt:
+                let words = text(entry)
+                lines.append(words.hasPrefix(summaryHeader) ? "Earlier summary: " + brief(String(words.dropFirst(summaryHeader.count)), cap) : "User: " + brief(words, 240))
             case .response: if case let words = text(entry), !words.isEmpty { lines.append("Rick: " + brief(words, 240)) }
             case .toolCalls(let calls): lines.append("Ran: " + calls.map(\.toolName).joined(separator: ", "))
             case .toolOutput(let output): lines.append("  Result of \(output.toolName): " + brief(text(entry), 100))

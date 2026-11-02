@@ -37,6 +37,8 @@ public struct AttachmentStore: Sendable {
         for name in names where Self.isStoredName(name) { try? FileManager.default.removeItem(at: directory.appendingPathComponent(name)) }
     }
 
+    private static let movedMarker = "inline_images_moved"
+
     private static func isStoredName(_ name: String) -> Bool {
         let parts = name.split(separator: ".", omittingEmptySubsequences: false)
         return parts.count == 2 && parts[0].count == 64 && parts[0].allSatisfy(\.isHexDigit) && !parts[1].isEmpty && parts[1].allSatisfy { $0.isASCII && ($0.isLetter || $0.isNumber) }
@@ -55,13 +57,16 @@ public struct AttachmentStore: Sendable {
 
     /// One-time move of base64 images in saved messages into files. Safe to interrupt and to rerun: a file is written and
     /// verified before its message changes, and each message changes in one transaction. Returns how many messages moved.
+    /// Once every image has moved it is recorded in `maintenance`, so later launches skip the scan of all messages.
     /// Does nothing on the legacy fallback database, which Rick promised to leave untouched.
     @discardableResult
     public func moveInlineImages(from database: RickDatabase) async throws -> Int {
         guard !database.isLegacyFallback else { return 0 }
-        let ids = try await database.reader.read { db in
-            try String.fetchAll(db, sql: #"SELECT id FROM message WHERE content_json LIKE '%"base64Data":"_%'"#)
+        let ids = try await database.reader.read { db -> [String]? in
+            if try Bool.fetchOne(db, sql: "SELECT EXISTS (SELECT 1 FROM maintenance WHERE name = ?)", arguments: [Self.movedMarker]) == true { return nil }
+            return try String.fetchAll(db, sql: #"SELECT id FROM message WHERE content_json LIKE '%"base64Data":"_%'"#)
         }
+        guard let ids else { return 0 }
         var moved = 0
         for id in ids {
             do { if try await moveInlineImages(in: id, database: database) { moved += 1 } }
@@ -70,6 +75,9 @@ public struct AttachmentStore: Sendable {
         // No VACUUM: it holds the only writer for the whole rebuild, so the first send would wait behind it on a large
         // database. The freed pages are reused by later writes instead of returned to the disk.
         if moved > 0 { RickLog.info("Moved images of \(moved) messages to \(directory.path)") }
+        if moved == ids.count {
+            try await database.writer.write { try $0.execute(sql: "INSERT OR IGNORE INTO maintenance (name) VALUES (?)", arguments: [Self.movedMarker]) }
+        }
         return moved
     }
 

@@ -305,7 +305,7 @@ final class NotchScreenManager {
         vm.onStateChange = { [weak self, weak vm] in
             self?.updateMouseMonitors()
             self?.refreshNotchVisibility()
-            if vm?.state == .open { self?.core?.prewarmModel() }
+            if vm?.state == .open { self?.core?.prewarmModel(); self?.core?.prewarmSession() }
             else if let self, let vm { autoOpen.noteClosed(run: chat?.runID ?? 0, bySend: vm.closedBySend) }
         }
         return Panel(window: window, vm: vm)

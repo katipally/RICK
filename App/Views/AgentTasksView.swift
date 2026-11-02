@@ -35,7 +35,7 @@ struct AgentTasksView: View {
                         }
                         Text("Attempt \(record.attempts) · Updated \(record.updatedAt.formatted(date: .abbreviated, time: .shortened))")
                             .font(.rickFootnote).foregroundStyle(Color.rickTextTertiary)
-                        if record.status != .running && record.status != .completed && record.status != .waiting {
+                        if !record.status.isWorking && record.status != .completed && record.status != .waiting {
                             Button("Resume with fresh observation") { onResume(record) }.disabled(!canResume)
                             if !canResume { Text("Finish the current response and clear the draft and attachments to resume.").font(.rickFootnote).foregroundStyle(Color.rickTextTertiary) }
                         }
@@ -68,6 +68,7 @@ struct AgentTasksView: View {
         case (_, .needsReview?): "Needs review: completion unconfirmed"
         case (.queued, _): "Restarted before acting: ready to rerun"
         case (.running, _): "Running"
+        case (.needsApproval, _): "Waiting for your approval"
         case (.cancelled, _): "Stopped"
         case (.failed, _): "Failed"
         default: "Waiting: continues by itself when its wait ends"

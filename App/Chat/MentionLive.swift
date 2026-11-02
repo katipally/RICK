@@ -78,13 +78,13 @@ extension MentionSeams {
     }
 }
 
-/// Searches the Photos library by file name and album name; PhotoKit has no title field to search. The names of the newest `scanCap` photos are read once and kept.
+/// Searches the Photos library by file name and album name; PhotoKit has no title field to search. The names of the newest `scanCap` photos are read and folded once and kept.
 actor PhotoLibrarySearch {
     static let shared = PhotoLibrarySearch()
     static let scanCap = 3_000
     static let albumCap = 3
     static let photoCap = 8
-    private var names: [String: String] = [:]
+    private var names: [String: (name: String, folded: String)] = [:]
 
     private static func fold(_ text: String) -> String { text.folding(options: [.caseInsensitive, .diacriticInsensitive], locale: nil) }
 
@@ -106,10 +106,13 @@ actor PhotoLibrarySearch {
         for index in 0..<assets.count where photos < Self.photoCap {
             if index % 64 == 0, Task.isCancelled { break }
             let asset = assets.object(at: index)
-            let name = names[asset.localIdentifier] ?? PHAssetResource.assetResources(for: asset).first?.originalFilename ?? ""
-            names[asset.localIdentifier] = name
-            guard Self.fold(name).contains(needle) else { continue }
-            hits.append(PhotoHit(ref: "photo:" + asset.localIdentifier, title: name, date: asset.creationDate, count: 1))
+            let known = names[asset.localIdentifier] ?? {
+                let name = PHAssetResource.assetResources(for: asset).first?.originalFilename ?? ""
+                return (name, Self.fold(name))
+            }()
+            names[asset.localIdentifier] = known
+            guard known.folded.contains(needle) else { continue }
+            hits.append(PhotoHit(ref: "photo:" + asset.localIdentifier, title: known.name, date: asset.creationDate, count: 1))
             photos += 1
         }
         return hits

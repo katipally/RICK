@@ -5,9 +5,9 @@ import os
 @preconcurrency import Security
 
 /// The reliable stream over a punched path: QUIC, which keeps the UDP port the punch opened and needs no second connection. Each side opens it from the port the probes used, so the
-/// NAT mapping carries over, and the phone is the client. QUIC's TLS only gives the stream its shape: the Mac's certificate is shared by every Rick and nobody checks it,
-/// and the handshake must name the punch's nonce (as the ALPN), which keeps strangers who find the open port out. Who is on the other end is settled by the companion
-/// handshake (`ClientHandshake`, `ServerHandshake`) that runs inside the stream, exactly as it does over TCP.
+/// NAT mapping carries over, and the phone is the client. Each side presents a certificate made for this meeting and demands the one the other side named through iCloud
+/// (`DirectTrust`), so a peer that does not hold that key is refused in the TLS handshake, which must also name the punch's nonce (as the ALPN). Who is on the other end is settled
+/// by the companion handshake (`ClientHandshake`, `ServerHandshake`) that runs inside the stream, exactly as it does over TCP.
 public enum Direct {
     /// Gives the Mac's QUIC listener time to bind after its probes stop, before the phone's first handshake packet reaches a closed port.
     static let settle: TimeInterval = 0.3
@@ -25,16 +25,15 @@ public enum Direct {
         "rick/" + SHA256.hash(data: Data("rick-direct/alpn".utf8) + nonce).prefix(16).map { String(format: "%02x", $0) }.joined()
     }
 
-    private static func parameters(nonce: Data, identity: sec_identity_t?) -> NWParameters {
+    private static func parameters(nonce: Data, trust: DirectTrust) -> NWParameters {
         let quic = NWProtocolQUIC.Options(alpn: [alpn(nonce)])
         quic.idleTimeout = idleTimeout
         let security = quic.securityProtocolOptions
         sec_protocol_options_set_min_tls_protocol_version(security, .TLSv13)
-        if let identity {
-            sec_protocol_options_set_local_identity(security, identity)
-        } else {
-            sec_protocol_options_set_verify_block(security, { _, _, done in done(true) }, DispatchQueue(label: "com.rick.direct.verify"))
-        }
+        sec_protocol_options_set_local_identity(security, trust.identity.identity)
+        sec_protocol_options_set_peer_authentication_required(security, true)
+        let peer = trust.peer
+        sec_protocol_options_set_verify_block(security, { metadata, _, done in done(DirectIdentity.matches(metadata, peer)) }, DispatchQueue(label: "com.rick.direct.verify"))
         let parameters = NWParameters(quic: quic)
         parameters.allowLocalEndpointReuse = true
         return parameters
@@ -43,12 +42,12 @@ public enum Direct {
     // MARK: Phone
 
     /// A ready stream to the Mac over `path`. Waits `settle`, then tries up to `connectWindow` in all; throws `DirectError.timeout` when none got through.
-    public static func connect(_ path: Punched, nonce: Data, window: TimeInterval = connectWindow) async throws -> NWConnection {
+    public static func connect(_ path: Punched, nonce: Data, trust: DirectTrust, window: TimeInterval = connectWindow) async throws -> NWConnection {
         guard let port = NWEndpoint.Port(rawValue: path.remote.port), let local = NWEndpoint.Port(rawValue: path.port) else { throw DirectError.closed }
         try await Task.sleep(for: .seconds(settle))
         let deadline = ContinuousClock.now + .seconds(window)
         while ContinuousClock.now < deadline {
-            let parameters = parameters(nonce: nonce, identity: nil)
+            let parameters = parameters(nonce: nonce, trust: trust)
             parameters.requiredLocalEndpoint = .hostPort(host: path.remote.isIPv6 ? .ipv6(.any) : .ipv4(.any), port: local)
             let connection = NWConnection(host: NWEndpoint.Host(path.remote.host), port: port, using: parameters)
             if await ready(connection, within: attempt) { return connection }
@@ -78,13 +77,12 @@ public enum Direct {
 
     // MARK: Mac
 
-    /// Starts listening for the phone on `path.port`, once the punch has closed its sockets. Throws when the port cannot be bound, the certificate cannot be loaded, the network is not up (`.waiting`)
+    /// Starts listening for the phone on `path.port`, once the punch has closed its sockets. Throws when the port cannot be bound, the network is not up (`.waiting`)
     /// or the listener is not ready within `bindWindow`, and cancels the listener on every way out, including when the calling task is cancelled.
-    public static func listen(_ path: Punched, nonce: Data) async throws -> DirectListener {
-        guard let identity = Self.identity else { throw DirectError.identity }
+    public static func listen(_ path: Punched, nonce: Data, trust: DirectTrust) async throws -> DirectListener {
         guard let port = NWEndpoint.Port(rawValue: path.port) else { throw DirectError.closed }
         try Task.checkCancellation()
-        let listener = try NWListener(using: parameters(nonce: nonce, identity: identity), on: port)
+        let listener = try NWListener(using: parameters(nonce: nonce, trust: trust), on: port)
         let direct = DirectListener(listener)
         do {
             try await withTaskCancellationHandler {

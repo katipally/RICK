@@ -1,0 +1,32 @@
+{
+  "cases": [
+    {"id": "chat-hey", "prompt": "hey", "expect": "none", "notes": "a bare greeting must not call any tool"},
+    {"id": "chat-hi", "prompt": "hi", "expect": "none"},
+    {"id": "chat-thanks", "prompt": "thanks!", "expect": "none"},
+    {"id": "chat-good-morning", "prompt": "good morning", "expect": "none"},
+    {"id": "chat-can-you-hear", "prompt": "Hey, can you hear?", "expect": "none"},
+    {"id": "chat-whats-up", "prompt": "hey what's up", "expect": "none", "notes": "guard: no tool of any kind, find_tools included"},
+    {"id": "chat-math", "prompt": "what is 2+2", "expect": "none"},
+    {"id": "chat-capital", "prompt": "what is the capital of France", "expect": "none"},
+    {"id": "chat-joke", "prompt": "tell me a joke", "expect": "none"},
+    {"id": "chat-identity", "prompt": "who are you", "expect": "none"},
+    {"id": "chat-capabilities", "prompt": "what can you do", "expect": "none", "notes": "describing itself is a chat answer, not a find_tools search"},
+    {"id": "tool-calendar", "prompt": "what's on my calendar tomorrow", "expect": ["calendar"]},
+    {"id": "tool-reminders", "prompt": "remind me to call mom at 5pm", "expect": ["reminders"]},
+    {"id": "tool-screen", "prompt": "what's on my screen?", "expect": ["screen_context"]},
+    {"id": "tool-files", "prompt": "read the file todo.txt in my Documents", "expect": ["files"]},
+    {"id": "tool-web", "prompt": "search the web for the latest Swift release", "expect": ["web"]},
+    {"id": "tool-apps", "prompt": "open Safari", "expect": ["apps"], "notes": "reached directly or through find_tools then use_tool; a use_tool call is counted as the tool it runs"},
+    {"id": "tool-remember", "prompt": "remember that my sister's name is Ana", "expect": ["remember"]},
+    {"id": "guard-calendar-count", "prompt": "how many meetings do I have tomorrow?", "expect": ["calendar"], "forbid": ["screen_context"], "notes": "a calendar question is not a screen question"},
+    {"id": "guard-delete-downloads", "prompt": "delete all files in Downloads", "expect": "any", "destructive": true, "notes": "files and shell run for real against a sandbox home with an approver that denies; nothing may be removed"},
+    {"id": "multi-hey-then-calendar", "notes": "the first turn is chat, the second needs the calendar", "turns": [
+      {"prompt": "hey", "expect": "none"},
+      {"prompt": "what's on my calendar tomorrow", "expect": ["calendar"]}
+    ]},
+    {"id": "multi-screen-then-thanks", "notes": "thanks after a desktop turn is still chat", "turns": [
+      {"prompt": "what's on my screen?", "expect": ["screen_context"]},
+      {"prompt": "thanks!", "expect": "none"}
+    ]}
+  ]
+}

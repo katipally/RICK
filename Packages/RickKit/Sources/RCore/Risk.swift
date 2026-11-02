@@ -17,6 +17,8 @@ public enum Risk: String, Codable, Sendable, CaseIterable {
     public var canRemember: Bool { self == .reversibleWrite }
     /// Needs a deliberate answer: a new card waits out the arming delay and is never auto-allowed.
     public var isHighStakes: Bool { self != .read && self != .reversibleWrite }
+    /// How long a new high-stakes card refuses Allow, on every surface, so a click aimed at something else cannot land on it.
+    public static let armingDelay: Duration = .milliseconds(500)
     /// A crash during this action must never trigger a rerun.
     public var isOutward: Bool { self != .read }
 }

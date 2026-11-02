@@ -63,7 +63,7 @@ final class AppDelegate: NSObject, NSApplicationDelegate, ObservableObject {
                 // A database Rick fell back to is not the one ~/.rick/history may describe.
                 let history = database.isLegacyFallback ? nil : HistoryMirror(database: database, home: home)
                 let sessions = SessionManager(database: database, attachments: attachments, history: history)
-                Task.detached(priority: .userInitiated) {
+                Task.detached(priority: .utility) {
                     do { try await attachments.moveInlineImages(from: database) }
                     catch { RickLog.error("Could not move saved images out of the database: \(error.localizedDescription)") }
                     await history?.reconcile()

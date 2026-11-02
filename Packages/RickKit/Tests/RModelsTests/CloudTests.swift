@@ -81,6 +81,55 @@ import Testing
     #expect((declaration["parametersJsonSchema"] as? [String: Any])?["type"] as? String == "object")
 }
 
+@Test func claudeRequestsMarkTheToolsTheSystemPromptAndTheEndOfTheConversationForCaching() async throws {
+    let key = freshKey(), seen = Seen()
+    let session = StubCloud.session(key: key) { request, body in
+        seen.add(request, body)
+        return seen.count == 1 ? StubCloud.Reply(chunks: claudeToolUse(id: "toolu_1", name: "probe", json: [#"{"query":"alpha"}"#])) : StubCloud.Reply(chunks: claudeText("Found alpha."))
+    }
+    let instructions = Transcript.Entry.instructions(.init(segments: [.text(.init(content: "You are Rick."))], toolDefinitions: []))
+    _ = try await runCloud(cloudLoop(claudeModel(session, key: key), tools: [CloudProbe()]), history: [instructions])
+    func marks(_ body: [String: Any]) -> Int {
+        let blocks = (body["tools"] as? [[String: Any]] ?? []) + (body["system"] as? [[String: Any]] ?? []) + (body["messages"] as? [[String: Any]] ?? []).flatMap { $0["content"] as? [[String: Any]] ?? [] }
+        return blocks.filter { ($0["cache_control"] as? [String: String]) == ["type": "ephemeral"] }.count
+    }
+    for request in seen.requests {
+        let body = request.body
+        #expect(marks(body) == 3, "Tools, system and the last message: within the API's four")
+        #expect((body["tools"] as? [[String: Any]])?.last?["cache_control"] != nil)
+        let system = try #require(body["system"] as? [[String: Any]])
+        #expect(system.last?["text"] as? String == "You are Rick." && system.last?["cache_control"] != nil)
+        let last = try #require((body["messages"] as? [[String: Any]])?.last?["content"] as? [[String: Any]])
+        #expect(last.last?["cache_control"] != nil && last.dropLast().allSatisfy { $0["cache_control"] == nil })
+    }
+    let second = try #require((seen.requests[1].body["messages"] as? [[String: Any]])?.last?["content"] as? [[String: Any]])
+    #expect(second.last?["type"] as? String == "tool_result", "The breakpoint moves to the newest block each round")
+}
+
+@Test func cacheCreationTokensCountTowardTheInputTotal() async throws {
+    let key = freshKey()
+    let session = StubCloud.session(key: key) { _, _ in
+        StubCloud.Reply(chunks: sse([["type": "message_start", "message": ["usage": ["input_tokens": 10, "cache_read_input_tokens": 100, "cache_creation_input_tokens": 40]]],
+                                     ["type": "content_block_start", "index": 0, "content_block": ["type": "text", "text": ""]],
+                                     ["type": "content_block_delta", "index": 0, "delta": ["type": "text_delta", "text": "hi"]],
+                                     ["type": "content_block_stop", "index": 0],
+                                     ["type": "message_delta", "delta": ["stop_reason": "end_turn"], "usage": ["output_tokens": 1]],
+                                     ["type": "message_stop"]]))
+    }
+    let reply = try await LanguageModelSession(model: claudeModel(session, key: key)).respond(to: "hi")
+    #expect(reply.usage.input.totalTokenCount == 150 && reply.usage.input.cachedTokenCount == 100)
+}
+
+@Test func theCloudEstimateCountsAToolsDescriptionAndName() {
+    struct Wordy: Tool {
+        let name = "wordy"
+        let description = String(repeating: "word ", count: 700)
+        func call(arguments: CloudQuery) async throws -> String { "" }
+    }
+    #expect(Wire.estimate([], [Wordy()]) >= 1_000)
+    #expect(Wire.estimate([], [Wordy(), Wordy()]) > Wire.estimate([], [Wordy()]))
+}
+
 // MARK: Real failures reach the loop's recovery
 
 private func claudeFailing(_ first: StubCloud.Reply, then: [String] = claudeText("Recovered."), pauses: CloudPauses, context: ContextCompactor? = nil, history: [Transcript.Entry] = [], seen: Seen = Seen()) async throws -> TurnLoop.Outcome {
@@ -259,8 +308,8 @@ private func claudeFailing(_ first: StubCloud.Reply, then: [String] = claudeText
 
 // MARK: Consent and routing
 
-private func router(_ preference: RoutePreference, keys: Set<CloudProvider> = [], consent: Set<CloudProvider> = [], online: Bool = true, pcc: Bool = true, health: RouteHealth = RouteHealth()) -> ModelRouter {
-    var router = ModelRouter(preference: preference, consent: ConsentLedger(consent), health: health, hasKey: { keys.contains($0) })
+private func router(_ preference: RoutePreference, keys: Set<CloudProvider> = [], consent: Set<CloudProvider> = [], online: Bool = true, pcc: Bool = true, privateCloud: Bool = false, health: RouteHealth = RouteHealth()) -> ModelRouter {
+    var router = ModelRouter(preference: preference, consent: ConsentLedger(consent, privateCloud: privateCloud), health: health, hasKey: { keys.contains($0) })
     router.online = { online }; router.pccReady = { pcc }
     return router
 }
@@ -302,15 +351,45 @@ private let huge = ModelRouter.Need(tokens: 50_000, images: false)
 }
 
 @Test func autoStaysLocalForEverydayRequestsAndGoesToTheCloudForHardOnes() {
-    let r = router(.auto, keys: [.anthropic], consent: [.anthropic])
+    let r = router(.auto, keys: [.anthropic], consent: [.anthropic], privateCloud: true)
     #expect(r.plan(easy, localWindow: 8_192, localSeesImages: false).targets == [.local])
     #expect(r.plan(huge, localWindow: 8_192, localSeesImages: false).targets == [.pcc, .cloud(.anthropic), .local])
     #expect(r.plan(.init(tokens: 10, images: true), localWindow: 8_192, localSeesImages: false).targets == [.pcc, .cloud(.anthropic), .local])
     #expect(r.plan(.init(tokens: 10, images: true), localWindow: 8_192, localSeesImages: true).targets == [.local])
 }
 
+@Test func autoNeverUsesPrivateCloudUntilTheUserTurnsItOn() {
+    let off = router(.auto, keys: [.anthropic], consent: [.anthropic]).plan(huge, localWindow: 8_192, localSeesImages: false)
+    #expect(off.targets == [.cloud(.anthropic), .local] && off.notice.isEmpty)
+    let bare = router(.auto).plan(huge, localWindow: 8_192, localSeesImages: false)
+    #expect(bare.targets == [.local])
+    let on = router(.auto, privateCloud: true).plan(huge, localWindow: 8_192, localSeesImages: false)
+    #expect(on.targets == [.pcc, .local])
+}
+
+@Test func aFailingProviderFallsBackToPrivateCloudOnlyWithConsentAndNamingPickedPccNeedsNone() {
+    let off = router(.cloud(.anthropic), keys: [.anthropic], consent: [.anthropic]).plan(easy, localWindow: 8_192, localSeesImages: false)
+    #expect(off.targets == [.cloud(.anthropic), .local])
+    let down = RouteHealth()
+    down.fail(.cloud(.anthropic), for: RouteHealth.untilFixed)
+    let skipped = router(.cloud(.anthropic), keys: [.anthropic], consent: [.anthropic], health: down).plan(easy, localWindow: 8_192, localSeesImages: false)
+    #expect(skipped.targets == [.local] && skipped.notice.contains("waiting for your OK"))
+    #expect(router(.pcc).plan(easy, localWindow: 8_192, localSeesImages: false).targets == [.pcc, .local])
+}
+
+@Test func withdrawingPrivateCloudAppliesToTheNextPlan() {
+    let ledger = ConsentLedger()
+    var r = ModelRouter(preference: .auto, consent: ledger, health: RouteHealth(), hasKey: { _ in false })
+    r.online = { true }; r.pccReady = { true }
+    #expect(r.plan(huge, localWindow: 8_192, localSeesImages: false).targets == [.local])
+    ledger.replace(with: [ConsentLedger.privateCloudKey])
+    #expect(r.plan(huge, localWindow: 8_192, localSeesImages: false).targets == [.pcc, .local])
+    ledger.replace(with: [])
+    #expect(r.plan(huge, localWindow: 8_192, localSeesImages: false).targets == [.local])
+}
+
 @Test func aProviderWithoutAKeyOrConsentIsSkippedWithAnHonestNotice() {
-    let noKey = router(.cloud(.anthropic), keys: [], consent: [.anthropic]).plan(easy, localWindow: 8_192, localSeesImages: false)
+    let noKey = router(.cloud(.anthropic), keys: [], consent: [.anthropic], privateCloud: true).plan(easy, localWindow: 8_192, localSeesImages: false)
     #expect(noKey.targets == [.pcc, .local] && noKey.notice.contains("no API key") && noKey.notice.contains("Anthropic"))
     let noConsent = router(.cloud(.google), keys: [.google], consent: [], pcc: false).plan(easy, localWindow: 8_192, localSeesImages: false)
     #expect(noConsent.targets == [.local] && noConsent.notice.contains("waiting for your OK") && noConsent.notice.contains("not available on this Mac"))
@@ -331,7 +410,7 @@ private let huge = ModelRouter.Need(tokens: 50_000, images: false)
 }
 
 @Test func anExplicitProviderNeverFallsToTheOtherProvider() {
-    let plan = router(.cloud(.anthropic), keys: [.anthropic, .google], consent: [.anthropic, .google]).plan(easy, localWindow: 8_192, localSeesImages: false)
+    let plan = router(.cloud(.anthropic), keys: [.anthropic, .google], consent: [.anthropic, .google], privateCloud: true).plan(easy, localWindow: 8_192, localSeesImages: false)
     #expect(plan.targets == [.cloud(.anthropic), .pcc, .local])
 }
 

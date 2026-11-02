@@ -143,3 +143,82 @@ func aFailingOrEmptySummarizerLeavesTheDeterministicDigest(mode: Int) async thro
     let result = try await fit.fit(entries, turnStart: start, squeeze: 0.75)
     #expect(result.changed && tokens(result.entries) <= before * 3 / 4)
 }
+
+private final class SummaryCalls: @unchecked Sendable {
+    private let lock = NSLock()
+    private var all = 0
+    func hit() { lock.withLock { all += 1 } }
+    var count: Int { lock.withLock { all } }
+}
+
+private func chat(turns: Int, reply: String? = nil, next: String) -> [NeutralMessage] {
+    var messages: [NeutralMessage] = []
+    for turn in 0..<turns { messages += [.user("question \(turn) " + String(repeating: "q", count: 200)), .assistant("answer \(turn) " + String(repeating: "a", count: 200))] }
+    return messages + (reply.map { [.user("now"), .assistant($0)] } ?? []) + [.user(next)]
+}
+
+/// One local turn as `FoundationChatModel` runs it: prepare the history, then fit it.
+private func fitTurn(_ request: ModelRequest, limit: Int, calls: SummaryCalls) async throws -> [Transcript.Entry] {
+    let prepared = try LocalTranscript.prepare(request, limit: limit)
+    let fit = ContextCompactor(limit: limit, count: tokens, summarize: { _ in calls.hit(); return "SUMMARY OF THE START" }, memory: request.folds, summarizedTurns: prepared.foldedTurns)
+    let entries = prepared.instructions + prepared.history + [prepared.promptEntry]
+    return try await fit.fit(entries, turnStart: entries.count - 1).entries
+}
+
+@Test func aFoldIsKeptSoTheNextOverLimitTurnReusesItInsteadOfSummarizingAgain() async throws {
+    let first = ModelRequest(messages: chat(turns: 30, next: "now"), folds: FoldMemory())
+    let limit = tokens(try LocalTranscript.prepare(first).history) / 2
+    let calls = SummaryCalls()
+    let one = try await fitTurn(first, limit: limit, calls: calls)
+    #expect(calls.count == 1 && tokens(one) <= Int(Double(limit) * 0.6), "A fold leaves room for the turns after it")
+
+    var next = ModelRequest(messages: chat(turns: 30, reply: "fine", next: "and then?"), folds: first.folds)
+    let two = try await fitTurn(next, limit: limit, calls: calls)
+    #expect(calls.count == 1, "The history is still over the limit unfolded, and the kept fold means no second summary")
+    #expect(texts(two).starts(with: texts(one)), "The second prompt starts with the first, byte for byte, through the summary and the turns after it")
+    #expect(texts(two).contains { $0.contains("SUMMARY OF THE START") } && tokens(two) <= limit)
+
+    next.messages = chat(turns: 30, next: "now")
+    let retry = try await fitTurn(next, limit: limit, calls: calls)
+    #expect(calls.count == 1 && texts(retry) == texts(one), "A retry reads the same prompt")
+}
+
+@Test func aFoldFollowedByAnotherFoldKeepsCountingTheTurnsItCovers() async throws {
+    let memory = FoldMemory()
+    let calls = SummaryCalls()
+    var messages = chat(turns: 30, next: "now")
+    let limit = tokens(try LocalTranscript.prepare(ModelRequest(messages: messages)).history) / 2
+    _ = try await fitTurn(ModelRequest(messages: messages, folds: memory), limit: limit, calls: calls)
+    let before = try #require(memory.current).turns
+    // Enough new turns to overflow again: the second fold covers the first one's turns plus more.
+    for turn in 0..<40 { messages += [.assistant("reply \(turn) " + String(repeating: "r", count: 200)), .user("more \(turn) " + String(repeating: "m", count: 200))] }
+    let entries = try await fitTurn(ModelRequest(messages: messages, folds: memory), limit: limit, calls: calls)
+    let after = try #require(memory.current).turns
+    #expect(calls.count == 2 && after > before && tokens(entries) <= limit)
+    #expect(after <= messages.filter { $0.role == .user }.count - 1, "Never more turns than the history has")
+}
+
+@Test func aFoldWrittenForASmallerWindowIsNotUsedByALargerOne() throws {
+    let memory = FoldMemory()
+    memory.remember(ContextFold(turns: 5, summary: "S", limit: 1_000))
+    let request = ModelRequest(messages: chat(turns: 8, next: "now"), folds: memory)
+    #expect(try LocalTranscript.prepare(request, limit: 1_000).foldedTurns == 5)
+    #expect(try LocalTranscript.prepare(request, limit: 1_001).foldedTurns == 0)
+    memory.reset()
+    #expect(try LocalTranscript.prepare(request, limit: 1_000).foldedTurns == 0)
+}
+
+@Test func aSummaryInTheHistoryIsDigestedWhole() {
+    let region = ContextCompactor.summary("Earlier the user asked about taxes and about a trip to Lisbon in May.") + [prompt("next"), reply("ok")]
+    #expect(ContextCompactor.digest(region, cap: 600).contains("Earlier summary: Earlier the user asked about taxes and about a trip to Lisbon in May."))
+}
+
+@Test func aMessagesContextLineIsReplayedWithItInTheHistoryButNotOnTheLatest() throws {
+    var old = NeutralMessage.user("what time is it")
+    old.context = "Now: 10:01."
+    let request = ModelRequest(messages: [old, .assistant("ten"), .user("and now")], turnContext: "Now: 10:05.")
+    let prepared = try LocalTranscript.prepare(request)
+    #expect(texts(prepared.history).prefix(2).last?.hasSuffix("Now: 10:01.") == true)
+    #expect(texts([prepared.promptEntry]).last?.hasSuffix("Now: 10:05.") == true)
+    #expect(!texts(prepared.history).contains { $0.contains("Now: 10:05.") })
+}

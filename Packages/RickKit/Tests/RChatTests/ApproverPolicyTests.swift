@@ -189,6 +189,45 @@ struct ApproverPolicyTests {
         #expect(try await tasks.task(record.id)?.outcome == .interrupted)
     }
 
+    @Test func aTaskNeedsApprovalWhileACardIsOpenAndRunsAgainWhenNoneIsLeft() async throws {
+        let tasks = TaskStore(database: try .inMemory())
+        let record = try await tasks.create(TaskRecord(goal: "Send two"), events: [])
+        let approver = Approver(settings: try settings(), presenter: HoldingPresenter(), tasks: tasks)
+        func status() async throws -> TaskStatus? { try await tasks.task(record.id)?.status }
+        func settle(_ wanted: TaskStatus) async throws { for _ in 0..<500 where try await status() != wanted { try await Task.sleep(for: .milliseconds(5)) } }
+        let first = Task { try await approver.authorize(request(.externalEffect, tool: "mail", action: "send", taskID: record.id)) }
+        let second = Task { try await approver.authorize(request(.externalEffect, tool: "mail", action: "reply", taskID: record.id)) }
+        for _ in 0..<500 where approver.pending.count < 2 { try await Task.sleep(for: .milliseconds(5)) }
+        try await settle(.needsApproval)
+        #expect(try await status() == .needsApproval)
+        let ids = approver.pending.map(\.id)
+        approver.answer(ids[0], .allowOnce, by: .notch)
+        _ = try await first.value
+        #expect(try await status() == .needsApproval, "one card is still open")
+        approver.answer(ids[1], .deny, by: .notch)
+        _ = try? await second.value
+        try await settle(.running)
+        #expect(try await status() == .running)
+        let changes = try await tasks.events(of: record.id).events.compactMap { if case .taskStatus(let status, _) = $0.event { status } else { nil } }
+        #expect(changes == [.needsApproval, .running])
+    }
+
+    @Test func anUnattendedDenialDoesNotFlickerTheTaskStatusAndATaskThatEndedIsNotRevived() async throws {
+        let tasks = TaskStore(database: try .inMemory())
+        let record = try await tasks.create(TaskRecord(goal: "Quiet"), events: [])
+        let approver = Approver(settings: try settings(), presenter: HoldingPresenter(), tasks: tasks)
+        approver.setUnattended(record.id, true)
+        await #expect(throws: ChatError.self) { try await approver.authorize(request(.externalEffect, tool: "mail", action: "send", taskID: record.id)) }
+        #expect(try await tasks.task(record.id)?.status == .running)
+        let done = try await tasks.create(TaskRecord(goal: "Done", status: .completed), events: [])
+        let late = Task { try await approver.authorize(request(.externalEffect, tool: "mail", action: "send", taskID: done.id)) }
+        await waitForPending(approver)
+        #expect(try await tasks.task(done.id)?.status == .completed)
+        approver.answer(try #require(approver.pending.first?.id), .allowOnce, by: .notch)
+        _ = try await late.value
+        #expect(try await tasks.task(done.id)?.status == .completed)
+    }
+
     @Test func finishLinksTheResultToTheDecisionAndKeepsTheUndoId() async throws {
         let audit = AuditStore(database: try .inMemory())
         let approver = Approver(settings: try settings(), presenter: AnsweringPresenter(.allowOnce), audit: audit)

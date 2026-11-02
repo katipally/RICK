@@ -164,3 +164,15 @@ private func draft(_ name: String = "Morning", schedule: RoutineSchedule = .dail
     let tables = try database.reader.read { try String.fetchAll($0, sql: "SELECT name FROM sqlite_master WHERE type = 'table'") }
     #expect(Set(["routines", "routine_runs", "waits", "tasks", "task_events", "audit"]).isSubset(of: Set(tables)))
 }
+
+@Test func aCalendarLookAheadTakesOneHourToTwoWeeksAndSourceChecksStartWithoutAFingerprint() async throws {
+    let store = RoutineStore(database: try .inMemory())
+    for bad in [0, -1, RoutineCheck.maxLookAhead + 1] {
+        await #expect(throws: RoutineError.self) { _ = try await store.add(draft(check: .calendarChanged(hours: bad)), now: noon, system: utc) }
+    }
+    let agenda = try await store.add(draft(check: .calendarChanged(hours: RoutineCheck.maxLookAhead)), now: noon, system: utc)
+    let tasks = try await store.add(draft(check: .taskFinished), now: noon, system: utc)
+    #expect(try await store.routine(agenda.id)?.check == .calendarChanged(hours: 336) && tasks.check == .taskFinished)
+    let states = [try await store.checkState(agenda.id), try await store.checkState(tasks.id)]
+    #expect(states.allSatisfy { $0 == nil }, "a source is read at the first tick, which becomes the baseline")
+}

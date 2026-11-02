@@ -6,7 +6,7 @@ import RStore
 /// A command line split into words and flags. Only the flags below exist, and there is no flag that skips one of Rick's approvals.
 struct Args {
     static let switches: Set<String> = ["json", "stream-json", "no-wait", "unattended", "last", "allow", "deny", "follow", "help", "no-launch", "approve-only"]
-    static let valued: Set<String> = ["since", "limit", "budget", "model", "agent", "cwd", "every", "at", "days", "zone", "once", "missed", "watch", "for", "key", "key-id", "team-id", "bundle-id", "out", "protocol", "session"]
+    static let valued: Set<String> = ["since", "limit", "budget", "model", "agent", "cwd", "every", "at", "days", "zone", "once", "missed", "watch", "when", "ahead", "for", "key", "key-id", "team-id", "bundle-id", "out", "protocol", "session"]
 
     var words: [String] = []
     var flags: Set<String> = []
@@ -93,7 +93,7 @@ struct Args {
         return ((path.hasPrefix("/") ? path : FileManager.default.currentDirectoryPath + "/" + path) as NSString).standardizingPath
     }
 
-    /// The routine a `rick routines add` line describes. `NAME` and the prompt are words; the schedule is one of --every, --at (with --days) or --once.
+    /// The routine a `rick routines add` line describes. `NAME` and the prompt are words; the schedule is one of --every, --at (with --days) or --once, and --watch or --when adds a code check.
     func routine(name: String, prompt: String) throws -> RoutineDraft {
         let zone = values["zone"]
         if let zone, TimeZone(identifier: zone) == nil { throw Invalid(message: "--zone takes a name such as Europe/Berlin.") }
@@ -105,8 +105,23 @@ struct Args {
             guard let policy = MissedPolicy(rawValue: text) else { throw Invalid(message: "--missed takes run (once, on return) or skip.") }
             return policy
         }
-        let path = values["watch"].map { (($0 as NSString).expandingTildeInPath.hasPrefix("/") ? ($0 as NSString).expandingTildeInPath : FileManager.default.currentDirectoryPath + "/" + $0) as NSString }
-        return RoutineDraft(name: name, prompt: prompt, schedule: schedules[0], zone: zone, missed: missed ?? .run, check: path.map { .fileChanged(path: $0.standardizingPath) })
+        return RoutineDraft(name: name, prompt: prompt, schedule: schedules[0], zone: zone, missed: missed ?? .run, check: try check())
+    }
+
+    /// `--watch FILE`, or `--when calendar-changes [--ahead HOURS]` or `--when task-finished`: the code check that decides whether a routine runs the model.
+    private func check() throws -> RoutineCheck? {
+        guard values["watch"] == nil || values["when"] == nil else { throw Invalid(message: "Give one condition: --watch FILE or --when calendar-changes|task-finished.") }
+        guard values["ahead"] == nil || values["when"] == "calendar-changes" else { throw Invalid(message: "--ahead goes with --when calendar-changes.") }
+        if let file = values["watch"] {
+            let path = (file as NSString).expandingTildeInPath
+            return .fileChanged(path: ((path.hasPrefix("/") ? path : FileManager.default.currentDirectoryPath + "/" + path) as NSString).standardizingPath)
+        }
+        switch values["when"] {
+        case nil: return nil
+        case "calendar-changes": return .calendarChanged(hours: try number("ahead") ?? RoutineCheck.defaultLookAhead)
+        case "task-finished": return .taskFinished
+        default: throw Invalid(message: "--when takes calendar-changes or task-finished.")
+        }
     }
 
     /// A full ISO 8601 time, or a local `2026-12-24T09:00` in `zone`.

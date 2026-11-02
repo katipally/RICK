@@ -43,6 +43,8 @@ public actor UndoJournal {
     private let directory: URL
     private let maxEntries: Int
     private let maxBytes: Int
+    /// Ids sort by time, so two entries in one millisecond must still order the way they were recorded.
+    private var lastStamp = 0
     public nonisolated let maxFileBytes: Int
 
     public init(directory: URL, maxEntries: Int = 500, maxBytes: Int = 256 * 1024 * 1024, maxFileBytes: Int = defaultMaxFileBytes) {
@@ -52,7 +54,7 @@ public actor UndoJournal {
     /// Writes the entry, copying `backup` beside it first. Throws, leaving nothing behind, when the copy or the write fails (disk full included),
     /// and callers then skip the change. O(E) for eviction over E kept entries.
     public func record(tool: String, summary: String, _ recipe: UndoEntry.Recipe, backup: URL? = nil) throws -> UndoEntry {
-        let entry = UndoEntry(id: Self.newID(), at: .now, tool: tool, summary: String(summary.prefix(300)), recipe: recipe)
+        let entry = UndoEntry(id: newID(), at: .now, tool: tool, summary: String(summary.prefix(300)), recipe: recipe)
         try FileManager.default.createDirectory(at: directory, withIntermediateDirectories: true, attributes: [.posixPermissions: 0o700])
         do {
             if let backup {
@@ -135,9 +137,10 @@ public actor UndoJournal {
     private func blob(_ id: String) -> URL { directory.appendingPathComponent(id + ".bin") }
     private func write(_ entry: UndoEntry) throws { try Self.encoder.encode(entry).write(to: json(entry.id), options: .atomic) }
 
-    /// Time-ordered and short enough to type: base 36 milliseconds, then two random characters for ties.
-    private static func newID() -> String {
-        let time = String(Int(Date.now.timeIntervalSince1970 * 1000), radix: 36)
+    /// Time-ordered and short enough to type: base 36 milliseconds, then two random characters for ties across processes.
+    private func newID() -> String {
+        lastStamp = max(Int(Date.now.timeIntervalSince1970 * 1000), lastStamp + 1)
+        let time = String(lastStamp, radix: 36)
         return "u_" + String(repeating: "0", count: max(9 - time.count, 0)) + time + String(Int.random(in: 36..<1296), radix: 36)
     }
 

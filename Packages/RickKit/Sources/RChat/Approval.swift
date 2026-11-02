@@ -123,7 +123,7 @@ public final class Approver {
         let answered: (ApprovalDecision, Surface) = await withTaskCancellationHandler {
             await withCheckedContinuation { (continuation: CheckedContinuation<(ApprovalDecision, Surface), Never>) in
                 // The approval is answerable before anyone is told of it, so an answer that follows the event at once cannot arrive too early.
-                announced = Task { await emit(request, requested) }
+                announced = Task { await emit(request, requested, status: .needsApproval) }
                 guard !Task.isCancelled else { continuation.resume(returning: (.deny, .policy)); return }
                 let shown = Task { [presenter] in
                     let answer = await presenter.present(request)
@@ -142,7 +142,7 @@ public final class Approver {
         await announced?.value
         clock?.resume()
         let (decision, surface) = answered
-        await emit(request, .approvalResolved(id: id, decision: decision, by: surface))
+        await emit(request, .approvalResolved(id: id, decision: decision, by: surface), status: waiting.values.contains { $0.request.taskID == request.taskID } ? nil : .running)
         try Task.checkCancellation()
         guard decision != .deny else {
             await log(request, surface == .timeout ? .timedOut : .denied, by: surface)
@@ -203,7 +203,7 @@ public final class Approver {
         guard request.risk.isOutward, let id = request.taskID, let tasks else { return }
         do {
             _ = try await tasks.update(id) { record in
-                if record.status == .running, record.outwardAt == nil { record.outwardAt = .now }
+                if record.status.isWorking, record.outwardAt == nil { record.outwardAt = .now }
                 return []
             }
         } catch {
@@ -212,8 +212,15 @@ public final class Approver {
         }
     }
 
-    private func emit(_ request: ApprovalRequest, _ event: RickEvent) async {
+    /// `status` moves a task that is working to `needsApproval` while an approval is open, and back to `running` when none is left.
+    private func emit(_ request: ApprovalRequest, _ event: RickEvent, status: TaskStatus? = nil) async {
         guard let id = request.taskID, let tasks else { return }
-        do { _ = try await tasks.update(id) { _ in [event] } } catch { RickLog.error("Could not publish an approval event: \(error.localizedDescription)") }
+        do {
+            _ = try await tasks.update(id) { record in
+                guard let status, record.status.isWorking, record.status != status else { return [event] }
+                record.status = status; record.updatedAt = .now
+                return [event, .taskStatus(status: status, reason: "approval")]
+            }
+        } catch { RickLog.error("Could not publish an approval event: \(error.localizedDescription)") }
     }
 }

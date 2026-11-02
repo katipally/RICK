@@ -4,6 +4,9 @@ public typealias TaskID = String
 
 public enum TaskStatus: String, Codable, Sendable, CaseIterable {
     case queued, running, waiting, needsApproval, needsInput, paused, completed, failed, cancelled
+
+    /// A turn is in flight: running, or running and held at an approval.
+    public var isWorking: Bool { self == .running || self == .needsApproval }
 }
 
 /// Why a task stopped or paused. `status` is the coarse state every surface shows; this is the reason inside it.
@@ -45,6 +48,8 @@ public enum RickEvent: Codable, Sendable, Equatable {
     case approvalRequested(id: String, tool: String, action: String, summary: String, risk: Risk, expiresAt: Date)
     case approvalResolved(id: String, decision: ApprovalDecision, by: Surface)
     case notice(text: String)
+    /// Which model wrote the reply, as a message row records it. A fallback sends it again with the new one.
+    case answered(model: String, provider: String)
     /// A card for the chat. The tree was checked against the limits when it decoded; `fallback` is the text that stands in for it.
     case widget(id: String, tree: WidgetTree, fallback: String)
     case widgetUpdate(id: String, patch: WidgetPatch, fallback: String)

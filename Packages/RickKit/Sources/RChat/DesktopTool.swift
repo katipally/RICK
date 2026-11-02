@@ -159,11 +159,9 @@ public final class DesktopSession {
     private var sentInputs: [(args: DesktopArguments, label: String)] = []
 
     public convenience init(consent: AppConsent, budget: ComputerBudget = ComputerBudget(), trace: ToolTrace = ToolTrace(), contextSize: Int,
-                            stop: @escaping @MainActor @Sendable () -> Void) {
-        let driver: any DesktopDriving
-        if let package = CUADriverPackage.bundled() { driver = CUADesktopDriver(client: EmbeddedCUADriver(package: package), overlay: DesktopOverlay(stop: stop)) }
-        else { driver = MacDesktopDriver(stop: stop) }
-        self.init(driver: driver, consent: consent, budget: budget, trace: trace,
+                            stop: @escaping @MainActor @Sendable () -> Void) throws {
+        guard let package = CUADriverPackage.bundled() else { throw LadderRefusal(operation: "desktop", attempts: [], mayHaveSent: false) }
+        self.init(driver: CUADesktopDriver(client: EmbeddedCUADriver(package: package), overlay: DesktopOverlay(stop: stop)), consent: consent, budget: budget, trace: trace,
                   maxPixels: ImageBudget.maxPixels(contextSize: contextSize))
     }
 

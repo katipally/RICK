@@ -207,3 +207,13 @@ private func recorded(_ events: [RickEvent], end: ReplyEnd? = .complete, store: 
     guard case .widget(let card)? = live.parts.first(where: { if case .widget = $0 { true } else { false } }) else { Issue.record("no card"); return }
     #expect(card.fallback == "Today: Moved" && card.tree.nodes.last?.text == "Moved")
 }
+
+@Test func aTurnHeldAtAnApprovalStillTakesItsTextAndItsEnd() async throws {
+    let store = TaskStore(database: try .inMemory())
+    let recorder = try #require(await TurnRecorder.begin(goal: "Check", store: store, interval: .seconds(3600), flushBytes: 1))
+    _ = try await store.update(recorder.taskID) { $0.status = .needsApproval; return [.taskStatus(status: .needsApproval, reason: "approval")] }
+    await recorder.record(.textSnapshot(text: "Waiting on you."))
+    #expect(fold(try await stored(store, recorder.taskID)).text == "Waiting on you.")
+    await recorder.finish(.stopped)
+    #expect(try await store.task(recorder.taskID)?.status == .cancelled)
+}

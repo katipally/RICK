@@ -344,15 +344,16 @@ public actor SessionManager {
         public let status: MessageRecord.Status
         public let createdAt: Date
         public let kind: String
+        public let provider: String?
 
         public var reply: Reply {
             let failure = content.compactMap { if case .failure(let message) = $0 { message } else { nil } }.first
             if status == .error, failure == nil {
                 // Failed replies saved before failures became a block hold the message as their text.
                 let message = Reply(blocks: content, end: nil).text
-                return Reply(blocks: [], end: .failed(message.isEmpty ? "The previous reply failed. Try again or start a new conversation." : message))
+                return Reply(blocks: [], end: .failed(message.isEmpty ? "The previous reply failed. Try again or start a new conversation." : message), provider: provider)
             }
-            return Reply(blocks: content, end: ReplyEnd(status: status, failure: failure))
+            return Reply(blocks: content, end: ReplyEnd(status: status, failure: failure), provider: provider)
         }
 
         public var transcriptMessage: NeutralMessage? { RStore.transcriptMessage(role: role, content: content, status: status) }
@@ -496,7 +497,8 @@ public actor SessionManager {
             content: decodeContent(r.contentJson),
             status: MessageRecord.Status(rawValue: r.status) ?? .complete,
             createdAt: r.createdAt,
-            kind: r.kind
+            kind: r.kind,
+            provider: r.provider
         )
     }
 

@@ -394,11 +394,14 @@ private struct CloudSettingsView: View {
                 Text("Apple Private Cloud Compute").tag("pcc")
                 ForEach(CloudProvider.allCases) { Text($0.company).tag($0.rawValue) }
             }
-            Text("Automatic answers on this Mac and uses a cloud model only when a request is too large for it or has images it cannot read. A chosen provider falls back to Apple’s cloud, then this Mac, and Rick says so when it does.")
+            Text("Automatic answers on this Mac and uses a cloud model only when a request is too large for it or has images it cannot read. A chosen provider falls back to Apple’s cloud if you allow it below, then this Mac, and Rick says so when it does.")
                 .font(.rickFootnote).foregroundStyle(Color.rickTextTertiary)
             VStack(alignment: .leading, spacing: RickSpacing.xs) {
                 Text("Apple Private Cloud Compute").font(.rickCaption.weight(.semibold))
                 Text(ModelRouter.pccNote).font(.rickFootnote).foregroundStyle(Color.rickTextSecondary).fixedSize(horizontal: false, vertical: true)
+                Toggle("Let Rick use Private Cloud", isOn: Binding(get: { core.allowsPrivateCloud }, set: { value in perform { try core.setPrivateCloud(allowed: value) } })).font(.rickCaption)
+                Text("Off by default. When on, a request that is too large for this Mac, or a chosen provider that fails, can go to Apple’s Private Cloud Compute, which runs on Apple’s own servers. Nothing goes there while this is off, unless you pick it above.")
+                    .font(.rickFootnote).foregroundStyle(Color.rickTextTertiary).fixedSize(horizontal: false, vertical: true)
             }.rickCard(padding: RickSpacing.sm, radius: RickRadius.inset)
             ForEach(CloudProvider.allCases) { provider in card(provider) }
             if let message = error { Text(message).font(.rickCaption).foregroundStyle(Color.rickError).textSelection(.enabled) }

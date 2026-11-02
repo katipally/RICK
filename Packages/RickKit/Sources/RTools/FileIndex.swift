@@ -1,3 +1,4 @@
+import CoreServices
 import Foundation
 import GRDB
 import Synchronization
@@ -28,7 +29,9 @@ public actor FileIndex {
     let gate: IndexGate
     let maxEntries: Int
     private let currentRoots: @Sendable () -> [String]
-    private var dirty: [String] = []
+    private var dirty: Set<String> = []
+    private var latestEvent: UInt64 = 0
+    private var savedEvent: UInt64 = 0
     private var rescans: [String] = []
     private var tasks: [Task<Void, Never>] = []
     private var stream: FileEventStream?
@@ -57,6 +60,12 @@ public actor FileIndex {
                 self?.box.withLock { $0.status.vectors = count; $0.status.isEmbedding = embedding }
             }
         }
+    }
+
+    /// Embedding waits while `isActive` says a chat turn is running, and resumes when `waitForEnd` returns.
+    public nonisolated func pauseEmbeddingDuringTurns(isActive: @escaping @Sendable () -> Bool, waitForEnd: @escaping @Sendable () async -> Void) {
+        guard let semantic else { return }
+        Task { await semantic.pauseDuringTurns(isActive: isActive, waitForEnd: waitForEnd) }
     }
 
     /// Next to the text index, so a bad vector file is dropped and refilled while the text index stays.
@@ -98,6 +107,7 @@ public actor FileIndex {
             try pool.write { db in
                 let version = try Int.fetchOne(db, sql: "PRAGMA user_version") ?? 0
                 if version == 0 { try createSchema(db) } else if version != schemaVersion { throw DatabaseError(message: "index schema \(version)") }
+                try db.execute(sql: SemanticIndex.tracking)
             }
             let (count, ready) = try pool.read { db in
                 (try Int.fetchOne(db, sql: "SELECT count(*) FROM entry") ?? 0, try String.fetchOne(db, sql: "SELECT value FROM meta WHERE key = 'ready'") == "1")
@@ -149,6 +159,7 @@ public actor FileIndex {
         box.withLock { $0.pool = fresh; $0.status = status }
         dirty = []
         rescans = []
+        (latestEvent, savedEvent) = (0, 0)
         await start()
     }
 
@@ -159,8 +170,12 @@ public actor FileIndex {
         guard tasks.isEmpty else { return }
         wake = AsyncStream<Void>.makeStream(bufferingPolicy: .bufferingNewest(1))
         entryCount = status.entries
+        let resume = savedResume()
+        // The sampled id is where this run's events begin; the crawl below covers everything older.
+        latestEvent = resume ?? UInt64(FSEventsGetCurrentEventId())
+        savedEvent = resume ?? 0
         refreshWatching()
-        rescans = roots
+        rescans = resume == nil ? roots : []
         wake.continuation.yield()
         let signals = wake.stream
         tasks = [Task(priority: .utility) { [weak self] in
@@ -197,7 +212,7 @@ public actor FileIndex {
 
     private func refreshWatching() {
         stopWatching()
-        stream = FileEventStream(paths: roots) { [weak self] events in
+        stream = FileEventStream(paths: roots, since: latestEvent == 0 ? nil : latestEvent) { [weak self] events in
             Task { await self?.receive(events) }
         }
     }
@@ -210,10 +225,13 @@ public actor FileIndex {
     /// Events under hidden, Library and junk folders are dropped here, so churn there never wakes the index.
     func receive(_ events: [FileEventStream.Event]) {
         for event in events {
-            if event.rescan {
+            latestEvent = max(latestEvent, event.id)
+            if event.everything {
+                rescans += roots
+            } else if event.rescan {
                 if roots.contains(where: { event.path.hasPrefix($0 + "/") || event.path == $0 }) { rescans.append(event.path) } else { rescans += roots }
             } else if isIndexable(event.path) {
-                dirty.append(event.path)
+                dirty.insert(event.path)
             }
         }
         wake.continuation.yield()
@@ -240,15 +258,38 @@ public actor FileIndex {
                 await gate.clear()
                 await applyDirty()
             } else {
+                saveResume()
                 return
             }
         }
     }
 
+    /// The event id to replay from, or nil to crawl: nothing saved, a first crawl that never finished, other roots or volume, or too old.
+    func savedResume() -> UInt64? {
+        guard status.isReady, let json = try? pool.read({ try String.fetchOne($0, sql: "SELECT value FROM meta WHERE key = 'resume'") }),
+              let saved = try? JSONDecoder().decode(EventResume.self, from: Data(json.utf8)),
+              saved.isUsable(key: EventResume.key(roots: roots), now: .now) else { return nil }
+        return saved.id
+    }
+
+    /// Called once every event seen so far has been applied, so the saved id never runs ahead of the rows.
+    private func saveResume() {
+        guard latestEvent != savedEvent else { return }
+        let saved = EventResume.key(roots: roots).map { EventResume(id: latestEvent, key: $0, at: Date.now.timeIntervalSince1970) }
+        run { db in
+            if let saved, let json = try? JSONEncoder().encode(saved) {
+                try db.execute(sql: "INSERT OR REPLACE INTO meta VALUES ('resume', ?)", arguments: [String(decoding: json, as: UTF8.self)])
+            } else {
+                try db.execute(sql: "DELETE FROM meta WHERE key = 'resume'")
+            }
+        }
+        savedEvent = latestEvent
+    }
+
     /// Reads `paths` as they are on disk now, so events never carry facts: a path that is gone is removed, one that is there is brought up to date.
     func applyDirty() async {
-        let batch = Array(Set(dirty.prefix(500)))
-        dirty.removeFirst(min(500, dirty.count))
+        let batch = Array(dirty.prefix(500))
+        dirty.subtract(batch)
         var pending = Pending()
         var newFolders: [String] = []
         run { db in

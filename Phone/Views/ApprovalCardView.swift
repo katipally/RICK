@@ -6,10 +6,12 @@ struct ApprovalCardView: View {
     let card: ApprovalCard
     let model: PhoneModel
     @State private var answering = false
+    @State private var armed: Bool
     @State private var voice: VoiceApproval
 
     init(card: ApprovalCard, model: PhoneModel) {
         self.card = card; self.model = model
+        _armed = State(initialValue: !card.risk.isHighStakes)
         _voice = State(initialValue: VoiceApproval(card: card, dictation: Dictation()))
     }
 
@@ -34,6 +36,7 @@ struct ApprovalCardView: View {
             .background(.regularMaterial, in: .rect(cornerRadius: 16, style: .continuous))
             .accessibilityElement(children: .contain)
         }
+        .task { if !armed { try? await Task.sleep(for: Risk.armingDelay); armed = true } }
     }
 
     /// Rick reads the action back, then the person holds the mic and says confirm or deny. Anything unclear is a deny, and the buttons above always work.
@@ -73,7 +76,7 @@ struct ApprovalCardView: View {
     private func buttons(open: Bool) -> some View {
         Button("Deny", role: .destructive) { answer(false) }.buttonStyle(.bordered).frame(maxWidth: .infinity).disabled(answering)
         Button("Allow") { answer(true) }.buttonStyle(.borderedProminent).frame(maxWidth: .infinity)
-            .disabled(!open || answering)
+            .disabled(!open || !armed || answering)
     }
 
     private func answer(_ allow: Bool) {

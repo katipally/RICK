@@ -50,9 +50,10 @@ struct StablePromptPrefixTests {
         #expect(commonPrefix(early, late) >= boundary)
         #expect(Double(boundary) / Double(early.count) > 0.8)
 
-        // The next turn re-renders the answer and adds a turn; it must still start with this turn's cached prefix.
-        let next = try render(tokenizer, history + [("assistant", "Blueberry."), ("user", "Spell it.\nNow: 10:05 Europe/Berlin.")], system: system)
+        // The next turn re-renders the answer and adds a turn. The earlier message keeps its context line, so the whole of this turn's prompt is replayed unchanged.
+        let next = try render(tokenizer, Array(history.dropLast()) + [("user", history.last!.1 + "\nNow: 10:01 Europe/Berlin.\nApp used before Rick: Safari."), ("assistant", "Blueberry."), ("user", "Spell it.\nNow: 10:05 Europe/Berlin.")], system: system)
         #expect(next.starts(with: early[..<boundary]))
+        #expect(commonPrefix(next, early) > boundary + 8, "The cached prefix now runs through the previous message and its context, not only to the start of it")
     }
 
     @Test func aClockInTheSystemPromptBreaksThePrefixBeforeTheToolSchemas() async throws {

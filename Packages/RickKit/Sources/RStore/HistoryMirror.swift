@@ -24,7 +24,7 @@ public actor HistoryMirror {
     private(set) var writes = 0
 
     /// `interval` is the least time between two partial-save writes of one chat.
-    public init(database: RickDatabase, home: RickHome, interval: Duration = .seconds(2), timeZone: TimeZone = .current) {
+    public init(database: RickDatabase, home: RickHome, interval: Duration = .seconds(10), timeZone: TimeZone = .current) {
         self.database = database
         self.home = home
         self.interval = interval

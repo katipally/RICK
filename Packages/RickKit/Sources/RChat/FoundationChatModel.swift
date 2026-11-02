@@ -68,6 +68,11 @@ public struct LocalBackend: Sendable {
     }
 }
 
+private extension LocalBackend {
+    /// Apple's key-value cache lives in the session. Other models take the whole transcript with every request and keep their own cache.
+    var keeper: SessionKeeper? { model is SystemLanguageModel ? .shared : nil }
+}
+
 public enum AppleSystemModel {
     public static let identifier = "apple.system.on-device"
     public static var status: LocalModelStatus {
@@ -112,10 +117,11 @@ public struct FoundationChatModel: ChatModel {
                     guard backend.contextSize > 128 else {
                         throw ChatError.unavailable("The local model couldn’t report its context size. Check Apple Intelligence in System Settings and try again.")
                     }
-                    let prepared = try LocalTranscript.prepare(request)
                     let replyBudget = Self.replyBudget(requested: request.maxTokens, contextSize: backend.contextSize, reasoning: backend.reasons)
+                    let limit = backend.contextSize - replyBudget - 64
+                    let prepared = try LocalTranscript.prepare(request, limit: limit)
                     let backend = backend, tools = tools
-                    let compactor = ContextCompactor(limit: backend.contextSize - replyBudget - 64, count: { entries in
+                    let compactor = ContextCompactor(limit: limit, count: { entries in
                         do { return try await backend.tokenCount(entries, tools) }
                         catch is CancellationError { throw CancellationError() }
                         catch {
@@ -124,8 +130,10 @@ public struct FoundationChatModel: ChatModel {
                             guard hasImages else { throw error }
                             return 0
                         }
-                    }, summarize: { try await Self.summary(of: $0, using: backend.model) })
-                    let loop = TurnLoop(model: backend.model, tools: tools, options: backend.options(maximumResponseTokens: replyBudget), reasons: backend.reasons, budget: { var budget = request.budget ?? TurnBudget(); budget.modelStall = backend.modelStall; return budget }(), context: compactor, steer: steer) { event in
+                    }, summarize: { try await Self.summary(of: $0, using: backend.model) }, memory: request.folds, summarizedTurns: prepared.foldedTurns)
+                    var options = backend.options(maximumResponseTokens: replyBudget)
+                    if !request.toolsAllowed { options.toolCallingMode = .disallowed }
+                    let loop = TurnLoop(model: backend.model, tools: tools, options: options, reasons: backend.reasons, budget: { var budget = request.budget ?? TurnBudget(); budget.modelStall = backend.modelStall; return budget }(), context: compactor, steer: steer, sessions: backend.keeper ?? SessionKeeper()) { event in
                         continuation.yield(event)
                     }
                     stage = "generate a response"
@@ -144,6 +152,21 @@ public struct FoundationChatModel: ChatModel {
     }
 
     public func finished() async { await generation.withLock { $0 }?.value }
+
+    /// Warms the session the next turn on `backend` will take, built from the instructions and tools that turn will have.
+    /// Call it a second or two ahead. Best effort: it does nothing for a model that keeps no session, or while a turn runs.
+    public static func prewarm(backend: LocalBackend, system: String, tools: [any Tool]) {
+        backend.keeper?.prewarm(model: backend.model, system: system, tools: tools)
+    }
+
+    /// How long the session parked for the next turn is kept. Its idle clock starts when it is parked.
+    public static func keepParkedSession(for idle: Duration) { SessionKeeper.shared.keepParked(for: idle) }
+
+    /// Lets the parked session go, which frees the conversation it holds, images included. A running turn is not affected.
+    public static func dropParkedSession() { SessionKeeper.shared.dropParked() }
+
+    /// True while a turn is running on any model, when warming a session would only compete with it.
+    public static var isRunning: Bool { SessionKeeper.shared.isRunning }
 
     /// The model rewrites a digest of the folded conversation; a failure here leaves the digest itself as the summary.
     private static func summary(of digest: String, using model: some LanguageModel) async throws -> String {
@@ -204,8 +227,11 @@ struct LocalTranscript {
     let history: [Transcript.Entry]
     let prompt: Prompt
     let promptEntry: Transcript.Entry
+    /// How many of the conversation's first turns `history` replaces with the summary an earlier turn wrote.
+    var foldedTurns = 0
 
-    static func prepare(_ request: ModelRequest) throws -> LocalTranscript {
+    /// `limit` is the context this turn may fill: an earlier fold is reused unless that fold was written for a smaller one.
+    static func prepare(_ request: ModelRequest, limit: Int = .max) throws -> LocalTranscript {
         guard let latest = request.messages.last, latest.role == .user else {
             throw ChatError.invalidRequest("A local chat request must end with your message.")
         }
@@ -217,18 +243,28 @@ struct LocalTranscript {
             let segments = try segments(for: message.content)
             guard !segments.isEmpty else { continue }
             switch message.role {
-            case .user: history.append(.prompt(.init(segments: segments)))
+            case .user: history.append(.prompt(.init(segments: segments + (message.context.map { [contextSegment($0)] } ?? []))))
             case .assistant: history += try assistantEntries(message.content)
             case .system, .tool: continue
             }
         }
         var latestSegments = try segments(for: latest.content)
-        if !request.turnContext.isEmpty {
-            latestSegments.append(.text(.init(content: "[Context from Rick for this message, not written by the user]\n" + request.turnContext)))
-        }
+        if !request.turnContext.isEmpty { latestSegments.append(contextSegment(request.turnContext)) }
         let prompt = try prompt(forSegments: latestSegments)
         let promptEntry = Transcript.Entry.prompt(.init(segments: latestSegments))
-        return LocalTranscript(instructions: instructions, history: history, prompt: prompt, promptEntry: promptEntry)
+        var folded = 0
+        if let fold = request.folds?.current, limit <= fold.limit {
+            let starts = history.indices.filter { if case .prompt = history[$0] { true } else { false } }
+            if starts.count >= fold.turns {
+                history = ContextCompactor.summary(fold.summary) + history[(fold.turns < starts.count ? starts[fold.turns] : history.count)...]
+                folded = fold.turns
+            }
+        }
+        return LocalTranscript(instructions: instructions, history: history, prompt: prompt, promptEntry: promptEntry, foldedTurns: folded)
+    }
+
+    private static func contextSegment(_ context: String) -> Transcript.Segment {
+        .text(.init(content: "[Context from Rick for this message, not written by the user]\n" + context))
     }
 
     /// An earlier reply as entries, tool steps in place. A stored step keeps only its one-line argument and result,

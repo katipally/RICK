@@ -14,25 +14,37 @@ public final class LinkHost: Sendable {
     private let secrets: any LinkSecrets
     private let backend: any EngineBackend
     private let following = OSAllocatedUnfairLock<Task<Void, Never>?>(initialState: nil)
+    private let relay: (any RelayChannel)?
+    /// Answers phones that are away from the Mac's network. Nil unless this build carries the iCloud container, so a build without it never touches CloudKit.
+    let responder: RelayResponder?
 
-    /// `advertise` off keeps the listener off Bonjour, for tests. Without a keychain the link stays off and `doctor` says why.
-    public init(home: RickHome, backend: any EngineBackend, secrets: any LinkSecrets = KeychainSecrets(), macName: String = Host.current().localizedName ?? "Mac", advertise: Bool = true, mentions: @escaping @Sendable (String) async -> [LinkMention] = { _ in [] }, screen: (any ScreenSource)? = nil, now: @escaping @Sendable () -> Date = Date.init) {
+    /// `advertise` off keeps the listener off Bonjour, for tests. Without a keychain the link stays off and `doctor` says why. Phones away from the network need iCloud,
+    /// which is used only when this build is signed for it.
+    public convenience init(home: RickHome, backend: any EngineBackend, secrets: any LinkSecrets = KeychainSecrets(), macName: String = Host.current().localizedName ?? "Mac", advertise: Bool = true, mentions: @escaping @Sendable (String) async -> [LinkMention] = { _ in [] }, screen: (any ScreenSource)? = nil, now: @escaping @Sendable () -> Date = Date.init) {
+        self.init(home: home, backend: backend, secrets: secrets, macName: macName, advertise: advertise, mentions: mentions, screen: screen, now: now, relay: Cloud.relay(), seams: PunchSeams())
+    }
+
+    init(home: RickHome, backend: any EngineBackend, secrets: any LinkSecrets, macName: String, advertise: Bool, mentions: @escaping @Sendable (String) async -> [LinkMention], screen: (any ScreenSource)?, now: @escaping @Sendable () -> Date, relay: (any RelayChannel)?, seams: PunchSeams) {
         let store = LinkStore(directory: home.root.appendingPathComponent("link", isDirectory: true))
-        self.store = store; self.secrets = secrets; self.backend = backend
-        server = secrets.macIdentity().map { LinkServer(backend: backend, store: store, identity: $0, macName: macName, advertise: advertise, mentions: mentions, screen: screen, now: now) }
+        self.store = store; self.secrets = secrets; self.backend = backend; self.relay = relay
+        let server = secrets.macIdentity().map { LinkServer(backend: backend, store: store, identity: $0, macName: macName, advertise: advertise, mentions: mentions, screen: screen, now: now) }
+        self.server = server
         pusher = LinkPusher(store: store, secrets: secrets)
+        responder = relay.flatMap { relay in server.map { server in RelayResponder(relay: relay, store: store, seams: seams) { server.adopt($0, release: $1) } } }
     }
 
     /// Listens for phones and starts alerting. Returns the port. Throws when the keychain refused the Mac's key or the port could not be bound.
     public func start(port: UInt16 = 0) async throws -> UInt16 {
         guard let server else { throw EngineError(.unavailable, "The Mac's link key could not be saved in the Keychain, so the phone link is off.") }
         let bound = try await server.start(port: port)
+        await responder?.start()
         following.withLock { $0 = $0 ?? Task { [pusher, backend] in await Self.follow(backend, pusher) } }
         return bound
     }
 
     public func stop() {
         following.withLock { $0?.cancel(); $0 = nil }
+        if let responder { Task { await responder.stop() } }
         server?.stop()
     }
 
@@ -66,7 +78,7 @@ public final class LinkHost: Sendable {
         case .failed(let why): link = DoctorCheck("phone link", .fail, why)
         case .starting, .off: link = DoctorCheck("phone link", .warn, "not listening")
         }
-        return [link, DoctorCheck("phone alerts", alerts.ok ? .ok : .warn, alerts.text), DoctorCheck("phone away from home", .warn, Cloud.doctor)]
+        return [link, DoctorCheck("phone alerts", alerts.ok ? .ok : .warn, alerts.text), await Cloud.doctor(relay)]
     }
 
     private static func follow(_ backend: any EngineBackend, _ pusher: LinkPusher) async {

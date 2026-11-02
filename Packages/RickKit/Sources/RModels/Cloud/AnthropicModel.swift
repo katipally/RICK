@@ -52,7 +52,7 @@ struct AnthropicModel: LanguageModel {
                 case "message_start":
                     let used = (event["message"] as? [String: Any])?["usage"] as? [String: Any]
                     let cached = used?["cache_read_input_tokens"] as? Int ?? 0
-                    input = .init(totalTokenCount: (used?["input_tokens"] as? Int ?? 0) + cached, cachedTokenCount: cached)
+                    input = .init(totalTokenCount: (used?["input_tokens"] as? Int ?? 0) + cached + (used?["cache_creation_input_tokens"] as? Int ?? 0), cachedTokenCount: cached)
                     await channel.send(.response(action: usage()))
                 case "content_block_start":
                     let block = event["content_block"] as? [String: Any] ?? [:]
@@ -93,6 +93,10 @@ struct AnthropicModel: LanguageModel {
             }
         }
 
+        /// Three of the four allowed cache breakpoints: the last tool (tools cache as one prefix), the system prompt, and the end of the
+        /// conversation, which each round moves forward and the next round reads back. Prompts under the model's minimum are simply not cached.
+        private static let breakpoint: [String: String] = ["type": "ephemeral"]
+
         /// The Messages request for one model round. Only the latest tool-using turn replays its thinking, which the API requires there
         /// and ignores elsewhere, so a compacted history never carries a block the provider has not seen in that position.
         static func body(_ request: LanguageModelExecutorGenerationRequest, model: String, dropMismatched: Bool = false) -> [String: Any] {
@@ -124,6 +128,9 @@ struct AnthropicModel: LanguageModel {
                 }
             }
             if messages.first?.role == "assistant" { messages.insert(("user", [["type": "text", "text": "(The conversation so far was shortened.)"]]), at: 0) }
+            if let end = messages.indices.last, let block = messages[end].content.lastIndex(where: { $0["type"] as? String != "thinking" }) {
+                messages[end].content[block]["cache_control"] = breakpoint
+            }
             var thinking: [String: Any] = ["type": "adaptive", "display": "summarized"]
             if dropMismatched { thinking["block_binding"] = ["prefix_mismatch_behavior": "drop_block"] }
             var body: [String: Any] = [
@@ -132,9 +139,11 @@ struct AnthropicModel: LanguageModel {
                 "messages": messages.map { ["role": $0.role, "content": $0.content] },
                 "thinking": thinking,
             ]
-            if !system.isEmpty { body["system"] = system.joined(separator: "\n\n") }
+            if !system.isEmpty { body["system"] = [["type": "text", "text": system.joined(separator: "\n\n"), "cache_control": breakpoint]] }
             if !request.enabledToolDefinitions.isEmpty {
-                body["tools"] = request.enabledToolDefinitions.map { ["name": $0.name, "description": $0.description, "input_schema": Wire.schema($0)] }
+                var tools: [[String: Any]] = request.enabledToolDefinitions.map { ["name": $0.name, "description": $0.description, "input_schema": Wire.schema($0)] }
+                tools[tools.count - 1]["cache_control"] = breakpoint
+                body["tools"] = tools
             }
             return body
         }

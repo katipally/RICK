@@ -178,3 +178,13 @@ private func segmentID(_ database: RickDatabase) async throws -> String {
     let after = try await row()
     #expect(after.model == "claude-fable-5-1" && after.provider == "anthropic" && after.status == MessageRecord.Status.complete.rawValue)
 }
+
+@Test func aStoredReplyCarriesTheProviderThatAnsweredIt() async throws {
+    let sessions = SessionManager(database: try RickDatabase.inMemory())
+    let segment = try await sessions.beginUserTurn().segmentID
+    let id = try await sessions.append(role: .assistant, content: [], status: .streaming, model: "gemma", provider: "mlx-local")
+    let old = try await sessions.append(role: .assistant, content: [], status: .complete)
+    let stored = await sessions.messages(inSegment: segment)
+    #expect(stored.first { $0.id == id }?.reply.ranOn == "On device")
+    #expect(stored.first { $0.id == old }?.reply.ranOn == nil, "a row saved before the provider was recorded shows nothing")
+}

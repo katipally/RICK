@@ -169,6 +169,86 @@ final class JobNotes: Sendable {
     await rig.stop()
 }
 
+/// A calendar the test edits by hand, and the access the person has given.
+private actor FakeCalendar: EventStoring {
+    var items: [EventItem] = []
+    private(set) var reads = 0
+    func set(_ items: [EventItem]) { self.items = items }
+    func events(from: Date, to: Date) async throws -> [EventItem] { reads += 1; return items.filter { $0.start < to && $0.end > from }.sorted { $0.start < $1.start } }
+    func event(id: String) async throws -> EventItem { fatalError() }
+    func addEvent(_ change: EventChange) async throws -> EventItem { fatalError() }
+    func editEvent(id: String, _ change: EventChange) async throws -> EventItem { fatalError() }
+    func removeEvent(id: String) async throws {}
+    func reminders(includeDone: Bool) async throws -> [ReminderItem] { [] }
+    func reminder(id: String) async throws -> ReminderItem { fatalError() }
+    func addReminder(_ change: ReminderChange) async throws -> ReminderItem { fatalError() }
+    func editReminder(id: String, _ change: ReminderChange) async throws -> ReminderItem { fatalError() }
+    func removeReminder(id: String) async throws {}
+}
+
+private func meeting(_ id: String, _ title: String, in hours: Double) -> EventItem {
+    EventItem(id: id, title: title, start: start.addingTimeInterval(hours * 3600), end: start.addingTimeInterval((hours + 1) * 3600))
+}
+
+@MainActor private func ticks(_ rig: Rig, _ time: TestTime, _ count: Int = 1) async {
+    for _ in 0..<count { time.advance(3601); await rig.engine.tick() }
+}
+
+@Test @MainActor func aCalendarCheckCostsNoModelCallUntilTheNextDayChangesAndStaysQuietWithoutAccess() async throws {
+    let time = TestTime(start), calendar = FakeCalendar(), access = OSAllocatedUnfairLock(initialState: Grant.denied)
+    let rig = try Rig(time: time) { $0.routineProbe = RoutineProbe(events: calendar, grant: { _ in access.withLock { $0 } }) }
+    _ = await rig.engine.makeScheduler()
+    let notes = JobNotes()
+    rig.script(routinePrefix) { job, _, c in notes.add(job); c.yield(.textSnapshot("Your day changed.")); c.yield(.stop(.endTurn)) }
+    await calendar.set([meeting("a", "Standup", in: 20)])
+    let routine = try await add(rig, daily(check: .calendarChanged(hours: 48), schedule: .every(seconds: 3600)))
+    await ticks(rig, time, 2)
+    var recorded = try await runs(rig, routine)
+    #expect(recorded.count == 2 && recorded.allSatisfy { $0.kind == .quiet && $0.note.contains("Calendar access is off") })
+    #expect(await calendar.reads == 0, "without access the calendar is never read, so no prompt can appear")
+    access.withLock { $0 = .granted }
+    await ticks(rig, time)
+    #expect(try await runs(rig, routine).first?.note == "Watching from now.", "the first reading is the baseline, not a change")
+    await ticks(rig, time, 2)
+    recorded = try await runs(rig, routine)
+    #expect(recorded.prefix(2).allSatisfy { $0.kind == .quiet && $0.note == RoutineRun.nothingChanged })
+    #expect(notes.all.isEmpty)
+    #expect(try await routineTasks(rig).isEmpty)
+    await calendar.set([meeting("a", "Standup moved", in: 30)])
+    await ticks(rig, time)
+    #expect(await waitUntil { (try? await routineTasks(rig).first?.status) == .completed })
+    #expect(notes.all.count == 1)
+    await ticks(rig, time)
+    #expect(try await runs(rig, routine).first?.kind == .quiet && notes.all.count == 1, "the new state is the baseline")
+    await rig.stop()
+}
+
+@Test @MainActor func aTaskFinishedCheckRunsTheModelOncePerFinishAndNeverOnItsOwnRuns() async throws {
+    let time = TestTime(start), rig = try Rig(time: time)
+    _ = await rig.engine.makeScheduler()
+    let notes = JobNotes()
+    rig.script(routinePrefix) { job, _, c in notes.add(job); c.yield(.textSnapshot("Something finished.")); c.yield(.stop(.endTurn)) }
+    let routine = try await add(rig, daily(check: .taskFinished, schedule: .every(seconds: 3600)))
+    @MainActor func finish(_ status: TaskStatus, at hours: Double) async throws {
+        let task = try await rig.store.create(TaskRecord(origin: "cli", goal: "g"), events: [.taskCreated(goal: "g", origin: "cli")])
+        _ = try await rig.store.update(task.id) { $0.status = status; $0.updatedAt = start.addingTimeInterval(hours * 3600); return [] }
+    }
+    try await finish(.completed, at: -5)
+    await ticks(rig, time, 3)
+    #expect(try await runs(rig, routine).allSatisfy { $0.kind == .quiet } && notes.all.isEmpty, "a task that finished before the first check is the baseline")
+    try await finish(.running, at: 1)
+    await ticks(rig, time)
+    #expect(notes.all.isEmpty, "a task that is still working is not a finish")
+    try await finish(.failed, at: 2)
+    await ticks(rig, time)
+    #expect(await waitUntil { (try? await routineTasks(rig).first?.status) == .completed })
+    #expect(notes.all.count == 1)
+    await ticks(rig, time, 2)
+    #expect(notes.all.count == 1, "the routine's own finished run does not start another")
+    #expect(try await rig.host.routines?.routine(routine.id)?.lastRun?.kind == .quiet)
+    await rig.stop()
+}
+
 @Test @MainActor func aClockSetBackNeverStartsAClaimedSlotAgain() async throws {
     let time = TestTime(start), rig = try await scheduled(time)
     rig.script(routinePrefix, say("Done."))
@@ -244,14 +324,16 @@ private struct Page: Fetching {
     func fetch(_ request: URLRequest, maxBytes: Int) async throws -> FetchedPage { FetchedPage(data: Data(body.withLock { $0 }.utf8)) }
 }
 
-@MainActor private func waitToolFor(_ store: WaitStore?, _ job: TurnJob, _ approver: Approver) -> WaitTool? {
-    store?.tool(system: ToolSystem(), approver: approver, trace: ToolTrace(), taskID: job.taskID, caller: "cli")
+@MainActor private func waitToolFor(_ store: WaitStore?, _ job: TurnJob, _ approver: Approver, now: @escaping @Sendable () -> Date) -> WaitTool? {
+    var system = ToolSystem()
+    system.now = now
+    return store?.tool(system: system, approver: approver, trace: ToolTrace(), taskID: job.taskID, caller: "cli")
 }
 
-private func waitFor(_ json: String, _ store: WaitStore?) -> Script {
+private func waitFor(_ json: String, _ store: WaitStore?, now: @escaping @Sendable () -> Date) -> Script {
     { job, approver, c in
         if job.prompt.contains("[The wait you set") { c.yield(.textSnapshot("Continued.")); c.yield(.stop(.endTurn)); return }
-        let tool = await MainActor.run { waitToolFor(store, job, approver) }
+        let tool = await MainActor.run { waitToolFor(store, job, approver, now: now) }
         let said = try await tool?.call(arguments: WaitArguments(GeneratedContent(json: json))) ?? ""
         c.yield(.textSnapshot("I will wait. " + (said.hasPrefix("Waiting") ? "" : said)))
         c.yield(.stop(.endTurn))
@@ -260,7 +342,7 @@ private func waitFor(_ json: String, _ store: WaitStore?) -> Script {
 
 @MainActor private func parkedRig(_ time: TestTime, json: String, probe: WaitProbe? = nil) async throws -> (Rig, TaskRecord) {
     let rig = try await scheduled(time, probe: probe)
-    rig.script("wait for it", waitFor(json, rig.host.waits))
+    rig.script("wait for it", waitFor(json, rig.host.waits, now: time.clock))
     guard case .task(let record) = try await rig.engine.perform(.run(goal: "wait for it", options: RunOptions(surface: "cli:test"))) else { throw EngineError(.internalError, "no task") }
     #expect(await waitUntil { (try? await rig.store.task(record.id)?.status) == .waiting })
     return (rig, record)
@@ -358,7 +440,7 @@ private func waitFor(_ json: String, _ store: WaitStore?) -> Script {
     let time = TestTime(start), rig = try await scheduled(time)
     let store = rig.host.waits
     rig.script("wait then fail") { job, approver, _ in
-        let tool = await MainActor.run { waitToolFor(store, job, approver) }
+        let tool = await MainActor.run { waitToolFor(store, job, approver, now: time.clock) }
         _ = try await tool?.call(arguments: WaitArguments(GeneratedContent(json: #"{"kind": "file_exists", "path": "/private/tmp/rick-never-x"}"#)))
         throw ChatError.invalidRequest("the model broke")
     }
