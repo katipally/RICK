@@ -11,7 +11,7 @@ public struct RickHome: Sendable, Equatable {
         if let override = environment["RICK_HOME"], !override.isEmpty {
             return RickHome(root: URL(fileURLWithPath: (override as NSString).expandingTildeInPath, isDirectory: true))
         }
-        return RickHome(root: FileManager.default.homeDirectoryForCurrentUser.appendingPathComponent(".rick", isDirectory: true))
+        return RickHome(root: URL.homeDirectory.appendingPathComponent(".rick", isDirectory: true))
     }
 
     /// Pre-`~/.rick` location, read only by the one-time migration.

@@ -22,8 +22,6 @@ public struct ApprovalRequest: Sendable, Equatable {
     }
 }
 
-public enum ApprovalDecision: String, Codable, Sendable, Equatable { case allowOnce, alwaysAllow, deny }
-
 /// Shows a request and returns the user's answer. The app supplies one; swap it to change how approvals look.
 public protocol ApprovalPresenter: Sendable {
     @MainActor func present(_ request: ApprovalRequest) async -> ApprovalDecision
