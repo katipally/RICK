@@ -86,6 +86,50 @@ private func drain(_ model: some ChatModel) async -> (events: [ModelStreamEvent]
     #expect(result.error == nil && local.log.count == 1)
 }
 
+private final class Landings: Sendable {
+    private let adapted = OSAllocatedUnfairLock(initialState: [Int]())
+    private let built = OSAllocatedUnfairLock(initialState: [Int]())
+    func adapt(_ window: Int) { adapted.withLock { $0.append(window) } }
+    func build(_ window: Int) { built.withLock { $0.append(window) } }
+    var adaptedWindows: [Int] { adapted.withLock { $0 } }
+    var builtWindows: [Int] { built.withLock { $0 } }
+}
+
+private func routeRecording(_ landings: Landings, key: String, session: URLSession, local: DeferredBackend) async throws -> (RoutedChatModel, Keychain) {
+    let keychain = Keychain(service: "com.rick.tests.\(UUID().uuidString)")
+    try keychain.save(key, for: "anthropic")
+    var router = ModelRouter(preference: .cloud(.anthropic), consent: ConsentLedger([.anthropic]), health: RouteHealth(), keychain: keychain, session: session)
+    router.online = { true }; router.pccReady = { false }
+    let plan = router.plan(.init(tokens: 200, images: false), localWindow: 8_192, localSeesImages: false)
+    let made = await RoutedChatModel.make(plan: plan, router: router, local: local, adapt: { window, request in
+        landings.adapt(window)
+        var shaped = request
+        shaped.system = "sized for \(window)"
+        return shaped
+    }, build: { backend in landings.build(backend.contextSize); return FoundationChatModel(backend: backend, tools: [], trace: ToolTrace()) })
+    return (made.model, keychain)
+}
+
+@Test func aFallbackIsShapedForTheWindowItLandsOnNotTheOneThatFailed() async throws {
+    let key = freshKey(), landings = Landings(), activations = Activations()
+    let session = StubCloud.session(key: key) { _, _ in claudeError(401, "authentication_error", "invalid x-api-key") }
+    let (model, keychain) = try await routeRecording(landings, key: key, session: session, local: activations.deferred(EchoModel()))
+    defer { try? keychain.delete("anthropic") }
+    let result = await drain(model)
+    #expect(result.error == nil)
+    #expect(landings.adaptedWindows == [ModelRouter.cloudContextTokens, 8_192])
+    #expect(landings.builtWindows == [ModelRouter.cloudContextTokens, 8_192])
+}
+
+@Test func aCloudAnswerIsShapedOnlyForTheCloudWindow() async throws {
+    let key = freshKey(), landings = Landings(), activations = Activations()
+    let session = StubCloud.session(key: key) { _, _ in StubCloud.Reply(chunks: claudeText("Cloud says hi.")) }
+    let (model, keychain) = try await routeRecording(landings, key: key, session: session, local: activations.deferred(EchoModel()))
+    defer { try? keychain.delete("anthropic") }
+    _ = await drain(model)
+    #expect(landings.adaptedWindows == [ModelRouter.cloudContextTokens] && landings.builtWindows == [ModelRouter.cloudContextTokens] && activations.value == 0)
+}
+
 // MARK: Thinking blocks bound to another conversation
 
 private let boundMessage = "messages.2.content.0: Invalid `signature` in `thinking` block. The block is bound to a different conversation. Remove the block, or set `thinking.block_binding.prefix_mismatch_behavior` to \"drop_block\"."

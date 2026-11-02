@@ -277,8 +277,10 @@ final class ChatStore {
                 let model: any ChatModel
                 if let resumeID { model = turn.modelForResumingTask(resumeID) }
                 else {
-                    let wrapped = RecoveringTools.wrap(kit.tools), queue = steer
-                    let routed = await core.routed(request, local: local.backend, localSeesImages: local.seesImages) { FoundationChatModel(backend: $0, tools: wrapped, trace: trace, steer: queue) }
+                    let fits = kit.fits, queue = steer
+                    let routed = await core.routed(request, local: local.backend, localSeesImages: local.seesImages, adapt: fits.adapt) {
+                        FoundationChatModel(backend: $0, tools: RecoveringTools.wrap(fits.fit(window: $0.contextSize).tools), trace: trace, steer: queue)
+                    }
                     model = routed.model
                     routedModel = routed.model
                     request = routed.request

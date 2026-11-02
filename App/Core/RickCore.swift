@@ -209,10 +209,11 @@ final class RickCore {
         await routed(request, local: DeferredBackend(local), localSeesImages: local.supportsImages, choice: choice, build: build)
     }
 
-    func routed(_ request: ModelRequest, local: DeferredBackend, localSeesImages: Bool, choice: ModelArgument? = nil, build: @escaping @Sendable (LocalBackend) -> any ChatModel) async -> (model: RoutedChatModel, request: ModelRequest) {
+    func routed(_ request: ModelRequest, local: DeferredBackend, localSeesImages: Bool, choice: ModelArgument? = nil, adapt: @escaping @Sendable (Int, ModelRequest) -> ModelRequest = { $1 },
+                build: @escaping @Sendable (LocalBackend) -> any ChatModel) async -> (model: RoutedChatModel, request: ModelRequest) {
         let router = self.router(choice: choice)
         let plan = router.plan(.init(request), localWindow: local.contextSize, localSeesImages: localSeesImages)
-        let made = await RoutedChatModel.make(plan: plan, router: router, local: local, build: build)
+        let made = await RoutedChatModel.make(plan: plan, router: router, local: local, adapt: adapt, build: build)
         var request = request
         if let first = plan.targets.first, first != .local { request.maxTokens = ModelRouter.cloudReplyTokens }
         return (made.model, request)
@@ -228,6 +229,14 @@ final class RickCore {
     func primaryWindow(_ request: ModelRequest, local: DeferredBackend, localSeesImages: Bool, choice: ModelArgument? = nil) async -> Int {
         let plan = router(choice: choice).plan(.init(request), localWindow: local.contextSize, localSeesImages: localSeesImages)
         return await ModelRouter.window(of: plan.targets.first ?? .local, local: local.contextSize)
+    }
+
+    /// The window of every target a turn could land on, the first target first, so each gets the tools and results sized for it.
+    func routeWindows(_ request: ModelRequest, local: DeferredBackend, localSeesImages: Bool, choice: ModelArgument? = nil) async -> [Int] {
+        let plan = router(choice: choice).plan(.init(request), localWindow: local.contextSize, localSeesImages: localSeesImages)
+        var windows: [Int] = []
+        for target in plan.targets { windows.append(await ModelRouter.window(of: target, local: local.contextSize)) }
+        return windows
     }
 
     /// What answered a turn: the routed model's current target, or the local model once it has loaded. Nil while nothing has started.

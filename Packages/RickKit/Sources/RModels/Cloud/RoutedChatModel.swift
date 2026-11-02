@@ -12,6 +12,7 @@ public struct RoutedChatModel: ChatModel {
     private let health: RouteHealth
     private let recorder: @Sendable (RouteTarget) -> (model: String, provider: String)?
     private let build: @Sendable (LocalBackend) -> any ChatModel
+    private let adapt: @Sendable (Int, ModelRequest) -> ModelRequest
     private let started = OSAllocatedUnfairLock(initialState: [any ChatModel]())
     private let answering = OSAllocatedUnfairLock<RouteTarget?>(initialState: nil)
 
@@ -23,7 +24,10 @@ public struct RoutedChatModel: ChatModel {
 
     /// Backends the plan's targets could not provide (a cloud model that will not start) are left out and named in the first notice.
     /// `local` is activated only when a turn lands on it.
-    public static func make(plan: ModelRouter.Plan, router: ModelRouter, local: DeferredBackend, build: @escaping @Sendable (LocalBackend) -> any ChatModel) async -> (model: RoutedChatModel, backends: [RouteTarget: DeferredBackend]) {
+    /// `adapt` reshapes the request for the context window of the backend an attempt lands on, so a fallback to a small window is not sent the prompt written for a large one;
+    /// `build` sees the same backend and sizes the tools to it.
+    public static func make(plan: ModelRouter.Plan, router: ModelRouter, local: DeferredBackend, adapt: @escaping @Sendable (Int, ModelRequest) -> ModelRequest = { $1 },
+                            build: @escaping @Sendable (LocalBackend) -> any ChatModel) async -> (model: RoutedChatModel, backends: [RouteTarget: DeferredBackend]) {
         var attempts: [Attempt] = [], notices = plan.notice.isEmpty ? [] : [plan.notice]
         for target in plan.targets {
             let box = FailureBox()
@@ -31,11 +35,12 @@ public struct RoutedChatModel: ChatModel {
             catch { notices.append("\(target.name.prefix(1).uppercased() + target.name.dropFirst()) could not start: \(error.localizedDescription)") }
         }
         if attempts.isEmpty { attempts = [Attempt(target: .local, backend: local, failures: FailureBox())] }
-        return (RoutedChatModel(attempts: attempts, notices: notices, health: router.health, recorder: { router.recorded($0) }, build: build), Dictionary(attempts.map { ($0.target, $0.backend) }) { first, _ in first })
+        return (RoutedChatModel(attempts: attempts, notices: notices, health: router.health, recorder: { router.recorded($0) }, adapt: adapt, build: build), Dictionary(attempts.map { ($0.target, $0.backend) }) { first, _ in first })
     }
 
-    private init(attempts: [Attempt], notices: [String], health: RouteHealth, recorder: @escaping @Sendable (RouteTarget) -> (model: String, provider: String)?, build: @escaping @Sendable (LocalBackend) -> any ChatModel) {
-        self.attempts = attempts; self.notices = notices; self.health = health; self.recorder = recorder; self.build = build
+    private init(attempts: [Attempt], notices: [String], health: RouteHealth, recorder: @escaping @Sendable (RouteTarget) -> (model: String, provider: String)?, adapt: @escaping @Sendable (Int, ModelRequest) -> ModelRequest,
+                     build: @escaping @Sendable (LocalBackend) -> any ChatModel) {
+        self.attempts = attempts; self.notices = notices; self.health = health; self.recorder = recorder; self.adapt = adapt; self.build = build
     }
 
     public func stream(_ request: ModelRequest) -> AsyncThrowingStream<ModelStreamEvent, Error> {
@@ -44,11 +49,12 @@ public struct RoutedChatModel: ChatModel {
                 for notice in notices { continuation.yield(.notice(notice)) }
                 for (position, attempt) in attempts.enumerated() {
                     answering.withLock { $0 = attempt.target }
-                    let model = build(await attempt.backend())
+                    let backend = await attempt.backend()
+                    let model = build(backend), shaped = adapt(backend.contextSize, request)
                     started.withLock { $0.append(model) }
                     var committed = false
                     do {
-                        for try await event in model.stream(request) {
+                        for try await event in model.stream(shaped) {
                             switch event { case .toolStep, .steered: committed = true; default: break }
                             continuation.yield(event)
                         }

@@ -1,8 +1,10 @@
 @testable import Rick
 import Foundation
+import FoundationModels
 import RChat
 import RHome
 import RStore
+import RTools
 import XCTest
 
 @MainActor
@@ -42,5 +44,28 @@ final class TurnKitTests: XCTestCase {
         let cli = await names("cli"), chat = await names("chat")
         XCTAssertEqual(cli, chat)
         XCTAssertTrue(cli.contains("find_tools"))
+    }
+
+    func testAFallbackWindowGetsItsOwnToolsPromptAndResultBudget() async throws {
+        let (core, root) = try makeCore()
+        defer { try? FileManager.default.removeItem(at: root) }
+        let local = DeferredBackend(contextSize: 2_048) { LocalBackend.apple }
+        let kit = await core.turnKit(local: local, localSeesImages: false, model: ModelArgument("local"), windows: [200_000, 2_048], messages: [.user("hi")], turnContext: "", userWords: "hi",
+                                     taskID: nil, caller: "test", stop: {})
+        let cloud = kit.fits.fit(window: 200_000), small = kit.fits.fit(window: 2_048)
+        XCTAssertEqual(kit.tools.map(\.name), cloud.tools.map(\.name))
+        XCTAssertEqual(kit.request.system, cloud.system)
+        XCTAssertFalse(cloud.tools.map(\.name).contains("use_tool"))
+        XCTAssertTrue(small.tools.map(\.name).contains("use_tool") && small.system.contains("More tools, not listed here"))
+        XCTAssertLessThan(small.tools.count, cloud.tools.count)
+        XCTAssertEqual(kit.fits.adapt(window: 2_048, request: kit.request).system, small.system)
+        XCTAssertEqual(kit.fits.fit(window: 8_192).system, small.system, "a window between two built ones takes the smaller")
+        func listing(_ fit: TurnFit) async throws -> Int {
+            let tool = try XCTUnwrap(fit.tools.first { $0.name == "find_tools" } as? FindToolsTool)
+            return try await tool.call(arguments: FindToolsArguments(GeneratedContent(json: #"{"query":"","offset":0}"#))).count
+        }
+        let large = try await listing(cloud), tight = try await listing(small)
+        XCTAssertGreaterThan(large, tight)
+        XCTAssertLessThan(tight, 1_500)
     }
 }

@@ -15,12 +15,17 @@ final class AppEngine {
 
     init(core: RickCore) throws {
         let tools: @Sendable (TaskID?) async -> [any Tool] = { taskID in
-            await MainActor.run { RickTools.make(core.toolSystem, approver: core.approver, trace: ToolTrace(), taskID: taskID, caller: "cli") }
+            // A task started by `rick mcp serve` has the origin `mcp:NAME`; its audit rows say who asked.
+            let store = await MainActor.run { core.taskStore }
+            let origin = taskID == nil ? nil : try? await store.task(taskID ?? "")?.origin
+            let caller = origin.flatMap { $0.hasPrefix("mcp:") ? "external:" + $0.dropFirst(4) : nil } ?? "cli"
+            return await MainActor.run { RickTools.make(core.toolSystem, approver: core.approver, trace: ToolTrace(), taskID: taskID, caller: caller) }
         }
         var host = EngineHost(store: core.taskStore, approver: core.approver, audit: core.audit, skills: core.skillLibrary) { job in
             try await Self.prepare(job, core: core)
         }
         host.tools = tools
+        host.agents = AgentCatalog.live(home: core.home, rick: CommandLineTool.helper)
         host.undo = { id in
             guard let journal = core.toolSystem.undo else { throw EngineError(.unsupported, "Undo is not available.") }
             return try await journal.undo(id, using: core.toolSystem)
@@ -61,8 +66,10 @@ final class AppEngine {
                                      turnContext: RickTools.nowLine(now: .now, calendar: core.toolSystem.calendar), userWords: job.prompt, taskID: job.taskID, caller: "cli", stop: job.stop)
         var request = kit.request
         request.budget = job.budget
-        let wrapped = RecoveringTools.wrap(kit.tools), steer = SteerQueue(), trace = kit.trace
-        let routed = await core.routed(request, local: local.backend, localSeesImages: local.seesImages, choice: job.model) { FoundationChatModel(backend: $0, tools: wrapped, trace: trace, steer: steer) }
+        let fits = kit.fits, steer = SteerQueue(), trace = kit.trace
+        let routed = await core.routed(request, local: local.backend, localSeesImages: local.seesImages, choice: job.model, adapt: fits.adapt) {
+            FoundationChatModel(backend: $0, tools: RecoveringTools.wrap(fits.fit(window: $0.contextSize).tools), trace: trace, steer: steer)
+        }
         let model = AnswerNoted(base: routed.model) { await core.answer(of: routed.model, local: local.activation) }
         return PreparedTurn(model: model, request: routed.request) {
             await kit.computer.finish()
