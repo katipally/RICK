@@ -2,7 +2,7 @@ import RLink
 import SwiftUI
 import UIKit
 
-/// The Mac's screen, live. It is on only while this is open, says so in red, and the Stop button and closing both turn it off on the Mac.
+/// The Mac's screen, live, to watch only. It is on only while this is open, says so in red, and the Stop button and closing both turn it off on the Mac.
 struct ScreenView: View {
     let model: PhoneModel
     @Environment(\.dismiss) private var dismiss
@@ -21,6 +21,14 @@ struct ScreenView: View {
                 case .unavailable:
                     ContentUnavailableView("Your screen is not available", systemImage: "display.trianglebadge.exclamationmark", description: Text("Your Mac may be offline, or it has no display to share."))
                 case .off: ProgressView()
+                }
+            }
+            .safeAreaInset(edge: .bottom) {
+                if model.screen == .on {
+                    VStack(spacing: 4) {
+                        Button("Take over", systemImage: "hand.tap") {}.buttonStyle(.bordered).disabled(true)
+                        Text("Taking over your Mac from here is not available yet. You can watch, not touch.").font(.caption).foregroundStyle(.secondary).multilineTextAlignment(.center)
+                    }.padding(.horizontal).padding(.vertical, 8).frame(maxWidth: .infinity).background(.bar)
                 }
             }
             .navigationTitle("Screen")
