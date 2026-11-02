@@ -145,6 +145,6 @@ private struct MentionList: View {
 
 extension LinkMention.Group {
     var label: String {
-        switch self { case .files: "Files"; case .skills: "Skills"; case .apps: "Apps" }
+        switch self { case .files: "Files"; case .skills: "Skills"; case .attachments: "Attachments"; case .apps: "Apps"; case .people: "People"; case .photos: "Photos"; case .windows: "Windows" }
     }
 }

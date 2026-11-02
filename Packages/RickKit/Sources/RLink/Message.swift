@@ -24,13 +24,14 @@ public enum LinkCommand: Codable, Sendable, Equatable {
     case mentions(query: String)
 }
 
-/// One row of the phone's `@` list. The Mac picks the rows and says what text each one types into the message; the phone never reads the file, skill or app itself.
+/// One row of the phone's `@` list. The Mac picks the rows and says what text each one types into the message; the phone never reads the file, skill, contact, photo or window itself,
+/// and a person's row carries a name and nothing else.
 public struct LinkMention: Codable, Sendable, Equatable {
-    public enum Group: String, Codable, Sendable, CaseIterable { case files, skills, apps }
+    public enum Group: String, Codable, Sendable, CaseIterable { case files, skills, attachments, apps, people, photos, windows }
     public static let limit = 30
     public var group: Group
     public var title: String
-    /// A file's folder, or what a skill does.
+    /// A file's folder, what a skill does, when an attachment was saved, whether a photo result is an album or its date, or that a window is open.
     public var detail: String
     public var insert: String
 

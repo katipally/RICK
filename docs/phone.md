@@ -7,7 +7,7 @@ The phone app is the `RickPhone` target (bundle id `com.rick.phone`, display nam
     xcodegen generate
     xcodebuild test -project Rick.xcodeproj -scheme RickPhone -destination 'platform=iOS Simulator,name=<a simulator>' CODE_SIGNING_ALLOWED=NO
 
-An unsigned simulator build cannot use the Keychain, so pairing on one needs ad hoc signing: add `CODE_SIGN_IDENTITY=- CODE_SIGN_STYLE=Manual`. In a Debug build, the environment variables `RICK_PAIR` (a `rick://pair/` link) and `RICK_DRAFT` (text for the composer) let a simulator run skip typing.
+An unsigned simulator build cannot use the Keychain, so pairing on one needs ad hoc signing: add `CODE_SIGN_IDENTITY=- CODE_SIGN_STYLE=Manual`. In a Debug build, the environment variables `RICK_PAIR` (a `rick://pair/` link, with `RICK_REPAIR` to replace a Mac already paired), `RICK_SEND` (a message to send), `RICK_DICTATE` (`waves` or `denied`), `RICK_ACTIVITY_PREVIEW` (`ask` or `run`) and `RICK_DRAFT` (text for the composer) let a simulator run skip typing.
 
 ## Pair
 
@@ -20,6 +20,14 @@ An unsigned simulator build cannot use the Keychain, so pairing on one needs ad 
 ## What works without any Apple setup
 
 Same network (Bonjour `_rick._tcp`, then the addresses saved from the code): chat, tasks, live replies, approvals, widget cards, `@` mentions, stay-awake.
+
+Offline outbox: a message written while the Mac cannot be reached is kept (in the Keychain, up to 20), shown as "Waiting for your Mac" with a Cancel, and sent in order when the link returns. Each carries a key; the Mac starts a task once per key, even across a Mac restart, so a retry after a lost answer cannot run the task twice.
+
+`@` list: Files, Skills, Attachments, Apps, People, Photos and Windows. The Mac sends names and the text each row types, never contents. A person is a name only. A group the Mac has no permission for (Contacts, Photos, Screen Recording) is left out, since the phone cannot grant it.
+
+Hold to talk: hold the mic beside the composer, speak, let go, and the words go into the composer. Recognition runs on the phone; the microphone is asked for the first time you hold the mic. While you hold you see waves only. Slide left before letting go to cancel. On an approval card, "Read it to me" speaks the action; then hold the mic and say confirm or deny. Anything but a clear confirm after a complete read-back is a deny, and the card's buttons always work.
+
+Watching the screen: while the phone watches, the Mac shows a red badge "Your iPhone is watching this screen" at the top of the screen, besides the macOS recording dot. Taking over the Mac from the phone is not built.
 
 Live Activity: while the app is open and linked, it shows one activity on the Lock Screen and Dynamic Island for running tasks and the approval that runs out first. The buttons are Deny and Allow once, never "always allow". Allow asks for Face ID, Touch ID or the passcode first; Deny does not. A button press while the app is closed starts the app in the background, connects, answers, and hangs up, within 25 s; no answer means the Mac denies. With the app closed and no push, the activity goes stale after 10 minutes and says "Open Rick for the latest." It never claims to be current.
 

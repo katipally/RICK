@@ -112,6 +112,7 @@
 		C755AB06489667EA8BD69264 /* HomeView.swift in Sources */ = {isa = PBXBuildFile; fileRef = 64F6DE75BCA338373E1F75E5 /* HomeView.swift */; };
 		C9142BFE9F1A730CC25B81E9 /* PhoneScreen.swift in Sources */ = {isa = PBXBuildFile; fileRef = 91CB5E0A9767CA8E1C793870 /* PhoneScreen.swift */; };
 		CE6B550D1EEF8AEABEF51237 /* PhoneModelTests.swift in Sources */ = {isa = PBXBuildFile; fileRef = E0109E76AB9D0F09A9AF3F44 /* PhoneModelTests.swift */; };
+		CEE73007340DC98A63D63047 /* PhoneMentionsTests.swift in Sources */ = {isa = PBXBuildFile; fileRef = 9F428AB90C67248CFAC34902 /* PhoneMentionsTests.swift */; };
 		CFC5E1986D0FF0901AF7886E /* RStore in Frameworks */ = {isa = PBXBuildFile; productRef = F04F97BF84C32E74EC047DCE /* RStore */; };
 		CFFF6E0483A986531D39C4D9 /* NotchWindow.swift in Sources */ = {isa = PBXBuildFile; fileRef = F73E6BE3287FBD7AF0A8FEEF /* NotchWindow.swift */; };
 		D17E60AAAF3D31A0F8B5CE8C /* MentionMatch.swift in Sources */ = {isa = PBXBuildFile; fileRef = 2DBF10B6191B7E98DB5B4C27 /* MentionMatch.swift */; };
@@ -281,6 +282,7 @@
 		9AEDAF56428B39B8054437FD /* PillContent.swift */ = {isa = PBXFileReference; lastKnownFileType = sourcecode.swift; path = PillContent.swift; sourceTree = "<group>"; };
 		9B2E3A3426C95B72364373ED /* MacView.swift */ = {isa = PBXFileReference; lastKnownFileType = sourcecode.swift; path = MacView.swift; sourceTree = "<group>"; };
 		9EC3F90773F7BCC4C0580722 /* ChatStore.swift */ = {isa = PBXFileReference; lastKnownFileType = sourcecode.swift; path = ChatStore.swift; sourceTree = "<group>"; };
+		9F428AB90C67248CFAC34902 /* PhoneMentionsTests.swift */ = {isa = PBXFileReference; lastKnownFileType = sourcecode.swift; path = PhoneMentionsTests.swift; sourceTree = "<group>"; };
 		A02FD3F183EBC9D57D4F7EA8 /* ListeningView.swift */ = {isa = PBXFileReference; lastKnownFileType = sourcecode.swift; path = ListeningView.swift; sourceTree = "<group>"; };
 		A08E8EC2DCB5CBF216C5D1EC /* TurnKit.swift */ = {isa = PBXFileReference; lastKnownFileType = sourcecode.swift; path = TurnKit.swift; sourceTree = "<group>"; };
 		A10E73A26E5AA7E6EA99814A /* NotchView.swift */ = {isa = PBXFileReference; lastKnownFileType = sourcecode.swift; path = NotchView.swift; sourceTree = "<group>"; };
@@ -605,6 +607,7 @@
 				7A1F404242F9172D3E8296B0 /* NotchAutoOpenTests.swift */,
 				25634409169CE86443645470 /* NotchComposerTests.swift */,
 				032467C4EFF73A05BAA99A5C /* NotchHoverTests.swift */,
+				9F428AB90C67248CFAC34902 /* PhoneMentionsTests.swift */,
 				96181F803CF9D8E773D3B606 /* PillStateTests.swift */,
 				4BB8BDF5B5780537D8A77CE7 /* PushToTalkMonitorTests.swift */,
 				5D08DDAF9F49EC8B78DBA2A1 /* RoutinesPaneTests.swift */,
@@ -888,6 +891,7 @@
 				F0EE72BC16C53146A55614C0 /* NotchAutoOpenTests.swift in Sources */,
 				097297FA16013034FD2D8788 /* NotchComposerTests.swift in Sources */,
 				F738088F2260BD301D0C42F8 /* NotchHoverTests.swift in Sources */,
+				CEE73007340DC98A63D63047 /* PhoneMentionsTests.swift in Sources */,
 				56E49423637A7F8DB9E5389D /* PillStateTests.swift in Sources */,
 				0E83A1E88E8CB354C6466BC3 /* PushToTalkMonitorTests.swift in Sources */,
 				BCD5C656D007BE39426846C0 /* RoutinesPaneTests.swift in Sources */,

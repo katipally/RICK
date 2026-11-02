@@ -51,3 +51,11 @@ struct PhoneTests {
         #expect([Endpoint]().inTryOrder.isEmpty)
     }
 }
+
+@Test func everyMentionGroupRoundTripsAndEarlierOnesKeepTheirNames() throws {
+    for group in LinkMention.Group.allCases {
+        let row = LinkMention(group: group, title: "t", insert: "i")
+        #expect(try JSONDecoder().decode(LinkMention.self, from: JSONEncoder().encode(row)) == row)
+    }
+    #expect(LinkMention.Group.allCases.map(\.rawValue) == ["files", "skills", "attachments", "apps", "people", "photos", "windows"])
+}

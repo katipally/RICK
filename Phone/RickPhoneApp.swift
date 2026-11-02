@@ -36,7 +36,7 @@ struct RickPhoneApp: App {
                     let code = ProcessInfo.processInfo.environment["RICK_PAIR"]
                     if model.mac != nil, let text = ProcessInfo.processInfo.environment["RICK_SEND"] { try? await Task.sleep(for: .seconds(2)); await model.send(text) }
                     if model.mac != nil, code == nil { await delegate.askForAlerts() }
-                    if model.mac == nil, let code { do { try await model.pair(with: code) } catch { NSLog("pair failed: %@", "\(error)") } }
+                    if let code, model.mac == nil || ProcessInfo.processInfo.environment["RICK_REPAIR"] != nil { do { try await model.pair(with: code) } catch { NSLog("pair failed: %@", "\(error)") } }
                     #else
                     if model.mac != nil { await delegate.askForAlerts() }
                     #endif
