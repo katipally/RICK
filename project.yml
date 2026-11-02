@@ -158,6 +158,8 @@ targets:
         NSLocalNetworkUsageDescription: Rick finds your Mac on this network to chat with it and approve what it asks.
         NSBonjourServices: [_rick._tcp]
         NSCameraUsageDescription: Rick scans the pairing code your Mac shows.
+        NSMicrophoneUsageDescription: Rick listens while you hold the mic and turns what you say into text on this iPhone. Audio never leaves it.
+        NSSpeechRecognitionUsageDescription: Rick turns your voice into text on this iPhone.
     settings:
       base:
         PRODUCT_NAME: Rick

@@ -39,6 +39,10 @@
 	<string>Rick scans the pairing code your Mac shows.</string>
 	<key>NSLocalNetworkUsageDescription</key>
 	<string>Rick finds your Mac on this network to chat with it and approve what it asks.</string>
+	<key>NSMicrophoneUsageDescription</key>
+	<string>Rick listens while you hold the mic and turns what you say into text on this iPhone. Audio never leaves it.</string>
+	<key>NSSpeechRecognitionUsageDescription</key>
+	<string>Rick turns your voice into text on this iPhone.</string>
 	<key>NSSupportsLiveActivities</key>
 	<true/>
 	<key>UIApplicationSceneManifest</key>

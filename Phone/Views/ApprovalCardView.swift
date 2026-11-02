@@ -6,6 +6,12 @@ struct ApprovalCardView: View {
     let card: ApprovalCard
     let model: PhoneModel
     @State private var answering = false
+    @State private var voice: VoiceApproval
+
+    init(card: ApprovalCard, model: PhoneModel) {
+        self.card = card; self.model = model
+        _voice = State(initialValue: VoiceApproval(card: card, dictation: Dictation()))
+    }
 
     var body: some View {
         TimelineView(.periodic(from: .now, by: 1)) { timeline in
@@ -22,10 +28,36 @@ struct ApprovalCardView: View {
                     HStack { buttons(open: left > 0) }
                     VStack { buttons(open: left > 0) }
                 }
+                if left > 0 { speaking }
             }
             .padding(14)
             .background(.regularMaterial, in: .rect(cornerRadius: 16, style: .continuous))
             .accessibilityElement(children: .contain)
+        }
+    }
+
+    /// Rick reads the action back, then the person holds the mic and says confirm or deny. Anything unclear is a deny, and the buttons above always work.
+    @ViewBuilder private var speaking: some View {
+        switch voice.step {
+        case .idle:
+            Button("Read it to me", systemImage: "speaker.wave.2.fill") { Task { await voice.read() } }.font(.subheadline).disabled(answering)
+        case .reading:
+            Label("Reading it back…", systemImage: "speaker.wave.2.fill").font(.subheadline).foregroundStyle(.secondary)
+        case .ready, .listening:
+            Label(voice.step == .listening ? "Listening. Release to answer." : voice.readBack.complete ? "Hold and say confirm or deny" : "Hold and say deny", systemImage: "mic.fill")
+                .font(.subheadline.weight(.medium)).padding(10).frame(maxWidth: .infinity)
+                .background(voice.step == .listening ? AnyShapeStyle(.tint.opacity(0.25)) : AnyShapeStyle(.quaternary), in: .capsule)
+                .holdToTalk(begin: voice.hold, end: { cancelled in releaseVoice(cancelled) })
+        case .heard(let said): Label("You said: \(said)", systemImage: "checkmark.circle").font(.subheadline).foregroundStyle(.secondary)
+        case .denied(let why): Label(why, systemImage: "xmark.circle").font(.subheadline).foregroundStyle(.secondary)
+        }
+    }
+
+    private func releaseVoice(_ cancelled: Bool) {
+        answering = true
+        Task {
+            if let allow = await voice.release(cancelled: cancelled) { await model.answer(card, allow: allow) }
+            answering = false
         }
     }
 

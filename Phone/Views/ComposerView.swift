@@ -5,6 +5,7 @@ struct ComposerView: View {
     let model: PhoneModel
     @State private var draft = ""
     @State private var sending = false
+    @State private var dictation = Dictation()
     /// Nil while the Mac is still answering.
     @State private var rows: [LinkMention]?
     @State private var group: LinkMention.Group?
@@ -14,6 +15,11 @@ struct ComposerView: View {
         self.model = model
         #if DEBUG
         _draft = State(initialValue: ProcessInfo.processInfo.environment["RICK_DRAFT"] ?? "")
+        if let mode = ProcessInfo.processInfo.environment["RICK_DICTATE"] {
+            let preview = Dictation(listener: PreviewListener(denied: mode == "denied"))
+            preview.begin()
+            _dictation = State(initialValue: preview)
+        }
         #endif
     }
 
@@ -23,19 +29,27 @@ struct ComposerView: View {
     var body: some View {
         VStack(spacing: 8) {
             HStack(alignment: .bottom, spacing: 8) {
-                TextField("Ask Rick…", text: $draft, axis: .vertical)
-                    .lineLimit(1...6)
-                    .focused($focused)
-                    .submitLabel(.send)
-                    .onSubmit(send)
-                    .padding(.horizontal, 14).padding(.vertical, 10)
-                    .background(.quaternary, in: .rect(cornerRadius: 22, style: .continuous))
+                Group {
+                    if dictation.isHeld {
+                        WavesView(levels: dictation.levels)
+                    } else {
+                        TextField("Ask Rick…", text: $draft, axis: .vertical).lineLimit(1...6).focused($focused).submitLabel(.send).onSubmit(send)
+                    }
+                }
+                .padding(.horizontal, 14).padding(.vertical, 10)
+                .background(.quaternary, in: .rect(cornerRadius: 22, style: .continuous))
+                Image(systemName: "mic.circle.fill").font(.largeTitle).symbolRenderingMode(.hierarchical)
+                    .foregroundStyle(dictation.isHeld ? AnyShapeStyle(.tint) : AnyShapeStyle(.secondary))
+                    .holdToTalk(begin: { focused = false; dictation.begin() }, end: dictate)
+                    .accessibilityLabel("Hold to talk")
                 Button(action: send) {
                     Image(systemName: "arrow.up.circle.fill").font(.largeTitle).symbolRenderingMode(.hierarchical)
                 }
                 .disabled(blank || sending)
                 .accessibilityLabel("Send")
             }
+            if case .unavailable(let why) = dictation.state { Text(why).font(.footnote).foregroundStyle(.secondary).frame(maxWidth: .infinity, alignment: .leading) }
+            else if dictation.isHeld { Text("Release to insert. Slide left to cancel.").font(.footnote).foregroundStyle(.secondary).frame(maxWidth: .infinity, alignment: .leading) }
             if mention != nil { MentionList(rows: rows, group: $group, pick: pick) }
         }
         .task(id: Search(query: mention?.query, online: model.link)) {
@@ -43,6 +57,13 @@ struct ComposerView: View {
             try? await Task.sleep(for: .milliseconds(150))
             guard !Task.isCancelled else { return }
             rows = await model.mentions(query)
+        }
+    }
+
+    private func dictate(cancelled: Bool) {
+        Task {
+            let heard = await dictation.finish(keep: !cancelled)
+            if !heard.isEmpty { draft = draft.isEmpty ? heard : draft + " " + heard }
         }
     }
 
