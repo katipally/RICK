@@ -47,7 +47,7 @@ extension RickCore {
         tools += direct
         if !servers.isEmpty { tools += [MCPFindTool(registry: mcp, budget: budget, trace: trace, results: results), MCPCallTool(registry: mcp, budget: budget, approve: approveMCP, trace: trace, results: results)] }
         let computer = ComputerTurn(backend: local, approver: approver, trace: trace, instructions: customInstructions, maxTokens: request.maxTokens, journal: taskJournal,
-                                    parentTaskID: taskID, skillLibrary: skillLibrary, skills: available, readOnly: readOnly, stop: stop)
+                                    parentTaskID: taskID, skillLibrary: skillLibrary, skills: available, readOnly: readOnly, ownBrowser: toolSystem.browser, stop: stop)
         tools += computer.tools
         var states: [String: MCPDependencyStatus] = [:]
         for server in servers { states[server.name] = await mcp.status(of: server.name) }

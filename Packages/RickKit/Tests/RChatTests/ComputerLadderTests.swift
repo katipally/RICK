@@ -179,3 +179,70 @@ private func rungs(_ plans: [RungPlan]) -> [Rung] { plans.filter { $0.call != ni
     #expect(OverlayGeometry.controlsOrigin(size: size, mouse: .zero, visibleFrames: [tiny], margin: 16) == CGPoint(x: 0, y: 0))
     #expect(OverlayGeometry.controlsOrigin(size: size, mouse: .zero, visibleFrames: [], margin: 16) == nil)
 }
+
+// MARK: CDP rung for Rick's own browser
+
+private struct FakeBrowser: OwnBrowserInput {
+    var pid: pid_t?
+    var processID: pid_t? { get async { pid } }
+    func deliver(_ input: PageInput) async throws -> PageInputOutcome { .delivered }
+}
+
+private let own = AppTraits(isChromium: true, isOwnBrowser: true)
+
+@Test @MainActor func aBrowserRickStartedGetsCDPInputBeforeAnyWindowEvent() throws {
+    let plans = try route(.init(operation: .click, x: 700, y: 350), traits: own)
+    #expect(rungs(plans) == [.cdp, .windowEvent])
+    let call = try #require(plans[1].call)
+    #expect(call.tool == PageInput.tool)
+    #expect(PageInput(wire: call.arguments) == .click(x: 350, y: 175, right: false, count: 1))
+    #expect(PageInput(wire: try #require(try route(.init(operation: .rightClick, x: 0, y: 0), traits: own)[1].call).arguments) == .click(x: 0, y: 0, right: true, count: 1))
+    #expect(PageInput(wire: try #require(try route(.init(operation: .doubleClick, x: 80, y: 40), traits: own)[1].call).arguments) == .click(x: 40, y: 20, right: false, count: 2))
+}
+
+@Test @MainActor func cdpTakesTextKeysAndScrollsAndRefusesWhatPagesCannotTake() throws {
+    func input(_ args: DesktopArguments) throws -> PageInput? { try route(args, traits: own)[1].call.flatMap { PageInput(wire: $0.arguments) } }
+    #expect(try input(.init(operation: .typeText, text: "hello")) == .type("hello", x: nil, y: nil))
+    #expect(try input(.init(operation: .typeText, x: 80, y: 40, text: "hi")) == .type("hi", x: 40, y: 20))
+    #expect(try input(.init(operation: .key, text: "RETURN")) == .key("return", modifiers: []))
+    #expect(try input(.init(operation: .key, text: "SHIFT+TAB")) == .key("tab", modifiers: ["shift"]))
+    #expect(try input(.init(operation: .scroll, x: 80, y: 40, amount: 120)) == .scroll(x: 40, y: 20, deltaY: 120))
+    let command = try route(.init(operation: .key, text: "CMD+A"), traits: own)
+    #expect(command[1].call == nil && command[1].skip?.contains("browser itself") == true)
+    #expect(try route(.init(operation: .drag, x: 5, y: 5, endX: 50, endY: 50), traits: own)[1].skip?.contains("not sent over CDP") == true)
+}
+
+@Test @MainActor func aChromiumAppRickDidNotStartNeverGetsTheCDPRung() throws {
+    for traits in [AppTraits(isChromium: true), AppTraits(isChromium: true, isElectron: true), AppTraits()] {
+        for operation in [DesktopOperation.click, .scroll, .typeText, .key] {
+            let plan = try route(.init(operation: operation, x: 100, y: 50, text: "RETURN", amount: 40), traits: traits)[1]
+            #expect(plan.rung == .cdp && plan.call == nil)
+        }
+    }
+}
+
+@Test func onlyTheBrowserRickLaunchedIsOwnedByPid() async {
+    let chromium = AppTraits(isChromium: true)
+    #expect(await CUADesktopDriver.owns(FakeBrowser(pid: 500), pid: 500, traits: chromium))
+    #expect(await !CUADesktopDriver.owns(FakeBrowser(pid: 500), pid: 501, traits: chromium))
+    #expect(await !CUADesktopDriver.owns(FakeBrowser(pid: nil), pid: 500, traits: chromium))
+    #expect(await !CUADesktopDriver.owns(FakeBrowser(pid: 500), pid: 500, traits: AppTraits()))
+    #expect(await !CUADesktopDriver.owns(nil, pid: 500, traits: chromium))
+}
+
+@Test @MainActor func theLadderSendsToCDPFirstAndFallsThroughToTheWindowEventWhenCDPSkips() async throws {
+    let plans = try route(.init(operation: .click, x: 700, y: 350), traits: own)
+    let delivered = FakeDispatch([PageInput.tool: .delivered])
+    #expect(try await ActionLadder.run("click", plans: plans, dispatch: delivered.send) == .cdp)
+    #expect(delivered.calls == [PageInput.tool])
+    let skipped = FakeDispatch([PageInput.tool: .skipped("on the toolbar"), "click": .delivered])
+    #expect(try await ActionLadder.run("click", plans: plans, dispatch: skipped.send) == .windowEvent)
+    #expect(skipped.calls == [PageInput.tool, "click"])
+}
+
+@Test @MainActor func aCDPFailureEndsTheLadderWithoutRetryingOnAWindowEvent() async throws {
+    let fake = FakeDispatch([:])
+    fake.failing = [PageInput.tool]
+    do { _ = try await ActionLadder.run("click", plans: try route(.init(operation: .click, x: 700, y: 350), traits: own), dispatch: fake.send); Issue.record("must refuse") }
+    catch let refusal as LadderRefusal { #expect(refusal.mayHaveSent && fake.calls == [PageInput.tool]) }
+}

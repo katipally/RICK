@@ -73,6 +73,8 @@ struct AppTraits: Sendable, Equatable {
     var isElectron = false
     var isGame = false
     var isHidden = false
+    /// This window belongs to a browser Rick started itself, which is the only kind the `cdp` rung may drive.
+    var isOwnBrowser = false
     var windowCount = 1
 
     /// O(frameworks in the bundle), a handful of stat calls.

@@ -112,7 +112,7 @@ public actor ChromiumBrowser: BrowserDriving {
     /// Names of the supported browsers installed on this Mac, in the order Rick prefers them.
     public static func installedBrowsers() -> [String] { BrowserLocator.installed().map(\.name) }
 
-    var processID: pid_t? { (running?.transport ?? launching)?.pid }
+    public var processID: pid_t? { (running?.transport ?? launching)?.pid }
 
     /// Ends the browser Rick started, and nothing else. Safe to call at any time.
     public func close() async {
@@ -507,5 +507,16 @@ public actor ChromiumBrowser: BrowserDriving {
         for _ in 0..<20 where try await pages(connection).contains(where: { $0.id == tab }) { try? await Task.sleep(for: .milliseconds(50)) }
         sessions[tab] = nil; cache = nil
         if current == tab { current = nil }
+    }
+}
+
+extension ChromiumBrowser: OwnBrowserInput {
+    /// Reaches only the browser this actor launched on its own pipe; there is no way to attach to another, and none is started for input.
+    public func deliver(_ input: PageInput) async throws -> PageInputOutcome {
+        guard let browser = running, browser.transport.isRunning, await browser.connection.isOpen else { return .skipped("Rick's browser is not running.") }
+        let tab = try await currentTab(browser.connection)
+        let session = try await session(browser.connection, tab)
+        touch()
+        return try await CDPInput(connection: browser.connection, tab: tab, session: session).deliver(input)
     }
 }

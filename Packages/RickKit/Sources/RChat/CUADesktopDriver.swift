@@ -9,13 +9,14 @@ final class CUADesktopDriver: DesktopDriving {
     private let overlay: DesktopOverlay?
     private let skylight: SkyLightGate.Status
     private let frontmost: @MainActor () -> pid_t?
+    private let ownBrowser: (any OwnBrowserInput)?
     private let sessionID = UUID().uuidString
     private var finished = false
     private var captured: (window: DesktopWindow, image: CGImage, id: String)?
 
-    init(client: any CUACalling, overlay: DesktopOverlay? = nil, skylight: SkyLightGate.Status = SkyLightGate.current,
+    init(client: any CUACalling, overlay: DesktopOverlay? = nil, skylight: SkyLightGate.Status = SkyLightGate.current, ownBrowser: (any OwnBrowserInput)? = nil,
          frontmost: @escaping @MainActor () -> pid_t? = { NSWorkspace.shared.frontmostApplication?.processIdentifier }) {
-        self.client = client; self.overlay = overlay; self.skylight = skylight; self.frontmost = frontmost
+        self.client = client; self.overlay = overlay; self.skylight = skylight; self.ownBrowser = ownBrowser; self.frontmost = frontmost
     }
     func finish() { finished = true; captured = nil; overlay?.hide(); Task { await client.close() } }
     func pauseForApproval() { overlay?.hide() }
@@ -42,12 +43,24 @@ final class CUADesktopDriver: DesktopDriving {
     private func attempt(_ tool: String, _ arguments: [String: JSONValue]) async throws -> RungOutcome {
         try Task.checkCancellation()
         guard !finished else { throw CancellationError() }
+        if tool == PageInput.tool { return try await deliverToOwnBrowser(arguments) }
         let result = try await client.call(tool, arguments)
         try Task.checkCancellation()
         guard !finished else { throw CancellationError() }
         if let reason = Self.refusalReason(result) { return .skipped(reason) }
         try Self.requireSuccess(result)
         return .delivered
+    }
+
+    private func deliverToOwnBrowser(_ arguments: [String: JSONValue]) async throws -> RungOutcome {
+        guard let ownBrowser, let input = PageInput(wire: arguments) else { return .skipped("Rick has no browser of its own to send this to.") }
+        let outcome = try await ownBrowser.deliver(input)
+        try Task.checkCancellation()
+        guard !finished else { throw CancellationError() }
+        switch outcome {
+        case .delivered: return .delivered
+        case .skipped(let reason): return .skipped(reason)
+        }
     }
 
     static func requireSuccess(_ result: JSONValue) throws {
@@ -119,7 +132,8 @@ final class CUADesktopDriver: DesktopDriving {
         guard let window = siblings.first(where: { $0.id == observation.window.id }), window.frame == observation.window.frame else {
             throw SoftFailure("The target window moved, resized or changed owner. Observe again.")
         }
-        let traits = AppTraits.of(pid: window.pid, windowCount: siblings.count)
+        var traits = AppTraits.of(pid: window.pid, windowCount: siblings.count)
+        traits.isOwnBrowser = await Self.owns(ownBrowser, pid: window.pid, traits: traits)
         if args.operation != .wait, let reason = KnownFailures.refusal(args.operation, key: args.text, traits: traits) {
             throw SoftFailure("Refused \(args.operation.rawValue) in \(window.bundleID). \(reason)")
         }
@@ -178,12 +192,49 @@ final class CUADesktopDriver: DesktopDriving {
         } else {
             plans.append(.skip(.ax, args.operation == .click ? "no pressable accessibility element at this point" : "\(args.operation.rawValue) has no accessibility action"))
         }
-        plans.append(.skip(.cdp, traits.isChromium ? "no DOM target is bound to this window; page content goes through the browser tool" : "not a Chromium app"))
+        plans.append(cdpPlan(args, observation: observation, traits: traits))
         let keystroke = args.operation == .key || args.operation == .typeText
         let blocked: String? = if case .broken(let why) = skylight { "SkyLight path disabled: \(why)" } else { nil }
         plans.append(keystroke ? .skip(.windowEvent, "keystrokes are not pointer events") : blocked.map { .skip(.windowEvent, $0) } ?? .send(.windowEvent, pixel.tool, pixel.arguments))
         plans.append(!keystroke ? .skip(.pidKey, "\(args.operation.rawValue) is not a keystroke") : blocked.map { .skip(.pidKey, $0) } ?? .send(.pidKey, pixel.tool, pixel.arguments))
         return plans
+    }
+
+    /// Whether the window belongs to the browser Rick launched. The user's own browser is a different process, so it never matches.
+    static func owns(_ browser: (any OwnBrowserInput)?, pid: pid_t, traits: AppTraits) async -> Bool {
+        guard traits.isChromium, let browser else { return false }
+        return await browser.processID == pid
+    }
+
+    /// Page input for Rick's own browser, sent over CDP so it needs no focus. Any other Chromium app, the user's own browser included, is skipped.
+    static func cdpPlan(_ args: DesktopArguments, observation: DesktopObservation, traits: AppTraits) -> RungPlan {
+        guard traits.isOwnBrowser else {
+            return .skip(.cdp, traits.isChromium ? "no DOM target is bound to this window; page content goes through the browser tool" : "not a Chromium app")
+        }
+        let frame = observation.captureFrame
+        let coordinates = DesktopCoordinates(frame: frame, width: observation.image.width, height: observation.image.height)
+        func local(_ x: Int, _ y: Int) -> (x: Double, y: Double)? {
+            (try? coordinates.point(x: x, y: y)).map { (Double($0.x - frame.minX), Double($0.y - frame.minY)) }
+        }
+        let input: PageInput?
+        switch args.operation {
+        case .click, .doubleClick, .rightClick:
+            input = local(args.x, args.y).map { .click(x: $0.x, y: $0.y, right: args.operation == .rightClick, count: args.operation == .doubleClick ? 2 : 1) }
+        case .scroll:
+            input = local(args.x, args.y).map { .scroll(x: $0.x, y: $0.y, deltaY: Double(args.amount)) }
+        case .typeText:
+            let aimed = args.mark > 0 || args.x != 0 || args.y != 0
+            let point = aimed ? local(args.x, args.y) : nil
+            input = aimed && point == nil ? nil : .type(args.text, x: point?.x, y: point?.y)
+        case .key:
+            let parts = args.text.lowercased().split(separator: "+", omittingEmptySubsequences: false).map(String.init)
+            let modifiers = parts.dropLast().map { $0 == "command" ? "cmd" : $0 == "control" ? "ctrl" : $0 == "option" ? "alt" : $0 }
+            if modifiers.contains("cmd") { return .skip(.cdp, "command shortcuts belong to the browser itself and are not sent to the page") }
+            input = parts.last.map { .key($0, modifiers: modifiers) }
+        default:
+            return .skip(.cdp, "\(args.operation.rawValue) is not sent over CDP")
+        }
+        return input.map { .send(.cdp, PageInput.tool, $0.wire) } ?? .skip(.cdp, "the point is outside the window capture")
     }
 
     static func request(_ args: DesktopArguments, observation: DesktopObservation, captureID: String, sessionID: String) throws -> (tool: String, arguments: [String: JSONValue]) {
