@@ -172,6 +172,16 @@ private let work = FileManager.default.temporaryDirectory
     let path = "/tmp/" + String(repeating: "d", count: 500) + "/file.txt"
     let edit = ClaudeAdapter.approval(tool: "Write", input: input("file_path", path), toolUseID: "t")
     #expect(edit.summary.hasSuffix(path) && edit.refusal == nil)
+    func fileInput(_ fields: [String: JSONValue]) -> String { JSONValue.object(fields).json }
+    let write = ClaudeAdapter.approval(tool: "Write", input: fileInput(["file_path": .string("/tmp/a.txt"), "content": .string("one\ntwo")]), toolUseID: "t")
+    #expect(write.refusal == nil && write.summary == "Claude Code wants to change /tmp/a.txt\n\nWrites 2 lines, 7 characters:\none\ntwo")
+    let replace = ClaudeAdapter.approval(tool: "Edit", input: fileInput(["file_path": .string("/tmp/a.txt"), "old_string": .string("a\nb"), "new_string": .string("c"), "replace_all": .bool(true)]), toolUseID: "t")
+    #expect(replace.summary.hasSuffix("- a\n- b\n+ c\n(every occurrence)") && replace.refusal == nil)
+    let several = ClaudeAdapter.approval(tool: "MultiEdit", input: fileInput(["file_path": .string("/tmp/a.txt"), "edits": .array([.object(["old_string": .string("x"), "new_string": .string("y")]), .object(["old_string": .string("p"), "new_string": .string("q")])])]), toolUseID: "t")
+    #expect(several.summary.contains("Edit 1:\n- x\n+ y") && several.summary.hasSuffix("Edit 2:\n- p\n+ q"))
+    let big = ClaudeAdapter.approval(tool: "Write", input: fileInput(["file_path": .string("/tmp/a.txt"), "content": .string(String(repeating: "x", count: 2500))]), toolUseID: "t")
+    let tall = ClaudeAdapter.approval(tool: "Write", input: fileInput(["file_path": .string("/tmp/a.txt"), "content": .string((0..<40).map(String.init).joined(separator: "\n"))]), toolUseID: "t")
+    #expect(big.refusal != nil && tall.refusal != nil && big.summary.hasSuffix(String(repeating: "x", count: 2500)))
     let url = ClaudeAdapter.approval(tool: "WebFetch", input: input("url", "https://example.com/" + String(repeating: "q", count: 2500)), toolUseID: "t")
     #expect(url.refusal != nil)
 

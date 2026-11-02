@@ -65,7 +65,7 @@ public enum SpokenText {
         let parts = lines.map(speakable)
         let verbatim = lines.first?.hasSuffix(":") == true && lines.count > 2
         let spoken = Line(text: parts.reduce("") { $0.isEmpty ? $1.text : $0 + ($0.hasSuffix(":") ? " " : ". ") + $1.text },
-                          complete: parts.allSatisfy(\.complete) && !verbatim && lines.last?.hasSuffix("…") != true && request.tool != "routines")
+                          complete: parts.allSatisfy(\.complete) && !verbatim && lines.last?.hasSuffix("…") != true && request.tool != "routines" && !(request.tool == "claude" && request.action == "edit"))
         let clipped = clip(spoken.text, to: limit)
         let body = clipped.text.trimmingCharacters(in: CharacterSet(charactersIn: ".:; "))
         guard spoken.complete, !clipped.cut else {

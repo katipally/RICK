@@ -211,6 +211,28 @@ extension ClaudeAdapter {
             ? "That is too long for the user to review (max \(reviewableCharacters) characters, \(reviewableLines) lines), so it was declined. Split it up." : nil
     }
 
+    private static func marked(_ text: String, _ mark: String) -> String {
+        text.split(separator: "\n", omittingEmptySubsequences: false).map { mark + $0 }.joined(separator: "\n")
+    }
+
+    private static func replacement(_ edit: JSONValue?) -> String {
+        marked(edit?["old_string"]?.string ?? "", "- ") + "\n" + marked(edit?["new_string"]?.string ?? "", "+ ") + (edit?["replace_all"]?.bool == true ? "\n(every occurrence)" : "")
+    }
+
+    /// What a file change would put on disk: the content of a write, or the lines an edit removes and adds. Empty when the input names no content.
+    static func change(_ tool: String, _ input: JSONValue?) -> String {
+        switch tool {
+        case "Write":
+            guard let content = input?["content"]?.string else { return "" }
+            return "Writes \(content.split(separator: "\n", omittingEmptySubsequences: false).count) lines, \(content.count) characters:\n" + content
+        case "Edit": return input?["old_string"] == nil && input?["new_string"] == nil ? "" : replacement(input)
+        case "MultiEdit": return (input?["edits"]?.array ?? []).enumerated().map { "Edit \($0 + 1):\n" + replacement($1) }.joined(separator: "\n")
+        default:
+            guard let source = input?["new_source"]?.string else { return "" }
+            return "Cell \(input?["cell_id"]?.string ?? "new") (\(input?["edit_mode"]?.string ?? "replace")):\n" + source
+        }
+    }
+
     /// What Claude Code's permission prompt call means to the approver. A command becomes a `shell` ask, so the hardline list reads all of it.
     /// The card shows the whole thing, and a request too long to review is refused instead of clipped, because the call that runs is the whole input.
     public static func approval(tool: String, input: String, toolUseID: String) -> AgentApproval {
@@ -221,8 +243,8 @@ extension ClaudeAdapter {
             let command = parsed?["command"]?.string ?? input
             return AgentApproval(id: id, tool: "shell", action: "run", summary: "Claude Code wants to run: " + command, toolID: id, refusal: unreviewable(command))
         case "Edit", "Write", "MultiEdit", "NotebookEdit":
-            let target = ClaudeParser.summary(parsed, limit: .max)
-            return AgentApproval(id: id, tool: "claude", action: "edit", summary: "Claude Code wants to change " + target, toolID: id, refusal: unreviewable(target))
+            let target = ClaudeParser.summary(parsed, limit: .max), body = change(tool, parsed)
+            return AgentApproval(id: id, tool: "claude", action: "edit", summary: "Claude Code wants to change " + target + (body.isEmpty ? "" : "\n\n" + body), toolID: id, refusal: unreviewable(target + "\n" + body))
         default:
             let name = String(tool.filter { $0.isLetter || $0.isNumber || $0 == "_" || $0 == "-" }.prefix(64))
             let detail = ClaudeParser.summary(parsed, limit: .max)

@@ -99,6 +99,11 @@ struct SpokenGrammarTests {
         #expect(!cut.complete)
     }
 
+    @Test func aFileChangeFromAnAgentCanOnlyBeDeniedByVoiceBecauseItsContentIsNotRead() {
+        let spoken = SpokenText.readBack(ApprovalRequest(tool: "claude", action: "edit", summary: "Claude Code wants to change /tmp/a.txt\n\nWrites 1 lines, 3 characters:\nabc"), key: "Option")
+        #expect(!spoken.complete && spoken.text.contains("say deny") && !spoken.text.contains("abc"))
+    }
+
     @Test func aReadBackThatHadToBeCutIsMarkedIncompleteAndTheRestIsOnScreen() {
         let long = "Run " + (0..<80).map { "step\($0)" }.joined(separator: " ")
         let spoken = SpokenText.readBack(ApprovalRequest(tool: "shell", action: "run", summary: long), key: "Fn", limit: 100)
