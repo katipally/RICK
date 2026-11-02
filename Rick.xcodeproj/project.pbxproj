@@ -32,6 +32,7 @@
 		2737E7881B5E454B2E877B89 /* MentionCategories.swift in Sources */ = {isa = PBXBuildFile; fileRef = 88EED7B90FE99CC1B39A3FC8 /* MentionCategories.swift */; };
 		27DF4CED9AF877635D0D5616 /* RickCLI in Embed Dependencies */ = {isa = PBXBuildFile; fileRef = 621DCCC366832952C46074FC /* RickCLI */; settings = {ATTRIBUTES = (CodeSignOnCopy, RemoveHeadersOnCopy, ); }; };
 		2A054DB4E8428519080F8BB4 /* RLink in Frameworks */ = {isa = PBXBuildFile; productRef = 909E0053155CC8126C729736 /* RLink */; };
+		2D1AB7D15F34AAB232DC8A9D /* PhoneMentions.swift in Sources */ = {isa = PBXBuildFile; fileRef = DB181B3F3463C6FBDDDC358D /* PhoneMentions.swift */; };
 		2E379AC3007B1D89B9E02A83 /* SettingsPanesTests.swift in Sources */ = {isa = PBXBuildFile; fileRef = 8340FFF5CAB999E270D42143 /* SettingsPanesTests.swift */; };
 		31239084147BF91622163590 /* SettingsTabBar.swift in Sources */ = {isa = PBXBuildFile; fileRef = 6680FA0237160CC7C3D6C492 /* SettingsTabBar.swift */; };
 		36AC6FDB743006F1C66A6EAF /* PillState.swift in Sources */ = {isa = PBXBuildFile; fileRef = E6310557BA73932155ACF256 /* PillState.swift */; };
@@ -62,6 +63,7 @@
 		6E97334938CA60E5DA16E094 /* TasksView.swift in Sources */ = {isa = PBXBuildFile; fileRef = 02B8593FA8120B6894C92865 /* TasksView.swift */; };
 		706D103CAC0191D9FCC937F9 /* TranscriberEngine.swift in Sources */ = {isa = PBXBuildFile; fileRef = FB6F474F33ECDF7AC27D3A52 /* TranscriberEngine.swift */; };
 		798466D8879FC06F4D22A863 /* VoiceController.swift in Sources */ = {isa = PBXBuildFile; fileRef = 6874FAA77E775BFDA228A9D8 /* VoiceController.swift */; };
+		79E81579C1F0BC2C652F4E2E /* MentionDraft.swift in Sources */ = {isa = PBXBuildFile; fileRef = 43E7852F13738A5B58C9A960 /* MentionDraft.swift */; };
 		7AA36280EE9DED67D1D20755 /* HistoryFeed.swift in Sources */ = {isa = PBXBuildFile; fileRef = 45FCA00965EBD00422D056A3 /* HistoryFeed.swift */; };
 		7C68BB4E4247A1E1DE23ECFA /* com.rick.app.engine.plist in CopyFiles */ = {isa = PBXBuildFile; fileRef = 0C6834E529B2437D90498EFA /* com.rick.app.engine.plist */; };
 		7C9AC0854ADD7ADFDF94B840 /* SandboxedHTML.swift in Sources */ = {isa = PBXBuildFile; fileRef = F36A41F4545035DC5ABAB441 /* SandboxedHTML.swift */; };
@@ -195,6 +197,7 @@
 		3A6A2F596C0D28AE00DF414A /* StreamingBenchTests.swift */ = {isa = PBXFileReference; lastKnownFileType = sourcecode.swift; path = StreamingBenchTests.swift; sourceTree = "<group>"; };
 		3E2035303CB0592D6AE111B8 /* TurnKitTests.swift */ = {isa = PBXFileReference; lastKnownFileType = sourcecode.swift; path = TurnKitTests.swift; sourceTree = "<group>"; };
 		43564328A3A8DC804CE11EC9 /* ApprovalCardView.swift */ = {isa = PBXFileReference; lastKnownFileType = sourcecode.swift; path = ApprovalCardView.swift; sourceTree = "<group>"; };
+		43E7852F13738A5B58C9A960 /* MentionDraft.swift */ = {isa = PBXFileReference; lastKnownFileType = sourcecode.swift; path = MentionDraft.swift; sourceTree = "<group>"; };
 		45FCA00965EBD00422D056A3 /* HistoryFeed.swift */ = {isa = PBXFileReference; lastKnownFileType = sourcecode.swift; path = HistoryFeed.swift; sourceTree = "<group>"; };
 		4B4314DA9A78FCBC7C984180 /* SettingsTabTests.swift */ = {isa = PBXFileReference; lastKnownFileType = sourcecode.swift; path = SettingsTabTests.swift; sourceTree = "<group>"; };
 		4BB8BDF5B5780537D8A77CE7 /* PushToTalkMonitorTests.swift */ = {isa = PBXFileReference; lastKnownFileType = sourcecode.swift; path = PushToTalkMonitorTests.swift; sourceTree = "<group>"; };
@@ -259,6 +262,7 @@
 		D4F40DC9E9ED9AEB04104A4B /* AgentTasksView.swift */ = {isa = PBXFileReference; lastKnownFileType = sourcecode.swift; path = AgentTasksView.swift; sourceTree = "<group>"; };
 		D6439653C223EFF2EEE552A6 /* AttachCard.swift */ = {isa = PBXFileReference; lastKnownFileType = sourcecode.swift; path = AttachCard.swift; sourceTree = "<group>"; };
 		D665786783125B762F2E395C /* NotchAutoOpen.swift */ = {isa = PBXFileReference; lastKnownFileType = sourcecode.swift; path = NotchAutoOpen.swift; sourceTree = "<group>"; };
+		DB181B3F3463C6FBDDDC358D /* PhoneMentions.swift */ = {isa = PBXFileReference; lastKnownFileType = sourcecode.swift; path = PhoneMentions.swift; sourceTree = "<group>"; };
 		DDFE785D1671288B1369AA74 /* MentionList.swift */ = {isa = PBXFileReference; lastKnownFileType = sourcecode.swift; path = MentionList.swift; sourceTree = "<group>"; };
 		DE4A9337CFC8B78F34B9D51F /* Rick.entitlements */ = {isa = PBXFileReference; lastKnownFileType = text.plist.entitlements; path = Rick.entitlements; sourceTree = "<group>"; };
 		E0109E76AB9D0F09A9AF3F44 /* PhoneModelTests.swift */ = {isa = PBXFileReference; lastKnownFileType = sourcecode.swift; path = PhoneModelTests.swift; sourceTree = "<group>"; };
@@ -469,6 +473,7 @@
 				6C240CFC3D79B5ABB6C49B6D /* MentionLive.swift */,
 				2DBF10B6191B7E98DB5B4C27 /* MentionMatch.swift */,
 				7BAC43C9161D52E7859AF68B /* MentionSources.swift */,
+				DB181B3F3463C6FBDDDC358D /* PhoneMentions.swift */,
 				D0495B92752B436875BD9ADF /* WorkingStatus.swift */,
 			);
 			path = Chat;
@@ -479,6 +484,7 @@
 			children = (
 				923155CB57B832943E897CFC /* Dialer.swift */,
 				12B0494FE4B2E73875CD3D75 /* Feed.swift */,
+				43E7852F13738A5B58C9A960 /* MentionDraft.swift */,
 				AA139FD2D188FC9B3419C143 /* PhoneModel.swift */,
 				7B8B2E60073D44F4AF20A437 /* Vault.swift */,
 			);
@@ -796,6 +802,7 @@
 				4655B6965062AC209966CDFC /* Dialer.swift in Sources */,
 				539F61531BF866591922CF1A /* Feed.swift in Sources */,
 				07ED40258B7DBEDB9CE32838 /* MacView.swift in Sources */,
+				79E81579C1F0BC2C652F4E2E /* MentionDraft.swift in Sources */,
 				B8660DD2FC1D28A3BDE4573D /* PairView.swift in Sources */,
 				5D0B017771A95327BF7429FF /* PhoneModel.swift in Sources */,
 				8961E2E31DB85B847AC234AF /* QRScanner.swift in Sources */,
@@ -843,6 +850,7 @@
 				6D456D708C7E5E6E69D7939F /* NotchViewModel.swift in Sources */,
 				C6F64EBFA000DE2E6416AB4D /* NotchVisibilityPolicy.swift in Sources */,
 				CFFF6E0483A986531D39C4D9 /* NotchWindow.swift in Sources */,
+				2D1AB7D15F34AAB232DC8A9D /* PhoneMentions.swift in Sources */,
 				E69B2E0C910EF4890B4DF622 /* PillContent.swift in Sources */,
 				36AC6FDB743006F1C66A6EAF /* PillState.swift in Sources */,
 				18ECD7464073A6F54A721764 /* PushToTalkMonitor.swift in Sources */,

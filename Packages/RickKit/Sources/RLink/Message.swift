@@ -17,6 +17,21 @@ public enum LinkCommand: Codable, Sendable, Equatable {
     /// Asks without changing: answers `.stayAwake`.
     case stayAwakeStatus
     case registerPush(PushRegistration)
+    /// The rows of the phone's `@` list for what the person typed after it.
+    case mentions(query: String)
+}
+
+/// One row of the phone's `@` list. The Mac picks the rows and says what text each one types into the message; the phone never reads the file, skill or app itself.
+public struct LinkMention: Codable, Sendable, Equatable {
+    public enum Group: String, Codable, Sendable, CaseIterable { case files, skills, apps }
+    public static let limit = 30
+    public var group: Group
+    public var title: String
+    /// A file's folder, or what a skill does.
+    public var detail: String
+    public var insert: String
+
+    public init(group: Group, title: String, detail: String = "", insert: String) { self.group = group; self.title = title; self.detail = detail; self.insert = insert }
 }
 
 public enum LinkReply: Codable, Sendable, Equatable {
@@ -30,6 +45,7 @@ public enum LinkReply: Codable, Sendable, Equatable {
     case answered(accepted: Bool)
     /// When stay-awake began, or nil when it is off.
     case stayAwake(since: Date?)
+    case mentions([LinkMention])
 }
 
 public enum LinkErrorCode: String, Codable, Sendable { case usage, notFound, unavailable, unsupported, internalError }

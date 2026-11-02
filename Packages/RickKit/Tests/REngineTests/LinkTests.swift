@@ -17,9 +17,9 @@ private struct Phone {
     let rig: Rig, host: LinkHost, port: UInt16, secrets = MemorySecrets()
     var endpoint: Endpoint { Endpoint(host: "127.0.0.1", port: port, kind: .lan) }
 
-    init(_ rig: Rig) async throws {
+    init(_ rig: Rig, mentions: @escaping @Sendable (String) async -> [LinkMention] = { _ in [] }) async throws {
         self.rig = rig
-        host = LinkHost(home: rig.home, backend: rig.engine, secrets: secrets, macName: "Test Mac", advertise: false)
+        host = LinkHost(home: rig.home, backend: rig.engine, secrets: secrets, macName: "Test Mac", advertise: false, mentions: mentions)
         port = try await host.start()
     }
 
@@ -226,6 +226,18 @@ private actor Recorder: EngineBackend {
     let reply = try await LinkBridge.perform(.stayAwakeStatus, from: device, backend: recorder, store: store)
     #expect(reply == .stayAwake(since: Date(timeIntervalSince1970: 5)))
     #expect(await recorder.ops == [.stayAwake(.status)])
+}
+
+@Test @MainActor func theMacAnswersAnAtQueryOverTheLinkWithAtMostTheLimitAndNoFileAccess() async throws {
+    let rig = try Rig()
+    let link = try await LinkRig(rig) { query in
+        (0..<100).map { LinkMention(group: .files, title: "\(query.count) \($0)", insert: "/x/\($0)") }
+    }
+    let (client, _) = try await link.pair(Phone())
+    guard case .mentions(let rows) = try await client.request(.mentions(query: String(repeating: "q", count: 500))) else { Issue.record("no rows"); return }
+    #expect(rows.count == LinkMention.limit)
+    #expect(rows.first?.title == "100 0", "the query is cut to 100 characters before the Mac searches")
+    await link.stop()
 }
 
 @Test @MainActor func aRevokedPhoneIsDisconnectedAndCannotComeBack() async throws {

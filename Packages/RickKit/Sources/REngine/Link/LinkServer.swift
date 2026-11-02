@@ -20,6 +20,7 @@ public final class LinkServer: @unchecked Sendable {
     let store: LinkStore
     let identity: Identity
     let macName: String
+    let mentions: @Sendable (String) async -> [LinkMention]
     private let advertise: Bool
     let queue = DispatchQueue(label: "com.rick.link")
     // Confined to `queue`.
@@ -31,8 +32,8 @@ public final class LinkServer: @unchecked Sendable {
     private var ticks = 0
     private var starting: CheckedContinuation<UInt16, Error>?
 
-    init(backend: any EngineBackend, store: LinkStore, identity: Identity, macName: String, advertise: Bool) {
-        self.backend = backend; self.store = store; self.identity = identity; self.macName = macName; self.advertise = advertise
+    init(backend: any EngineBackend, store: LinkStore, identity: Identity, macName: String, advertise: Bool, mentions: @escaping @Sendable (String) async -> [LinkMention]) {
+        self.backend = backend; self.store = store; self.identity = identity; self.macName = macName; self.advertise = advertise; self.mentions = mentions
     }
 
     public var status: Status { queue.sync { current } }

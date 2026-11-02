@@ -112,3 +112,26 @@ import Testing
     vault.forget()
     #expect(vault.mac() == nil && vault.identity()?.publicKey == key)
 }
+
+@Test func anAtTokenIsOnlyTheLastWordAndNeverAnEmailAddress() {
+    #expect(MentionDraft("find @bud")?.query == "bud")
+    #expect(MentionDraft("find @bud")?.head == "find ")
+    #expect(MentionDraft("@")?.query == "")
+    #expect(MentionDraft("mail alex@work") == nil)
+    #expect(MentionDraft("find @bud now") == nil)
+}
+
+@Test func pickingARowTypesWhatTheMacSaidToType() {
+    let row = LinkMention(group: .files, title: "Q3 Budget.pdf", detail: "~/Documents/Finance", insert: "/Users/me/Documents/Finance/Q3 Budget.pdf")
+    #expect(MentionDraft("send @q3")?.applying(row) == "send /Users/me/Documents/Finance/Q3 Budget.pdf ")
+}
+
+@Test @MainActor func theAtListComesFromTheMacOverTheLink() async {
+    let link = FakeLink()
+    let model = pairedModel(FakeDialer([.success(link)]))
+    model.start()
+    #expect(await waitUntil { if case .online = model.link { true } else { false } })
+    _ = await model.mentions("bud")
+    #expect(link.sent.contains(.mentions(query: "bud")))
+    model.stop()
+}

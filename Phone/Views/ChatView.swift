@@ -31,7 +31,7 @@ struct ChatView: View {
             .safeAreaInset(edge: .top, spacing: 0) { StatusBanner(model: model) }
             .safeAreaInset(edge: .bottom, spacing: 0) {
                 VStack(spacing: 8) {
-                    approvals
+                    ApprovalStack(model: model, cap: height * 0.45)
                     ComposerView(model: model)
                 }
                 .frame(maxWidth: column)
@@ -57,11 +57,21 @@ struct ChatView: View {
     }
 }
 
-extension ChatView {
-    /// Cards that fit show whole; at large text sizes they scroll inside a share of the screen, so the composer and the chat stay reachable.
-    private var approvals: some View {
-        let stack = VStack(spacing: 8) { ForEach(model.feed.pendingApprovals) { card in ApprovalCardView(card: card, model: model) } }
-        return ViewThatFits(in: .vertical) { stack; ScrollView { stack } }.frame(maxHeight: height * 0.45)
+/// Cards take the room they need, up to `cap`; past that they scroll, so the composer and the chat stay reachable at large text sizes.
+private struct ApprovalStack: View {
+    let model: PhoneModel
+    let cap: CGFloat
+    @State private var natural: CGFloat = 0
+
+    var body: some View {
+        if !model.feed.pendingApprovals.isEmpty {
+            ScrollView {
+                VStack(spacing: 8) { ForEach(model.feed.pendingApprovals) { card in ApprovalCardView(card: card, model: model) } }
+                    .onGeometryChange(for: CGFloat.self) { $0.size.height } action: { natural = $0 }
+            }
+            .scrollBounceBehavior(.basedOnSize)
+            .frame(height: min(natural, cap))
+        }
     }
 }
 

@@ -29,6 +29,7 @@ final class FakeLink: MacLink, @unchecked Sendable {
         case .approvals: return .approvals(approvals)
         case .stayAwakeStatus, .setStayAwake: return .stayAwake(since: nil)
         case .approve: return .answered(accepted: answered)
+        case .mentions: return .mentions([])
         case .run(let goal): return .task(TaskRecord(id: "t_new", origin: "phone", goal: goal))
         default: return .none
         }

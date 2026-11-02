@@ -16,7 +16,7 @@ enum PairingFailure: LocalizedError {
 
 @MainActor @Observable
 final class PhoneModel {
-    enum Link: Equatable { case unpaired, connecting, online(ConnectionMode), offline(String), revoked }
+    enum Link: Hashable { case unpaired, connecting, online(ConnectionMode), offline(String), revoked }
 
     private(set) var link: Link
     private(set) var mac: PairedMac?
@@ -184,6 +184,12 @@ final class PhoneModel {
     func press(_ card: WidgetCard, action: String, values: [String: String]) async {
         guard let message = card.press(action, values: values) else { return }
         await send(message)
+    }
+
+    /// The Mac's rows for an `@` query. Empty when the Mac cannot be reached: the list just stays closed.
+    func mentions(_ query: String) async -> [LinkMention] {
+        guard case .mentions(let rows)? = try? await call(.mentions(query: query)) else { return [] }
+        return rows
     }
 
     func setStayAwake(_ on: Bool) async {

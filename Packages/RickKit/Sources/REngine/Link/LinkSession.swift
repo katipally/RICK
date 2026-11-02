@@ -129,7 +129,7 @@ final class LinkSession: @unchecked Sendable {
         inFlight += 1
         Task { [self] in
             let message: ServerMessage
-            do { message = .ok(id: id, reply: try await LinkBridge.perform(command, from: device, backend: server.backend, store: server.store)) } catch { message = Self.failure(id, error) }
+            do { message = .ok(id: id, reply: try await LinkBridge.perform(command, from: device, backend: server.backend, store: server.store, mentions: server.mentions)) } catch { message = Self.failure(id, error) }
             server.queue.async { [self] in inFlight -= 1; send(message) }
         }
     }
@@ -205,7 +205,7 @@ final class LinkSession: @unchecked Sendable {
 enum LinkBridge {
     static func surface(_ device: PairedDevice) -> String { "phone:" + device.id.uuidString.prefix(8).lowercased() }
 
-    static func perform(_ command: LinkCommand, from device: PairedDevice, backend: any EngineBackend, store: LinkStore) async throws -> LinkReply {
+    static func perform(_ command: LinkCommand, from device: PairedDevice, backend: any EngineBackend, store: LinkStore, mentions: @Sendable (String) async -> [LinkMention] = { _ in [] }) async throws -> LinkReply {
         let surface = surface(device)
         switch command {
         case .run(let goal): return .task(try task(await backend.perform(.run(goal: goal, options: RunOptions(surface: surface)))))
@@ -228,6 +228,7 @@ enum LinkBridge {
         case .stayAwakeStatus:
             guard case .awake(let since) = try await backend.perform(.stayAwake(.status)) else { throw unexpected }
             return .stayAwake(since: since)
+        case .mentions(let query): return .mentions(Array(await mentions(String(query.prefix(100))).prefix(LinkMention.limit)))
         case .registerPush(var push):
             for token in [\PushRegistration.alertToken, \.liveActivityToken, \.startToken] where push[keyPath: token].map(APNs.isToken) == false { push[keyPath: token] = nil }
             store.update { _ = $0.report(device.id, push, at: .now) }
