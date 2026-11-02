@@ -235,16 +235,25 @@ public struct WidgetCard: Codable, Sendable, Equatable, Identifiable {
         return nil
     }
 
+    /// Starts what the model wrote that a press carries but the person never typed or saw: the button's hidden action and payload.
+    public static let untypedMarker = "\n[Card data, not typed by the user: "
+
     /// The message a press becomes, or nil when the card has no such button. A press calls no tool: Rick reads the message like anything the user typed,
     /// and a change it leads to is classified, asked and audited by the same gate as always. Only values of this card's own fields are carried.
+    /// The label and what the person typed come first; the card's own data follows the marker and is not the user's words.
     public func press(_ action: String, values: [String: String] = [:]) -> String? {
         let nodes = tree.nodes
         guard let button = nodes.first(where: { $0.type == .button && $0.action == action }) else { return nil }
         let fields = Set(nodes.filter(\.isField).compactMap(\.name))
-        let carried = (button.payload ?? [:]).merging(values.filter { fields.contains($0.key) }) { _, typed in typed }
-        let details = carried.sorted { $0.key < $1.key }.map { "\($0.key): \($0.value)" }.joined(separator: "; ")
-        return "I pressed \"\(button.text ?? action)\" (\(action)) on card \(id)." + (details.isEmpty ? "" : " " + String(details.prefix(WidgetLimits.actionPayload)))
+        let typed = values.filter { fields.contains($0.key) }
+        func joined(_ pairs: [String: String]) -> String { pairs.sorted { $0.key < $1.key }.map { "\($0.key): \($0.value)" }.joined(separator: "; ") }
+        let entered = joined(typed), card = joined((button.payload ?? [:]).filter { typed[$0.key] == nil })
+        return "I pressed \"\(button.text ?? action)\"." + (entered.isEmpty ? "" : " " + String(entered.prefix(WidgetLimits.actionPayload)))
+            + Self.untypedMarker + "action \(action) on card \(id)" + (card.isEmpty ? "" : "; " + String(card.prefix(WidgetLimits.actionPayload))) + "]"
     }
+
+    /// The part of a message the person wrote or chose: a press without its card data.
+    public static func typedWords(_ message: String) -> String { message.components(separatedBy: untypedMarker)[0] }
 }
 
 extension WidgetNode {

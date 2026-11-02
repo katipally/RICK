@@ -14,11 +14,14 @@ public struct RememberTool: Tool {
     let store: MemoryStore
     /// The user's latest message. It is kept with the fact as the evidence, so what the model writes can always be checked against it.
     let userWords: String
+    private static let askedToRemember = ["remember", "forget", "keep in mind", "note that", "memorize", "memorise"]
 
     public func call(arguments a: RememberArguments) async throws -> String {
         try await gate.run(name, "save", Page.clip(a.fact, 60), ask: {
             let (fact, quote) = try MemoryStore.checked(fact: a.fact, source: userWords)
-            return Ask("Remember: \(fact)\nYou said: “\(Page.clip(quote, 200))”", .reversibleWrite, workspace: true)
+            // Nothing grounds the fact in the user's words, so only a message that asks to remember skips the prompt. Any other message may be read by a page that tells the model to save something.
+            let requested = Self.askedToRemember.contains { userWords.localizedCaseInsensitiveContains($0) }
+            return Ask("Remember: \(fact)\nYou said: “\(Page.clip(quote, 200))”", .reversibleWrite, workspace: requested)
         }) {
             let saved = try await store.remember(a.fact, source: userWords)
             if let change = await store.journal().first(where: { $0.factID == saved.id }) { try? await gate.journal(name, "Remember: \(Page.clip(saved.text, 80))", .revertMemory(entry: change.id)) }

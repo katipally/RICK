@@ -93,7 +93,9 @@ private let schedule = #"""
 @Test func aPressBecomesAMessageCarryingOnlyTheCardsOwnFields() throws {
     let card = WidgetCard(id: "w1", tree: try WidgetTree(json: schedule), fallback: "")
     let message = try #require(card.press("move", values: ["time": "2:00", "mins": "30", "injected": "rm -rf"]))
-    #expect(message.hasPrefix("I pressed \"Move it\" (move) on card w1.") && message.contains("time: 2:00") && message.contains("event: budget") && !message.contains("injected"))
+    #expect(message.hasPrefix("I pressed \"Move it\".") && message.contains("time: 2:00") && message.contains("event: budget") && message.contains("card w1") && !message.contains("injected"))
+    let typed = WidgetCard.typedWords(message)
+    #expect(typed.contains("Move it") && typed.contains("time: 2:00") && !typed.contains("event: budget") && !typed.contains("w1") && !typed.contains("move"))
     #expect(card.press("delete-everything") == nil)
 }
 

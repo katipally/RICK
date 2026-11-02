@@ -100,7 +100,7 @@ final class AppEngine {
         guard core.canChat else { throw ChatError.unavailable(core.modelStatus.detail) }
         let local = await core.deferredModel { notice in if let notice { RickLog.info(notice) } }
         let kit = await core.turnKit(local: local.backend, localSeesImages: local.seesImages, model: job.model, messages: job.history + [.user(job.prompt)],
-                                     turnContext: RickTools.nowLine(now: .now, calendar: core.toolSystem.calendar), userWords: job.storedPrompt ? "" : job.prompt, taskID: job.taskID, caller: job.storedPrompt ? "routine" : "cli", stop: job.stop)
+                                     turnContext: RickTools.nowLine(now: .now, calendar: core.toolSystem.calendar), userWords: job.userWords, taskID: job.taskID, caller: job.storedPrompt ? "routine" : "cli", stop: job.stop)
         var request = kit.request
         request.budget = job.budget
         let fits = kit.fits, steer = SteerQueue(), trace = kit.trace

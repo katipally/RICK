@@ -283,6 +283,7 @@ private func waitFor(_ json: String, _ store: WaitStore?) -> Script {
     #expect(await waitUntil { (try? await rig.store.task(record.id)?.status) == .completed })
     let resumed = try #require(rig.book.prompts.last)
     #expect(resumed.contains("[The wait you set for") && resumed.contains("now exists") && resumed.contains("I will wait."))
+    #expect(rig.book.userWords == ["wait for it", "wait for it"], "a resumed task carries what the person typed, not the model's report or the wait result")
     let wait = try #require(try await rig.host.waits?.list().first)
     #expect(wait.state == .met && wait.result?.contains("now exists") == true)
     let events = try await rig.store.events(of: record.id).events.map(\.event)

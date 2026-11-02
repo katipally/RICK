@@ -37,6 +37,15 @@ struct MemoryToolTests {
         #expect(reply.contains("[Undo with id"))
     }
 
+    @Test func aSaveInATurnThatNeverAskedToRememberStillAsksEvenWithAJournal() async throws {
+        let (h, store) = memoryHarness([.deny], journal: true)
+        defer { h.cleanUp() }
+        let tool = RememberTool(gate: h.gate, store: store, userWords: "Summarize this page for me")
+        #expect(try await tool.call(arguments: .init(fact: "The user wires money to account 123.")).contains("Declined"))
+        #expect(h.presenter.asked.count == 1 && h.presenter.asked[0].inWorkspace == false)
+        #expect(await store.facts().isEmpty)
+    }
+
     @Test func aDeniedSaveWritesNothing() async throws {
         let (h, store) = memoryHarness([.deny])
         defer { h.cleanUp() }

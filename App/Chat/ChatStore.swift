@@ -270,7 +270,7 @@ final class ChatStore {
                 // Apple's 8K window cannot hold a long skill.
                 let tightContext = !spec.isDownloadable
                 let userWords = transcript.last { $0.role == .user }?.content
-                    .compactMap { if case .text(let text) = $0, !text.hasPrefix("Attached file: ") { text } else { nil } }.joined(separator: "\n") ?? ""
+                    .compactMap { if case .text(let text) = $0, !text.hasPrefix("Attached file: ") { WidgetCard.typedWords(text) } else { nil } }.joined(separator: "\n") ?? ""
                 let skillNote = pickedSkill.map { "\nThe user selected \($0.name). Follow this workflow within the user's request and available tools:\n\(tightContext ? $0.instructions(maxTokens: Self.appleSkillTokens) : $0.instructions)" } ?? ""
                 let notes = "\nWhen the user asks about what they are viewing, use screen_context to read the current app without changing focus or sending input. Do not assume an old screen observation is current."
                     + (await memoryBlock(segment: context.segmentID, query: userWords, contextTokens: local.backend.contextSize))

@@ -61,10 +61,11 @@ struct EchoTool: Tool {
 }
 
 final class ScriptBook: Sendable {
-    private let state = OSAllocatedUnfairLock(initialState: (scripts: [String: Script](), prompts: [String]()))
+    private let state = OSAllocatedUnfairLock(initialState: (scripts: [String: Script](), prompts: [String](), userWords: [String]()))
     var prompts: [String] { state.withLock { $0.prompts } }
+    var userWords: [String] { state.withLock { $0.userWords } }
     func set(_ prefix: String, _ script: @escaping Script) { state.withLock { $0.scripts[prefix] = script } }
-    func pick(_ prompt: String) -> Script { state.withLock { $0.prompts.append(prompt); return $0.scripts.first { prompt.hasPrefix($0.key) }?.value ?? say("ok") } }
+    func pick(_ prompt: String, userWords: String = "") -> Script { state.withLock { $0.prompts.append(prompt); $0.userWords.append(userWords); return $0.scripts.first { prompt.hasPrefix($0.key) }?.value ?? say("ok") } }
 }
 
 /// A clock and a system time zone the test moves by hand.
@@ -104,7 +105,7 @@ final class TestTime: Sendable {
         let book = book
         var host = EngineHost(store: store, approver: approver, audit: AuditStore(database: database), skills: SkillLibrary(directory: root.appendingPathComponent("skills"))) { job in
             if unavailable { throw ChatError.unavailable("No model is ready.") }
-            let script = book.pick(job.prompt)
+            let script = book.pick(job.prompt, userWords: job.userWords)
             return PreparedTurn(model: FakeModel { c in try await script(job, approver, c) }, request: ModelRequest(messages: job.history + [.user(job.prompt)]))
         }
         host.tools = { id in [EchoTool()] + (tools?(approver, id) ?? []) }

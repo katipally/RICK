@@ -17,6 +17,8 @@ public struct PreparedTurn: Sendable {
 public struct TurnJob: Sendable {
     public let taskID: TaskID
     public let prompt: String
+    /// What the person typed for this task, and nothing a model, a card, a wait or a routine wrote. It alone widens the workspace and lets `remember` skip a prompt.
+    public let userWords: String
     public let history: [NeutralMessage]
     /// Limits the person asked for, or nil for the defaults.
     public let budget: TurnBudget?
@@ -150,7 +152,7 @@ public actor Engine: EngineBackend {
             if let agent = options.agent { return try await launchAgent(agent, goal: text, options: options, surface: Self.surface(options.surface, via: channel)) }
             guard let recorder = await TurnRecorder.begin(goal: text, origin: Self.surface(options.surface, via: channel), store: host.store) else { throw EngineError(.unavailable, "Rick could not create the task. Check free disk space.") }
             let history = options.history.suffix(40).map { $0.role == .user ? NeutralMessage.user($0.text) : .assistant($0.text) }
-            return .task(try await launch(recorder, prompt: text, history: history, unattended: options.unattended, budget: options.budget, model: model))
+            return .task(try await launch(recorder, prompt: text, userWords: text, history: history, unattended: options.unattended, budget: options.budget, model: model))
         case .resume(let id, let surface):
             return .task(try await restart(id, surface: Self.surface(surface, via: channel), unattended: false))
         case .stop(let id):
@@ -297,7 +299,7 @@ public actor Engine: EngineBackend {
         if routine { prompt = Self.routineNotice + "\n\n" + prompt }
         let resumed: TaskRecord
         do { resumed = try await journal.start(goal: "", resuming: id) } catch { throw EngineError(.usage, error.localizedDescription) }
-        return try await launch(TurnRecorder.attach(to: id, store: host.store), prompt: prompt, history: [], unattended: unattended || routine, record: resumed, storedPrompt: routine)
+        return try await launch(TurnRecorder.attach(to: id, store: host.store), prompt: prompt, userWords: routine ? "" : record.goal, history: [], unattended: unattended || routine, record: resumed, storedPrompt: routine)
     }
 
     /// The task's own goal, then what already ran, so the model verifies instead of repeating an action that happened.
@@ -318,13 +320,13 @@ public actor Engine: EngineBackend {
         return text
     }
 
-    private func launch(_ recorder: TurnRecorder, prompt: String, history: [NeutralMessage], unattended: Bool, budget: TurnBudget? = nil, model: ModelArgument? = nil, record known: TaskRecord? = nil, storedPrompt: Bool = false) async throws -> TaskRecord {
+    private func launch(_ recorder: TurnRecorder, prompt: String, userWords: String, history: [NeutralMessage], unattended: Bool, budget: TurnBudget? = nil, model: ModelArgument? = nil, record known: TaskRecord? = nil, storedPrompt: Bool = false) async throws -> TaskRecord {
         let id = recorder.taskID
         let stored = try await host.store.task(id)
         guard let record = known ?? stored else { throw EngineError(.internalError, "The task disappeared.") }
         let denier = unattended ? denyApprovals(of: id, since: record.lastSeq) : nil
         runs[id] = Task { [self] in
-            let job = TurnJob(taskID: id, prompt: prompt, history: history, budget: budget, model: model, stop: { Task { await self.cancel(id) } }, storedPrompt: storedPrompt)
+            let job = TurnJob(taskID: id, prompt: prompt, userWords: userWords, history: history, budget: budget, model: model, stop: { Task { await self.cancel(id) } }, storedPrompt: storedPrompt)
             await execute(job, recorder: recorder)
             denier?.cancel()
             finished(id)
@@ -369,7 +371,7 @@ public actor Engine: EngineBackend {
     private func launchRoutine(_ routine: Routine) async throws -> TaskID {
         guard let recorder = await TurnRecorder.begin(goal: routine.prompt, origin: Routine.origin, store: host.store) else { throw EngineError(.unavailable, "Rick could not create the task. Check free disk space.") }
         guard let record = try await host.store.task(recorder.taskID) else { throw EngineError(.internalError, "The task disappeared.") }
-        return try await launch(recorder, prompt: Self.routineNotice + "\n\n" + routine.prompt, history: [], unattended: true, record: record, storedPrompt: true).id
+        return try await launch(recorder, prompt: Self.routineNotice + "\n\n" + routine.prompt, userWords: "", history: [], unattended: true, record: record, storedPrompt: true).id
     }
 
     /// Continues a task parked by `wait_until` once its wait has ended. A task that is no longer waiting, because it was stopped, is left alone.
