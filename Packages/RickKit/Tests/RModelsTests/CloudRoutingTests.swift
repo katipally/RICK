@@ -179,3 +179,8 @@ private func size(of image: WireImage) throws -> (width: Int, height: Int, bytes
     #expect(router.recorded(.cloud(.google))?.model == CloudProvider.google.defaultModel)
     #expect(router.recorded(.pcc)?.provider == "apple-pcc" && router.recorded(.local) == nil)
 }
+
+@Test func theToolListIsSizedForTheWindowOfTheFirstTarget() async {
+    #expect(await ModelRouter.window(of: .local, local: 4_096) == 4_096)
+    #expect(await ModelRouter.window(of: .cloud(.anthropic), local: 4_096) == ModelRouter.cloudContextTokens)
+}

@@ -194,3 +194,17 @@ private func submit(_ client: EngineClient, _ goal: String, surface: String = "c
     #expect(client.info.pid == ProcessInfo.processInfo.processIdentifier)
     await rig.stop()
 }
+
+@Test @MainActor func aNoticeFromTheModelIsStoredWithTheTaskSoALaterReaderSeesIt() async throws {
+    let rig = try Rig()
+    rig.script("noted") { _, _, continuation in
+        continuation.yield(.notice("Answered by test-model (test)."))
+        continuation.yield(.textSnapshot("done"))
+        continuation.yield(.stop(.endTurn))
+    }
+    let client = try await connect(rig)
+    let id = try await submit(client, "noted")
+    let seen = await collect(try await client.subscribe(task: id, since: 0), until: isEnd)
+    #expect(seen.contains { if case .notice("Answered by test-model (test).") = $0.event { true } else { false } })
+    await rig.stop()
+}

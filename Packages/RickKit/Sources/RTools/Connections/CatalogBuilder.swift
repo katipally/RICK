@@ -53,7 +53,7 @@ extension CapabilityCatalog {
         for need in needs {
             switch need {
             case .access(let access):
-                if snapshot.grants[access] == .denied { return .needsSetup("\(label(access)) access is off in System Settings, Privacy and Security") }
+                if snapshot.grants[access] == .denied { return .needsSetup("\(access.label) access is off in System Settings, Privacy and Security") }
             case .app(let id):
                 if !snapshot.apps.contains(where: { $0.bundleID == id }), !snapshot.appsTruncated, !snapshot.unfinished.contains("apps") { return .unavailable("the app is not installed") }
             case .command(let name):
@@ -61,15 +61,5 @@ extension CapabilityCatalog {
             }
         }
         return .ready
-    }
-
-    private static func label(_ access: Access) -> String {
-        switch access {
-        case .calendar: "Calendar"
-        case .reminders: "Reminders"
-        case .contacts: "Contacts"
-        case .accessibility: "Accessibility"
-        case .screenRecording: "Screen recording"
-        }
     }
 }

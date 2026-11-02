@@ -115,6 +115,15 @@ public struct ModelRouter: Sendable {
         public var notice: String
     }
 
+    /// The context window a target answers with. `local` stands in when Private Cloud Compute does not report one.
+    public static func window(of target: RouteTarget, local: Int) async -> Int {
+        switch target {
+        case .local: local
+        case .pcc: (try? await PrivateCloudComputeLanguageModel().contextSize) ?? local
+        case .cloud: cloudContextTokens
+        }
+    }
+
     /// Auto uses a cloud model only when the request would crowd the on-device window or carries images that model cannot read.
     public func plan(_ need: Need, localWindow: Int, localSeesImages: Bool) -> Plan {
         let providers = CloudProvider.allCases.map(RouteTarget.cloud)

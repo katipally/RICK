@@ -209,14 +209,34 @@ final class RickCore {
     }
 
     func routed(_ request: ModelRequest, local: DeferredBackend, localSeesImages: Bool, choice: ModelArgument? = nil, build: @escaping @Sendable (LocalBackend) -> any ChatModel) async -> (model: RoutedChatModel, request: ModelRequest) {
-        var models = settingsFile.value.cloudModels
-        if let choice, let id = choice.model { models[choice.route] = id }
-        let router = ModelRouter(preference: choice.map { RoutePreference(setting: $0.route) } ?? routePreference, consent: consent, health: routeHealth, models: models)
+        let router = self.router(choice: choice)
         let plan = router.plan(.init(request), localWindow: local.contextSize, localSeesImages: localSeesImages)
         let made = await RoutedChatModel.make(plan: plan, router: router, local: local, build: build)
         var request = request
         if let first = plan.targets.first, first != .local { request.maxTokens = ModelRouter.cloudReplyTokens }
         return (made.model, request)
+    }
+
+    private func router(choice: ModelArgument?) -> ModelRouter {
+        var models = settingsFile.value.cloudModels
+        if let choice, let id = choice.model { models[choice.route] = id }
+        return ModelRouter(preference: choice.map { RoutePreference(setting: $0.route) } ?? routePreference, consent: consent, health: routeHealth, models: models)
+    }
+
+    /// The window of the target a turn would start on, so the tool list is sized for the model that reads it.
+    func primaryWindow(_ request: ModelRequest, local: DeferredBackend, localSeesImages: Bool, choice: ModelArgument? = nil) async -> Int {
+        let plan = router(choice: choice).plan(.init(request), localWindow: local.contextSize, localSeesImages: localSeesImages)
+        return await ModelRouter.window(of: plan.targets.first ?? .local, local: local.contextSize)
+    }
+
+    /// What answered a turn: the routed model's current target, or the local model once it has loaded. Nil while nothing has started.
+    /// After a fallback it is not what started first.
+    func answer(of routed: RoutedChatModel?, local: LazyActivation) async -> (model: String, provider: String)? {
+        var target = routed?.answeredBy
+        if target == nil, await local.wasUsed() { target = .local }
+        guard target == .local else { return routed?.recordedAnswer }
+        let used = await local.get().choice.spec
+        return (used.isDownloadable ? used.id : AppleSystemModel.identifier, used.isDownloadable ? "mlx-local" : "apple-local")
     }
 
     func setVoice(enabled: Bool, key: PushToTalkKey) throws {

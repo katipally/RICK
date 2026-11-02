@@ -290,3 +290,35 @@ private func catalog(tools: [any Tool] = [], skills: [RickSkill] = [], servers: 
     #expect(await message("calendar", #"{"action":"list"}"#).contains("not working right now"))
     #expect(h.presenter.asked.isEmpty && h.notifier.titles.isEmpty)
 }
+
+// MARK: Findings for Settings and doctor
+
+private func finding(_ list: [ProbeFinding], _ name: String) -> ProbeFinding { list.first { $0.name == name }! }
+
+@Test func noSnapshotMeansEverythingIsUnknownAndNothingIsOk() {
+    let list = ProbeSnapshot.findings(nil)
+    #expect(list.count == Access.allCases.count + 1 + KnownCommand.standard.count)
+    #expect(list.allSatisfy { $0.state == .unknown })
+}
+
+@Test func findingsReportGrantsAppsAndCommandsAndNameWhatDidNotFinish() {
+    var snapshot = ProbeSnapshot()
+    snapshot.grants = [.calendar: .granted, .reminders: .denied, .contacts: .notAsked, .accessibility: .granted, .screenRecording: .denied]
+    snapshot.apps = [app("Mail", "com.apple.mail")]
+    snapshot.appsTruncated = true
+    snapshot.commands = ["git": .init(path: "/usr/bin/git", version: nil), "codex": .init(path: "/bin/codex", version: "codex 1.2")]
+    let list = ProbeSnapshot.findings(snapshot)
+    #expect(finding(list, "Calendar").state == .ok && finding(list, "Reminders").state == .needsSetup && finding(list, "Contacts").detail.contains("Not asked"))
+    #expect(finding(list, "Installed apps").detail.contains("1 found") && finding(list, "Installed apps").detail.contains("stopped early"))
+    #expect(finding(list, "codex").detail == "codex 1.2" && finding(list, "git").detail == "/usr/bin/git" && finding(list, "gh").state == .absent)
+    snapshot.unfinished = ["commands", "access", "apps"]
+    let partial = ProbeSnapshot.findings(snapshot)
+    #expect(partial.allSatisfy { $0.state == .unknown })
+}
+
+@Test func aGrantTheProbeNeverReadIsUnknownNotAllowed() {
+    var snapshot = ProbeSnapshot()
+    snapshot.grants = [.calendar: .granted]
+    let list = ProbeSnapshot.findings(snapshot, commands: [])
+    #expect(finding(list, "Calendar").state == .ok && finding(list, "Contacts").state == .unknown)
+}

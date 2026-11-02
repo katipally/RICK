@@ -182,3 +182,9 @@ private func recorded(_ events: [RickEvent], end: ReplyEnd? = .complete, store: 
     #expect(try await store.recent(limit: 10, excluding: TaskRecord.chatOrigin).map(\.id) == [worker.id])
     #expect(try await store.recent(limit: 10).count == 2)
 }
+
+@Test func aNoticeIsStoredInTheTaskSoTheCommandLineCanReadWhichModelAnswered() async throws {
+    let store = TaskStore(database: try .inMemory())
+    let recorder = try await recorded([.notice(text: "Answered by test-model (test).")], store: store)
+    #expect(try await stored(store, recorder.taskID).contains(.notice(text: "Answered by test-model (test).")))
+}
