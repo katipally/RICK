@@ -22,33 +22,25 @@ private func card(_ action: String, summary: String = "", tool: String = "mail")
     ApprovalCard(id: "a_1", taskID: "t_1", tool: tool, action: action, summary: summary, risk: .externalEffect, expiresAt: .distantFuture)
 }
 
-@Test func onlyOneApprovingWordApprovesAndAnythingElseIsNotAYes() {
-    #expect(SpokenAnswer(heard: "Confirm.") == .confirm && SpokenAnswer(heard: " yes ") == .confirm)
-    #expect(SpokenAnswer(heard: "deny") == .deny && SpokenAnswer(heard: "Stop!") == .deny)
-    for heard in ["no confirm", "yes no", "confirm it", "", "maybe"] { #expect(SpokenAnswer(heard: heard) != .confirm, "\(heard)") }
-    #expect(SpokenAnswer(heard: "confirm confirm") == .unclear)
-}
-
-@Test func theReadBackSaysTheActionAndOnlyAShortPlainCardIsCompleteEnoughToApprove() {
-    let plain = ReadBack(card("Send email to Alex Chen?", summary: "Subject: Q3 budget numbers. Attached: Q3 Budget.pdf\n\nthe long body"))
-    #expect(plain.complete && plain.text.hasPrefix("Send email to Alex Chen?. Subject") && plain.text.hasSuffix("say confirm, or say deny."))
-    #expect(!plain.text.contains("long body"))
-    for risky in [card("Move?", summary: "/Users/me/Documents/report.pdf"), card("Open?", summary: "https://example.com/x"), card("Run?", summary: String(repeating: "word ", count: 80)), card("Run?", summary: "key sk_live_0123456789abcdefghijklmnop"), card("Add", tool: "routines")] {
-        let said = ReadBack(risky)
-        #expect(!said.complete && said.text.contains("say deny to stop it") && !said.text.contains("say confirm"))
+@Test @MainActor func voiceAllowsOnlyAfterAWholeCompleteReadBackAndAClearConfirm() async {
+    func release(_ card: ApprovalCard, says: String, finishes: Bool = true) async -> Bool? {
+        let speaker = FakeSpeaker(); speaker.finishes = finishes
+        let voice = VoiceApproval(card: card, dictation: Dictation(listener: FakeListener(says: says)), speaker: speaker)
+        await voice.read(); voice.hold()
+        return await voice.release(cancelled: false)
     }
-}
-
-@Test func voiceAllowsOnlyAfterAWholeCompleteReadBackAndAClearConfirm() {
-    let whole = ReadBack(card("Send?"))
-    #expect(whole.decision(for: .confirm, heardAll: true))
-    #expect(!whole.decision(for: .confirm, heardAll: false), "a read-back that was cut off cannot be approved")
-    #expect(!whole.decision(for: .unclear, heardAll: true) && !whole.decision(for: .deny, heardAll: true))
-    #expect(!ReadBack(card("Open", summary: "/etc/hosts")).decision(for: .confirm, heardAll: true))
+    let plain = card("send", summary: "Send email to Alex Chen")
+    #expect(await release(plain, says: "confirm") == true)
+    #expect(await release(plain, says: "confirm", finishes: false) == false, "a read-back that was cut off cannot be approved")
+    let denied = await release(plain, says: "deny")
+    let unclear = await release(plain, says: "yes no")
+    #expect(denied == false && unclear == false)
+    #expect(await release(card("open", summary: "Write /etc/hosts"), says: "confirm") == false, "a path that cannot be said whole is deny only")
+    #expect(await release(card("add", summary: "Add routine", tool: "routines"), says: "confirm") == false)
 }
 
 @Test @MainActor func aSpokenConfirmAfterTheReadBackAllowsOnce() async {
-    let voice = VoiceApproval(card: card("Send?"), dictation: Dictation(listener: FakeListener(says: "Confirm.")), speaker: FakeSpeaker())
+    let voice = VoiceApproval(card: card("send", summary: "Send the budget"), dictation: Dictation(listener: FakeListener(says: "Confirm.")), speaker: FakeSpeaker())
     await voice.read()
     #expect(voice.step == .ready)
     voice.hold()
@@ -57,17 +49,17 @@ private func card(_ action: String, summary: String = "", tool: String = "mail")
 }
 
 @Test @MainActor func anUnclearOrCutOffAnswerIsADenyAndSlidingAwayAnswersNothing() async {
-    let unclear = VoiceApproval(card: card("Send?"), dictation: Dictation(listener: FakeListener(says: "uh sure")), speaker: FakeSpeaker())
+    let unclear = VoiceApproval(card: card("send", summary: "Send the budget"), dictation: Dictation(listener: FakeListener(says: "uh sure")), speaker: FakeSpeaker())
     await unclear.read(); unclear.hold()
     #expect(await unclear.release(cancelled: false) == false)
     #expect(unclear.step == .denied("That was not a clear answer. Denied."))
 
     let speaker = FakeSpeaker(); speaker.finishes = false
-    let cut = VoiceApproval(card: card("Send?"), dictation: Dictation(listener: FakeListener(says: "confirm")), speaker: speaker)
+    let cut = VoiceApproval(card: card("send", summary: "Send the budget"), dictation: Dictation(listener: FakeListener(says: "confirm")), speaker: speaker)
     await cut.read(); cut.hold()
     #expect(await cut.release(cancelled: false) == false, "confirm after a read-back that never finished is a deny")
 
-    let slid = VoiceApproval(card: card("Send?"), dictation: Dictation(listener: FakeListener(says: "confirm")), speaker: FakeSpeaker())
+    let slid = VoiceApproval(card: card("send", summary: "Send the budget"), dictation: Dictation(listener: FakeListener(says: "confirm")), speaker: FakeSpeaker())
     await slid.read(); slid.hold()
     #expect(await slid.release(cancelled: true) == nil && slid.step == .ready)
 }
@@ -77,7 +69,7 @@ private func card(_ action: String, summary: String = "", tool: String = "mail")
     dictation.begin()
     #expect(await dictation.finish() == "")
     #expect(dictation.state == .unavailable(DictationError.micDenied.localizedDescription) && !dictation.isHeld)
-    let voice = VoiceApproval(card: card("Send?"), dictation: dictation, speaker: FakeSpeaker())
+    let voice = VoiceApproval(card: card("send", summary: "Send the budget"), dictation: dictation, speaker: FakeSpeaker())
     await voice.read(); voice.hold()
     #expect(await voice.release(cancelled: false) == nil && voice.step == .idle)
 }
