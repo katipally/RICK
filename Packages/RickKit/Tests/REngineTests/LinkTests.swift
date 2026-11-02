@@ -252,3 +252,9 @@ private actor Recorder: EngineBackend {
     #expect(await rejected { try await link.reconnect(phone, key: code.macPublicKey) } == .unknownDevice)
     await link.stop()
 }
+
+@Test func offNetworkAccessNeedsTheICloudEntitlementAndASignedOutBuildSaysSo() {
+    #expect(!Cloud.isConfigured { _ in nil })
+    #expect(!Cloud.isConfigured { _ in ["CloudKit-Anonymous"] })
+    #expect(Cloud.isConfigured { _ in ["CloudKit"] })
+}

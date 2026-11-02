@@ -66,7 +66,7 @@ public final class LinkHost: Sendable {
         case .failed(let why): link = DoctorCheck("phone link", .fail, why)
         case .starting, .off: link = DoctorCheck("phone link", .warn, "not listening")
         }
-        return [link, DoctorCheck("phone alerts", alerts.ok ? .ok : .warn, alerts.text)]
+        return [link, DoctorCheck("phone alerts", alerts.ok ? .ok : .warn, alerts.text), DoctorCheck("phone away from home", .warn, Cloud.doctor)]
     }
 
     private static func follow(_ backend: any EngineBackend, _ pusher: LinkPusher) async {
