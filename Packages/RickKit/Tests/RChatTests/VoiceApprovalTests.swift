@@ -178,6 +178,21 @@ struct VoiceApprovalTests {
         try await run.value
     }
 
+    @Test func theCardCanShowWhatRickSaidAndWhatItHeardUntilTheApprovalSettles() async throws {
+        let d = try desk()
+        d.speech.holdOpen = true
+        let run = ask(d)
+        await until { !d.speech.said.isEmpty }
+        let request = try #require(d.approver.pending.first?.request)
+        #expect(d.voice.exchange?.request == request && d.voice.exchange?.said.contains("Hold Option and say confirm") == true && d.voice.exchange?.heard == nil)
+        d.speech.finish()
+        let id = await heardWindow(d)
+        _ = d.voice.heard("um", for: id)
+        #expect(d.voice.exchange == nil)
+        d.approver.answer(id, .deny, by: .notch)
+        await #expect(throws: ChatError.self) { try await run.value }
+    }
+
     @Test func aReadBackCutOffByBargeInLeavesTheApprovalToTheOtherSurfaces() async throws {
         let d = try desk(window: .milliseconds(30))
         d.speech.holdOpen = true

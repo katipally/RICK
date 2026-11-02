@@ -100,7 +100,9 @@ public protocol SpeechOutput: AnyObject {
 public final class VoiceApprovals {
     public enum Status: Equatable, Sendable { case idle, reading(String), waiting(String, until: Date) }
 
-    public private(set) var status = Status.idle
+    public private(set) var status = Status.idle { didSet { if status == .idle { exchange = nil } } }
+    /// What the card of `request` shows of the spoken exchange: what Rick said, and what it heard once the person spoke.
+    public private(set) var exchange: (request: ApprovalRequest, said: String, heard: String?)?
     private let approver: Approver
     private let speech: any SpeechOutput
     private let canHear: () -> Bool
@@ -125,6 +127,7 @@ public final class VoiceApprovals {
     /// Applies what was heard to approval `id`. Returns a line to show when the answer did not settle it.
     public func heard(_ text: String, for id: String) -> String? {
         guard waitingID == id else { return "That was already answered." }
+        exchange?.heard = text
         let answer = SpokenAnswer(heard: text)
         if answer == .confirm, !mayApprove { return "I could not read all of it aloud. Check the screen." }
         switch approver.answer(id, answer == .confirm ? .allowOnce : .deny, by: .voice) {
@@ -172,6 +175,7 @@ public final class VoiceApprovals {
 
     private func run(_ pending: PendingApproval) async {
         let line = SpokenText.readBack(pending.request, key: keyLabel())
+        exchange = (pending.request, line.text, nil)
         let said = await speech.speak(line.text)
         guard !Task.isCancelled, current == pending.id else { return }
         guard said else { current = nil; status = .idle; return next() }

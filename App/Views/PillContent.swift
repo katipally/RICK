@@ -60,7 +60,7 @@ struct PillContent: View {
             row { stateLabel("checkmark.circle.fill", tint: .rickSuccess) }
         case .approval:
             if let pending = chat.core.approvals.current {
-                PillApproval(pending: pending, approvals: chat.core.approvals, sizing: sizing)
+                PillApproval(pending: pending, approvals: chat.core.approvals, voice: chat.core.voiceApprovals, sizing: sizing)
                     .frame(width: width)
                     .id(pending.id)
             }
@@ -215,6 +215,7 @@ struct PillContent: View {
 struct PillApproval: View {
     let pending: InlineApprovalPresenter.Pending
     let approvals: InlineApprovalPresenter
+    var voice: VoiceApprovals?
     /// The measuring copy shows everything unscrolled, so the pill knows the height it wants.
     var sizing = false
 
@@ -261,6 +262,7 @@ struct PillApproval: View {
                     .frame(maxWidth: .infinity, alignment: .leading)
             }
             if !request.detail.isEmpty { detail }
+            if let voice { PillVoiceLine(voice: voice, request: request, sizing: sizing) }
         }
     }
 
@@ -323,5 +325,36 @@ struct PillApproval: View {
         }
         .disabled(!approvals.isArmed)
         .opacity(approvals.isArmed ? 1 : 0.5)
+    }
+}
+
+/// What Rick said aloud about this request and what it heard, with the time left to answer. Wraps like the text above it.
+struct PillVoiceLine: View {
+    let voice: VoiceApprovals
+    let request: ApprovalRequest
+    /// The measuring copy holds still instead of ticking.
+    var sizing = false
+
+    var body: some View {
+        if let exchange = voice.exchange, exchange.request == request {
+            VStack(alignment: .leading, spacing: RickSpacing.xxs) {
+                Text("Rick says: " + exchange.said)
+                if let heard = exchange.heard { Text("Heard: " + heard) }
+                if case .waiting(_, let until) = voice.status { waiting(until: until) }
+            }
+            .font(.rickCaption)
+            .foregroundStyle(Color.rickTextSecondary)
+            .frame(maxWidth: .infinity, alignment: .leading)
+            .accessibilityElement(children: .combine)
+        }
+    }
+
+    @ViewBuilder private func waiting(until: Date) -> some View {
+        if sizing { Text("Waiting for your voice 25 s").monospacedDigit() }
+        else {
+            TimelineView(.periodic(from: .now, by: 1)) { context in
+                Text("Waiting for your voice \(max(Int(until.timeIntervalSince(context.date).rounded(.up)), 0)) s").monospacedDigit()
+            }
+        }
     }
 }

@@ -22,6 +22,8 @@ final class RickCore {
     let taskJournal: AgentTaskJournal
     let taskStore: TaskStore
     let waitStore: WaitStore
+    /// Set once the app has built it, so the approval card can show the spoken exchange.
+    var voiceApprovals: VoiceApprovals?
     let audit: AuditStore
     private(set) var skillCatalog: [RickSkill] = []
     private(set) var mcpStatus: [String: String] = [:]

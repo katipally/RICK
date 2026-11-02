@@ -76,6 +76,7 @@ final class AppDelegate: NSObject, NSApplicationDelegate, ObservableObject {
                 }, keyLabel: { core.voiceKey.label })
                 let replies = SpokenReplies(speech: speech, enabled: { core.voiceEnabled })
                 approvals.start()
+                core.voiceApprovals = approvals
                 watchReplies(of: chat, through: replies)
                 let voice = VoiceController(isBusy: { chat.phase != .idle }, send: { text in
                     let run = chat.runID
