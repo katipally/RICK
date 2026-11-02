@@ -8,6 +8,8 @@ actor FakeEmbedder: EntryEmbedder {
     nonisolated let signature: String
     nonisolated let dimensions = 1024
     static let synonyms = ["bill": "invoice", "receipt": "invoice", "picture": "photo"]
+    /// The words a name is about; the rest is noise around them.
+    static let concepts: Set = ["invoice", "photo"]
     private(set) var texts: [String] = []
     private(set) var installs = 0
     var failure: EmbedderError?
@@ -20,7 +22,7 @@ actor FakeEmbedder: EntryEmbedder {
         if role == .document { texts += batch }
         return batch.map { text in
             var v = [Float](repeating: 0, count: 1024)
-            for word in FileIndex.words(text) { v[Self.bucket(Self.synonyms[word] ?? word)] += 1 }
+            for word in FileIndex.words(text) { let concept = Self.synonyms[word] ?? word; v[Self.bucket(concept)] += Self.concepts.contains(concept) ? 10 : 1 }
             let norm = max(v.reduce(0) { $0 + $1 * $1 }.squareRoot(), 1)
             return v.map { $0 / norm }
         }
@@ -207,7 +209,7 @@ private func fill(_ h: IndexHarness, _ count: Int = 80) throws {
         #expect(fused.map(\.name).first == "w5")
         #expect(fused.map(\.name).suffix(2) == ["m1", "m2"])
         #expect(fused.count == 32)
-        #expect(FileIndex.fuse(lexical, [hit("w30"), hit("m1")], limit: 3).map(\.name) == ["w30", "w1", "w2"])
+        #expect(FileIndex.fuse(lexical, [hit("w30"), hit("m1")], limit: 3).map(\.name) == ["w1", "w2", "w3"])
         #expect(FileIndex.fuse([], [hit("m1"), hit("m2")], limit: 5).map(\.name) == ["m1", "m2"])
     }
 }

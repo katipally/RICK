@@ -25,9 +25,9 @@ extension FileIndex {
 
     /// Rows past this many names the vector side adds to the list it merges, per query.
     static let vectorCap = 100
-    /// Reciprocal rank fusion with the usual k. A name match counts fully, a meaning-only match half, so an exact name stays on top and a concept match follows the first name hits.
+    /// Reciprocal rank fusion with the usual k. A name match counts fully, a meaning-only match a quarter, so an exact name stays on top and a concept match follows the first name hits.
     static let fusionK = 60.0
-    static let vectorWeight = 0.5
+    static let vectorWeight = 0.25
     /// How long a query waits for the meaning side. A cold model or matrix takes longer and keeps loading for the next query.
     static let semanticBudget = Duration.milliseconds(250)
 

@@ -6,9 +6,12 @@ import GRDB
 /// Vectors are keyed by entry id and made from the name alone, so a move keeps its vector and a rename, or an id that now belongs to another name, is embedded again.
 /// The embedding pass is a merge join of two id-ordered streams (entries and vectors), O(N) per pass and O(batch) memory.
 actor SemanticIndex {
-    /// A match needs both: this many standard deviations above every vector's score for the query, and this cosine. Measured on real names (see FileIndexTests.semanticThresholds).
-    static let zGate: Float = 4
-    static let cosineFloor: Float = 0.5
+    /// A match needs both: a cosine of at least `cosineFloor`, and a z score (distance above the mean of every vector's score, in standard deviations) past `zGate(rows)`.
+    /// The best of n unrelated names sits near sqrt(2 ln n) deviations out, so the bar follows the corpus: 5.1 at 400 rows, 6.5 at 200,000.
+    /// Measured on real names: gibberish queries top out near that noise level (median z 5.0 at 200,000 rows), real queries and concepts mostly above 6.5.
+    static let cosineFloor: Float = 0.7
+    static let zMargin: Float = 1.6
+    static func zGate(rows: Int) -> Float { (2 * log(Float(max(rows, 2)))).squareRoot() + zMargin }
     static let passBatch = 2048
     static let embedBatch = 128
     /// Rows scanned once the index is scoped to a folder: the best this many corpus wide, then filtered.
@@ -139,7 +142,7 @@ actor SemanticIndex {
         let scores = matrix.scores(for: query)
         guard !scores.isEmpty else { return nil }
         let mean = vDSP.mean(scores), spread = max((vDSP.meanSquare(scores) - mean * mean).squareRoot(), 0.02)
-        let bar = max(mean + Self.zGate * spread, Self.cosineFloor)
+        let bar = max(mean + Self.zGate(rows: scores.count) * spread, Self.cosineFloor)
         var best = scores.indices.filter { scores[$0] >= bar }.map { ($0, scores[$0]) }.sorted { $0.1 > $1.1 }
         best = Array(best.prefix(range == nil ? max(limit, 50) : Self.scopedCandidates))
         guard !best.isEmpty else { return [] }
