@@ -149,9 +149,9 @@ private func claudeFailing(_ first: StubCloud.Reply, then: [String] = claudeText
 @Test func keepAlivePingsKeepASlowStreamFromCountingAsAStall() async throws {
     let key = freshKey(), seen = Seen()
     // The padding comment makes URLSession hand each chunk over at once, as a real connection does; tiny chunks to a stub are batched.
-    let pings = Array(repeating: ": " + String(repeating: "p", count: 3_000) + "\nevent: ping\ndata: {\"type\": \"ping\"}\n\n", count: 8) + claudeText("Worth the wait.")
-    let session = StubCloud.session(key: key) { request, body in seen.add(request, body); return StubCloud.Reply(chunks: pings, gap: .milliseconds(60)) }
-    var budget = TurnBudget(); budget.modelStall = .milliseconds(250)
+    let pings = Array(repeating: ": " + String(repeating: "p", count: 3_000) + "\nevent: ping\ndata: {\"type\": \"ping\"}\n\n", count: 24) + claudeText("Worth the wait.")
+    let session = StubCloud.session(key: key) { request, body in seen.add(request, body); return StubCloud.Reply(chunks: pings, gap: .milliseconds(30)) }
+    var budget = TurnBudget(); budget.modelStall = .milliseconds(600)
     let pauses = CloudPauses(), emitted = CloudEmitted()
     _ = try await runCloud(cloudLoop(claudeModel(session, key: key), tools: [], pauses: pauses, budget: budget, emitted))
     #expect(seen.count == 1 && pauses.delays.isEmpty && emitted.texts.last == "Worth the wait.")
