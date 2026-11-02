@@ -61,6 +61,8 @@ public actor ChromiumBrowser: BrowserDriving {
     private let extraArguments: [String]
     private let displays: @Sendable () async -> [CGRect]
     private let idleLimit: Duration
+    private let fetchBrowser: (@Sendable (URL) async throws -> BrowserInstall)?
+    private var installing: Task<BrowserInstall, Error>?
     private let events = PageEvents()
     private var running: Running?
     private var launching: PipeTransport?
@@ -81,15 +83,24 @@ public actor ChromiumBrowser: BrowserDriving {
 
     /// `root` holds `clean` and `real`. `wantsRealProfile` is asked at every launch, so turning consent off takes effect at once.
     /// `allowedBrowsers` names the browsers whose logins may be copied, or is nil for any; it is asked at every launch too.
-    public init(root: URL, wantsRealProfile: @escaping @Sendable () async -> Bool, allowedBrowsers: @escaping @Sendable () async -> Set<String>? = { nil }) {
+    /// With none installed, `agreeToDownload` is shown the card for downloading Chrome for Testing into `root`; without it nothing is ever downloaded.
+    public init(root: URL, wantsRealProfile: @escaping @Sendable () async -> Bool, allowedBrowsers: @escaping @Sendable () async -> Set<String>? = { nil },
+                agreeToDownload: (@Sendable (String) async throws -> Void)? = nil) {
         self.init(root: root, wantsRealProfile: wantsRealProfile, allowedBrowsers: allowedBrowsers, support: FileManager.default.urls(for: .applicationSupportDirectory, in: .userDomainMask)[0],
-                  applications: BrowserLocator.defaultFolders, extraArguments: [], displays: ChromiumBrowser.screens, idleLimit: .seconds(600))
+                  applications: BrowserLocator.defaultFolders, extraArguments: [], displays: ChromiumBrowser.screens, idleLimit: .seconds(600),
+                  fetchBrowser: Self.downloader(agreeToDownload))
+    }
+
+    private static func downloader(_ agree: (@Sendable (String) async throws -> Void)?) -> (@Sendable (URL) async throws -> BrowserInstall)? {
+        guard let agree else { return nil }
+        return { folder in try await ChromeForTesting().install(into: folder, agree: agree) }
     }
 
     init(root: URL, wantsRealProfile: @escaping @Sendable () async -> Bool, allowedBrowsers: @escaping @Sendable () async -> Set<String>? = { nil },
-         support: URL, applications: [URL], extraArguments: [String], displays: @escaping @Sendable () async -> [CGRect], idleLimit: Duration) {
+         support: URL, applications: [URL], extraArguments: [String], displays: @escaping @Sendable () async -> [CGRect], idleLimit: Duration,
+         fetchBrowser: (@Sendable (URL) async throws -> BrowserInstall)? = nil) {
         self.root = root; self.wantsRealProfile = wantsRealProfile; self.allowedBrowsers = allowedBrowsers; self.support = support; self.applications = applications
-        self.extraArguments = extraArguments; self.displays = displays; self.idleLimit = idleLimit
+        self.extraArguments = extraArguments; self.displays = displays; self.idleLimit = idleLimit; self.fetchBrowser = fetchBrowser
     }
 
     /// Visible screen areas with the origin at the top left of the main display, the space DevTools window bounds use.
@@ -167,12 +178,12 @@ public actor ChromiumBrowser: BrowserDriving {
             await close()
             notes.append("The browser was closed or crashed, so Rick started a new one. Earlier tabs are gone.")
         }
-        let allowed = await allowedBrowsers()
-        guard let install = BrowserLocator.find(in: applications, preferring: { allowed?.contains($0) ?? false }) else { throw BrowserLocator.missing }
-        let real = root.appending(path: "real"), clean = root.appending(path: "clean"), epoch = epoch
+        let allowed = await allowedBrowsers(), epoch = epoch
+        let install = try await browserToLaunch(allowed: allowed)
+        let real = root.appending(path: "real"), clean = root.appending(path: "clean")
         try RealProfileCopy.secureFolder(root)
         var useReal = false
-        let wantsReal = await wantsRealProfile() && (allowed?.contains(install.name) ?? true)
+        let wantsReal = await wantsRealProfile() && !install.support.isEmpty && (allowed?.contains(install.name) ?? true)
         guard epoch == self.epoch else { throw Self.closedWhileStarting }
         if wantsReal {
             do {
@@ -190,6 +201,18 @@ public actor ChromiumBrowser: BrowserDriving {
             try await start(install, profile: clean, epoch: epoch)
         }
         return running!.connection
+    }
+
+    /// An installed browser, else the one Rick downloaded earlier, else (once a person agrees) a fresh download shared by every caller waiting on it.
+    private func browserToLaunch(allowed: Set<String>?) async throws -> BrowserInstall {
+        if let found = BrowserLocator.find(in: applications, preferring: { allowed?.contains($0) ?? false }) ?? BrowserLocator.downloaded(in: root) { return found }
+        guard let fetchBrowser else { throw BrowserLocator.missing }
+        let shared = installing, fetch = shared ?? Task { try await fetchBrowser(root) }
+        installing = fetch
+        defer { installing = nil }
+        let install = try await withTaskCancellationHandler { try await fetch.value } onCancel: { fetch.cancel() }
+        if shared == nil { notes.append("Rick downloaded Chrome for Testing, because no browser was installed. It starts with no logins.") }
+        return install
     }
 
     private static let closedWhileStarting = ChatError.invalidRequest("The browser was closed while it was starting. Use open to try again.")

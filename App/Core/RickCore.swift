@@ -69,7 +69,8 @@ final class RickCore {
         settingsFile = settings
         approver = Approver(settings: settings, presenter: approvals, audit: audit, tasks: tasks)
         toolSystem = .live(rickHome: home, fileIndex: fileIndex, useRealProfile: { await MainActor.run { settings.value.browserUseRealProfile } },
-                            allowedBrowsers: { await MainActor.run { settings.value.browserConsent.map(Set.init) } })
+                            allowedBrowsers: { await MainActor.run { settings.value.browserConsent.map(Set.init) } },
+                            agreeToDownload: { [approver] card in try await approver.authorize(ApprovalRequest(tool: "browse", action: "download", summary: card, risk: .system, caller: "browser")) })
         mcpFile = ConfigFile(url: home.mcp, fallback: [], decode: MCPServerConfig.decodeFile, encode: MCPServerConfig.fileData)
         skillLibrary = SkillLibrary(directory: home.skills, builtins: DesktopWorkflows.skills)
         models = ModelLibrary(folders: ModelFolders(root: home.models))

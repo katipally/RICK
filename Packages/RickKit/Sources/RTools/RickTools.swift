@@ -31,11 +31,12 @@ public struct ToolSystem: Sendable {
 
     public init() {}
 
-    public static func live(rickHome: RickHome, fileIndex: FileIndex? = nil, useRealProfile: @escaping @Sendable () async -> Bool = { false }, allowedBrowsers: @escaping @Sendable () async -> Set<String>? = { nil }) -> ToolSystem {
+    public static func live(rickHome: RickHome, fileIndex: FileIndex? = nil, useRealProfile: @escaping @Sendable () async -> Bool = { false }, allowedBrowsers: @escaping @Sendable () async -> Set<String>? = { nil },
+                            agreeToDownload: (@Sendable (String) async throws -> Void)? = nil) -> ToolSystem {
         var system = ToolSystem()
         system.protectedFolders = [rickHome.root]
         system.memory = MemoryStore(directory: rickHome.memory)
-        system.browser = ChromiumBrowser(root: rickHome.browser, wantsRealProfile: useRealProfile, allowedBrowsers: allowedBrowsers)
+        system.browser = ChromiumBrowser(root: rickHome.browser, wantsRealProfile: useRealProfile, allowedBrowsers: allowedBrowsers, agreeToDownload: agreeToDownload)
         system.undo = UndoJournal(directory: rickHome.undo)
         system.fileIndex = fileIndex
         return system

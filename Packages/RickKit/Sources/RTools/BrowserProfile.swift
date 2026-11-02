@@ -39,6 +39,12 @@ enum BrowserLocator {
         return found.first { agreed($0.name) } ?? found.first
     }
 
+    /// The Chrome for Testing Rick downloaded into `root/chromium`. It starts with no logins, so it has no profile to copy.
+    static func downloaded(in root: URL) -> BrowserInstall? {
+        let executable = root.appending(path: "chromium/\(ChromeForTesting.appName).app/Contents/MacOS/\(ChromeForTesting.appName)")
+        return FileManager.default.isExecutableFile(atPath: executable.path) ? BrowserInstall(name: ChromeForTesting.displayName, executable: executable, support: "") : nil
+    }
+
     static let missing = ChatError.unavailable("No supported browser is installed. Ask the user to install Google Chrome from google.com/chrome, then try again.")
 }
 
