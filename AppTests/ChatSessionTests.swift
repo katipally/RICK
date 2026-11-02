@@ -57,6 +57,15 @@ final class ChatSessionTests: XCTestCase {
         XCTAssertEqual(oldRows.count, 2)
     }
 
+    func testAMessageQueuedWhileNothingRunsIsRefusedAndLeavesNoQueue() throws {
+        let (chat, root) = try makeChat()
+        defer { try? FileManager.default.removeItem(at: root) }
+        XCTAssertFalse(chat.queue("Also check the second folder"))
+        chat.withdrawQueued(1)
+        XCTAssertTrue(chat.queued.isEmpty)
+        XCTAssertEqual(chat.phase, .idle)
+    }
+
     func testRefreshingModelStatusRereadsTheSystemModelOnlyWhenAvailabilityChanges() throws {
         let (chat, root) = try makeChat()
         defer { try? FileManager.default.removeItem(at: root) }

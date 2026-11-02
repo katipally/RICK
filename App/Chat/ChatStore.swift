@@ -81,6 +81,9 @@ final class ChatStore {
     private(set) var activeSegmentID: String?
     /// Messages sent during a reply. They join it at the next safe step, or start the next turn if the reply ends first.
     @ObservationIgnored private let steer = SteerQueue()
+    @ObservationIgnored private var reviewTask: Task<Void, Never>?
+    @ObservationIgnored private var lastReview: ContinuousClock.Instant?
+    @ObservationIgnored private var turnsSinceReview = 0
     private(set) var queued: [SteerQueue.Item] = []
     private var lastPrompt: [ContentBlock]?
     private static let appleSkillTokens = 2_000
@@ -183,6 +186,8 @@ final class ChatStore {
             return
         }
         phase = .responding
+        // The review shares the on-device model, so it never runs beside a turn.
+        reviewTask?.cancel(); reviewTask = nil
         runID += 1
         beginWorking()
         errorText = nil
@@ -204,6 +209,7 @@ final class ChatStore {
             var userPersisted = retry
             var activated = false
             var computer: ComputerTurn?
+            var reviewBackend: LocalBackend?
             var recorder: TurnRecorder?
             // Started first so the servers connect while the database and model load.
             var preparing: Task<SkillMCPPlan, Never>?
@@ -236,6 +242,7 @@ final class ChatStore {
                 let activation = await core.activateModel()
                 let results = ResultBudget(contextTokens: activation.backend.contextSize)
                 activated = true
+                reviewBackend = activation.backend
                 contextNotice = activation.choice.banner
                 try Task.checkCancellation()
                 let spec = activation.choice.spec
@@ -377,6 +384,28 @@ final class ChatStore {
             catch { errorText = "Couldn’t save the response: " + error.localizedDescription }
             pendingSave = nil
             if let message = transcriptMessage(role: .assistant, content: blocks, status: status) { transcript.append(message) }
+            if let reviewBackend { scheduleSkillReview(reply, content: content, backend: reviewBackend) }
+        }
+    }
+
+    /// Runs after the reply is saved and shown, at background priority, and only for a clean multi-step turn that is not too soon after the last review.
+    private func scheduleSkillReview(_ reply: Reply, content: [ContentBlock], backend: LocalBackend) {
+        turnsSinceReview += 1
+        let steps = reply.parts.compactMap { if case .tool(let step) = $0 { step } else { nil } }
+        let system = ProcessInfo.processInfo
+        guard SkillReview.qualifies(steps: steps, end: reply.end), turnsSinceReview >= 3,
+              lastReview.map({ ContinuousClock.now - $0 >= SkillReview.cooldown }) ?? true,
+              !system.isLowPowerModeEnabled, system.thermalState.rawValue < ProcessInfo.ThermalState.serious.rawValue else { return }
+        lastReview = .now; turnsSinceReview = 0
+        let request = content.compactMap { if case .text(let text) = $0, !text.hasPrefix("Attached file: ") { text } else { nil } }.joined(separator: "\n")
+        let turn = SkillReview.Turn(request: request, steps: steps, reply: reply.text)
+        let review = SkillReview(model: backend.model, library: core.skillLibrary)
+        reviewTask = Task.detached(priority: .background) { [core] in
+            do {
+                guard try await review.run(turn) != nil else { return }
+                await core.refreshSkills()
+            } catch is CancellationError {
+            } catch { RickLog.error("Skill review did not save a skill: \(error.localizedDescription)") }
         }
     }
 
