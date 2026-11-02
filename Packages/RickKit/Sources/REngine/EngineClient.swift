@@ -36,7 +36,8 @@ public final class EngineClient: Sendable {
 
     /// Connects and greets. Throws `.unreachable` when nothing listens, and `.disconnected` when the engine refuses this program.
     public static func connect(path: String, name: String, greetingTimeout: Duration = .seconds(5)) async throws -> EngineClient {
-        let (fd, failure) = try Posix.connect(path)
+        let (fd, failure): (Int32, Int32?)
+        do { (fd, failure) = try Posix.connect(path) } catch let error as SocketError { throw ClientError.unreachable(error.message) }
         if let failure { throw ClientError.unreachable(failure == ENOENT ? "No engine socket at \(path)." : "Cannot reach the engine at \(path): \(String(cString: strerror(failure))).") }
         let connection = Connection(fd: fd)
         let state = OSAllocatedUnfairLock(initialState: State())

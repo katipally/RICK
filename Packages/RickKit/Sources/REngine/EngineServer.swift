@@ -31,15 +31,17 @@ public struct SocketLocation: Sendable, Equatable {
         return SocketLocation(path: path, endpointFile: home.run.appendingPathComponent("endpoint"))
     }
 
-    /// What a client connects to: the server's recorded choice, else the default path.
-    public static func discover(home: RickHome) -> String {
+    /// What a client connects to: the server's recorded choice, else where the server would put it.
+    public static func discover(home: RickHome, fallbackDirectory: URL = FileManager.default.temporaryDirectory) -> String {
         let recorded = (try? String(contentsOf: home.run.appendingPathComponent("endpoint"), encoding: .utf8))?.trimmingCharacters(in: .whitespacesAndNewlines)
-        return recorded.flatMap { $0.isEmpty ? nil : $0 } ?? home.run.appendingPathComponent("rick.sock").path
+        if let recorded, !recorded.isEmpty { return recorded }
+        return (try? resolve(home: home, fallbackDirectory: fallbackDirectory).path) ?? home.run.appendingPathComponent("rick.sock").path
     }
 }
 
 /// Accepts clients on a Unix socket. Every peer passes `policy` before any byte is read.
 public final class EngineServer: @unchecked Sendable {
+    public static let alreadyRunning = "Another Rick engine is already running."
     private struct State { var listener: Int32 = -1, running = false, connections: [ObjectIdentifier: Connection] = [:] }
     private let location: SocketLocation
     private let policy: PeerPolicy
@@ -89,7 +91,7 @@ public final class EngineServer: @unchecked Sendable {
         guard lstat(location.path, &info) == 0 else { return }
         guard info.st_mode & S_IFMT == S_IFSOCK, info.st_uid == geteuid() else { throw EngineError(.unavailable, "\(location.path) exists and is not Rick's socket.") }
         let (fd, failure) = try Posix.connect(location.path)
-        if failure == nil { Darwin.close(fd); throw EngineError(.unavailable, "Another Rick engine is already running.") }
+        if failure == nil { Darwin.close(fd); throw EngineError(.unavailable, Self.alreadyRunning) }
         guard failure == ECONNREFUSED else { throw SocketError(message: "connect: \(String(cString: strerror(failure!)))") }
         unlink(location.path)
     }

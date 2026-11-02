@@ -128,6 +128,15 @@ struct SettingsView: View {
             }
             Text("settings.json and mcp.json can be edited by hand; changes apply while Rick is running.")
                 .font(.rickFootnote).foregroundStyle(Color.rickTextTertiary)
+            Toggle("Start Rick at login", isOn: Binding(get: { LoginItem.isRunning }, set: { value in
+                perform { let said = await LoginItem.perform(value ? .enable : .disable); if value, !LoginItem.isRunning { throw ChatError.unavailable(said) } }
+            }))
+            HStack {
+                Button("Install command line tool") { perform { let link = try CommandLineTool.install(); throw ChatError.unavailable("Linked \(link.path). Make sure \(link.deletingLastPathComponent().path) is on your PATH.") } }
+                Spacer(minLength: 0)
+            }
+            Text("The rick command talks to this app, so using it starts Rick if it is not running. Quitting Rick stops it; running tasks resume when Rick starts again.")
+                .font(.rickFootnote).foregroundStyle(Color.rickTextTertiary)
         }
     }
 

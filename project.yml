@@ -19,6 +19,11 @@ targets:
     deploymentTarget: "27.0"
     sources:
       - path: App
+      - path: Config/LaunchAgents/com.rick.app.engine.plist
+        buildPhase:
+          copyFiles:
+            destination: wrapper
+            subpath: Contents/Library/LaunchAgents
     postBuildScripts:
       - name: Embed reviewed computer driver
         script: '"$SRCROOT/scripts/embed-cua-driver.sh"'
@@ -39,7 +44,13 @@ targets:
           - $(TARGET_BUILD_DIR)/$(UNLOCALIZED_RESOURCES_FOLDER_PATH)/ComputerDriver/manifest.json
     dependencies:
       - package: RickKit
-        products: [RChat, RHome, RModels, RStore, RTools]
+        products: [RChat, REngine, RHome, RModels, RStore, RTools]
+      - target: RickCLI
+        embed: true
+        codeSign: true
+        copy:
+          destination: wrapper
+          subpath: Contents/Helpers
       - package: MarkdownUI
         products: [MarkdownUI]
     entitlements:
@@ -77,6 +88,27 @@ targets:
         ENABLE_DEBUG_DYLIB: NO
         ENABLE_USER_SCRIPT_SANDBOXING: NO
         RICK_BACKGROUND_EVALUATION_OUT: /tmp/rick-background-evaluation-$(USER).json
+  RickCLI:
+    type: tool
+    platform: macOS
+    deploymentTarget: "27.0"
+    sources:
+      - path: CLI
+    dependencies:
+      - package: RickKit
+        products: [RCLI]
+    settings:
+      base:
+        PRODUCT_NAME: rick
+        PRODUCT_BUNDLE_IDENTIFIER: com.rick.cli
+        SWIFT_VERSION: "6.0"
+        CODE_SIGN_STYLE: Manual
+        CODE_SIGN_IDENTITY: $(RICK_SIGNING_IDENTITY)
+        ENABLE_HARDENED_RUNTIME: YES
+        SKIP_INSTALL: YES
+        SWIFT_ENABLE_EXPLICIT_MODULES: NO
+        GENERATE_INFOPLIST_FILE: YES
+        CREATE_INFOPLIST_SECTION_IN_BINARY: YES
   RickAppTests:
     type: bundle.unit-test
     platform: macOS

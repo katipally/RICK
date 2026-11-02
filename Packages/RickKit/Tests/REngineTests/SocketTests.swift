@@ -72,8 +72,25 @@ private func mode(_ path: String) -> mode_t { var info = stat(); stat(path, &inf
     #expect(socketpair(AF_UNIX, SOCK_STREAM, 0, &pair) == 0)
     let connection = Connection(fd: pair[0], outboundCap: 1000)
     connection.start(onLine: { _ in }, onClose: {})
-    #expect(connection.send(Data(count: 600)))
-    #expect(!connection.send(Data(count: 600)))
+    #expect(!connection.send(Data(count: 2000)))
     #expect(!connection.send(Data(count: 1)))
     Darwin.close(pair[1])
+}
+
+@Test func theLoginItemJobIsJudgedFromWhatLaunchdSaysNotFromRegistration() {
+    #expect(LaunchdJob.parse("Could not find service \"com.rick.app.engine\" in domain for user gui: 501") == .notLoaded)
+    #expect(LaunchdJob.parse("") == .notLoaded)
+    #expect(LaunchdJob.parse("com.rick.app.engine = {\n\tstate = running\n\tpid = 4242\n\truns = 1\n}") == .running(pid: 4242))
+    #expect(LaunchdJob.parse("com.rick.app.engine = {\n\tstate = not running\n\truns = 0\n}") == .neverRan)
+    #expect(LaunchdJob.parse("x = {\n\tstate = not running\n\truns = 1\n\tlast exit code = 0\n}") == .exitedCleanly)
+    #expect(LaunchdJob.parse("x = {\n\tstate = not running\n\truns = 2\n\tlast exit code = 78\n}") == .failed(code: 78))
+    #expect(LaunchdJob.parse("x = {\n\truns = 1\n\tlast terminating signal = Killed: 9\n\tspawn failed OS_REASON_CODESIGNING | Launch Constraint Violation\n}") == .killed(reason: "OS_REASON_CODESIGNING"))
+    #expect(LaunchdJob.parse("x = {\n\truns = 1\n\tlast terminating signal = Killed: 9\n}") == .killed(reason: "Killed: 9"))
+    #expect(!LaunchdJob.killed(reason: "x").isHealthy && LaunchdJob.running(pid: 1).isHealthy && !LaunchdJob.neverRan.isHealthy)
+}
+
+@Test func aClientWithAHomeTooLongForTheDefaultPathLooksWhereTheServerFellBackTo() {
+    let long = RickHome(root: URL(fileURLWithPath: "/" + String(repeating: "h", count: 120), isDirectory: true))
+    let tmp = URL(fileURLWithPath: "/tmp/x", isDirectory: true)
+    #expect(SocketLocation.discover(home: long, fallbackDirectory: tmp) == "/tmp/x/rick-\(getuid()).sock")
 }

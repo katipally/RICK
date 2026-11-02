@@ -3,6 +3,7 @@ import SwiftUI
 import RHome
 import RStore
 import RChat
+import REngine
 
 @main
 struct RickApp: App {
@@ -30,6 +31,7 @@ final class AppDelegate: NSObject, NSApplicationDelegate, ObservableObject {
     private var voice: VoiceController?
     private var pushToTalk: PushToTalkMonitor?
     private var item: NSStatusItem?
+    private var engine: AppEngine?
 
     func applicationDidFinishLaunching(_ notification: Notification) {
         ScreenContextMonitor.shared.start()
@@ -75,6 +77,11 @@ final class AppDelegate: NSObject, NSApplicationDelegate, ObservableObject {
                 let manager = NotchScreenManager()
                 self.manager = manager
                 manager.start(core: core, chat: chat, voice: voice)
+                let engine = try AppEngine(core: core)
+                self.engine = engine
+                do { try await engine.start() }
+                catch let error as EngineError where error.message == EngineServer.alreadyRunning { NSApp.terminate(nil) }
+                catch { RickLog.error("The engine socket did not start: \(error.localizedDescription)") }
             } catch {
                 let alert = NSAlert()
                 alert.messageText = "Rick couldn’t start"
@@ -101,6 +108,7 @@ final class AppDelegate: NSObject, NSApplicationDelegate, ObservableObject {
         voice?.cancel()
         pushToTalk?.apply(enabled: false, key: .option)
         Task {
+            await engine?.stop()
             await chat.finishPendingResponse()
             await chat.core.mcp.closeAll()
             await chat.core.toolSystem.browser?.close()
