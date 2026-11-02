@@ -14,6 +14,8 @@ public enum LinkCommand: Codable, Sendable, Equatable {
     case tasks(limit: Int)
     case task(id: TaskID)
     case setStayAwake(Bool)
+    /// Asks without changing: answers `.stayAwake`.
+    case stayAwakeStatus
     case registerPush(PushRegistration)
 }
 

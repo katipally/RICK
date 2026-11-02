@@ -225,6 +225,9 @@ enum LinkBridge {
         case .setStayAwake(let on):
             guard case .awake(let since) = try await backend.perform(.stayAwake(on ? .on(seconds: LinkServer.phoneStayAwake) : .off)) else { throw unexpected }
             return .stayAwake(since: since)
+        case .stayAwakeStatus:
+            guard case .awake(let since) = try await backend.perform(.stayAwake(.status)) else { throw unexpected }
+            return .stayAwake(since: since)
         case .registerPush(var push):
             for token in [\PushRegistration.alertToken, \.liveActivityToken, \.startToken] where push[keyPath: token].map(APNs.isToken) == false { push[keyPath: token] = nil }
             store.update { _ = $0.report(device.id, push, at: .now) }

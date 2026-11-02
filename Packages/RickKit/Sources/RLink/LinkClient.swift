@@ -29,6 +29,7 @@ public enum LinkClientError: Error, LocalizedError, Equatable {
 public struct LinkStream: Sendable {
     public let truncated: Bool
     public let events: AsyncThrowingStream<EventEnvelope, Error>
+    public init(truncated: Bool, events: AsyncThrowingStream<EventEnvelope, Error>) { self.truncated = truncated; self.events = events }
 }
 
 /// The phone's end of the link: one authenticated, encrypted connection to one Mac. Safe to use from several tasks.

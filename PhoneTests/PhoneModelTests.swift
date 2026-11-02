@@ -1,0 +1,114 @@
+import Foundation
+import RCore
+import RLink
+import Testing
+@testable import Rick
+
+@Test @MainActor func aReconnectResumesAfterTheLastEventSeen() async {
+    let first = FakeLink(), second = FakeLink()
+    first.tasks = [TaskRecord(id: "t_1", origin: "phone", goal: "Go", status: .completed, lastSeq: 3)]
+    second.tasks = first.tasks
+    let dialer = FakeDialer([.success(first), .success(second)])
+    let model = pairedModel(dialer)
+    model.start()
+    #expect(await waitUntil { first.subscribed.contains { $0.task == nil } })
+    first.emit(envelope(4, .textDelta(text: "Working")), on: first.subscribed.count - 1)
+    #expect(await waitUntil { model.feed.turn("t_1")?.reply.text == "Working" })
+    first.drop(first.subscribed.count - 1)
+    #expect(await waitUntil(.seconds(8)) { second.subscribed.contains { $0.task == nil } })
+    #expect(second.subscribed.first { $0.task == nil }?.since == 4)
+    model.stop()
+}
+
+@Test @MainActor func aTaskRunningWhenThePhoneOpensIsReplayedFromItsFirstEvent() async {
+    let link = FakeLink()
+    link.tasks = [TaskRecord(id: "t_9", origin: "phone", goal: "Sort", status: .running, lastSeq: 2)]
+    let model = pairedModel(FakeDialer([.success(link)]))
+    model.start()
+    #expect(await waitUntil { link.subscribed.contains { $0.task == "t_9" } })
+    link.emit(envelope(1, "t_9", .textDelta(text: "A")), on: 0)
+    link.emit(envelope(2, "t_9", .textDelta(text: "B")), on: 0)
+    #expect(await waitUntil { link.subscribed.contains { $0.task == nil } })
+    #expect(model.feed.turn("t_9")?.reply.text == "AB")
+    #expect(link.subscribed.first { $0.task == nil }?.since == 2)
+    model.stop()
+}
+
+@Test @MainActor func aMacThatForgotThePhoneEndsInRevokedAndIsNotRedialed() async {
+    let dialer = FakeDialer([.failure(LinkClientError.rejected(.unknownDevice))])
+    let model = pairedModel(dialer)
+    model.start()
+    #expect(await waitUntil { model.link == .revoked })
+    try? await Task.sleep(for: .milliseconds(200))
+    #expect(dialer.dials == 1)
+}
+
+@Test @MainActor func aSleepingMacShowsOfflineAndTheSendKeepsItsDraft() async {
+    let model = pairedModel(FakeDialer([.failure(LinkClientError.timedOut)]))
+    model.start()
+    #expect(await waitUntil { if case .offline = model.link { true } else { false } })
+    #expect(await model.send("hello") == false)
+    #expect(model.notice?.hasPrefix("Not sent.") == true)
+    model.stop()
+}
+
+@Test @MainActor func anAnswerThatLostTheRaceSaysSoAndNeverAsksToRemember() async {
+    let link = FakeLink()
+    link.answered = false
+    let card = ApprovalCard(id: "a_1", taskID: "t_1", tool: "mail", action: "Send", summary: "", risk: .externalEffect, expiresAt: .distantFuture)
+    link.approvals = [card]
+    let model = pairedModel(FakeDialer([.success(link)]))
+    model.start()
+    #expect(await waitUntil { model.feed.pendingApprovals.count == 1 })
+    await model.answer(card, allow: true)
+    #expect(model.feed.pendingApprovals.isEmpty)
+    #expect(model.notice == "Another device answered first.")
+    let decisions = link.sent.compactMap { if case .approve(_, let decision) = $0 { decision } else { nil } }
+    #expect(decisions == [.allowOnce])
+    model.stop()
+}
+
+@Test @MainActor func aWidgetButtonSendsItsMessageAsAChatTurn() async throws {
+    let link = FakeLink()
+    let model = pairedModel(FakeDialer([.success(link)]))
+    model.start()
+    #expect(await waitUntil { if case .online = model.link { true } else { false } })
+    let tree = try WidgetTree(json: #"{"type":"col","children":[{"type":"button","text":"Archive","action":"archive"}]}"#)
+    await model.press(WidgetCard(id: "w1", tree: tree, fallback: ""), action: "archive", values: [:])
+    #expect(link.sent.contains(.run(goal: "I pressed \"Archive\" (archive) on card w1.")))
+    model.stop()
+}
+
+@Test @MainActor func pairingSpendsTheCodeOnceAndLaterConnectionsUseNone() async throws {
+    let link = FakeLink()
+    let dialer = FakeDialer([.success(link)])
+    let model = PhoneModel(vault: Vault(store: MemoryStore()), dialer: dialer)
+    let code = PairingPayload(macID: UUID(), macPublicKey: Identity().publicKey, endpoints: [Endpoint(host: "10.0.0.2", port: 6768, kind: .lan)], offer: PairingOffer()).link
+    try await model.pair(with: code)
+    #expect(model.mac?.name == "Studio")
+    #expect(await waitUntil { dialer.dials >= 2 })
+    #expect(dialer.secrets.first??.count == 32)
+    #expect(dialer.secrets[1] == nil)
+    model.stop()
+}
+
+@Test @MainActor func badAndExpiredCodesAreRefusedWithoutDialing() async {
+    let dialer = FakeDialer([.success(FakeLink())])
+    let model = PhoneModel(vault: Vault(store: MemoryStore()), dialer: dialer)
+    await #expect(throws: PairingFailure.self) { try await model.pair(with: "hello") }
+    let old = PairingOffer(now: Date(timeIntervalSinceNow: -1000))
+    let stale = PairingPayload(macID: UUID(), macPublicKey: Identity().publicKey, endpoints: [], offer: old).link
+    await #expect(throws: PairingFailure.self) { try await model.pair(with: stale) }
+    #expect(dialer.dials == 0)
+    #expect(model.link == .unpaired)
+}
+
+@Test func theVaultKeepsOneKeyAndForgetsOnlyTheMac() {
+    let vault = Vault(store: MemoryStore())
+    let key = vault.identity()?.publicKey
+    #expect(key != nil && vault.identity()?.publicKey == key)
+    vault.save(PairedMac(macID: UUID(), name: "M", publicKey: Data(), endpoints: [], deviceID: UUID()))
+    #expect(vault.mac()?.name == "M")
+    vault.forget()
+    #expect(vault.mac() == nil && vault.identity()?.publicKey == key)
+}

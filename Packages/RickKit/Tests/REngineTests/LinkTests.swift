@@ -219,6 +219,15 @@ private actor Recorder: EngineBackend {
     #expect(ops == [.approve(id: "a_1", decision: .allowOnce, surface: LinkBridge.surface(device)), .stayAwake(.on(seconds: LinkServer.phoneStayAwake))])
 }
 
+@Test func aPhoneCanAskWhetherTheMacStaysAwakeWithoutChangingIt() async throws {
+    let recorder = Recorder()
+    let store = LinkStore(directory: URL(fileURLWithPath: NSTemporaryDirectory()).appendingPathComponent("lk" + UUID().uuidString.prefix(6), isDirectory: true))
+    let device = PairedDevice(id: UUID(), name: "P", publicKey: Identity().publicKey, created: .now)
+    let reply = try await LinkBridge.perform(.stayAwakeStatus, from: device, backend: recorder, store: store)
+    #expect(reply == .stayAwake(since: Date(timeIntervalSince1970: 5)))
+    #expect(await recorder.ops == [.stayAwake(.status)])
+}
+
 @Test @MainActor func aRevokedPhoneIsDisconnectedAndCannotComeBack() async throws {
     let rig = try Rig()
     let link = try await LinkRig(rig)

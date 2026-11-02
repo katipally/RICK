@@ -1,0 +1,210 @@
+import Foundation
+import Observation
+import RCore
+import RLink
+
+enum PairingFailure: LocalizedError {
+    case notACode, expired, noKey
+    var errorDescription: String? {
+        switch self {
+        case .notACode: "That is not a Rick pairing code. Scan the code from rick pair on your Mac, or paste its link."
+        case .expired: "That code has expired. Run rick pair on your Mac for a new one."
+        case .noKey: "The Keychain would not keep this phone's key, so it cannot pair."
+        }
+    }
+}
+
+@MainActor @Observable
+final class PhoneModel {
+    enum Link: Equatable { case unpaired, connecting, online(ConnectionMode), offline(String), revoked }
+
+    private(set) var link: Link
+    private(set) var mac: PairedMac?
+    private(set) var feed = Feed()
+    private(set) var stayAwake: Date?
+    /// A short message for the person, shown once: a stale answer, a refused command.
+    var notice: String?
+
+    private let vault: Vault
+    private let dialer: any MacDialer
+    private var loop: Task<Void, Never>?
+    private var client: (any MacLink)?
+    private var pushToken: String?
+    private var pushAllowed: Bool?
+
+    init(vault: Vault, dialer: any MacDialer = LiveDialer()) {
+        self.vault = vault; self.dialer = dialer
+        let saved = vault.mac()
+        mac = saved
+        link = saved == nil ? .unpaired : .offline("Not connected yet.")
+    }
+
+    // MARK: Connection
+
+    /// Connects and keeps connected until `stop`. Safe to call again.
+    func start() {
+        guard mac != nil, loop == nil, link != .revoked else { return }
+        loop = Task { await run() }
+    }
+
+    /// Drops the link, as when the app leaves the screen: a backgrounded phone cannot hold a socket anyway.
+    func stop() {
+        loop?.cancel(); loop = nil
+        client?.close(); client = nil
+    }
+
+    private func run() async {
+        var backoff = Backoff()
+        while !Task.isCancelled, let mac, let identity = vault.identity() {
+            link = .connecting
+            do {
+                let dialed = try await dialer.dial(mac, identity: identity, secret: nil)
+                backoff.reset()
+                client = dialed.link
+                remember(dialed.endpoint)
+                link = .online(ConnectionMode.select(direct: dialed.endpoint.kind))
+                try await serve(dialed.link)
+            } catch LinkClientError.rejected(.unknownDevice) {
+                link = .revoked
+                return
+            } catch {
+                if Task.isCancelled { return }
+                link = .offline(Self.describe(error))
+            }
+            client?.close(); client = nil
+            try? await Task.sleep(for: .seconds(backoff.next()))
+        }
+    }
+
+    /// One connected session: load, catch up, then follow until the link breaks. Always ends by throwing.
+    private func serve(_ link: any MacLink) async throws {
+        guard case .tasks(let records) = try await link.request(.tasks(limit: 40)) else { throw LinkClientError.disconnected }
+        feed.merge(records)
+        if case .approvals(let cards) = try await link.request(.approvals) { feed.setApprovals(cards) }
+        if case .stayAwake(let since) = try await link.request(.stayAwakeStatus) { stayAwake = since }
+        try await sendPush(over: link)
+        let since = feed.cursor
+        for record in records where feed.turn(record.id).map({ $0.isLive && !$0.hasEvents }) == true { try await replay(record, over: link) }
+        let stream = try await link.subscribe(task: nil, since: since)
+        for try await envelope in stream.events { feed.apply(envelope) }
+        throw LinkClientError.disconnected
+    }
+
+    /// Rebuilds a running task's reply from its first event, up to where the live stream picks up.
+    private func replay(_ record: TaskRecord, over link: any MacLink) async throws {
+        guard record.lastSeq > 0 else { return }
+        let stream = try await link.subscribe(task: record.id, since: 0)
+        feed.restart(record.id)
+        if stream.truncated { feed.fallBack(to: record) }
+        for try await envelope in stream.events {
+            feed.apply(envelope)
+            if envelope.seq >= record.lastSeq { return }
+        }
+    }
+
+    private func remember(_ endpoint: Endpoint) {
+        guard var saved = mac, saved.endpoints.first != endpoint else { return }
+        saved.endpoints = [endpoint] + saved.endpoints.filter { $0 != endpoint }
+        mac = saved
+        vault.save(saved)
+    }
+
+    static func describe(_ error: Error) -> String {
+        switch error as? LinkClientError {
+        case .unreachable?, .timedOut?: "Your Mac did not answer. It may be asleep, off, or on another network."
+        case .disconnected?: "The connection to your Mac dropped."
+        case .overrun?: "Rick fell behind and is catching up."
+        case .rejected(.unsupportedVersion)?: "This phone and your Mac need the same version of Rick."
+        case .rejected?: "Your Mac does not recognize this phone."
+        case .remote(_, let message)?: message
+        case nil: error.localizedDescription
+        }
+    }
+
+    // MARK: Pairing
+
+    func pair(with text: String) async throws {
+        guard let payload = try? PairingPayload(text: text) else { throw PairingFailure.notACode }
+        guard payload.expires > .now else { throw PairingFailure.expired }
+        guard let identity = vault.identity() else { throw PairingFailure.noKey }
+        var fresh = PairedMac(macID: payload.macID, name: "Mac", publicKey: payload.macPublicKey, endpoints: payload.endpoints, deviceID: UUID())
+        let dialed = try await dialer.dial(fresh, identity: identity, secret: payload.secret)
+        fresh.name = dialed.link.macName
+        dialed.link.close()
+        guard vault.save(fresh) else { throw PairingFailure.noKey }
+        stop()
+        feed = Feed(); stayAwake = nil
+        mac = fresh
+        link = .connecting
+        start()
+    }
+
+    /// Leaves this Mac. The Mac keeps listing the phone until `rick pair revoke` there.
+    func forget() {
+        stop()
+        vault.forget()
+        mac = nil; feed = Feed(); stayAwake = nil
+        link = .unpaired
+    }
+
+    // MARK: Commands
+
+    private func call(_ command: LinkCommand) async throws -> LinkReply {
+        guard let client else { throw LinkClientError.disconnected }
+        return try await client.request(command)
+    }
+
+    @discardableResult
+    func send(_ goal: String) async -> Bool {
+        do {
+            guard case .task(let record) = try await call(.run(goal: goal)) else { return false }
+            feed.merge([record])
+            return true
+        } catch {
+            notice = "Not sent. " + Self.describe(error)
+            return false
+        }
+    }
+
+    func stop(_ task: TaskID) async {
+        do { _ = try await call(.stop(task: task)) } catch { notice = "Could not stop it. " + Self.describe(error) }
+    }
+
+    /// Only a one-time answer is offered: remembering "always" is a decision for the Mac.
+    func answer(_ card: ApprovalCard, allow: Bool) async {
+        do {
+            guard case .answered(let accepted) = try await call(.approve(id: card.id, decision: allow ? .allowOnce : .deny)) else { return }
+            feed.resolve(card.id)
+            if !accepted { notice = "Another device answered first." }
+        } catch {
+            notice = "Your answer did not reach the Mac. " + Self.describe(error)
+        }
+    }
+
+    func press(_ card: WidgetCard, action: String, values: [String: String]) async {
+        guard let message = card.press(action, values: values) else { return }
+        await send(message)
+    }
+
+    func setStayAwake(_ on: Bool) async {
+        do { if case .stayAwake(let since) = try await call(.setStayAwake(on)) { stayAwake = since } } catch { notice = Self.describe(error) }
+    }
+
+    // MARK: Alerts
+
+    func registerPush(token: String?, allowed: Bool?) {
+        pushToken = token; pushAllowed = allowed
+        guard let client else { return }
+        Task { try? await sendPush(over: client) }
+    }
+
+    private func sendPush(over link: any MacLink) async throws {
+        guard pushToken != nil || pushAllowed != nil else { return }
+        #if DEBUG
+        let sandbox = true
+        #else
+        let sandbox = false
+        #endif
+        _ = try await link.request(.registerPush(PushRegistration(alertToken: pushToken, sandbox: sandbox, allowed: pushAllowed, updatedAt: .now)))
+    }
+}
