@@ -96,3 +96,13 @@ final class SettingsPanesTests: XCTestCase {
         XCTAssertEqual(core.consentedBrowsers(installed: installed), [])
     }
 }
+
+/// XCTest hosts the real app, so its launch must start nothing that reads the person's Keychain, files, socket, network or permissions.
+@MainActor
+final class StartupGateTests: XCTestCase {
+    func testTheHostedAppStartsNoServices() async throws {
+        XCTAssertTrue(TestRun.isActive)
+        try await Task.sleep(for: .seconds(1))
+        XCTAssertFalse(AppDelegate.startedServices)
+    }
+}

@@ -232,13 +232,27 @@ private func claudeFailing(_ first: StubCloud.Reply, then: [String] = claudeText
     #expect(CloudTransport.scrub(String(repeating: "z", count: 5_000), key: "").count == 400)
 }
 
-@Test func keysAreStoredInTheKeychainAndRemovedWhenDeleted() throws {
-    let keychain = Keychain(service: "com.rick.tests.\(UUID().uuidString)")
+/// The real login Keychain, off by default so a test run never touches it. Run with RICK_REAL_KEYCHAIN_TESTS=1.
+@Test(.enabled(if: ProcessInfo.processInfo.environment["RICK_REAL_KEYCHAIN_TESTS"] == "1")) func keysAreStoredInTheRealKeychainAndRemovedWhenDeleted() throws {
+    let keychain = Keychain(service: "com.rick.tests.\(UUID().uuidString)", inMemory: false)
     defer { try? keychain.delete("anthropic") }
     #expect(try keychain.read("anthropic") == nil)
     try keychain.save("first", for: "anthropic")
     try keychain.save("second", for: "anthropic")
     #expect(try keychain.read("anthropic") == "second")
+    try keychain.delete("anthropic")
+    #expect(try keychain.read("anthropic") == nil)
+}
+
+@Test func underTestsKeysStayInMemoryAndNeverReachTheRealKeychain() throws {
+    let service = "com.rick.tests.\(UUID().uuidString)"
+    let keychain = Keychain(service: service)
+    #expect(TestRun.isActive)
+    #expect(try keychain.read("anthropic") == nil)
+    try keychain.save("first", for: "anthropic")
+    try keychain.save("second", for: "anthropic")
+    #expect(try keychain.read("anthropic") == "second")
+    #expect(try Keychain(service: service).read("anthropic") == nil, "each one is its own store")
     try keychain.delete("anthropic")
     #expect(try keychain.read("anthropic") == nil)
 }

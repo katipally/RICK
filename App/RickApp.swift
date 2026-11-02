@@ -34,8 +34,12 @@ final class AppDelegate: NSObject, NSApplicationDelegate, ObservableObject {
     private var pushToTalk: PushToTalkMonitor?
     private var item: NSStatusItem?
     private var engine: AppEngine?
+    /// True once the engine, link, Keychain, probes, voice and file index have been started. XCTest hosts this app and must never start them.
+    private(set) static var startedServices = false
 
     func applicationDidFinishLaunching(_ notification: Notification) {
+        guard !TestRun.isActive else { return }
+        Self.startedServices = true
         ScreenContextMonitor.shared.start()
         FileSearch.startIndex()
         NSApp.setActivationPolicy(.accessory)
