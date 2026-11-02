@@ -302,3 +302,27 @@ private final class FakeScreen: ScreenSource, @unchecked Sendable {
     #expect(screen.counts.starts == 0)
     host.stop(); await rig.stop()
 }
+
+@Test @MainActor func aSendKeyStartsTheTaskOnceHoweverOftenItIsHeardAndSurvivesARestart() async throws {
+    let rig = try Rig()
+    rig.script("once", say("done"))
+    let link = try await LinkRig(rig)
+    let phone = Phone()
+    let (client, _) = try await link.pair(phone)
+    func send(_ goal: String, _ key: String?) async throws -> TaskRecord {
+        guard case .task(let record) = try await client.request(.run(goal: goal, key: key)) else { throw EngineError(.internalError, "no task") }
+        return record
+    }
+    async let first = send("once", "k1"), second = send("once", "k1")
+    let (a, b) = try await (first, second)
+    #expect(a.id == b.id, "two sends at the same moment join one task")
+    let retry = try await send("once", "k1"), other = try await send("once", "k2"), keyless = try await send("once", nil)
+    #expect(retry.id == a.id, "a retry after the answer is lost returns the same task")
+    #expect(other.id != a.id && keyless.id != a.id && other.id != keyless.id, "another key, or none, is a new task")
+    guard case .tasks(let all) = try await client.request(.tasks(limit: 50)) else { return }
+    #expect(all.filter { $0.goal == "once" }.count == 3)
+    let reopened = RunKeys(directory: link.rig.home.root.appendingPathComponent("link", isDirectory: true))
+    let again = try await reopened.run(key: phone.id.uuidString + ":k1", goal: "once", origin: "x", lookup: { _ in nil }, start: { throw EngineError(.internalError, "started again") })
+    #expect(again.id == a.id)
+    await link.stop()
+}

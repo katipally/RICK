@@ -55,5 +55,9 @@ struct Vault: Sendable {
     @discardableResult
     func save(_ mac: PairedMac) -> Bool { (try? JSONEncoder().encode(mac)).map { store.write($0, account: "mac") } ?? false }
 
-    func forget() { store.remove("mac") }
+    func forget() { store.remove("mac"); store.remove("outbox") }
+
+    /// What was written while offline. Kept in the keychain with the keys, since it is the person's own words.
+    func outbox() -> Outbox { store.read("outbox").flatMap { try? JSONDecoder().decode(Outbox.self, from: $0) } ?? Outbox() }
+    func save(_ outbox: Outbox) { if let data = try? JSONEncoder().encode(outbox) { store.write(data, account: "outbox") } }
 }

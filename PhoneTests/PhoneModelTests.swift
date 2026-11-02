@@ -43,13 +43,63 @@ import Testing
     #expect(dialer.dials == 1)
 }
 
-@Test @MainActor func aSleepingMacShowsOfflineAndTheSendKeepsItsDraft() async {
+@Test @MainActor func aSleepingMacShowsOfflineAndAMessageWrittenThenWaitsInTheOutbox() async {
     let model = pairedModel(FakeDialer([.failure(LinkClientError.timedOut)]))
     model.start()
     #expect(await waitUntil { if case .offline = model.link { true } else { false } })
-    #expect(await model.send("hello") == false)
-    #expect(model.notice?.hasPrefix("Not sent.") == true)
+    #expect(await model.send("hello") == true)
+    #expect(model.outbox.messages.map(\.goal) == ["hello"] && model.notice == nil)
+    let id = model.outbox.messages[0].id
+    model.cancelWaiting(id)
+    #expect(model.outbox.messages.isEmpty)
     model.stop()
+}
+
+@Test @MainActor func waitingMessagesGoOutInOrderOnReconnectEachWithItsOwnKeyAndSurviveARestart() async throws {
+    let store = MemoryStore()
+    let vault = Vault(store: store)
+    vault.save(PairedMac(macID: UUID(), name: "Studio", publicKey: Identity().publicKey, endpoints: [Endpoint(host: "10.0.0.2", port: 6768, kind: .lan)], deviceID: UUID()))
+    let offline = PhoneModel(vault: vault, dialer: FakeDialer([.failure(LinkClientError.timedOut)]))
+    #expect(await offline.send("first"))
+    _ = await offline.send("second")
+    let link = FakeLink()
+    let restarted = PhoneModel(vault: Vault(store: store), dialer: FakeDialer([.success(link)]))
+    #expect(restarted.outbox.messages.map(\.goal) == ["first", "second"], "the outbox is read back after the app is relaunched")
+    restarted.start()
+    #expect(await waitUntil { restarted.outbox.messages.isEmpty })
+    let sent = link.sent.compactMap { if case .run(let goal, let key) = $0 { (goal, key) } else { nil } }
+    #expect(sent.map(\.0) == ["first", "second"] && Set(sent.compactMap(\.1)).count == 2)
+    #expect(Vault(store: store).outbox().messages.isEmpty)
+    restarted.stop()
+}
+
+@Test @MainActor func aSendWhoseAnswerWasLostIsTriedAgainWithTheSameKeySoTheMacCanKeepItToOnce() async {
+    let link = FakeLink()
+    link.runFailures = 1
+    let model = pairedModel(FakeDialer([.success(link)]))
+    model.start()
+    #expect(await waitUntil { model.link == .online(.nearby) })
+    #expect(await model.send("once") == true)
+    #expect(model.outbox.messages.count == 1, "the link dropped before the answer, so it waits")
+    model.stop(); model.start()
+    #expect(await waitUntil { model.outbox.messages.isEmpty })
+    let keys = link.sent.compactMap { if case .run(_, let key) = $0 { key } else { nil } }
+    #expect(keys.count == 2 && keys[0] == keys[1])
+    model.stop()
+}
+
+@Test @MainActor func aMessageTheMacRefusesIsNotQueuedAndAFullOutboxSaysSo() async {
+    let link = FakeLink()
+    link.refusal = "The engine is busy."
+    let model = pairedModel(FakeDialer([.success(link)]))
+    model.start()
+    #expect(await waitUntil { model.link == .online(.nearby) })
+    #expect(await model.send("x") == false && model.notice == "Not sent. The engine is busy." && model.outbox.messages.isEmpty)
+    model.stop()
+    let sleeping = pairedModel(FakeDialer([.failure(LinkClientError.timedOut)]))
+    for number in 0..<Outbox.limit { #expect(await sleeping.send("m\(number)")) }
+    #expect(await sleeping.send("one too many") == false && sleeping.outbox.messages.count == Outbox.limit)
+    #expect(sleeping.notice?.hasPrefix("Too many") == true)
 }
 
 @Test @MainActor func anAnswerThatLostTheRaceSaysSoAndNeverAsksToRemember() async {
@@ -76,7 +126,8 @@ import Testing
     let tree = try WidgetTree(json: #"{"type":"col","children":[{"type":"button","text":"Archive","action":"archive"}]}"#)
     let card = WidgetCard(id: "w1", tree: tree, fallback: "")
     await model.press(card, action: "archive", values: [:])
-    #expect(link.sent.contains(.run(goal: try #require(card.press("archive")))))
+    let message = try #require(card.press("archive"))
+    #expect(link.sent.contains { if case .run(message, _) = $0 { true } else { false } })
     model.stop()
 }
 

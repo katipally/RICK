@@ -220,7 +220,14 @@ enum LinkBridge {
     static func perform(_ command: LinkCommand, from device: PairedDevice, backend: any EngineBackend, store: LinkStore, mentions: @Sendable (String) async -> [LinkMention] = { _ in [] }) async throws -> LinkReply {
         let surface = surface(device)
         switch command {
-        case .run(let goal): return .task(try task(await backend.perform(.run(goal: goal, options: RunOptions(surface: surface)))))
+        case .run(let goal, let key):
+            let start: @Sendable () async throws -> TaskRecord = { try task(await backend.perform(.run(goal: goal, options: RunOptions(surface: surface)))) }
+            guard let key else { return .task(try await start()) }
+            let record = try await store.runs.run(key: device.id.uuidString + ":" + String(key.prefix(64)), goal: goal, origin: surface, lookup: { id in
+                guard case .task(let record)? = try? await backend.perform(.task(id: id)) else { return nil }
+                return record
+            }, start: start)
+            return .task(record)
         case .resume(let id): return .task(try task(await backend.perform(.resume(task: id, surface: surface))))
         case .stop(let id): _ = try await backend.perform(.stop(task: id)); return .none
         case .approve(let id, let decision):

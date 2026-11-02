@@ -98,6 +98,7 @@
 		AE982A2B36F7D8379AB2B121 /* VoiceCaptureTests.swift in Sources */ = {isa = PBXBuildFile; fileRef = 99466160CD2163315D53D76C /* VoiceCaptureTests.swift */; };
 		AFF7B63A623AE84B4080B8EB /* RickActivity.swift in Sources */ = {isa = PBXBuildFile; fileRef = E5D9E7E00A878DA87989FCEB /* RickActivity.swift */; };
 		B0EF72D44E3204F489E91507 /* SettledPrefix.swift in Sources */ = {isa = PBXBuildFile; fileRef = F9EC214919F6CC6B3164A51B /* SettledPrefix.swift */; };
+		B156801678ED8033E0C9FABA /* Outbox.swift in Sources */ = {isa = PBXBuildFile; fileRef = D2B4F6FA5548D08563C02616 /* Outbox.swift */; };
 		B6B1B4074774804C13FA2588 /* MarkdownTheme.swift in Sources */ = {isa = PBXBuildFile; fileRef = CE320C0716987DA375CA8353 /* MarkdownTheme.swift */; };
 		B711368B65C3A2D5664F14FD /* SpeechAnalyzerEngine.swift in Sources */ = {isa = PBXBuildFile; fileRef = 07077107C6D0102F181563BF /* SpeechAnalyzerEngine.swift */; };
 		B8660DD2FC1D28A3BDE4573D /* PairView.swift in Sources */ = {isa = PBXBuildFile; fileRef = 0B71F8544C2C04430E22920A /* PairView.swift */; };
@@ -298,6 +299,7 @@
 		CB799895E27C02D05FB591BD /* BandAnalyzerTests.swift */ = {isa = PBXFileReference; lastKnownFileType = sourcecode.swift; path = BandAnalyzerTests.swift; sourceTree = "<group>"; };
 		CE320C0716987DA375CA8353 /* MarkdownTheme.swift */ = {isa = PBXFileReference; lastKnownFileType = sourcecode.swift; path = MarkdownTheme.swift; sourceTree = "<group>"; };
 		D0495B92752B436875BD9ADF /* WorkingStatus.swift */ = {isa = PBXFileReference; lastKnownFileType = sourcecode.swift; path = WorkingStatus.swift; sourceTree = "<group>"; };
+		D2B4F6FA5548D08563C02616 /* Outbox.swift */ = {isa = PBXFileReference; lastKnownFileType = sourcecode.swift; path = Outbox.swift; sourceTree = "<group>"; };
 		D30312CCD5B889D4162347E3 /* RickWidgets.swift */ = {isa = PBXFileReference; lastKnownFileType = sourcecode.swift; path = RickWidgets.swift; sourceTree = "<group>"; };
 		D4AF1DBFB1948959D0C16657 /* NotchShape.swift */ = {isa = PBXFileReference; lastKnownFileType = sourcecode.swift; path = NotchShape.swift; sourceTree = "<group>"; };
 		D4F40DC9E9ED9AEB04104A4B /* AgentTasksView.swift */ = {isa = PBXFileReference; lastKnownFileType = sourcecode.swift; path = AgentTasksView.swift; sourceTree = "<group>"; };
@@ -557,6 +559,7 @@
 				E66354F2122420D25E45B3FC /* Dictation.swift */,
 				12B0494FE4B2E73875CD3D75 /* Feed.swift */,
 				43E7852F13738A5B58C9A960 /* MentionDraft.swift */,
+				D2B4F6FA5548D08563C02616 /* Outbox.swift */,
 				AA139FD2D188FC9B3419C143 /* PhoneModel.swift */,
 				7B8B2E60073D44F4AF20A437 /* Vault.swift */,
 				EFCC58241D2BCE272F7E8513 /* VoiceApproval.swift */,
@@ -916,6 +919,7 @@
 				A01CEF8F5BC5B21C3068616F /* HoldToTalk.swift in Sources */,
 				07ED40258B7DBEDB9CE32838 /* MacView.swift in Sources */,
 				79E81579C1F0BC2C652F4E2E /* MentionDraft.swift in Sources */,
+				B156801678ED8033E0C9FABA /* Outbox.swift in Sources */,
 				B8660DD2FC1D28A3BDE4573D /* PairView.swift in Sources */,
 				5D0B017771A95327BF7429FF /* PhoneModel.swift in Sources */,
 				8961E2E31DB85B847AC234AF /* QRScanner.swift in Sources */,

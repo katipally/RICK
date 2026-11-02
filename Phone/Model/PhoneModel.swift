@@ -25,6 +25,8 @@ final class PhoneModel {
     private(set) var mac: PairedMac?
     private(set) var feed = Feed()
     private(set) var stayAwake: Date?
+    /// Messages written while the Mac was unreachable, sent in order once it is back.
+    private(set) var outbox: Outbox
     /// The newest still of the Mac's screen while watching. Off whenever the link drops or the person stops.
     private(set) var screenFrame: Data?
     private(set) var screen = ScreenState.off
@@ -46,6 +48,7 @@ final class PhoneModel {
     init(vault: Vault, dialer: any MacDialer = LiveDialer()) {
         self.vault = vault; self.dialer = dialer
         let saved = vault.mac()
+        outbox = vault.outbox()
         mac = saved
         link = saved == nil ? .unpaired : .offline("Not connected yet.")
     }
@@ -96,6 +99,7 @@ final class PhoneModel {
         if case .approvals(let cards) = try await link.request(.approvals) { feed.setApprovals(cards) }
         if case .stayAwake(let since) = try await link.request(.stayAwakeStatus) { stayAwake = since }
         try await sendPush(over: link)
+        await flushOutbox()
         let since = feed.cursor
         for record in records where feed.turn(record.id).map({ $0.isLive && !$0.hasEvents }) == true { try await replay(record, over: link) }
         let stream = try await link.subscribe(task: nil, since: since)
@@ -156,7 +160,7 @@ final class PhoneModel {
     func forget() {
         stop()
         vault.forget()
-        mac = nil; feed = Feed(); stayAwake = nil
+        mac = nil; feed = Feed(); stayAwake = nil; outbox = Outbox()
         link = .unpaired
     }
 
@@ -167,16 +171,51 @@ final class PhoneModel {
         return try await client.request(command)
     }
 
+    private enum Delivery { case sent, offline, refused(String) }
+
+    /// One attempt at starting a task. The message's id is the key the Mac dedupes on, so trying again after a lost answer cannot start it twice.
+    private func deliver(_ message: Outbox.Message) async -> Delivery {
+        do {
+            guard case .task(let record) = try await call(.run(goal: message.goal, key: message.id.uuidString)) else { return .refused("The Mac sent an unexpected reply.") }
+            feed.merge([record])
+            return .sent
+        } catch LinkClientError.remote(_, let why) {
+            return .refused(why)
+        } catch {
+            return .offline
+        }
+    }
+
+    /// True when the message was sent or is waiting in the outbox; false when it was refused or the outbox is full, with the reason in `notice`.
     @discardableResult
     func send(_ goal: String) async -> Bool {
-        do {
-            guard case .task(let record) = try await call(.run(goal: goal)) else { return false }
-            feed.merge([record])
+        let message = Outbox.Message(goal: goal)
+        switch await deliver(message) {
+        case .sent: return true
+        case .refused(let why): notice = "Not sent. " + why; return false
+        case .offline:
+            guard outbox.add(message) else { notice = "Too many messages are waiting for your Mac. Wait for it to come back."; return false }
+            vault.save(outbox)
             return true
-        } catch {
-            notice = "Not sent. " + Self.describe(error)
-            return false
         }
+    }
+
+    /// Sends what waited, oldest first, and stops at the first one the link drops on so order is kept. One the Mac refuses is dropped with a note, so it cannot block the rest.
+    private func flushOutbox() async {
+        for message in outbox.messages {
+            switch await deliver(message) {
+            case .sent: break
+            case .offline: return
+            case .refused(let why): notice = "Rick could not take \"\(message.goal.prefix(40))\". " + why
+            }
+            outbox.remove(message.id)
+            vault.save(outbox)
+        }
+    }
+
+    func cancelWaiting(_ id: UUID) {
+        outbox.remove(id)
+        vault.save(outbox)
     }
 
     func stop(_ task: TaskID) async {

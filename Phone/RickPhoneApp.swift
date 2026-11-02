@@ -34,6 +34,7 @@ struct RickPhoneApp: App {
                     if model.mac != nil { activity.listen { live, start in Task { @MainActor in model.registerPush(liveActivity: live, start: start) } } }
                     #if DEBUG
                     let code = ProcessInfo.processInfo.environment["RICK_PAIR"]
+                    if model.mac != nil, let text = ProcessInfo.processInfo.environment["RICK_SEND"] { try? await Task.sleep(for: .seconds(2)); await model.send(text) }
                     if model.mac != nil, code == nil { await delegate.askForAlerts() }
                     if model.mac == nil, let code { do { try await model.pair(with: code) } catch { NSLog("pair failed: %@", "\(error)") } }
                     #else

@@ -7,9 +7,11 @@ import RLink
 final class LinkStore: Sendable {
     private let url: URL
     private let book: OSAllocatedUnfairLock<DeviceBook>
+    let runs: RunKeys
 
     init(directory: URL) {
         url = directory.appendingPathComponent("devices.json")
+        runs = RunKeys(directory: directory)
         book = OSAllocatedUnfairLock(initialState: (try? JSONDecoder().decode(DeviceBook.self, from: Data(contentsOf: url))) ?? DeviceBook())
         try? FileManager.default.createDirectory(at: directory, withIntermediateDirectories: true, attributes: [.posixPermissions: 0o700])
         save(book.withLock { $0 })

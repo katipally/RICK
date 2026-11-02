@@ -4,7 +4,8 @@ import RCore
 /// What a paired phone may ask the Mac. The server maps each case to an engine operation in one exhaustive switch, so a command added here
 /// reaches nothing until that switch names it. A phone never names its own surface or device: the Mac stamps both from the authenticated link.
 public enum LinkCommand: Codable, Sendable, Equatable {
-    case run(goal: String)
+    /// `key` is chosen by the phone once per message and sent again unchanged on every retry, so the Mac starts the task once however many times it hears it.
+    case run(goal: String, key: String? = nil)
     case resume(task: TaskID)
     case stop(task: TaskID)
     /// Replays events with `seq` above `since`, then follows live. `task` nil follows every task.

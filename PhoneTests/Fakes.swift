@@ -26,6 +26,9 @@ final class FakeLink: MacLink, @unchecked Sendable {
     var tasks: [TaskRecord] = []
     var approvals: [ApprovalCard] = []
     var answered = true
+    /// The next sends fail the way a dropped link does, after the Mac may already have started the task.
+    var runFailures = 0
+    var refusal: String?
 
     func request(_ command: LinkCommand) async throws -> LinkReply {
         lock.withLock { commands.append(command) }
@@ -36,7 +39,10 @@ final class FakeLink: MacLink, @unchecked Sendable {
         case .approve: return .answered(accepted: answered)
         case .mentions: return .mentions([])
         case .screen(let on): return .screen(on ? screenState : .off)
-        case .run(let goal): return .task(TaskRecord(id: "t_new", origin: "phone", goal: goal))
+        case .run(let goal, _):
+            if let refusal { throw LinkClientError.remote(.usage, refusal) }
+            if lock.withLock({ defer { runFailures = max(0, runFailures - 1) }; return runFailures > 0 }) { throw LinkClientError.disconnected }
+            return .task(TaskRecord(id: "t_" + goal, origin: "phone", goal: goal))
         default: return .none
         }
     }

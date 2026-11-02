@@ -17,6 +17,7 @@ struct ChatView: View {
                         ForEach(model.feed.turns) { turn in
                             TurnView(turn: turn, model: model).id(turn.id)
                         }
+                        ForEach(model.outbox.messages) { WaitingRow(message: $0, model: model) }
                     }
                     .frame(maxWidth: column, alignment: .leading)
                     .frame(maxWidth: .infinity)
@@ -25,7 +26,7 @@ struct ChatView: View {
                 }
                 .defaultScrollAnchor(.bottom)
                 .scrollDismissesKeyboard(.interactively)
-                .overlay { if model.feed.turns.isEmpty { EmptyChat(link: model.link) } }
+                .overlay { if model.feed.turns.isEmpty, model.outbox.messages.isEmpty { EmptyChat(link: model.link) } }
                 .onChange(of: scrollTo) { _, id in if let id { withAnimation { proxy.scrollTo(id, anchor: .top) }; scrollTo = nil } }
             }
             .safeAreaInset(edge: .top, spacing: 0) { StatusBanner(model: model) }
@@ -54,6 +55,27 @@ struct ChatView: View {
             .sheet(isPresented: $showMac) { MacView(model: model) }
             .overlay(alignment: .top) { Toast(text: Bindable(model).notice) }
         }
+    }
+}
+
+/// A message written while the Mac was out of reach: it stays here, marked as waiting, and goes out once when the link is back.
+private struct WaitingRow: View {
+    let message: Outbox.Message
+    let model: PhoneModel
+
+    var body: some View {
+        VStack(alignment: .trailing, spacing: 4) {
+            Text(message.goal)
+                .padding(.horizontal, 14).padding(.vertical, 10)
+                .background(.tint.opacity(0.08), in: .rect(cornerRadius: 20, style: .continuous))
+                .padding(.leading, 40)
+            HStack(spacing: 8) {
+                Label("Waiting for your Mac", systemImage: "clock").font(.caption).foregroundStyle(.secondary)
+                Button("Cancel", role: .destructive) { model.cancelWaiting(message.id) }.font(.caption).buttonStyle(.borderless)
+            }
+        }
+        .frame(maxWidth: .infinity, alignment: .trailing)
+        .accessibilityElement(children: .combine)
     }
 }
 
