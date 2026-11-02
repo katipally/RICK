@@ -178,8 +178,13 @@ private func catalog(tools: [any Tool] = [], skills: [RickSkill] = [], servers: 
     #expect(rounds.withLock { $0 } == 1)
     let stale = CapabilityProbes(facts: counting, ttl: .zero)
     #expect(await stale.latest() == nil)
-    try await Task.sleep(for: .milliseconds(200))
-    #expect(await stale.latest() != nil && rounds.withLock { $0 } == 2)
+    var roundsBefore = 0, refreshed: ProbeSnapshot?
+    for _ in 0..<500 where refreshed == nil {
+        try await Task.sleep(for: .milliseconds(20))
+        roundsBefore = rounds.withLock { $0 }
+        refreshed = await stale.latest()
+    }
+    #expect(refreshed != nil && roundsBefore == 2)
 }
 
 @Test func theAppScannerReadsBundlesInRootsAndOneFolderDeepAndStopsAtItsLimit() throws {

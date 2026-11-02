@@ -156,10 +156,11 @@ final class AgentProcess: Sendable {
         for fd in [out, err] { _ = fcntl(fd, F_SETFL, fcntl(fd, F_GETFL) | O_NONBLOCK) }
         var partial = Data(), total = 0, buffer = [UInt8](repeating: 0, count: 64 * 1024), open = true
         func drain(_ fd: Int32, _ consume: (UnsafeBufferPointer<UInt8>) -> Void) -> Bool {
-            while true {
+            while total <= maxTotal {
                 let count = read(fd, &buffer, buffer.count)
                 if count > 0 { buffer.withUnsafeBufferPointer { consume(UnsafeBufferPointer(rebasing: $0[0..<count])) } } else if count < 0 && errno == EINTR { continue } else { return count != 0 }
             }
+            return true
         }
         while open {
             var watched = [pollfd(fd: out, events: Int16(POLLIN), revents: 0), pollfd(fd: err, events: Int16(POLLIN), revents: 0)]
