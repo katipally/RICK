@@ -66,6 +66,8 @@ extension TurnBudget {
 /// the calls in the order the model made them and starts the next round from the extended transcript.
 struct TurnLoop: Sendable {
     static let continueMarker = "\u{1}rick-continue"
+    /// The same tool with the same arguments this many times in a row is a loop, not progress.
+    static let repeatLimit = 3
 
     let model: any LanguageModel
     let tools: [any Tool]
@@ -94,6 +96,7 @@ struct TurnLoop: Sendable {
         var turnStart = history.count
         var text = "", thinking = "", tokens = 0, spent = 0, rounds = 0
         var ran: [String] = []
+        var lastCall: (key: String, count: Int) = ("", 0), looping = false
         let clock = TurnClock()
         for index in 0..<budget.rounds {
             try Task.checkCancellation()
@@ -159,6 +162,10 @@ struct TurnLoop: Sendable {
                 if ran.count >= budget.toolCalls {
                     result = "Not run: this turn used its limit of \(budget.toolCalls) tool calls."
                     skipped.append(call.toolName)
+                } else if looping || Self.repeats(call, after: &lastCall) {
+                    looping = true; halted = .repeated
+                    result = "Not run: the same \(call.toolName) call was made \(Self.repeatLimit) times in a row."
+                    skipped.append(call.toolName)
                 } else if clock.elapsed >= budget.wallClock {
                     halted = .wallClock
                     result = "Not run: this turn used its working time."
@@ -183,6 +190,7 @@ struct TurnLoop: Sendable {
         case .toolCalls: "used its limit of \(budget.toolCalls) tool calls"
         case .outputTokens: "used its limit of \(budget.outputTokens) output tokens"
         case .wallClock: "used its \(Self.spoken(budget.wallClock)) of working time"
+        case .repeated: "made the same \(skipped.first ?? "tool") call with the same arguments \(Self.repeatLimit) times in a row, which is a loop, not progress"
         }
         let counts = ran.reduce(into: (order: [String](), count: [String: Int]())) { if $0.count[$1, default: 0] == 0 { $0.order.append($1) }; $0.count[$1, default: 0] += 1 }
         let done = ran.isEmpty ? "no tool calls ran" : "\(ran.count) tool call\(ran.count == 1 ? "" : "s") ran (" + counts.order.map { "\($0) x\(counts.count[$0]!)" }.joined(separator: ", ") + ")"
@@ -190,6 +198,13 @@ struct TurnLoop: Sendable {
         let notice = "\n\nI stopped before finishing: this turn \(limit). Done: \(done). Not done: \(notDone). Every call that started has finished, so nothing is half-run. Tell me to continue and I will pick up from there."
         emit(.textSnapshot(text + notice))
         return Outcome(added: added + [.response(.init(segments: [.text(.init(content: notice))]))], outputTokens: tokens, rounds: rounds, limit: reason)
+    }
+
+    /// True when `call` is the `repeatLimit`th identical call in a row. O(size of the arguments).
+    private static func repeats(_ call: Transcript.ToolCall, after last: inout (key: String, count: Int)) -> Bool {
+        let key = call.toolName + "\u{0}" + call.arguments.jsonString
+        last = (key, last.key == key ? last.count + 1 : 1)
+        return last.count >= repeatLimit
     }
 
     private static func spoken(_ time: Duration) -> String {

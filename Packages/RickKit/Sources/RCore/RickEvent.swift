@@ -22,7 +22,7 @@ public enum TaskOutcome: String, Codable, Sendable {
 }
 
 /// The part of a turn's budget that ended it.
-public enum TurnLimit: String, Codable, Sendable { case rounds, toolCalls, outputTokens, wallClock }
+public enum TurnLimit: String, Codable, Sendable { case rounds, toolCalls, outputTokens, wallClock, repeated }
 
 /// Labeled payloads keep the JSON readable and stable for the CLI and phone. A case this build cannot decode is skipped on replay.
 public enum RickEvent: Codable, Sendable, Equatable {

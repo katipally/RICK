@@ -238,15 +238,32 @@ private func shape(_ entries: some Sequence<Transcript.Entry>) -> [String] {
     let model = ToolScriptModel(rounds: [[call("c", "again")]])
     let tool = ProbeTool()
     let emitted = Emitted()
-    let outcome = try await run(loop(model, [tool], budget: TurnBudget(rounds: 3), emitted))
-    #expect(tool.ran.count == 3)
-    #expect(model.log.all.count == 3)
-    #expect(outcome.limit == .rounds && outcome.rounds == 3)
-    #expect(emitted.texts.last?.contains("used its limit of 3 model rounds") == true)
+    let outcome = try await run(loop(model, [tool], budget: TurnBudget(rounds: 2), emitted))
+    #expect(tool.ran.count == 2)
+    #expect(model.log.all.count == 2)
+    #expect(outcome.limit == .rounds && outcome.rounds == 2)
+    #expect(emitted.texts.last?.contains("used its limit of 2 model rounds") == true)
     guard case .response(let response)? = outcome.added.last, case .text(let text)? = response.segments.first else {
         Issue.record("The turn must end with the notice"); return
     }
-    #expect(text.content.contains("used its limit of 3 model rounds"))
+    #expect(text.content.contains("used its limit of 2 model rounds"))
+}
+
+@Test func theSameCallThreeTimesInARowStopsTheTurnWithoutRunningTheThirdAndSaysSo() async throws {
+    let model = ToolScriptModel(rounds: [[call("c", "again")]])
+    let tool = ProbeTool()
+    let emitted = Emitted()
+    let outcome = try await run(loop(model, [tool], emitted))
+    #expect(tool.ran.count == 2 && model.log.all.count == 3 && outcome.limit == .repeated)
+    #expect(emitted.texts.last?.contains("made the same probe call with the same arguments 3 times in a row") == true)
+    #expect(shape(outcome.added).contains("O:c=Not run: the same probe call was made 3 times in a row."))
+}
+
+@Test func differentArgumentsOrAnotherCallBetweenAreNotARepeat() async throws {
+    let model = ToolScriptModel(rounds: [[call("c1", "a"), call("c2", "b"), call("c3", "a"), call("c4", "a")], [.say("Done.")]])
+    let tool = ProbeTool()
+    let outcome = try await run(loop(model, [tool]))
+    #expect(tool.ran.count == 4 && outcome.limit == nil)
 }
 
 @Test func cancellingDuringAToolStopsWithoutAnotherRound() async throws {
@@ -463,7 +480,7 @@ private func recovering(_ model: ToolScriptModel, _ tools: [any Tool], pauses: P
 @Test func theContextIsFittedBeforeEveryRoundSoNoRequestExceedsTheLimit() async throws {
     let count: @Sendable ([Transcript.Entry]) async throws -> Int = { $0.reduce(0) { total, entry in total + "\(entry)".count / 4 } }
     let big = String(repeating: "r", count: 6_000)
-    let model = ToolScriptModel(rounds: [[call("c", "again")], [call("d", "again")], [call("e", "again")], [.say("Done.")]])
+    let model = ToolScriptModel(rounds: [[call("c", "again")], [call("d", "next")], [call("e", "last")], [.say("Done.")]])
     let tool = ProbeTool { _ in big }
     let limit = 2_500
     let outcome = try await run(recovering(model, [tool], context: ContextCompactor(limit: limit, count: count)))
