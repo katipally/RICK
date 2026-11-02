@@ -43,6 +43,9 @@ final class AppEngine {
             return skill.name
         }
         host.removeSkill = { name in try await core.removeSkill(name) }
+        host.addMCP = { server in try await core.addMCP(server) }
+        host.removeMCP = { name in try await core.removeMCP(name) }
+        host.testMCP = { name in try await core.mcpTools(name) }
         host.doctor = { [link, awake] in
             let hosted = link.withLock { $0 }
             return await Self.checks(core) + (await hosted?.doctor() ?? []) + [DoctorCheck("stay-awake", .ok, awake.since().map { "on since \($0.formatted(date: .omitted, time: .shortened)); the Mac will not idle-sleep" } ?? "off")]

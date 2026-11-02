@@ -214,7 +214,7 @@ private let shellAsk: Script = { job, approver, c in
     await rig.stop()
 }
 
-@Test @MainActor func thereIsNoBypassFlagAndUnbuiltCommandsSayTheyAreNotAvailable() async throws {
+@Test @MainActor func thereIsNoBypassFlagAndABareMCPCommandPrintsItsUsage() async throws {
     let rig = try Rig()
     for flag in ["--yolo", "--bypass-permissions", "--dangerously-skip-permissions", "--allow-all", "--allow"] where flag != "--allow" {
         let (code, io) = await rick(rig, ["run", "hello", flag])
@@ -222,7 +222,7 @@ private let shellAsk: Script = { job, approver, c in
     }
     for command in ["mcp"] {
         let (code, io) = await rick(rig, [command])
-        #expect(code == 2 && io.err.contains("not available yet"))
+        #expect(code == 2 && io.err.contains("Usage: rick mcp"))
     }
     let (code, io) = await rick(rig, ["frobnicate"])
     #expect(code == 2 && io.err.contains("Unknown command"))
@@ -494,4 +494,79 @@ private struct Offline: LocalizedError { var errorDescription: String? { "Model 
     let (missing, _) = await rick(rig, ["sessions", "export", "t_nope", "--out", file + "2"])
     #expect(missing != 0 && !FileManager.default.fileExists(atPath: file + "2"))
     await rig.stop()
+}
+
+// MARK: mcp add, rm and test
+
+private final class MCPBook: Sendable {
+    private let state = OSAllocatedUnfairLock(initialState: (servers: [MCPServerConfig](), tested: [String]()))
+    var servers: [MCPServerConfig] { state.withLock { $0.servers } }
+    var tested: [String] { state.withLock { $0.tested } }
+    func install(_ host: inout EngineHost) {
+        host.addMCP = { [self] server in state.withLock { $0.servers.append(server) } }
+        host.removeMCP = { [self] name in state.withLock { $0.servers.removeAll { $0.name == name } } }
+        host.testMCP = { [self] name in
+            state.withLock { $0.tested.append(name) }
+            return [MCPToolInfo(name: "search", description: "Find pages.\nSecond line.", schema: .object([:]))]
+        }
+    }
+}
+
+@MainActor private func cardCommand(_ rig: Rig, answer: ApprovalDecision?) async -> Task<Void, Never> {
+    Task { [approver = rig.approver] in
+        while !Task.isCancelled {
+            for card in approver.pending { if let answer { approver.answer(card.id, answer, by: .notch) } }
+            try? await Task.sleep(for: .milliseconds(5))
+        }
+    }
+}
+
+@Test @MainActor func addingAnMCPServerShowsTheExactCommandAndAddsNothingUntilAPersonAllows() async throws {
+    let book = MCPBook()
+    let rig = try Rig(adjust: { book.install(&$0) })
+    let running = Task { await rick(rig, ["mcp", "add", "files", "--", "/opt/bin/server", "--root", "/Users/me/My Files", "it's"]) }
+    #expect(await waitUntil { await !rig.approver.pending.isEmpty })
+    let card = try #require(await rig.approver.pending.first)
+    #expect(card.request.risk == .system && card.request.summary.contains("/opt/bin/server --root '/Users/me/My Files' 'it'\\''s'"))
+    #expect(book.servers.isEmpty)
+    await rig.approver.answer(card.id, .allowOnce, by: .notch)
+    let (code, io) = await running.value
+    #expect(code == 0 && io.out.contains("added files") && book.servers.map(\.name) == ["files"] && book.servers[0].args == ["--root", "/Users/me/My Files", "it's"])
+    await rig.stop()
+}
+
+@Test @MainActor func aDeniedOrTooLongOrMalformedMCPAddChangesNothing() async throws {
+    let book = MCPBook()
+    let rig = try Rig(adjust: { book.install(&$0) })
+    let answering = await cardCommand(rig, answer: .deny)
+    let (denied, _) = await rick(rig, ["mcp", "add", "files", "/opt/bin/server"])
+    answering.cancel()
+    let (long, longSaid) = await rick(rig, ["mcp", "add", "big", "/opt/bin/server", String(repeating: "a", count: 2500)])
+    let (bad, badSaid) = await rick(rig, ["mcp", "add", "bad name", "/opt/bin/server"])
+    let (control, controlSaid) = await rick(rig, ["mcp", "add", "ctl", "/opt/bin/server", "a\u{1B}[2Jb"])
+    #expect(denied != 0 && long == 2 && longSaid.err.contains("too long") && bad == 2 && badSaid.err.contains("MCP names") && control == 2 && controlSaid.err.contains("control"))
+    #expect(book.servers.isEmpty)
+    await rig.stop()
+}
+
+@Test @MainActor func testingAnMCPServerListsToolsAndRemovingAsksFirst() async throws {
+    let book = MCPBook()
+    let rig = try Rig(adjust: { book.install(&$0) })
+    let (code, io) = await rick(rig, ["mcp", "test", "files"])
+    #expect(code == 0 && io.out.contains("search") && io.out.contains("Find pages.") && !io.out.contains("Second line") && book.tested == ["files"])
+    let running = Task { await rick(rig, ["mcp", "rm", "files"]) }
+    #expect(await waitUntil { await !rig.approver.pending.isEmpty })
+    let card = try #require(await rig.approver.pending.first)
+    #expect(card.request.tool == "mcp" && card.request.action == "remove")
+    await rig.approver.answer(card.id, .deny, by: .notch)
+    let (denied, _) = await running.value
+    #expect(denied != 0)
+    await rig.stop()
+}
+
+@Test @MainActor func anHTTPServerAddShowsItsAddressAndHeaderNamesNeverValues() async throws {
+    let server = MCPServerConfig(name: "remote", transport: .http, url: "https://example.com/mcp", headers: ["Authorization": "Bearer ${TOKEN}"], protocolVersion: "2026-07-28")
+    let card = try Engine.mcpCard(server)
+    #expect(card.contains("https://example.com/mcp") && card.contains("Authorization") && !card.contains("TOKEN") && card.contains("MCP 2026-07-28"))
+    #expect(throws: EngineError.self) { try Engine.mcpCard(MCPServerConfig(name: "x", transport: .http, url: "http://example.com/mcp")) }
 }

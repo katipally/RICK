@@ -123,6 +123,7 @@ public struct MCPToolInfo: Sendable, Equatable, Identifiable {
     public let name: String
     public let description: String
     public let schema: JSONValue
+    public init(name: String, description: String, schema: JSONValue) { self.name = name; self.description = description; self.schema = schema }
 }
 
 enum MCPWire {

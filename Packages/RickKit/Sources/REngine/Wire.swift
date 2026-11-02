@@ -91,6 +91,11 @@ public enum Op: Codable, Sendable, Equatable {
     case routineRuns(id: String, limit: Int)
     case waits
     case waitCancel(id: String)
+    /// Adds an MCP server after a person allows a card showing its exact command. Nothing starts until then.
+    case mcpAdd(MCPServerConfig)
+    case mcpRemove(name: String)
+    /// Connects and lists the server's tools. It never calls one.
+    case mcpTest(name: String)
     case quit
 }
 

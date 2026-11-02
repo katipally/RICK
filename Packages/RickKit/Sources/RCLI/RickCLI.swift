@@ -61,6 +61,10 @@ rick: the command line for Rick. Rick.app runs the work; this talks to it.
   rick stay-awake on [--for 2h] | off | status
                                      keep the Mac from idle sleep so the phone can reach it (default 8h, never longer than 24h)
   rick mcp list
+  rick mcp add NAME COMMAND [ARGS...] | NAME https://URL [--protocol 2025-11-25|2026-07-28]
+                                     a card shows the exact command; nothing runs until a person allows it (put -- before --options of the command)
+  rick mcp rm NAME                   a card asks first
+  rick mcp test NAME                 connect and list the server's tools; never calls one
   rick mcp serve                     Rick's tools as an MCP server on stdin and stdout, behind the same approvals
 
 Options: --json (one result object), --stream-json (every event as a line), --no-wait (exit 5 instead of waiting
@@ -69,5 +73,5 @@ for an approval), --unattended (deny whatever needs an approval, exit 5; standin
 still apply, so an unconsented provider falls back with a notice), --no-launch, -n COUNT.
 Exit codes: 0 done, 1 failed, 2 usage, 3 engine not reachable, 4 denied, 5 needs approval (--no-wait, or --unattended hit one), 6 budget used,
 7 stopped, 8 model unavailable, 9 timeout, 130 Ctrl-C.
-Routines run unattended: whatever needs an approval is denied. Not available yet: mcp add|rm|test.
+Routines run unattended: whatever needs an approval is denied.
 """

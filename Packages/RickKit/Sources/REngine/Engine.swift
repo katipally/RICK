@@ -41,6 +41,9 @@ public struct EngineHost: Sendable {
     public var undo: @Sendable (String) async throws -> String = { _ in throw EngineError(.unsupported, "Undo is not available here.") }
     public var installSkill: (@Sendable (URL) async throws -> String)?
     public var removeSkill: (@Sendable (String) async throws -> Void)?
+    public var addMCP: (@Sendable (MCPServerConfig) async throws -> Void)?
+    public var removeMCP: (@Sendable (String) async throws -> Void)?
+    public var testMCP: (@Sendable (String) async throws -> [MCPToolInfo])?
     public var doctor: @Sendable () async -> [DoctorCheck] = { [] }
     public var login: @Sendable (LoginAction) async -> String = { _ in "Start at login is not available in this build." }
     public var stayAwake: @Sendable (StayAwakeAction) async throws -> Date? = { _ in throw EngineError(.unsupported, "Stay-awake is not available in this build.") }
@@ -250,6 +253,20 @@ public actor Engine: EngineBackend {
         case .skillRemove(let name):
             if let remove = host.removeSkill { try await remove(name) } else { try await host.skills.remove(name: name) }
             return .none
+        case .mcpAdd(let server):
+            guard let add = host.addMCP else { throw EngineError(.unsupported, "MCP servers are not available in this build.") }
+            try await confirm("mcp", "add", try Self.mcpCard(server))
+            try await Self.asUsage { try await add(server) }
+            return .text("added \(server.name)")
+        case .mcpRemove(let name):
+            guard let remove = host.removeMCP else { throw EngineError(.unsupported, "MCP servers are not available in this build.") }
+            try await confirm("mcp", "remove", "Remove MCP server \"\(name)\". Its tools stop being available to Rick.")
+            try await Self.asUsage { try await remove(name) }
+            return .none
+        case .mcpTest(let name):
+            guard let test = host.testMCP else { throw EngineError(.unsupported, "MCP servers are not available in this build.") }
+            let tools = try await Self.asUsage { try await test(name) }
+            return .named(tools.map { NamedInfo(name: $0.name, detail: String($0.description.prefix { !$0.isNewline }.prefix(200))) })
         case .doctor:
             let own = await info()
             return .doctor([DoctorCheck("engine", .ok, "pid \(own.pid), \(own.running) running"), DoctorCheck("clients", own.peers.hasPrefix("unsigned") ? .warn : .ok, own.peers)] + (await host.doctor()) + (await host.agents.checks()))
@@ -296,9 +313,39 @@ public actor Engine: EngineBackend {
 
     /// A prompt that later runs by itself can only be put there by a person, so one added or switched on from the command line waits for a card showing all of it.
     private func confirmRoutine(_ title: String, _ prompt: String, when: String, action: String) async throws {
-        let card = "\(title)\nWhen: \(when)\nPrompt:\n\(prompt)\n\nIt runs on its own with Rick's usual tools. Anything that needs an approval is denied while nobody is there."
-        do { try await host.approver.authorize(ApprovalRequest(tool: "routines", action: action, summary: card, risk: .system, caller: "cli")) }
+        try await confirm("routines", action, "\(title)\nWhen: \(when)\nPrompt:\n\(prompt)\n\nIt runs on its own with Rick's usual tools. Anything that needs an approval is denied while nobody is there.")
+    }
+
+    private func confirm(_ tool: String, _ action: String, _ card: String) async throws {
+        do { try await host.approver.authorize(ApprovalRequest(tool: tool, action: action, summary: card, risk: .system, caller: "cli")) }
         catch let error as ChatError { throw EngineError(.unavailable, error.localizedDescription) }
+    }
+
+    /// A server added from the command line must be shown whole, so one that would not fit a card is refused rather than cut.
+    static func mcpCard(_ server: MCPServerConfig) throws -> String {
+        do { try server.validate() } catch let error as ChatError { throw EngineError(.usage, error.localizedDescription) }
+        func shown(_ word: String) -> String {
+            word.isEmpty || word.contains { !($0.isASCII && ($0.isLetter || $0.isNumber || "_@%+=:,./-".contains($0))) } ? "'" + word.replacingOccurrences(of: "'", with: "'\\''") + "'" : word
+        }
+        let words = server.transport == .stdio ? [server.command] + server.args : [server.url]
+        guard !words.contains(where: { $0.unicodeScalars.contains { $0.value < 0x20 || $0.value == 0x7F } }) else { throw EngineError(.usage, "An MCP command or address cannot contain control characters.") }
+        var card = "Add MCP server \"\(server.name)\" (MCP \(server.protocolVersion))\n"
+        if server.transport == .stdio {
+            card += "Rick will run this command when a chat uses the server or you test it:\n  " + words.map(shown).joined(separator: " ") + "\n"
+            if !server.env.isEmpty { card += "It also gets these environment variables: " + server.env.keys.sorted().joined(separator: ", ") + "\n" }
+        } else {
+            card += "Rick will send tool arguments to:\n  \(words[0])\n"
+            if !server.headers.isEmpty { card += "With these headers: " + server.headers.keys.sorted().joined(separator: ", ") + "\n" }
+        }
+        card += "Nothing runs until you allow this. Each tool it offers still asks before it is used."
+        guard card.count <= 2000, card.split(separator: "\n", omittingEmptySubsequences: false).count <= 30 else {
+            throw EngineError(.usage, "This command is too long to show whole in a card, so Rick will not add it. Put it in ~/.rick/mcp.json yourself.")
+        }
+        return card
+    }
+
+    private static func asUsage<T>(_ work: () async throws -> T) async throws -> T {
+        do { return try await work() } catch let error as ChatError { throw EngineError(.usage, error.localizedDescription) }
     }
 
     /// Keeps `kind:name` shaped, short and printable, since it lands in the task's origin and in the audit trail.

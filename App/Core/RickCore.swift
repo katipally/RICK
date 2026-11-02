@@ -313,6 +313,16 @@ final class RickCore {
         }
         try await saveMCPs { $0 += imported }
     }
+    func addMCP(_ server: MCPServerConfig) async throws {
+        try server.validate()
+        guard !mcpServers.contains(where: { $0.name == server.name }) else { throw ChatError.invalidRequest("A server named \(server.name) already exists. Remove it first.") }
+        try await saveMCPs { $0.append(server) }
+    }
+    /// Reconnects and lists what the server offers. No tool is called.
+    func mcpTools(_ name: String) async throws -> [MCPToolInfo] {
+        await mcp.disconnect(name)
+        return try await mcp.tools(server: name)
+    }
     func setMCPEnabled(_ name: String, _ enabled: Bool) async throws {
         try await saveMCPs { servers in
             for index in servers.indices where servers[index].name == name { servers[index].enabled = enabled }

@@ -39,7 +39,7 @@ struct Commands {
             case "waits": return try await waits(rest)
             case "stay-awake": return try await stayAwake(rest)
             case "pair": return try await pair(rest)
-            case "mcp": throw Failure(exit: .usage, message: "rick \(name)\(rest.first.map { " " + $0 } ?? "") is not available yet.")
+            case "mcp": return try await mcpAdmin(rest)
             default: throw Failure(exit: .usage, message: "Unknown command \(name). Run: rick --help")
             }
         } catch let failure as Failure {
@@ -534,6 +534,39 @@ struct Commands {
             try await EngineClient.connect(path: socket, name: "rick")
         }
         return await server.run()
+    }
+
+    private func mcpAdmin(_ rest: [String]) async throws -> Exit {
+        let usage = Failure(exit: .usage, message: "Usage: rick mcp [list | add NAME COMMAND [ARGS...] | add NAME https://URL | rm NAME | test NAME | serve]. Put -- before a command whose arguments start with --. Optional: --protocol 2026-07-28")
+        switch (rest.first, rest.dropFirst().first) {
+        case ("add", let name?):
+            var words = Array(rest.dropFirst(2))
+            if words.first == "--" { words.removeFirst() }
+            guard let target = words.first else { throw usage }
+            var server = target.contains("://") ? MCPServerConfig(name: name, transport: .http, url: target) : MCPServerConfig(name: name, transport: .stdio, command: target, args: Array(words.dropFirst()))
+            if let version = args.values["protocol"] { server.protocolVersion = version }
+            do { try server.validate() } catch let error as ChatError { throw Failure(exit: .usage, message: error.localizedDescription) }
+            let client = try await connect()
+            defer { client.close() }
+            if env.interactive { env.err("A card with the exact command is waiting for you in Rick. Allow it there, or with: rick approve\n") }
+            guard case .text(let done) = try await client.request(.mcpAdd(server)) else { return .failed }
+            env.out(done + "\n")
+        case ("rm", let name?):
+            let client = try await connect()
+            defer { client.close() }
+            if env.interactive { env.err("A card is waiting for you in Rick. Allow it there, or with: rick approve\n") }
+            _ = try await client.request(.mcpRemove(name: name))
+            env.out("removed \(name)\n")
+        case ("test", let name?):
+            let client = try await connect()
+            defer { client.close() }
+            guard case .named(let tools) = try await client.request(.mcpTest(name: name)) else { return .failed }
+            if output != .human { try print(tools) }
+            else if tools.isEmpty { env.out("\(name) connected and offers no tools.\n") }
+            else { env.out(Layout.table(["TOOL", "WHAT"], tools.map { [$0.name, $0.detail] }, width: env.width)) }
+        default: throw usage
+        }
+        return .completed
     }
 
     private func mcpList() throws -> Exit {

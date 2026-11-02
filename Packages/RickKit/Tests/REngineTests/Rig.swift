@@ -91,7 +91,7 @@ final class TestTime: Sendable {
 
     var path: String { location.path }
 
-    init(policy: PeerPolicy = .identifier(PeerPolicy.ownIdentifier() ?? "none"), root: URL? = nil, fallback: URL? = nil, unavailable: Bool = false, start: Bool = true, agents: AgentCatalog = AgentCatalog(), tools: (@Sendable (Approver, TaskID?) -> [any Tool])? = nil, time: TestTime? = nil, probe: WaitProbe? = nil, scripts: Bool = false) throws {
+    init(policy: PeerPolicy = .identifier(PeerPolicy.ownIdentifier() ?? "none"), root: URL? = nil, fallback: URL? = nil, unavailable: Bool = false, start: Bool = true, agents: AgentCatalog = AgentCatalog(), tools: (@Sendable (Approver, TaskID?) -> [any Tool])? = nil, time: TestTime? = nil, probe: WaitProbe? = nil, scripts: Bool = false, adjust: (inout EngineHost) -> Void = { _ in }) throws {
         signal(SIGPIPE, SIG_IGN) // test pipes to a process the engine already refused
         let root = root ?? URL(fileURLWithPath: NSTemporaryDirectory()).appendingPathComponent("rk" + UUID().uuidString.prefix(6), isDirectory: true)
         home = RickHome(root: root)
@@ -118,6 +118,7 @@ final class TestTime: Sendable {
         }
         if let probe { host.waitProbe = probe }
         host.scriptsMayAnswer = { scripts }
+        adjust(&host)
         self.host = host
         engine = Engine(host: host)
         location = try SocketLocation.resolve(home: home, fallbackDirectory: fallback ?? root)

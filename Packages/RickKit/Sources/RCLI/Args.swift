@@ -6,7 +6,7 @@ import RStore
 /// A command line split into words and flags. Only the flags below exist, and there is no flag that skips one of Rick's approvals.
 struct Args {
     static let switches: Set<String> = ["json", "stream-json", "no-wait", "unattended", "last", "allow", "deny", "follow", "help", "no-launch", "approve-only"]
-    static let valued: Set<String> = ["since", "limit", "budget", "model", "agent", "cwd", "every", "at", "days", "zone", "once", "missed", "watch", "for", "key", "key-id", "team-id", "bundle-id", "out"]
+    static let valued: Set<String> = ["since", "limit", "budget", "model", "agent", "cwd", "every", "at", "days", "zone", "once", "missed", "watch", "for", "key", "key-id", "team-id", "bundle-id", "out", "protocol"]
 
     var words: [String] = []
     var flags: Set<String> = []
@@ -20,7 +20,8 @@ struct Args {
             switch word {
             case "-h": flags.insert("help")
             case "-n": values["limit"] = try Self.value(of: "-n", &rest)
-            case "-", "--": words.append(word)
+            case "-": words.append(word)
+            case "--": words.append(word); words += rest; rest = []
             case _ where word.hasPrefix("--"):
                 let name = String(word.dropFirst(2)), parts = name.split(separator: "=", maxSplits: 1).map(String.init)
                 if Self.switches.contains(name) { flags.insert(name) }
