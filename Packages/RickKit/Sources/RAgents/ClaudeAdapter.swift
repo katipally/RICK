@@ -58,9 +58,10 @@ public struct ClaudeAdapter: AgentAdapter {
     }
 
     /// Everything on the command line. The prompt is not here: it goes to stdin, so it can never be read as a flag.
+    /// Only the user's own settings load: a repo's `.claude/settings*.json` could carry allow rules, hooks or a permission mode that skip Rick's approver.
     static func arguments(config: URL, session: String, resuming: Bool) -> [String] {
         ["-p", "--output-format", "stream-json", "--verbose", "--include-partial-messages", "--permission-mode", "default", "--permission-prompt-tool", "mcp__rick__approve",
-         "--mcp-config", config.path, "--strict-mcp-config", "--setting-sources", "project", resuming ? "--resume" : "--session-id", session]
+         "--mcp-config", config.path, "--strict-mcp-config", "--setting-sources", "user", resuming ? "--resume" : "--session-id", session]
     }
 
     public func start(_ turn: AgentTurn) async throws -> any AgentSession {

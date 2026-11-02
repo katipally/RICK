@@ -13,7 +13,8 @@ actor MCPServer {
     static let version = "1"
     private static let metaVersion = "io.modelcontextprotocol/protocolVersion", metaClient = "io.modelcontextprotocol/clientInfo"
     /// Longest request line accepted and longest result returned, in characters.
-    private static let maxLine = 4 << 20, maxResult = 64_000
+    static let maxLine = 4 << 20
+    private static let maxResult = 64_000
     /// The words a refused action's result begins with. A result like that is an error for the client, not an answer.
     private static let refusals = ["Blocked:", "Declined by the user", "No one answered in time"]
 

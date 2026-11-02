@@ -42,6 +42,15 @@ private let work = FileManager.default.temporaryDirectory
     #expect(!claude.joined(separator: " ").localizedCaseInsensitiveContains("bypass") && !claude.contains { $0.contains("dangerous") })
 }
 
+@Test func aRepoCannotSupplyRulesThatSkipTheApprover() {
+    for resuming in [false, true] {
+        let claude = ClaudeAdapter.arguments(config: URL(fileURLWithPath: "/tmp/x.json"), session: UUID().uuidString.lowercased(), resuming: resuming)
+        let sources = claude.indices.filter { claude[$0] == "--setting-sources" }.map { claude[$0 + 1] }
+        #expect(sources == ["user"])
+        #expect(!claude.contains("--settings") && !claude.contains { $0.hasPrefix("--setting-sources=") })
+    }
+}
+
 @Test @MainActor func aHostilePromptReachesTheAgentOnlyAsDataNeverAsAFlag() async throws {
     let cli = try FakeCLIs()
     defer { cli.remove() }

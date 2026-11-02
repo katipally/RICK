@@ -49,7 +49,7 @@ public struct CLIEnvironment: Sendable {
             home: .resolved(environment: environment),
             out: { FileHandle.standardOutput.write(Data($0.utf8)) },
             err: { FileHandle.standardError.write(Data($0.utf8)) },
-            readLine: { await Self.stdinLine() },
+            readLine: { await Self.nextLine() },
             interactive: isatty(0) == 1 && isatty(2) == 1,
             width: columns,
             color: tty && environment["NO_COLOR"] == nil && environment["TERM"] != "dumb",
@@ -59,17 +59,32 @@ public struct CLIEnvironment: Sendable {
             interrupts: Self.sigint(), variables: environment)
     }
 
-    private static func stdinLine() async -> String? {
+    enum StdinLine: Equatable { case line(String), end, tooLong }
+
+    /// One line from `fd`, polled so a cancelled task returns. Past `limit` bytes it stops reading, so a runaway line costs at most `limit` bytes of memory. O(n).
+    static func stdinLine(fd: Int32 = 0, limit: Int = MCPServer.maxLine) async -> StdinLine {
         var bytes: [UInt8] = []
         while !Task.isCancelled {
-            var ready = pollfd(fd: 0, events: Int16(POLLIN), revents: 0)
+            var ready = pollfd(fd: fd, events: Int16(POLLIN), revents: 0)
             guard poll(&ready, 1, 0) != 0 else { try? await Task.sleep(for: .milliseconds(40)); continue }
             var byte: UInt8 = 0
-            guard read(0, &byte, 1) == 1 else { return bytes.isEmpty ? nil : String(decoding: bytes, as: UTF8.self) }
-            if byte == 0x0A { return String(decoding: bytes, as: UTF8.self) }
+            guard read(fd, &byte, 1) == 1 else { return bytes.isEmpty ? .end : .line(String(decoding: bytes, as: UTF8.self)) }
+            if byte == 0x0A { return .line(String(decoding: bytes, as: UTF8.self)) }
+            guard bytes.count < limit else { return .tooLong }
             bytes.append(byte)
         }
-        return nil
+        return .end
+    }
+
+    /// A line past the limit ends the process: carrying on would hand `rick run -` a prompt with a hole in it.
+    private static func nextLine() async -> String? {
+        switch await stdinLine() {
+        case .line(let line): return line
+        case .end: return nil
+        case .tooLong:
+            FileHandle.standardError.write(Data("rick: an input line is longer than \(MCPServer.maxLine >> 20) MB, so Rick stopped reading. Send it in smaller pieces.\n".utf8))
+            exit(Exit.usage.rawValue)
+        }
     }
 
     private static func openApp() async -> Bool {
