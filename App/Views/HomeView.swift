@@ -196,7 +196,8 @@ struct HomeView: View {
             MessageRow(message: message,
                        onRetry: (message.role == .assistant && chat.canRetry
                                  && message.id == latestID)
-                           ? { chat.retryLast() } : nil)
+                           ? { chat.retryLast() } : nil,
+                       onWidgetPress: { chat.sendWidgetPress($0) })
                 .fixedSize(horizontal: false, vertical: true)
                 .id(message.id)
         }
@@ -329,6 +330,8 @@ struct MessageRow: View {
     let message: DisplayMessage
     /// "Try again" — re-sends the exchange; only set on Home's last assistant row.
     var onRetry: (() -> Void)? = nil
+    /// Sends a card's button press as a message. Nil where the chat is only being read, which leaves the buttons off.
+    var onWidgetPress: ((String) -> Bool)? = nil
 
     /// Reasoning timing, measured live from this row's stream (nil for restored
     /// history, where the elapsed time can't be reconstructed).
@@ -406,6 +409,7 @@ struct MessageRow: View {
                                     Button("Try again", action: onRetry)
                                 }
                             }
+                    case .widget(let card): WidgetView(card: card, send: onWidgetPress)
                     case .tool(let step):
                         // A running step is the pill's to show; it joins the list once it has finished.
                         if step.status != .running { ToolStepRow(step: step) }

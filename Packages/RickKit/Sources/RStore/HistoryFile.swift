@@ -91,6 +91,8 @@ enum HistoryFile {
             let milliseconds = step.duration.flatMap { $0.isFinite ? Int(($0 * 1000).rounded()) : nil }
             return ["type": "tool", "name": step.name, "argument": step.argument, "status": step.status.rawValue, "result": step.result,
                     "duration_ms": milliseconds.map { $0 as Any } ?? NSNull()]
+        case .widget(let card):
+            return ["type": "widget", "id": card.id, "text": card.fallback]
         case .image(let image):
             if let file = image.file {
                 return ["type": "image", "path": home.relativePath(home.attachments.appendingPathComponent(file))]

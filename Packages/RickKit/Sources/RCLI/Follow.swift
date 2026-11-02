@@ -43,6 +43,8 @@ struct Follower {
                     case .toolStarted(let name, _, _, let argument): summary.steps += 1; note("> \(name) \(argument.map { String($0.prefix { !$0.isNewline }.prefix(120)) } ?? "")")
                     case .toolFinished(let name, _, let status, _, let ms): note("  \(name) \(status?.rawValue ?? "done")" + (ms.map { " \($0) ms" } ?? ""))
                     case .notice(let text), .retrying(_, _, let text): note(text)
+                    case .widget(let id, _, let fallback): note("card \(id): \(fallback)")
+                    case .widgetUpdate(let id, _, let fallback): note("card \(id) changed: \(fallback)")
                     case .failed(let message): summary.failure = message
                     case .approvalRequested(let id, let tool, _, let text, let risk, _):
                         summary.approvals.append(id)

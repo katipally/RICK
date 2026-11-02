@@ -45,7 +45,7 @@ public final class ToolTrace: Sendable {
         for sink in sinks { sink(.finished(id: id, status: status, result: Self.brief(result), duration: seconds)) }
     }
 
-    /// Reports a sub-agent's start or end to the parent's stream.
+    /// Reports a sub-agent's start or end, or a card a tool shows, to the stream, ordered with the tool steps.
     public func report(child event: RickEvent) {
         let sinks = state.withLock { Array($0.subscribers.values) + ($0.sink.map { [$0] } ?? []) }
         for sink in sinks { sink(.child(event)) }

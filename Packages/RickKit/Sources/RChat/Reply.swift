@@ -26,6 +26,7 @@ public enum ToolStepEvent: Sendable, Equatable {
 public enum ReplyPart: Sendable, Equatable {
     case text(String)
     case tool(ToolStep)
+    case widget(WidgetCard)
 }
 
 /// How a reply ended. `nil` on a `Reply` means it is still streaming.
@@ -68,6 +69,7 @@ public struct Reply: Sendable, Equatable {
             switch block {
             case .text(let text) where !text.isEmpty: parts.append(.text(text))
             case .tool(let step): parts.append(.tool(step))
+            case .widget(let card): parts.append(.widget(card))
             case .thinking(let text, _): thinking += text
             default: break
             }
@@ -85,6 +87,7 @@ public struct Reply: Sendable, Equatable {
             switch part {
             case .text(let text): .text(text)
             case .tool(let step): .tool(step)
+            case .widget(let card): .widget(card)
             }
         }
         if case .failed(let message) = end { blocks.append(.failure(message)) }
@@ -115,6 +118,13 @@ public struct Reply: Sendable, Equatable {
         case .toolStarted(let name, _, let id?, let argument): apply(ToolStepEvent.started(id: id, name: name, argument: argument ?? ""))
         case .toolFinished(_, let id?, let status?, let result, let ms):
             apply(ToolStepEvent.finished(id: id, status: status, result: result ?? "", duration: Double(ms ?? 0) / 1000))
+        case .widget(let id, let tree, let fallback):
+            committed = seen
+            parts.append(.widget(WidgetCard(id: id, tree: tree, fallback: fallback)))
+        case .widgetUpdate(let id, let patch, let fallback):
+            guard let index = parts.lastIndex(where: { if case .widget(let card) = $0 { card.id == id } else { false } }), case .widget(let card) = parts[index],
+                  let next = try? card.applying(patch, fallback: fallback) else { return }
+            parts[index] = .widget(next)
         case .cutOff: if end == nil { finish(.cutOff) }
         case .failed(let message): if end == nil { finish(.failed(message)) }
         case .turnEnded(_, let outcome):

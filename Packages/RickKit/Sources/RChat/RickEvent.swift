@@ -45,6 +45,9 @@ public enum RickEvent: Codable, Sendable, Equatable {
     case approvalRequested(id: String, tool: String, action: String, summary: String, risk: Risk, expiresAt: Date)
     case approvalResolved(id: String, decision: ApprovalDecision, by: Surface)
     case notice(text: String)
+    /// A card for the chat. The tree was checked against the limits when it decoded; `fallback` is the text that stands in for it.
+    case widget(id: String, tree: WidgetTree, fallback: String)
+    case widgetUpdate(id: String, patch: WidgetPatch, fallback: String)
     case steered(text: String)
     /// A sub-agent began, on its own task. Its tool steps appear in the parent's stream like any other.
     case childStarted(id: TaskID, goal: String)

@@ -151,6 +151,13 @@ final class ChatStore {
         start(content: content)
     }
 
+    /// Sends a card's button press as the user's next message. False when a reply is still running or no model is ready, so the press can be tried again.
+    func sendWidgetPress(_ text: String) -> Bool {
+        guard phase == .idle, core.canChat else { return false }
+        start(content: [.text(text)])
+        return true
+    }
+
     /// Sends dictated text as its own message and leaves a typed draft and attachments alone.
     /// When it cannot be sent the text is kept in the composer instead.
     func sendDictation(_ text: String) -> Bool {
@@ -314,6 +321,7 @@ final class ChatStore {
                         live = (nextID, messages.count - 1)
                         reply = reply.continued()
                         await recorder?.record(event)
+                    case .widget, .widgetUpdate: reply.apply(event); await recorder?.record(event); stepBoundary = true
                     case .childStarted, .childEnded: await recorder?.record(event)
                     case .failed(let error): failure = error
                     case .cutOff: cutOff = true

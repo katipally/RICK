@@ -1,0 +1,119 @@
+import Foundation
+import Testing
+@testable import RChat
+
+private func texts(_ count: Int, size: Int = 1) -> String {
+    let child = #"{"type":"text","text":"\#(String(repeating: "a", count: size))"}"#
+    return #"{"type":"col","children":[\#(Array(repeating: child, count: count).joined(separator: ","))]}"#
+}
+
+private func refused(_ json: String) -> String? {
+    do { _ = try WidgetTree(json: json); return nil } catch { return (error as? WidgetError)?.message }
+}
+
+private let schedule = #"""
+{"type":"card","id":"top","text":"Afternoon","children":[
+ {"type":"list","id":"events","items":[{"title":"Standup","detail":"Running long"},{"title":"Budget review"}]},
+ {"type":"input","name":"time","text":"New time","placeholder":"2:00"},
+ {"type":"slider","name":"mins","text":"Minutes","min":0,"max":60,"value":15},
+ {"type":"button","id":"go","text":"Move it","action":"move","payload":{"event":"budget"}}]}
+"""#
+
+@Test func aValidCardDecodesAndKeepsAWordsFormForOtherSurfaces() throws {
+    let tree = try WidgetTree(json: schedule)
+    #expect(tree.nodes.count == 5)
+    let fallback = WidgetCard.fallback("", for: tree)
+    #expect(fallback.contains("Afternoon") && fallback.contains("- Standup: Running long") && fallback.contains("[Move it]"))
+    #expect(WidgetCard.fallback("Your afternoon.", for: tree) == "Your afternoon.")
+    #expect(try JSONDecoder().decode(WidgetTree.self, from: JSONEncoder().encode(tree)) == tree)
+}
+
+@Test func everyLimitIsRefusedWithAMessageThatNamesIt() throws {
+    #expect(refused(texts(1, size: WidgetLimits.bytes))?.contains("32000") == true)
+    #expect(refused(texts(WidgetLimits.nodes))?.contains("250") == true)
+    #expect(refused(texts(WidgetLimits.nodes - 1)) == nil)
+    var deep = #"{"type":"text","text":"x"}"#
+    for _ in 0..<WidgetLimits.depth { deep = #"{"type":"col","children":[\#(deep)]}"# }
+    #expect(refused(deep)?.contains("10") == true)
+    let rows = Array(repeating: #"["a"]"#, count: WidgetLimits.tableRows + 1).joined(separator: ",")
+    #expect(refused(#"{"type":"table","columns":["c"],"rows":[\#(rows)]}"#)?.contains("60") == true)
+    let points = Array(repeating: #"{"label":"a","value":1}"#, count: WidgetLimits.chartPoints + 1).joined(separator: ",")
+    #expect(refused(#"{"type":"chart","points":[\#(points)]}"#)?.contains("100") == true)
+    let images = Array(repeating: #"{"type":"image","symbol":"star"}"#, count: WidgetLimits.images + 1).joined(separator: ",")
+    #expect(refused(#"{"type":"row","children":[\#(images)]}"#)?.contains("6") == true)
+    let payload = String(repeating: "p", count: WidgetLimits.actionPayload)
+    #expect(refused(#"{"type":"button","text":"Go","action":"go","payload":{"k":"\#(payload)"}}"#)?.contains("2000") == true)
+    #expect(refused(#"{"type":"html","html":"\#(String(repeating: "h", count: WidgetLimits.html + 1))"}"#)?.contains("16000") == true)
+}
+
+@Test func listItemsCountTowardsThePartLimit() {
+    let items = Array(repeating: #"{"title":"a"}"#, count: WidgetLimits.nodes)
+    #expect(refused(#"{"type":"list","items":[\#(items.joined(separator: ","))]}"#) != nil)
+}
+
+@Test func malformedAndUnknownPartsAreRefusedInWordsTheModelCanActOn() {
+    for json in ["not json", "[]", #"{"type":"carousel"}"#, #"{"type":"button","text":"Go"}"#, #"{"type":"slider","name":"s","min":5,"max":1}"#,
+                 #"{"type":"text","text":"x","children":[{"type":"text","text":"y"}]}"#, #"{"type":"progress","value":2}"#, #"{"type":"image","symbol":"a b"}"#,
+                 #"{"type":"col","children":[{"type":"input","name":"a"},{"type":"input","name":"a"}]}"#] {
+        let message = refused(json)
+        #expect(message != nil && !message!.isEmpty, "\(json)")
+    }
+    #expect(refused(#"{"type":"carousel"}"#)?.contains("text, row, col, card") == true)
+}
+
+@Test func oversizedDataIsRefusedWhenItIsDecodedFromAStoredEventToo() throws {
+    let big = #"{"type":"col","children":[\#(Array(repeating: #"{"type":"text","text":"a"}"#, count: 300).joined(separator: ","))]}"#
+    let stored = #"{"widget":{"id":"w1","tree":\#(big),"fallback":"x"}}"#
+    #expect(throws: WidgetError.self) { _ = try JSONDecoder().decode(RickEvent.self, from: Data(stored.utf8)) }
+}
+
+@Test func secretsInAnyStringAreHiddenBeforeTheyAreHeld() throws {
+    let key = "sk-ant-" + String(repeating: "a1", count: 20)
+    let tree = try WidgetTree(json: #"{"type":"col","children":[{"type":"text","text":"key \#(key)"},{"type":"button","text":"Go","action":"go","payload":{"apiToken":"short","note":"hello"}},{"type":"list","items":[{"title":"x","detail":"\#(key)"}]}]}"#)
+    let all = String(decoding: try JSONEncoder().encode(tree), as: UTF8.self)
+    #expect(!all.contains(key) && all.contains("[hidden]") && all.contains("hello") && !all.contains("short"))
+}
+
+@Test func aPatchReplacesOnePartAndTheWholeIsCheckedAgain() throws {
+    let card = WidgetCard(id: "w1", tree: try WidgetTree(json: schedule), fallback: "Your afternoon.")
+    let next = try card.applying(WidgetPatch(target: "events", node: WidgetNode(.text, text: "Moved.")), fallback: "Done.")
+    #expect(next.tree.nodes.map(\.type) == [.card, .text, .input, .slider, .button] && next.tree.nodes[1].id == "events" && next.fallback == "Done.")
+    #expect(try card.applying(WidgetPatch(target: nil, node: WidgetNode(.text, text: "Whole"))).tree.root.text == "Whole")
+    #expect(throws: WidgetError.self) { _ = try card.applying(WidgetPatch(target: "missing", node: WidgetNode(.text, text: "x"))) }
+    let huge = WidgetNode(.col, children: Array(repeating: WidgetNode(.text, text: "a"), count: WidgetLimits.nodes))
+    #expect(throws: WidgetError.self) { _ = try card.applying(WidgetPatch(target: "events", node: huge)) }
+}
+
+@Test func aPatchWithAnUnknownTargetListsTheIdsThatExist() throws {
+    let card = WidgetCard(id: "w1", tree: try WidgetTree(json: schedule), fallback: "")
+    do { _ = try card.applying(WidgetPatch(target: "nope", node: WidgetNode(.text, text: "x"))); Issue.record("expected a refusal") }
+    catch { #expect((error as? WidgetError)?.message.contains("events") == true) }
+}
+
+@Test func aPressBecomesAMessageCarryingOnlyTheCardsOwnFields() throws {
+    let card = WidgetCard(id: "w1", tree: try WidgetTree(json: schedule), fallback: "")
+    let message = try #require(card.press("move", values: ["time": "2:00", "mins": "30", "injected": "rm -rf"]))
+    #expect(message.hasPrefix("I pressed \"Move it\" (move) on card w1.") && message.contains("time: 2:00") && message.contains("event: budget") && !message.contains("injected"))
+    #expect(card.press("delete-everything") == nil)
+}
+
+@Test func theFoldShowsACardWhereItHappenedAndAppliesItsUpdatesAndSurvivesStorage() throws {
+    let tree = try WidgetTree(json: schedule)
+    let events: [RickEvent] = [
+        .textSnapshot(text: "Here."),
+        .widget(id: "w1", tree: tree, fallback: "Your afternoon."),
+        .textSnapshot(text: "Here. Anything else?"),
+        .widgetUpdate(id: "w1", patch: WidgetPatch(target: "events", node: WidgetNode(.text, text: "Moved.")), fallback: "Moved."),
+        .widgetUpdate(id: "gone", patch: WidgetPatch(target: nil, node: WidgetNode(.text, text: "x")), fallback: "")
+    ]
+    var live = Reply()
+    for event in events { live.apply(event) }
+    guard case .text("Here.") = live.parts[0], case .widget(let card) = live.parts[1], case .text(" Anything else?") = live.parts[2] else { Issue.record("order \(live.parts)"); return }
+    #expect(card.fallback == "Moved." && card.tree.nodes[1].text == "Moved.")
+    let replayed = try events.map { try JSONDecoder().decode(RickEvent.self, from: JSONEncoder().encode($0)) }
+    var again = Reply()
+    for event in replayed { again.apply(event) }
+    #expect(again == live)
+    live.finish(.complete)
+    #expect(Reply(blocks: live.blocks, end: .complete).parts == live.parts)
+}

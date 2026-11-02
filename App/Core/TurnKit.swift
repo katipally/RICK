@@ -66,7 +66,8 @@ extension RickCore {
             system += "\n" + RickTools.capabilityLine
             system += "\n" + (readOnly ? DesktopRequestPolicy.guidance : DesktopWorkflows.guidance)
             system += notes
-            let split = ToolDeferral.split(RickTools.make(toolSystem, approver: approver, trace: trace, results: results, readOnly: readOnly, userWords: userWords, taskID: taskID, caller: caller),
+            let split = ToolDeferral.split(RickTools.make(toolSystem, approver: approver, trace: trace, results: results, readOnly: readOnly, userWords: userWords, taskID: taskID, caller: caller)
+                                           + RickTools.cards(approver: approver, trace: trace, results: results, taskID: taskID, caller: caller),
                                            budgetTokens: window / 8)
             var tools: [any Tool] = split.direct
             if !available.isEmpty {

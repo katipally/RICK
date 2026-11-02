@@ -38,6 +38,7 @@ public enum ContentBlock: Sendable, Codable, Equatable {
     case image(ImageSource)
     case tool(ToolStep)
     case failure(String)
+    case widget(WidgetCard)
 }
 
 public enum MessageRole: String, Sendable, Codable {

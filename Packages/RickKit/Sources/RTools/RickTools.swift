@@ -72,6 +72,13 @@ public enum RickTools {
         return tools.filter { !omitting.contains($0.name) && !(readOnly && readOnlyOmitted.contains($0.name)) }
     }
 
+    /// `render_ui` and `update_ui`, built for one turn. They are kept out of `make` so a small window defers them with the other rarely used tools,
+    /// and they are never asked about: a card only shows something, and a press on it comes back as the user's own message.
+    public static func cards(approver: Approver, trace: ToolTrace, results: ResultBudget = .fallback, taskID: TaskID? = nil, caller: String = "chat") -> [any Tool] {
+        let gate = ToolGate(approver: approver, trace: trace, results: results, taskID: taskID, caller: caller), board = WidgetBoard(trace: trace)
+        return [RenderUITool(gate: gate, board: board), UpdateUITool(gate: gate, board: board)]
+    }
+
     public static let capabilityLine = "Tools reach Calendar, Reminders, Contacts, files, shell, web, a Chrome window (browse), clipboard, apps, Shortcuts, Mail and Messages. Reads run directly; changes ask the user, and a denied action is never retried."
 
     public static func nowLine(now: Date, calendar: Calendar) -> String {

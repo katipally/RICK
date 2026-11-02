@@ -188,3 +188,22 @@ private func recorded(_ events: [RickEvent], end: ReplyEnd? = .complete, store: 
     let recorder = try await recorded([.notice(text: "Answered by test-model (test).")], store: store)
     #expect(try await stored(store, recorder.taskID).contains(.notice(text: "Answered by test-model (test).")))
 }
+
+@Test func aCardAndItsUpdateAreStoredInOrderAndReplayToTheSameReply() async throws {
+    let store = TaskStore(database: try .inMemory())
+    let tree = try WidgetTree(json: #"{"type":"card","id":"c","text":"Today","children":[{"type":"text","id":"t","text":"Standup"}]}"#)
+    let events: [RickEvent] = [
+        .textSnapshot(text: "Here."),
+        .widget(id: "w1", tree: tree, fallback: "Today: Standup"),
+        .widgetUpdate(id: "w1", patch: WidgetPatch(target: "t", node: WidgetNode(.text, text: "Moved")), fallback: "Today: Moved"),
+        .textSnapshot(text: "Here. Done.")
+    ]
+    let recorder = try await recorded(events, store: store)
+    var live = fold(events)
+    live.finish(.complete)
+    let replayed = try await stored(store, recorder.taskID)
+    #expect(replayed.contains { if case .widget = $0 { true } else { false } } && replayed.contains { if case .widgetUpdate = $0 { true } else { false } })
+    #expect(fold(replayed) == live)
+    guard case .widget(let card)? = live.parts.first(where: { if case .widget = $0 { true } else { false } }) else { Issue.record("no card"); return }
+    #expect(card.fallback == "Today: Moved" && card.tree.nodes.last?.text == "Moved")
+}

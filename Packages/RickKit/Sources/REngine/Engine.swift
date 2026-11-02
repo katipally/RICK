@@ -264,7 +264,7 @@ public actor Engine: EngineBackend {
             chat = running
             for await event in running.run(ready.request) {
                 switch event {
-                case .textSnapshot, .thinkingSnapshot, .toolStarted, .toolFinished, .steered, .childStarted, .childEnded, .turnStats, .notice: await recorder.record(event)
+                case .textSnapshot, .thinkingSnapshot, .toolStarted, .toolFinished, .steered, .childStarted, .childEnded, .turnStats, .notice, .widget, .widgetUpdate: await recorder.record(event)
                 case .failed(let message): failure = message
                 case .cutOff: cutOff = true
                 default: break

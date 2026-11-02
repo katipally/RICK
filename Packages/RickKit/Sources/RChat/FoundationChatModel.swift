@@ -368,6 +368,7 @@ struct LocalTranscript {
             switch block {
             case .text(let text): return text.isEmpty ? nil : .text(.init(content: text))
             case .image(let source): return .attachment(.init(content: .image(.init(try image(source)))))
+            case .widget(let card): return .text(.init(content: card.fallback))
             case .thinking, .tool, .failure: return nil
             }
         }

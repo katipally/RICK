@@ -58,6 +58,9 @@ final class TurnKitTests: XCTestCase {
         XCTAssertFalse(cloud.tools.map(\.name).contains("use_tool"))
         XCTAssertTrue(small.tools.map(\.name).contains("use_tool") && small.system.contains("More tools, not listed here"))
         XCTAssertLessThan(small.tools.count, cloud.tools.count)
+        XCTAssertTrue(cloud.tools.map(\.name).contains("render_ui") && cloud.tools.map(\.name).contains("update_ui"))
+        XCTAssertFalse(small.tools.map(\.name).contains("render_ui"))
+        XCTAssertTrue(small.system.contains("render_ui"), "a deferred card tool is still named so find_tools can be asked for it")
         XCTAssertEqual(kit.fits.adapt(window: 2_048, request: kit.request).system, small.system)
         XCTAssertEqual(kit.fits.fit(window: 8_192).system, small.system, "a window between two built ones takes the smaller")
         func listing(_ fit: TurnFit) async throws -> Int {
