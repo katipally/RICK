@@ -74,8 +74,9 @@ import Testing
     model.start()
     #expect(await waitUntil { if case .online = model.link { true } else { false } })
     let tree = try WidgetTree(json: #"{"type":"col","children":[{"type":"button","text":"Archive","action":"archive"}]}"#)
-    await model.press(WidgetCard(id: "w1", tree: tree, fallback: ""), action: "archive", values: [:])
-    #expect(link.sent.contains(.run(goal: "I pressed \"Archive\" (archive) on card w1.")))
+    let card = WidgetCard(id: "w1", tree: tree, fallback: "")
+    await model.press(card, action: "archive", values: [:])
+    #expect(link.sent.contains(.run(goal: try #require(card.press("archive")))))
     model.stop()
 }
 
@@ -133,5 +134,30 @@ import Testing
     #expect(await waitUntil { if case .online = model.link { true } else { false } })
     _ = await model.mentions("bud")
     #expect(link.sent.contains(.mentions(query: "bud")))
+    model.stop()
+}
+
+@Test @MainActor func theScreenIsOffUntilAskedShowsTheNewestFrameAndEndsWithTheLink() async {
+    let link = FakeLink()
+    let model = pairedModel(FakeDialer([.success(link)]))
+    model.start()
+    #expect(await waitUntil { if case .online = model.link { true } else { false } })
+    #expect(model.screen == .off && model.screenFrame == nil)
+    await model.watchScreen(true)
+    #expect(model.screen == .on)
+    link.show(ScreenFrame(jpeg: Data([9]), width: 1, height: 1))
+    #expect(await waitUntil { model.screenFrame == Data([9]) })
+    model.stop()
+    #expect(model.screen == .off && model.screenFrame == nil)
+}
+
+@Test @MainActor func aMacThatMayNotRecordLeavesTheScreenOffWithoutAFrame() async {
+    let link = FakeLink()
+    link.screenState = .needsPermission
+    let model = pairedModel(FakeDialer([.success(link)]))
+    model.start()
+    #expect(await waitUntil { if case .online = model.link { true } else { false } })
+    await model.watchScreen(true)
+    #expect(model.screen == .needsPermission && model.screenFrame == nil)
     model.stop()
 }

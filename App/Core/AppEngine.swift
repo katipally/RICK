@@ -69,7 +69,7 @@ final class AppEngine {
         engine = Engine(host: host)
         server = EngineServer(location: try SocketLocation.resolve(home: core.home), policy: policy, backend: engine)
         let mentions = PhoneMentions.source(core: core)
-        link.withLock { $0 = LinkHost(home: core.home, backend: engine, mentions: mentions) }
+        link.withLock { $0 = LinkHost(home: core.home, backend: engine, mentions: mentions, screen: PhoneScreen()) }
     }
 
     /// Starts accepting clients, then reruns tasks the restart policy queued. Throws when another Rick already serves.

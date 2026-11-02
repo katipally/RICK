@@ -22,6 +22,10 @@ final class PhoneModel {
     private(set) var mac: PairedMac?
     private(set) var feed = Feed()
     private(set) var stayAwake: Date?
+    /// The newest still of the Mac's screen while watching. Off whenever the link drops or the person stops.
+    private(set) var screenFrame: Data?
+    private(set) var screen = ScreenState.off
+    private var watcher: Task<Void, Never>?
     /// A short message for the person, shown once: a stale answer, a refused command.
     var notice: String?
 
@@ -49,6 +53,7 @@ final class PhoneModel {
 
     /// Drops the link, as when the app leaves the screen: a backgrounded phone cannot hold a socket anyway.
     func stop() {
+        endWatching()
         loop?.cancel(); loop = nil
         client?.close(); client = nil
     }
@@ -71,6 +76,7 @@ final class PhoneModel {
                 if Task.isCancelled { return }
                 link = .offline(Self.describe(error))
             }
+            endWatching()
             client?.close(); client = nil
             try? await Task.sleep(for: .seconds(backoff.next()))
         }
@@ -190,6 +196,23 @@ final class PhoneModel {
     func mentions(_ query: String) async -> [LinkMention] {
         guard case .mentions(let rows)? = try? await call(.mentions(query: query)) else { return [] }
         return rows
+    }
+
+    /// Screen sharing is off until this asks, and the Mac says whether it may.
+    func watchScreen(_ on: Bool) async {
+        guard let client else { screen = .unavailable; return }
+        guard on else { endWatching(); _ = try? await call(.screen(false)); return }
+        do {
+            guard case .screen(let state) = try await call(.screen(true)) else { return }
+            screen = state
+            guard state == .on else { return }
+            watcher = Task { for await frame in client.frames { screenFrame = frame.jpeg } }
+        } catch { screen = .unavailable; notice = Self.describe(error) }
+    }
+
+    private func endWatching() {
+        watcher?.cancel(); watcher = nil
+        screen = .off; screenFrame = nil
     }
 
     func setStayAwake(_ on: Bool) async {

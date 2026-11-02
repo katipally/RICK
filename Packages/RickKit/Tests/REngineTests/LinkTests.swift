@@ -258,3 +258,47 @@ private actor Recorder: EngineBackend {
     #expect(!Cloud.isConfigured { _ in ["CloudKit-Anonymous"] })
     #expect(Cloud.isConfigured { _ in ["CloudKit"] })
 }
+
+private final class FakeScreen: ScreenSource, @unchecked Sendable {
+    private let lock = NSLock()
+    private var emit: (@Sendable (ScreenFrame) -> Void)?
+    private(set) var starts = 0, stops = 0
+    let allowed: Bool
+    init(allowed: Bool) { self.allowed = allowed }
+    func access() -> Bool { allowed }
+    func start(_ onFrame: @escaping @Sendable (ScreenFrame) -> Void) async throws { lock.withLock { starts += 1; emit = onFrame } }
+    func stop() async { lock.withLock { stops += 1; emit = nil } }
+    func push() { lock.withLock { emit }?(ScreenFrame(jpeg: Data([1, 2, 3]), width: 4, height: 3)) }
+    var counts: (starts: Int, stops: Int) { lock.withLock { (starts, stops) } }
+}
+
+@Test @MainActor func theScreenIsOffUntilAPhoneAsksSendsFramesWhileOnAndStopsWhenThePhoneLeaves() async throws {
+    let rig = try Rig()
+    let screen = FakeScreen(allowed: true)
+    let host = LinkHost(home: rig.home, backend: rig.engine, secrets: MemorySecrets(), macName: "Test Mac", advertise: false, screen: screen)
+    let port = try await host.start()
+    guard case .text(let text) = try await host.perform(.start) else { return }
+    let code = try PairingPayload(text: text), phone = Phone()
+    let client = try await LinkClient.connect(to: Endpoint(host: "127.0.0.1", port: port, kind: .lan), device: phone.identity, deviceID: phone.id, name: "P", macPublicKey: code.macPublicKey, pairingSecret: code.secret)
+    #expect(screen.counts.starts == 0, "nothing is captured until a phone asks")
+    #expect(try await client.request(.screen(true)) == .screen(.on))
+    screen.push()
+    var frames = client.frames.makeAsyncIterator()
+    #expect(await frames.next()?.width == 4)
+    client.close()
+    #expect(await waitUntil { screen.counts.stops == 1 })
+    host.stop(); await rig.stop()
+}
+
+@Test @MainActor func aMacWithoutScreenRecordingPermissionCapturesNothingAndSaysSo() async throws {
+    let rig = try Rig()
+    let screen = FakeScreen(allowed: false)
+    let host = LinkHost(home: rig.home, backend: rig.engine, secrets: MemorySecrets(), macName: "Test Mac", advertise: false, screen: screen)
+    let port = try await host.start()
+    guard case .text(let text) = try await host.perform(.start) else { return }
+    let code = try PairingPayload(text: text), phone = Phone()
+    let client = try await LinkClient.connect(to: Endpoint(host: "127.0.0.1", port: port, kind: .lan), device: phone.identity, deviceID: phone.id, name: "P", macPublicKey: code.macPublicKey, pairingSecret: code.secret)
+    #expect(try await client.request(.screen(true)) == .screen(.needsPermission))
+    #expect(screen.counts.starts == 0)
+    host.stop(); await rig.stop()
+}

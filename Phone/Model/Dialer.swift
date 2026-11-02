@@ -7,6 +7,7 @@ import UIKit
 /// The phone's end of one link, as the model uses it. `LinkClient` is the real one.
 protocol MacLink: Sendable {
     var macName: String { get }
+    var frames: AsyncStream<ScreenFrame> { get }
     func request(_ command: LinkCommand) async throws -> LinkReply
     func subscribe(task: TaskID?, since: UInt64) async throws -> LinkStream
     func close()

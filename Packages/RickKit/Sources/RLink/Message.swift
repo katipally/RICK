@@ -17,6 +17,8 @@ public enum LinkCommand: Codable, Sendable, Equatable {
     /// Asks without changing: answers `.stayAwake`.
     case stayAwakeStatus
     case registerPush(PushRegistration)
+    /// Starts or stops the Mac's screen frames to this phone. Off until a phone asks, and it stops when the phone does, when its link closes, or when macOS refuses.
+    case screen(Bool)
     /// The rows of the phone's `@` list for what the person typed after it.
     case mentions(query: String)
 }
@@ -46,6 +48,22 @@ public enum LinkReply: Codable, Sendable, Equatable {
     /// When stay-awake began, or nil when it is off.
     case stayAwake(since: Date?)
     case mentions([LinkMention])
+    case screen(ScreenState)
+}
+
+public enum ScreenState: String, Codable, Sendable {
+    case off, on
+    /// Rick has no Screen Recording permission, so nothing was captured. It is granted on the Mac, never asked for from the phone.
+    case needsPermission
+    case unavailable
+}
+
+/// One still of the Mac's screen, as JPEG.
+public struct ScreenFrame: Codable, Sendable, Equatable {
+    public var jpeg: Data
+    public var width: Int
+    public var height: Int
+    public init(jpeg: Data, width: Int, height: Int) { self.jpeg = jpeg; self.width = width; self.height = height }
 }
 
 public enum LinkErrorCode: String, Codable, Sendable { case usage, notFound, unavailable, unsupported, internalError }
@@ -68,6 +86,8 @@ public enum ServerMessage: Codable, Sendable, Equatable {
     case failure(id: Int, code: LinkErrorCode, message: String)
     case event(id: Int, envelope: EventEnvelope)
     case end(id: Int, reason: StreamEnd)
+    /// Not tied to a request: sent only to a phone that turned the screen on, and dropped when the link is busy.
+    case frame(ScreenFrame)
     case ping(UInt64)
     case pong(UInt64)
 }

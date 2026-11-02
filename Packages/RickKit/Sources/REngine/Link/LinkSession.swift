@@ -18,6 +18,8 @@ final class LinkSession: @unchecked Sendable {
     /// The code a first-meeting phone proved it holds, so `completePairing` spends that one.
     private var secret: Data?
     private var ready = false, closed = false, rejected = false
+    /// Set on the server's queue: this phone turned the screen on.
+    var watching = false
     private var pending = 0, inFlight = 0
     private var lastHeard = Date()
     private var streams: [Int: Task<Void, Never>] = [:]
@@ -125,6 +127,10 @@ final class LinkSession: @unchecked Sendable {
     private func run(_ id: Int, _ command: LinkCommand) {
         guard let device else { return }
         if case .subscribe(let task, let since) = command { return subscribe(id, task: task, since: since) }
+        if case .screen(let on) = command {
+            Task { [self] in let state = await server.watch(self, on); server.queue.async { [self] in send(.ok(id: id, reply: .screen(state))) } }
+            return
+        }
         guard inFlight < Self.maxInFlight else { send(.failure(id: id, code: .usage, message: "Too many requests at once.")); return }
         inFlight += 1
         Task { [self] in
@@ -160,6 +166,12 @@ final class LinkSession: @unchecked Sendable {
             send(.event(id: id, envelope: EventEnvelope(seq: envelope.seq, taskID: envelope.taskID, turnID: envelope.turnID, at: envelope.at, event: .notice(text: "An event was too large for the phone link and was skipped."))))
         }
         return true
+    }
+
+    /// A frame is a picture of now, so one that finds the link busy is dropped instead of queued behind approvals and replies.
+    func show(_ frame: ScreenFrame) {
+        guard watching, isReady, pending <= 1 else { return }
+        send(.frame(frame))
     }
 
     private func finish(_ id: Int, _ reason: StreamEnd) {
@@ -228,6 +240,7 @@ enum LinkBridge {
         case .stayAwakeStatus:
             guard case .awake(let since) = try await backend.perform(.stayAwake(.status)) else { throw unexpected }
             return .stayAwake(since: since)
+        case .screen: throw EngineError(.internalError, "Screen requests are answered by the link, not the engine.")
         case .mentions(let query): return .mentions(Array(await mentions(String(query.prefix(100))).prefix(LinkMention.limit)))
         case .registerPush(var push):
             for token in [\PushRegistration.alertToken, \.liveActivityToken, \.startToken] where push[keyPath: token].map(APNs.isToken) == false { push[keyPath: token] = nil }

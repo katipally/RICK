@@ -16,10 +16,10 @@ public final class LinkHost: Sendable {
     private let following = OSAllocatedUnfairLock<Task<Void, Never>?>(initialState: nil)
 
     /// `advertise` off keeps the listener off Bonjour, for tests. Without a keychain the link stays off and `doctor` says why.
-    public init(home: RickHome, backend: any EngineBackend, secrets: any LinkSecrets = KeychainSecrets(), macName: String = Host.current().localizedName ?? "Mac", advertise: Bool = true, mentions: @escaping @Sendable (String) async -> [LinkMention] = { _ in [] }) {
+    public init(home: RickHome, backend: any EngineBackend, secrets: any LinkSecrets = KeychainSecrets(), macName: String = Host.current().localizedName ?? "Mac", advertise: Bool = true, mentions: @escaping @Sendable (String) async -> [LinkMention] = { _ in [] }, screen: (any ScreenSource)? = nil) {
         let store = LinkStore(directory: home.root.appendingPathComponent("link", isDirectory: true))
         self.store = store; self.secrets = secrets; self.backend = backend
-        server = secrets.macIdentity().map { LinkServer(backend: backend, store: store, identity: $0, macName: macName, advertise: advertise, mentions: mentions) }
+        server = secrets.macIdentity().map { LinkServer(backend: backend, store: store, identity: $0, macName: macName, advertise: advertise, mentions: mentions, screen: screen) }
         pusher = LinkPusher(store: store, secrets: secrets)
     }
 

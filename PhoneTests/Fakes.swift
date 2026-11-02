@@ -14,6 +14,11 @@ final class MemoryStore: SecretStore, @unchecked Sendable {
 /// A Mac end that answers from a script. Streams the test hands out are the ones `subscribe` returns, in order.
 final class FakeLink: MacLink, @unchecked Sendable {
     let macName = "Studio"
+    let frames: AsyncStream<ScreenFrame>
+    private let feed: AsyncStream<ScreenFrame>.Continuation
+    init() { (frames, feed) = AsyncStream.makeStream() }
+    func show(_ frame: ScreenFrame) { feed.yield(frame) }
+    var screenState = ScreenState.on
     private let lock = NSLock()
     private var streams: [AsyncThrowingStream<EventEnvelope, Error>.Continuation] = []
     private var subscriptions: [(task: TaskID?, since: UInt64)] = []
@@ -30,6 +35,7 @@ final class FakeLink: MacLink, @unchecked Sendable {
         case .stayAwakeStatus, .setStayAwake: return .stayAwake(since: nil)
         case .approve: return .answered(accepted: answered)
         case .mentions: return .mentions([])
+        case .screen(let on): return .screen(on ? screenState : .off)
         case .run(let goal): return .task(TaskRecord(id: "t_new", origin: "phone", goal: goal))
         default: return .none
         }

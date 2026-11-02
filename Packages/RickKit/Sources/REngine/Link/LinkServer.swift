@@ -21,6 +21,7 @@ public final class LinkServer: @unchecked Sendable {
     let identity: Identity
     let macName: String
     let mentions: @Sendable (String) async -> [LinkMention]
+    let screen: (any ScreenSource)?
     private let advertise: Bool
     let queue = DispatchQueue(label: "com.rick.link")
     // Confined to `queue`.
@@ -30,10 +31,11 @@ public final class LinkServer: @unchecked Sendable {
     private var beat: DispatchSourceTimer?
     private var current = Status.off
     private var ticks = 0
+    private var capturing = false
     private var starting: CheckedContinuation<UInt16, Error>?
 
-    init(backend: any EngineBackend, store: LinkStore, identity: Identity, macName: String, advertise: Bool, mentions: @escaping @Sendable (String) async -> [LinkMention]) {
-        self.backend = backend; self.store = store; self.identity = identity; self.macName = macName; self.advertise = advertise; self.mentions = mentions
+    init(backend: any EngineBackend, store: LinkStore, identity: Identity, macName: String, advertise: Bool, mentions: @escaping @Sendable (String) async -> [LinkMention], screen: (any ScreenSource)? = nil) {
+        self.backend = backend; self.store = store; self.identity = identity; self.macName = macName; self.advertise = advertise; self.mentions = mentions; self.screen = screen
     }
 
     public var status: Status { queue.sync { current } }
@@ -120,7 +122,34 @@ public final class LinkServer: @unchecked Sendable {
         queue.async { [self] in links.values.filter { $0.device?.id == id }.forEach { $0.close() } }
     }
 
-    func linkClosed(_ link: LinkSession) { links.removeValue(forKey: ObjectIdentifier(link)) }
+    func linkClosed(_ link: LinkSession) {
+        links.removeValue(forKey: ObjectIdentifier(link))
+        link.watching = false
+        stopScreenIfUnwatched()
+    }
+
+    /// Turns one phone's screen view on or off. Capture runs while at least one phone watches, and never starts without the permission the Mac already holds.
+    func watch(_ link: LinkSession, _ on: Bool) async -> ScreenState {
+        guard on else { queue.async { link.watching = false; self.stopScreenIfUnwatched() }; return .off }
+        guard let screen else { return .unavailable }
+        guard screen.access() else { return .needsPermission }
+        let running: Bool = await withCheckedContinuation { done in queue.async { link.watching = true; let was = self.capturing; self.capturing = true; done.resume(returning: was) } }
+        if running { return .on }
+        do {
+            try await screen.start { [weak self] frame in self?.queue.async { self?.links.values.forEach { $0.show(frame) } } }
+            queue.async { self.stopScreenIfUnwatched() }
+            return .on
+        } catch {
+            queue.async { link.watching = false; self.capturing = false }
+            return .unavailable
+        }
+    }
+
+    private func stopScreenIfUnwatched() {
+        guard capturing, !links.values.contains(where: \.watching), let screen else { return }
+        capturing = false
+        Task { await screen.stop() }
+    }
 
     private func accept(_ connection: NWConnection) {
         let waiting = links.values.filter { !$0.isReady }

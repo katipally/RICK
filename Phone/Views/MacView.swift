@@ -5,6 +5,7 @@ struct MacView: View {
     let model: PhoneModel
     @Environment(\.dismiss) private var dismiss
     @State private var confirmForget = false
+    @State private var showScreen = false
 
     var body: some View {
         NavigationStack {
@@ -28,6 +29,11 @@ struct MacView: View {
                     Text("A sleeping Mac cannot be reached, and there is no way to wake it from here. This keeps it awake for up to 8 hours.")
                 }
                 Section {
+                    Button("Watch my Mac's screen") { showScreen = true }.disabled(!isOnline)
+                } footer: {
+                    Text("Off until you tap this. Your Mac must already allow Rick to record its screen, and it shows its own recording indicator while this is on.")
+                }
+                Section {
                     Button("Forget this Mac", role: .destructive) { confirmForget = true }
                 } footer: {
                     Text("Your Mac keeps listing this phone until you run rick pair revoke there.")
@@ -36,6 +42,7 @@ struct MacView: View {
             .navigationTitle(model.mac?.name ?? "Mac")
             .navigationBarTitleDisplayMode(.inline)
             .toolbar { ToolbarItem(placement: .confirmationAction) { Button("Done") { dismiss() } } }
+            .fullScreenCover(isPresented: $showScreen) { ScreenView(model: model) }
             .confirmationDialog("Forget this Mac?", isPresented: $confirmForget, titleVisibility: .visible) {
                 Button("Forget", role: .destructive) { model.forget(); dismiss() }
             }
