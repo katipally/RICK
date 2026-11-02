@@ -4,19 +4,19 @@ import Synchronization
 import Testing
 @testable import RTools
 
-private struct IndexHarness {
+struct IndexHarness {
     let base: URL
     let home: URL
     let index: FileIndex
 
-    init(maxEntries: Int = 10_000, gate: IndexGate = .open) throws {
+    init(maxEntries: Int = 10_000, gate: IndexGate = .open, embedder: (any EntryEmbedder)? = nil) throws {
         let made = FileManager.default.temporaryDirectory.appending(path: "rick-index-\(UUID().uuidString)")
         try FileManager.default.createDirectory(at: made.appending(path: "home"), withIntermediateDirectories: true)
         base = URL(fileURLWithPath: FileIndex.canonical(made.path))
         home = base.appending(path: "home")
         let root = home.path
         index = try FileIndex(database: base.appending(path: "db/file-index.sqlite"), rules: FileIndexRules(home: root, secretFolders: FilePaths.secretFolders),
-                              gate: gate, maxEntries: maxEntries, roots: { [root] })
+                              gate: gate, maxEntries: maxEntries, embedder: embedder, settle: .milliseconds(30), roots: { [root] })
     }
 
     func make(_ relative: String, _ text: String = "x") throws {
@@ -30,7 +30,7 @@ private struct IndexHarness {
     }
 
     func crawl() async { await index.crawl(home.path) }
-    func names(_ query: String, under scope: String? = nil) -> [String] { index.search(query, under: scope).map { String($0.path.dropFirst(home.path.count + 1)) } }
+    func names(_ query: String, under scope: String? = nil) -> [String] { index.lexicalSearch(query, under: scope).map { String($0.path.dropFirst(home.path.count + 1)) } }
     func id(of relative: String) throws -> Int64? { try index.pool.read { try Int64.fetchOne($0, sql: "SELECT id FROM entry WHERE path = ?", arguments: [home.appending(path: relative).path]) } }
     func clean() { try? FileManager.default.removeItem(at: base) }
 }
@@ -177,7 +177,7 @@ private struct IndexHarness {
         try h.make("fresh/zfoobarz.txt")
         await h.crawl()
         #expect(h.names("ooba").first == "fresh/zfoobarz.txt")
-        #expect(h.index.search("ooba", limit: 500).count == FileIndex.substringCap)
+        #expect(h.index.lexicalSearch("ooba", limit: 500).count == FileIndex.substringCap)
     }
 
     @Test func midWordQueriesStillFindTheFile() async throws {
@@ -214,7 +214,7 @@ private struct IndexHarness {
         let long = String(repeating: "verylongname", count: 15) + ".txt"
         try h.make("many/\(long)")
         await h.crawl()
-        #expect(h.index.search("report", limit: 50).count == 50)
+        #expect(h.index.lexicalSearch("report", limit: 50).count == 50)
         #expect(h.names("verylongname").first == "many/" + long)
     }
 
@@ -240,7 +240,7 @@ private struct IndexHarness {
         #expect(!reopened.isReady)
         #expect(reopened.status.entries == 0)
         await reopened.crawl(root)
-        #expect(reopened.search("alpha").map(\.name) == ["alpha.txt"])
+        #expect(reopened.lexicalSearch("alpha").map(\.name) == ["alpha.txt"])
     }
 
     @Test func rebuildDropsTheFileAndCrawlsAgain() async throws {

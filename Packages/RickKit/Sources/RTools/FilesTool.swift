@@ -248,7 +248,7 @@ public struct FilesTool: Tool {
         }
         // File names first (all words, any order); words inside documents only when no name matches.
         let ready = index.flatMap { $0.isReady ? $0 : nil }
-        let ranked = ready?.search(words.joined(separator: " "), under: scope?.path, limit: 400).map(\.path) ?? []
+        let ranked = await ready?.search(words.joined(separator: " "), under: scope?.path, limit: 400).map(\.path) ?? []
         var found = ranked
         if found.isEmpty, ready?.status.isCapped != false { found = try await mdfind([words.map { "kMDItemFSName == \"*\($0)*\"cd" }.joined(separator: " && ")]) }
         if found.isEmpty { found = try await mdfind(words) }

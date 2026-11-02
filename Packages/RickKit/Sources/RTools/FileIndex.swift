@@ -13,6 +13,9 @@ public actor FileIndex {
         public var isCapped = false
         public var deniedFolders = 0
         public var isRebuilding = false
+        /// Names with a vector, and whether the background pass is embedding now. Zero without an embedder or a model.
+        public var vectors = 0
+        public var isEmbedding = false
     }
 
     static let schemaVersion = 1
@@ -31,6 +34,8 @@ public actor FileIndex {
     private var stream: FileEventStream?
     private var wake = AsyncStream<Void>.makeStream(bufferingPolicy: .bufferingNewest(1))
     var entryCount = 0
+    /// Set once at the end of `init` (it needs `self` for the pool), then only read.
+    nonisolated(unsafe) private(set) var semantic: SemanticIndex?
 
     public nonisolated var status: Status { box.withLock { $0.status } }
     public nonisolated var isReady: Bool { box.withLock { $0.status.isReady } }
@@ -38,7 +43,7 @@ public actor FileIndex {
     nonisolated var roots: [String] { box.withLock { $0.roots } }
 
     /// A file that cannot be opened or is corrupt is deleted and made again: the index is only a cache of what is on disk.
-    public init(database: URL, rules: FileIndexRules, gate: IndexGate = .system, maxEntries: Int = defaultMaxEntries, roots: @escaping @Sendable () -> [String]) throws {
+    public init(database: URL, rules: FileIndexRules, gate: IndexGate = .system, maxEntries: Int = defaultMaxEntries, embedder: (any EntryEmbedder)? = nil, settle: Duration = .seconds(20), roots: @escaping @Sendable () -> [String]) throws {
         try FileManager.default.createDirectory(at: database.deletingLastPathComponent(), withIntermediateDirectories: true)
         let (pool, status) = try Self.open(database)
         box = Mutex((pool, status, roots().map(Self.canonical)))
@@ -47,6 +52,16 @@ public actor FileIndex {
         self.gate = gate
         self.maxEntries = maxEntries
         currentRoots = roots
+        if let embedder, let store = VectorStore.open(Self.vectorsURL(database), signature: embedder.signature, dimensions: embedder.dimensions) {
+            semantic = SemanticIndex(embedder: embedder, store: store, maxVectors: maxEntries, settle: settle, gate: gate, pool: { [weak self] in self?.pool }) { [weak self] count, embedding in
+                self?.box.withLock { $0.status.vectors = count; $0.status.isEmbedding = embedding }
+            }
+        }
+    }
+
+    /// Next to the text index, so a bad vector file is dropped and refilled while the text index stays.
+    nonisolated static func vectorsURL(_ database: URL) -> URL {
+        database.deletingLastPathComponent().appendingPathComponent(database.deletingPathExtension().lastPathComponent + "-vectors.sqlite")
     }
 
     /// FSEvents reports real paths, so a root given through a symlink is resolved once. Foundation's own resolver turns `/private/var` back into `/var`.
@@ -67,9 +82,9 @@ public actor FileIndex {
     }
 
     /// The index the app runs: the real home folder, Rick's credential and junk rules, and power gating.
-    public static func standard(database: URL) throws -> FileIndex {
+    public static func standard(database: URL, embedder: (any EntryEmbedder)? = nil) throws -> FileIndex {
         let home = NSHomeDirectory()
-        return try FileIndex(database: database, rules: FileIndexRules(home: home, secretFolders: FilePaths.secretFolders), roots: { defaultRoots(home: home) })
+        return try FileIndex(database: database, rules: FileIndexRules(home: home, secretFolders: FilePaths.secretFolders), embedder: embedder, roots: { defaultRoots(home: home) })
     }
 
     // MARK: - Database
@@ -152,6 +167,10 @@ public actor FileIndex {
             if let self, await !self.quickCheck() { await self.rebuild(); return }
             for await _ in signals { await self?.drain() }
         }]
+        if let semantic {
+            await semantic.start()
+            if status.isReady { semantic.nudge() }
+        }
     }
 
     public func stop() {
@@ -159,6 +178,7 @@ public actor FileIndex {
         tasks.forEach { $0.cancel() }
         tasks = []
         wake.continuation.finish()
+        if let semantic { Task { await semantic.stop() } }
     }
 
     func quickCheck() -> Bool {
@@ -238,6 +258,7 @@ public actor FileIndex {
             try self.flush(db, &pending)
         }
         for folder in newFolders { await crawl(folder) }
+        semantic?.nudge()
         await Task.yield()
     }
 
@@ -265,6 +286,7 @@ public actor FileIndex {
             if start == root { try db.execute(sql: "INSERT OR REPLACE INTO meta VALUES ('ready', '1')") }
         }
         if start == root { box.withLock { $0.status.isReady = true } }
+        semantic?.nudge()
     }
 
     /// Runs a write; a corrupt file schedules a rebuild instead of failing the caller.

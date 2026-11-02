@@ -2,6 +2,7 @@ import AppKit
 import Foundation
 import Observation
 import RHome
+import RModels
 import RTools
 
 /// Apps in the usual folders. The names are read once and read again each time the panel opens.
@@ -40,7 +41,7 @@ final class AppCatalog {
 /// File names that contain a query, under the home folder, best first. The file index answers once it has crawled;
 /// until then Spotlight does, and cancelling the caller's task stops mdfind.
 enum FileSearch {
-    nonisolated static let index = try? FileIndex.standard(database: RickHome.resolved().data.appendingPathComponent("file-index.sqlite"))
+    nonisolated static let index = try? FileIndex.standard(database: RickHome.resolved().data.appendingPathComponent("file-index.sqlite"), embedder: EmbeddingGemma.standard())
 
     /// Starts the crawl and the FSEvents watcher, and follows volumes as they mount and unmount.
     @MainActor static func startIndex() {
@@ -59,7 +60,7 @@ enum FileSearch {
     /// Reads at most `scanCap` lines, O(scanCap * path length) with junk dropped on the way, then ranks the survivors in O(s log s), s <= scanCap.
     nonisolated static func find(_ query: String, limit: Int = 50) async -> [String] {
         if let index, index.isReady {
-            let hits = index.search(query, limit: limit).map(\.path)
+            let hits = await index.search(query, limit: limit).map(\.path)
             if !hits.isEmpty || !index.status.isCapped { return hits }
         }
         let home = NSHomeDirectory()

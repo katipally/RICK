@@ -23,15 +23,60 @@ extension FileIndex {
             .split(whereSeparator: { !$0.isLetter && !$0.isNumber }).prefix(limit).map(String.init)
     }
 
-    /// Best matches for `query`, or nothing when nothing clears the bar. `scope` limits results to a folder.
+    /// Rows past this many names the vector side adds to the list it merges, per query.
+    static let vectorCap = 100
+    /// Reciprocal rank fusion with the usual k. A name match counts fully, a meaning-only match half, so an exact name stays on top and a concept match follows the first name hits.
+    static let fusionK = 60.0
+    static let vectorWeight = 0.5
+    /// How long a query waits for the meaning side. A cold model or matrix takes longer and keeps loading for the next query.
+    static let semanticBudget = Duration.milliseconds(250)
+
+    static func range(of scope: String?) -> [String]? {
+        scope.map { $0.hasSuffix("/") ? String($0.dropLast()) : $0 }.map { [$0 + "/", $0 + "0"] }
+    }
+
+    /// Best matches for `query` by name and by meaning, best first. `scope` limits results to a folder.
+    /// The keyword list (`lexicalSearch`) and the vector list are merged by position before `limit` cuts, so a concept hit can enter a long list.
+    /// Without vectors, or when the meaning side is not ready within `semanticBudget`, this is the keyword list alone.
+    public nonisolated func search(_ query: String, under scope: String? = nil, limit: Int = 50) async -> [FileHit] {
+        guard limit > 0 else { return [] }
+        var leg: Task<[FileHit]?, Never>?
+        if let semantic, status.vectors > 0 {
+            let range = Self.range(of: scope)
+            leg = Task { await semantic.nearest(query, under: range, limit: Self.vectorCap) }
+        }
+        let lexical = lexicalSearch(query, under: scope, limit: limit)
+        guard let leg, let vector = await Self.within(Self.semanticBudget, leg).flatMap({ $0 }), !vector.isEmpty else { return lexical }
+        return Self.fuse(lexical, vector, limit: limit)
+    }
+
+    static func within<T: Sendable>(_ budget: Duration, _ task: Task<T, Never>) async -> T? {
+        await withTaskGroup(of: T?.self) { group in
+            group.addTask { await task.value }
+            group.addTask { try? await Task.sleep(for: budget); return nil }
+            defer { group.cancelAll() }
+            return await group.next() ?? nil
+        }
+    }
+
+    /// O(n + m log m) for n keyword and m vector hits.
+    static func fuse(_ lexical: [FileHit], _ vector: [FileHit], limit: Int) -> [FileHit] {
+        var scores: [String: Double] = [:], hits: [String: FileHit] = [:]
+        for (rank, hit) in lexical.enumerated() { scores[hit.path, default: 0] += 1 / (fusionK + Double(rank + 1)); hits[hit.path] = hit }
+        for (rank, hit) in vector.enumerated() { scores[hit.path, default: 0] += vectorWeight / (fusionK + Double(rank + 1)); hits[hit.path] = hits[hit.path] ?? hit }
+        return hits.values.map { FileHit(path: $0.path, name: $0.name, isDirectory: $0.isDirectory, size: $0.size, modified: $0.modified, score: scores[$0.path] ?? 0) }
+            .sorted { ($0.score, $1.path.utf8.count) > ($1.score, $0.path.utf8.count) }.prefix(limit).map { $0 }
+    }
+
+    /// Keyword matches for `query`, or nothing when nothing clears the bar. `scope` limits results to a folder.
     /// Reads at most `candidateCap` rows by bm25 (name weighted 3x, newest first among equals), then ranks them in O(c log c). The word index costs O(matches) for a rare word and
     /// is bounded by the prefix index for a short one; the substring scan is O(N + m log s) for m name matches kept to the best s = `substringCap`, and only runs when the words found too few rows.
     /// The result is one plain list, best first, so another ranked list can be merged with it by position.
     /// A row clears the bar when it covers at least half the query words or sits two standard deviations above the other candidates.
-    public nonisolated func search(_ query: String, under scope: String? = nil, limit: Int = 50) -> [FileHit] {
+    nonisolated func lexicalSearch(_ query: String, under scope: String? = nil, limit: Int = 50) -> [FileHit] {
         let words = Self.words(query, limit: Self.maxWords)
         guard !words.isEmpty, limit > 0 else { return [] }
-        let range = scope.map { ($0.hasSuffix("/") ? String($0.dropLast()) : $0) }.map { [$0 + "/", $0 + "0"] }
+        let range = Self.range(of: scope)
         let scopeSQL = range == nil ? "" : " AND e.path > ? AND e.path < ?"
         let match = words.map { "\"\($0)\"*" }.joined(separator: " OR ")
         var candidates: [(row: Row, bm25: Double?)] = []
