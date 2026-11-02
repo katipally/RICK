@@ -41,14 +41,32 @@ public enum SpokenText {
         return out
     }
 
-    /// One line of prose made safe to say. O(n) in the line length.
-    static func speakable(_ line: String) -> Line {
+    private static let destinations = ["to ", "into ", "as ", "write ", "save ", "create ", "overwrite "]
+
+    /// A folder or file under `home` said from the home folder down, so two folders with the same name are told apart. Nil when it is elsewhere or too deep to say.
+    private static func fromHome(_ path: String, home: String) -> String? {
+        let below = path.hasPrefix("~/") ? path.dropFirst(2) : path.hasPrefix(home + "/") ? path.dropFirst(home.count + 1) : nil
+        guard let parts = below?.split(separator: "/"), !parts.isEmpty, parts.count <= 5, !parts.contains(where: { $0.hasPrefix(".") }) else { return nil }
+        return (["home"] + parts).joined(separator: ", ")
+    }
+
+    /// One line of prose made safe to say. A path where something will be put is said from the home folder down; when that cannot be said whole the line is incomplete.
+    /// O(n) in the line length.
+    static func speakable(_ line: String, home: String = NSHomeDirectory()) -> Line {
         let words = line.split(separator: " ", omittingEmptySubsequences: false).map { SecretGuard.looksSecret(String($0)) ? nil : String($0) }
         var text = words.map { $0 ?? "a hidden value" }.joined(separator: " ")
         if SecretGuard.looksSecret(text) { return Line(text: "something I will not read aloud", complete: false) }
         text = replace(url, in: text) { whole, _ in URL(string: whole)?.host ?? "a link" }
-        text = replace(path, in: text) { whole, _ in whole.split(separator: "/").last.map(String.init) ?? "a folder" }
-        return Line(text: text, complete: !words.contains { $0 == nil })
+        let puts = destinations.contains { text.lowercased().hasPrefix($0) }
+        var whole = !words.contains { $0 == nil }
+        text = replace(path, in: text) { found, _ in
+            let last = found.split(separator: "/").last.map(String.init) ?? "a folder"
+            guard puts else { return last }
+            if let said = fromHome(found, home: home) { return said }
+            whole = false
+            return last
+        }
+        return Line(text: text, complete: whole)
     }
 
     private static func clip(_ text: String, to limit: Int) -> (text: String, cut: Bool) {
@@ -60,9 +78,9 @@ public enum SpokenText {
     /// What Rick says before it listens for a yes: every line of the card up to its first blank line, so the command, recipient or destination is heard,
     /// not only the title. Text after the blank line (a mail body, file contents) stays on screen. Code over several lines is never read, so it cannot be approved by voice.
     /// A routine's prompt will run later on its own, so it is never approved by voice. It never says a secret or a full path.
-    public static func readBack(_ request: ApprovalRequest, key: String, limit: Int = 240) -> Line {
+    public static func readBack(_ request: ApprovalRequest, key: String, limit: Int = 240, home: String = NSHomeDirectory()) -> Line {
         let lines = (request.summary.components(separatedBy: "\n\n").first ?? "").split(whereSeparator: \.isNewline).map { $0.trimmingCharacters(in: .whitespaces) }.filter { !$0.isEmpty }
-        let parts = lines.map(speakable)
+        let parts = lines.map { speakable($0, home: home) }
         let verbatim = lines.first?.hasSuffix(":") == true && lines.count > 2
         let spoken = Line(text: parts.reduce("") { $0.isEmpty ? $1.text : $0 + ($0.hasSuffix(":") ? " " : ". ") + $1.text },
                           complete: parts.allSatisfy(\.complete) && !verbatim && lines.last?.hasSuffix("…") != true && request.tool != "routines" && !(request.tool == "claude" && request.action == "edit"))
