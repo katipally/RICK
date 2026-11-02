@@ -8,6 +8,13 @@ final class VoiceController {
     /// `preparing` covers permission and the speech model. `notice` shows `notice` briefly, then returns to idle.
     enum Phase: Equatable { case idle, preparing, listening, finishing, notice }
 
+    /// Where a hold goes when it answers an approval instead of dictating: `heard` gets the words and returns a line to show when they did not settle it;
+    /// `abandoned` runs when the hold ends without words, by Esc or by a failure.
+    struct Capture {
+        let heard: (String) -> String?
+        let abandoned: () -> Void
+    }
+
     /// `hold` ends with the key, so its pill carries no controls; `click` has no key to release.
     enum Source { case hold, click }
 
@@ -23,6 +30,8 @@ final class VoiceController {
     @ObservationIgnored private var session: Task<Void, Never>?
     @ObservationIgnored private var noticeTask: Task<Void, Never>?
     @ObservationIgnored private var engine: (any TranscriberEngine)?
+    @ObservationIgnored private var capture: Capture?
+    @ObservationIgnored private let makeCapture: () -> Capture?
     @ObservationIgnored private let makeEngine: () -> any TranscriberEngine
     @ObservationIgnored private let isBusy: () -> Bool
     @ObservationIgnored private let send: (String) -> Bool
@@ -31,8 +40,8 @@ final class VoiceController {
 
     /// `stopLimit` is how long finishing waits on the engine; the words streamed so far are sent when it runs out.
     init(makeEngine: @escaping () -> any TranscriberEngine = { SpeechAnalyzerEngine() }, isBusy: @escaping () -> Bool,
-         send: @escaping (String) -> Bool, noticeDuration: Duration = .seconds(3), stopLimit: Duration = .seconds(2)) {
-        self.makeEngine = makeEngine; self.isBusy = isBusy; self.send = send
+         send: @escaping (String) -> Bool, capture: @escaping () -> Capture? = { nil }, noticeDuration: Duration = .seconds(3), stopLimit: Duration = .seconds(2)) {
+        self.makeEngine = makeEngine; self.isBusy = isBusy; self.send = send; makeCapture = capture
         self.noticeDuration = noticeDuration; self.stopLimit = stopLimit
     }
 
@@ -54,7 +63,8 @@ final class VoiceController {
         noticeTask?.cancel()
         self.source = source
         displayID = Self.displayUnderMouse()
-        guard !isBusy() else { return show("Rick is busy. Try again in a moment.") }
+        capture = makeCapture()
+        guard capture != nil || !isBusy() else { return show("Rick is busy. Try again in a moment.") }
         (finalized, partial, modelProgress, notice) = ("", "", nil, nil)
         queued.removeAll()
         phase = .preparing
@@ -86,6 +96,7 @@ final class VoiceController {
             guard let self, !Task.isCancelled else { return }
             let text = (heard.isEmpty ? transcript : heard).trimmingCharacters(in: .whitespacesAndNewlines)
             if text.isEmpty { show("Didn't catch that.") }
+            else if let capture = takeCapture() { if let line = capture.heard(text) { show(line) } else { reset() } }
             else if send(text) { reset() }
             else { show("Couldn't send. Your words are in the composer.") }
         }
@@ -116,7 +127,13 @@ final class VoiceController {
         show(message)
     }
 
+    private func takeCapture() -> Capture? {
+        defer { capture = nil }
+        return capture
+    }
+
     private func stopEngine() {
+        takeCapture()?.abandoned()
         session?.cancel()
         let engine = engine
         self.engine = nil

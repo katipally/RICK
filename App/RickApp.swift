@@ -1,4 +1,6 @@
 import AppKit
+import AVFoundation
+import Speech
 import SwiftUI
 import RHome
 import RStore
@@ -68,11 +70,30 @@ final class AppDelegate: NSObject, NSApplicationDelegate, ObservableObject {
                 try await sessions.recoverOrphanedSegments()
                 let chat = ChatStore(core: core, sessions: sessions)
                 self.chat = chat
-                let voice = VoiceController(isBusy: { chat.phase != .idle }, send: { chat.sendDictation($0) })
+                let speech = SpeechSynthesizerOutput()
+                let approvals = VoiceApprovals(approver: core.approver, speech: speech, canHear: {
+                    core.voiceEnabled && AVCaptureDevice.authorizationStatus(for: .audio) == .authorized && SpeechTranscriber.isAvailable
+                }, keyLabel: { core.voiceKey.label })
+                let replies = SpokenReplies(speech: speech, enabled: { core.voiceEnabled })
+                approvals.start()
+                watchReplies(of: chat, through: replies)
+                let voice = VoiceController(isBusy: { chat.phase != .idle }, send: { text in
+                    let run = chat.runID
+                    let sent = chat.sendDictation(text)
+                    if sent { replies.sentByVoice(after: run) }
+                    return sent
+                }, capture: {
+                    replies.cutOff()
+                    guard let id = approvals.waitingID else { return nil }
+                    return VoiceController.Capture(heard: { approvals.heard($0, for: id) }, abandoned: { approvals.abandon(id) })
+                })
                 let pushToTalk = PushToTalkMonitor(voice: voice)
                 self.voice = voice
                 self.pushToTalk = pushToTalk
-                core.onVoiceChange = { [unowned core] in pushToTalk.apply(enabled: core.voiceEnabled, key: core.voiceKey) }
+                core.onVoiceChange = { [unowned core] in
+                    pushToTalk.apply(enabled: core.voiceEnabled, key: core.voiceKey)
+                    if !core.voiceEnabled { speech.stop() }
+                }
                 core.onVoiceChange?()
                 let manager = NotchScreenManager()
                 self.manager = manager

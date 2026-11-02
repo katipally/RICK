@@ -60,6 +60,9 @@ public final class Approver {
     private let tasks: (any TaskStoring)?
     private let timeout: Duration
     private var waiting: [String: Waiting] = [:]
+    private var observers: [@MainActor (Change) -> Void] = []
+
+    public enum Change: Sendable, Equatable { case requested(PendingApproval), resolved(String) }
 
     /// `audit` nil leaves actions unlogged and is for tests only. An unanswered approval is denied after `timeout`.
     public init(settings: ConfigFile<RickSettings>, presenter: any ApprovalPresenter, audit: (any AuditLogging)? = nil, tasks: (any TaskStoring)? = nil, timeout: Duration = .seconds(600)) {
@@ -71,12 +74,16 @@ public final class Approver {
         waiting.map { PendingApproval(id: $0.key, request: $0.value.request, expiresAt: $0.value.expiresAt) }.sorted { ($0.expiresAt, $0.id) < ($1.expiresAt, $1.id) }
     }
 
-    /// Answers one approval from any surface. O(1). Only the first answer counts; `alwaysAllow` on a class that cannot be remembered means allow once.
+    /// Tells `handler` when an approval starts waiting and when it is answered, so a surface can follow along without polling.
+    public func observe(_ handler: @escaping @MainActor (Change) -> Void) { observers.append(handler) }
+
+    /// Answers one approval from any surface. O(1). Only the first answer counts. `alwaysAllow` means allow once when the class cannot be remembered or the answer was spoken.
     @discardableResult
     public func answer(_ id: String, _ decision: ApprovalDecision, by surface: Surface) -> AnswerResult {
         guard let entry = waiting.removeValue(forKey: id) else { return .staleApproval }
         entry.helpers.forEach { $0.cancel() }
-        entry.continuation.resume(returning: (decision == .alwaysAllow && !entry.request.canRemember ? .allowOnce : decision, surface))
+        entry.continuation.resume(returning: (decision == .alwaysAllow && (!entry.request.canRemember || surface == .voice) ? .allowOnce : decision, surface))
+        observers.forEach { $0(.resolved(id)) }
         return .accepted
     }
 
@@ -112,6 +119,7 @@ public final class Approver {
                     self.answer(id, .deny, by: .timeout)
                 }
                 waiting[id] = Waiting(request: request, expiresAt: expiresAt, continuation: continuation, helpers: [shown, expiry])
+                observers.forEach { $0(.requested(PendingApproval(id: id, request: request, expiresAt: expiresAt))) }
             }
         } onCancel: {
             Task { @MainActor in self.answer(id, .deny, by: .policy) }
