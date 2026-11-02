@@ -133,7 +133,7 @@ private func folder() -> String { FileManager.default.temporaryDirectory.path }
 @Test @MainActor func anUnattendedAgentTaskIsDeniedEverythingItAsks() async throws {
     let rig = try Rig(agents: .fake([.codex: ScriptedAdapter(script: asksThenReports)]))
     let (code, io) = await cli(rig, ["run", "--agent", "codex", "--cwd", folder(), "--unattended", "go"])
-    #expect(io.out == "was told no\n" && code == 4)
+    #expect(io.out == "was told no\n" && code == 5)
     await rig.stop()
 }
 

@@ -25,6 +25,7 @@ struct Follower {
     let env: CLIEnvironment
     var output: Output = .human
     var noWait = false
+    var unattended = false
     let taskID: TaskID
 
     func run(since: UInt64) async -> RunSummary {
@@ -87,7 +88,7 @@ struct Follower {
         case .cancelled: .stopped
         case .waiting: .completed
         case .failed: summary.outcome == .modelUnavailable ? .modelUnavailable : .failed
-        case .completed: summary.limit.map { $0 == .wallClock ? .timeout : .budget } ?? (summary.denied ? .denied : .completed)
+        case .completed: summary.limit.map { $0 == .wallClock ? .timeout : .budget } ?? (summary.denied ? (unattended ? .needsApproval : .denied) : .completed)
         default: .failed
         }
     }

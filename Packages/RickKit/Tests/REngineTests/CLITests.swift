@@ -135,7 +135,7 @@ private let shellAsk: Script = { job, approver, c in
     let rig = try Rig()
     rig.script("move", moveFile)
     let (code, io) = await rick(rig, ["run", "move report.pdf", "--unattended"])
-    #expect(code == 4 && io.err.contains("answered from policy"))
+    #expect(code == 5 && io.err.contains("answered from policy"))
     await rig.stop()
 }
 

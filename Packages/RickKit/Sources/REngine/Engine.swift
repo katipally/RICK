@@ -325,10 +325,12 @@ public actor Engine: EngineBackend {
         let stored = try await host.store.task(id)
         guard let record = known ?? stored else { throw EngineError(.internalError, "The task disappeared.") }
         let denier = unattended ? denyApprovals(of: id, since: record.lastSeq) : nil
+        if unattended { await host.approver.setUnattended(id, true) }
         runs[id] = Task { [self] in
             let job = TurnJob(taskID: id, prompt: prompt, userWords: userWords, history: history, budget: budget, model: model, stop: { Task { await self.cancel(id) } }, storedPrompt: storedPrompt)
             await execute(job, recorder: recorder)
             denier?.cancel()
+            await host.approver.setUnattended(id, false)
             finished(id)
         }
         return record
@@ -346,6 +348,7 @@ public actor Engine: EngineBackend {
         guard let record = try await store.task(id) else { throw EngineError(.internalError, "The task disappeared.") }
         _ = try? await store.update(id) { _ in [.notice(text: Self.agentNotice + kind.title)] }
         let denier = options.unattended ? denyApprovals(of: id, since: record.lastSeq) : nil
+        if options.unattended { await host.approver.setUnattended(id, true) }
         let run = AgentRun(adapter: adapter, taskID: id, approver: host.approver, audit: host.audit, limit: options.budget.map(\.wallClock) ?? .seconds(7200)) { event in
             if case .notice = event { _ = try? await store.update(id) { _ in [event] } } else { await recorder.record(event) }
         }
@@ -353,6 +356,7 @@ public actor Engine: EngineBackend {
         runs[id] = Task { [self] in
             let outcome = await run.run(prompt: goal, cwd: URL(fileURLWithPath: folder, isDirectory: true))
             denier?.cancel()
+            await host.approver.setUnattended(id, false)
             var end = outcome.end
             if end == .stopped, shuttingDown {
                 end = .interrupted

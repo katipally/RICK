@@ -93,7 +93,7 @@ struct Commands {
 
     private func follow(_ record: TaskRecord, on client: EngineClient, since: UInt64) async -> Exit {
         if output == .human { env.err("task \(record.id) origin=\(record.origin)\n") }
-        let summary = await Follower(client: client, env: env, output: output, noWait: args.flags.contains("no-wait"), taskID: record.id).run(since: since)
+        let summary = await Follower(client: client, env: env, output: output, noWait: args.flags.contains("no-wait"), unattended: args.flags.contains("unattended"), taskID: record.id).run(since: since)
         if output == .json { try? print(Summary(task_id: summary.taskID, status: summary.status.rawValue, result: summary.text, steps: summary.steps, rounds: summary.rounds, limit: summary.limit?.rawValue, approvals: summary.approvals, exit: Int(summary.exit.rawValue))) }
         return summary.exit
     }

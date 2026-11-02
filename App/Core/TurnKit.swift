@@ -43,11 +43,11 @@ extension RickCore {
                  stop: @escaping @MainActor @Sendable () -> Void) async -> TurnKit {
         await refreshDependencyStatus()
         let trace = ToolTrace(), budget = MCPCallBudget()
-        let approveMCP = approver.approval(tool: "mcp", action: "call", risk: .system, taskID: taskID)
+        let approveMCP = approver.approval(tool: "mcp", action: "call", risk: .system, taskID: taskID, caller: caller)
         let available = enabledSkills
         let servers = readOnly ? [] : mcpServers.filter(\.enabled)
         let computer = ComputerTurn(backend: local, approver: approver, trace: trace, instructions: customInstructions, maxTokens: maxReplyTokens, journal: taskJournal,
-                                    parentTaskID: taskID, skillLibrary: skillLibrary, skills: available, readOnly: readOnly, ownBrowser: toolSystem.browser, stop: stop)
+                                    parentTaskID: taskID, caller: caller, skillLibrary: skillLibrary, skills: available, readOnly: readOnly, ownBrowser: toolSystem.browser, stop: stop)
         var states: [String: MCPDependencyStatus] = [:]
         for server in servers { states[server.name] = await mcp.status(of: server.name) }
         let snapshot = await probes.latest()

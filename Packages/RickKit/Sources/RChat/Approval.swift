@@ -59,6 +59,7 @@ public final class Approver {
     private let timeout: Duration
     private var waiting: [String: Waiting] = [:]
     private var observers: [@MainActor (Change) -> Void] = []
+    private var unattended: Set<TaskID> = []
 
     public enum Change: Sendable, Equatable { case requested(PendingApproval), resolved(String) }
 
@@ -66,6 +67,10 @@ public final class Approver {
     public init(settings: ConfigFile<RickSettings>, presenter: any ApprovalPresenter, audit: (any AuditLogging)? = nil, tasks: (any TaskStoring)? = nil, timeout: Duration = .seconds(600)) {
         self.settings = settings; self.presenter = presenter; self.audit = audit; self.tasks = tasks; self.timeout = timeout
     }
+
+    /// Marks a task that nobody watches, such as a routine or `rick run --unattended`. Its approvals, and those of the sub-agents it starts, are declined
+    /// at once, and no standing "always allow" answers for it.
+    public func setUnattended(_ id: TaskID, _ on: Bool) { if on { unattended.insert(id) } else { unattended.remove(id) } }
 
     /// Approvals nobody has answered yet, oldest first, for a surface that joins late.
     public var pending: [PendingApproval] {
@@ -90,23 +95,35 @@ public final class Approver {
     public func authorize(_ request: ApprovalRequest) async throws -> Authorization {
         try Task.checkCancellation()
         var request = request
+        let parent = request.taskID, nobodyHere = parent.map(unattended.contains) ?? false
         if let child = SubAgentContext.taskID { request.taskID = child; request.caller = "subagent" }
         if let reason = Hardline.violation(tool: request.tool, text: request.summary) {
             await log(request, .refused, by: .policy)
             throw ChatError.declined("Blocked: Rick never does this (\(reason)). Nothing was changed.")
         }
-        if request.risk == .reversibleWrite, request.inWorkspace || settings.value.alwaysAllow.contains(request.key) {
+        if request.risk == .reversibleWrite, request.inWorkspace || (!nobodyHere && settings.value.alwaysAllow.contains(request.key)) {
             let ref = try await record(request, .allowed, by: .policy)
             try await markOutward(request)
             return Authorization(request: request, ref: ref)
         }
         let id = Self.newID()
         let expiresAt = Date.now.addingTimeInterval(Double(timeout.components.seconds))
-        await emit(request, .approvalRequested(id: id, tool: request.tool, action: request.action, summary: request.summary, risk: request.risk, expiresAt: expiresAt))
+        let requested = RickEvent.approvalRequested(id: id, tool: request.tool, action: request.action, summary: request.summary, risk: request.risk, expiresAt: expiresAt)
+        if nobodyHere {
+            var shown = request
+            shown.taskID = parent
+            await emit(shown, requested)
+            await emit(shown, .approvalResolved(id: id, decision: .deny, by: .policy))
+            await log(request, .denied, by: .policy)
+            throw ChatError.declined("No one is here to answer, because this run is unattended, so it was declined. Nothing was changed. Do not retry unless asked.")
+        }
         let clock = TurnClock.current
         clock?.pause()
+        var announced: Task<Void, Never>?
         let answered: (ApprovalDecision, Surface) = await withTaskCancellationHandler {
             await withCheckedContinuation { (continuation: CheckedContinuation<(ApprovalDecision, Surface), Never>) in
+                // The approval is answerable before anyone is told of it, so an answer that follows the event at once cannot arrive too early.
+                announced = Task { await emit(request, requested) }
                 guard !Task.isCancelled else { continuation.resume(returning: (.deny, .policy)); return }
                 let shown = Task { [presenter] in
                     let answer = await presenter.present(request)
@@ -122,6 +139,7 @@ public final class Approver {
         } onCancel: {
             Task { @MainActor in self.answer(id, .deny, by: .policy) }
         }
+        await announced?.value
         clock?.resume()
         let (decision, surface) = answered
         await emit(request, .approvalResolved(id: id, decision: decision, by: surface))
@@ -150,9 +168,9 @@ public final class Approver {
     }
 
     /// Adapts a tool that still asks with a plain summary and a yes/no answer.
-    public func approval(tool: String, action: String, risk: Risk, taskID: TaskID? = nil) -> ComputerUseSession.Approval {
+    public func approval(tool: String, action: String, risk: Risk, taskID: TaskID? = nil, caller: String = "chat") -> ComputerUseSession.Approval {
         { [self] summary in
-            (try? await authorize(ApprovalRequest(tool: tool, action: action, summary: summary, risk: risk, taskID: taskID))) != nil
+            (try? await authorize(ApprovalRequest(tool: tool, action: action, summary: summary, risk: risk, taskID: taskID, caller: caller))) != nil
         }
     }
 

@@ -59,10 +59,10 @@ rick: the command line for Rick. Rick.app runs the work; this talks to it.
   rick mcp serve                     Rick's tools as an MCP server on stdin and stdout, behind the same approvals
 
 Options: --json (one result object), --stream-json (every event as a line), --no-wait (exit 5 instead of waiting
-for an approval), --unattended (deny whatever is not already allowed), --budget turns=N,tools=N,tokens=N,time=5m
+for an approval), --unattended (deny whatever needs an approval, exit 5; standing always-allow rules do not apply), --budget turns=N,tools=N,tokens=N,time=5m
 (lower this task's limits), --model auto|local|pcc|anthropic[:ID]|google[:ID] (pick the route; consent and keys
 still apply, so an unconsented provider falls back with a notice), --no-launch, -n COUNT.
-Exit codes: 0 done, 1 failed, 2 usage, 3 engine not reachable, 4 denied, 5 needs approval, 6 budget used,
+Exit codes: 0 done, 1 failed, 2 usage, 3 engine not reachable, 4 denied, 5 needs approval (--no-wait, or --unattended hit one), 6 budget used,
 7 stopped, 8 model unavailable, 9 timeout, 130 Ctrl-C.
 Routines run unattended: whatever needs an approval is denied. Not available yet: mcp add|rm|test.
 """

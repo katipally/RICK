@@ -133,6 +133,50 @@ struct ApproverPolicyTests {
         #expect(asked == [.externalEffect] && answered == [.notch])
     }
 
+    @Test func anUnattendedTaskIgnoresStandingRulesAndItsSubAgentsAreDeclinedWithoutACard() async throws {
+        let audit = AuditStore(database: try .inMemory())
+        let presenter = AnsweringPresenter(.allowOnce)
+        let approver = Approver(settings: try settings(alwaysAllow: ["calendar.create"]), presenter: presenter, audit: audit)
+        approver.setUnattended("routine-1", true)
+        await #expect(throws: ChatError.self) { try await approver.authorize(request(.reversibleWrite, taskID: "routine-1")) }
+        await #expect(throws: ChatError.self) {
+            try await SubAgentContext.$taskID.withValue("child-1") { try await approver.authorize(request(.system, tool: "computer", action: "act", taskID: "routine-1")) }
+        }
+        #expect(presenter.asked.isEmpty && approver.pending.isEmpty)
+        let rows = try await audit.recent().map(\.entry)
+        #expect(rows.count == 2 && rows.allSatisfy { $0.decision == .denied && $0.decidedBy == "policy" })
+        _ = try await approver.authorize(request(.reversibleWrite, taskID: "chat-1"))
+        approver.setUnattended("routine-1", false)
+        _ = try await approver.authorize(request(.reversibleWrite, taskID: "routine-1"))
+        #expect(presenter.asked.isEmpty, "the standing rule answers once the task is no longer unattended")
+    }
+
+    @Test func anAnswerThatArrivesTheMomentTheRequestIsAnnouncedStillLandsAndDoesNotLeaveTheCardWaiting() async throws {
+        let tasks = TaskStore(database: try .inMemory())
+        let approver = Approver(settings: try settings(), presenter: HoldingPresenter(), tasks: tasks, timeout: .seconds(3))
+        for round in 0..<20 {
+            let record = try await tasks.create(TaskRecord(goal: "Send it \(round)"), events: [])
+            let watcher = Task {
+                guard let stream = try? await tasks.subscribe(record.id, since: 0) else { return }
+                for await envelope in stream.events {
+                    if case .approvalRequested(let id, _, _, _, _, _) = envelope.event { await approver.answer(id, .deny, by: .policy); return }
+                }
+            }
+            let began = ContinuousClock.now
+            await #expect(throws: ChatError.self) { try await approver.authorize(request(.externalEffect, tool: "mail", action: "send", taskID: record.id)) }
+            #expect(ContinuousClock.now - began < .seconds(2), "round \(round) waited for the timeout")
+            watcher.cancel()
+        }
+    }
+
+    @Test func anApprovalAskedThroughTheAdapterKeepsItsCallerAndTask() async throws {
+        let audit = AuditStore(database: try .inMemory())
+        let approver = Approver(settings: try settings(), presenter: AnsweringPresenter(.allowOnce), audit: audit)
+        #expect(await approver.approval(tool: "mcp", action: "call", risk: .system, taskID: "t-9", caller: "routine")("Call it"))
+        let row = try #require(try await audit.recent().first?.entry)
+        #expect(row.caller == "routine" && row.taskID == "t-9")
+    }
+
     @Test func anOutwardActionIsMarkedOnItsTaskBeforeItRunsAndAReadIsNot() async throws {
         let tasks = TaskStore(database: try .inMemory())
         let record = try await tasks.create(TaskRecord(goal: "Send it"), events: [])
