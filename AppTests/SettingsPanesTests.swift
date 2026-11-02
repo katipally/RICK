@@ -27,6 +27,19 @@ final class SettingsPanesTests: XCTestCase {
         XCTAssertNil(model.undoable)
     }
 
+    func testExportListsEveryMemoryWithItsSourceUnderItsItem() async throws {
+        let root = folder()
+        defer { try? FileManager.default.removeItem(at: root) }
+        let store = MemoryStore(directory: root)
+        _ = try await store.remember("Prefers short answers", source: "keep it short")
+        _ = try await store.remember("Works with Alex Chen", source: "I work with Alex Chen")
+        let text = MemoryPaneModel.exported(await store.facts())
+        XCTAssertTrue(text.hasPrefix("# What Rick remembers\n\n- "))
+        XCTAssertTrue(text.contains("- Prefers short answers\n  Saved 20") && text.contains(". You said: keep it short\n"))
+        XCTAssertTrue(text.contains("- Works with Alex Chen\n  Saved 20") && text.contains(". You said: I work with Alex Chen\n"))
+        XCTAssertEqual(MemoryPaneModel.exported([]), "# What Rick remembers\n\nNothing yet.\n")
+    }
+
     func testMemoryWithoutAStoreIsEmptyAndANeverLoadedPaneIsNotLoaded() async {
         let model = MemoryPaneModel(store: nil)
         XCTAssertFalse(model.loaded)

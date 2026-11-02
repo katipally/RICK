@@ -3,6 +3,7 @@ import RChat
 import RHome
 import RTools
 import SwiftUI
+import UniformTypeIdentifiers
 
 // MARK: Memory
 
@@ -40,6 +41,15 @@ final class MemoryPaneModel {
         await load()
     }
 
+    /// Every fact as a Markdown list, newest first as the store lists them, with the words that led to it. O(total text).
+    static func exported(_ facts: [MemoryFact]) -> String {
+        func indented(_ text: String) -> String { text.split(separator: "\n", omittingEmptySubsequences: false).joined(separator: "\n  ") }
+        let items = facts.map { fact in
+            "- " + indented(fact.text) + "\n  Saved " + fact.created.formatted(.iso8601.year().month().day()) + (fact.source.isEmpty ? "" : ". You said: " + indented(fact.source))
+        }
+        return "# What Rick remembers\n\n" + (items.isEmpty ? "Nothing yet.\n" : items.joined(separator: "\n") + "\n")
+    }
+
     /// Facts whose text or quoted source contains `query`, ignoring case, newest first, at most `rowLimit`; `hidden` counts the rest. O(F).
     static func visible(_ facts: [MemoryFact], matching query: String) -> (shown: [MemoryFact], hidden: Int) {
         let wanted = query.trimmingCharacters(in: .whitespacesAndNewlines)
@@ -64,6 +74,7 @@ struct MemorySettingsView: View {
             RickSectionHeader(title: "What Rick remembers", actionTitle: "Open folder") { NSWorkspace.shared.open(core.home.memory) }
             Text("Each memory is a plain text file in ~/.rick/memory that you can read, edit or delete by hand. Rick saves one when you ask it to remember something. Forgetting can be undone.")
                 .font(.rickFootnote).foregroundStyle(Color.rickTextSecondary).fixedSize(horizontal: false, vertical: true)
+            if !model.facts.isEmpty { Button("Export all as Markdown…") { export() }.font(.rickCaption) }
             if model.store == nil {
                 Text("Memory is not available in this build.").font(.rickCaption).foregroundStyle(Color.rickTextTertiary)
             } else if !model.loaded {
@@ -94,6 +105,17 @@ struct MemorySettingsView: View {
             RoutinesSettingsView(core: core)
         }
         .task { await model.load() }
+    }
+
+    private func export() {
+        let panel = NSSavePanel()
+        panel.nameFieldStringValue = "Rick memories.md"
+        panel.allowedContentTypes = [.init(filenameExtension: "md") ?? .plainText]
+        panel.begin { response in
+            guard response == .OK, let url = panel.url else { return }
+            do { try MemoryPaneModel.exported(model.facts).write(to: url, atomically: true, encoding: .utf8); model.error = nil }
+            catch { model.error = "Could not save the export: " + error.localizedDescription }
+        }
     }
 
     private func row(_ fact: MemoryFact) -> some View {
