@@ -29,12 +29,14 @@ public struct CLIEnvironment: Sendable {
     /// Fixed socket path for tests; otherwise read from the home's endpoint file.
     public var socketPath: String?
     public var launchWait: Duration = .seconds(5)
+    /// The process environment, read only for the few `RICK_*` values that `rick mcp serve` is launched with.
+    public var variables: [String: String] = [:]
 
     public init(home: RickHome, out: @escaping @Sendable (String) -> Void, err: @escaping @Sendable (String) -> Void, readLine: @escaping @Sendable () async -> String?,
                 interactive: Bool, width: Int?, color: Bool, surface: String, launchApp: @escaping @Sendable () async -> Bool, appRunning: @escaping @Sendable () -> Bool,
-                interrupts: AsyncStream<Void>, socketPath: String? = nil) {
+                interrupts: AsyncStream<Void>, socketPath: String? = nil, variables: [String: String] = [:]) {
         self.home = home; self.out = out; self.err = err; self.readLine = readLine; self.interactive = interactive; self.width = width; self.color = color
-        self.surface = surface; self.launchApp = launchApp; self.appRunning = appRunning; self.interrupts = interrupts; self.socketPath = socketPath
+        self.surface = surface; self.launchApp = launchApp; self.appRunning = appRunning; self.interrupts = interrupts; self.socketPath = socketPath; self.variables = variables
     }
 
     /// The real process: stdout, stderr, stdin, Ctrl-C and `open -gb com.rick.app`.
@@ -54,7 +56,7 @@ public struct CLIEnvironment: Sendable {
             surface: terminal.map { "cli:" + $0 } ?? "cli",
             launchApp: { await Self.openApp() },
             appRunning: { !Self.pids().isEmpty },
-            interrupts: Self.sigint())
+            interrupts: Self.sigint(), variables: environment)
     }
 
     private static func stdinLine() async -> String? {

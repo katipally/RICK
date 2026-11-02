@@ -1,10 +1,11 @@
 import Foundation
+import RAgents
 import RChat
 
 /// A command line split into words and flags. Only the flags below exist, and there is no flag that skips an approval.
 struct Args {
-    static let switches: Set<String> = ["json", "stream-json", "no-wait", "unattended", "last", "allow", "deny", "follow", "help", "no-launch"]
-    static let valued: Set<String> = ["since", "limit", "budget", "model"]
+    static let switches: Set<String> = ["json", "stream-json", "no-wait", "unattended", "last", "allow", "deny", "follow", "help", "no-launch", "approve-only"]
+    static let valued: Set<String> = ["since", "limit", "budget", "model", "agent", "cwd"]
 
     var words: [String] = []
     var flags: Set<String> = []
@@ -62,6 +63,23 @@ struct Args {
         guard let text = values["model"] else { return nil }
         guard ModelArgument(text) != nil else { throw Invalid(message: "--model takes auto, local, pcc, anthropic[:ID] or google[:ID].") }
         return text
+    }
+
+    /// `--agent claude|codex`: the CLI that does the whole task instead of Rick's model.
+    func agent() throws -> String? {
+        guard let text = values["agent"] else { return nil }
+        guard AgentKind(rawValue: text) != nil else { throw Invalid(message: "--agent takes claude or codex.") }
+        return text
+    }
+
+    /// `--cwd FOLDER` for an agent, as an absolute path; the current folder when not given.
+    func folder() throws -> String? {
+        guard values["agent"] != nil else {
+            guard values["cwd"] == nil else { throw Invalid(message: "--cwd goes with --agent.") }
+            return nil
+        }
+        let path = ((values["cwd"] ?? FileManager.default.currentDirectoryPath) as NSString).expandingTildeInPath
+        return ((path.hasPrefix("/") ? path : FileManager.default.currentDirectoryPath + "/" + path) as NSString).standardizingPath
     }
 
     func number(_ key: String) throws -> Int? {

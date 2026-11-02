@@ -1,5 +1,6 @@
 import Foundation
 import FoundationModels
+import RAgents
 import RChat
 import RHome
 import RStore
@@ -37,6 +38,7 @@ public struct EngineHost: Sendable {
     public var removeSkill: (@Sendable (String) async throws -> Void)?
     public var doctor: @Sendable () async -> [DoctorCheck] = { [] }
     public var login: @Sendable (LoginAction) async -> String = { _ in "Start at login is not available in this build." }
+    public var agents = AgentCatalog()
     public var quit: @Sendable () -> Void = {}
     public var version = "dev"
     public var peers = "unrestricted"
@@ -51,10 +53,12 @@ public struct EngineHost: Sendable {
 public actor Engine: EngineBackend {
     /// Starts the message of a failure that came from the model being unreachable. Clients read the task's `modelUnavailable` outcome, not this text.
     public static let modelUnavailablePrefix = "Model unavailable: "
+    private static let agentNotice = "Agent: "
     private let host: EngineHost
     private let journal: AgentTaskJournal
     private let startedAt = Date.now
     private var runs: [TaskID: Task<Void, Never>] = [:]
+    private var agentRuns: [TaskID: AgentRun] = [:]
     private var shuttingDown = false
 
     public init(host: EngineHost) { self.host = host; journal = AgentTaskJournal(store: host.store) }
@@ -80,6 +84,7 @@ public actor Engine: EngineBackend {
     /// Reruns every task the restart policy queued. Run once at launch, after `recoverInterrupted`. Chat turns and sub-agents are skipped:
     /// their conversation lives elsewhere, so a headless rerun would answer nobody.
     public func resumeQueued() async {
+        await host.agents.ledger?.reapStale()
         do {
             for record in try await host.store.queued() where record.parentID == nil && record.origin != TaskRecord.chatOrigin && record.origin != "subagent" && runs[record.id] == nil {
                 do { _ = try await restart(record.id, surface: record.origin, unattended: false) }
@@ -97,6 +102,7 @@ public actor Engine: EngineBackend {
                 guard let argument = ModelArgument(text) else { throw EngineError(.usage, "--model takes auto, local, pcc, anthropic[:ID] or google[:ID].") }
                 return argument
             }
+            if let agent = options.agent { return try await launchAgent(agent, goal: text, options: options) }
             guard let recorder = await TurnRecorder.begin(goal: text, origin: Self.surface(options.surface), store: host.store) else { throw EngineError(.unavailable, "Rick could not create the task. Check free disk space.") }
             let history = options.history.suffix(40).map { $0.role == .user ? NeutralMessage.user($0.text) : .assistant($0.text) }
             return .task(try await launch(recorder, prompt: text, history: history, unattended: options.unattended, budget: options.budget, model: model))
@@ -122,9 +128,15 @@ public actor Engine: EngineBackend {
         case .undo(let id):
             return .text(try await host.undo(id))
         case .tools:
-            return .named(await host.tools(nil).map { NamedInfo(name: $0.name, detail: $0.description) }.sorted { $0.name < $1.name })
+            return .named(await host.tools(nil).map { NamedInfo(name: $0.name, detail: $0.description, schema: (try? JSONEncoder().encode($0.parameters)).map { String(decoding: $0, as: UTF8.self) }) }.sorted { $0.name < $1.name })
         case .toolCall(let name, let json, let surface):
             return try await launchTool(name, json, surface: Self.surface(surface))
+        case .agents:
+            return .doctor(await host.agents.checks())
+        case .agentApproval(let task, let tool, let input, let toolUseID):
+            guard let run = agentRuns[task] else { return .verdict(allowed: false, message: "Rick is not running an agent for task \(task), so this was declined.") }
+            let verdict = await run.approve(ClaudeAdapter.approval(tool: tool, input: input, toolUseID: toolUseID))
+            return .verdict(allowed: verdict.allowed, message: verdict.message)
         case .skills:
             return .named(try await host.skills.list().map { NamedInfo(name: $0.name, detail: $0.description) })
         case .skillShow(let name):
@@ -137,7 +149,7 @@ public actor Engine: EngineBackend {
             return .none
         case .doctor:
             let own = await info()
-            return .doctor([DoctorCheck("engine", .ok, "pid \(own.pid), \(own.running) running"), DoctorCheck("clients", own.peers.hasPrefix("unsigned") ? .warn : .ok, own.peers)] + (await host.doctor()))
+            return .doctor([DoctorCheck("engine", .ok, "pid \(own.pid), \(own.running) running"), DoctorCheck("clients", own.peers.hasPrefix("unsigned") ? .warn : .ok, own.peers)] + (await host.doctor()) + (await host.agents.checks()))
         case .login(let action):
             return .text(await host.login(action))
         case .quit:
@@ -156,7 +168,11 @@ public actor Engine: EngineBackend {
         guard let record = try await host.store.task(id) else { throw EngineError(.notFound, "No task \(id).") }
         guard record.parentID == nil, record.origin != "subagent" else { throw EngineError(.unsupported, "A sub-agent task runs only inside its parent.") }
         guard runs[id] == nil, record.status != .running, record.status != .completed else { throw EngineError(.usage, "Task \(id) is already \(record.status == .completed ? "completed" : "running").") }
-        let prompt = await Self.resumePrompt(record, events: (try? await host.store.events(of: id, limit: 1000).events) ?? [])
+        let events = (try? await host.store.events(of: id, limit: 1000).events) ?? []
+        if events.contains(where: { if case .notice(let text) = $0.event { text.hasPrefix(Self.agentNotice) } else { false } }) {
+            throw EngineError(.unsupported, "Task \(id) ran in an external agent, and resuming one is not built yet. Start it again with: rick run --agent")
+        }
+        let prompt = await Self.resumePrompt(record, events: events)
         let resumed: TaskRecord
         do { resumed = try await journal.start(goal: "", resuming: id) } catch { throw EngineError(.usage, error.localizedDescription) }
         return try await launch(TurnRecorder.attach(to: id, store: host.store), prompt: prompt, history: [], unattended: unattended, record: resumed)
@@ -192,6 +208,38 @@ public actor Engine: EngineBackend {
             finished(id)
         }
         return record
+    }
+
+    /// The CLI is the whole loop: Rick records its stream, asks its approvals, audits its actions and ends the task honestly.
+    /// A task that Rick quit under ends `interrupted`, never queued, because a rerun would start a second agent beside work that may have half happened.
+    private func launchAgent(_ name: String, goal: String, options: RunOptions) async throws -> Payload {
+        guard let kind = AgentKind(rawValue: name) else { throw EngineError(.usage, "--agent takes claude or codex.") }
+        guard let adapter = host.agents.adapters[kind] else { throw EngineError(.unsupported, "\(kind.title) is not available in this build.") }
+        var isFolder: ObjCBool = false
+        guard let folder = options.cwd, folder.hasPrefix("/"), FileManager.default.fileExists(atPath: folder, isDirectory: &isFolder), isFolder.boolValue else { throw EngineError(.usage, "--cwd must be an existing folder, as an absolute path.") }
+        guard let recorder = await TurnRecorder.begin(goal: goal, origin: Self.surface(options.surface), store: host.store) else { throw EngineError(.unavailable, "Rick could not create the task. Check free disk space.") }
+        let id = recorder.taskID, store = host.store
+        guard let record = try await store.task(id) else { throw EngineError(.internalError, "The task disappeared.") }
+        _ = try? await store.update(id) { _ in [.notice(text: Self.agentNotice + kind.title)] }
+        let denier = options.unattended ? denyApprovals(of: id, since: record.lastSeq) : nil
+        let run = AgentRun(adapter: adapter, taskID: id, approver: host.approver, audit: host.audit, limit: options.budget.map(\.wallClock) ?? .seconds(7200)) { event in
+            if case .notice = event { _ = try? await store.update(id) { _ in [event] } } else { await recorder.record(event) }
+        }
+        agentRuns[id] = run
+        runs[id] = Task { [self] in
+            let outcome = await run.run(prompt: goal, cwd: URL(fileURLWithPath: folder, isDirectory: true))
+            denier?.cancel()
+            var end = outcome.end
+            if end == .stopped, shuttingDown {
+                end = .interrupted
+                _ = try? await store.update(id) { _ in [.notice(text: "Rick quit while \(kind.title) was working. It was stopped, and this task will not run again by itself.")] }
+            }
+            if let session = outcome.session { _ = try? await store.update(id) { _ in [.notice(text: "\(kind.title) session \(session)")] } }
+            await recorder.finish(end)
+            agentRuns[id] = nil
+            finished(id)
+        }
+        return .task(record)
     }
 
     private func cancel(_ id: TaskID) { runs[id]?.cancel() }

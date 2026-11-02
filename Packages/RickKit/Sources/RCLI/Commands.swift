@@ -32,7 +32,9 @@ struct Commands {
             case "app": return try await app(rest)
             case "logs": return try await logs()
             case "mcp" where rest.first == "list": return try mcpList()
-            case "mcp", "agents", "routines", "waits", "stay-awake", "pair": throw Failure(exit: .usage, message: "rick \(name)\(rest.first.map { " " + $0 } ?? "") is not available yet.")
+            case "mcp" where rest.first == "serve": return await mcpServe()
+            case "agents": return try await agents()
+            case "mcp", "routines", "waits", "stay-awake", "pair": throw Failure(exit: .usage, message: "rick \(name)\(rest.first.map { " " + $0 } ?? "") is not available yet.")
             default: throw Failure(exit: .usage, message: "Unknown command \(name). Run: rick --help")
             }
         } catch let failure as Failure {
@@ -104,10 +106,10 @@ struct Commands {
 
     private func run(_ rest: [String]) async throws -> Exit {
         let goal = try await prompt(rest)
-        let budget = try args.budget(), model = try args.model()
+        let budget = try args.budget(), model = try args.model(), agent = try args.agent(), folder = try args.folder()
         let client = try await connect()
         defer { client.close() }
-        let record = try task(try await client.request(.run(goal: goal, options: RunOptions(surface: env.surface, unattended: args.flags.contains("unattended"), budget: budget, model: model))))
+        let record = try task(try await client.request(.run(goal: goal, options: RunOptions(surface: env.surface, unattended: args.flags.contains("unattended"), budget: budget, model: model, agent: agent, cwd: folder))))
         return await follow(record, on: client, since: 0)
     }
 
@@ -328,6 +330,27 @@ struct Commands {
             if let more = try handle.readToEnd(), !more.isEmpty { env.out(String(decoding: more, as: UTF8.self)); offset += UInt64(more.count) }
         }
         return .completed
+    }
+
+    /// Claude Code and Codex: whether each is installed and logged in. `rick run --agent` starts one.
+    private func agents() async throws -> Exit {
+        guard ["list", "probe"].contains(args.words.dropFirst().first ?? "list") else { throw Failure(exit: .usage, message: "Usage: rick agents [list | probe]") }
+        let client = try await connect()
+        defer { client.close() }
+        guard case .doctor(let checks) = try await client.request(.agents) else { return .failed }
+        if output != .human { try print(checks) }
+        else if checks.isEmpty { env.out("No agents are available in this build.\n") }
+        else { env.out(Layout.table(["AGENT", "STATE", "DETAIL"], checks.map { [$0.name, $0.level == .ok ? "ready" : "needs attention", $0.detail] }, width: env.width)) }
+        return .completed
+    }
+
+    /// An MCP server on stdin and stdout. Stdout carries nothing but MCP messages, so notices go to stderr.
+    private func mcpServe() async -> Exit {
+        let socket = env.socketPath ?? SocketLocation.discover(home: env.home)
+        let server = MCPServer(env: env, approveOnly: args.flags.contains("approve-only"), agentTask: env.variables["RICK_AGENT_TASK"].flatMap { $0.isEmpty ? nil : $0 }) {
+            try await EngineClient.connect(path: socket, name: "rick")
+        }
+        return await server.run()
     }
 
     private func mcpList() throws -> Exit {

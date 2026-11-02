@@ -79,7 +79,7 @@ final class ScriptBook: Sendable {
 
     var path: String { location.path }
 
-    init(policy: PeerPolicy = .identifier(PeerPolicy.ownIdentifier() ?? "none"), root: URL? = nil, fallback: URL? = nil, unavailable: Bool = false, start: Bool = true) throws {
+    init(policy: PeerPolicy = .identifier(PeerPolicy.ownIdentifier() ?? "none"), root: URL? = nil, fallback: URL? = nil, unavailable: Bool = false, start: Bool = true, agents: AgentCatalog = AgentCatalog(), tools: (@Sendable (Approver, TaskID?) -> [any Tool])? = nil) throws {
         signal(SIGPIPE, SIG_IGN) // test pipes to a process the engine already refused
         let root = root ?? URL(fileURLWithPath: NSTemporaryDirectory()).appendingPathComponent("rk" + UUID().uuidString.prefix(6), isDirectory: true)
         home = RickHome(root: root)
@@ -95,7 +95,8 @@ final class ScriptBook: Sendable {
             let script = book.pick(job.prompt)
             return PreparedTurn(model: FakeModel { c in try await script(job, approver, c) }, request: ModelRequest(messages: job.history + [.user(job.prompt)]))
         }
-        host.tools = { _ in [EchoTool()] }
+        host.tools = { id in [EchoTool()] + (tools?(approver, id) ?? []) }
+        host.agents = agents
         engine = Engine(host: host)
         location = try SocketLocation.resolve(home: home, fallbackDirectory: fallback ?? root)
         server = EngineServer(location: location, policy: policy, backend: engine)

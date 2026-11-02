@@ -27,7 +27,13 @@ public struct RunOptions: Codable, Sendable, Equatable {
     public var budget: TurnBudget?
     /// A `--model` value such as `anthropic:claude-opus-5-5`, or nil for the route chosen in Settings.
     public var model: String?
-    public init(surface: String, history: [Turn] = [], unattended: Bool = false, budget: TurnBudget? = nil, model: String? = nil) { self.surface = surface; self.history = history; self.unattended = unattended; self.budget = budget; self.model = model }
+    /// `claude` or `codex`: the task is that CLI's whole loop instead of Rick's own model.
+    public var agent: String?
+    /// The folder an agent works in: absolute, and it must exist.
+    public var cwd: String?
+    public init(surface: String, history: [Turn] = [], unattended: Bool = false, budget: TurnBudget? = nil, model: String? = nil, agent: String? = nil, cwd: String? = nil) {
+        self.surface = surface; self.history = history; self.unattended = unattended; self.budget = budget; self.model = model; self.agent = agent; self.cwd = cwd
+    }
 }
 
 public enum LoginAction: String, Codable, Sendable { case enable, disable, status }
@@ -46,6 +52,10 @@ public enum Op: Codable, Sendable, Equatable {
     case undo(id: String)
     case tools
     case toolCall(name: String, json: String, surface: String)
+    /// The external agents Rick can start, with whether each is installed and logged in.
+    case agents
+    /// Claude Code asks, through `rick mcp serve --approve-only`, whether it may use a tool. The answer waits on the same approver as everything else.
+    case agentApproval(task: TaskID, tool: String, input: String, toolUseID: String)
     case skills
     case skillShow(name: String)
     case skillInstall(path: String)
@@ -70,7 +80,9 @@ public struct AuditRow: Codable, Sendable, Equatable {
 
 public struct NamedInfo: Codable, Sendable, Equatable {
     public var name: String, detail: String
-    public init(name: String, detail: String) { self.name = name; self.detail = detail }
+    /// The tool's argument schema as JSON, for clients that publish it, such as `rick mcp serve`.
+    public var schema: String?
+    public init(name: String, detail: String, schema: String? = nil) { self.name = name; self.detail = detail; self.schema = schema }
 }
 
 public struct DoctorCheck: Codable, Sendable, Equatable {
@@ -101,6 +113,8 @@ public enum Payload: Codable, Sendable, Equatable {
     case text(String)
     case named([NamedInfo])
     case doctor([DoctorCheck])
+    /// The answer to `agentApproval`. False also covers "no one answered in time" and "Rick never does this".
+    case verdict(allowed: Bool, message: String)
 }
 
 public enum ErrorCode: String, Codable, Sendable { case usage, notFound, unavailable, unsupported, internalError }
