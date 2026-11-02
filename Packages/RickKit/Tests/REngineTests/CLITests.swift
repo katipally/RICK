@@ -78,7 +78,7 @@ final class Capture: Sendable {
     let pending = await rig.approver.pending
     #expect(pending.count == 1)
     let (_, listing) = await rick(rig, ["approvals"])
-    #expect(listing.out.contains(pending[0].id) && listing.out.contains("externalEffect"))
+    #expect(listing.out.contains(pending[0].id) && listing.out.contains("externalEffect") && listing.out.contains("  Move report.pdf to Archive/"))
     let (allowed, said) = await rick(rig, ["approve", pending[0].id, "--allow"], input: ["y"], interactive: true)
     #expect(allowed == 0 && said.out.contains("allowed") && said.err.contains("Move report.pdf to Archive/"))
     let (stale, why) = await rick(rig, ["approve", pending[0].id, "--deny"])
@@ -571,4 +571,18 @@ private final class MCPBook: Sendable {
     let card = try Engine.mcpCard(server)
     #expect(card.contains("https://example.com/mcp") && card.contains("Authorization") && !card.contains("TOKEN") && card.contains("MCP 2026-07-28"))
     #expect(throws: EngineError.self) { try Engine.mcpCard(MCPServerConfig(name: "x", transport: .http, url: "http://example.com/mcp")) }
+}
+
+@Test @MainActor func approvalsListsEveryLineOfACardWrappedToTheTerminal() async throws {
+    let rig = try Rig()
+    let card = "Claude Code wants to change /tmp/a.txt\n\nWrites 2 lines, 7 characters:\none two three four five six seven\ntwo"
+    let asking = Task { try await rig.approver.authorize(ApprovalRequest(tool: "claude", action: "edit", summary: card, risk: .system)) }
+    #expect(await waitUntil { await !rig.approver.pending.isEmpty })
+    let (_, narrow) = await rick(rig, ["approvals"], width: 20)
+    let rows = narrow.out.split(separator: "\n", omittingEmptySubsequences: false)
+    #expect(narrow.out.contains("Writes 2 lines,") && narrow.out.contains("seven") && narrow.out.contains("  two") && rows.allSatisfy { $0.count <= 20 })
+    let (_, piped) = await rick(rig, ["approvals"])
+    #expect(piped.out.contains("  one two three four five six seven"))
+    asking.cancel()
+    await rig.stop()
 }

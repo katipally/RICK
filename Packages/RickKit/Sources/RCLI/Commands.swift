@@ -229,7 +229,13 @@ struct Commands {
         guard case .approvals(let pending) = try await client.request(.approvals) else { return .failed }
         if output != .human { try print(pending) }
         else if pending.isEmpty { env.out("Nothing waiting.\n") }
-        else { env.out(Layout.table(["ID", "TASK", "RISK", "WHAT"], pending.map { [$0.id, $0.taskID ?? "-", $0.risk.rawValue, $0.summary] }, width: env.width)) }
+        else {
+            let indent = "  ", room = env.width.map { max($0 - indent.count, 8) }
+            env.out(pending.map { card in
+                let wrapped = Layout.wrap(card.summary, width: room).split(separator: "\n", omittingEmptySubsequences: false).map { indent + $0 }.joined(separator: "\n")
+                return Layout.wrap("\(card.id)  task \(card.taskID ?? "-")  \(card.risk.rawValue)  \(card.tool) \(card.action)", width: env.width) + "\n\(wrapped)\n"
+            }.joined(separator: "\n"))
+        }
         return .completed
     }
 
