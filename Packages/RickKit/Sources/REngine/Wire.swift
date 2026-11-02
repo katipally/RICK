@@ -39,6 +39,18 @@ public struct RunOptions: Codable, Sendable, Equatable {
 
 public enum LoginAction: String, Codable, Sendable { case enable, disable, status }
 
+/// `on` holds the Mac awake for `seconds` at most, so it can never stay on by being forgotten.
+public enum StayAwakeAction: Codable, Sendable, Equatable { case on(seconds: Int), off, status }
+
+public enum PairAction: Codable, Sendable, Equatable {
+    /// Opens a pairing code for five minutes and returns its `rick://pair/...` link.
+    case start
+    case list
+    case revoke(id: String)
+    /// Gives Rick the owner's APNs key so it can alert a closed phone app. The key goes to the Keychain and is never shown again.
+    case apns(pem: String, keyID: String, teamID: String, bundleID: String)
+}
+
 /// Every command a client can send. A new case must be handled by the server's exhaustive switch.
 public enum Op: Codable, Sendable, Equatable {
     case run(goal: String, options: RunOptions)
@@ -63,6 +75,8 @@ public enum Op: Codable, Sendable, Equatable {
     case skillRemove(name: String)
     case doctor
     case login(LoginAction)
+    case stayAwake(StayAwakeAction)
+    case pair(PairAction)
     case routines
     case routineAdd(RoutineDraft)
     case routineSet(id: String, enabled: Bool)
@@ -125,6 +139,8 @@ public enum Payload: Codable, Sendable, Equatable {
     case doctor([DoctorCheck])
     /// The answer to `agentApproval`. False also covers "no one answered in time" and "Rick never does this".
     case verdict(allowed: Bool, message: String)
+    /// Whether the Mac is held awake: since when, or nil when it is not.
+    case awake(since: Date?)
     case routine(Routine)
     case routines([Routine])
     case routineRuns([RoutineRun])

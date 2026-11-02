@@ -41,6 +41,8 @@ public struct EngineHost: Sendable {
     public var removeSkill: (@Sendable (String) async throws -> Void)?
     public var doctor: @Sendable () async -> [DoctorCheck] = { [] }
     public var login: @Sendable (LoginAction) async -> String = { _ in "Start at login is not available in this build." }
+    public var stayAwake: @Sendable (StayAwakeAction) async throws -> Date? = { _ in throw EngineError(.unsupported, "Stay-awake is not available in this build.") }
+    public var pair: @Sendable (PairAction) async throws -> Payload = { _ in throw EngineError(.unsupported, "Phone pairing is not available in this build.") }
     public var agents = AgentCatalog()
     public var routines: RoutineStore?
     public var waits: WaitStore?
@@ -197,6 +199,10 @@ public actor Engine: EngineBackend {
             return .doctor([DoctorCheck("engine", .ok, "pid \(own.pid), \(own.running) running"), DoctorCheck("clients", own.peers.hasPrefix("unsigned") ? .warn : .ok, own.peers)] + (await host.doctor()) + (await host.agents.checks()))
         case .login(let action):
             return .text(await host.login(action))
+        case .stayAwake(let action):
+            return .awake(since: try await host.stayAwake(action))
+        case .pair(let action):
+            return try await host.pair(action)
         case .routines:
             return .routines(try await routineStore().list())
         case .routineAdd(let draft):

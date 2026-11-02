@@ -1,0 +1,233 @@
+import Darwin
+import Foundation
+import RChat
+import RCore
+import RHome
+import RLink
+import RStore
+import Testing
+@testable import REngine
+
+private struct Phone {
+    let identity = Identity(), id = UUID()
+}
+
+/// A phone paired over loopback with a code from the host, the way `rick pair` hands one out.
+@MainActor private struct LinkRig {
+    let rig: Rig, host: LinkHost, port: UInt16, secrets = MemorySecrets()
+    var endpoint: Endpoint { Endpoint(host: "127.0.0.1", port: port, kind: .lan) }
+
+    init(_ rig: Rig) async throws {
+        self.rig = rig
+        host = LinkHost(home: rig.home, backend: rig.engine, secrets: secrets, macName: "Test Mac", advertise: false)
+        port = try await host.start()
+    }
+
+    func code() async throws -> PairingPayload {
+        guard case .text(let link) = try await host.perform(.start) else { throw EngineError(.internalError, "no code") }
+        return try PairingPayload(text: link)
+    }
+
+    func pair(_ phone: Phone, name: String = "Test phone") async throws -> (client: LinkClient, code: PairingPayload) {
+        let payload = try await code()
+        return (try await LinkClient.connect(to: endpoint, device: phone.identity, deviceID: phone.id, name: name, macPublicKey: payload.macPublicKey, pairingSecret: payload.secret), payload)
+    }
+
+    func reconnect(_ phone: Phone, key: Data) async throws -> LinkClient {
+        try await LinkClient.connect(to: endpoint, device: phone.identity, deviceID: phone.id, name: "Test phone", macPublicKey: key)
+    }
+
+    func stop() async { host.stop(); await rig.stop() }
+}
+
+private func collect(_ stream: LinkStream, until done: @Sendable (EventEnvelope) -> Bool) async -> [EventEnvelope] {
+    var seen: [EventEnvelope] = []
+    do { for try await event in stream.events { seen.append(event); if done(event) { break } } } catch {}
+    return seen
+}
+
+private func ended(_ event: EventEnvelope) -> Bool { if case .turnEnded = event.event { true } else { false } }
+
+@MainActor private func rejected(_ body: @MainActor () async throws -> LinkClient) async -> HandshakeReply.Reason? {
+    do { _ = try await body(); return nil } catch LinkClientError.rejected(let reason) { return reason } catch { return nil }
+}
+
+/// A blocking TCP client for what the real client will not do: send recorded bytes, send garbage, and watch for the close.
+private final class RawLink {
+    let fd: Int32
+    init(port: UInt16) throws {
+        fd = socket(AF_INET, SOCK_STREAM, 0)
+        var timeout = timeval(tv_sec: 2, tv_usec: 0)
+        setsockopt(fd, SOL_SOCKET, SO_RCVTIMEO, &timeout, socklen_t(MemoryLayout<timeval>.size))
+        var address = sockaddr_in(sin_len: UInt8(MemoryLayout<sockaddr_in>.size), sin_family: sa_family_t(AF_INET), sin_port: port.bigEndian, sin_addr: in_addr(s_addr: UInt32(0x7F000001).bigEndian), sin_zero: (0, 0, 0, 0, 0, 0, 0, 0))
+        let connected = withUnsafePointer(to: &address) { $0.withMemoryRebound(to: sockaddr.self, capacity: 1) { connect(fd, $0, socklen_t(MemoryLayout<sockaddr_in>.size)) } }
+        guard connected == 0 else { throw EngineError(.unavailable, "connect failed") }
+    }
+    deinit { close(fd) }
+    func send(_ data: Data) { _ = data.withUnsafeBytes { Darwin.send(fd, $0.baseAddress, data.count, 0) } }
+    /// Everything the server sends until it closes or goes quiet for two seconds, and whether it closed.
+    func read(_ frames: Int = .max) -> (data: Data, closed: Bool) {
+        var all = Data(), buffer = [UInt8](repeating: 0, count: 65536), decoder = FrameDecoder(maxLength: Framing.limit), seen = 0
+        while seen < frames {
+            let n = recv(fd, &buffer, buffer.count, 0)
+            if n == 0 { return (all, true) }
+            if n < 0 { return (all, false) }
+            all += buffer[0..<n]
+            seen += (try? decoder.push(Data(buffer[0..<n])).count) ?? 0
+        }
+        return (all, false)
+    }
+}
+
+@Test @MainActor func aPhonePairsWithACodeRunsATaskAndFollowsItsEvents() async throws {
+    let rig = try Rig()
+    rig.script("hello", say("Hello phone"))
+    let link = try await LinkRig(rig)
+    let phone = Phone()
+    let (client, code) = try await link.pair(phone)
+    #expect(client.macName == "Test Mac" && client.macID == code.macID)
+    guard case .task(let record) = try await client.request(.run(goal: "hello")) else { Issue.record("no task"); return }
+    #expect(record.origin == "phone:" + phone.id.uuidString.prefix(8).lowercased())
+    let stream = try await client.subscribe(task: record.id, since: 0)
+    let seen = await collect(stream, until: ended)
+    #expect(seen.contains { if case .textDelta("Hello phone") = $0.event { true } else { false } })
+    let last = seen.last?.seq ?? 0
+    client.close()
+    let again = try await link.reconnect(phone, key: code.macPublicKey)
+    let resumed = try await again.subscribe(task: nil, since: last - 1)
+    #expect(await collect(resumed, until: { _ in true }).map(\.seq) == [last])
+    await link.stop()
+}
+
+@Test @MainActor func aPhoneThatIsNotPairedGetsNothing() async throws {
+    let rig = try Rig()
+    let link = try await LinkRig(rig)
+    let stranger = Phone(), key = Identity().publicKey
+    #expect(await rejected { try await link.reconnect(stranger, key: key) } == .unknownDevice)
+    #expect(await rejected { try await LinkClient.connect(to: link.endpoint, device: stranger.identity, deviceID: stranger.id, name: "x", macPublicKey: key, pairingSecret: Data(repeating: 7, count: 32)) } == .pairingClosed)
+    let code = try await link.code()
+    let wrong = try? await LinkClient.connect(to: link.endpoint, device: stranger.identity, deviceID: stranger.id, name: "x", macPublicKey: code.macPublicKey, pairingSecret: Data(repeating: 7, count: 32), timeout: .seconds(3))
+    #expect(wrong == nil)
+    let raw = try RawLink(port: link.port)
+    raw.send(Framing.encode(Data("not a hello".utf8)))
+    #expect(raw.read().closed)
+    let oversized = try RawLink(port: link.port)
+    oversized.send(Framing.encode(Data(count: Framing.handshakeLimit + 1)))
+    #expect(oversized.read().closed)
+    guard case .tasks(let tasks) = try await link.pair(Phone()).client.request(.tasks(limit: 10)) else { Issue.record("no list"); return }
+    #expect(tasks.isEmpty)
+    await link.stop()
+}
+
+@Test @MainActor func fiveWrongGuessesCloseTheCodeAndARightOneWorksOnlyOnce() async throws {
+    let rig = try Rig()
+    let link = try await LinkRig(rig)
+    let code = try await link.code()
+    for _ in 0..<PairingOffer.attempts {
+        _ = try? await LinkClient.connect(to: link.endpoint, device: Identity(), deviceID: UUID(), name: "x", macPublicKey: code.macPublicKey, pairingSecret: Data((0..<32).map { _ in UInt8.random(in: 0...255) }), timeout: .seconds(3))
+    }
+    #expect(await rejected { try await LinkClient.connect(to: link.endpoint, device: Identity(), deviceID: UUID(), name: "x", macPublicKey: code.macPublicKey, pairingSecret: code.secret) } == .pairingClosed)
+    let fresh = try await link.code()
+    _ = try await LinkClient.connect(to: link.endpoint, device: Identity(), deviceID: UUID(), name: "first", macPublicKey: fresh.macPublicKey, pairingSecret: fresh.secret)
+    #expect(await rejected { try await LinkClient.connect(to: link.endpoint, device: Identity(), deviceID: UUID(), name: "second", macPublicKey: fresh.macPublicKey, pairingSecret: fresh.secret) } == .pairingClosed)
+    await link.stop()
+}
+
+@Test @MainActor func aRecordedSessionReplayedToTheMacDoesNothing() async throws {
+    let rig = try Rig()
+    rig.script("replay me", say("done"))
+    let link = try await LinkRig(rig)
+    let phone = Phone()
+    let (first, code) = try await link.pair(phone)
+    first.close()
+
+    let live = try RawLink(port: link.port)
+    let handshake = ClientHandshake(device: phone.identity, deviceID: phone.id, name: "Test phone", macPublicKey: code.macPublicKey)
+    var recorded = Framing.encode(try LinkJSON.encode(handshake.hello))
+    live.send(recorded)
+    let reply = live.read(1)
+    var decoder = FrameDecoder(maxLength: Framing.limit)
+    guard let frame = try decoder.push(reply.data).first, case .accept(let serverHello) = try LinkJSON.decode(HandshakeReply.self, from: frame) else { Issue.record("no accept"); return }
+    var channel = try handshake.finish(serverHello)
+    for message in [ClientMessage.hello(protocolVersion: protocolVersion), .request(id: 1, command: .run(goal: "replay me"))] {
+        let sealed = Framing.encode(try channel.seal(try LinkJSON.encode(message)))
+        recorded += sealed
+        live.send(sealed)
+    }
+    _ = live.read(2)
+    #expect(await waitUntil { (try? await rig.store.recent(limit: 10, excluding: nil).count) == 1 })
+
+    let replay = try RawLink(port: link.port)
+    replay.send(recorded)
+    let heard = replay.read()
+    #expect(heard.closed)
+    var after = FrameDecoder(maxLength: Framing.limit), frames = try after.push(heard.data)
+    #expect(frames.count <= 1, "at most the fresh plain server hello may come back, never an acknowledgement or a result")
+    frames.removeAll()
+    try await Task.sleep(for: .milliseconds(300))
+    #expect(try await rig.store.recent(limit: 10, excluding: nil).count == 1)
+    await link.stop()
+}
+
+@Test @MainActor func aPhoneAnswersAnApprovalFirstAndTheNotchIsLate() async throws {
+    let rig = try Rig()
+    rig.script("move", moveFile)
+    let link = try await LinkRig(rig)
+    let phone = Phone()
+    let (client, _) = try await link.pair(phone)
+    guard case .task(let record) = try await client.request(.run(goal: "move the report")) else { Issue.record("no task"); return }
+    let stream = try await client.subscribe(task: record.id, since: 0)
+    var asked: ApprovalCard?
+    for _ in 0..<500 where asked == nil {
+        if case .approvals(let cards) = try await client.request(.approvals) { asked = cards.first }
+        if asked == nil { try await Task.sleep(for: .milliseconds(20)) }
+    }
+    let card = try #require(asked)
+    #expect(card.taskID == record.id && card.risk == .externalEffect)
+    guard case .answered(let accepted) = try await client.request(.approve(id: card.id, decision: .allowOnce)) else { Issue.record("no answer"); return }
+    #expect(accepted)
+    guard case .answered(let late) = try await client.request(.approve(id: card.id, decision: .deny)) else { Issue.record("no answer"); return }
+    #expect(!late, "a second answer to the same approval is stale")
+    let seen = await collect(stream, until: ended)
+    let resolved = seen.compactMap { envelope -> Surface? in if case .approvalResolved(_, let decision, let by) = envelope.event, decision == .allowOnce { by } else { nil } }
+    #expect(resolved == [.phone(phone.id.uuidString.prefix(8).lowercased())])
+    await link.stop()
+}
+
+private actor Recorder: EngineBackend {
+    private(set) var ops: [Op] = []
+    func info() async -> EngineInfo { EngineInfo(pid: 1, version: "t", startedAt: .now, running: 0, peers: "test") }
+    func subscribe(task: TaskID?, since: UInt64) async throws -> EventSubscription { throw EngineError(.unsupported, "none") }
+    func perform(_ op: Op) async throws -> Payload {
+        ops.append(op)
+        switch op {
+        case .approve: return .answered(accepted: true)
+        case .stayAwake(.off): return .awake(since: nil)
+        case .stayAwake: return .awake(since: Date(timeIntervalSince1970: 5))
+        default: return .none
+        }
+    }
+}
+
+@Test func aPhoneNeverRemembersAnAnswerAndRunsAsItsOwnSurface() async throws {
+    let recorder = Recorder()
+    let store = LinkStore(directory: URL(fileURLWithPath: NSTemporaryDirectory()).appendingPathComponent("lk" + UUID().uuidString.prefix(6), isDirectory: true))
+    let device = PairedDevice(id: UUID(), name: "P", publicKey: Identity().publicKey, created: .now)
+    _ = try await LinkBridge.perform(.approve(id: "a_1", decision: .alwaysAllow), from: device, backend: recorder, store: store)
+    _ = try await LinkBridge.perform(.setStayAwake(true), from: device, backend: recorder, store: store)
+    let ops = await recorder.ops
+    #expect(ops == [.approve(id: "a_1", decision: .allowOnce, surface: LinkBridge.surface(device)), .stayAwake(.on(seconds: LinkServer.phoneStayAwake))])
+}
+
+@Test @MainActor func aRevokedPhoneIsDisconnectedAndCannotComeBack() async throws {
+    let rig = try Rig()
+    let link = try await LinkRig(rig)
+    let phone = Phone()
+    let (client, code) = try await link.pair(phone)
+    guard case .named(let listed) = try await link.host.perform(.list) else { Issue.record("no list"); return }
+    #expect(listed.count == 1 && listed[0].detail.contains("connected"))
+    _ = try await link.host.perform(.revoke(id: String(phone.id.uuidString.prefix(8))))
+    #expect(await waitUntil { (try? await client.request(.approvals)) == nil })
+    #expect(await rejected { try await link.reconnect(phone, key: code.macPublicKey) } == .unknownDevice)
+    await link.stop()
+}
