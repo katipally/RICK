@@ -18,7 +18,6 @@ final class AppEngine {
     private var observers: [(center: NotificationCenter, token: any NSObjectProtocol)] = []
 
     init(core: RickCore) throws {
-        let waits = WaitStore(database: core.database)
         let tools: @Sendable (TaskID?) async -> [any Tool] = { taskID in
             // A task started by `rick mcp serve` has the origin `mcp:NAME`; its audit rows say who asked.
             let store = await MainActor.run { core.taskStore }
@@ -27,10 +26,10 @@ final class AppEngine {
             return await MainActor.run { RickTools.make(core.toolSystem, approver: core.approver, trace: ToolTrace(), taskID: taskID, caller: caller, askReads: true) }
         }
         var host = EngineHost(store: core.taskStore, approver: core.approver, audit: core.audit, skills: core.skillLibrary) { job in
-            try await Self.prepare(job, core: core, waits: waits)
+            try await Self.prepare(job, core: core)
         }
         host.routines = RoutineStore(database: core.database)
-        host.waits = waits
+        host.waits = core.waitStore
         host.waitProbe = WaitProbe(fetcher: core.toolSystem.fetcher)
         host.tools = tools
         host.agents = AgentCatalog.live(home: core.home, rick: CommandLineTool.helper)
@@ -95,18 +94,17 @@ final class AppEngine {
         await engine.shutdown()
     }
 
-    private static func prepare(_ job: TurnJob, core: RickCore, waits: WaitStore) async throws -> PreparedTurn {
+    private static func prepare(_ job: TurnJob, core: RickCore) async throws -> PreparedTurn {
         core.refreshModelStatus()
         guard core.canChat else { throw ChatError.unavailable(core.modelStatus.detail) }
         let local = await core.deferredModel { notice in if let notice { RickLog.info(notice) } }
         let kit = await core.turnKit(local: local.backend, localSeesImages: local.seesImages, model: job.model, messages: job.history + [.user(job.prompt)],
-                                     turnContext: RickTools.nowLine(now: .now, calendar: core.toolSystem.calendar), userWords: job.userWords, taskID: job.taskID, caller: job.storedPrompt ? "routine" : "cli", stop: job.stop)
+                                     turnContext: RickTools.nowLine(now: .now, calendar: core.toolSystem.calendar), userWords: job.userWords, taskID: job.taskID, caller: job.storedPrompt ? "routine" : "cli", waits: core.waitStore, stop: job.stop)
         var request = kit.request
         request.budget = job.budget
         let fits = kit.fits, steer = SteerQueue(), trace = kit.trace
-        let wait = waits.tool(system: core.toolSystem, approver: core.approver, trace: trace, taskID: job.taskID, caller: job.storedPrompt ? "routine" : "cli")
         let routed = await core.routed(request, local: local.backend, localSeesImages: local.seesImages, choice: job.model, adapt: fits.adapt) {
-            FoundationChatModel(backend: $0, tools: RecoveringTools.wrap(fits.fit(window: $0.contextSize).tools + [wait]), trace: trace, steer: steer)
+            FoundationChatModel(backend: $0, tools: RecoveringTools.wrap(fits.fit(window: $0.contextSize).tools), trace: trace, steer: steer)
         }
         let model = AnswerNoted(base: routed.model) { await core.answer(of: routed.model, local: local.activation) }
         return PreparedTurn(model: model, request: routed.request) {

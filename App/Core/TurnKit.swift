@@ -2,6 +2,7 @@ import Foundation
 import FoundationModels
 import RChat
 import RModels
+import RStore
 import RTools
 
 /// What the model reads on one window: the prompt and the tools whose schemas and results are sized for it.
@@ -36,10 +37,11 @@ struct TurnKit {
 
 extension RickCore {
     /// `skillNote` follows the skill list, and `notes` follows the desktop guidance; both are a caller's own prompt lines.
+    /// `waits` gives the turn `wait_until` for its task, which is sized and deferred like any other tool.
     /// `plan` is the MCP tools a picked skill declared. Tools beyond what a window holds are left to `find_tools`, window by window.
     /// `windows` are the context windows of the route's targets, first target first; the route's own are read when nil.
     func turnKit(local: DeferredBackend, localSeesImages: Bool, model: ModelArgument? = nil, windows: [Int]? = nil, messages: [NeutralMessage], turnContext: String, userWords: String,
-                 taskID: TaskID?, caller: String, readOnly: Bool = false, plan: SkillMCPPlan? = nil, skillNote: String = "", notes: String = "",
+                 taskID: TaskID?, caller: String, readOnly: Bool = false, waits: WaitStore? = nil, plan: SkillMCPPlan? = nil, skillNote: String = "", notes: String = "",
                  stop: @escaping @MainActor @Sendable () -> Void) async -> TurnKit {
         await refreshDependencyStatus()
         let trace = ToolTrace(), budget = MCPCallBudget()
@@ -66,8 +68,10 @@ extension RickCore {
             system += "\n" + RickTools.capabilityLine
             system += "\n" + (readOnly ? DesktopRequestPolicy.guidance : DesktopWorkflows.guidance)
             system += notes
+            var wait: [any Tool] = []
+            if let waits, let taskID { wait = [waits.tool(system: toolSystem, approver: approver, trace: trace, taskID: taskID, caller: caller)] }
             let split = ToolDeferral.split(RickTools.make(toolSystem, approver: approver, trace: trace, results: results, readOnly: readOnly, userWords: userWords, taskID: taskID, caller: caller)
-                                           + RickTools.cards(approver: approver, trace: trace, results: results, taskID: taskID, caller: caller),
+                                           + RickTools.cards(approver: approver, trace: trace, results: results, taskID: taskID, caller: caller) + wait,
                                            budgetTokens: window / 8)
             var tools: [any Tool] = split.direct
             if !available.isEmpty {

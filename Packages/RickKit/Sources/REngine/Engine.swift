@@ -72,6 +72,28 @@ extension WaitStore {
     }
 }
 
+extension WaitStore {
+    /// A turn that ended with a wait pending is not finished: the task shows as waiting and continues when the wait ends.
+    /// The Notch's chat turns end here too, so a wait set in either place is kept the same way.
+    public func park(_ id: TaskID, recorder: TurnRecorder, text: String, store: TaskStore) async -> Bool {
+        guard let pending = try? await pending(of: id), !pending.isEmpty else { return false }
+        let progress = "Waiting for " + pending.map(\.summary).joined(separator: ", and ")
+        await recorder.record(.textSnapshot(text: text))
+        await recorder.record(.notice(text: progress))
+        do {
+            _ = try await store.update(id) { record in
+                guard record.status == .running else { return [] }
+                record.status = .waiting; record.pendingTool = nil; record.progress = progress; record.report = String(text.prefix(4000)); record.updatedAt = .now
+                return [.turnEnded(status: .waiting, outcome: nil), .taskStatus(status: .waiting, reason: "wait")]
+            }
+            return true
+        } catch {
+            RickLog.error("Could not park task \(id) on its wait: \(error.localizedDescription)")
+            return false
+        }
+    }
+}
+
 /// Runs tasks without a window: the headless runner behind the Notch, the CLI and later the phone. It owns no state beyond the live runs;
 /// tasks, events and approvals live in the store and the approver, so any surface sees the same thing.
 public actor Engine: EngineBackend {
@@ -421,30 +443,11 @@ public actor Engine: EngineBackend {
         await prepared?.cleanup()
         guard !shuttingDown else { return }
         let stopped = Task.isCancelled
-        if !stopped, failure == nil, await park(job.taskID, recorder: recorder, text: chat?.latestText ?? "") { return }
+        if !stopped, failure == nil, let waits = host.waits, await waits.park(job.taskID, recorder: recorder, text: chat?.latestText ?? "", store: host.store) { return }
         _ = try? await host.waits?.cancelAll(of: job.taskID, reason: "The task ended.", now: host.now())
         if stopped, let chat { for event in [RickEvent.textSnapshot(text: chat.latestText), .thinkingSnapshot(text: chat.latestThinking)] { await recorder.record(event) } }
         if !stopped, failure == nil, chat?.latestText.isEmpty ?? true { failure = "The model returned no answer. Try again." }
         await recorder.finish(stopped ? .stopped : failure.map(unavailable ? ReplyEnd.unavailable : ReplyEnd.failed) ?? (cutOff ? .cutOff : .complete))
-    }
-
-    /// A turn that ended with a wait pending is not finished: the task shows as waiting and continues when the wait ends.
-    private func park(_ id: TaskID, recorder: TurnRecorder, text: String) async -> Bool {
-        guard let pending = try? await host.waits?.pending(of: id), !pending.isEmpty else { return false }
-        let progress = "Waiting for " + pending.map(\.summary).joined(separator: ", and ")
-        await recorder.record(.textSnapshot(text: text))
-        await recorder.record(.notice(text: progress))
-        do {
-            _ = try await host.store.update(id) { record in
-                guard record.status == .running else { return [] }
-                record.status = .waiting; record.pendingTool = nil; record.progress = progress; record.report = String(text.prefix(4000)); record.updatedAt = .now
-                return [.turnEnded(status: .waiting, outcome: nil), .taskStatus(status: .waiting, reason: "wait")]
-            }
-            return true
-        } catch {
-            RickLog.error("Could not park task \(id) on its wait: \(error.localizedDescription)")
-            return false
-        }
     }
 
     private func launchTool(_ name: String, _ json: String, surface: String) async throws -> Payload {

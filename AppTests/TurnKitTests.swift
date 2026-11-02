@@ -71,4 +71,18 @@ final class TurnKitTests: XCTestCase {
         XCTAssertGreaterThan(large, tight)
         XCTAssertLessThan(tight, 1_500)
     }
+
+    func testWaitUntilIsSizedLikeAnyToolAndOnlyOfferedToATaskThatCanWait() async throws {
+        let (core, root) = try makeCore()
+        defer { try? FileManager.default.removeItem(at: root) }
+        func kit(window: Int, taskID: TaskID?) async -> TurnKit {
+            let local = DeferredBackend(contextSize: window) { LocalBackend.apple }
+            return await core.turnKit(local: local, localSeesImages: false, model: ModelArgument("local"), messages: [.user("hi")], turnContext: "", userWords: "hi", taskID: taskID, caller: "chat", waits: core.waitStore, stop: {})
+        }
+        let large = await kit(window: 200_000, taskID: "t_wait"), small = await kit(window: 2_048, taskID: "t_wait"), none = await kit(window: 200_000, taskID: nil)
+        XCTAssertTrue(large.tools.map(\.name).contains("wait_until"))
+        XCTAssertFalse(small.tools.map(\.name).contains("wait_until"), "a small window defers it")
+        XCTAssertTrue(small.request.system.contains("wait_until"), "and still names it for find_tools")
+        XCTAssertFalse(none.tools.map(\.name).contains("wait_until"), "a turn with no task has nothing to park")
+    }
 }

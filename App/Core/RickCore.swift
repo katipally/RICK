@@ -21,6 +21,7 @@ final class RickCore {
     let mcp = MCPRegistry()
     let taskJournal: AgentTaskJournal
     let taskStore: TaskStore
+    let waitStore: WaitStore
     let audit: AuditStore
     private(set) var skillCatalog: [RickSkill] = []
     private(set) var mcpStatus: [String: String] = [:]
@@ -59,6 +60,7 @@ final class RickCore {
         self.home = home
         let tasks = TaskStore(database: database)
         taskStore = tasks
+        waitStore = WaitStore(database: database)
         taskJournal = AgentTaskJournal(store: tasks)
         audit = AuditStore(database: database)
         let settings = ConfigFile(url: home.settings, fallback: RickSettings(), decode: RickSettings.decode, encode: { try $0.encoded() })

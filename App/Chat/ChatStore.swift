@@ -2,6 +2,7 @@ import AppKit
 import FoundationModels
 import Observation
 import RChat
+import REngine
 import RHome
 import RModels
 import RStore
@@ -277,7 +278,7 @@ final class ChatStore {
                 let turnContext = [RickTools.nowLine(now: .now, calendar: core.toolSystem.calendar), ScreenContextMonitor.shared.targetHint]
                     .filter { !$0.isEmpty }.joined(separator: "\n")
                 let kit = await core.turnKit(local: local.backend, localSeesImages: local.seesImages, messages: transcript, turnContext: turnContext, userWords: userWords, taskID: recorder?.taskID,
-                                             caller: "chat", readOnly: readOnlyDesktop, plan: plan, skillNote: skillNote, notes: notes, stop: { [weak self] in self?.interrupt() })
+                                             caller: "chat", readOnly: readOnlyDesktop, waits: core.waitStore, plan: plan, skillNote: skillNote, notes: notes, stop: { [weak self] in self?.interrupt() })
                 var request = kit.request
                 let trace = kit.trace, turn = kit.computer
                 computer = turn
@@ -364,7 +365,15 @@ final class ChatStore {
             settledFailed = failure != nil
             let end: ReplyEnd = stopped ? .stopped : failure.map(ReplyEnd.failed) ?? (cutOff ? .cutOff : .complete)
             reply.finish(end)
-            await recorder?.finish(end)
+            if let recorder {
+                // A turn that set a wait leaves its task waiting: the engine checks it in code and continues the task when it ends.
+                var parked = false
+                if end == .complete { parked = await core.waitStore.park(recorder.taskID, recorder: recorder, text: reply.text, store: core.taskStore) }
+                if !parked {
+                    _ = try? await core.waitStore.cancelAll(of: recorder.taskID, reason: "The task ended.")
+                    await recorder.finish(end)
+                }
+            }
             publish(reply, to: live)
             let status = MessageRecord.Status(reply.end)
             let blocks = reply.blocks
