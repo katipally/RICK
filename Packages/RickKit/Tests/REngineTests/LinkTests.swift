@@ -262,14 +262,42 @@ private actor Recorder: EngineBackend {
 private final class FakeScreen: ScreenSource, @unchecked Sendable {
     private let lock = NSLock()
     private var emit: (@Sendable (ScreenFrame) -> Void)?
-    private(set) var starts = 0, stops = 0
-    let allowed: Bool
+    private var died: (@Sendable () -> Void)?
+    private var starts = 0, stops = 0, allowed: Bool
     init(allowed: Bool) { self.allowed = allowed }
-    func access() -> Bool { allowed }
-    func start(_ onFrame: @escaping @Sendable (ScreenFrame) -> Void) async throws { lock.withLock { starts += 1; emit = onFrame } }
-    func stop() async { lock.withLock { stops += 1; emit = nil } }
+    func access() -> Bool { lock.withLock { allowed } }
+    func start(_ onFrame: @escaping @Sendable (ScreenFrame) -> Void, onEnd: @escaping @Sendable () -> Void) async throws { lock.withLock { starts += 1; emit = onFrame; died = onEnd } }
+    func stop() async { lock.withLock { stops += 1; emit = nil; died = nil } }
     func push() { lock.withLock { emit }?(ScreenFrame(jpeg: Data([1, 2, 3]), width: 4, height: 3)) }
+    func revokePermission() { lock.withLock { allowed = false } }
+    func die() { lock.withLock { died }?() }
     var counts: (starts: Int, stops: Int) { lock.withLock { (starts, stops) } }
+}
+
+private final class FakeClock: @unchecked Sendable {
+    private let lock = NSLock()
+    private var date = Date(timeIntervalSince1970: 1_000_000)
+    var now: Date { lock.withLock { date } }
+    func advance(_ seconds: Double) { lock.withLock { date += seconds } }
+}
+
+/// A phone watching a fake screen on a clock the test moves, with the host's own timer out of the way: `tick` runs only when the test says.
+@MainActor private struct WatchRig {
+    let rig: Rig, host: LinkHost, screen: FakeScreen, clock = FakeClock(), client: LinkClient
+
+    init() async throws {
+        rig = try Rig()
+        screen = FakeScreen(allowed: true)
+        let clock = clock
+        host = LinkHost(home: rig.home, backend: rig.engine, secrets: MemorySecrets(), macName: "Test Mac", advertise: false, screen: screen, now: { clock.now })
+        let port = try await host.start()
+        guard case .text(let text) = try await host.perform(.start) else { throw EngineError(.internalError, "no code") }
+        let code = try PairingPayload(text: text), phone = Phone()
+        client = try await LinkClient.connect(to: Endpoint(host: "127.0.0.1", port: port, kind: .lan), device: phone.identity, deviceID: phone.id, name: "P", macPublicKey: code.macPublicKey, pairingSecret: code.secret)
+    }
+
+    func tick(after seconds: Double = 0) { clock.advance(seconds); host.server?.queue.sync { host.server?.tick() } }
+    func stop() async { client.close(); host.stop(); await rig.stop() }
 }
 
 @Test @MainActor func theScreenIsOffUntilAPhoneAsksSendsFramesWhileOnAndStopsWhenThePhoneLeaves() async throws {
@@ -325,4 +353,69 @@ private final class FakeScreen: ScreenSource, @unchecked Sendable {
     let again = try await reopened.run(key: phone.id.uuidString + ":k1", goal: "once", origin: "x", lookup: { _ in nil }, start: { throw EngineError(.internalError, "started again") })
     #expect(again.id == a.id)
     await link.stop()
+}
+
+@Test @MainActor func aWatchStopsByItselfAfterTheLimitAndOnlyAnExplicitAskStartsItAgain() async throws {
+    let watch = try await WatchRig()
+    #expect(try await watch.client.request(.screen(true)) == .screen(.on))
+    watch.tick(after: LinkServer.watchLimit - 1)
+    #expect(watch.screen.counts == (1, 0), "still inside the limit")
+    watch.tick(after: 2)
+    var ends = watch.client.ends.makeAsyncIterator()
+    #expect(await ends.next() == .timedOut)
+    #expect(await waitUntil { watch.screen.counts.stops == 1 })
+    watch.tick(after: LinkServer.watchLimit)
+    #expect(watch.screen.counts == (1, 1), "nothing starts it again by itself")
+    #expect(try await watch.client.request(.screen(true)) == .screen(.on))
+    #expect(watch.screen.counts == (2, 1))
+    await watch.stop()
+}
+
+@Test @MainActor func askingAgainWhileWatchingRenewsTheLimit() async throws {
+    let watch = try await WatchRig()
+    #expect(try await watch.client.request(.screen(true)) == .screen(.on))
+    watch.tick(after: LinkServer.watchLimit - 60)
+    #expect(try await watch.client.request(.screen(true)) == .screen(.on))
+    watch.tick(after: LinkServer.watchLimit - 60)
+    #expect(watch.screen.counts == (1, 0), "a full limit has not passed since the renewal")
+    watch.tick(after: 120)
+    #expect(await waitUntil { watch.screen.counts.stops == 1 })
+    await watch.stop()
+}
+
+@Test @MainActor func lostScreenRecordingPermissionEndsTheWatchAndTheCaptureWithoutAsking() async throws {
+    let watch = try await WatchRig()
+    #expect(try await watch.client.request(.screen(true)) == .screen(.on))
+    watch.tick()
+    #expect(watch.screen.counts == (1, 0), "permission still held")
+    watch.screen.revokePermission()
+    watch.tick()
+    var ends = watch.client.ends.makeAsyncIterator()
+    #expect(await ends.next() == .needsPermission)
+    #expect(await waitUntil { watch.screen.counts.stops == 1 })
+    await watch.stop()
+}
+
+@Test @MainActor func aCaptureThatDiesOnItsOwnIsStoppedAndTheWatchingPhoneToldSo() async throws {
+    let watch = try await WatchRig()
+    #expect(try await watch.client.request(.screen(true)) == .screen(.on))
+    watch.screen.die()
+    var ends = watch.client.ends.makeAsyncIterator()
+    #expect(await ends.next() == .unavailable)
+    #expect(await waitUntil { watch.screen.counts.stops == 1 })
+    await watch.stop()
+}
+
+@Test @MainActor func everyOtherWayAWatchEndsStopsTheCaptureToo() async throws {
+    let asked = try await WatchRig()
+    #expect(try await asked.client.request(.screen(true)) == .screen(.on))
+    #expect(try await asked.client.request(.screen(false)) == .screen(.off))
+    #expect(await waitUntil { asked.screen.counts.stops == 1 })
+    await asked.stop()
+
+    let revoked = try await WatchRig()
+    #expect(try await revoked.client.request(.screen(true)) == .screen(.on))
+    revoked.host.server?.store.devices.forEach { revoked.host.server?.revoke($0.id) }
+    #expect(await waitUntil { revoked.screen.counts.stops == 1 })
+    await revoked.stop()
 }

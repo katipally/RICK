@@ -8,7 +8,7 @@ import RLink
 /// The phone link as Rick.app runs it: the listener, the paired phones, and the alerts. It speaks to the engine only through `EngineBackend`, the same door the
 /// Unix socket uses, so a phone sees the same tasks, events and approvals as the Notch and the CLI.
 public final class LinkHost: Sendable {
-    private let server: LinkServer?
+    let server: LinkServer?
     private let store: LinkStore
     private let pusher: LinkPusher
     private let secrets: any LinkSecrets
@@ -16,10 +16,10 @@ public final class LinkHost: Sendable {
     private let following = OSAllocatedUnfairLock<Task<Void, Never>?>(initialState: nil)
 
     /// `advertise` off keeps the listener off Bonjour, for tests. Without a keychain the link stays off and `doctor` says why.
-    public init(home: RickHome, backend: any EngineBackend, secrets: any LinkSecrets = KeychainSecrets(), macName: String = Host.current().localizedName ?? "Mac", advertise: Bool = true, mentions: @escaping @Sendable (String) async -> [LinkMention] = { _ in [] }, screen: (any ScreenSource)? = nil) {
+    public init(home: RickHome, backend: any EngineBackend, secrets: any LinkSecrets = KeychainSecrets(), macName: String = Host.current().localizedName ?? "Mac", advertise: Bool = true, mentions: @escaping @Sendable (String) async -> [LinkMention] = { _ in [] }, screen: (any ScreenSource)? = nil, now: @escaping @Sendable () -> Date = Date.init) {
         let store = LinkStore(directory: home.root.appendingPathComponent("link", isDirectory: true))
         self.store = store; self.secrets = secrets; self.backend = backend
-        server = secrets.macIdentity().map { LinkServer(backend: backend, store: store, identity: $0, macName: macName, advertise: advertise, mentions: mentions, screen: screen) }
+        server = secrets.macIdentity().map { LinkServer(backend: backend, store: store, identity: $0, macName: macName, advertise: advertise, mentions: mentions, screen: screen, now: now) }
         pusher = LinkPusher(store: store, secrets: secrets)
     }
 

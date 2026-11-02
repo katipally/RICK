@@ -30,7 +30,6 @@ final class PhoneModel {
     /// The newest still of the Mac's screen while watching. Off whenever the link drops or the person stops.
     private(set) var screenFrame: Data?
     private(set) var screen = ScreenState.off
-    private var watcher: Task<Void, Never>?
     /// What the Lock Screen shows: the tasks Rick is running and the approval that runs out first. Nil when there is nothing to show.
     var activity: RunActivity? { RunActivity(goals: feed.turns.filter { $0.isLive }.map(\.goal), asks: feed.pendingApprovals) }
     /// A short message for the person, shown once: a stale answer, a refused command.
@@ -76,6 +75,7 @@ final class PhoneModel {
                 let dialed = try await dialer.dial(mac, identity: identity, secret: nil)
                 backoff.reset()
                 client = dialed.link
+                followScreen(dialed.link)
                 remember(dialed.endpoint)
                 link = .online(ConnectionMode.select(direct: dialed.endpoint.kind))
                 try await serve(dialed.link)
@@ -263,18 +263,21 @@ final class PhoneModel {
 
     /// Screen sharing is off until this asks, and the Mac says whether it may.
     func watchScreen(_ on: Bool) async {
-        guard let client else { screen = .unavailable; return }
+        guard client != nil else { screen = .unavailable; return }
         guard on else { endWatching(); _ = try? await call(.screen(false)); return }
         do {
             guard case .screen(let state) = try await call(.screen(true)) else { return }
             screen = state
-            guard state == .on else { return }
-            watcher = Task { for await frame in client.frames { screenFrame = frame.jpeg } }
         } catch { screen = .unavailable; notice = Self.describe(error) }
     }
 
+    /// Readers for one connection, never cancelled: cancelling one ends its stream for good, and the person may watch again on the same connection. They end when it closes.
+    private func followScreen(_ link: any MacLink) {
+        Task { for await frame in link.frames where screen == .on { screenFrame = frame.jpeg } }
+        Task { for await why in link.ends where screen == .on { screen = why; screenFrame = nil } }
+    }
+
     private func endWatching() {
-        watcher?.cancel(); watcher = nil
         screen = .off; screenFrame = nil
     }
 

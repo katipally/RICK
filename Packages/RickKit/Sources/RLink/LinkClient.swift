@@ -45,6 +45,7 @@ public final class LinkClient: Sendable {
         var streams: [Int: AsyncThrowingStream<EventEnvelope, Error>.Continuation] = [:]
         var greeting: CheckedContinuation<(UUID, String), Error>?
         var frames: AsyncStream<ScreenFrame>.Continuation?
+        var ends: AsyncStream<ScreenState>.Continuation?
     }
     private let connection: NWConnection
     private let state: OSAllocatedUnfairLock<State>
@@ -52,6 +53,8 @@ public final class LinkClient: Sendable {
     public let macName: String
     /// The newest screen frame, when the phone asked for them. Only the latest is kept, so a slow phone never queues stale ones.
     public let frames: AsyncStream<ScreenFrame>
+    /// Why the Mac stopped the screen by itself, when it did.
+    public let ends: AsyncStream<ScreenState>
 
     /// Connects, authenticates and greets. `pairingSecret` set means a first meeting with a code from `rick pair`; nil means this phone is already paired with `macPublicKey`.
     public static func connect(to endpoint: Endpoint, device: Identity, deviceID: UUID, name: String, macPublicKey: Data, pairingSecret: Data? = nil, timeout: Duration = .seconds(8)) async throws -> LinkClient {
@@ -81,8 +84,9 @@ public final class LinkClient: Sendable {
             }
         }
         let (frames, feed) = AsyncStream.makeStream(of: ScreenFrame.self, bufferingPolicy: .bufferingNewest(1))
-        state.withLock { $0.frames = feed }
-        let client = LinkClient(connection: connection, state: state, macID: macID, macName: macName, frames: frames)
+        let (ends, endFeed) = AsyncStream.makeStream(of: ScreenState.self)
+        state.withLock { $0.frames = feed; $0.ends = endFeed }
+        let client = LinkClient(connection: connection, state: state, macID: macID, macName: macName, frames: frames, ends: ends)
         client.watchSilence()
         return client
     }
@@ -95,8 +99,8 @@ public final class LinkClient: Sendable {
         return NWParameters(tls: nil, tcp: tcp)
     }
 
-    private init(connection: NWConnection, state: OSAllocatedUnfairLock<State>, macID: UUID, macName: String, frames: AsyncStream<ScreenFrame>) {
-        self.connection = connection; self.state = state; self.macID = macID; self.macName = macName; self.frames = frames
+    private init(connection: NWConnection, state: OSAllocatedUnfairLock<State>, macID: UUID, macName: String, frames: AsyncStream<ScreenFrame>, ends: AsyncStream<ScreenState>) {
+        self.connection = connection; self.state = state; self.macID = macID; self.macName = macName; self.frames = frames; self.ends = ends
     }
 
     public func close() { Self.fail(state, connection, LinkClientError.disconnected) }
@@ -216,6 +220,7 @@ public final class LinkClient: Sendable {
                 connection.send(content: Framing.encode(sealed), completion: .contentProcessed { _ in })
             }
         case .frame(let frame): state.withLock { _ = $0.frames?.yield(frame) }
+        case .screenEnded(let why): state.withLock { _ = $0.ends?.yield(why) }
         case .helloAck, .pong: break
         }
     }
@@ -224,6 +229,7 @@ public final class LinkClient: Sendable {
         let (calls, streams, greeting) = state.withLock { s -> ([CheckedContinuation<LinkReply, Error>], [AsyncThrowingStream<EventEnvelope, Error>.Continuation], CheckedContinuation<(UUID, String), Error>?) in
             s.over = true
             s.frames?.finish(); s.frames = nil
+            s.ends?.finish(); s.ends = nil
             defer { s.calls = [:]; s.streams = [:]; s.greeting = nil }
             return (Array(s.calls.values), Array(s.streams.values), s.greeting)
         }

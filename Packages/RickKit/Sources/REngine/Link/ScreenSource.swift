@@ -4,6 +4,7 @@ import RLink
 public protocol ScreenSource: Sendable {
     /// Whether macOS already lets Rick record the screen. Asking never prompts: the grant is made on the Mac.
     func access() -> Bool
-    func start(_ onFrame: @escaping @Sendable (ScreenFrame) -> Void) async throws
+    /// `onEnd` is called when the capture dies on its own, not when `stop` ends it. Either way the red badge on the Mac has to be gone once `stop` has returned.
+    func start(_ onFrame: @escaping @Sendable (ScreenFrame) -> Void, onEnd: @escaping @Sendable () -> Void) async throws
     func stop() async
 }

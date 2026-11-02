@@ -18,7 +18,8 @@ public enum LinkCommand: Codable, Sendable, Equatable {
     /// Asks without changing: answers `.stayAwake`.
     case stayAwakeStatus
     case registerPush(PushRegistration)
-    /// Starts or stops the Mac's screen frames to this phone. Off until a phone asks, and it stops when the phone does, when its link closes, or when macOS refuses.
+    /// Starts or stops the Mac's screen frames to this phone. Off until a phone asks, and it stops when the phone does, when its link closes, when macOS refuses or takes the permission back,
+    /// or when the time limit passes. Asking again while it runs renews the limit, so the phone does that only on the person's tap.
     case screen(Bool)
     /// The rows of the phone's `@` list for what the person typed after it.
     case mentions(query: String)
@@ -58,6 +59,8 @@ public enum ScreenState: String, Codable, Sendable {
     /// Rick has no Screen Recording permission, so nothing was captured. It is granted on the Mac, never asked for from the phone.
     case needsPermission
     case unavailable
+    /// The Mac stopped the screen on its own after the time limit; the phone has to ask again.
+    case timedOut
 }
 
 /// One still of the Mac's screen, as JPEG.
@@ -90,6 +93,8 @@ public enum ServerMessage: Codable, Sendable, Equatable {
     case end(id: Int, reason: StreamEnd)
     /// Not tied to a request: sent only to a phone that turned the screen on, and dropped when the link is busy.
     case frame(ScreenFrame)
+    /// Sent once to a phone whose screen the Mac stopped, with why: `needsPermission`, `unavailable` or `timedOut`.
+    case screenEnded(ScreenState)
     case ping(UInt64)
     case pong(UInt64)
 }

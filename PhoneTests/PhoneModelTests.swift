@@ -202,6 +202,28 @@ import Testing
     #expect(model.screen == .off && model.screenFrame == nil)
 }
 
+@Test @MainActor func aScreenTheMacStoppedSaysWhyDropsTheFrameAndOnlyAnAskStartsItAgain() async {
+    let link = FakeLink()
+    let model = pairedModel(FakeDialer([.success(link)]))
+    model.start()
+    #expect(await waitUntil { if case .online = model.link { true } else { false } })
+    await model.watchScreen(true)
+    link.show(ScreenFrame(jpeg: Data([9]), width: 1, height: 1))
+    #expect(await waitUntil { model.screenFrame == Data([9]) })
+    link.end(.timedOut)
+    #expect(await waitUntil { model.screen == .timedOut && model.screenFrame == nil })
+    link.show(ScreenFrame(jpeg: Data([8]), width: 1, height: 1))
+    await Task.yield()
+    #expect(model.screenFrame == nil, "a late picture does not bring the view back")
+    await model.watchScreen(true)
+    #expect(model.screen == .on)
+    link.show(ScreenFrame(jpeg: Data([7]), width: 1, height: 1))
+    #expect(await waitUntil { model.screenFrame == Data([7]) })
+    link.end(.needsPermission)
+    #expect(await waitUntil { model.screen == .needsPermission && model.screenFrame == nil })
+    model.stop()
+}
+
 @Test @MainActor func aMacThatMayNotRecordLeavesTheScreenOffWithoutAFrame() async {
     let link = FakeLink()
     link.screenState = .needsPermission

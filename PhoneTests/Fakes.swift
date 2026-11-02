@@ -15,9 +15,11 @@ final class MemoryStore: SecretStore, @unchecked Sendable {
 final class FakeLink: MacLink, @unchecked Sendable {
     let macName = "Studio"
     let frames: AsyncStream<ScreenFrame>
-    private let feed: AsyncStream<ScreenFrame>.Continuation
-    init() { (frames, feed) = AsyncStream.makeStream() }
+    let ends: AsyncStream<ScreenState>
+    private let feed: AsyncStream<ScreenFrame>.Continuation, endFeed: AsyncStream<ScreenState>.Continuation
+    init() { (frames, feed) = AsyncStream.makeStream(); (ends, endFeed) = AsyncStream.makeStream() }
     func show(_ frame: ScreenFrame) { feed.yield(frame) }
+    func end(_ why: ScreenState) { endFeed.yield(why) }
     var screenState = ScreenState.on
     private let lock = NSLock()
     private var streams: [AsyncThrowingStream<EventEnvelope, Error>.Continuation] = []

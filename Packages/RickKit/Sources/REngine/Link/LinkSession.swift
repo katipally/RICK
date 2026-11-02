@@ -18,8 +18,9 @@ final class LinkSession: @unchecked Sendable {
     /// The code a first-meeting phone proved it holds, so `completePairing` spends that one.
     private var secret: Data?
     private var ready = false, closed = false, rejected = false
-    /// Set on the server's queue: this phone turned the screen on.
-    var watching = false
+    /// Set on the server's queue: when this phone's screen view runs out unless it asks again. Nil while it is not watching.
+    var watchEnds: Date?
+    var watching: Bool { watchEnds != nil }
     private var pending = 0, inFlight = 0
     private var lastHeard = Date()
     private var streams: [Int: Task<Void, Never>] = [:]
@@ -172,6 +173,11 @@ final class LinkSession: @unchecked Sendable {
     func show(_ frame: ScreenFrame) {
         guard watching, isReady, pending <= 1 else { return }
         send(.frame(frame))
+    }
+
+    func endScreen(_ why: ScreenState) {
+        watchEnds = nil
+        send(.screenEnded(why))
     }
 
     private func finish(_ id: Int, _ reason: StreamEnd) {

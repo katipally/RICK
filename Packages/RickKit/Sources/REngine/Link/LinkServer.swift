@@ -14,6 +14,8 @@ public final class LinkServer: @unchecked Sendable {
     static let maxLinks = 16, maxUnauthenticated = 8, handshakeSeconds = 10.0, silenceSeconds = 45.0, maxPending = 256
     /// A phone that asks to stay awake gets this much; it asks again to extend.
     static let phoneStayAwake = 8 * 3600
+    /// A phone watches this long, then the Mac stops the capture unless the phone asked again. Screen Recording is checked on every `tick`.
+    static let watchLimit = 10.0 * 60
     static let service = "_rick._tcp"
 
     let backend: any EngineBackend
@@ -22,6 +24,7 @@ public final class LinkServer: @unchecked Sendable {
     let macName: String
     let mentions: @Sendable (String) async -> [LinkMention]
     let screen: (any ScreenSource)?
+    private let now: @Sendable () -> Date
     private let advertise: Bool
     let queue = DispatchQueue(label: "com.rick.link")
     // Confined to `queue`.
@@ -34,8 +37,8 @@ public final class LinkServer: @unchecked Sendable {
     private var capturing = false
     private var starting: CheckedContinuation<UInt16, Error>?
 
-    init(backend: any EngineBackend, store: LinkStore, identity: Identity, macName: String, advertise: Bool, mentions: @escaping @Sendable (String) async -> [LinkMention], screen: (any ScreenSource)? = nil) {
-        self.backend = backend; self.store = store; self.identity = identity; self.macName = macName; self.advertise = advertise; self.mentions = mentions; self.screen = screen
+    init(backend: any EngineBackend, store: LinkStore, identity: Identity, macName: String, advertise: Bool, mentions: @escaping @Sendable (String) async -> [LinkMention], screen: (any ScreenSource)? = nil, now: @escaping @Sendable () -> Date = Date.init) {
+        self.backend = backend; self.store = store; self.identity = identity; self.macName = macName; self.advertise = advertise; self.mentions = mentions; self.screen = screen; self.now = now
     }
 
     public var status: Status { queue.sync { current } }
@@ -124,25 +127,33 @@ public final class LinkServer: @unchecked Sendable {
 
     func linkClosed(_ link: LinkSession) {
         links.removeValue(forKey: ObjectIdentifier(link))
-        link.watching = false
+        link.watchEnds = nil
         stopScreenIfUnwatched()
     }
 
     /// Turns one phone's screen view on or off. Capture runs while at least one phone watches, and never starts without the permission the Mac already holds.
+    /// On while it runs renews that phone's time limit.
     func watch(_ link: LinkSession, _ on: Bool) async -> ScreenState {
-        guard on else { queue.async { link.watching = false; self.stopScreenIfUnwatched() }; return .off }
+        guard on else { queue.async { link.watchEnds = nil; self.stopScreenIfUnwatched() }; return .off }
         guard let screen else { return .unavailable }
         guard screen.access() else { return .needsPermission }
-        let running: Bool = await withCheckedContinuation { done in queue.async { link.watching = true; let was = self.capturing; self.capturing = true; done.resume(returning: was) } }
+        let running: Bool = await withCheckedContinuation { done in queue.async { link.watchEnds = self.now().addingTimeInterval(Self.watchLimit); let was = self.capturing; self.capturing = true; done.resume(returning: was) } }
         if running { return .on }
         do {
-            try await screen.start { [weak self] frame in self?.queue.async { self?.links.values.forEach { $0.show(frame) } } }
+            try await screen.start({ [weak self] frame in self?.queue.async { self?.links.values.forEach { $0.show(frame) } } },
+                                   onEnd: { [weak self] in self?.queue.async { self?.endScreens(.unavailable) } })
             queue.async { self.stopScreenIfUnwatched() }
             return .on
         } catch {
-            queue.async { link.watching = false; self.capturing = false }
+            queue.async { link.watchEnds = nil; self.capturing = false }
             return .unavailable
         }
+    }
+
+    /// Tells every watching phone `match` picks why its screen stopped, then stops the capture if nobody is left.
+    private func endScreens(_ why: ScreenState, where match: (LinkSession) -> Bool = { _ in true }) {
+        links.values.filter { $0.watching && match($0) }.forEach { $0.endScreen(why) }
+        stopScreenIfUnwatched()
     }
 
     private func stopScreenIfUnwatched() {
@@ -160,9 +171,13 @@ public final class LinkServer: @unchecked Sendable {
         link.start()
     }
 
-    private func tick() {
+    func tick() {
         ticks += 1
         links.values.forEach { $0.beat(ticks) }
+        guard capturing else { return }
+        if screen?.access() == false { return endScreens(.needsPermission) }
+        let at = now()
+        endScreens(.timedOut) { ($0.watchEnds ?? .distantFuture) <= at }
     }
 }
 

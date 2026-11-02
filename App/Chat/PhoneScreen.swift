@@ -7,8 +7,8 @@ import ScreenCaptureKit
 import SwiftUI
 
 /// The main display as small JPEG stills for a phone that turned the screen on. It starts only on that request, and `access` never prompts: Screen Recording is granted in System Settings.
-final class PhoneScreen: NSObject, ScreenSource, SCStreamOutput, @unchecked Sendable {
-    private struct Running { var stream: SCStream?; var emit: (@Sendable (ScreenFrame) -> Void)? }
+final class PhoneScreen: NSObject, ScreenSource, SCStreamOutput, SCStreamDelegate, @unchecked Sendable {
+    private struct Running { var stream: SCStream?; var emit: (@Sendable (ScreenFrame) -> Void)?; var end: (@Sendable () -> Void)? }
     private let running = NSLock()
     private var state = Running()
     private let context = CIContext()
@@ -17,17 +17,19 @@ final class PhoneScreen: NSObject, ScreenSource, SCStreamOutput, @unchecked Send
 
     func access() -> Bool { CGPreflightScreenCaptureAccess() }
 
-    func start(_ onFrame: @escaping @Sendable (ScreenFrame) -> Void) async throws {
+    func start(_ onFrame: @escaping @Sendable (ScreenFrame) -> Void, onEnd: @escaping @Sendable () -> Void) async throws {
         guard let display = try await SCShareableContent.current.displays.first else { throw EngineError(.unavailable, "This Mac has no display to share.") }
         let scale = min(1, Self.longEdge / Double(max(display.width, display.height)))
         let configuration = SCStreamConfiguration()
         configuration.width = max(1, Int(Double(display.width) * scale))
         configuration.height = max(1, Int(Double(display.height) * scale))
         configuration.minimumFrameInterval = Self.interval
-        let stream = SCStream(filter: SCContentFilter(display: display, excludingWindows: []), configuration: configuration, delegate: nil)
+        let stream = SCStream(filter: SCContentFilter(display: display, excludingWindows: []), configuration: configuration, delegate: self)
         try stream.addStreamOutput(self, type: .screen, sampleHandlerQueue: .global(qos: .utility))
-        running.withLock { state = Running(stream: stream, emit: onFrame) }
+        running.withLock { state = Running(stream: stream, emit: onFrame, end: onEnd) }
         try await stream.startCapture()
+        // `stop` ran while the capture was starting: it found nothing to stop, so this one must not outlive it or show the badge.
+        guard running.withLock({ state.stream === stream }) else { try? await stream.stopCapture(); return }
         await MainActor.run { ScreenSharingBadge.shared.show() }
     }
 
@@ -35,6 +37,11 @@ final class PhoneScreen: NSObject, ScreenSource, SCStreamOutput, @unchecked Send
         let stream = running.withLock { () -> SCStream? in defer { state = Running() }; return state.stream }
         try? await stream?.stopCapture()
         await MainActor.run { ScreenSharingBadge.shared.hide() }
+    }
+
+    func stream(_ stream: SCStream, didStopWithError error: any Error) {
+        guard let end = running.withLock({ state.stream === stream ? state.end : nil }) else { return }
+        end()
     }
 
     func stream(_ stream: SCStream, didOutputSampleBuffer buffer: CMSampleBuffer, of type: SCStreamOutputType) {

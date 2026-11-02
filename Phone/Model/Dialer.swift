@@ -8,6 +8,7 @@ import UIKit
 protocol MacLink: Sendable {
     var macName: String { get }
     var frames: AsyncStream<ScreenFrame> { get }
+    var ends: AsyncStream<ScreenState> { get }
     func request(_ command: LinkCommand) async throws -> LinkReply
     func subscribe(task: TaskID?, since: UInt64) async throws -> LinkStream
     func close()
