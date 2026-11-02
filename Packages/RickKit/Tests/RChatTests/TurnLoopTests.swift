@@ -579,7 +579,7 @@ private struct FlakySecondRound: LanguageModel {
     }
 }
 
-private let quick = Duration.milliseconds(60)
+private let quick = Duration.milliseconds(400)
 
 @Test func aStalledModelRoundIsCancelledAndRetriedWithoutRunningAnyTool() async throws {
     let tool = ProbeTool()

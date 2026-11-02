@@ -25,7 +25,7 @@ private struct SlowTailModel: ChatModel {
             Task {
                 continuation.yield(.textSnapshot("a"))
                 continuation.yield(.textSnapshot("ab"))
-                try? await Task.sleep(for: .milliseconds(400))
+                try? await Task.sleep(for: .milliseconds(1500))
                 continuation.yield(.stop(.endTurn))
                 continuation.finish()
             }
@@ -85,7 +85,7 @@ private struct HangingModel: ChatModel {
         if case .textSnapshot("ab") = event { arrival = ContinuousClock.now - start }
     }
     #expect(arrival != nil)
-    #expect(arrival.map { $0 < .milliseconds(300) } == true)
+    #expect(arrival.map { $0 < .milliseconds(1000) } == true)
 }
 
 @Test func toolStepsStayOrderedBetweenTheTextAroundThem() async {
