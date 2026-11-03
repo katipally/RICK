@@ -73,6 +73,7 @@ targets:
       base:
         PRODUCT_NAME: Rick
         PRODUCT_BUNDLE_IDENTIFIER: com.rick.app
+        ASSETCATALOG_COMPILER_APPICON_NAME: AppIcon
         GENERATE_INFOPLIST_FILE: YES
         # This app declares no AppIntents; do not schedule an unused metadata extractor.
         LM_SKIP_METADATA_EXTRACTION: YES
