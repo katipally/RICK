@@ -49,7 +49,7 @@ private struct SuspendedComputerTool: Tool {
     let name = "computer"
     let description = "Fixture"
     let started: @MainActor @Sendable () -> Void
-    func call(arguments: ComputerArguments) async throws -> String {
+    func call(arguments: ComputerAction) async throws -> String {
         await started()
         try await Task.sleep(for: .seconds(60))
         return "No input"
@@ -60,7 +60,7 @@ private struct SuspendedComputerTool: Tool {
     let gate = ComputerOwnership()
     var entered = false
     let tool = TurnComputerTool(base: SuspendedComputerTool(started: { entered = true }), validate: {}, ownership: gate)
-    let task = Task { try await tool.call(arguments: ComputerArguments(operation: "inspect")) }
+    let task = Task { try await tool.call(arguments: ComputerAction(operation: "inspect")) }
     for _ in 0..<100 { if entered { break }; await Task.yield() }
     #expect(entered)
     #expect(throws: SoftFailure.self) { try gate.acquire(.worker) }
@@ -109,10 +109,10 @@ private struct SuspendedComputerTool: Tool {
     let budget = WorkerToolBudget()
     var entered = false
     let tool = WorkerTool(base: SuspendedComputerTool(started: { entered = true }), budget: budget)
-    let first = Task { try await tool.call(arguments: ComputerArguments(operation: "inspect")) }
+    let first = Task { try await tool.call(arguments: ComputerAction(operation: "inspect")) }
     for _ in 0..<100 { if entered { break }; await Task.yield() }
     #expect(entered)
-    do { _ = try await tool.call(arguments: ComputerArguments(operation: "apps")); Issue.record("Parallel worker tools must refuse before execution") }
+    do { _ = try await tool.call(arguments: ComputerAction(operation: "apps")); Issue.record("Parallel worker tools must refuse before execution") }
     catch { #expect(error.localizedDescription.contains("still running")) }
     #expect(budget.calls == 1)
     first.cancel(); _ = await first.result
@@ -138,4 +138,20 @@ private struct FailedOwnershipWorker: ChatModel {
     #expect(throws: SoftFailure.self) { try gate.acquire(.parent) }
     do { _ = try await worker.run("Retry"); Issue.record("A failed worker cannot be restarted in the same turn") }
     catch { #expect(error.localizedDescription.contains("session ended")) }
+}
+
+@Test @MainActor func sharedCallsOverlapButExcludeAndAreExcludedByAWorker() throws {
+    let gate = ComputerOwnership()
+    let first = try gate.enterShared(), second = try gate.enterShared()
+    #expect(throws: SoftFailure.self) { try gate.acquire(.worker) }
+    gate.leaveShared(first)
+    #expect(throws: SoftFailure.self) { try gate.acquire(.worker) }
+    gate.leaveShared(second)
+    let worker = try gate.acquire(.worker)
+    #expect(throws: SoftFailure.self) { try gate.enterShared() }
+    gate.release(worker)
+    let again = try gate.enterShared()
+    gate.finish()
+    #expect(throws: SoftFailure.self) { try gate.enterShared() }
+    gate.leaveShared(again)
 }

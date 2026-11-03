@@ -77,6 +77,6 @@ public struct ComputerPermissions: Sendable, Equatable {
 
     public static func requestScreenRecording() { _ = CGRequestScreenCaptureAccess() }
 
-    static let accessibilityMessage = "Accessibility access is off for Rick. Tell the user to turn Rick on in System Settings > Privacy & Security > Accessibility (Rick Settings > Permissions opens it), then retry."
-    static let screenRecordingMessage = "Screen Recording access is off for Rick. Tell the user to turn Rick on in System Settings > Privacy & Security > Screen & System Audio Recording (Rick Settings > Permissions opens it), restart Rick if macOS asks, then retry."
+    static let accessibilityMessage = "Accessibility access is off for Rick. Tell the user to turn Rick on in System Settings > Privacy & Security > Accessibility (Rick Settings > Privacy opens it), then retry."
+    static let screenRecordingMessage = "Screen Recording access is off for Rick. Tell the user to turn Rick on in System Settings > Privacy & Security > Screen & System Audio Recording (Rick Settings > Privacy opens it), restart Rick if macOS asks, then retry."
 }

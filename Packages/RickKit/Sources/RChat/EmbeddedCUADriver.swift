@@ -27,7 +27,7 @@ struct CUADriverPackage: Sendable {
 /// written; ctime cannot be set from userland, so any later write forces a fresh verified copy.
 final class VerifiedDriverCopies: Sendable {
     static let shared: VerifiedDriverCopies = {
-        atexit { VerifiedDriverCopies.shared.removeAll() }
+        atexit { EmbeddedCUADriver.endAll(); VerifiedDriverCopies.shared.removeAll() }
         return VerifiedDriverCopies()
     }()
 
@@ -72,7 +72,7 @@ final class VerifiedDriverCopies: Sendable {
 
     /// Removes the copies of crashed or killed Rick processes, which never reached `removeAll`. A folder is named for its owner's pid
     /// (`rick-cua-bin-PID-UUID`); one with no live owner, or in the older name without a pid, goes. O(entries in `directory`).
-    static func sweepStale(in directory: URL, alive: (Int32) -> Bool = { kill($0, 0) == 0 || errno == EPERM }) {
+    static func sweepStale(in directory: URL, alive: (Int32) -> Bool = processIsAlive) {
         let names = (try? FileManager.default.contentsOfDirectory(atPath: directory.path)) ?? []
         for name in names where name.hasPrefix(folderPrefix) {
             let url = directory.appendingPathComponent(name, isDirectory: true)
@@ -95,9 +95,48 @@ final class VerifiedDriverCopies: Sendable {
     }
 }
 
+func processIsAlive(_ pid: Int32) -> Bool { kill(pid, 0) == 0 || errno == EPERM }
+
 protocol CUACalling: Sendable {
     func call(_ name: String, _ arguments: [String: JSONValue]) async throws -> JSONValue
     func close() async
+}
+
+protocol CUAConnection: Sendable {
+    func callTool(name: String, arguments: JSONValue) async throws -> JSONValue
+    func close() async
+}
+extension MCPConnection: CUAConnection {}
+
+/// One connection per session label. The daemon keeps a session, and its agent cursor, with the connection that made it, so a label always
+/// goes back to the same connection. Calls on one label run in turn; calls on different labels run together. A failed connection is dropped
+/// and replaced on the next call; the daemon is not affected.
+actor ConnectionTable {
+    private let make: @Sendable () -> any CUAConnection
+    private var connections: [String: any CUAConnection] = [:]
+    private var busy: Set<String> = []
+    private var queue: [String: [CheckedContinuation<Void, Never>]] = [:]
+
+    init(make: @escaping @Sendable () -> any CUAConnection) { self.make = make }
+
+    func call(_ key: String, _ name: String, _ arguments: JSONValue) async throws -> JSONValue {
+        if !busy.insert(key).inserted { await withCheckedContinuation { queue[key, default: []].append($0) } }
+        defer { leave(key) }
+        try Task.checkCancellation()
+        let connection = connections[key] ?? make()
+        connections[key] = connection
+        do { return try await connection.callTool(name: name, arguments: arguments) }
+        catch { connections[key] = nil; await connection.close(); throw error }
+    }
+
+    private func leave(_ key: String) {
+        if queue[key]?.isEmpty == false { queue[key]?.removeFirst().resume() } else { busy.remove(key); queue[key] = nil }
+    }
+
+    func closeAll() async {
+        let open = connections.values; connections = [:]
+        for connection in open { await connection.close() }
+    }
 }
 
 /// The daemon is a direct child of Rick, preserving macOS responsibility attribution. No executable
@@ -105,17 +144,60 @@ protocol CUACalling: Sendable {
 actor EmbeddedCUADriver: CUACalling {
     private let package: CUADriverPackage
     private var daemon: Process?
-    private var connection: MCPConnection?
+    private var table: ConnectionTable?
     private var directory: URL?
-    private var starting = false
+    private var startTask: Task<Void, any Error>?
     private var closed = false
     private var ready = false
-    private var busy = false
 
     init(package: CUADriverPackage) { self.package = package }
 
+    private static let folderPrefix = "rick-cua-"
+    private static let temporary = URL(fileURLWithPath: "/private/tmp", isDirectory: true)
+    private static let swept: Void = sweepOrphans(in: temporary)
+    /// Daemons this process started, by pid, with their folders. A daemon outlives a Rick that exits without closing it.
+    private static let live = OSAllocatedUnfairLock(initialState: [pid_t: URL]())
+
+    /// The owner pid in a folder name `rick-cua-<pid>-<uuid>`. Other names, such as `rick-cua-bin-…` and the older `rick-cua-<uuid>`, have none.
+    static func owner(ofFolder name: String) -> Int32? {
+        guard name.hasPrefix(folderPrefix) else { return nil }
+        let rest = name.dropFirst(folderPrefix.count)
+        let digits = rest.prefix { $0.isASCII && $0.isNumber }
+        guard digits.count <= 7, rest.dropFirst(digits.count).first == "-", rest.dropFirst(digits.count + 1).count == 36 else { return nil }
+        return Int32(digits)
+    }
+
+    static func runsDriver(_ pid: Int32) -> Bool {
+        var path = [CChar](repeating: 0, count: 4 * Int(MAXPATHLEN))
+        return proc_pidpath(pid, &path, UInt32(path.count)) > 0 && URL(fileURLWithPath: String(cString: path)).lastPathComponent == "cua-driver"
+    }
+
+    /// Ends the daemon of every folder whose owner is gone, then removes the folder. The daemon is ended only if its pid still runs a
+    /// `cua-driver`, so a reused pid is safe. Folders of live owners and every other name are left alone. O(entries in `directory`).
+    static func sweepOrphans(in directory: URL, ownerAlive: (Int32) -> Bool = processIsAlive, isDriver: (Int32) -> Bool = runsDriver, terminate: (Int32) -> Void = { kill($0, SIGTERM) }) {
+        for name in (try? FileManager.default.contentsOfDirectory(atPath: directory.path)) ?? [] {
+            guard let owner = owner(ofFolder: name), !ownerAlive(owner) else { continue }
+            let folder = directory.appendingPathComponent(name, isDirectory: true)
+            guard let kind = try? folder.resourceValues(forKeys: [.isDirectoryKey, .isSymbolicLinkKey]), kind.isDirectory == true, kind.isSymbolicLink != true else { continue }
+            let text = (try? String(contentsOf: folder.appendingPathComponent("driver.pid"), encoding: .utf8)) ?? ""
+            if let pid = Int32(text.trimmingCharacters(in: .whitespacesAndNewlines)), pid > 1, pid != getpid(), isDriver(pid) { terminate(pid) }
+            try? FileManager.default.removeItem(at: folder)
+        }
+    }
+
+    /// Runs at process exit, where no actor is available: ends the daemons still running and removes their folders.
+    static func endAll() {
+        let running = live.withLock { defer { $0 = [:] }; return $0 }
+        for (pid, folder) in running {
+            kill(pid, SIGTERM)
+            for _ in 0..<10 where processIsAlive(pid) { usleep(20_000) }
+            if processIsAlive(pid) { kill(pid, SIGKILL) }
+            try? FileManager.default.removeItem(at: folder)
+        }
+    }
+
     static let allowed: Set<String> = ["health_report", "check_permissions", "list_windows", "get_window_state", "launch_app",
-        "click", "type_text", "press_key", "scroll", "drag", "move_cursor", "page",
+        "click", "type_text", "set_value", "press_key", "hotkey", "invoke_menu", "scroll", "drag", "move_cursor", "verify_state", "end_session", "page",
         "get_browser_state", "browser_prepare", "browser_click", "browser_navigate"]
 
     static func environment(bundleID: String, home: URL) -> [String: String] {
@@ -129,6 +211,7 @@ actor EmbeddedCUADriver: CUACalling {
          "DO_NOT_TRACK": "1", "CUA_TELEMETRY": "0"]
     }
 
+    /// Concurrent callers wait for the one launch in progress.
     private func start() async throws {
         try Task.checkCancellation()
         guard !closed else { throw SoftFailure("Background computer session ended. Start a new turn.") }
@@ -136,14 +219,20 @@ actor EmbeddedCUADriver: CUACalling {
             guard daemon?.isRunning == true else { await close(); throw SoftFailure("The computer driver exited. No action was retried.") }
             return
         }
-        guard !starting else { throw SoftFailure("The computer driver is still starting.") }
-        starting = true
-        defer { starting = false }
+        if let startTask { return try await startTask.value }
+        let task = Task { try await launch() }
+        startTask = task
+        defer { startTask = nil }
+        try await task.value
+    }
+
+    private func launch() async throws {
         do {
             let executable = try VerifiedDriverCopies.shared.executable(for: package)
             // Darwin sockaddr_un has a 104-byte sun_path. The per-user TMPDIR can already be
             // ~80 bytes long, so use a short, randomly named, owner-only directory instead.
-            let folder = URL(fileURLWithPath: "/private/tmp", isDirectory: true).appendingPathComponent("rick-cua-" + UUID().uuidString, isDirectory: true)
+            _ = Self.swept
+            let folder = Self.temporary.appendingPathComponent(Self.folderPrefix + "\(getpid())-" + UUID().uuidString, isDirectory: true)
             try FileManager.default.createDirectory(at: folder, withIntermediateDirectories: false, attributes: [.posixPermissions: 0o700])
             directory = folder
             let socket = folder.appendingPathComponent("driver.sock")
@@ -158,6 +247,7 @@ actor EmbeddedCUADriver: CUACalling {
             process.standardError = FileHandle.nullDevice
             try process.run()
             daemon = process
+            Self.live.withLock { $0[process.processIdentifier] = folder }
             RickLog.info("Computer driver launched as a direct child (pid \(process.processIdentifier)).")
             let deadline = ContinuousClock.now + .seconds(10)
             while !FileManager.default.fileExists(atPath: socket.path) {
@@ -165,16 +255,17 @@ actor EmbeddedCUADriver: CUACalling {
                 guard !closed, process.isRunning, .now < deadline else { throw SoftFailure("The embedded computer driver did not become ready.") }
                 try await Task.sleep(for: .milliseconds(30))
             }
-            var config = MCPServerConfig(name: "rick-computer-driver", transport: .stdio, command: executable.path,
+            var settings = MCPServerConfig(name: "rick-computer-driver", transport: .stdio, command: executable.path,
                 args: ["mcp", "--embedded", "--socket", socket.path])
-            config.protocolVersion = "2025-06-18"
-            let rpc = MCPConnection(config: config, timeout: .seconds(20), launchEnvironment: environment, responseLimit: 8_388_608)
-            connection = rpc
+            settings.protocolVersion = "2025-06-18"
+            let config = settings
+            let connections = ConnectionTable { MCPConnection(config: config, timeout: .seconds(20), launchEnvironment: environment, responseLimit: 8_388_608) }
+            table = connections
             RickLog.info("Computer driver socket is ready; checking host identity.")
-            let health = try await rpc.callTool(name: "health_report", arguments: .object(["include": .array([.string("bundle_identity")])]))
+            let health = try await connections.call("", "health_report", .object(["include": .array([.string("bundle_identity")])]))
             try Self.validateIdentity(health, bundleID: package.bundleID, hostPID: ProcessInfo.processInfo.processIdentifier)
             RickLog.info("Computer driver host identity verified.")
-            let permissions = try await rpc.callTool(name: "check_permissions", arguments: .object([:]))
+            let permissions = try await connections.call("", "check_permissions", .object([:]))
             guard permissions["isError"] != .bool(true), permissions["structuredContent"]?["source"]?["attribution"] == .string("host") else {
                 throw SoftFailure("The computer driver could not verify Rick as its permission owner.")
             }
@@ -196,20 +287,23 @@ actor EmbeddedCUADriver: CUACalling {
 
     func call(_ name: String, _ arguments: [String: JSONValue]) async throws -> JSONValue {
         guard Self.allowed.contains(name) else { throw SoftFailure("This driver operation is not exposed by Rick.") }
-        guard !busy else { throw SoftFailure("Wait for the active background computer operation.") }
-        busy = true
-        defer { busy = false }
         try await start()
         try Task.checkCancellation()
-        guard !closed, let connection else { throw CancellationError() }
-        do { return try await connection.callTool(name: name, arguments: .object(arguments)) }
-        catch { await close(); throw error }
+        guard !closed, let table else { throw CancellationError() }
+        do { return try await table.call(arguments["session"]?.string ?? "", name, .object(arguments)) }
+        catch is CancellationError { throw CancellationError() }
+        catch {
+            // A failed or timed-out call ends only its own connection. The daemon is closed only once it has exited.
+            if daemon?.isRunning != true { await close() }
+            let reason = error.localizedDescription
+            throw SoftFailure(reason.contains("partially") ? reason : reason + " It may have partially completed; look before repeating.")
+        }
     }
 
     func close() async {
         closed = true; ready = false
-        let rpc = connection; connection = nil
-        await rpc?.close()
+        let connections = table; table = nil
+        await connections?.closeAll()
         if let daemon, daemon.isRunning {
             let pid = daemon.processIdentifier
             if pid > 0, pid != getpid() { kill(pid, SIGTERM) }
@@ -220,6 +314,7 @@ actor EmbeddedCUADriver: CUACalling {
             }
             if daemon.isRunning, pid > 0, pid != getpid() { kill(pid, SIGKILL) }
         }
+        if let daemon { Self.live.withLock { $0[daemon.processIdentifier] = nil } }
         daemon = nil
         if let directory { try? FileManager.default.removeItem(at: directory) }
         directory = nil

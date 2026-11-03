@@ -1,6 +1,4 @@
 import CryptoKit
-import CoreGraphics
-import ApplicationServices
 import Foundation
 import Testing
 @testable import RChat
@@ -146,46 +144,23 @@ else:
     catch { #expect(error.localizedDescription.contains("session ended")) }
 }
 
-@Test @MainActor func backgroundRequestsBindClicksToCaptureAndNeverRequestForegroundDelivery() throws {
-    let context = CGContext(data: nil, width: 800, height: 400, bitsPerComponent: 8, bytesPerRow: 0,
-                            space: CGColorSpaceCreateDeviceRGB(), bitmapInfo: CGImageAlphaInfo.premultipliedLast.rawValue)!
-    let observation = DesktopObservation(window: DesktopWindow(id: 42, bundleID: "com.fixture", pid: 123,
-        title: "Fixture", frame: CGRect(x: -1000, y: 200, width: 400, height: 200)), image: context.makeImage()!)
-    let click = try CUADesktopDriver.request(.init(operation: .click, x: 15, y: 30), observation: observation, captureID: "capture-1", sessionID: "session-1")
-    #expect(click.tool == "click")
-    #expect(click.arguments["capture_id"] == .string("capture-1"))
-    #expect(click.arguments["delivery_mode"] == .string("background"))
-    #expect(click.arguments["target"]?["window_id"] == .number(42))
-    let key = try CUADesktopDriver.request(.init(operation: .key, text: "CMD+SHIFT+L"), observation: observation, captureID: "c", sessionID: "s")
-    #expect(key.arguments["key"] == .string("l"))
-    #expect(key.arguments["modifiers"] == .array([.string("cmd"), .string("shift")]))
+@Test func driverReplyThatRefusesOrReportsForegroundDeliveryIsNotSuccess() {
     #expect(throws: SoftFailure.self) {
-        try CUADesktopDriver.requireSuccess(.object(["structuredContent": .object(["actual_delivery": .string("foreground")])]))
+        try CUADesktopDriver.requireSuccess(.object(["structuredContent": .object(["delivery": .object(["mode": .string("foreground")])])]))
     }
     #expect(throws: SoftFailure.self) {
         try CUADesktopDriver.requireSuccess(.object(["isError": .bool(true)]))
     }
 }
 
-@Test func backgroundKeyboardRefusesSecureAndUnknownTargets() {
-    let secure = UINode(role: kAXTextFieldRole, subrole: kAXSecureTextFieldSubrole)
-    let field = UINode(role: kAXTextFieldRole)
-    #expect(!CUADesktopDriver.safeKeyboardTarget(focused: nil, underPoint: nil))
-    #expect(!CUADesktopDriver.safeKeyboardTarget(focused: secure, underPoint: nil))
-    #expect(!CUADesktopDriver.safeKeyboardTarget(focused: nil, underPoint: [field, secure]))
-    #expect(!CUADesktopDriver.safeKeyboardTarget(focused: nil, underPoint: [UINode(role: kAXGroupRole)]))
-    #expect(CUADesktopDriver.safeKeyboardTarget(focused: field, underPoint: nil))
-    #expect(CUADesktopDriver.safeKeyboardTarget(focused: nil, underPoint: [field]))
-}
-
-@Test func onlyMacDesktopDriverPostsToTheGlobalHIDTap() throws {
+@Test func nothingPostsToTheGlobalHIDTap() throws {
     let sources = URL(fileURLWithPath: #filePath).deletingLastPathComponent().deletingLastPathComponent().deletingLastPathComponent().appendingPathComponent("Sources")
     let files = try #require(FileManager.default.enumerator(at: sources, includingPropertiesForKeys: nil))
     var posting: [String] = []
     for case let file as URL in files where file.pathExtension == "swift" {
         if try String(contentsOf: file, encoding: .utf8).contains(".cghidEventTap") { posting.append(file.lastPathComponent) }
     }
-    #expect(posting == ["MacDesktopDriver.swift"])
+    #expect(posting.isEmpty)
 }
 
 @Test func copiesLeftByDeadProcessesAreSweptAndNothingElseInTheFolderIs() throws {

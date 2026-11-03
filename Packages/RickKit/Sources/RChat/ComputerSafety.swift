@@ -71,7 +71,7 @@ enum ComputerSafety {
 /// Calls and time for one chat turn, shared by the accessibility and visual tools.
 @MainActor
 public final class ComputerBudget {
-    public static let callLimit = 40
+    public static let callLimit = 60
     public static let timeLimit = Duration.seconds(600)
     private var remaining: Int
     private let deadline: ContinuousClock.Instant
@@ -90,11 +90,15 @@ public final class ComputerBudget {
 }
 
 /// Per-task, per-app permission. The first action in an app asks once; later actions in that app during
-/// the same task do not. Destructive actions ask every time.
+/// the same task do not. Destructive actions ask every time. The `Approver` behind the closures remembers an
+/// "Always allow" per app (`computer.app#system@<bundle ID>`, `computer.act#destructive@<bundle ID>`), so a new task does not ask again.
+/// A refusal denies that action only.
 @MainActor
 public final class AppConsent {
     private var allowed: Set<String> = []
-    private(set) var denied = false
+    private var inFlight: [String: Task<Void, any Error>] = [:]
+    /// Set where tasks must not share an app. Without it any number of consents may use the same app.
+    var claims: AppClaims?
     private let approveApp: ComputerUseSession.Approval
     private let approveAction: ComputerUseSession.Approval
 
@@ -104,22 +108,53 @@ public final class AppConsent {
 
     func isAllowed(_ bundleID: String) -> Bool { allowed.contains(bundleID) }
 
-    /// Returns when the action may run. A refusal ends computer use for the rest of the task.
+    /// The task is over, so another may use its apps.
+    func releaseClaims() { claims?.release(by: self) }
+
+    /// Returns when the action may run. A refusal denies that action only.
     func authorize(bundleID: String, appName: String, action: String, destructiveTarget: String? = nil, detail: String = "") async throws {
-        guard !denied else { throw ChatError.declined("Computer actions were declined for this task. Do not retry unless the user asks.") }
+        try claims?.claim(bundleID, app: appName, by: self)
         let extra = detail.isEmpty ? "" : "\n\n" + detail
         if let target = destructiveTarget {
-            try await ask(approveAction, "Rick wants to \(action) in \(appName).\n\nTarget: \(target)\n\nThis looks destructive or irreversible, or can run commands.\(extra)")
+            try await ask(approveAction, "Rick wants to \(action) in \(appName).\n\nTarget: \(target)\n\nThis looks destructive or irreversible, or can run commands.\(extra)", scope: bundleID)
         } else if !allowed.contains(bundleID) {
-            try await ask(approveApp, "Allow Rick to control \(appName) for this task?\n\nFirst action: \(action).\(extra)\n\nRick may click, type and use shortcuts in this app until the task ends. Use Stop to cancel.")
+            try await ask(approveApp, "Allow Rick to control \(appName) for this task?\n\nFirst action: \(action).\(extra)\n\nRick may click, type and use shortcuts in this app until the task ends. Use Stop to cancel.", scope: bundleID)
             allowed.insert(bundleID)
         }
     }
 
-    private func ask(_ approve: ComputerUseSession.Approval, _ message: String) async throws {
-        guard await approve(message) else {
-            denied = true
-            throw ChatError.declined("Computer action declined. No further computer actions will run in this task.")
+    /// Like `authorize` for the first use of an app, but concurrent first uses share one prompt.
+    func authorizeApp(bundleID: String, appName: String, action: String) async throws {
+        try claims?.claim(bundleID, app: appName, by: self)
+        guard !allowed.contains(bundleID) else { return }
+        if let pending = inFlight[bundleID] {
+            do { return try await pending.value }
+            catch is CancellationError {
+                // The caller who raised the prompt left; this one is still waiting, so it asks again.
+                try Task.checkCancellation()
+                if inFlight[bundleID] == pending { inFlight[bundleID] = nil }
+                return try await authorizeApp(bundleID: bundleID, appName: appName, action: action)
+            }
+        }
+        let prompt = Task { @MainActor in
+            try await ask(approveApp, "Use \(appName)?\n\nFirst action: \(action).\n\nRick works in the background, without taking your mouse, keyboard or front app, until the task ends. Use Stop to cancel.", scope: bundleID)
+            allowed.insert(bundleID)
+        }
+        inFlight[bundleID] = prompt
+        defer { inFlight[bundleID] = nil }
+        try await withTaskCancellationHandler { try await prompt.value } onCancel: { prompt.cancel() }
+    }
+
+    /// Bringing an app forward takes the user's screen, so it asks every time unless the user chose "Always allow" for that app. Its own scope keeps that answer from standing in for background use of the app.
+    func authorizeForeground(app: String, action: String) async throws {
+        try await ask(approveApp, "Bring \(app) to the front?\n\nRick wants to \(action). The background route did not work or was not enough. The app will come forward for this one action and your front app returns after.", scope: "front:" + app)
+    }
+
+    private func ask(_ approve: ComputerUseSession.Approval, _ message: String, scope: String) async throws {
+        guard await ApprovalScope.$current.withValue(scope, operation: { await approve(message) }) else {
+            // Cancelling the prompt answers it with no, which is not the user's decision.
+            try Task.checkCancellation()
+            throw ChatError.declined("Computer action declined. Do not retry it unless the user asks.")
         }
         try Task.checkCancellation()
     }

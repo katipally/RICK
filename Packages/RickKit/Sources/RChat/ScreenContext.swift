@@ -211,8 +211,8 @@ final class ScreenContextSession {
                     capture.app.isEmpty ? "Whole display, no single app." : "App: \(capture.app). Window title (untrusted): \(capture.title)"
                     FoundationModels.Attachment(capture.image)
                 }, options: backend.options(maximumResponseTokens: min(768, max(128, backend.contextSize / 8))))
-            } catch LanguageModelError.guardrailViolation, LanguageModelError.refusal {
-                return "The on-device safety system declined to describe this window. Tell the user plainly and suggest another window or describing it themselves. Do not retry."
+            } catch LanguageModelError.guardrailViolation, LanguageModelError.refusal, ChatError.modelDeclined {
+                return "The model declined to describe this window. Tell the user plainly and suggest another window or describing it themselves. Do not retry."
             }
             try Task.checkCancellation()
             return result.content

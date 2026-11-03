@@ -96,6 +96,58 @@ private struct WorkerModel: ChatModel {
     catch { #expect(error.localizedDescription.contains("session ended")) }
 }
 
+@MainActor
+private func cancelledWorker(steered: Bool, stopped: @escaping () -> Void) async throws -> (session: OnDemandAgentSession, outcome: Result<String, Error>, journal: AgentTaskJournal) {
+    let directory = FileManager.default.temporaryDirectory.appendingPathComponent(UUID().uuidString)
+    let journal = try openJournal(in: directory)
+    var factories = 0
+    let session = OnDemandAgentSession(trace: ToolTrace(), journal: journal, stopComputer: stopped) { _ in
+        factories += 1
+        return WorkerModel(hangs: factories == 1)
+    }
+    let clock = TurnClock()
+    if steered { clock.markSteered(by: ObjectIdentifier(clock)) }
+    let run = Task { try await TurnClock.$current.withValue(clock) { try await session.run("Inspect fixture") } }
+    for _ in 0..<100 {
+        if session.isRunning { break }
+        await Task.yield()
+    }
+    run.cancel()
+    return (session, await run.result, journal)
+}
+
+@Test func onlyTheStepThatSteeredCanClearTheSteeredFlag() {
+    let clock = TurnClock()
+    let other = TurnClock()
+    let first = ObjectIdentifier(clock), later = ObjectIdentifier(other)
+    clock.markSteered(by: first)
+    clock.clearSteered(by: later)
+    #expect(clock.steered)
+    clock.clearSteered(by: first)
+    #expect(!clock.steered)
+}
+
+@Test @MainActor func steeringTheWorkerKeepsComputerControlAndSavesAResumableCheckpoint() async throws {
+    var stopped = false
+    let (session, outcome, journal) = try await cancelledWorker(steered: true) { stopped = true }
+    let text = try outcome.get()
+    #expect(text.contains("Interrupted by the user") && text.contains("resume with checkpointID"))
+    #expect(!stopped)
+    let saved = try #require(try await journal.list().first)
+    #expect(saved.outcome == .needsReview && text.contains(saved.id))
+    #expect(try await session.run("Again").contains("Verified fixture result."))
+}
+
+@Test @MainActor func stoppingTheWorkerStillQuarantinesIt() async throws {
+    var stopped = false
+    let (session, outcome, journal) = try await cancelledWorker(steered: false) { stopped = true }
+    #expect(throws: CancellationError.self) { try outcome.get() }
+    #expect(stopped)
+    #expect(try await journal.list().first?.outcome == .cancelled)
+    do { _ = try await session.run("Again"); Issue.record("A stopped worker must stay quarantined") }
+    catch { #expect(error.localizedDescription.contains("session ended")) }
+}
+
 @Test @MainActor func workerToolBudgetRefusesFurtherCallsBeforeExecution() throws {
     let budget = WorkerToolBudget(limit: 1)
     var tripped = false

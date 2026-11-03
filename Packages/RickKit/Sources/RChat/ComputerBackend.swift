@@ -16,10 +16,6 @@ protocol ComputerBackend: Sendable {
     func apps() -> [RunningApp]
     func root(pid: pid_t) -> any UIElementRef
     func focused(pid: pid_t) -> (any UIElementRef)?
-    /// Launches the app if needed and brings it forward.
-    func open(bundleID: String) async throws -> RunningApp
-    func send(key: DesktopKey, to pid: pid_t) throws
-    func type(_ text: String, to pid: pid_t) throws
 }
 
 /// AXUIElement is thread-safe to call and reference-counted; it only lacks a Sendable annotation.
@@ -72,56 +68,11 @@ struct AXElement: UIElementRef, @unchecked Sendable {
         return AXElement(element: child, timeout: timeout)
     }
 
-    func string(_ attribute: String) -> String? {
-        var value: CFTypeRef?
-        return AXUIElementCopyAttributeValue(element, attribute as CFString, &value) == .success ? value as? String : nil
-    }
-
-    func actions() -> [String] {
-        var names: CFArray?
-        return AXUIElementCopyActionNames(element, &names) == .success ? (names as? [String] ?? []) : []
-    }
-
-    func perform(_ action: String) -> Bool { AXUIElementPerformAction(element, action as CFString) == .success }
-
-    func set(_ attribute: String, _ value: UIValue) -> Bool {
-        let object: CFTypeRef = switch value {
-        case .text(let text): text as CFString
-        case .flag(let flag): flag as CFBoolean
-        case .number(let number): number as CFNumber
-        }
-        return AXUIElementSetAttributeValue(element, attribute as CFString, object) == .success
-    }
-
-    func number(_ attribute: String) -> Double? {
-        var value: CFTypeRef?
-        guard AXUIElementCopyAttributeValue(element, attribute as CFString, &value) == .success else { return nil }
-        return (value as? NSNumber)?.doubleValue
-    }
-
     func related(_ attribute: String) -> (any UIElementRef)? {
         var value: CFTypeRef?
         guard AXUIElementCopyAttributeValue(element, attribute as CFString, &value) == .success,
               let value, CFGetTypeID(value) == AXUIElementGetTypeID() else { return nil }
         return adopt(unsafeDowncast(value, to: AXUIElement.self))
-    }
-
-    func isSame(as other: any UIElementRef) -> Bool {
-        guard let other = other as? AXElement else { return false }
-        return CFEqual(element, other.element)
-    }
-
-    func selectedText() -> String? {
-        let before = node()
-        guard !before.role.isEmpty, !before.isSecure,
-              !ComputerSafety.isPasswordLike(before) else { return nil }
-        var value: CFTypeRef?
-        guard AXUIElementCopyAttributeValue(element, kAXSelectedTextAttribute as CFString, &value) == .success,
-              let text = value as? String, !text.isEmpty, text.count <= 4000 else { return nil }
-        let after = node()
-        guard after.role == before.role, !after.isSecure,
-              !ComputerSafety.isPasswordLike(after) else { return nil }
-        return text
     }
 }
 
@@ -149,7 +100,7 @@ struct SystemComputerBackend: ComputerBackend {
     /// Chromium and Electron build their accessibility tree only after being asked. Once per process.
     func root(pid: pid_t) -> any UIElementRef {
         let app = AXUIElementCreateApplication(pid)
-        if Self.probed.withLock({ $0.insert(pid).inserted }), AppTraits.of(pid: pid, windowCount: 1).isChromium {
+        if Self.probed.withLock({ $0.insert(pid).inserted }), Self.isChromium(pid: pid) {
             AXUIElementSetAttributeValue(app, "AXManualAccessibility" as CFString, kCFBooleanTrue)
         }
         return AXElement(element: app)
@@ -157,51 +108,13 @@ struct SystemComputerBackend: ComputerBackend {
 
     func focused(pid: pid_t) -> (any UIElementRef)? { root(pid: pid).related(kAXFocusedUIElementAttribute) }
 
-    func open(bundleID: String) async throws -> RunningApp {
-        guard bundleID != Bundle.main.bundleIdentifier else { throw ChatError.invalidRequest("Rick cannot control itself.") }
-        if let running = NSRunningApplication.runningApplications(withBundleIdentifier: bundleID).first(where: { !$0.isTerminated }) {
-            running.unhide()
-            running.activate()
-        } else {
-            guard let url = NSWorkspace.shared.urlForApplication(withBundleIdentifier: bundleID) else {
-                throw ChatError.invalidRequest("No installed app has bundle ID \(bundleID). Use apps for running apps.")
-            }
-            let configuration = NSWorkspace.OpenConfiguration()
-            configuration.activates = true
-            _ = try await NSWorkspace.shared.openApplication(at: url, configuration: configuration)
-        }
-        // Launch is asynchronous: wait for the app to finish starting and show a window.
-        for _ in 0..<30 {
-            if let app = NSRunningApplication.runningApplications(withBundleIdentifier: bundleID).first, app.isFinishedLaunching {
-                let ready = app.isActive || AXElement(element: AXUIElementCreateApplication(app.processIdentifier)).related(kAXFocusedWindowAttribute) != nil
-                if ready { break }
-            }
-            try await Task.sleep(for: .milliseconds(100))
-        }
-        guard let app = apps().first(where: { $0.bundleID == bundleID }) else { throw ChatError.invalidRequest("The app did not start.") }
-        return app
-    }
-
-    func send(key: DesktopKey, to pid: pid_t) throws {
-        guard let down = CGEvent(keyboardEventSource: nil, virtualKey: key.code, keyDown: true),
-              let up = CGEvent(keyboardEventSource: nil, virtualKey: key.code, keyDown: false) else {
-            throw ChatError.invalidRequest("Could not create key input.")
-        }
-        down.flags = key.flags; up.flags = key.flags
-        for event in [down, up] {
-            event.setIntegerValueField(.eventSourceUserData, value: MacDesktopDriver.eventTag)
-            event.postToPid(pid)
-        }
-    }
-
-    func type(_ text: String, to pid: pid_t) throws {
-        // Unicode events keep the clipboard untouched; one event pair per Character keeps emoji whole.
-        for character in text {
-            guard let (down, up) = DesktopKey.unicodeEvents(character) else { throw ChatError.invalidRequest("Could not create keyboard input.") }
-            for event in [down, up] {
-                event.setIntegerValueField(.eventSourceUserData, value: MacDesktopDriver.eventTag)
-                event.postToPid(pid)
-            }
+    /// O(frameworks in the bundle), a handful of stat calls.
+    private static func isChromium(pid: pid_t) -> Bool {
+        guard let app = NSRunningApplication(processIdentifier: pid), let bundle = app.bundleURL else { return false }
+        let frameworks = (try? FileManager.default.contentsOfDirectory(atPath: bundle.appendingPathComponent("Contents/Frameworks").path)) ?? []
+        return frameworks.contains("Electron Framework.framework") || frameworks.contains { name in
+            name.hasSuffix(".framework") && FileManager.default.fileExists(
+                atPath: bundle.appendingPathComponent("Contents/Frameworks/\(name)/Versions/Current/Resources/chrome_100_percent.pak").path)
         }
     }
 }

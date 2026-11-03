@@ -153,11 +153,6 @@ final class DesktopOverlay: NSObject {
         visible = false
     }
 
-    func coversControl(_ point: CGPoint) -> Bool {
-        guard controls.isVisible, let primary = NSScreen.screens.first else { return false }
-        return controls.frame.contains(OverlayGeometry.cocoaPoint(point, primaryHeight: primary.frame.height))
-    }
-
     @objc private func stopClicked() { hide(); stop() }
 }
 
@@ -169,10 +164,10 @@ final class RickCursorView: NSView {
     override func draw(_ dirtyRect: NSRect) {
         NSGraphicsContext.saveGraphicsState()
         let halo = NSBezierPath(ovalIn: NSRect(x: 4, y: 29, width: 40, height: 40))
-        NSColor(calibratedRed: 0.43, green: 0.42, blue: 1, alpha: clicked ? 0.20 : 0.06).setFill()
+        NSColor.controlAccentColor.withAlphaComponent(clicked ? 0.20 : 0.06).setFill()
         halo.fill()
         if clicked {
-            NSColor(calibratedRed: 0.66, green: 0.66, blue: 1, alpha: 0.7).setStroke()
+            NSColor.controlAccentColor.highlight(withLevel: 0.3)?.withAlphaComponent(0.7).setStroke()
             halo.lineWidth = 1.5; halo.stroke()
         }
         let shadow = NSShadow()
@@ -193,8 +188,8 @@ final class RickCursorView: NSView {
         arrow.line(to: NSPoint(x: 49, y: 42))
         arrow.curve(to: NSPoint(x: 50, y: 45), controlPoint1: NSPoint(x: 51, y: 42), controlPoint2: NSPoint(x: 51, y: 44))
         arrow.close()
-        NSGradient(starting: NSColor(calibratedRed: 0.48, green: 0.51, blue: 1, alpha: 1),
-                   ending: NSColor(calibratedRed: 0.23, green: 0.24, blue: 0.72, alpha: 1))?.draw(in: arrow, angle: -90)
+        NSGradient(starting: .controlAccentColor,
+                   ending: NSColor.controlAccentColor.blended(withFraction: 0.35, of: .black) ?? .controlAccentColor)?.draw(in: arrow, angle: -90)
         NSColor.white.withAlphaComponent(0.96).setStroke()
         arrow.lineWidth = 1.5
         arrow.lineJoinStyle = .round
@@ -203,7 +198,7 @@ final class RickCursorView: NSView {
         let badge = NSBezierPath(roundedRect: NSRect(x: 49, y: 8, width: 45, height: 23), xRadius: 11.5, yRadius: 11.5)
         NSColor(calibratedWhite: 0.09, alpha: 0.94).setFill(); badge.fill()
         NSColor.white.withAlphaComponent(0.22).setStroke(); badge.lineWidth = 0.7; badge.stroke()
-        NSColor(calibratedRed: 0.64, green: 0.65, blue: 1, alpha: 1).setFill()
+        NSColor.controlAccentColor.highlight(withLevel: 0.25)?.setFill()
         NSBezierPath(ovalIn: NSRect(x: 57, y: 17, width: 4, height: 4)).fill()
         let attributes: [NSAttributedString.Key: Any] = [
             .font: NSFont.systemFont(ofSize: 10, weight: .semibold), .foregroundColor: NSColor.white
