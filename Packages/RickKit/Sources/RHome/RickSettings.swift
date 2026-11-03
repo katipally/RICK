@@ -76,40 +76,42 @@ public struct RickSettings: Codable, Sendable, Equatable {
 
     public init() {}
 
+    /// Every property starts at its default, so a key that is missing, or null, simply leaves it alone. A key of the wrong type still throws.
     public init(from decoder: any Decoder) throws {
         let c = try decoder.container(keyedBy: CodingKeys.self)
-        let defaults = RickSettings()
-        sessionGapMinutes = try c.decodeIfPresent(Int.self, forKey: .sessionGapMinutes) ?? defaults.sessionGapMinutes
-        localReplyTokens = try c.decodeIfPresent(Int.self, forKey: .localReplyTokens) ?? defaults.localReplyTokens
-        customInstructions = try c.decodeIfPresent(String.self, forKey: .customInstructions) ?? defaults.customInstructions
-        disabledSkills = try c.decodeIfPresent([String].self, forKey: .disabledSkills) ?? defaults.disabledSkills
-        alwaysAllow = try c.decodeIfPresent([String].self, forKey: .alwaysAllow) ?? defaults.alwaysAllow
-        approvalMode = try c.decodeIfPresent(String.self, forKey: .approvalMode).flatMap(ApprovalMode.init) ?? defaults.approvalMode
-        modelIdleMinutes = try c.decodeIfPresent(Int.self, forKey: .modelIdleMinutes) ?? defaults.modelIdleMinutes
-        voiceEnabled = try c.decodeIfPresent(Bool.self, forKey: .voiceEnabled) ?? defaults.voiceEnabled
-        voiceKey = try c.decodeIfPresent(String.self, forKey: .voiceKey) ?? defaults.voiceKey
-        naturalVoice = try c.decodeIfPresent(Bool.self, forKey: .naturalVoice) ?? defaults.naturalVoice
-        autoOpenOnAnswer = try c.decodeIfPresent(Bool.self, forKey: .autoOpenOnAnswer) ?? defaults.autoOpenOnAnswer
-        browserUseRealProfile = try c.decodeIfPresent(Bool.self, forKey: .browserUseRealProfile) ?? defaults.browserUseRealProfile
-        browserConsent = try c.decodeIfPresent([String].self, forKey: .browserConsent)
-        route = try c.decodeIfPresent(String.self, forKey: .route) ?? defaults.route
-        cloudConsent = try c.decodeIfPresent([String].self, forKey: .cloudConsent) ?? defaults.cloudConsent
-        cloudModels = try c.decodeIfPresent([String: String].self, forKey: .cloudModels) ?? defaults.cloudModels
-        cloudBaseURLs = try c.decodeIfPresent([String: String].self, forKey: .cloudBaseURLs) ?? defaults.cloudBaseURLs
-        fallbackToLocal = try c.decodeIfPresent(Bool.self, forKey: .fallbackToLocal) ?? defaults.fallbackToLocal
-        reasoningEffort = try c.decodeIfPresent([String: String].self, forKey: .reasoningEffort) ?? defaults.reasoningEffort
-        imageRoute = try c.decodeIfPresent(String.self, forKey: .imageRoute) ?? defaults.imageRoute
-        imageOutput = try c.decodeIfPresent(String.self, forKey: .imageOutput) ?? defaults.imageOutput
-        imageOutputModels = try c.decodeIfPresent([String: String].self, forKey: .imageOutputModels) ?? defaults.imageOutputModels
-        scriptsMayAnswerApprovals = try c.decodeIfPresent(Bool.self, forKey: .scriptsMayAnswerApprovals) ?? defaults.scriptsMayAnswerApprovals
-        searchInsideFiles = try c.decodeIfPresent(Bool.self, forKey: .searchInsideFiles) ?? defaults.searchInsideFiles
-        handsFreeEnabled = try c.decodeIfPresent(Bool.self, forKey: .handsFreeEnabled) ?? defaults.handsFreeEnabled
-        handsFreeTrigger = try c.decodeIfPresent(String.self, forKey: .handsFreeTrigger) ?? defaults.handsFreeTrigger
-        endpointMs = min(max(try c.decodeIfPresent(Int.self, forKey: .endpointMs) ?? defaults.endpointMs, 500), 2000)
-        conversationMode = try c.decodeIfPresent(Bool.self, forKey: .conversationMode) ?? defaults.conversationMode
-        conversationWindowSeconds = min(max(try c.decodeIfPresent(Int.self, forKey: .conversationWindowSeconds) ?? defaults.conversationWindowSeconds, 3), 15)
-        spokenProgress = try c.decodeIfPresent(Bool.self, forKey: .spokenProgress) ?? defaults.spokenProgress
-        speakTaskResults = try c.decodeIfPresent(Bool.self, forKey: .speakTaskResults) ?? defaults.speakTaskResults
+        try c.fill(&sessionGapMinutes, .sessionGapMinutes)
+        try c.fill(&localReplyTokens, .localReplyTokens)
+        try c.fill(&customInstructions, .customInstructions)
+        try c.fill(&disabledSkills, .disabledSkills)
+        try c.fill(&alwaysAllow, .alwaysAllow)
+        if let mode = try c.decodeIfPresent(String.self, forKey: .approvalMode).flatMap(ApprovalMode.init) { approvalMode = mode }
+        try c.fill(&modelIdleMinutes, .modelIdleMinutes)
+        try c.fill(&voiceEnabled, .voiceEnabled)
+        try c.fill(&voiceKey, .voiceKey)
+        try c.fill(&naturalVoice, .naturalVoice)
+        try c.fill(&autoOpenOnAnswer, .autoOpenOnAnswer)
+        try c.fill(&browserUseRealProfile, .browserUseRealProfile)
+        try c.fill(&browserConsent, .browserConsent)
+        try c.fill(&route, .route)
+        try c.fill(&cloudConsent, .cloudConsent)
+        try c.fill(&cloudModels, .cloudModels)
+        try c.fill(&cloudBaseURLs, .cloudBaseURLs)
+        try c.fill(&fallbackToLocal, .fallbackToLocal)
+        try c.fill(&reasoningEffort, .reasoningEffort)
+        try c.fill(&imageRoute, .imageRoute)
+        try c.fill(&imageOutput, .imageOutput)
+        try c.fill(&imageOutputModels, .imageOutputModels)
+        try c.fill(&scriptsMayAnswerApprovals, .scriptsMayAnswerApprovals)
+        try c.fill(&searchInsideFiles, .searchInsideFiles)
+        try c.fill(&handsFreeEnabled, .handsFreeEnabled)
+        try c.fill(&handsFreeTrigger, .handsFreeTrigger)
+        try c.fill(&endpointMs, .endpointMs)
+        endpointMs = min(max(endpointMs, 500), 2000)
+        try c.fill(&conversationMode, .conversationMode)
+        try c.fill(&conversationWindowSeconds, .conversationWindowSeconds)
+        conversationWindowSeconds = min(max(conversationWindowSeconds, 3), 15)
+        try c.fill(&spokenProgress, .spokenProgress)
+        try c.fill(&speakTaskResults, .speakTaskResults)
     }
 
     public static func decode(_ data: Data) throws -> RickSettings {
@@ -138,5 +140,11 @@ public struct RickSettings: Codable, Sendable, Equatable {
         var object = try JSONSerialization.jsonObject(with: encoder.encode(self)) as? [String: Any] ?? [:]
         for (key, fragment) in unknown { object[key] = try JSONSerialization.jsonObject(with: fragment, options: .fragmentsAllowed) }
         return try JSONSerialization.data(withJSONObject: object, options: [.prettyPrinted, .sortedKeys, .withoutEscapingSlashes])
+    }
+}
+
+private extension KeyedDecodingContainer {
+    func fill<T: Decodable>(_ value: inout T, _ key: Key) throws {
+        if let decoded = try decodeIfPresent(T.self, forKey: key) { value = decoded }
     }
 }
