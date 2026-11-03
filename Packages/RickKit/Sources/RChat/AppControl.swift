@@ -24,6 +24,11 @@ import FoundationModels
     }
 }
 
+extension ComputerAction {
+    /// The operations that only observe. The read-only turn and the read-only worker allow these and nothing else.
+    static let readOnlyOperations: Set<String> = ["apps", "windows", "look", "verify"]
+}
+
 /// The one desktop tool. The control is made on first use, so a turn that never touches the desktop never starts the driver.
 public struct ComputerTool: Tool {
     public let name = "computer"
@@ -60,7 +65,7 @@ struct FieldFacts: Sendable, Equatable {
 @MainActor final class AppControl {
     enum Op: String, CaseIterable {
         case apps, windows, launch, look, click, type, set, key, menu, scroll, drag, verify
-        var isRead: Bool { [.apps, .windows, .look, .verify].contains(self) }
+        var isRead: Bool { ComputerAction.readOnlyOperations.contains(rawValue) }
     }
     struct Call: Equatable {
         let tool: String

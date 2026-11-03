@@ -97,7 +97,7 @@ struct WorkerTool<Base: Tool>: Tool where Base.Arguments: Sendable, Base.Output:
         defer { budget.endCall() }
         let operation = (arguments as? ComputerAction)?.operation ?? (arguments as? WindowDOMArguments)?.operation ?? base.name
         let observation = base.name == "read_skill" || base.name == "screen_context" || base.name == "verify_task" || base.name == "verify_window_dom"
-            || (base.name == "computer" && ["apps", "find", "inspect", "windows", "selection", "look", "verify"].contains(operation))
+            || (base.name == "computer" && ComputerAction.readOnlyOperations.contains(operation))
             || (base.name == "window_dom" && ["bind", "inspect"].contains(operation))
         if budget.readOnly && !observation {
             let message = "read_only_boundary: No input was dispatched. Return the requested draft or observation; this task forbids changes."
