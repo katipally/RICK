@@ -4,7 +4,6 @@ import json
 import platform
 from collections import Counter
 from pathlib import Path
-import os
 import re
 import sys
 import time
@@ -33,8 +32,6 @@ def summarize(log):
 summaries = [summarize(Path(path).read_text(errors="replace")) for path in logs]
 runs, xctest, failed = summaries[-1]
 flaky = Counter(n for _, _, names in summaries for n in names)
-benchmarks = {tag.lower(): json.loads(body) for tag, body in
-              re.findall(r"^(PROMPT_CACHE_BENCHMARK|MODEL_BENCHMARK)\b[^{\n]*(\{.*\})$", Path(logs[-1]).read_text(errors="replace"), re.M)}
 sources = sorted(p for folder in ["App", "AppTests", "Packages/RickKit/Sources", "Packages/RickKit/Tests", "scripts", "Config"]
                  for p in (root / folder).rglob("*") if p.is_file() and p.suffix in {".swift", ".sh", ".py", ".xcconfig"})
 sources += [root / "Packages/RickKit/Package.swift", root / "project.yml",
@@ -53,9 +50,7 @@ report = {
                "failed_tests": dict(flaky), "tests_reported": [sum(x["tests"] for x in r) + c for r, c, _ in summaries]},
     "live_background_app_tasks": "not_run",
     "live_foreground_fixture": "requested; inspect test log for permission failures" if mode == "--desktop" else "not_run",
-    "real_local_inference": ("ran" if benchmarks else "requested; inspect test log for availability") if os.environ.get("RICK_RUN_MLX_TESTS") == "1"
-                            else "not_run: no installed MLX model" if mode == "--local-model" else "not_run",
-    "local_model": benchmarks,
+    "real_local_inference": "requested; inspect test log for availability" if mode == "--local-model" else "not_run",
     "limitations": ["Regression counts are not a real-world task-completion rate.",
                     "The desktop mode exercises disposable foreground fixtures, not CUA background certification.",
                     "Skipped opt-in tests are not evidence that their capabilities work."],

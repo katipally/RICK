@@ -9,6 +9,8 @@ xcodebuild -project Rick.xcodeproj -scheme Rick -configuration Release \
 mkdir -p dist
 rm -rf dist/Rick.app
 ditto build/DerivedData/Build/Products/Release/Rick.app dist/Rick.app
+# Nested code must be signed before the app seal, and the CLI needs the team identity for the engine's peer check.
+codesign --force --sign "$signing_identity" --identifier com.rick.cli --options runtime --timestamp dist/Rick.app/Contents/Helpers/rick
 codesign --force --sign "$signing_identity" --entitlements App/Rick.entitlements dist/Rick.app
 codesign --verify --deep --strict dist/Rick.app
 print 'Built dist/Rick.app'

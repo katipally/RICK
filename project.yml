@@ -6,13 +6,15 @@ options:
   bundleIdPrefix: com.rick
   deploymentTarget:
     macOS: "27.0"
-    iOS: "27.0"
 packages:
   RickKit:
     path: Packages/RickKit
   MarkdownUI:
     url: https://github.com/gonzalezreal/swift-markdown-ui
     from: "2.4.0"
+  FluidAudio:
+    url: https://github.com/FluidInference/FluidAudio
+    from: "0.18.2"
 targets:
   Rick:
     type: application
@@ -20,6 +22,7 @@ targets:
     deploymentTarget: "27.0"
     sources:
       - path: App
+      - path: Shared/Cards
       - path: Config/LaunchAgents/com.rick.app.engine.plist
         buildPhase:
           copyFiles:
@@ -45,7 +48,7 @@ targets:
           - $(TARGET_BUILD_DIR)/$(UNLOCALIZED_RESOURCES_FOLDER_PATH)/ComputerDriver/manifest.json
     dependencies:
       - package: RickKit
-        products: [RChat, REngine, RHome, RModels, RStore, RTools]
+        products: [RChat, RCore, REngine, RHome, RModels, RStore, RTools]
       - target: RickCLI
         embed: true
         codeSign: true
@@ -54,11 +57,10 @@ targets:
           subpath: Contents/Helpers
       - package: MarkdownUI
         products: [MarkdownUI]
+      - package: FluidAudio
+        products: [FluidAudio]
     info:
       path: App/Info.plist
-      properties:
-        NSLocalNetworkUsageDescription: Rick lets your paired iPhone find this Mac on your network to chat and approve what Rick asks.
-        NSBonjourServices: [_rick._tcp]
     entitlements:
       path: App/Rick.entitlements
       properties:
@@ -132,96 +134,7 @@ targets:
         TEST_HOST: $(BUILT_PRODUCTS_DIR)/Rick.app/Contents/MacOS/Rick
         BUNDLE_LOADER: $(TEST_HOST)
         SWIFT_VERSION: "6.0"
-  RickPhone:
-    type: application
-    platform: iOS
-    deploymentTarget: "27.0"
-    sources:
-      - path: Phone
-    dependencies:
-      - package: RickKit
-        products: [RCore, RLink]
-      - target: RickPhoneWidgets
-    info:
-      path: Phone/Info.plist
-      properties:
-        CFBundleDisplayName: Rick
-        NSSupportsLiveActivities: true
-        UILaunchScreen: {}
-        UIApplicationSceneManifest:
-          UIApplicationSupportsMultipleScenes: false
-        UISupportedInterfaceOrientations: [UIInterfaceOrientationPortrait, UIInterfaceOrientationLandscapeLeft, UIInterfaceOrientationLandscapeRight]
-        UIBackgroundModes: [remote-notification]
-        CFBundleURLTypes:
-          - CFBundleURLName: com.rick.phone.pair
-            CFBundleURLSchemes: [rick]
-        NSLocalNetworkUsageDescription: Rick finds your Mac on this network to chat with it and approve what it asks.
-        NSBonjourServices: [_rick._tcp]
-        NSCameraUsageDescription: Rick scans the pairing code your Mac shows.
-        NSMicrophoneUsageDescription: Rick listens while you hold the mic and turns what you say into text on this iPhone. Audio never leaves it.
-        NSSpeechRecognitionUsageDescription: Rick turns your voice into text on this iPhone.
-    settings:
-      base:
-        PRODUCT_NAME: Rick
-        PRODUCT_BUNDLE_IDENTIFIER: com.rick.phone
-        TARGETED_DEVICE_FAMILY: "1"
-        SWIFT_VERSION: "6.0"
-        MARKETING_VERSION: "0.2.0"
-        CURRENT_PROJECT_VERSION: "2"
-        CODE_SIGN_STYLE: Automatic
-        ENABLE_PREVIEWS: YES
-  RickPhoneWidgets:
-    type: app-extension
-    platform: iOS
-    deploymentTarget: "27.0"
-    sources:
-      - path: Widgets
-      - path: Phone/Shared
-    dependencies:
-      - package: RickKit
-        products: [RLink]
-    info:
-      path: Widgets/Info.plist
-      properties:
-        CFBundleDisplayName: Rick
-        NSExtension:
-          NSExtensionPointIdentifier: com.apple.widgetkit-extension
-    settings:
-      base:
-        PRODUCT_NAME: RickWidgets
-        PRODUCT_BUNDLE_IDENTIFIER: com.rick.phone.widgets
-        TARGETED_DEVICE_FAMILY: "1"
-        SWIFT_VERSION: "6.0"
-        MARKETING_VERSION: "0.2.0"
-        CURRENT_PROJECT_VERSION: "2"
-        CODE_SIGN_STYLE: Automatic
-        SKIP_INSTALL: YES
-  RickPhoneTests:
-    type: bundle.unit-test
-    platform: iOS
-    deploymentTarget: "27.0"
-    sources:
-      - path: PhoneTests
-    dependencies:
-      - target: RickPhone
-    settings:
-      base:
-        GENERATE_INFOPLIST_FILE: YES
-        PRODUCT_BUNDLE_IDENTIFIER: com.rick.phone.tests
-        SWIFT_VERSION: "6.0"
-        TEST_HOST: $(BUILT_PRODUCTS_DIR)/Rick.app/Rick
-        BUNDLE_LOADER: $(TEST_HOST)
 schemes:
-  RickPhone:
-    build:
-      targets:
-        RickPhone: all
-    run:
-      config: Debug
-    test:
-      config: Debug
-      targets:
-        - RickPhoneTests
   Rick:
     build:
       targets:
@@ -238,7 +151,6 @@ schemes:
         - RickAppTests
         - package: RickKit/RCoreTests
         - package: RickKit/RHomeTests
-        - package: RickKit/RLinkTests
         - package: RickKit/RChatTests
         - package: RickKit/RToolsTests
         - package: RickKit/RModelsTests

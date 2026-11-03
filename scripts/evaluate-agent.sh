@@ -11,17 +11,8 @@ fi
 case "$mode" in
   --regression) ;;
   --local-model|--behavior)
-    # --behavior runs only the real-model behavior suite (RICK_BEHAVIOR_MODELS=apple,gemma, RICK_BEHAVIOR_RUNS=5): the production prompt and tools, stub tool results.
+    # --behavior runs only the real-model behavior suite (RICK_BEHAVIOR_RUNS=5): the production prompt and tools, stub tool results.
     if [[ $mode == --behavior ]]; then export RICK_RUN_BEHAVIOR_TESTS=1; else export RICK_RUN_LOCAL_MODEL_TESTS=1; fi
-    # Real MLX suites run against a scratch RICK_HOME whose models folder links to the installed weights, so ~/.rick is never written.
-    models=${RICK_HOME:-$HOME/.rick}/models
-    if [[ -n ${RICK_TEST_MODEL-} || -f $models/mlx-community--gemma-4-e2b-it-4bit/config.json ]]; then
-      scratch=$(mktemp -d)
-      trap 'rm -r "$scratch"' EXIT
-      ln -s "$models" "$scratch/models"
-      export RICK_HOME=$scratch
-      [[ $mode == --local-model ]] && export RICK_RUN_MLX_TESTS=1
-    fi
     ;;
   --desktop)
     ./scripts/prepare-desktop-fixture.sh

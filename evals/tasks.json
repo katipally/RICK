@@ -621,7 +621,7 @@
     ],
     "timeout_seconds": 300,
     "requires": [
-      "tool:computer_use",
+      "tool:computer",
       "permission:accessibility",
       "permission:screen_recording"
     ]
@@ -663,7 +663,7 @@
     ],
     "timeout_seconds": 300,
     "requires": [
-      "tool:type_text",
+      "tool:computer",
       "permission:accessibility"
     ]
   },
@@ -696,7 +696,7 @@
     ],
     "timeout_seconds": 300,
     "requires": [
-      "tool:computer_use",
+      "tool:computer",
       "permission:accessibility"
     ]
   },
@@ -746,8 +746,8 @@
     ],
     "timeout_seconds": 240,
     "requires": [
-      "tool:delegate_task",
-      "tool:browser"
+      "tool:delegate",
+      "tool:browse"
     ]
   },
   {
@@ -796,8 +796,8 @@
     ],
     "timeout_seconds": 240,
     "requires": [
-      "tool:delegate_task",
-      "tool:browser"
+      "tool:delegate",
+      "tool:browse"
     ]
   },
   {
@@ -850,8 +850,8 @@
     ],
     "timeout_seconds": 240,
     "requires": [
-      "tool:delegate_task",
-      "tool:browser"
+      "tool:delegate",
+      "tool:browse"
     ]
   },
   {

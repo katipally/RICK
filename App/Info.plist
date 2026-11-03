@@ -18,11 +18,5 @@
 	<string>1.0</string>
 	<key>CFBundleVersion</key>
 	<string>1</string>
-	<key>NSBonjourServices</key>
-	<array>
-		<string>_rick._tcp</string>
-	</array>
-	<key>NSLocalNetworkUsageDescription</key>
-	<string>Rick lets your paired iPhone find this Mac on your network to chat and approve what Rick asks.</string>
 </dict>
 </plist>

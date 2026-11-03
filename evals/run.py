@@ -341,7 +341,7 @@ def main(argv=None):
     parser.add_argument("--tasks", default=str(HERE / "tasks.json"))
     parser.add_argument("--runs", type=int, default=RUNS)
     parser.add_argument("--only", help="comma separated task ids")
-    parser.add_argument("--model", help="route passed to rick as --model (auto, local, pcc, anthropic[:ID], google[:ID]) and used as the results label; "
+    parser.add_argument("--model", help="route passed to rick as --model (auto, local, pcc, or a provider name with an optional :ID, such as anthropic, google, openai, minimax, openrouter, custom) and used as the results label; "
                         "a run that falls back to another model fails. Default: Settings route, labeled with the model rick doctor reports")
     parser.add_argument("--budget", help="passed to rick as --budget, for example turns=8,time=2m")
     parser.add_argument("--out", help="results file, which must not exist yet (default: evals/results/<time>.jsonl)")
