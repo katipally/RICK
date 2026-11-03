@@ -16,42 +16,13 @@ public struct PreparedTurn: Sendable {
     public var reviewed: (@Sendable (SkillReview.Turn) async -> Void)?
     /// Filled by `ask_user` during a background turn. A turn that ends with a question in it parks until the person answers.
     public var question: QuestionBox?
-    public init(model: any ChatModel, request: ModelRequest, cleanup: @escaping @Sendable () async -> Void = {}, reviewed: (@Sendable (SkillReview.Turn) async -> Void)? = nil, question: QuestionBox? = nil) {
-        self.model = model; self.request = request; self.cleanup = cleanup; self.reviewed = reviewed; self.question = question
+    /// The context lines the turn's message carried, which a conversation keeps on the message.
+    public var context: String
+    /// The remembered facts the turn read, which a conversation keeps for its whole length.
+    public var memory: String
+    public init(model: any ChatModel, request: ModelRequest, context: String = "", memory: String = "", cleanup: @escaping @Sendable () async -> Void = {}, reviewed: (@Sendable (SkillReview.Turn) async -> Void)? = nil, question: QuestionBox? = nil) {
+        self.model = model; self.request = request; self.context = context; self.memory = memory; self.cleanup = cleanup; self.reviewed = reviewed; self.question = question
     }
-}
-
-public struct TurnJob: Sendable {
-    public let taskID: TaskID
-    /// Where the turn came from. It decides the few things a surface may not have: see `TurnSource`.
-    public let source: TurnSource
-    public let prompt: String
-    /// What the person typed for this task, and nothing a model, a card, a wait or a routine wrote. It alone widens the workspace and lets `remember` skip a prompt.
-    public let userWords: String
-    /// What decides the turn's kind and the memories it reads when `userWords` is empty, as a background task's brief or a routine's prompt does. It widens nothing.
-    public let intentWords: String?
-    public let history: [NeutralMessage]
-    /// Limits the person asked for, or nil for the defaults.
-    public let budget: TurnBudget?
-    /// Where the person asked for this task to run, or nil for the route chosen in Settings.
-    public let model: ModelArgument?
-    /// Ends this task from inside, for a tool that must stop the turn.
-    public let stop: @Sendable () -> Void
-    /// Messages sent to this task while it runs. The turn loop drains it between rounds.
-    public let steer: SteerQueue
-    /// The prompt was written earlier by someone else, as a routine's is, so it cannot count as the user's words in this turn: it names no folder as theirs and asks for no memory.
-    public let storedPrompt: Bool
-
-    public init(taskID: TaskID, source: TurnSource, prompt: String, userWords: String, intentWords: String? = nil, history: [NeutralMessage] = [], budget: TurnBudget? = nil, model: ModelArgument? = nil,
-                stop: @escaping @Sendable () -> Void = {}, steer: SteerQueue = SteerQueue(), storedPrompt: Bool = false) {
-        self.taskID = taskID; self.source = source; self.prompt = prompt; self.userWords = userWords; self.intentWords = intentWords; self.history = history; self.budget = budget; self.model = model
-        self.stop = stop; self.steer = steer; self.storedPrompt = storedPrompt
-    }
-}
-
-extension TurnSource {
-    /// The source of a task by where it came from: a background task, a routine, or anything a client started.
-    init(origin: String) { self = origin == TaskRecord.backgroundOrigin ? .task : origin == Routine.origin ? .routine : .cli }
 }
 
 /// A long job the chat handed off. `userWords` is the person's own latest message; `brief` is the chat model's text, so it widens nothing.
@@ -73,6 +44,10 @@ public struct EngineHost: Sendable {
     public var audit: AuditStore
     public var skills: SkillLibrary
     public var prepare: @Sendable (TurnJob) async throws -> PreparedTurn
+    /// Conversations the engine's turns join. Without them a turn has only the history it is given.
+    public var sessions: SessionManager?
+    /// The runner the app's other surfaces share, so a conversation continued from either sees the other's messages. The engine makes its own when nil.
+    public var runner: TurnRunner?
     public var tools: @Sendable (TaskID?) async -> [any Tool] = { _ in [] }
     public var undo: @Sendable (String) async throws -> String = { _ in throw EngineError(.unsupported, "Undo is not available here.") }
     public var installSkill: (@Sendable (URL) async throws -> String)?
@@ -141,6 +116,7 @@ public actor Engine: EngineBackend {
     public static let modelUnavailablePrefix = "Model unavailable: "
     private static let agentNotice = "Agent: "
     private let host: EngineHost
+    private let runner: TurnRunner
     private let journal: AgentTaskJournal
     private let startedAt = Date.now
     private var runs: [TaskID: Task<Void, Never>] = [:]
@@ -157,7 +133,10 @@ public actor Engine: EngineBackend {
     private var scheduler: Scheduler?
     private var schedulerRun: Task<Void, Never>?
 
-    public init(host: EngineHost) { self.host = host; journal = AgentTaskJournal(store: host.store) }
+    public init(host: EngineHost) {
+        self.host = host; journal = AgentTaskJournal(store: host.store)
+        runner = host.runner ?? TurnRunner(store: host.store, waits: host.waits, sessions: host.sessions, prepare: host.prepare)
+    }
 
     /// Starts the scheduler loop for routines and waits. Run once at launch, after `resumeQueued`.
     public func startScheduler() {
@@ -639,60 +618,15 @@ public actor Engine: EngineBackend {
     }
 
     private func execute(_ job: TurnJob, recorder: TurnRecorder) async {
-        var failure: String?, unavailable = false, cutOff = false, chat: ChatEngine?, prepared: PreparedTurn?, reply = Reply()
-        do {
-            let ready = try await host.prepare(job)
-            prepared = ready
-            let running = ChatEngine(model: ready.model)
-            chat = running
-            for await event in running.run(ready.request) {
-                switch event {
-                case .textSnapshot, .thinkingSnapshot, .toolStarted, .toolFinished, .steered, .childStarted, .childEnded, .turnStats, .notice, .answered, .widget, .widgetUpdate, .image: reply.apply(event); await recorder.record(event)
-                case .failed(let message): failure = message
-                case .cutOff: cutOff = true
-                default: break
-                }
-            }
-        } catch is CancellationError {
-        } catch let error as ChatError {
-            if case .unavailable = error { failure = Self.modelUnavailablePrefix + error.localizedDescription; unavailable = true } else { failure = error.localizedDescription }
-        } catch { failure = error.localizedDescription }
-        if let chat, !(await chat.stop(timeout: .seconds(5))) { RickLog.error("The model was still running 5 seconds after task \(job.taskID) ended; continuing without it.") }
-        await prepared?.cleanup()
-        guard !shuttingDown else { return }
-        let late = job.steer.drain()
-        if !late.isEmpty { await recorder.record(.notice(text: "Not applied, because the task ended first: " + SteerQueue.joined(late))) }
-        let stopped = Task.isCancelled
-        if !stopped, failure == nil, let asked = prepared?.question?.question, await park(job.taskID, asking: asked, recorder: recorder, text: chat?.latestText ?? "") { return }
-        if !stopped, failure == nil, let waits = host.waits, await waits.park(job.taskID, recorder: recorder, text: chat?.latestText ?? "", store: host.store) { return }
-        _ = try? await host.waits?.cancelAll(of: job.taskID, reason: "The task ended.", now: host.now())
-        if stopped, let chat { for event in [RickEvent.textSnapshot(text: chat.latestText), .thinkingSnapshot(text: chat.latestThinking)] { await recorder.record(event) } }
-        if !stopped, failure == nil, chat?.latestText.isEmpty ?? true { failure = "The model returned no answer. Try again." }
-        let end: ReplyEnd = stopped ? .stopped : failure.map(unavailable ? ReplyEnd.unavailable : ReplyEnd.failed) ?? (cutOff ? .cutOff : .complete)
-        await recorder.finish(end)
-        // Routines have no words of the person's to learn from.
-        if end == .complete, !job.userWords.isEmpty {
-            await prepared?.reviewed?(SkillReview.Turn(request: job.userWords, steps: reply.parts.compactMap { if case .tool(let step) = $0 { step } else { nil } }, reply: chat?.latestText ?? ""))
-        }
+        _ = await runner.run(job, in: nil, recorder: recorder, beforeEnd: { [self] in await mayEnd(job, recorder: recorder) }) { _ in }
     }
 
-    /// A background turn that asked a question is not finished: the task shows as needing input and continues when the person answers.
-    private func park(_ id: TaskID, asking question: QuestionBox.Question, recorder: TurnRecorder, text: String) async -> Bool {
-        let progress = BackgroundSummary.askedMarker + question.text
-        await recorder.record(.textSnapshot(text: text))
-        await recorder.record(.notice(text: progress))
-        do {
-            let parked = try await host.store.update(id) { record in
-                guard record.status == .running else { return [] }
-                record.status = .needsInput; record.pendingTool = nil; record.progress = progress; record.report = String(text.prefix(4000)); record.updatedAt = .now
-                return [.question(id: "q_" + UUID().uuidString.lowercased().prefix(6), text: question.text, options: question.options),
-                        .turnEnded(status: .needsInput, outcome: nil), .taskStatus(status: .needsInput, reason: "question")]
-            }
-            return parked?.status == .needsInput
-        } catch {
-            RickLog.error("Could not park task \(id) on its question: \(error.localizedDescription)")
-            return false
-        }
+    /// False while the engine quits, which leaves the task running so the next launch resumes it. Otherwise says what the turn ended before applying.
+    private func mayEnd(_ job: TurnJob, recorder: TurnRecorder) async -> Bool {
+        guard !shuttingDown else { return false }
+        let late = job.steer.drain()
+        if !late.isEmpty { await recorder.record(.notice(text: "Not applied, because the task ended first: " + SteerQueue.joined(late))) }
+        return true
     }
 
     private func launchTool(_ name: String, _ json: String, surface: String) async throws -> Payload {

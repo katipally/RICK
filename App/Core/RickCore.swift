@@ -1,6 +1,7 @@
 import Foundation
 import Observation
 import RChat
+import REngine
 import RHome
 import RModels
 import RStore
@@ -32,6 +33,8 @@ final class RickCore {
     let audit: AuditStore
     let voiceModel: NeuralVoiceModel
     private(set) var skillCatalog: [RickSkill] = []
+    /// Runs a turn for every surface, so a conversation continued from the Notch or the command line sees the other's messages.
+    @ObservationIgnored private(set) lazy var runner = TurnRunner(store: taskStore, waits: waitStore) { [unowned self] job in try await self.prepareTurn(job) }
     @ObservationIgnored private(set) lazy var skillReviewer = SkillReviewer(library: skillLibrary) { [unowned self] in await refreshSkills() }
     private(set) var mcpStatus: [String: String] = [:]
     private(set) var dependencyStatus: [String: MCPDependencyStatus] = [:]

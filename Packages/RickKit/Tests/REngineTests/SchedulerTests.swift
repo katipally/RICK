@@ -327,7 +327,7 @@ private struct Page: Fetching {
 @MainActor private func waitToolFor(_ store: WaitStore?, _ job: TurnJob, _ approver: Approver, now: @escaping @Sendable () -> Date) -> WaitTool? {
     var system = ToolSystem()
     system.now = now
-    return store?.tool(system: system, approver: approver, trace: ToolTrace(), taskID: job.taskID, caller: "cli")
+    return job.taskID.flatMap { store?.tool(system: system, approver: approver, trace: ToolTrace(), taskID: $0, caller: "cli") }
 }
 
 private func waitFor(_ json: String, _ store: WaitStore?, now: @escaping @Sendable () -> Date) -> Script {

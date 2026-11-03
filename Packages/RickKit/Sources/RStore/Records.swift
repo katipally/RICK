@@ -37,6 +37,8 @@ public struct Segment: Codable, Sendable, Identifiable, FetchableRecord, Persist
     public var preview: String
     public var messageCount: Int
     public var lastActivityAt: Date
+    /// The surface that opened the conversation: `notch`, `voice` or `cli`. Rows from before it was recorded read `notch`.
+    public var source: String
 
     public init(
         id: String = UUID().uuidString,
@@ -48,7 +50,8 @@ public struct Segment: Codable, Sendable, Identifiable, FetchableRecord, Persist
         closeReason: CloseReason? = nil,
         preview: String = "",
         messageCount: Int = 0,
-        lastActivityAt: Date? = nil
+        lastActivityAt: Date? = nil,
+        source: String = "notch"
     ) {
         self.id = id
         self.sessionId = sessionId
@@ -60,6 +63,7 @@ public struct Segment: Codable, Sendable, Identifiable, FetchableRecord, Persist
         self.preview = preview
         self.messageCount = messageCount
         self.lastActivityAt = lastActivityAt ?? startedAt
+        self.source = source
     }
 }
 

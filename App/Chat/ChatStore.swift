@@ -63,6 +63,7 @@ final class ChatStore {
     enum Phase { case idle, responding, switching }
     let core: RickCore
     let sessions: SessionManager
+    private var runner: TurnRunner { core.runner }
     var messages: [DisplayMessage] = []
     /// The message being written, in order. Attachments and mentions sit between the text runs.
     var draft: [ComposerSegment] = []
@@ -82,6 +83,7 @@ final class ChatStore {
     /// The notice is a retry line, which ends with the next sign of progress.
     @ObservationIgnored private var retryShown = false
     private var lastSkillName: String?
+    private var lastSource = TurnSource.notch
     /// The finished-tasks line the last message carried. Asking for it clears it, so a retry reuses this copy instead of losing it.
     private var lastReportLine = ""
     private var lastResumeCheckpointID: String?
@@ -99,10 +101,6 @@ final class ChatStore {
     @ObservationIgnored var onOpenRequest: ((Int) -> Void)?
     @ObservationIgnored private var openTask: Task<Void, Never>?
     @ObservationIgnored private var task: Task<Void, Never>?
-    @ObservationIgnored private var transcript: [NeutralMessage] = []
-    /// The summary a local turn wrote for the start of `transcript`, kept so later turns reuse it instead of folding again.
-    @ObservationIgnored private let folds = FoldMemory()
-    @ObservationIgnored private var pendingSave: Task<Void, Never>?
     private(set) var activeSegmentID: String?
     /// Messages sent during a reply. They join it at the next safe step, or start the next turn if the reply ends first.
     @ObservationIgnored private let steer = SteerQueue()
@@ -116,11 +114,10 @@ final class ChatStore {
     /// Fires when a message from the person is accepted, whether it starts a reply or joins one.
     @ObservationIgnored var onUserSend: (() -> Void)?
     private var lastPrompt: [ContentBlock]?
-    /// The memory block of the current chat, read when its first message is sent and never again, so the prompt prefix holds.
-    @ObservationIgnored private var frozenMemory: (segmentID: String, block: String)?
 
     init(core: RickCore, sessions: SessionManager) {
         self.core = core; self.sessions = sessions
+        core.runner.attach(sessions)
         core.backgroundTasks.onAllSettled = { [weak self] in self?.closeBrowserWhenIdle() }
     }
     var canSend: Bool { phase == .idle && !draft.isBlank }
@@ -191,7 +188,7 @@ final class ChatStore {
         let text = SteerQueue.joined(items)
         let held = draft
         if !failed {
-            start(content: [.text(text)], unsent: [.text(text)])
+            start(content: [.text(text)], source: spoken ? .voice : .notch, unsent: [.text(text)])
             if spoken, phase == .responding { onVoiceRun?(runID) }
         }
         draft = phase == .responding ? held : ([.text(held.text.isEmpty ? text : text + "\n\n")] + held).normalized
@@ -224,7 +221,7 @@ final class ChatStore {
         var withWords = held
         withWords.appendText(held.text.isEmpty ? text : " " + text)
         let sent: Bool
-        if phase == .responding { sent = queue(text, byVoice: true) } else { start(content: [.text(text)], unsent: withWords); sent = phase == .responding }
+        if phase == .responding { sent = queue(text, byVoice: true) } else { start(content: [.text(text)], source: .voice, unsent: withWords); sent = phase == .responding }
         draft = sent ? held : withWords
         return sent
     }
@@ -238,15 +235,14 @@ final class ChatStore {
     }
 
     /// `unsent` is what goes back into the composer if the message cannot be saved; it defaults to the current draft.
-    private func start(content: [ContentBlock], retry: Bool = false, resuming checkpointID: String? = nil, unsent: [ComposerSegment]? = nil) {
+    private func start(content: [ContentBlock], source: TurnSource = .notch, retry: Bool = false, resuming checkpointID: String? = nil, unsent: [ComposerSegment]? = nil) {
         guard phase == .idle else { return }
+        let source = retry ? lastSource : source
         let resumeID = retry ? lastResumeCheckpointID : checkpointID
-        let readOnlyDesktop = DesktopRequestPolicy.requiresReadOnly(content.typedWords)
         let mentioned = Self.skillName(in: content)
         let skillName = resumeID == nil ? (retry ? (lastSkillName ?? mentioned) : mentioned) : nil
-        let pickedSkill = core.enabledSkills.first { $0.name == skillName }
-        if let skillName, pickedSkill == nil {
-            errorText = "Skill ‘\(skillName)’ is disabled or unavailable. Enable it in Settings."
+        do { _ = try core.pickedSkill(named: skillName) } catch {
+            errorText = error.localizedDescription
             return
         }
         core.refreshModelStatus()
@@ -268,188 +264,54 @@ final class ChatStore {
             guard let self else { return }
             var settledFailed = false
             defer { self.core.approvals.cancelAll(keeping: self.core.keepsApproval); self.phase = .idle; self.task = nil; self.endWorking(); self.settleQueue(failed: settledFailed || Task.isCancelled) }
-            var live: (id: String, index: Int)?
-            var engine: ChatEngine?
-            var reply = Reply()
-            var failure: String?
-            var cutOff = false
             var userPersisted = retry
-            var localBackend: DeferredBackend?
-            var computer: ComputerTurn?
-            var remote: @Sendable () async -> LocalBackend? = { nil }
-            var recorder: TurnRecorder?
-            // Started first so the servers connect while the database and model load.
-            var preparing: Task<SkillMCPPlan, Never>?
             do {
-                if !readOnlyDesktop, let pickedSkill, !pickedSkill.mcp.isEmpty { preparing = Task { await core.mcp.prepare(pickedSkill.mcp) } }
-                if retry {
-                    if let activeSegmentID { try await sessions.resumeSegment(activeSegmentID) }
-                    if transcript.last?.role == .assistant { transcript.removeLast() }
-                    if let last = messages.last, last.role == .assistant {
-                        try await sessions.deactivateMessage(last.id)
-                        messages.removeLast()
-                    }
-                }
-                let context = try await sessions.beginUserTurn()
-                activeSegmentID = context.segmentID
-                if context.startedNewSegment { transcript = []; messages = []; folds.reset() }
-                if !retry {
-                    let userID = try await sessions.append(role: .user, content: content, status: .complete)
-                    userPersisted = true
-                    lastPrompt = content
-                    transcript.append(NeutralMessage(role: .user, content: content))
-                    messages.append(.user(id: userID, content: content))
-                }
+                let opened = try await runner.open(retry ? activeSegmentID.map(TurnRunner.Target.retry) ?? .live : .live, content: content, source: source)
+                userPersisted = true
+                activeSegmentID = opened.segmentID
+                if opened.startedNew { messages = [] }
+                if let removed = opened.removedReplyID { messages.removeAll { $0.id == removed } }
+                if let id = opened.userMessageID { messages.append(.user(id: id, content: content)) }
                 lastPrompt = content
                 lastSkillName = skillName
+                lastSource = source
                 lastResumeCheckpointID = resumeID
                 try Task.checkCancellation()
-                let local = core.deferredModel()
-                localBackend = local.backend
-                try Task.checkCancellation()
-                var routedModel: RoutedChatModel?
-                var answered: (model: String, provider: String)?
-                var providerChanged = false
-                // What really answered is known only once routing has started a model, and after a fallback it is not what started first.
-                func recordAnswer() async throws {
-                    guard let live else { return }
-                    let now = await core.answer(of: routedModel, local: local.backend)
-                    guard let now, now != answered ?? ("", "") else { return }
-                    answered = now
-                    reply.apply(.answered(model: now.model, provider: now.provider))
-                    providerChanged = true
-                    try await sessions.updateStatus(messageID: live.id, status: .streaming, model: now.model, provider: now.provider)
-                }
-                let id = try await sessions.append(role: .assistant, content: [], status: .streaming)
-                messages.append(DisplayMessage(id: id, role: .assistant))
-                live = (id, messages.count - 1)
-                if resumeID == nil {
-                    recorder = await TurnRecorder.begin(goal: content.compactMap { switch $0 { case .text(let text): text; case .mention(let mention): mention.text; default: nil } }.joined(separator: "\n\n"), store: core.taskStore)
-                }
-                let waiting = preparing
-                let plan = await withTaskCancellationHandler { await waiting?.value } onCancel: { waiting?.cancel() }
-                try Task.checkCancellation()
-                let userWords = transcript.last { $0.role == .user }?.content
-                    .typedWords ?? ""
-                let notes = await memoryBlock(segment: context.segmentID, query: userWords, contextTokens: local.backend.contextSize)
                 if !retry || lastReportLine.isEmpty { lastReportLine = core.backgroundTasks.takeReportLine() }
-                let turnContext = [RickTools.nowLine(now: .now, calendar: core.toolSystem.calendar), lastReportLine].filter { !$0.isEmpty }.joined(separator: "\n")
-                let kit = await core.turnKit(source: .notch, local: local.backend, localSeesImages: local.seesImages, messages: transcript, turnContext: turnContext, userWords: userWords, taskID: recorder?.taskID,
-                                             readOnly: readOnlyDesktop, waits: core.waitStore, skill: pickedSkill, plan: plan, memory: notes, stop: { [weak self] in self?.interrupt() })
-                // The message keeps its context line, so the next turn replays it unchanged and the prompt prefix holds.
-                if !kit.context.isEmpty, let latest = transcript.lastIndex(where: { $0.role == .user }) { transcript[latest].context = kit.context }
-                var request = kit.request
-                request.folds = folds
-                let trace = kit.trace, turn = kit.computer
-                computer = turn
-                remote = kit.remote
-                let model: any ChatModel
-                if let resumeID { model = turn.modelForResumingTask(resumeID) }
-                else {
-                    let fits = kit.fits, queue = steer
-                    let routed = await core.routed(request, local: local.backend, localSeesImages: local.seesImages, adapt: fits.adapt) {
-                        FoundationChatModel(backend: $0, tools: RecoveringTools.wrap(fits.fit(window: $0.contextSize).tools), trace: trace, steer: queue)
-                    }
-                    model = routed.model
-                    routedModel = routed.model
-                    request = routed.request
-                }
-                var lastCheckpoint = ContinuousClock.now
-                let running = ChatEngine(model: model)
-                engine = running
-                for await event in running.run(request) {
-                    onReplyEvent?(run, event)
-                    track(event)
-                    try await recordAnswer()
-                    if retryShown, !isRetry(event) { contextNotice = nil; retryShown = false }
-                    var stepBoundary = false
-                    var changed = true
-                    switch event {
-                    case .textSnapshot, .thinkingSnapshot: reply.apply(event); await recorder?.record(event)
-                    case .toolStarted, .toolFinished: reply.apply(event); await recorder?.record(event); stepBoundary = true
-                    case .notice(let text): contextNotice = text; changed = false
-                    case .retrying(let attempt, let seconds, let reason): contextNotice = "Retrying in \(seconds) s, attempt \(attempt): \(reason)."; retryShown = true; changed = false
-                    case .steered(let text):
-                        queued = steer.pending
-                        reply.finish(.complete)
-                        publish(reply, to: live)
-                        let blocks = reply.blocks
-                        await pendingSave?.value
-                        if let live { try await sessions.updateStatus(messageID: live.id, status: .complete, content: blocks) }
-                        if let message = transcriptMessage(role: .assistant, content: blocks, status: .complete) { transcript.append(message) }
-                        let userID = try await sessions.append(role: .user, content: [.text(text)], status: .complete)
-                        transcript.append(NeutralMessage(role: .user, content: [.text(text)]))
-                        messages.append(.user(id: userID, content: [.text(text)]))
-                        let nextID = try await sessions.append(role: .assistant, content: [], status: .streaming, model: answered?.model, provider: answered?.provider)
-                        messages.append(DisplayMessage(id: nextID, role: .assistant))
-                        live = (nextID, messages.count - 1)
-                        reply = reply.continued()
-                        await recorder?.record(event)
-                    case .widget, .widgetUpdate, .image: reply.apply(event); await recorder?.record(event); stepBoundary = true
-                    case .childStarted, .childEnded: await recorder?.record(event); changed = false
-                    case .failed(let error): failure = error; changed = false
-                    case .cutOff: cutOff = true; changed = false
-                    default: changed = false
-                    }
-                    if changed || providerChanged { publish(reply, to: live); providerChanged = false }
-                    if stepBoundary || ContinuousClock.now - lastCheckpoint >= .seconds(1) {
-                        lastCheckpoint = .now
-                        checkpoint(reply, id: live?.id)
+                let recorder = resumeID == nil ? await TurnRecorder.begin(goal: content.compactMap { switch $0 { case .text(let text): text; case .mention(let mention): mention.text; default: nil } }.joined(separator: "\n\n"), store: core.taskStore) : nil
+                let words = content.typedWords
+                let job = TurnJob(taskID: recorder?.taskID, source: source, prompt: words, content: content, userWords: words, stop: { Task { @MainActor [weak self] in self?.interrupt() } }, steer: steer,
+                                  skill: skillName, resuming: resumeID, report: lastReportLine)
+                let result = await runner.run(job, in: opened.segmentID, recorder: recorder) { update in
+                    switch update {
+                    case .event(let event): handle(event, run: run)
+                    case .userMessage(let id, let content): messages.append(.user(id: id, content: content))
+                    case .replyStarted(let id): messages.append(DisplayMessage(id: id, role: .assistant))
+                    case .reply(let id, let reply): if let index = messages.lastIndex(where: { $0.id == id }) { messages[index].reply = reply }
                     }
                 }
-                try await recordAnswer()
+                settledFailed = result.failure != nil
+                if let failure = result.failure, !result.replyStored { errorText = failure }
+                if let message = result.saveError { errorText = message }
             } catch is CancellationError {
             } catch {
-                failure = error.localizedDescription
+                settledFailed = true
+                errorText = error.localizedDescription
                 if !userPersisted { (draft, unsentRun) = (restore, runID) }
             }
-            preparing?.cancel()
-            // Stop returns from the stream before the model or a tool has unwound; a new turn must not overlap it.
-            if let engine, !(await engine.stop(timeout: .seconds(5))) {
-                RickLog.error("The model was still running 5 seconds after the response ended; continuing without it.")
-            }
-            computer?.finish()
-            // Stop cancels this task, so cancellation is read once, here.
-            let stopped = Task.isCancelled
-            // Stop ends the stream with undelivered snapshots dropped; the engine still holds the newest.
-            if stopped, let engine {
-                for event in [RickEvent.textSnapshot(text: engine.latestText), .thinkingSnapshot(text: engine.latestThinking)] { reply.apply(event); await recorder?.record(event) }
-            }
-            settledFailed = failure != nil
-            guard let live else {
-                if let failure { errorText = failure }
-                return
-            }
-            let liveID = live.id
-            if !stopped, failure == nil, reply.text.isEmpty {
-                failure = "The local model returned no answer. Try again or start a new conversation."
-            }
-            settledFailed = failure != nil
-            let end: ReplyEnd = stopped ? .stopped : failure.map(ReplyEnd.failed) ?? (cutOff ? .cutOff : .complete)
-            reply.finish(end)
-            if let recorder {
-                // A turn that set a wait leaves its task waiting: the engine checks it in code and continues the task when it ends.
-                var parked = false
-                if end == .complete { parked = await core.waitStore.park(recorder.taskID, recorder: recorder, text: reply.text, store: core.taskStore) }
-                if !parked {
-                    _ = try? await core.waitStore.cancelAll(of: recorder.taskID, reason: "The task ended.")
-                    await recorder.finish(end)
-                }
-            }
-            publish(reply, to: live)
-            let status = MessageRecord.Status(reply.end)
-            let blocks = reply.blocks
-            // An independent task so database cancellation cannot discard the partial answer.
-            let previous = pendingSave
-            let save = Task.detached { [sessions] in
-                await previous?.value
-                try await sessions.updateStatus(messageID: liveID, status: status, content: blocks)
-            }
-            do { try await save.value }
-            catch { errorText = "Couldn’t save the response: " + error.localizedDescription }
-            pendingSave = nil
-            if let message = transcriptMessage(role: .assistant, content: blocks, status: status) { transcript.append(message) }
-            if let localBackend, let backend = await core.reviewBackend(remote: remote, local: localBackend) { scheduleSkillReview(reply, content: content, backend: backend) }
+        }
+    }
+
+    /// What the Notch shows of one event of the model's turn, and what it tells the voice.
+    private func handle(_ event: RickEvent, run: Int) {
+        onReplyEvent?(run, event)
+        track(event)
+        if retryShown, !isRetry(event) { contextNotice = nil; retryShown = false }
+        switch event {
+        case .notice(let text): contextNotice = text
+        case .retrying(let attempt, let seconds, let reason): contextNotice = "Retrying in \(seconds) s, attempt \(attempt): \(reason)."; retryShown = true
+        case .steered: queued = steer.pending
+        default: break
         }
     }
 
@@ -457,36 +319,6 @@ final class ChatStore {
     static func skillName(in content: [ContentBlock]) -> String? {
         for case .mention(let mention) in content where mention.kind == .skill { return mention.name }
         return RickSkill.invocation(in: content.compactMap { if case .text(let text) = $0 { text } else { nil } }.joined(separator: " "))
-    }
-
-    /// Runs after the reply is saved and shown; the reviewer decides whether the turn is worth it.
-    private func scheduleSkillReview(_ reply: Reply, content: [ContentBlock], backend: LocalBackend) {
-        let steps = reply.parts.compactMap { if case .tool(let step) = $0 { step } else { nil } }
-        let request = content.typedWords
-        core.skillReviewer.schedule(SkillReview.Turn(request: request, steps: steps, reply: reply.text), end: reply.end, backend: backend)
-    }
-
-    private func memoryBlock(segment: String, query: String, contextTokens: Int) async -> String {
-        if let frozenMemory, frozenMemory.segmentID == segment { return frozenMemory.block }
-        let block = await core.memoryNote(matching: query, contextTokens: contextTokens)
-        frozenMemory = (segment, block)
-        return block
-    }
-
-    private func publish(_ reply: Reply, to live: (id: String, index: Int)?) {
-        guard let live, messages.indices.contains(live.index), messages[live.index].id == live.id else { return }
-        messages[live.index].reply = reply
-    }
-
-    /// Saves partial progress without waiting; saves run in order so the final one always lands last.
-    private func checkpoint(_ reply: Reply, id: String?) {
-        guard let id else { return }
-        let blocks = reply.blocks
-        let previous = pendingSave
-        pendingSave = Task.detached { [sessions] in
-            await previous?.value
-            try? await sessions.updateStatus(messageID: id, status: .streaming, content: blocks)
-        }
     }
 
     func beginWorking() {
@@ -557,7 +389,8 @@ final class ChatStore {
     /// Clear all state tied to a conversation together, including retry metadata
     /// and drafts, so a new/deleted chat cannot inherit another chat's task.
     private func resetConversation() {
-        transcript = []; messages = []; folds.reset(); lastPrompt = nil; activeSegmentID = nil
+        if let activeSegmentID { runner.forget(activeSegmentID) }
+        messages = []; lastPrompt = nil; activeSegmentID = nil
         lastSkillName = nil; lastReportLine = ""; lastResumeCheckpointID = nil; unsentRun = nil
         _ = steer.drain(); queued = []
         draft = []; errorText = nil; contextNotice = nil
@@ -584,12 +417,11 @@ final class ChatStore {
             let stored: [SessionManager.StoredMessage]
             do { stored = try await sessions.resumeConversation(segmentID) }
             catch { errorText = error.localizedDescription; return }
-            let context = await sessions.modelTranscript(from: stored)
             resetConversation()
+            runner.forget(segmentID)
             messages = DisplayMessage.rows(from: stored)
-            transcript = context
             activeSegmentID = segmentID
-            lastPrompt = transcript.last(where: { $0.role == .user })?.content
+            lastPrompt = stored.compactMap(\.transcriptMessage).last(where: { $0.role == .user })?.content
             lastSkillName = nil
             errorText = nil
             contextNotice = nil

@@ -194,6 +194,9 @@ public final class RickDatabase: Sendable {
             try db.execute(sql: "CREATE TABLE maintenance (name TEXT PRIMARY KEY) WITHOUT ROWID")
         }
         migrator.registerMigration("v14_search_settled") { db in try MessageSearch.indexOnceSettled(in: db) }
+        migrator.registerMigration("v15_conversation_source") { db in
+            try db.execute(sql: "ALTER TABLE segment ADD COLUMN source TEXT NOT NULL DEFAULT 'notch'")
+        }
         return migrator
     }
 }

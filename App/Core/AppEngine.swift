@@ -25,9 +25,8 @@ final class AppEngine {
             let caller = origin.flatMap { $0.hasPrefix("mcp:") ? "external:" + $0.dropFirst(4) : nil } ?? "cli"
             return await MainActor.run { RickTools.make(core.toolSystem, approver: core.approver, trace: ToolTrace(), taskID: taskID, caller: caller, askReads: true) }
         }
-        var host = EngineHost(store: core.taskStore, approver: core.approver, audit: core.audit, skills: core.skillLibrary) { job in
-            try await Self.prepare(job, core: core)
-        }
+        var host = EngineHost(store: core.taskStore, approver: core.approver, audit: core.audit, skills: core.skillLibrary) { try await core.prepareTurn($0) }
+        host.runner = core.runner
         host.routines = RoutineStore(database: core.database)
         host.waits = core.waitStore
         host.waitProbe = WaitProbe(fetcher: core.toolSystem.fetcher)
@@ -90,31 +89,6 @@ final class AppEngine {
         await engine.shutdown()
     }
 
-    private static func prepare(_ job: TurnJob, core: RickCore) async throws -> PreparedTurn {
-        core.refreshModelStatus()
-        guard core.canChat else { throw ChatError.unavailable(core.modelStatus.detail) }
-        core.skillReviewer.cancel()
-        let local = core.deferredModel()
-        let kit = await core.turnKit(source: job.source, local: local.backend, localSeesImages: local.seesImages, model: job.model, messages: job.history + [.user(job.prompt)],
-                                     turnContext: [RickTools.nowLine(now: .now, calendar: core.toolSystem.calendar), job.source == .task ? backgroundNote : ""].filter { !$0.isEmpty }.joined(separator: "\n"),
-                                     userWords: job.userWords, intentWords: job.intentWords, taskID: job.taskID, readOnly: DesktopRequestPolicy.requiresReadOnly(job.userWords), waits: core.waitStore, stop: job.stop)
-        var request = kit.request
-        request.budget = job.budget ?? request.budget
-        let fits = kit.fits, steer = job.steer, trace = kit.trace
-        let routed = await core.routed(request, local: local.backend, localSeesImages: local.seesImages, choice: job.model, adapt: fits.adapt) {
-            FoundationChatModel(backend: $0, tools: RecoveringTools.wrap(fits.fit(window: $0.contextSize).tools), trace: trace, steer: steer)
-        }
-        let model = AnswerNoted(base: routed.model) { await core.answer(of: routed.model, local: local.backend) }
-        return PreparedTurn(model: model, request: routed.request, cleanup: {
-            await kit.computer.finish()
-        }, reviewed: { turn in
-            guard let backend = await core.reviewBackend(remote: kit.remote, local: local.backend) else { return }
-            await core.skillReviewer.schedule(turn, end: .complete, backend: backend)
-        }, question: kit.question)
-    }
-
-    private static let backgroundNote = "You run in the background for a user who is chatting. No one sees your steps. Finish with a short report. If you truly need an answer, call ask_user."
-
     private static func checks(_ core: RickCore) async -> [DoctorCheck] {
         let model = core.modelStatus
         let permissions = ComputerPermissions.current
@@ -144,32 +118,5 @@ final class AppEngine {
             DoctorCheck("capabilities", blocked.isEmpty ? .ok : .warn, blocked.isEmpty ? "nothing is known to be blocked" : blocked.map { "\($0.name): \($0.status.reason ?? "unavailable")" }.joined(separator: "; ")),
             DoctorCheck("login", .ok, await LoginItem.perform(.status))
         ] + probes
-    }
-}
-
-/// Writes the model that answers into the task once it is known, and again if a fallback changes it, as `recordAnswer` does for a chat message.
-private struct AnswerNoted: ChatModel {
-    let base: any ChatModel
-    let answer: @Sendable () async -> (model: String, provider: String)?
-
-    func finished() async { await base.finished() }
-
-    func stream(_ request: ModelRequest) -> AsyncThrowingStream<ModelStreamEvent, Error> {
-        AsyncThrowingStream { continuation in
-            let task = Task {
-                var noted: (model: String, provider: String)?
-                func note() async {
-                    guard let now = await answer(), now != noted ?? ("", "") else { return }
-                    noted = now
-                    continuation.yield(.answered(model: now.model, provider: now.provider))
-                }
-                do {
-                    for try await event in base.stream(request) { await note(); continuation.yield(event) }
-                    await note()
-                    continuation.finish()
-                } catch { continuation.finish(throwing: error) }
-            }
-            continuation.onTermination = { _ in task.cancel() }
-        }
     }
 }

@@ -1,0 +1,358 @@
+import Foundation
+import RChat
+import RHome
+import RStore
+import os
+
+public struct TurnJob: Sendable {
+    public var taskID: TaskID?
+    /// Where the turn came from. It decides the few things a surface may not have: see `TurnSource`.
+    public var source: TurnSource
+    public var prompt: String
+    /// The message the model answers: the prompt, and any pictures or mentions that came with it.
+    public var content: [ContentBlock]
+    /// What the person typed for this turn, and nothing a model, a card, a wait or a routine wrote. It alone widens the workspace and lets `remember` skip a prompt.
+    public var userWords: String
+    /// What decides the turn's kind and the memories it reads when `userWords` is empty, as a background task's brief or a routine's prompt does. It widens nothing.
+    public var intentWords: String?
+    /// The messages before this one. A turn that belongs to a conversation has them filled in by the runner.
+    public var history: [NeutralMessage]
+    /// Limits the person asked for, or nil for the defaults.
+    public var budget: TurnBudget?
+    /// Where the person asked for this task to run, or nil for the route chosen in Settings.
+    public var model: ModelArgument?
+    /// Ends this task from inside, for a tool that must stop the turn.
+    public var stop: @Sendable () -> Void
+    /// Messages sent to this task while it runs. The turn loop drains it between rounds.
+    public var steer: SteerQueue
+    /// The prompt was written earlier by someone else, as a routine's is, so it cannot count as the user's words in this turn: it names no folder as theirs and asks for no memory.
+    public var storedPrompt: Bool
+    /// The skill the message picked, by name.
+    public var skill: String?
+    /// A saved worker task to carry on from its checkpoint instead of answering the message.
+    public var resuming: TaskID?
+    /// The line telling which background tasks ended since the last reply. Only the Notch tells of them, and a retry reuses the line its first try took.
+    public var report: String?
+    /// The memory block the conversation read when it began, so the prompt prefix holds. Filled in by the runner.
+    public var memory: String?
+
+    public init(taskID: TaskID?, source: TurnSource, prompt: String, content: [ContentBlock]? = nil, userWords: String, intentWords: String? = nil, history: [NeutralMessage] = [], budget: TurnBudget? = nil,
+                model: ModelArgument? = nil, stop: @escaping @Sendable () -> Void = {}, steer: SteerQueue = SteerQueue(), storedPrompt: Bool = false, skill: String? = nil, resuming: TaskID? = nil, report: String? = nil) {
+        self.taskID = taskID; self.source = source; self.prompt = prompt; self.content = content ?? [.text(prompt)]; self.userWords = userWords; self.intentWords = intentWords; self.history = history
+        self.budget = budget; self.model = model; self.stop = stop; self.steer = steer; self.storedPrompt = storedPrompt; self.skill = skill; self.resuming = resuming; self.report = report
+    }
+}
+
+extension TurnSource {
+    /// The source of a task by where it came from: a background task, a routine, or anything a client started.
+    init(origin: String) { self = origin == TaskRecord.backgroundOrigin ? .task : origin == Routine.origin ? .routine : .cli }
+}
+
+/// What a turn shows a surface as it goes. Updates arrive in order, on the caller's actor.
+public enum TurnUpdate: Sendable {
+    /// Every event of the model's turn, before the runner acts on it.
+    case event(RickEvent)
+    /// A message the person sent during the reply was stored as its own message.
+    case userMessage(id: String, content: [ContentBlock])
+    /// A new reply message began: the first of the turn, or the one after a steered message.
+    case replyStarted(id: String)
+    /// The reply message now reads like this.
+    case reply(id: String, Reply)
+}
+
+public struct TurnResult: Sendable {
+    public var end: ReplyEnd
+    /// Why the turn failed, or nil when it did not.
+    public var failure: String?
+    /// Set when the finished reply could not be saved.
+    public var saveError: String?
+    /// Whether a reply message exists in the conversation to show the failure.
+    public var replyStored: Bool
+}
+
+/// The one loop every surface runs a turn through: the Notch, the voice, the command line, background tasks and routines. It owns the conversation's history (with the summary a local turn wrote for it),
+/// stores the messages, drives the model, records the task, parks a turn that set a wait or asked a question, and ends it the same way for all of them.
+/// A surface supplies only what is its own: how it shows the updates, and a `prepare` that builds the model and tools.
+public final class TurnRunner: Sendable {
+    /// Which conversation a message joins.
+    public enum Target: Sendable {
+        /// The live one, which a long idle gap starts anew.
+        case live
+        /// A conversation of its own, such as the command line's.
+        case new
+        case existing(String)
+        /// The live one, with its last reply taken back so the message is answered again.
+        case retry(String)
+    }
+
+    public struct Opened: Sendable {
+        public let segmentID: String
+        /// The conversation is a new one, so a surface drops the rows it showed.
+        public let startedNew: Bool
+        /// The stored message of the person, or nil on a retry, which keeps the one it has.
+        public let userMessageID: String?
+        /// The reply a retry took back.
+        public let removedReplyID: String?
+    }
+
+    /// The most conversations kept in memory. A history holds its pictures, so this stays small; one that is dropped reloads from the store.
+    private static let kept = 4
+    static let noAnswer = "The model returned no answer. Try again or start a new conversation."
+
+    private struct Conversation {
+        var transcript: [NeutralMessage] = []
+        let folds = FoldMemory()
+        var memory: String?
+        var busy = false
+    }
+
+    private struct State {
+        var sessions: SessionManager?
+        /// Least recently used first.
+        var order: [String] = []
+        var conversations: [String: Conversation] = [:]
+
+        /// Marks `id` the most recently used. False when it is not held.
+        mutating func touch(_ id: String) -> Bool {
+            guard conversations[id] != nil else { return false }
+            order.removeAll { $0 == id }; order.append(id)
+            return true
+        }
+
+        mutating func install(_ conversation: Conversation, for id: String) {
+            conversations[id] = conversation
+            order.removeAll { $0 == id }; order.append(id)
+            while order.count > TurnRunner.kept, let idle = order.first(where: { conversations[$0]?.busy == false }) {
+                conversations[idle] = nil; order.removeAll { $0 == idle }
+            }
+        }
+
+        /// False when a reply is already writing into the conversation.
+        mutating func claim(_ id: String) -> Bool {
+            guard conversations[id]?.busy == false else { return false }
+            conversations[id]?.busy = true
+            return true
+        }
+    }
+
+    public typealias Prepare = @Sendable (TurnJob) async throws -> PreparedTurn
+    private let state: OSAllocatedUnfairLock<State>
+    private let store: TaskStore
+    private let waits: WaitStore?
+    private let prepare: Prepare
+
+    public init(store: TaskStore, waits: WaitStore?, sessions: SessionManager? = nil, prepare: @escaping Prepare) {
+        self.store = store; self.waits = waits; self.prepare = prepare
+        state = OSAllocatedUnfairLock(initialState: State(sessions: sessions))
+    }
+
+    public func attach(_ sessions: SessionManager) { state.withLock { $0.sessions = sessions } }
+    public var sessions: SessionManager? { state.withLock { $0.sessions } }
+
+    // MARK: conversations
+
+    /// Joins the conversation `target` names and stores the person's message in it. The conversation is held until `run` ends, so two replies never write into one at once.
+    public func open(_ target: Target, content: [ContentBlock], source: TurnSource) async throws -> Opened {
+        guard let sessions else { throw ChatError.invalidRequest("Conversations are not available here.") }
+        let segment: String
+        var startedNew = false
+        switch target {
+        case .live:
+            let context = try await sessions.beginUserTurn(source: source.rawValue)
+            segment = context.segmentID; startedNew = context.startedNewSegment
+        case .new:
+            segment = try await sessions.startConversation(source: source.rawValue); startedNew = true
+        case .existing(let id):
+            guard await sessions.segment(id) != nil else { throw ChatError.invalidRequest("This conversation no longer exists.") }
+            segment = id
+        case .retry(let id):
+            try await sessions.resumeSegment(id)
+            segment = id
+        }
+        if startedNew { state.withLock { $0.install(Conversation(), for: segment) } } else { try await load(segment, from: sessions) }
+        guard state.withLock({ $0.claim(segment) }) else { throw ChatError.invalidRequest("That conversation is still replying. Wait for it to finish.") }
+        do {
+            if case .retry = target {
+                var removed: String?
+                if let last = await sessions.messages(inSegment: segment).last, last.role == .assistant {
+                    try await sessions.deactivateMessage(last.id)
+                    removed = last.id
+                }
+                state.withLock { if $0.conversations[segment]?.transcript.last?.role == .assistant { $0.conversations[segment]?.transcript.removeLast() } }
+                return Opened(segmentID: segment, startedNew: false, userMessageID: nil, removedReplyID: removed)
+            }
+            let id = try await sessions.append(role: .user, content: content, status: .complete, to: segment)
+            state.withLock { $0.conversations[segment]?.transcript.append(NeutralMessage(role: .user, content: content)) }
+            return Opened(segmentID: segment, startedNew: startedNew, userMessageID: id, removedReplyID: nil)
+        } catch {
+            release(segment)
+            throw error
+        }
+    }
+
+    /// Lets go of a conversation `open` claimed, when its turn never reached `run`.
+    public func release(_ segment: String) { state.withLock { $0.conversations[segment]?.busy = false } }
+
+    /// Drops what is held for a conversation, so the next message reads it again from the store.
+    public func forget(_ segment: String) { state.withLock { $0.conversations[segment] = nil; $0.order.removeAll { $0 == segment } } }
+
+    private func load(_ segment: String, from sessions: SessionManager) async throws {
+        if state.withLock({ $0.touch(segment) }) { return }
+        let transcript = await sessions.modelTranscript(from: await sessions.messages(inSegment: segment))
+        state.withLock { if $0.conversations[segment] == nil { $0.install(Conversation(transcript: transcript), for: segment) } }
+    }
+
+    // MARK: running
+
+    /// Runs one turn to its end and reports it to `observe` as it goes. `segment` is the conversation `open` returned, or nil for a turn that keeps none, whose `job.history` stands.
+    /// `beforeEnd` runs once the model has stopped and before the task ends; it returns false for a turn the engine is leaving running to be resumed at the next launch.
+    /// Cost per event is O(1) plus one snapshot save a second; the history is read once per turn.
+    public func run(_ job: TurnJob, in segment: String?, recorder: TurnRecorder?, beforeEnd: (@Sendable () async -> Bool)? = nil, isolation: isolated (any Actor)? = #isolation,
+                    observe: (TurnUpdate) async -> Void) async -> TurnResult {
+        defer { if let segment { release(segment) } }
+        let sessions = segment == nil ? nil : self.sessions
+        var job = job
+        var reply = Reply()
+        var live: String?
+        var answered: (model: String, provider: String)?
+        var failure: String?, unavailable = false, cutOff = false
+        var pendingSave: Task<Void, Never>?
+        var lastCheckpoint = ContinuousClock.now
+        var prepared: PreparedTurn?
+        var running: ChatEngine?
+
+        /// Saves partial progress without waiting; saves run in order so the final one always lands last.
+        func checkpoint() {
+            guard let sessions, let id = live else { return }
+            let blocks = reply.blocks, previous = pendingSave
+            pendingSave = Task.detached { await previous?.value; try? await sessions.updateStatus(messageID: id, status: .streaming, content: blocks) }
+        }
+        func remember(_ message: NeutralMessage?) {
+            guard let segment, let message else { return }
+            state.withLock { $0.conversations[segment]?.transcript.append(message) }
+        }
+
+        do {
+            if let segment, let sessions {
+                let id = try await sessions.append(role: .assistant, content: [], status: .streaming, to: segment)
+                live = id
+                await observe(.replyStarted(id: id))
+                let held = state.withLock { $0.conversations[segment] }
+                job.history = Array((held?.transcript ?? []).dropLast())
+                job.memory = held?.memory
+            }
+            try Task.checkCancellation()
+            let ready = try await prepare(job)
+            prepared = ready
+            var request = ready.request
+            if let segment {
+                request.folds = state.withLock { state in
+                    if !ready.context.isEmpty, let latest = state.conversations[segment]?.transcript.lastIndex(where: { $0.role == .user }) { state.conversations[segment]?.transcript[latest].context = ready.context }
+                    if state.conversations[segment]?.memory == nil { state.conversations[segment]?.memory = ready.memory }
+                    return state.conversations[segment]?.folds
+                }
+            }
+            let engine = ChatEngine(model: ready.model)
+            running = engine
+            for await event in engine.run(request) {
+                await observe(.event(event))
+                var boundary = false, changed = true
+                switch event {
+                case .textSnapshot, .thinkingSnapshot:
+                    reply.apply(event); await recorder?.record(event)
+                case .toolStarted, .toolFinished, .widget, .widgetUpdate, .image:
+                    reply.apply(event); await recorder?.record(event); boundary = true
+                case .answered(let model, let provider):
+                    reply.apply(event); await recorder?.record(event)
+                    answered = (model, provider)
+                    if let sessions, let live { try await sessions.updateStatus(messageID: live, status: .streaming, model: model, provider: provider) }
+                case .turnStats, .notice, .childStarted, .childEnded:
+                    await recorder?.record(event); changed = false
+                case .steered(let text):
+                    reply.finish(.complete)
+                    if let live { await observe(.reply(id: live, reply)) }
+                    let blocks = reply.blocks
+                    await pendingSave?.value
+                    if let segment, let sessions, let id = live {
+                        try await sessions.updateStatus(messageID: id, status: .complete, content: blocks)
+                        remember(transcriptMessage(role: .assistant, content: blocks, status: .complete))
+                        let userID = try await sessions.append(role: .user, content: [.text(text)], status: .complete, to: segment)
+                        remember(NeutralMessage(role: .user, content: [.text(text)]))
+                        await observe(.userMessage(id: userID, content: [.text(text)]))
+                        let next = try await sessions.append(role: .assistant, content: [], status: .streaming, model: answered?.model, provider: answered?.provider, to: segment)
+                        live = next
+                        await observe(.replyStarted(id: next))
+                    }
+                    reply = reply.continued()
+                    await recorder?.record(event)
+                    changed = false
+                case .failed(let message): failure = message; changed = false
+                case .cutOff: cutOff = true; changed = false
+                default: changed = false
+                }
+                if changed, let live { await observe(.reply(id: live, reply)) }
+                if boundary || ContinuousClock.now - lastCheckpoint >= .seconds(1) { lastCheckpoint = .now; checkpoint() }
+            }
+        } catch is CancellationError {
+        } catch let error as ChatError {
+            if case .unavailable = error {
+                unavailable = true
+                failure = (job.source.isChat ? "" : Engine.modelUnavailablePrefix) + error.localizedDescription
+            } else { failure = error.localizedDescription }
+        } catch { failure = error.localizedDescription }
+        // Stop returns from the stream before the model or a tool has unwound; a new turn must not overlap it.
+        if let running, !(await running.stop(timeout: .seconds(5))) { RickLog.error("The model was still running 5 seconds after the turn ended; continuing without it.") }
+        await prepared?.cleanup()
+        if let beforeEnd, !(await beforeEnd()) { return TurnResult(end: .interrupted, failure: nil, saveError: nil, replyStored: live != nil) }
+
+        // Stop cancels the caller's task, so cancellation is read once, here.
+        let stopped = Task.isCancelled
+        let text = running?.latestText ?? ""
+        var parked = false
+        if !stopped, failure == nil, let recorder {
+            if let asked = prepared?.question?.question { parked = await park(recorder.taskID, asking: asked, recorder: recorder, text: text) }
+            if !parked, let waits { parked = await waits.park(recorder.taskID, recorder: recorder, text: text, store: store) }
+        }
+        if !parked, let id = recorder?.taskID { _ = try? await waits?.cancelAll(of: id, reason: "The task ended.") }
+        // Stop ends the stream with undelivered snapshots dropped; the engine still holds the newest.
+        if stopped, let running { for event in [RickEvent.textSnapshot(text: running.latestText), .thinkingSnapshot(text: running.latestThinking)] { reply.apply(event); await recorder?.record(event) } }
+        if !stopped, !parked, failure == nil, text.isEmpty { failure = Self.noAnswer }
+        let end: ReplyEnd = parked ? .complete : stopped ? .stopped : failure.map(unavailable ? ReplyEnd.unavailable : ReplyEnd.failed) ?? (cutOff ? .cutOff : .complete)
+        reply.finish(end)
+        if !parked { await recorder?.finish(end) }
+        if let live { await observe(.reply(id: live, reply)) }
+
+        var saveError: String?
+        if let sessions, let id = live {
+            let status = MessageRecord.Status(reply.end), blocks = reply.blocks, previous = pendingSave
+            // An independent task so database cancellation cannot discard the partial answer.
+            let save = Task.detached { await previous?.value; try await sessions.updateStatus(messageID: id, status: status, content: blocks) }
+            do { try await save.value } catch { saveError = "Couldn’t save the response: " + error.localizedDescription }
+            remember(transcriptMessage(role: .assistant, content: blocks, status: status))
+        }
+        // A person's own words are what a learned skill may come from; a routine has none.
+        if end == .complete, !job.userWords.isEmpty {
+            await prepared?.reviewed?(SkillReview.Turn(request: job.userWords, steps: reply.parts.compactMap { if case .tool(let step) = $0 { step } else { nil } }, reply: text))
+        }
+        return TurnResult(end: end, failure: failure, saveError: saveError, replyStored: live != nil)
+    }
+
+    /// A background turn that asked a question is not finished: the task shows as needing input and continues when the person answers.
+    private func park(_ id: TaskID, asking question: QuestionBox.Question, recorder: TurnRecorder, text: String) async -> Bool {
+        let progress = BackgroundSummary.askedMarker + question.text
+        await recorder.record(.textSnapshot(text: text))
+        await recorder.record(.notice(text: progress))
+        do {
+            let parked = try await store.update(id) { record in
+                guard record.status == .running else { return [] }
+                record.status = .needsInput; record.pendingTool = nil; record.progress = progress; record.report = String(text.prefix(4000)); record.updatedAt = .now
+                return [.question(id: "q_" + UUID().uuidString.lowercased().prefix(6), text: question.text, options: question.options),
+                        .turnEnded(status: .needsInput, outcome: nil), .taskStatus(status: .needsInput, reason: "question")]
+            }
+            return parked?.status == .needsInput
+        } catch {
+            RickLog.error("Could not park task \(id) on its question: \(error.localizedDescription)")
+            return false
+        }
+    }
+}

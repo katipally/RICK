@@ -34,8 +34,8 @@ public actor SessionManager {
         public let startedNewSegment: Bool
     }
 
-    /// Returns the segment a new user turn belongs to, splitting if we've been idle.
-    public func beginUserTurn(now: Date = .now) async throws -> TurnContext {
+    /// Returns the segment a new user turn belongs to, splitting if we've been idle. A segment this opens records `source` as the surface that opened it.
+    public func beginUserTurn(source: String = "notch", now: Date = .now) async throws -> TurnContext {
         if let segmentID, now.timeIntervalSince(lastActivity) <= idleGap {
             lastActivity = now
             return TurnContext(segmentID: segmentID, startedNewSegment: false)
@@ -43,10 +43,21 @@ public actor SessionManager {
         if let segmentID {
             try await closeSegment(segmentID, reason: .idle, at: lastActivity)
         }
-        let newSegment = try await openSegment(now: now)
+        let newSegment = try await openSegment(source: source, now: now)
         segmentID = newSegment
         lastActivity = now
         return TurnContext(segmentID: newSegment, startedNewSegment: true)
+    }
+
+    /// A conversation of its own, such as one the command line keeps, in a session of its own. The live conversation and its idle clock are left alone,
+    /// so a message goes to it by `append(to:)`.
+    public func startConversation(source: String, now: Date = .now) async throws -> String {
+        let session = Session(createdAt: now), segment = Segment(sessionId: session.id, startedAt: now, source: source)
+        try await database.writer.write { db in
+            try session.insert(db)
+            try segment.insert(db)
+        }
+        return segment.id
     }
 
     /// Replies a previous process left mid-stream keep their partial text and steps, marked interrupted.
@@ -148,7 +159,7 @@ public actor SessionManager {
         await history?.changed(id)
     }
 
-    private func openSegment(now: Date) async throws -> String {
+    private func openSegment(source: String, now: Date) async throws -> String {
         let sid: String
         if let sessionID {
             sid = sessionID
@@ -158,7 +169,7 @@ public actor SessionManager {
             sessionID = session.id
             sid = session.id
         }
-        let segment = Segment(sessionId: sid, startedAt: now)
+        let segment = Segment(sessionId: sid, startedAt: now, source: source)
         try await database.writer.write { db in try segment.insert(db) }
         return segment.id
     }
@@ -173,11 +184,12 @@ public actor SessionManager {
         }
     }
 
+    /// Adds a message to `segment`, or to the live conversation when nil.
     @discardableResult
     public func append(role: MessageRole, content: [ContentBlock], status: MessageRecord.Status,
                 model: String? = nil, provider: String? = nil,
-                kind: MessageRecord.Kind = .chat, now: Date = .now) async throws -> String {
-        guard let segmentID else { throw ChatError.invalidRequest("no active segment") }
+                kind: MessageRecord.Kind = .chat, to segment: String? = nil, now: Date = .now) async throws -> String {
+        guard let segmentID = segment ?? segmentID else { throw ChatError.invalidRequest("no active segment") }
         let id = UUID().uuidString
         try await database.writer.write { [attachments] db in
             let stored = try content.map { block -> ContentBlock in
@@ -202,7 +214,7 @@ public actor SessionManager {
                 sql: "UPDATE segment SET message_count = message_count + 1, last_activity_at = ?, preview = CASE WHEN preview = '' AND ? = 'user' THEN ? ELSE preview END WHERE id = ?",
                 arguments: [now, role.rawValue, previewText(json), segmentID])
         }
-        lastActivity = now
+        if segmentID == self.segmentID { lastActivity = now }
         await history?.changed(segmentID)
         return id
     }
@@ -247,6 +259,8 @@ public actor SessionManager {
         public let preview: String
         public let messageCount: Int
         public let lastActivityAt: Date
+        /// The surface that opened it: `notch`, `voice` or `cli`.
+        public let source: String
     }
 
     /// Where the next page of segments starts: strictly older than this segment in (last activity, id) order.
@@ -260,11 +274,11 @@ public actor SessionManager {
         public let next: SegmentCursor?
     }
 
-    private static let summaryColumns = "id, started_at, title, preview, message_count, last_activity_at"
+    private static let summaryColumns = "id, started_at, title, preview, message_count, last_activity_at, source"
 
     private static func summary(_ row: Row) -> SegmentSummary {
         SegmentSummary(id: row["id"], startedAt: row["started_at"], title: row["title"], preview: row["preview"],
-                       messageCount: row["message_count"], lastActivityAt: row["last_activity_at"])
+                       messageCount: row["message_count"], lastActivityAt: row["last_activity_at"], source: row["source"])
     }
 
     /// Newest conversation first. Keyset pagination on the `segment_activity` index and only the summary columns:
@@ -334,6 +348,11 @@ public actor SessionManager {
             }
             return SearchPage(hits: hits, next: rows.count > limit ? items.last.map { SegmentCursor(lastActivityAt: $0.lastActivityAt, id: $0.id) } : nil)
         }
+    }
+
+    /// The conversation with this id, or nil when there is none.
+    public func segment(_ id: String) async -> SegmentSummary? {
+        try? await database.reader.read { db in try Row.fetchOne(db, sql: "SELECT \(Self.summaryColumns) FROM segment WHERE id = ?", arguments: [id]).map(Self.summary) }
     }
 
     public func startedAt(ofSegment id: String) async -> Date? {
