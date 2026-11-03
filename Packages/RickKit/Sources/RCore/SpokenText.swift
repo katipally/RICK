@@ -46,7 +46,7 @@ public enum SpokenText {
     private static let link = try! NSRegularExpression(pattern: #"\[([^\]]*)\]\([^)]*\)"#)
     private static let fence = try! NSRegularExpression(pattern: #"```.*?(?:```|\z)"#, options: [.dotMatchesLineSeparators])
     private static let inlineCode = try! NSRegularExpression(pattern: #"`[^`\n]*`"#)
-    private static let secretCue = try! NSRegularExpression(pattern: #"(?i)\b(?:pass(?:word|code|phrase|wd)?|pwd|secret|token|api[ _\-]?key|private[ _\-]?key|credentials?|pin|cvv|ssn)\b[*_`]*\s*(?:(?:is|are|was)\s*)?[*_`]*:[*_`\s]*$"#)
+    private static let secretCue = try! NSRegularExpression(pattern: #"(?i)\b(?:\#(SecretGuard.credentialCue))\b[*_`]*\s*(?:(?:is|are|was)\s*)?[*_`]*:[*_`\s]*$"#)
     private static let marks = try! NSRegularExpression(pattern: #"(?m)^\s*(?:[-*+>]|#{1,6}|\d+\.)\s+|[`*_]{1,3}"#)
 
     /// Replaces each match with `with(whole match, group 1)`. Back to front, so earlier ranges stay valid. O(n).

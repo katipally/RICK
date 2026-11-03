@@ -1,5 +1,6 @@
 import Darwin
 import Foundation
+import RHome
 
 /// The words inside a file, with where they sit. `limit` everywhere is in UTF-8 bytes, which is also what bounds the read.
 public struct ExtractedText: Sendable, Equatable, Codable {
@@ -61,8 +62,8 @@ public enum ContentExtractor {
     private static let credentialPrefixes = [".env", "id_rsa", "id_dsa", "id_ecdsa", "id_ed25519"]
     private static let credentialSuffixes = [".pem", ".key", ".p12", ".pfx", ".kdbx", ".secret", ".mobileprovision", ".ovpn"]
 
-    /// Key shapes that show up in the first 8 KB of a file that is not named like one. Compiled once.
-    private static let secretShapes = try! NSRegularExpression(pattern: #"\b(?:AKIA[0-9A-Z]{16}|ghp_[A-Za-z0-9]{36}|xox[baprs]-|sk-[A-Za-z0-9_-]{20,})|github_pat_|"private_key"\s*:"#)
+    /// What a file shows beyond `SecretGuard`'s key shapes: a bare Slack or GitHub token prefix, or a service account's `private_key` field. Compiled once.
+    private static let secretShapes = try! NSRegularExpression(pattern: #"\bxox[baprs]-|github_pat_|"private_key"\s*:"#)
 
     /// Credentials, lockfiles and minified bundles, by name alone; O(1).
     public static func skipReason(forName name: String) -> String? {
@@ -79,7 +80,7 @@ public enum ContentExtractor {
     public static func containsSecret(_ text: String) -> Bool {
         if text.contains("PRIVATE KEY-----") { return true }
         let head = String(decoding: text.utf8.prefix(8192), as: UTF8.self)
-        return secretShapes.firstMatch(in: head, range: NSRange(head.startIndex..., in: head)) != nil
+        return SecretGuard.containsKeyShape(head) || secretShapes.firstMatch(in: head, range: NSRange(head.startIndex..., in: head)) != nil
     }
 
     /// The bundled `rick`, or nil outside the app (a test run, a command line build).

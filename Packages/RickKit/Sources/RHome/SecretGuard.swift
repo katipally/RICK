@@ -2,28 +2,50 @@ import Foundation
 
 /// Spots text that holds a credential, so it is never written to disk as a memory. Leans toward refusing.
 public enum SecretGuard {
-    private static let patterns: [NSRegularExpression] = [
+    /// Words that announce a credential, as a regex alternation. A bare "pass" is not among them, because it is also an ordinary word.
+    public static let credentialNouns = #"pwd|secret|token|api[ _\-]?key|private[ _\-]?key|credentials?|pin|cvv|ssn"#
+    /// `credentialNouns` and the forms of password ("passwd", "passphrase", or "pass" before an assignment), as a regex alternation.
+    public static let credentialCue = "pass(?:word|code|phrase|wd)?|" + credentialNouns
+
+    /// Fixed shapes a key, token or private key has wherever it appears.
+    private static let keyShapes = [
         #"\b(?:sk|pk|rk)[-_][A-Za-z0-9_\-]{16,}"#,
         #"\b(?:gh[pousr]_[A-Za-z0-9]{20,}|github_pat_[A-Za-z0-9_]{20,}|glpat-[A-Za-z0-9_\-]{20,}|hf_[A-Za-z0-9]{20,})"#,
         #"\bxox[abprs]-[A-Za-z0-9\-]{10,}"#,
         #"\b(?:AKIA[0-9A-Z]{16}|AIza[0-9A-Za-z_\-]{30,})"#,
         #"-----BEGIN [A-Z ]*PRIVATE KEY-----"#,
-        #"\beyJ[A-Za-z0-9_\-]{8,}\.[A-Za-z0-9_\-]{8,}\.[A-Za-z0-9_\-]{8,}"#,
-        #"(?i)\b(?:bearer|basic)\s+[A-Za-z0-9._~+/\-]{16,}"#,
-        #"://[^/\s:@]+:[^/\s@]+@"#,
-        #"(?i)\b(?:pass(?:word|code|phrase|wd)?|pwd|secret|token|api[ _\-]?key|private[ _\-]?key|credentials?|pin|cvv|ssn)\b\s*(?:is|are|was|=|:|->)\s*\S+"#
+        #"\beyJ[A-Za-z0-9_\-]{8,}\.[A-Za-z0-9_\-]{8,}\.[A-Za-z0-9_\-]{8,}"#
     ].map { try! NSRegularExpression(pattern: $0) }
 
+    /// Shapes that are secret only by what surrounds them: an auth header, a password in a web address, a credential said as `name: value`.
+    private static let contextShapes = [
+        #"(?i)\b(?:bearer|basic)\s+[A-Za-z0-9._~+/\-]{16,}"#,
+        #"://[^/\s:@]+:[^/\s@]+@"#,
+        #"(?i)\b(?:\#(credentialCue))\b\s*(?:is|are|was|=|:|->)\s*\S+"#
+    ].map { try! NSRegularExpression(pattern: $0) }
+
+    /// A word of at least this many letters and digits, mixed, is taken for a key.
+    static let opaqueTokenLength = 24
+    /// Card numbers run 13 to 19 digits.
+    static let cardDigits = 13...19
+
     public static func looksSecret(_ text: String) -> Bool {
+        containsKeyShape(text) || matches(contextShapes, text)
+            || text.split(whereSeparator: \.isWhitespace).contains(where: isOpaqueToken) || hasCardNumber(text)
+    }
+
+    /// True for a key, token or private key by its shape alone, which suits file contents where a sentence about a password is no secret.
+    public static func containsKeyShape(_ text: String) -> Bool { matches(keyShapes, text) }
+
+    private static func matches(_ shapes: [NSRegularExpression], _ text: String) -> Bool {
         let whole = NSRange(text.startIndex..., in: text)
-        if patterns.contains(where: { $0.firstMatch(in: text, range: whole) != nil }) { return true }
-        return text.split(whereSeparator: \.isWhitespace).contains(where: isOpaqueToken) || hasCardNumber(text)
+        return shapes.contains { $0.firstMatch(in: text, range: whole) != nil }
     }
 
     /// A long unbroken run of letters and digits, which in prose is almost always a key.
     private static func isOpaqueToken(_ word: Substring) -> Bool {
         let token = word.trimmingCharacters(in: .punctuationCharacters.subtracting(CharacterSet(charactersIn: "_-+=")))
-        return token.count >= 24
+        return token.count >= opaqueTokenLength
             && token.allSatisfy { $0.isASCII && ($0.isLetter || $0.isNumber || "_-+=".contains($0)) }
             && token.contains { $0.isNumber } && token.contains { $0.isLetter }
     }
@@ -31,7 +53,7 @@ public enum SecretGuard {
     private static func hasCardNumber(_ text: String) -> Bool {
         var run: [Int] = []
         var separators = 0
-        func isCard() -> Bool { (13...19).contains(run.count) && luhn(run) }
+        func isCard() -> Bool { cardDigits.contains(run.count) && luhn(run) }
         for character in text + "." {
             if let digit = character.wholeNumberValue, character.isASCII { run.append(digit); separators = 0 }
             else if (character == " " || character == "-") && !run.isEmpty && separators == 0 { separators = 1 }
