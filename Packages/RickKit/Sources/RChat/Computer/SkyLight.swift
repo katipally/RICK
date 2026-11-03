@@ -91,8 +91,6 @@ struct SkyLightSymbols: @unchecked Sendable {
         return nil
     }
 
-    var canPostToPid: Bool { postToPid != nil }
-
     var canPrimeKeyWindow: Bool {
         postEventRecord != nil && ((mainConnection != nil && windowOwner != nil && connectionPSN != nil) || processForPID != nil)
     }
@@ -164,7 +162,6 @@ struct SkyLightSymbols: @unchecked Sendable {
     func post(record: [UInt8], to psn: [UInt8]) -> Int32? {
         guard let postEventRecord else { return nil }
         let status = psn.withUnsafeBytes { target in record.withUnsafeBufferPointer { postEventRecord(target.baseAddress!, $0.baseAddress!) } }
-        if status == WindowServerHealth.invalidConnection { WindowServerHealth.markInvalid() }
         return status
     }
 
@@ -242,10 +239,7 @@ enum WindowServerRecord {
     }
 }
 
-/// WindowServer answers 1002 to every record when the process has no usable connection of its own, so the first one is remembered and surfaced.
+/// WindowServer answers 1002 to every record when the process has no usable connection of its own.
 enum WindowServerHealth {
     static let invalidConnection: Int32 = 1002
-    private static let invalid = OSAllocatedUnfairLock(initialState: false)
-    static var isInvalid: Bool { invalid.withLock { $0 } }
-    static func markInvalid() { invalid.withLock { $0 = true } }
 }

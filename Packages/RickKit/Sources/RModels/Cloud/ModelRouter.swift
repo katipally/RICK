@@ -16,7 +16,6 @@ public enum RouteTarget: Hashable, Sendable {
         case .cloud(let provider): "\(provider.company)’s model"
         }
     }
-    public var sendsToThirdParty: Bool { if case .cloud = self { true } else { false } }
 }
 
 /// What the user chose in Settings. Anything unknown means `local`, so a bad value never sends data anywhere.

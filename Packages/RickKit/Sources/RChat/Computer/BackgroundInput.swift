@@ -30,7 +30,6 @@ struct NativeComputerInput: RickComputerInput {
     static let maxDragDuration = 10_000
     static let defaultDragSteps = 20
     static let defaultScrollAmount = 3
-    static let foregroundNext = "the user can allow the app to come forward"
 
     let sink: any PidEventSink
     let windows: any ComputerWindows

@@ -4,7 +4,6 @@ import Foundation
 enum WalkStop: String, Sendable {
     case timeout
     case nodeBudget = "node_budget"
-    case appLookupTimeout = "app_lookup_timeout"
 }
 
 /// Node and wall-clock limits for one walk. Accessibility calls are IPC to another process, so every walk is bounded.
@@ -36,7 +35,6 @@ struct TreeBudget: Sendable {
     }
 
     mutating func discovered(_ count: Int) { pending += count }
-    mutating func stopForAppLookup() { stop = stop ?? .appLookupTimeout }
 
     var elapsedMillis: Int { started.map { Int($0.duration(to: now()) / .milliseconds(1)) } ?? 0 }
 
@@ -46,7 +44,6 @@ struct TreeBudget: Sendable {
         let why = switch stop {
         case .timeout: "the \(timeoutMillis) ms timeout_ms budget ran out"
         case .nodeBudget: "the max_elements node budget ran out"
-        case .appLookupTimeout: "the application was not reachable through its accessibility API within \(timeoutMillis) ms; it may still be launching"
         }
         let remedy = stop == .nodeBudget ? "retry with a larger max_elements" : "retry with a larger timeout_ms (e.g. 5000)"
         return "PARTIAL TREE: \(why) after \(visited) node(s) (\(pending) discovered but not visited). Every element listed is real; elements after the cut are missing. If the element you need is absent, \(remedy) or narrow with query / max_depth."

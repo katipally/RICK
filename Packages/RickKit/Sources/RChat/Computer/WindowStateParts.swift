@@ -74,11 +74,7 @@ extension RickComputerDriver {
         var recommended = "px"
         var advice = "non-AX surface: act by pixel (x,y) off the screenshot in this response."
         if case .axUnresolved(let count)? = walk.scope {
-            if walk.stop == .appLookupTimeout {
-                reason = "ax_app_launching: the app has not finished launching and did not answer accessibility within the timeout_ms budget. The tree is returned empty because the window's accessibility surface is not available yet."
-            } else {
-                reason = "ax_window_unresolved: the window exists, but none of the \(count) AXWindow element(s) under that pid reports its CGWindowID. The tree is returned empty on purpose: the elements reachable under this pid belong to other surfaces, not to the requested window."
-            }
+            reason = "ax_window_unresolved: the window exists, but none of the \(count) AXWindow element(s) under that pid reports its CGWindowID. The tree is returned empty on purpose: the elements reachable under this pid belong to other surfaces, not to the requested window."
             recommended = "foreground"
             advice = "observation only: re-snapshot after the app settles, or act with delivery_mode:\"foreground\"."
         } else if walk.addressable.isEmpty {

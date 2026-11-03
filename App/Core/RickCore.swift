@@ -280,13 +280,6 @@ final class RickCore {
         router(choice: nil).plan(.init(request), localWindow: local.contextSize, localSeesImages: localSeesImages).targets.first == .local
     }
 
-    /// The window of the target a turn would start on, so the tool list is sized for the model that reads it.
-    func primaryWindow(_ request: ModelRequest, local: DeferredBackend, localSeesImages: Bool, choice: ModelArgument? = nil) async -> Int {
-        let router = router(choice: choice)
-        let plan = router.plan(.init(request), localWindow: local.contextSize, localSeesImages: localSeesImages)
-        return await router.window(of: plan.targets.first ?? .local, local: local.contextSize)
-    }
-
     /// The window of every target a turn could land on, the first target first, so each gets the tools and results sized for it.
     func routeWindows(_ request: ModelRequest, local: DeferredBackend, localSeesImages: Bool, choice: ModelArgument? = nil) async -> [Int] {
         let router = router(choice: choice)
