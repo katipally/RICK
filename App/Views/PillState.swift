@@ -7,6 +7,8 @@ enum PillState: Equatable {
     case listening(stop: Bool)
     case preparing, notice
     case thinking, working, writing
+    /// Rick is saying a reply or an announcement aloud while the notch is closed.
+    case speaking
     /// Scrolled up in the reply; `stop` while the reply still runs.
     case latest(stop: Bool)
     case approval, failure, continueChat
@@ -49,6 +51,7 @@ enum PillState: Equatable {
         case .thinking: WorkingStatus.thinking.title
         case .working: detail ?? "Working"
         case .writing: WorkingStatus.writing.title
+        case .speaking: "Speaking"
         case .failure: "Couldn’t finish"
         case .done: "Done"
         case .taskDone: detail ?? "Task done"
@@ -69,9 +72,11 @@ enum PillState: Equatable {
         var responding = false
         var failed = false
         var historyOpen = false
+        /// Rick is speaking aloud. Only a closed notch says so, so the open panel passes false and keeps its composer.
+        var speaking = false
     }
 
-    /// Voice wins over everything, then a waiting approval, then a task's question, then browsing up, then the running reply.
+    /// Voice wins over everything, then a waiting approval, then a task's question, then browsing up, then the running reply. Speech takes over from Thinking and Writing, not from a running tool.
     static func resolve(_ input: Inputs) -> PillState {
         switch input.voice {
         case .preparing: return .preparing
@@ -86,13 +91,13 @@ enum PillState: Equatable {
         if input.tab == .home, input.scrolledUp { return .latest(stop: input.responding) }
         if busy {
             switch input.status {
-            case .none, WorkingStatus.thinking?: return .thinking
-            case WorkingStatus.writing?: return .writing
+            case .none, WorkingStatus.thinking?: return input.speaking ? .speaking : .thinking
+            case WorkingStatus.writing?: return input.speaking ? .speaking : .writing
             default: return .working
             }
         }
         switch input.tab {
-        case .home: return input.failed ? .failure : input.taskDone ? .taskDone : .composer
+        case .home: return input.failed ? .failure : input.taskDone ? .taskDone : input.speaking ? .speaking : .composer
         case .history: return input.historyOpen ? .continueChat : .hidden
         case .settings: return .hidden
         }

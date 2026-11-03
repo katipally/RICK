@@ -44,7 +44,7 @@ struct NotchView: View {
         PillState.resolve(.init(voice: voiceHere ? voice?.phase ?? .idle : .idle, clickDictation: voice?.source == .click,
                                 approval: awaitingApproval, question: awaitingAnswer, taskDone: !isOpen && (core?.backgroundTasks.unseenFinished ?? 0) > 0, tab: isOpen ? vm.selectedTab : .home, scrolledUp: isOpen && homeUI.scrolledUp,
                                 status: workingStatus, responding: chat?.phase == .responding,
-                                failed: chat?.showsFailure ?? false, historyOpen: isOpen && historyUI.selected != nil))
+                                failed: chat?.showsFailure ?? false, historyOpen: isOpen && historyUI.selected != nil, speaking: !isOpen && vm.isSpeaking))
     }
     /// What the user sees and hears about: the open slot's pill, or the one floating under a closed notch.
     private var spokenPill: PillState { isOpen ? pill : closedPill.target ?? .hidden }
@@ -67,7 +67,7 @@ struct NotchView: View {
                         .onTapGesture { vm.attachCard.close() }
                 }
                 if let chat, composerShown {
-                    NotchComposer(chat: chat, voice: voice, state: isOpen ? pill : closedPill.shown, width: trayWidth,
+                    NotchComposer(chat: chat, voice: voice, speechLevel: vm.speechLevel, state: isOpen ? pill : closedPill.shown, width: trayWidth,
                                   drop: isOpen ? 1 : dropper.progress, detached: !isOpen, notch: size, canFocus: !vm.isAutoOpened, card: vm.attachCard,
                                   attachRoom: vm.attachRoom(composerTop: size.height + composerGap, composerWidth: trayWidth),
                                   onOpen: tapOpens ? { vm.open() } : nil, onContinue: {
@@ -216,7 +216,8 @@ struct NotchView: View {
     /// Said once as a state begins. A new tool inside `working` keeps its name, so it stays silent, and an approval announces itself.
     private func announce(_ state: PillState) {
         let detail = state == .working ? workingStatus?.title : state == .notice ? voice?.notice : nil
-        if let text = state.spoken(detail: detail) { AccessibilityNotification.Announcement(text).post() }
+        // Speech is already audible, and VoiceOver would talk over it.
+        if state != .speaking, let text = state.spoken(detail: detail) { AccessibilityNotification.Announcement(text).post() }
     }
 
         /// A run started with the notch open: the pill rides from the composer's slot to the floating spot while the panel closes. It starts at rest so it never retracts into the notch first.

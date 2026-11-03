@@ -39,6 +39,9 @@ final class NotchScreenManager {
     private var chat: ChatStore?
     private var voice: VoiceController?
     private var autoOpen = NotchAutoOpen()
+    /// Where the speech output connects: set `isSpeaking` when speech starts or ends, and `speechLevel` to read its smoothed loudness (0...1). Every display's notch follows.
+    var isSpeaking = false { didSet { for panel in panels.values { panel.vm.isSpeaking = isSpeaking } } }
+    var speechLevel: () -> Float = { 0 } { didSet { for panel in panels.values { panel.vm.speechLevel = speechLevel } } }
 
     /// Lock-free-enough throttle usable from the monitor callback thread.
     private final class PointerThrottle: @unchecked Sendable {
@@ -290,6 +293,8 @@ final class NotchScreenManager {
 
     private func makePanel(for screen: NSScreen) -> Panel {
         let vm = NotchViewModel(screen: screen)
+        vm.isSpeaking = isSpeaking
+        vm.speechLevel = speechLevel
         let window = NotchWindow(
             contentRect: .zero,
             styleMask: [.borderless, .nonactivatingPanel, .utilityWindow, .hudWindow],

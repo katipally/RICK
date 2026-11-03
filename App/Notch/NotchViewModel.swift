@@ -46,6 +46,10 @@ final class NotchViewModel {
     private(set) var mentionOpen = false
     /// Another display's panel is open, so a floating pill here would double the one in that panel.
     var otherPanelOpen = false
+    /// Rick is saying something aloud. The speech output sets it through `NotchScreenManager.isSpeaking`.
+    var isSpeaking = false
+    /// The loudness of that speech, 0...1, read every frame by the speaking mark. Not observed, so reading it never redraws the pill.
+    @ObservationIgnored var speechLevel: () -> Float = { 0 }
     @ObservationIgnored private weak var window: NSWindow?
     @ObservationIgnored private var openedAt: Date?
     @ObservationIgnored private var hoverTask: Task<Void, Never>?

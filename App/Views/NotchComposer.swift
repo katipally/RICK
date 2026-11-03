@@ -10,6 +10,8 @@ import SwiftUI
 struct NotchComposer: View {
     @Bindable var chat: ChatStore
     var voice: VoiceController?
+    /// The loudness of Rick's speech, 0...1, for the speaking pill.
+    var speechLevel: () -> Float = { 0 }
     let state: PillState
     /// The whole composer, buttons included, and the most any state may be wide.
     let width: CGFloat
@@ -146,7 +148,7 @@ struct NotchComposer: View {
             }
         }
         .background(alignment: .top) {
-            PillContent(state: state, chat: chat, voice: voice, width: width, sizing: true)
+            PillContent(state: state, chat: chat, voice: voice, speechLevel: speechLevel, width: width, sizing: true)
                 .fixedSize(horizontal: !state.isCard, vertical: true)
                 .hidden()
                 .allowsHitTesting(false)
@@ -255,7 +257,7 @@ struct NotchComposer: View {
     private var pill: some View {
         ZStack {
             field
-            PillContent(state: displayed, chat: chat, voice: voice, width: width, onOpen: onOpen, onContinue: onContinue, onBackToLatest: onBackToLatest)
+            PillContent(state: displayed, chat: chat, voice: voice, speechLevel: speechLevel, width: width, onOpen: onOpen, onContinue: onContinue, onBackToLatest: onBackToLatest)
         }
         .opacity(contentOn ? 1 : 0)
         .rickAnimation(contentOn ? RickMotion.Pill.fadeInAnimation : RickMotion.Pill.fadeOutAnimation, value: contentOn)

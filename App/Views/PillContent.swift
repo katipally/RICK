@@ -13,6 +13,8 @@ struct PillContent: View {
     let state: PillState
     let chat: ChatStore
     var voice: VoiceController?
+    /// The loudness of Rick's speech, 0...1, read every frame by the speaking mark.
+    var speechLevel: () -> Float = { 0 }
     /// The composer's total width, which a card spans.
     let width: CGFloat
     var sizing = false
@@ -52,6 +54,8 @@ struct PillContent: View {
             row(stop: stop) { statusLabel(working.title) }
         case .writing:
             row(stop: stop) { statusLabel(WorkingStatus.writing.title) }
+        case .speaking:
+            row(stop: stop) { markLabel(RickMark(live: { .speaking(level: speechLevel()) })) }
         case .latest(let responding):
             button("Latest", symbol: "arrow.down", stop: responding ? stop : nil, action: onBackToLatest)
         case .continueChat:
