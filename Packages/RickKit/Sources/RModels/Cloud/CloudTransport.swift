@@ -22,6 +22,9 @@ final class CloudTransport: Hashable, Sendable {
     /// Posts `request` and calls `handle` with the JSON of every `data:` line of the reply, a keep-alive ping included, so the caller
     /// each line is progress for `clock`, which the turn's stall watchdog reads. Memory is one line at a time, so a reply of any length streams.
     func stream(_ request: URLRequest, key: String, clock: TurnClockRef = TurnClockRef(nil), handle: ([String: Any]) async throws -> Void) async throws {
+        // The default 60 seconds would fail a slow model load or a long prefill before the turn's own stall watchdog gives up.
+        var request = request
+        request.timeoutInterval = TimeInterval(ModelRouter.cloudModelStall.components.seconds)
         let (bytes, response) = try await session.bytes(for: request)
         guard let http = response as? HTTPURLResponse else { throw HTTPFailure(status: 502, message: "The provider sent no HTTP answer.") }
         guard (200..<300).contains(http.statusCode) else {
@@ -42,10 +45,10 @@ final class CloudTransport: Hashable, Sendable {
         return error?["message"] as? String ?? String(data: body, encoding: .utf8)
     }
 
-    /// Removes the key itself and anything shaped like a provider key, then bounds the length.
+    /// Removes the key itself (a shorter one would mangle ordinary words), anything shaped like a provider key or a bearer token, then bounds the length.
     static func scrub(_ text: String, key: String) -> String {
-        var clean = key.isEmpty ? text : text.replacingOccurrences(of: key, with: "[key]")
-        clean = clean.replacing(/sk-ant-[A-Za-z0-9_\-]{8,}|AIza[0-9A-Za-z_\-]{20,}/, with: "[key]")
+        var clean = key.count < 8 ? text : text.replacingOccurrences(of: key, with: "[key]")
+        clean = clean.replacing(/sk-ant-[A-Za-z0-9_\-]{8,}|AIza[0-9A-Za-z_\-]{20,}|sk-[A-Za-z0-9_\-]{20,}|Bearer\s+[A-Za-z0-9._~+\/=\-]{8,}/, with: "[key]")
         return String(clean.prefix(400))
     }
 

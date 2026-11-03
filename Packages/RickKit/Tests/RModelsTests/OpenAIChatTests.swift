@@ -1,0 +1,246 @@
+import CoreGraphics
+import Foundation
+import FoundationModels
+import Testing
+@testable import RChat
+@testable import RModels
+
+private func error(_ status: Int, _ message: String, code: String? = nil) -> StubCloud.Reply {
+    var fields: [String: Any] = ["message": message, "type": "invalid_request_error"]
+    fields["code"] = code
+    return StubCloud.Reply(status: status, chunks: [String(data: try! JSONSerialization.data(withJSONObject: ["error": fields]), encoding: .utf8)!])
+}
+
+private func openAIFailure(_ reply: StubCloud.Reply, key: String, seen: Seen = Seen(), quirks: OpenAIQuirks = OpenAIQuirks()) async -> Error? {
+    let session = StubCloud.session(key: key) { request, body in seen.add(request, body); return reply }
+    var budget = TurnBudget(); budget.rounds = 1
+    do {
+        _ = try await runCloud(TurnLoop(model: openAIModel(session, key: key, quirks: quirks), tools: [], options: GenerationOptions(), reasons: false, budget: budget, pause: { _ in }) { _ in })
+        return nil
+    } catch { return error }
+}
+
+private func decoded(_ body: Data) -> [String: Any] { (try? JSONSerialization.jsonObject(with: body) as? [String: Any]) ?? [:] }
+
+private func thought(_ event: ModelStreamEvent) -> String? { if case .thinkingSnapshot(let text) = event { text } else { nil } }
+
+private let pixel: CGImage = {
+    let context = CGContext(data: nil, width: 8, height: 8, bitsPerComponent: 8, bytesPerRow: 0, space: CGColorSpaceCreateDeviceRGB(), bitmapInfo: CGImageAlphaInfo.premultipliedLast.rawValue)!
+    context.setFillColor(CGColor(red: 1, green: 0, blue: 0, alpha: 1))
+    context.fill(CGRect(x: 0, y: 0, width: 8, height: 8))
+    return context.makeImage()!
+}()
+
+// MARK: Stream shapes
+
+@Test func openAIStreamsTextReasoningAndUsageAndSendsTheKeyAsABearer() async throws {
+    let key = freshKey("sk-test-"), seen = Seen()
+    let session = StubCloud.session(key: key) { request, body in seen.add(request, body); return StubCloud.Reply(chunks: openAIText("Hello there", reasoning: "Hmm.")) }
+    let emitted = CloudEmitted()
+    let outcome = try await runCloud(cloudLoop(openAIModel(session, key: key), tools: [], emitted))
+    #expect(emitted.texts.last == "Hello there")
+    #expect(emitted.all.compactMap(thought).last == "Hmm.")
+    #expect(outcome.outputTokens == 7)
+    let first = try #require(seen.requests.first)
+    #expect(first.request.url?.absoluteString == "https://llm.example.test/v1/chat/completions")
+    #expect(first.request.value(forHTTPHeaderField: "Authorization") == "Bearer \(key)")
+    #expect(first.request.url?.absoluteString.contains(key) == false)
+}
+
+@Test func aStreamThatEndsAfterItsFinishReasonWithNoDoneIsComplete() async throws {
+    let key = freshKey("sk-test-")
+    let session = StubCloud.session(key: key) { _, _ in StubCloud.Reply(chunks: openAIText("All good", done: false)) }
+    let emitted = CloudEmitted()
+    _ = try await runCloud(cloudLoop(openAIModel(session, key: key), tools: [], emitted))
+    #expect(emitted.texts.last == "All good")
+}
+
+@Test func anUppercaseFinishReasonIsUnderstood() async throws {
+    let key = freshKey("sk-test-"), tool = CloudProbe()
+    let session = StubCloud.session(key: key) { _, _ in StubCloud.Reply(chunks: openAIText("Done", finish: "STOP")) }
+    let emitted = CloudEmitted()
+    _ = try await runCloud(cloudLoop(openAIModel(session, key: key), tools: [tool], emitted))
+    #expect(emitted.texts.last == "Done")
+    let filtered = StubCloud.session(key: key) { _, _ in StubCloud.Reply(chunks: openAIText("Cut", finish: "CONTENT_FILTER")) }
+    var budget = TurnBudget(); budget.rounds = 1
+    do { _ = try await runCloud(TurnLoop(model: openAIModel(filtered, key: key), tools: [], options: GenerationOptions(), reasons: false, budget: budget, pause: { _ in }) { _ in }); Issue.record("expected a throw") }
+    catch { #expect(ErrorClassifier.classify(error) == .guardrail) }
+}
+
+@Test func toolCallArgumentsSplitAcrossChunksByIndexReachTheToolAndComeBackAsToolMessages() async throws {
+    let key = freshKey("sk-test-"), seen = Seen(), tool = CloudProbe()
+    let session = StubCloud.session(key: key) { request, body in
+        seen.add(request, body)
+        return seen.count == 1 ? StubCloud.Reply(chunks: openAIToolCall(id: "call:1/x", name: "probe", json: [#"{"que"#, #"ry":"al"#, #"pha"}"#])) : StubCloud.Reply(chunks: openAIText("Found alpha."))
+    }
+    let emitted = CloudEmitted()
+    _ = try await runCloud(cloudLoop(openAIModel(session, key: key), tools: [tool], emitted))
+    #expect(tool.ran == ["alpha"] && emitted.texts.last == "Found alpha.")
+    let first = seen.requests[0].body
+    let definition = try #require(((first["tools"] as? [[String: Any]])?.first))
+    let function = try #require(definition["function"] as? [String: Any])
+    #expect(definition["type"] as? String == "function" && function["name"] as? String == "probe" && function["description"] as? String == "Looks something up.")
+    #expect(((function["parameters"] as? [String: Any])?["properties"] as? [String: Any])?["query"] != nil)
+    let messages = try #require(seen.requests[1].body["messages"] as? [[String: Any]])
+    #expect(messages.map { $0["role"] as? String } == ["system", "user", "assistant", "tool"])
+    let call = try #require((messages[2]["tool_calls"] as? [[String: Any]])?.first)
+    let sent = try #require(call["function"] as? [String: Any])
+    #expect(call["id"] as? String == "call_1_x" && call["type"] as? String == "function" && sent["name"] as? String == "probe")
+    #expect((try JSONSerialization.jsonObject(with: Data((sent["arguments"] as? String ?? "").utf8)) as? [String: String]) == ["query": "alpha"])
+    #expect(messages[2]["content"] is NSNull && messages[2]["reasoning_content"] == nil)
+    #expect(messages[3]["tool_call_id"] as? String == "call_1_x" && messages[3]["content"] as? String == "RESULT:alpha")
+}
+
+@Test func toolCallsThatCarryAnIdAndNoIndexAreMatchedById() async throws {
+    let key = freshKey("sk-test-"), seen = Seen(), tool = CloudProbe()
+    let session = StubCloud.session(key: key) { request, body in
+        seen.add(request, body)
+        return seen.count == 1 ? StubCloud.Reply(chunks: openAIToolCall(id: "call_9", name: "probe", json: [#"{"query":"#, #""beta"}"#], indexed: false, done: false)) : StubCloud.Reply(chunks: openAIText("ok"))
+    }
+    _ = try await runCloud(cloudLoop(openAIModel(session, key: key), tools: [tool]))
+    #expect(tool.ran == ["beta"])
+    let calls = try #require((seen.requests[1].body["messages"] as? [[String: Any]])?[2]["tool_calls"] as? [[String: Any]])
+    #expect(calls.count == 1 && calls[0]["id"] as? String == "call_9")
+}
+
+@Test func wholeToolCallsWithNeitherIndexNorIdEachStartTheirOwnCall() async throws {
+    let key = freshKey("sk-test-"), seen = Seen(), tool = CloudProbe()
+    let wholeCalls = sse(["a", "b"].map { openAIChunk(["tool_calls": [["function": ["name": "probe", "arguments": #"{"query":"\#($0)"}"#]]]]) } + [openAIChunk([:], finish: "tool_calls")]) + ["data: [DONE]\n\n"]
+    let session = StubCloud.session(key: key) { request, body in
+        seen.add(request, body)
+        return seen.count == 1 ? StubCloud.Reply(chunks: wholeCalls) : StubCloud.Reply(chunks: openAIText("ok"))
+    }
+    _ = try await runCloud(cloudLoop(openAIModel(session, key: key), tools: [tool]))
+    #expect(tool.ran.sorted() == ["a", "b"])
+    let calls = try #require((seen.requests[1].body["messages"] as? [[String: Any]])?[2]["tool_calls"] as? [[String: Any]])
+    #expect(calls.count == 2)
+}
+
+@Test func anOpenAIToolCallWithNoArgumentsGoesThroughAsAnEmptyObject() async throws {
+    let key = freshKey("sk-test-"), seen = Seen()
+    let session = StubCloud.session(key: key) { request, body in
+        seen.add(request, body)
+        return seen.count == 1 ? StubCloud.Reply(chunks: openAIToolCall(id: "call_0", name: "probe", json: [""])) : StubCloud.Reply(chunks: openAIText("ok"))
+    }
+    _ = try? await runCloud(cloudLoop(openAIModel(session, key: key), tools: [CloudProbe()]))
+    let calls = try #require((seen.requests.last?.body["messages"] as? [[String: Any]])?[2]["tool_calls"] as? [[String: Any]])
+    #expect((calls[0]["function"] as? [String: Any])?["arguments"] as? String == "{}")
+}
+
+// MARK: Failures and retries
+
+@Test func openAIFailuresAreClassifiedAndTheKeyIsScrubbed() async throws {
+    let key = freshKey("sk-test-")
+    let unauthorised = try #require(await openAIFailure(error(401, "Incorrect API key provided: \(key). Authorization: Bearer abcdef123456 sk-proj-abcdefghijklmnopqrstuvwxyz"), key: key) as? HTTPFailure)
+    #expect(ErrorClassifier.classify(unauthorised) == .auth)
+    for text in [unauthorised.message, unauthorised.localizedDescription] {
+        #expect(!text.contains(key) && !text.contains("abcdef123456") && !text.contains("sk-proj-"))
+    }
+    let rate = await openAIFailure(StubCloud.Reply(status: 429, headers: ["retry-after": "3"], chunks: [#"{"error":{"message":"slow down"}}"#]), key: key)
+    #expect(rate.map(ErrorClassifier.classify) == .rateLimited)
+    let overflow = await openAIFailure(error(400, "This model's maximum context length is 8192 tokens. However, your messages resulted in 9000 tokens.", code: "context_length_exceeded"), key: key)
+    #expect(overflow.map(ErrorClassifier.classify) == .contextOverflow)
+}
+
+@Test func anErrorObjectInsideTheStreamBecomesAnHTTPFailure() async throws {
+    let key = freshKey("sk-test-")
+    let rate = await openAIFailure(StubCloud.Reply(chunks: sse([["error": ["message": "Rate limit reached for \(key)", "type": "tokens", "code": "rate_limit_exceeded"]]])), key: key)
+    let failure = try #require(rate as? HTTPFailure)
+    #expect(failure.status == 429 && !failure.message.contains(key))
+    let numeric = await openAIFailure(StubCloud.Reply(chunks: sse([["error": ["message": "busy", "code": 503]]])), key: key)
+    #expect((numeric as? HTTPFailure)?.status == 503)
+}
+
+@Test func aServerThatRefusesStreamOptionsIsAskedAgainWithoutThem() async throws {
+    let key = freshKey("sk-test-"), seen = Seen()
+    let session = StubCloud.session(key: key) { request, body in
+        seen.add(request, body)
+        return decoded(body)["stream_options"] != nil ? error(400, "Unknown parameter: 'stream_options'.") : StubCloud.Reply(chunks: openAIText("Fine"))
+    }
+    let emitted = CloudEmitted()
+    _ = try await runCloud(cloudLoop(openAIModel(session, key: key), tools: [], emitted))
+    #expect(seen.count == 2 && emitted.texts.last == "Fine")
+    #expect(seen.requests[0].body["stream_options"] != nil && seen.requests[1].body["stream_options"] == nil)
+}
+
+@Test func aRefusedStreamOptionIsRememberedSoLaterRoundsDoNotPayForTheSame400() async throws {
+    let key = freshKey("sk-test-"), seen = Seen()
+    let session = StubCloud.session(key: key) { request, body in
+        seen.add(request, body)
+        if decoded(body)["stream_options"] != nil { return error(400, "Unknown parameter: 'stream_options'.") }
+        return seen.requests.filter { $0.body["stream_options"] == nil }.count == 1 ? StubCloud.Reply(chunks: openAIToolCall(id: "call_1", name: "probe", json: [#"{"query":"a"}"#])) : StubCloud.Reply(chunks: openAIText("ok"))
+    }
+    _ = try await runCloud(cloudLoop(openAIModel(session, key: key), tools: [CloudProbe()]))
+    #expect(seen.count == 3 && seen.requests.filter { $0.body["stream_options"] != nil }.count == 1)
+}
+
+@Test func everyCloudRequestWaitsAsLongAsTheTurnsOwnStallBudget() async throws {
+    let key = freshKey("sk-test-"), seen = Seen()
+    let session = StubCloud.session(key: key) { request, body in seen.add(request, body); return StubCloud.Reply(chunks: openAIText("ok")) }
+    _ = try await runCloud(cloudLoop(openAIModel(session, key: key), tools: []))
+    #expect(seen.requests[0].request.timeoutInterval == TimeInterval(ModelRouter.cloudModelStall.components.seconds))
+}
+
+@Test func aServerThatNeedsReasoningBackIsAskedAgainWithItEchoed() async throws {
+    let key = freshKey("sk-test-"), seen = Seen(), tool = CloudProbe()
+    let session = StubCloud.session(key: key) { request, body in
+        seen.add(request, body)
+        let assistant = (decoded(body)["messages"] as? [[String: Any]])?.first { $0["role"] as? String == "assistant" }
+        switch (assistant, assistant?["reasoning_content"]) {
+        case (nil, _): return StubCloud.Reply(chunks: openAIToolCall(id: "call_1", name: "probe", json: [#"{"query":"a"}"#], reasoning: "Plan it."))
+        case (_, nil): return error(400, "The `reasoning_content` in the thinking mode must be passed back to the API.")
+        default: return StubCloud.Reply(chunks: openAIText("Echoed"))
+        }
+    }
+    let emitted = CloudEmitted()
+    _ = try await runCloud(cloudLoop(openAIModel(session, key: key), tools: [tool], emitted))
+    #expect(seen.count == 3 && emitted.texts.last == "Echoed")
+    let assistant = try #require((seen.requests[2].body["messages"] as? [[String: Any]])?.first { $0["role"] as? String == "assistant" })
+    #expect(assistant["reasoning_content"] as? String == "Plan it.")
+    #expect(seen.requests[1].body["stream_options"] != nil)
+}
+
+@Test func otherBadRequestsAreNotRetried() async {
+    let key = freshKey("sk-test-"), seen = Seen()
+    let failure = await openAIFailure(error(400, "bad field"), key: key, seen: seen)
+    #expect((failure as? HTTPFailure)?.status == 400 && seen.count == 1)
+}
+
+// MARK: Request shape
+
+@Test func noAuthorizationHeaderIsSentWhenTheKeyIsEmpty() async throws {
+    let seen = Seen()
+    let session = StubCloud.session(key: "") { request, body in seen.add(request, body); return StubCloud.Reply(chunks: openAIText("local")) }
+    let emitted = CloudEmitted()
+    _ = try await runCloud(cloudLoop(openAIModel(session, key: ""), tools: [], emitted))
+    #expect(emitted.texts.last == "local")
+    #expect(seen.requests.first?.request.value(forHTTPHeaderField: "Authorization") == nil)
+}
+
+@Test func theTokenLimitFieldAndInstructionsFollowTheQuirksAndImagesBecomeDataURLs() async throws {
+    let key = freshKey("sk-test-"), seen = Seen()
+    let session = StubCloud.session(key: key) { request, body in seen.add(request, body); return StubCloud.Reply(chunks: openAIText("seen")) }
+    let history: [Transcript.Entry] = [
+        .instructions(.init(segments: [.text(.init(content: "Be brief."))], toolDefinitions: [])),
+        .prompt(.init(segments: [.attachment(.init(content: .image(.init(pixel)))), .text(.init(content: "What colour?"))])),
+        .response(.init(segments: [.text(.init(content: "Red."))])),
+    ]
+    _ = try await runCloud(cloudLoop(openAIModel(session, key: key, quirks: .openAI), tools: []), history: history)
+    _ = try await runCloud(cloudLoop(openAIModel(session, key: key), tools: []), history: history)
+    let modern = seen.requests[0].body, plain = seen.requests[1].body
+    #expect(modern["max_completion_tokens"] as? Int == 16_000 && modern["max_tokens"] == nil)
+    #expect(plain["max_tokens"] as? Int == 16_000 && plain["max_completion_tokens"] == nil)
+    #expect((modern["stream_options"] as? [String: Bool]) == ["include_usage": true] && modern["stream"] as? Bool == true)
+    let messages = try #require(modern["messages"] as? [[String: Any]])
+    #expect(messages.map { $0["role"] as? String } == ["system", "user", "assistant", "user"])
+    #expect(messages[0]["content"] as? String == "Be brief." && messages[2]["content"] as? String == "Red.")
+    let parts = try #require(messages[1]["content"] as? [[String: Any]])
+    #expect(parts.map { $0["type"] as? String } == ["image_url", "text"])
+    let url = try #require((parts[0]["image_url"] as? [String: String])?["url"])
+    #expect(url.hasPrefix("data:image/png;base64,") && url.count > 30)
+    #expect(messages[3]["content"] as? String == "Find it")
+}
+
+@Test func openAIImageLimitsAreAGenericCeiling() {
+    #expect(ImageLimits.openAI == ImageLimits(longEdge: 2_048, bytes: 3_000_000))
+}

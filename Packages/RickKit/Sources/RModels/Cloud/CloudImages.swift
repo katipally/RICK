@@ -11,6 +11,10 @@ struct ImageLimits: Sendable, Equatable {
     /// costs upload time. One image may be 10 MB base64-encoded, which is 7.5 MB of bytes. Source: platform.claude.com vision, 2026-11-01.
     static let anthropic = ImageLimits(longEdge: 2_576, bytes: 7_500_000)
 
+    /// OpenAI documents no per-image byte cap and resizes to 2,048 px on the long edge for most models (developers.openai.com vision, 2026-11-02).
+    /// Servers behind the same wire differ, so the bytes stay under the strictest common cap, 4 MB of base64, which is 3 MB of bytes.
+    static let openAI = ImageLimits(longEdge: 2_048, bytes: 3_000_000)
+
     /// Gemini documents no pixel limit, only a 20 MB request shared by every inline image. Its 768 px tiles cost tokens by area, so the
     /// long edge is kept to a few tiles. Each image gets an equal share of 14 MB of bytes, leaving room for text and base64 growth.
     static func google(images: Int) -> ImageLimits { ImageLimits(longEdge: 2_048, bytes: 14_000_000 / max(images, 1)) }

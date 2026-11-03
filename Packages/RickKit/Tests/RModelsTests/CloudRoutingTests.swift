@@ -225,6 +225,18 @@ private func size(of image: WireImage) throws -> (width: Int, height: Int, bytes
 }
 
 @Test func theToolListIsSizedForTheWindowOfTheFirstTarget() async {
-    #expect(await ModelRouter.window(of: .local, local: 4_096) == 4_096)
-    #expect(await ModelRouter.window(of: .cloud(.anthropic), local: 4_096) == ModelRouter.cloudContextTokens)
+    let router = ModelRouter(preference: .local, consent: ConsentLedger(), health: RouteHealth(), hasKey: { _ in false })
+    #expect(await router.window(of: .local, local: 4_096) == 4_096)
+    #expect(await router.window(of: .cloud(.anthropic), local: 4_096) == ModelRouter.cloudContextTokens)
+}
+
+@Test func privateCloudComputeIsUnavailableWithoutItsEntitlement() async {
+    guard !ModelRouter.pccEntitled else { return }
+    var router = ModelRouter(preference: .pcc, consent: ConsentLedger(), health: RouteHealth(), hasKey: { _ in false })
+    router.online = { true }
+    #expect(!router.pccReady())
+    #expect(ModelRouter.pccNote.contains("entitlement"))
+    #expect(await router.window(of: .pcc, local: 4_096) == 4_096)
+    let plan = router.plan(.init(tokens: 200, images: false), localWindow: 8_192, localSeesImages: false)
+    #expect(plan.targets == [.local] && plan.notice.contains("not available on this Mac"))
 }

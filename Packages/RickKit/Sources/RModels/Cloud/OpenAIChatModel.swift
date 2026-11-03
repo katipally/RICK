@@ -1,0 +1,205 @@
+import Foundation
+import FoundationModels
+import RChat
+import os
+
+/// How one server's Chat Completions differs from the plainest dialect, as data the request is built from.
+struct OpenAIQuirks: Hashable, Sendable {
+    /// api.openai.com rejects `max_tokens` on its newer models and takes `max_completion_tokens`; most other servers only know `max_tokens`.
+    var usesMaxCompletionTokens = false
+    /// Asks for a final usage chunk. A server that refuses `stream_options` is asked again without it.
+    var sendsStreamUsage = true
+    /// Sends the latest tool-using turn's reasoning back as `reasoning_content`, which DeepSeek requires there and others ignore or reject.
+    var echoesReasoning = false
+    /// Thinking levels the server refused. Only a refused level is dropped, so picking another one in Settings is tried afresh.
+    var refusedEfforts: Set<Effort> = []
+    /// OpenRouter takes `reasoning: {effort}` or `{enabled: false}`; every other server takes `reasoning_effort`.
+    var effortObject = false
+
+    static let openAI = OpenAIQuirks(usesMaxCompletionTokens: true)
+}
+
+/// What servers refused, per address and model, so the extra 400 is paid once instead of every round.
+final class LearnedQuirks: Hashable, Sendable {
+    static let shared = LearnedQuirks()
+    private let found = OSAllocatedUnfairLock(initialState: [String: OpenAIQuirks]())
+    private static func slot(_ base: URL, _ model: String) -> String { "\(base.absoluteString) \(model)" }
+    func quirks(_ base: URL, _ model: String, default quirks: OpenAIQuirks) -> OpenAIQuirks { found.withLock { $0[Self.slot(base, model)] } ?? quirks }
+    func remember(_ quirks: OpenAIQuirks, _ base: URL, _ model: String) { found.withLock { $0[Self.slot(base, model)] = quirks } }
+    static func == (a: LearnedQuirks, b: LearnedQuirks) -> Bool { a === b }
+    func hash(into hasher: inout Hasher) { hasher.combine(ObjectIdentifier(self)) }
+}
+
+/// Any server that speaks OpenAI Chat Completions streaming, with the user's own key (empty for a local server). Streams text, reasoning and tool calls into a `LanguageModelSession`.
+struct OpenAIChatModel: LanguageModel {
+    var transport: CloudTransport
+    var modelID: String
+    /// The API root, such as `https://api.openai.com/v1`; requests go to `chat/completions` under it.
+    var baseURL: URL
+    var quirks = OpenAIQuirks()
+    var learned = LearnedQuirks()
+    var effort = Effort.default
+    /// False for a model known to read text only, so a turn with images is routed elsewhere instead of failing here.
+    var vision = true
+    var capabilities: LanguageModelCapabilities { LanguageModelCapabilities(vision ? [.toolCalling, .reasoning, .vision] : [.toolCalling, .reasoning]) }
+    var executorConfiguration: Executor.Configuration { .init(transport: transport, modelID: modelID, baseURL: baseURL, quirks: quirks, learned: learned, clock: TurnClockRef(), effort: effort) }
+
+    struct Executor: LanguageModelExecutor {
+        struct Configuration: Hashable, Sendable { var transport: CloudTransport; var modelID: String; var baseURL: URL; var quirks: OpenAIQuirks; var learned: LearnedQuirks; var clock: TurnClockRef; var effort: Effort }
+        typealias Model = OpenAIChatModel
+        let configuration: Configuration
+        init(configuration: Configuration) throws { self.configuration = configuration }
+
+        /// A 400 that names `stream_options`, `reasoning_content` or the thinking level is answered once by changing exactly that and asking again. Each fix only
+        /// ever grows what is remembered, so there are at most three more rounds, and a 400 arrives before any of the reply.
+        func respond(to request: LanguageModelExecutorGenerationRequest, model: OpenAIChatModel, streamingInto channel: LanguageModelExecutorGenerationChannel) async throws {
+            let learned = configuration.learned, base = configuration.baseURL, id = configuration.modelID
+            if configuration.quirks.usesMaxCompletionTokens && CloudModelList.responsesOnly(id, tools: !request.enabledToolDefinitions.isEmpty) {
+                throw ChatError.unavailable("\(id) needs OpenAI's Responses API, which Rick does not support yet. Pick another model.")
+            }
+            var quirks = learned.quirks(base, id, default: configuration.quirks)
+            while true {
+                do { return try await send(request, quirks: quirks, streamingInto: channel) }
+                catch let failure as HTTPFailure where failure.status == 400 {
+                    if quirks.sendsStreamUsage && failure.message.localizedCaseInsensitiveContains("stream_options") { quirks.sendsStreamUsage = false }
+                    else if !quirks.echoesReasoning && failure.message.localizedCaseInsensitiveContains("reasoning_content") { quirks.echoesReasoning = true }
+                    else if configuration.effort != .default && !quirks.refusedEfforts.contains(configuration.effort) && failure.message.localizedCaseInsensitiveContains("reasoning") && !failure.message.localizedCaseInsensitiveContains("reasoning_content") { quirks.refusedEfforts.insert(configuration.effort) }
+                    else { throw failure }
+                    learned.remember(quirks, base, id)
+                }
+            }
+        }
+
+        private func send(_ request: LanguageModelExecutorGenerationRequest, quirks: OpenAIQuirks, streamingInto channel: LanguageModelExecutorGenerationChannel) async throws {
+            let key = try configuration.transport.apiKey()
+            var http = URLRequest(url: configuration.baseURL.appending(components: "chat", "completions"))
+            http.httpMethod = "POST"
+            http.httpBody = try JSONSerialization.data(withJSONObject: Self.body(request, model: configuration.modelID, quirks: quirks, effort: configuration.effort))
+            http.setValue("application/json", forHTTPHeaderField: "content-type")
+            if !key.isEmpty { http.setValue("Bearer \(key)", forHTTPHeaderField: "Authorization") }
+
+            struct Call { var id: String; var name: String; var sent = 0 }
+            var calls: [Call] = [], slots: [Int: Int] = [:]
+            let textID = UUID().uuidString, reasoningID = UUID().uuidString, callsID = UUID().uuidString
+            try await configuration.transport.stream(http, key: key, clock: configuration.clock) { event in
+                if let error = event["error"] { throw Self.failure(inStream: error, key: key) }
+                if let used = event["usage"] as? [String: Any] {
+                    let cached = (used["prompt_tokens_details"] as? [String: Any])?["cached_tokens"] as? Int ?? 0
+                    let thought = (used["completion_tokens_details"] as? [String: Any])?["reasoning_tokens"] as? Int ?? 0
+                    await channel.send(.response(action: .updateUsage(
+                        input: .init(totalTokenCount: used["prompt_tokens"] as? Int ?? 0, cachedTokenCount: cached),
+                        output: .init(totalTokenCount: used["completion_tokens"] as? Int ?? 0, reasoningTokenCount: thought))))
+                }
+                guard let choice = (event["choices"] as? [[String: Any]])?.first else { return }
+                let delta = choice["delta"] as? [String: Any] ?? [:]
+                if let refusal = delta["refusal"] as? String, !refusal.isEmpty { throw ChatError.modelDeclined(refusal) }
+                if let thought = delta["reasoning_content"] as? String ?? delta["reasoning"] as? String, !thought.isEmpty {
+                    await channel.send(.reasoning(entryID: reasoningID, action: .appendText(thought, tokenCount: 0)))
+                }
+                if let text = delta["content"] as? String, !text.isEmpty {
+                    await channel.send(.response(entryID: textID, action: .appendText(text, tokenCount: 0)))
+                }
+                for entry in delta["tool_calls"] as? [[String: Any]] ?? [] {
+                    let function = entry["function"] as? [String: Any] ?? [:]
+                    let index = entry["index"] as? Int, id = (entry["id"] as? String).flatMap { $0.isEmpty ? nil : $0 }
+                    // Some servers reuse one index for every call and tell them apart by id alone; others send no index at all.
+                    let name = function["name"] as? String ?? ""
+                    // A fragment with neither index nor id continues the last call, unless it opens one by naming a function.
+                    var slot = index.flatMap { slots[$0] } ?? (index == nil && id == nil ? (name.isEmpty ? calls.indices.last : nil) : id.flatMap { id in calls.firstIndex { $0.id == id } })
+                    if let known = slot, let id, calls[known].id != id { slot = nil }
+                    if slot == nil {
+                        calls.append(Call(id: id ?? UUID().uuidString, name: name))
+                        slot = calls.count - 1
+                        if let index { slots[index] = slot }
+                    }
+                    let call = slot!
+                    let piece = function["arguments"] as? String ?? ""
+                    calls[call].sent += piece.utf8.count
+                    await channel.send(.toolCalls(entryID: callsID, action: .toolCall(id: calls[call].id, name: calls[call].name, action: .appendArguments(piece, tokenCount: 0))))
+                }
+                guard let reason = (choice["finish_reason"] as? String)?.lowercased(), !reason.isEmpty else { return }
+                if reason == "content_filter" { throw ChatError.modelDeclined("The provider's content filter stopped this reply. Rephrase the request, or switch models.") }
+                for call in calls.indices where calls[call].sent == 0 {
+                    calls[call].sent = 2
+                    await channel.send(.toolCalls(entryID: callsID, action: .toolCall(id: calls[call].id, name: calls[call].name, action: .appendArguments("{}", tokenCount: 0))))
+                }
+            }
+        }
+
+        /// An error object inside a 200 stream, as the status it would have had outside one. Servers name the cause in `code` or `type`, or send a number.
+        private static func failure(inStream error: Any, key: String) -> HTTPFailure {
+            let fields = error as? [String: Any] ?? ["message": error]
+            let status = switch fields["code"] as? String ?? fields["type"] as? String {
+            case "invalid_api_key", "authentication_error": 401
+            case "rate_limit_exceeded", "rate_limit_error", "insufficient_quota": 429
+            case "context_length_exceeded", "invalid_request_error": 400
+            default: fields["code"] as? Int ?? fields["status"] as? Int ?? 500
+            }
+            return HTTPFailure(status: status, message: CloudTransport.scrub(fields["message"] as? String ?? "", key: key))
+        }
+
+        /// The Chat Completions request for one model round. Reasoning is replayed only when `quirks.echoesReasoning` asks, and then only for the
+        /// latest tool-using turn.
+        static func body(_ request: LanguageModelExecutorGenerationRequest, model: String, quirks: OpenAIQuirks, effort: Effort = .default) -> [String: Any] {
+            var system: [String] = [], messages: [[String: Any]] = []
+            var assistant = (text: "", reasoning: "", calls: [[String: Any]]())
+            func flush() {
+                defer { assistant = ("", "", []) }
+                guard !assistant.text.isEmpty || !assistant.calls.isEmpty else { return }
+                var message: [String: Any] = ["role": "assistant", "content": assistant.text.isEmpty ? NSNull() : assistant.text]
+                if !assistant.calls.isEmpty { message["tool_calls"] = assistant.calls }
+                if !assistant.reasoning.isEmpty { message["reasoning_content"] = assistant.reasoning }
+                messages.append(message)
+            }
+            func content(_ segments: [Transcript.Segment]) -> Any? {
+                let blocks = Wire.blocks(segments, limits: .openAI)
+                if case .text(let text)? = blocks.first, blocks.count == 1 { return text }
+                if blocks.isEmpty { return nil }
+                return blocks.map {
+                    switch $0 {
+                    case .text(let text): ["type": "text", "text": text] as [String: Any]
+                    case .image(let image): ["type": "image_url", "image_url": ["url": "data:\(image.mediaType);base64,\(image.base64)"]]
+                    }
+                }
+            }
+            let lastPrompt = request.transcript.lastIndex { if case .prompt = $0 { true } else { false } } ?? -1
+            for (position, entry) in request.transcript.enumerated() {
+                switch entry {
+                case .response, .reasoning, .toolCalls, .data: break
+                default: flush()
+                }
+                switch entry {
+                case .instructions(let item): system.append(Wire.text(item.segments))
+                case .prompt(let item): if let parts = content(item.segments) { messages.append(["role": "user", "content": parts]) }
+                case .response(let item): assistant.text += Wire.text(item.segments)
+                case .reasoning(let item): if quirks.echoesReasoning && position > lastPrompt { assistant.reasoning += Wire.text(item.segments) }
+                case .toolCalls(let calls):
+                    assistant.calls += calls.map { ["id": id($0.id), "type": "function", "function": ["name": $0.toolName, "arguments": $0.arguments.jsonString]] }
+                case .toolOutput(let item):
+                    let text = Wire.text(item.segments)
+                    messages.append(["role": "tool", "tool_call_id": id(item.id), "content": text.isEmpty ? "(no output)" : text])
+                case .data: break
+                @unknown default: break
+                }
+            }
+            flush()
+            if messages.first?["role"] as? String != "user" { messages.insert(["role": "user", "content": "(The conversation so far was shortened.)"], at: 0) }
+            if !system.isEmpty { messages.insert(["role": "system", "content": system.joined(separator: "\n\n")], at: 0) }
+            var body: [String: Any] = ["model": model, "stream": true, "messages": messages]
+            body[quirks.usesMaxCompletionTokens ? "max_completion_tokens" : "max_tokens"] = request.generationOptions.maximumResponseTokens ?? 16_000
+            if quirks.sendsStreamUsage { body["stream_options"] = ["include_usage": true] }
+            if effort != .default, !quirks.refusedEfforts.contains(effort) {
+                if quirks.effortObject { body["reasoning"] = effort == .off ? ["enabled": false] : ["effort": effort.rawValue] }
+                else { body["reasoning_effort"] = effort.chatValue(model: model) }
+            }
+            if !request.enabledToolDefinitions.isEmpty {
+                if quirks.usesMaxCompletionTokens && model.lowercased().hasPrefix("gpt-6") { body["reasoning_effort"] = "none" }
+                body["tools"] = request.enabledToolDefinitions.map { ["type": "function", "function": ["name": $0.name, "description": $0.description, "parameters": Wire.schema($0)]] }
+            }
+            return body
+        }
+
+        /// Tool ids may hold only letters, digits, `_` and `-`; another model's ids are mapped the same way on the call and on its result.
+        private static func id(_ raw: String) -> String { raw.replacing(/[^A-Za-z0-9_\-]/, with: "_") }
+    }
+}

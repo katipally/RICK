@@ -9,6 +9,7 @@ public struct RoutedChatModel: ChatModel {
 
     private let attempts: [Attempt]
     private let notices: [String]
+    private let refusal: String
     private let health: RouteHealth
     private let recorder: @Sendable (RouteTarget) -> (model: String, provider: String)?
     private let build: @Sendable (LocalBackend) -> any ChatModel
@@ -34,18 +35,23 @@ public struct RoutedChatModel: ChatModel {
             do { attempts.append(Attempt(target: target, backend: target == .local ? local : DeferredBackend(try await router.remote(target, box: box)), failures: box)) }
             catch { notices.append("\(target.name.prefix(1).uppercased() + target.name.dropFirst()) could not start: \(error.localizedDescription)") }
         }
-        if attempts.isEmpty { attempts = [Attempt(target: .local, backend: local, failures: FailureBox())] }
-        return (RoutedChatModel(attempts: attempts, notices: notices, health: router.health, recorder: { router.recorded($0) }, adapt: adapt, build: build), Dictionary(attempts.map { ($0.target, $0.backend) }) { first, _ in first })
+        var refusal = plan.refusal
+        if attempts.isEmpty {
+            if router.fallbackToLocal { attempts = [Attempt(target: .local, backend: local, failures: FailureBox())] }
+            else if refusal.isEmpty { refusal = (notices + [ModelRouter.fallbackOffNote]).joined(separator: " ") }
+        }
+        return (RoutedChatModel(attempts: attempts, notices: notices, refusal: refusal, health: router.health, recorder: { router.recorded($0) }, adapt: adapt, build: build), Dictionary(attempts.map { ($0.target, $0.backend) }) { first, _ in first })
     }
 
-    private init(attempts: [Attempt], notices: [String], health: RouteHealth, recorder: @escaping @Sendable (RouteTarget) -> (model: String, provider: String)?, adapt: @escaping @Sendable (Int, ModelRequest) -> ModelRequest,
+    private init(attempts: [Attempt], notices: [String], refusal: String, health: RouteHealth, recorder: @escaping @Sendable (RouteTarget) -> (model: String, provider: String)?, adapt: @escaping @Sendable (Int, ModelRequest) -> ModelRequest,
                      build: @escaping @Sendable (LocalBackend) -> any ChatModel) {
-        self.attempts = attempts; self.notices = notices; self.health = health; self.recorder = recorder; self.adapt = adapt; self.build = build
+        self.attempts = attempts; self.notices = notices; self.refusal = refusal; self.health = health; self.recorder = recorder; self.adapt = adapt; self.build = build
     }
 
     public func stream(_ request: ModelRequest) -> AsyncThrowingStream<ModelStreamEvent, Error> {
         AsyncThrowingStream { continuation in
             let task = Task {
+                if attempts.isEmpty { return continuation.finish(throwing: ChatError.unavailable(refusal)) }
                 for notice in notices { continuation.yield(.notice(notice)) }
                 for (position, attempt) in attempts.enumerated() {
                     answering.withLock { $0 = attempt.target }
@@ -63,8 +69,8 @@ public struct RoutedChatModel: ChatModel {
                         let real = attempt.failures.take() ?? error
                         var kind = ErrorClassifier.classify(real)
                         if kind == .cancelled && !Task.isCancelled { kind = .retryable }
-                        guard !committed, !attempt.failures.toolsMayHaveRun, position + 1 < attempts.count, Self.fallsBack.contains(kind) else { return continuation.finish(throwing: error) }
-                        health.fail(attempt.target, for: kind == .auth || kind == .fatal && attempt.target == .pcc ? RouteHealth.untilFixed : RouteHealth.cooldown)
+                        guard !committed, !attempt.failures.toolsMayHaveRun, position + 1 < attempts.count, RouteHealth.fallsBack.contains(kind) else { return continuation.finish(throwing: error) }
+                        health.fail(attempt.target, after: kind)
                         continuation.yield(.notice("\(attempt.target.name.prefix(1).uppercased() + attempt.target.name.dropFirst()) could not answer: \(Self.reason(kind, real, target: attempt.target)) Answering with \(attempts[position + 1].target.name) instead."))
                     }
                 }
@@ -74,8 +80,6 @@ public struct RoutedChatModel: ChatModel {
     }
 
     public func finished() async { for model in started.withLock({ $0 }) { await model.finished() } }
-
-    private static let fallsBack: Set<ErrorClass> = [.auth, .rateLimited, .retryable, .fatal]
 
     private static func reason(_ kind: ErrorClass, _ error: Error, target: RouteTarget) -> String {
         switch kind {

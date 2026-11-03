@@ -5,6 +5,7 @@ import os
 @testable import RModels
 
 /// Answers cloud requests from a closure, keyed by the fake API key in the request, so tests can run side by side with no network.
+/// A request with no key is found by the id its session was made with.
 final class StubCloud: URLProtocol, @unchecked Sendable {
     struct Reply {
         var status = 200
@@ -22,6 +23,7 @@ final class StubCloud: URLProtocol, @unchecked Sendable {
         handlers.withLock { $0[key] = handler }
         let configuration = URLSessionConfiguration.ephemeral
         configuration.protocolClasses = [StubCloud.self]
+        configuration.httpAdditionalHeaders = ["x-stub-id": key]
         return URLSession(configuration: configuration)
     }
 
@@ -36,7 +38,8 @@ final class StubCloud: URLProtocol, @unchecked Sendable {
             while stream.hasBytesAvailable { let n = stream.read(&buffer, maxLength: buffer.count); if n <= 0 { break }; body.append(buffer, count: n) }
             stream.close()
         }
-        let key = request.value(forHTTPHeaderField: "x-api-key") ?? request.value(forHTTPHeaderField: "x-goog-api-key") ?? ""
+        let bearer = request.value(forHTTPHeaderField: "Authorization").flatMap { $0.hasPrefix("Bearer ") ? String($0.dropFirst(7)) : nil }
+        let key = request.value(forHTTPHeaderField: "x-api-key") ?? request.value(forHTTPHeaderField: "x-goog-api-key") ?? bearer ?? request.value(forHTTPHeaderField: "x-stub-id") ?? ""
         let reply = Self.handlers.withLock { $0[key] }?(request, body) ?? Reply(status: 500)
         if let code = reply.failure { client?.urlProtocol(self, didFailWithError: URLError(code)); return }
         client?.urlProtocol(self, didReceive: HTTPURLResponse(url: request.url!, statusCode: reply.status, httpVersion: "HTTP/1.1", headerFields: reply.headers)!, cacheStoragePolicy: .notAllowed)
@@ -54,10 +57,13 @@ final class StubCloud: URLProtocol, @unchecked Sendable {
 }
 
 /// Every request a stub saw, in order.
+/// A model list is read with a GET before the first reply is sized, so only a test about listing asks to see those.
 final class Seen: @unchecked Sendable {
     private let lock = NSLock()
+    private let lists: Bool
     private var all: [(request: URLRequest, body: [String: Any])] = []
-    func add(_ request: URLRequest, _ body: Data) { lock.withLock { all.append((request, (try? JSONSerialization.jsonObject(with: body) as? [String: Any]) ?? [:])) } }
+    init(lists: Bool = false) { self.lists = lists }
+    func add(_ request: URLRequest, _ body: Data) { guard lists || request.httpMethod == "POST" else { return }; lock.withLock { all.append((request, (try? JSONSerialization.jsonObject(with: body) as? [String: Any]) ?? [:])) } }
     var requests: [(request: URLRequest, body: [String: Any])] { lock.withLock { all } }
     var count: Int { lock.withLock { all.count } }
 }
@@ -99,6 +105,29 @@ func geminiCall(name: String, args: [String: Any], signature: String) -> [String
     sse([["candidates": [["content": ["role": "model", "parts": [["functionCall": ["name": name, "args": args], "thoughtSignature": signature]]]]]]])
 }
 
+func openAIChunk(_ delta: [String: Any], finish: String? = nil) -> [String: Any] {
+    ["choices": [["index": 0, "delta": delta, "finish_reason": finish.map { $0 as Any } ?? NSNull()]]]
+}
+
+/// Text in two pieces, a finish chunk, a usage chunk with no choices, and `[DONE]` unless `done` is false.
+func openAIText(_ text: String, reasoning: String? = nil, finish: String = "stop", done: Bool = true) -> [String] {
+    let half = text.index(text.startIndex, offsetBy: text.count / 2)
+    return sse((reasoning.map { [openAIChunk(["reasoning_content": $0])] } ?? [])
+        + [openAIChunk(["role": "assistant", "content": String(text[..<half])]), openAIChunk(["content": String(text[half...])]), openAIChunk([:], finish: finish),
+           ["choices": [], "usage": ["prompt_tokens": 12, "completion_tokens": 7, "prompt_tokens_details": ["cached_tokens": 4]]]])
+        + (done ? ["data: [DONE]\n\n"] : [])
+}
+
+/// One tool call with its arguments split into `json` pieces. `indexed` false leaves out `index`, as some servers do after the first piece.
+func openAIToolCall(id: String, name: String, json: [String], reasoning: String? = nil, indexed: Bool = true, done: Bool = true) -> [String] {
+    func call(_ fields: [String: Any], _ arguments: String) -> [String: Any] {
+        openAIChunk(["tool_calls": [(indexed ? ["index": 0] : [:]).merging(fields) { $1 }.merging(["function": (fields["function"] as? [String: Any] ?? [:]).merging(["arguments": arguments]) { $1 }]) { $1 }]])
+    }
+    return sse((reasoning.map { [openAIChunk(["reasoning_content": $0])] } ?? []) + [call(["id": id, "type": "function", "function": ["name": name]], json.first ?? "")]
+        + json.dropFirst().map { call(indexed ? [:] : ["id": id], $0) }
+        + [openAIChunk([:], finish: "tool_calls")]) + (done ? ["data: [DONE]\n\n"] : [])
+}
+
 @Generable struct CloudQuery { var query: String }
 
 final class CloudProbe: Tool, @unchecked Sendable {
@@ -134,6 +163,10 @@ let cloudPromptEntry = Transcript.Entry.prompt(.init(segments: [.text(.init(cont
 
 func claudeModel(_ session: URLSession, key: String) -> AnthropicModel {
     AnthropicModel(transport: CloudTransport(session: session) { key }, modelID: "claude-sonnet-5-5")
+}
+
+func openAIModel(_ session: URLSession, key: String, quirks: OpenAIQuirks = OpenAIQuirks()) -> OpenAIChatModel {
+    OpenAIChatModel(transport: CloudTransport(session: session) { key }, modelID: "gpt-test", baseURL: URL(string: "https://llm.example.test/v1")!, quirks: quirks)
 }
 
 func geminiModel(_ session: URLSession, key: String) -> GoogleModel {

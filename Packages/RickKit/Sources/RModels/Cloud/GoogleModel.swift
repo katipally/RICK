@@ -6,11 +6,12 @@ import RChat
 struct GoogleModel: LanguageModel {
     var transport: CloudTransport
     var modelID: String
+    var effort = Effort.default
     var capabilities: LanguageModelCapabilities { LanguageModelCapabilities([.toolCalling, .vision]) }
-    var executorConfiguration: Executor.Configuration { .init(transport: transport, modelID: modelID, clock: TurnClockRef()) }
+    var executorConfiguration: Executor.Configuration { .init(transport: transport, modelID: modelID, clock: TurnClockRef(), effort: effort) }
 
     struct Executor: LanguageModelExecutor {
-        struct Configuration: Hashable, Sendable { var transport: CloudTransport; var modelID: String; var clock: TurnClockRef }
+        struct Configuration: Hashable, Sendable { var transport: CloudTransport; var modelID: String; var clock: TurnClockRef; var effort: Effort }
         typealias Model = GoogleModel
         let configuration: Configuration
         init(configuration: Configuration) throws { self.configuration = configuration }
@@ -19,7 +20,7 @@ struct GoogleModel: LanguageModel {
             let key = try configuration.transport.apiKey()
             var http = URLRequest(url: URL(string: "https://generativelanguage.googleapis.com/v1beta/models/\(configuration.modelID):streamGenerateContent?alt=sse")!)
             http.httpMethod = "POST"
-            http.httpBody = try JSONSerialization.data(withJSONObject: Self.body(request))
+            http.httpBody = try JSONSerialization.data(withJSONObject: Self.body(request, model: configuration.modelID, effort: configuration.effort))
             for (name, value) in ["x-goog-api-key": key, "content-type": "application/json"] { http.setValue(value, forHTTPHeaderField: name) }
 
             let textID = UUID().uuidString, thoughtID = UUID().uuidString, callsID = UUID().uuidString
@@ -61,15 +62,19 @@ struct GoogleModel: LanguageModel {
 
         /// The request for one model round. Function results go back by tool name in the order the calls were made, each call
         /// with the thought signature Gemini attached to it, which its tool turns require.
-        static func body(_ request: LanguageModelExecutorGenerationRequest) -> [String: Any] {
+        static func body(_ request: LanguageModelExecutorGenerationRequest, model: String = "", effort: Effort = .default) -> [String: Any] {
             var system: [String] = [], contents: [(role: String, parts: [[String: Any]])] = []
             func add(_ role: String, _ parts: [[String: Any]]) {
                 guard !parts.isEmpty else { return }
                 if contents.last?.role == role { contents[contents.count - 1].parts += parts } else { contents.append((role, parts)) }
             }
             func parts(_ segments: [Transcript.Segment]) -> [[String: Any]] {
-                let text = Wire.text(segments)
-                return Wire.images(segments, limits: limits).map { ["inlineData": ["mimeType": $0.mediaType, "data": $0.base64]] } + (text.allSatisfy(\.isWhitespace) ? [] : [["text": text]])
+                Wire.blocks(segments, limits: limits).map {
+                    switch $0 {
+                    case .text(let text): ["text": text]
+                    case .image(let image): ["inlineData": ["mimeType": image.mediaType, "data": image.base64]]
+                    }
+                }
             }
             let limits = ImageLimits.google(images: Wire.imageCount(request.transcript))
             for entry in request.transcript {
@@ -84,14 +89,16 @@ struct GoogleModel: LanguageModel {
                         return part
                     })
                 case .toolOutput(let item): add("user", [["functionResponse": ["name": item.toolName, "response": ["result": Wire.text(item.segments)]]]])
-                case .reasoning: break
+                case .reasoning, .data: break
                 @unknown default: break
                 }
             }
             if contents.first?.role == "model" { contents.insert(("user", [["text": "(The conversation so far was shortened.)"]]), at: 0) }
+            var config: [String: Any] = ["maxOutputTokens": request.generationOptions.maximumResponseTokens ?? 16_000]
+            config["thinkingConfig"] = effort.geminiThinking(model: model)
             var body: [String: Any] = [
                 "contents": contents.map { ["role": $0.role, "parts": $0.parts] },
-                "generationConfig": ["maxOutputTokens": request.generationOptions.maximumResponseTokens ?? 16_000],
+                "generationConfig": config,
             ]
             if !system.isEmpty { body["systemInstruction"] = ["parts": [["text": system.joined(separator: "\n\n")]]] }
             if !request.enabledToolDefinitions.isEmpty {

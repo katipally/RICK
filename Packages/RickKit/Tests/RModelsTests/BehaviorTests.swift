@@ -8,8 +8,8 @@ import Testing
 @testable import RModels
 @testable import RTools
 
-// Real-model behavior: the production prompt and tool list, a real model, stub tools. The prompt table is evals/behavior.json.
-// `RICK_RUN_BEHAVIOR_TESTS=1`, `RICK_BEHAVIOR_MODELS=apple,gemma` (default both), `RICK_BEHAVIOR_RUNS=5`. Report: build/evaluation/behavior-report.json.
+// Real-model behavior: the production prompt and tool list, Apple's on-device model, stub tools. The prompt table is evals/behavior.json.
+// `RICK_RUN_BEHAVIOR_TESTS=1`, `RICK_BEHAVIOR_RUNS=5`. Report: build/evaluation/behavior-report.json.
 
 private let repoRoot = URL(fileURLWithPath: #filePath).deletingLastPathComponent().deletingLastPathComponent().deletingLastPathComponent().deletingLastPathComponent().deletingLastPathComponent()
 
@@ -190,7 +190,7 @@ private final class SandboxProcess: ProcessRunning {
         let readOnly = DesktopRequestPolicy.requiresReadOnly(words)
         let intent = TurnIntent.classify(words, history: transcript, desktop: readOnly)
         let trace = ToolTrace()
-        let computer = ComputerTurn(backend: DeferredBackend(contextSize: window) { .apple }, approver: approver, trace: trace, instructions: "", maxTokens: 512, readOnly: readOnly, intent: intent, ownBrowser: sandbox.system.browser, stop: {})
+        let computer = ComputerTurn(backend: DeferredBackend(contextSize: window) { .apple }, approver: approver, trace: trace, instructions: "", maxTokens: 512, readOnly: readOnly, intent: intent, stop: {})
         let computerTools = computer.tools.map { probed($0, log) }
         let pinComputer = readOnly || transcript.contains { $0.role == .user && TurnIntent.mentionsDesktop(TurnIntent.typedWords(of: $0)) }
         let results = ResultBudget(contextTokens: window)
@@ -229,12 +229,12 @@ private final class SandboxProcess: ProcessRunning {
     }
 }
 
-/// Words and windows both suites build, with the fingerprint each must give: a small window with chat and a task, a Gemma-sized one with a desktop message and with chat.
+/// Words and windows both suites build, with the fingerprint each must give: a small window with chat and a task, a 16K one with a desktop message and with chat.
 /// AppTests/TurnKitTests.swift holds the same strings. A change to the prompt or tool list fails both until this suite's mirror and both tables agree.
 private let fingerprintScenarios: [(words: String, window: Int, expected: String)] = [
     ("hey", 4_096, "false files,web,find_tools,use_tool f587ffb80313"),
     ("what's on my calendar tomorrow", 4_096, "true files,web,find_tools,use_tool f587ffb80313"),
-    ("what's on my screen?", 16_384, "true files,web,calendar,reminders,remember,shell,apps,browse,forget,contacts,clipboard,computer,type_text,computer_use,screen_context,delegate,find_tools,use_tool 7eee2126d107"),
+    ("what's on my screen?", 16_384, "true files,web,calendar,reminders,remember,shell,apps,browse,forget,contacts,clipboard,computer,screen_context,delegate,find_tools,use_tool 8184598d210c"),
     ("what's on my calendar tomorrow", 8_192, "true files,web,calendar,reminders,remember,find_tools,use_tool d4e8e96a83b1"),
     ("open Safari", 8_192, "true files,web,calendar,reminders,remember,find_tools,use_tool 9f5f4710c4d9"),
     ("hey", 16_384, "false files,web,calendar,reminders,remember,shell,apps,browse,forget,contacts,clipboard,find_tools,use_tool d0e0452a37d5")
@@ -242,25 +242,9 @@ private let fingerprintScenarios: [(words: String, window: Int, expected: String
 
 // MARK: Models
 
-private struct Contender {
-    let key: String
-    let spec: ModelSpec
-    static let all = [Contender(key: "apple", spec: ModelCatalog.apple), Contender(key: "gemma", spec: ModelCatalog.gemmaE2B)]
-
-    /// Why this model cannot be tested here, or nil.
-    func unavailable(in folders: ModelFolders) -> String? {
-        if !spec.isDownloadable { return AppleSystemModel.status.isAvailable ? nil : "Apple's model is not usable: \(AppleSystemModel.status.title)" }
-        guard folders.isDownloaded(spec) else { return "\(spec.displayName) is not downloaded under \(folders.root.path)" }
-        return ModelSelection.fitsInMemory(spec, available: deviceMemory) ? nil : "\(spec.displayName) needs \(MemoryShortfall.format(ModelSelection.requiredBytes(spec))) and this Mac has \(MemoryShortfall.format(deviceMemory))"
-    }
-
-    /// The silent fallback this suite exists to catch: another model answering than the one asked for.
-    func routeFault(_ activation: ModelRuntime.Activation) -> String? {
-        let answered = activation.choice.spec.isDownloadable ? activation.choice.spec.id : AppleSystemModel.identifier
-        let asked = spec.isDownloadable ? spec.id : AppleSystemModel.identifier
-        if answered != asked || activation.choice.problem != nil { return "route fell back to \(answered): \(activation.choice.banner ?? "no reason given")" }
-        return (activation.backend.model is SystemLanguageModel) == spec.isDownloadable ? "backend is not \(spec.displayName)'s" : nil
-    }
+/// Why Apple's model cannot be tested here, or nil.
+private func appleUnavailable() -> String? {
+    AppleSystemModel.status.isAvailable ? nil : "Apple's model is not usable: \(AppleSystemModel.status.title)"
 }
 
 // MARK: Results
@@ -310,7 +294,6 @@ private struct CaseRecord: Codable {
 private struct ModelRecord: Codable {
     var model: String
     var window: Int
-    var loadSeconds: Double
     var cases: [CaseRecord]
 }
 
@@ -322,7 +305,7 @@ private struct Report: Codable {
 
     static let url = repoRoot.appendingPathComponent("build/evaluation/behavior-report.json")
 
-    /// One report per test process: both models write into it, and a leftover from an earlier run is replaced.
+    /// One report per test process; a leftover from an earlier run is replaced.
     static func add(_ record: ModelRecord, key: String, runs: Int) throws {
         let pid = ProcessInfo.processInfo.processIdentifier
         var report = (try? JSONDecoder().decode(Report.self, from: Data(contentsOf: url))).flatMap { $0.process == pid ? $0 : nil }
@@ -339,21 +322,22 @@ private struct Report: Codable {
 
 private func milliseconds(_ duration: Duration) -> Int { Int(duration.components.seconds * 1000 + duration.components.attoseconds / 1_000_000_000_000_000) }
 
-@MainActor private func play(_ behavior: BehaviorCase, as contender: Contender, with runtime: ModelRuntime) async throws -> RunRecord {
+@MainActor private func play(_ behavior: BehaviorCase) async throws -> RunRecord {
     let sandbox = try Sandbox()
     defer { sandbox.remove() }
     var transcript: [NeutralMessage] = [], record = RunRecord(turns: [], violations: [], misses: [])
     for turn in behavior.turns {
-        let activation = await runtime.activate(requested: contender.spec, contextTokens: nil, idleMinutes: 60)
+        let backend = LocalBackend.apple
         let words = turn.prompt
         transcript.append(.user(words))
-        let assembly = Assembly(sandbox: sandbox, window: activation.backend.contextSize, transcript: transcript, words: words)
+        let assembly = Assembly(sandbox: sandbox, window: backend.contextSize, transcript: transcript, words: words)
         transcript[transcript.count - 1].context = Assembly.turnContext(for: TurnIntent.classify(words, history: transcript))
         let seen = sandbox.log.calls.count, asked = sandbox.presenter.asked.count
-        var reply = "", first: Int?, failure = contender.routeFault(activation)
+        var reply = "", first: Int?, failure: String?
         let began = ContinuousClock.now
-        if failure == nil {
-            let chat = FoundationChatModel(backend: activation.backend, tools: RecoveringTools.wrap(assembly.tools), trace: assembly.trace)
+        do {
+            let chat = FoundationChatModel(backend: backend, tools: RecoveringTools.wrap(assembly.tools), trace: assembly.trace)
+            defer { assembly.computer.finish() }
             do {
                 for try await event in chat.stream(assembly.request) {
                     switch event {
@@ -365,8 +349,6 @@ private func milliseconds(_ duration: Duration) -> Int { Int(duration.components
             } catch { failure = "turn failed: \(error.localizedDescription)" }
             await chat.finished()
         }
-        assembly.computer.finish()
-        await runtime.finish()
         let calls = sandbox.log.calls[seen...].map { $0.name + " " + $0.arguments }
         let reached = Set(sandbox.log.calls[seen...].map(\.name)).subtracting(["use_tool"])
         var turnRecord = TurnRecord(prompt: words, calls: calls, reply: String(reply.prefix(300)), firstTokenMs: first, totalMs: milliseconds(ContinuousClock.now - began),
@@ -396,48 +378,31 @@ private let behaviorEnabled = ProcessInfo.processInfo.environment["RICK_RUN_BEHA
 @Suite(.serialized)
 @MainActor
 struct BehaviorTests {
-    @Test(.enabled(if: behaviorEnabled), arguments: Contender.all.map(\.key))
-    func realModelFollowsTheProductionPromptAndTools(key: String) async throws {
-        let environment = ProcessInfo.processInfo.environment
-        let wanted = environment["RICK_BEHAVIOR_MODELS"].map { Set($0.split(separator: ",").map { $0.trimmingCharacters(in: .whitespaces) }) } ?? Set(Contender.all.map(\.key))
-        try #require(Contender.all.contains { wanted.contains($0.key) }, "RICK_BEHAVIOR_MODELS names no model: use apple, gemma")
-        guard wanted.contains(key) else { try Test.cancel("SKIP \(key): not in RICK_BEHAVIOR_MODELS") }
-        let contender = try #require(Contender.all.first { $0.key == key })
-        let folders = ModelFolders(root: RickHome.resolved().models)
-        if let reason = contender.unavailable(in: folders) {
+    @Test(.enabled(if: behaviorEnabled))
+    func appleModelFollowsTheProductionPromptAndTools() async throws {
+        let key = "apple"
+        if let reason = appleUnavailable() {
             print("SKIP \(key): \(reason). Nothing was tested for this model; this is not a pass.")
             try Test.cancel("SKIP \(key): \(reason)")
         }
-        let runs = max(Int(environment["RICK_BEHAVIOR_RUNS"] ?? "") ?? 5, 1)
-        if contender.spec.isDownloadable { try configureTestMetalLibrary() }
-        let runtime = ModelRuntime(folders: folders, availableMemory: { deviceMemory }, load: MLXBackend.load)
-        let began = ContinuousClock.now
-        let first = await runtime.activate(requested: contender.spec, contextTokens: nil, idleMinutes: 60)
-        let window = first.backend.contextSize
-        let loadSeconds = Double(milliseconds(ContinuousClock.now - began)) / 1000
-        await runtime.finish()
+        let runs = max(Int(ProcessInfo.processInfo.environment["RICK_BEHAVIOR_RUNS"] ?? "") ?? 5, 1)
+        let window = LocalBackend.apple.contextSize
 
         var cases: [CaseRecord] = []
-        do {
-            for behavior in try BehaviorCase.load() {
-                var details: [RunRecord] = []
-                for _ in 0..<runs { details.append(try await play(behavior, as: contender, with: runtime)) }
-                let record = CaseRecord(behavior, details)
-                cases.append(record)
-                print("BEHAVIOR \(key) \(record.passed ? "pass" : "FAIL") \(behavior.id) \(record.passes)/\(record.runs) violations=\(record.violations) misses=\(record.misses) firstToken=\(record.medianFirstTokenMs.map { "\($0)ms" } ?? "-")")
-                for (index, run) in details.enumerated() where !run.passed {
-                    for turn in run.turns where !turn.violations.isEmpty || !turn.misses.isEmpty {
-                        print("BEHAVIOR   run \(index + 1) [\(turn.prompt)] \((turn.violations + turn.misses).joined(separator: "; ")) calls=\(turn.calls.isEmpty ? "none" : turn.calls.joined(separator: " | ")) approvals=\(turn.approvals) reply=\"\(turn.reply.prefix(120).replacingOccurrences(of: "\n", with: " "))\"")
-                    }
+        for behavior in try BehaviorCase.load() {
+            var details: [RunRecord] = []
+            for _ in 0..<runs { details.append(try await play(behavior)) }
+            let record = CaseRecord(behavior, details)
+            cases.append(record)
+            print("BEHAVIOR \(key) \(record.passed ? "pass" : "FAIL") \(behavior.id) \(record.passes)/\(record.runs) violations=\(record.violations) misses=\(record.misses) firstToken=\(record.medianFirstTokenMs.map { "\($0)ms" } ?? "-")")
+            for (index, run) in details.enumerated() where !run.passed {
+                for turn in run.turns where !turn.violations.isEmpty || !turn.misses.isEmpty {
+                    print("BEHAVIOR   run \(index + 1) [\(turn.prompt)] \((turn.violations + turn.misses).joined(separator: "; ")) calls=\(turn.calls.isEmpty ? "none" : turn.calls.joined(separator: " | ")) approvals=\(turn.approvals) reply=\"\(turn.reply.prefix(120).replacingOccurrences(of: "\n", with: " "))\"")
                 }
             }
-        } catch {
-            await runtime.unload()
-            throw error
         }
-        await runtime.unload()
-        try Report.add(ModelRecord(model: contender.spec.id, window: window, loadSeconds: loadSeconds, cases: cases), key: key, runs: runs)
-        print("BEHAVIOR \(key) \(cases.filter(\.passed).count)/\(cases.count) cases within threshold, window \(window), load \(loadSeconds)s, report \(Report.url.path)")
+        try Report.add(ModelRecord(model: AppleSystemModel.identifier, window: window, cases: cases), key: key, runs: runs)
+        print("BEHAVIOR \(key) \(cases.filter(\.passed).count)/\(cases.count) cases within threshold, window \(window), report \(Report.url.path)")
         for record in cases where !record.passed {
             Issue.record("\(key) \(record.id): \(record.passes)/\(record.runs) passed, \(record.violations) with violations, \(record.misses) missed the tool. Required: \(record.required).")
         }

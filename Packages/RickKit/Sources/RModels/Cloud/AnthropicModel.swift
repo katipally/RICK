@@ -3,6 +3,33 @@ import FoundationModels
 import RChat
 import os
 
+/// What differs between Anthropic's Messages API and a server that copies it.
+enum AnthropicDialect: Hashable, Sendable {
+    case anthropic
+    /// MiniMax's copy: a bearer key, no API version or beta headers, and `adaptive` thinking on the M3 models, which think only when asked (M3.1-Flash and the M2 ones always think). Only M3 reads images. Source: platform.minimax.io Messages API, 2026-11-02.
+    case minimax
+
+    func authenticate(_ http: inout URLRequest, key: String) {
+        switch self {
+        case .anthropic: for (name, value) in ["x-api-key": key, "anthropic-version": AnthropicModel.version] { http.setValue(value, forHTTPHeaderField: name) }
+        // The models list answers to x-api-key alone, and the docs say Authorization wins when both are sent.
+        case .minimax: for (name, value) in ["Authorization": "Bearer \(key)", "x-api-key": key] { http.setValue(value, forHTTPHeaderField: name) }
+        }
+    }
+
+    func thinking(model: String, dropMismatched: Bool, effort: Effort = .default) -> [String: Any]? {
+        switch self {
+        case .anthropic:
+            // Sonnet 5.5 refuses `disabled`; `between_tools` is its lowest setting. Source: platform.claude.com thinking, 2026-11-02.
+            if effort == .off { return ["type": model.contains("sonnet-5-5") ? "between_tools" : "disabled"] }
+            var thinking: [String: Any] = ["type": "adaptive", "display": "summarized"]
+            if dropMismatched { thinking["block_binding"] = ["prefix_mismatch_behavior": "drop_block"] }
+            return thinking
+        case .minimax: return model.hasPrefix("MiniMax-M3") ? ["type": effort == .off ? "disabled" : "adaptive"] : nil
+        }
+    }
+}
+
 /// Claude through the Messages API with the user's own key. Streams text, thinking and tool calls into a `LanguageModelSession`.
 struct AnthropicModel: LanguageModel {
     static let version = "2026-10-21"
@@ -10,12 +37,16 @@ struct AnthropicModel: LanguageModel {
     static let bindingBeta = "thinking-binding-controls-2026-08-01"
     var transport: CloudTransport
     var modelID: String
-    var capabilities: LanguageModelCapabilities { LanguageModelCapabilities([.toolCalling, .reasoning, .vision]) }
+    /// The API root; requests go to `v1/messages` under it.
+    var baseURL = URL(string: "https://api.anthropic.com")!
+    var dialect = AnthropicDialect.anthropic
+    var capabilities: LanguageModelCapabilities { LanguageModelCapabilities(dialect == .minimax && !modelID.hasPrefix("MiniMax-M3") ? [.toolCalling, .reasoning] : [.toolCalling, .reasoning, .vision]) }
     var binding = ThinkingBinding()
-    var executorConfiguration: Executor.Configuration { .init(transport: transport, modelID: modelID, clock: TurnClockRef(), binding: binding) }
+    var effort = Effort.default
+    var executorConfiguration: Executor.Configuration { .init(transport: transport, modelID: modelID, baseURL: baseURL, dialect: dialect, clock: TurnClockRef(), binding: binding, effort: effort) }
 
     struct Executor: LanguageModelExecutor {
-        struct Configuration: Hashable, Sendable { var transport: CloudTransport; var modelID: String; var clock: TurnClockRef; var binding: ThinkingBinding }
+        struct Configuration: Hashable, Sendable { var transport: CloudTransport; var modelID: String; var baseURL: URL; var dialect: AnthropicDialect; var clock: TurnClockRef; var binding: ThinkingBinding; var effort: Effort }
         typealias Model = AnthropicModel
         let configuration: Configuration
         init(configuration: Configuration) throws { self.configuration = configuration }
@@ -33,10 +64,11 @@ struct AnthropicModel: LanguageModel {
         private func send(_ request: LanguageModelExecutorGenerationRequest, streamingInto channel: LanguageModelExecutorGenerationChannel) async throws {
             let key = try configuration.transport.apiKey()
             let drops = configuration.binding.dropsMismatched
-            var http = URLRequest(url: URL(string: "https://api.anthropic.com/v1/messages")!)
+            var http = URLRequest(url: configuration.baseURL.appending(components: "v1", "messages"))
             http.httpMethod = "POST"
-            http.httpBody = try JSONSerialization.data(withJSONObject: Self.body(request, model: configuration.modelID, dropMismatched: drops))
-            for (name, value) in ["x-api-key": key, "anthropic-version": AnthropicModel.version, "content-type": "application/json"] { http.setValue(value, forHTTPHeaderField: name) }
+            http.httpBody = try JSONSerialization.data(withJSONObject: Self.body(request, model: configuration.modelID, dialect: configuration.dialect, dropMismatched: drops, effort: configuration.effort))
+            http.setValue("application/json", forHTTPHeaderField: "content-type")
+            configuration.dialect.authenticate(&http, key: key)
             if drops { http.setValue(AnthropicModel.bindingBeta, forHTTPHeaderField: "anthropic-beta") }
 
             enum Block { case text(String), thinking(String), tool(id: String, name: String, sent: Int) }
@@ -99,16 +131,19 @@ struct AnthropicModel: LanguageModel {
 
         /// The Messages request for one model round. Only the latest tool-using turn replays its thinking, which the API requires there
         /// and ignores elsewhere, so a compacted history never carries a block the provider has not seen in that position.
-        static func body(_ request: LanguageModelExecutorGenerationRequest, model: String, dropMismatched: Bool = false) -> [String: Any] {
+        static func body(_ request: LanguageModelExecutorGenerationRequest, model: String, dialect: AnthropicDialect = .anthropic, dropMismatched: Bool = false, effort: Effort = .default) -> [String: Any] {
             var system: [String] = [], messages: [(role: String, content: [[String: Any]])] = []
             func add(_ role: String, _ blocks: [[String: Any]]) {
                 guard !blocks.isEmpty else { return }
                 if messages.last?.role == role { messages[messages.count - 1].content += blocks } else { messages.append((role, blocks)) }
             }
             func parts(_ segments: [Transcript.Segment]) -> [[String: Any]] {
-                let text = Wire.text(segments)
-                return Wire.images(segments, limits: .anthropic).map { ["type": "image", "source": ["type": "base64", "media_type": $0.mediaType, "data": $0.base64]] }
-                    + (text.allSatisfy(\.isWhitespace) ? [] : [["type": "text", "text": text]])
+                Wire.blocks(segments, limits: .anthropic).map {
+                    switch $0 {
+                    case .text(let text): ["type": "text", "text": text]
+                    case .image(let image): ["type": "image", "source": ["type": "base64", "media_type": image.mediaType, "data": image.base64]]
+                    }
+                }
             }
             let lastPrompt = request.transcript.lastIndex { if case .prompt = $0 { true } else { false } } ?? -1
             for (position, entry) in request.transcript.enumerated() {
@@ -117,13 +152,17 @@ struct AnthropicModel: LanguageModel {
                 case .prompt(let item): add("user", parts(item.segments))
                 case .response(let item): add("assistant", parts(item.segments).filter { $0["type"] as? String == "text" })
                 case .reasoning(let item):
-                    if position > lastPrompt, let signature = item.signature.flatMap({ String(data: $0, encoding: .utf8) }) {
-                        add("assistant", [["type": "thinking", "thinking": Wire.text(item.segments), "signature": signature]])
+                    let signature = item.signature.flatMap { String(data: $0, encoding: .utf8) }
+                    if position > lastPrompt, signature != nil || dialect == .minimax {
+                        var block: [String: Any] = ["type": "thinking", "thinking": Wire.text(item.segments)]
+                        block["signature"] = signature
+                        add("assistant", [block])
                     }
                 case .toolCalls(let calls): add("assistant", calls.map { ["type": "tool_use", "id": id($0.id), "name": $0.toolName, "input": Wire.object($0.arguments)] })
                 case .toolOutput(let item):
                     let text = Wire.text(item.segments)
                     add("user", [["type": "tool_result", "tool_use_id": id(item.id), "content": text.isEmpty ? "(no output)" : text]])
+                case .data: break
                 @unknown default: break
                 }
             }
@@ -131,14 +170,13 @@ struct AnthropicModel: LanguageModel {
             if let end = messages.indices.last, let block = messages[end].content.lastIndex(where: { $0["type"] as? String != "thinking" }) {
                 messages[end].content[block]["cache_control"] = breakpoint
             }
-            var thinking: [String: Any] = ["type": "adaptive", "display": "summarized"]
-            if dropMismatched { thinking["block_binding"] = ["prefix_mismatch_behavior": "drop_block"] }
             var body: [String: Any] = [
                 "model": model, "stream": true,
                 "max_tokens": request.generationOptions.maximumResponseTokens ?? 16_000,
                 "messages": messages.map { ["role": $0.role, "content": $0.content] },
-                "thinking": thinking,
             ]
+            body["thinking"] = dialect.thinking(model: model, dropMismatched: dropMismatched, effort: effort)
+            if dialect == .anthropic, let level = effort.anthropicEffort { body["output_config"] = ["effort": level] }
             if !system.isEmpty { body["system"] = [["type": "text", "text": system.joined(separator: "\n\n"), "cache_control": breakpoint]] }
             if !request.enabledToolDefinitions.isEmpty {
                 var tools: [[String: Any]] = request.enabledToolDefinitions.map { ["name": $0.name, "description": $0.description, "input_schema": Wire.schema($0)] }

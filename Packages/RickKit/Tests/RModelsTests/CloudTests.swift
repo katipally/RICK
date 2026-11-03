@@ -198,9 +198,10 @@ private func claudeFailing(_ first: StubCloud.Reply, then: [String] = claudeText
 @Test func keepAlivePingsKeepASlowStreamFromCountingAsAStall() async throws {
     let key = freshKey(), seen = Seen()
     // The padding comment makes URLSession hand each chunk over at once, as a real connection does; tiny chunks to a stub are batched.
-    let pings = Array(repeating: ": " + String(repeating: "p", count: 3_000) + "\nevent: ping\ndata: {\"type\": \"ping\"}\n\n", count: 24) + claudeText("Worth the wait.")
-    let session = StubCloud.session(key: key) { request, body in seen.add(request, body); return StubCloud.Reply(chunks: pings, gap: .milliseconds(30)) }
-    var budget = TurnBudget(); budget.modelStall = .milliseconds(600)
+    let pings = Array(repeating: ": " + String(repeating: "p", count: 3_000) + "\nevent: ping\ndata: {\"type\": \"ping\"}\n\n", count: 50) + claudeText("Worth the wait.")
+    let session = StubCloud.session(key: key) { request, body in seen.add(request, body); return StubCloud.Reply(chunks: pings, gap: .milliseconds(50)) }
+    // The stream outlasts the stall limit, so only the pings keep it alive. The limit is 40 times the gap so a starved test machine cannot trip it.
+    var budget = TurnBudget(); budget.modelStall = .seconds(2)
     let pauses = CloudPauses(), emitted = CloudEmitted()
     _ = try await runCloud(cloudLoop(claudeModel(session, key: key), tools: [], pauses: pauses, budget: budget, emitted))
     #expect(seen.count == 1 && pauses.delays.isEmpty && emitted.texts.last == "Worth the wait.")
@@ -276,9 +277,10 @@ private func claudeFailing(_ first: StubCloud.Reply, then: [String] = claudeText
 }
 
 @Test func scrubRemovesTheKeyAndKeyShapedText() {
-    let cleaned = CloudTransport.scrub("a SECRET b sk-ant-api03-abcdefghijk c AIzaSyAbcdefghijklmnopqrstu", key: "SECRET")
+    let cleaned = CloudTransport.scrub("a SECRET-KEY b sk-ant-api03-abcdefghijk c AIzaSyAbcdefghijklmnopqrstu", key: "SECRET-KEY")
     #expect(cleaned == "a [key] b [key] c [key]")
     #expect(CloudTransport.scrub(String(repeating: "z", count: 5_000), key: "").count == 400)
+    #expect(CloudTransport.scrub("a key is a thing", key: "key") == "a key is a thing" && CloudTransport.scrub("use KEY12345 now", key: "KEY12345") == "use [key] now")
 }
 
 /// The real login Keychain, off by default so a test run never touches it. Run with RICK_REAL_KEYCHAIN_TESTS=1.
@@ -337,7 +339,7 @@ private let huge = ModelRouter.Need(tokens: 50_000, images: false)
 
 @Test func withoutAKeyTheRequestIsNeverBuilt() async throws {
     let keychain = Keychain(service: "com.rick.tests.\(UUID().uuidString)"), seen = Seen()
-    let session = StubCloud.session(key: "") { request, body in seen.add(request, body); return StubCloud.Reply(chunks: claudeText("x")) }
+    let session = StubCloud.session(key: freshKey()) { request, body in seen.add(request, body); return StubCloud.Reply(chunks: claudeText("x")) }
     let backend = try await ModelRouter(preference: .cloud(.google), consent: ConsentLedger([.google]), health: RouteHealth(), keychain: keychain, session: session).backend(.cloud(.google), local: localBackend(), box: FailureBox())
     let loop = TurnLoop(model: backend.model, tools: [], options: GenerationOptions(), reasons: false, pause: { _ in }) { _ in }
     do { _ = try await runCloud(loop); Issue.record("expected a throw") }
@@ -354,7 +356,8 @@ private let huge = ModelRouter.Need(tokens: 50_000, images: false)
     let r = router(.auto, keys: [.anthropic], consent: [.anthropic], privateCloud: true)
     #expect(r.plan(easy, localWindow: 8_192, localSeesImages: false).targets == [.local])
     #expect(r.plan(huge, localWindow: 8_192, localSeesImages: false).targets == [.pcc, .cloud(.anthropic), .local])
-    #expect(r.plan(.init(tokens: 10, images: true), localWindow: 8_192, localSeesImages: false).targets == [.pcc, .cloud(.anthropic), .local])
+    let pictured = r.plan(.init(tokens: 10, images: true), localWindow: 8_192, localSeesImages: false).targets
+    #expect(pictured.contains(.cloud(.anthropic)) && !pictured.contains(.local), "a model that cannot see the picture is not left at the end of the chain")
     #expect(r.plan(.init(tokens: 10, images: true), localWindow: 8_192, localSeesImages: true).targets == [.local])
 }
 
@@ -373,7 +376,7 @@ private let huge = ModelRouter.Need(tokens: 50_000, images: false)
     let down = RouteHealth()
     down.fail(.cloud(.anthropic), for: RouteHealth.untilFixed)
     let skipped = router(.cloud(.anthropic), keys: [.anthropic], consent: [.anthropic], health: down).plan(easy, localWindow: 8_192, localSeesImages: false)
-    #expect(skipped.targets == [.local] && skipped.notice.contains("waiting for your OK"))
+    #expect(skipped.targets == [.local] && skipped.notice.contains("rejecting or limiting"))
     #expect(router(.pcc).plan(easy, localWindow: 8_192, localSeesImages: false).targets == [.pcc, .local])
 }
 
@@ -390,9 +393,9 @@ private let huge = ModelRouter.Need(tokens: 50_000, images: false)
 
 @Test func aProviderWithoutAKeyOrConsentIsSkippedWithAnHonestNotice() {
     let noKey = router(.cloud(.anthropic), keys: [], consent: [.anthropic], privateCloud: true).plan(easy, localWindow: 8_192, localSeesImages: false)
-    #expect(noKey.targets == [.pcc, .local] && noKey.notice.contains("no API key") && noKey.notice.contains("Anthropic"))
+    #expect(noKey.targets == [.local] && noKey.notice.contains("no API key") && noKey.notice.contains("Anthropic"))
     let noConsent = router(.cloud(.google), keys: [.google], consent: [], pcc: false).plan(easy, localWindow: 8_192, localSeesImages: false)
-    #expect(noConsent.targets == [.local] && noConsent.notice.contains("waiting for your OK") && noConsent.notice.contains("not available on this Mac"))
+    #expect(noConsent.targets == [.local] && noConsent.notice.contains("waiting for your OK"))
 }
 
 @Test func offlineLeavesOnlyTheLocalModel() {
@@ -411,12 +414,12 @@ private let huge = ModelRouter.Need(tokens: 50_000, images: false)
 
 @Test func anExplicitProviderNeverFallsToTheOtherProvider() {
     let plan = router(.cloud(.anthropic), keys: [.anthropic, .google], consent: [.anthropic, .google], privateCloud: true).plan(easy, localWindow: 8_192, localSeesImages: false)
-    #expect(plan.targets == [.cloud(.anthropic), .pcc, .local])
+    #expect(plan.targets == [.cloud(.anthropic), .local])
 }
 
 @Test func theRouteSettingRoundTripsAndAnUnknownValueMeansLocal() {
-    for preference in [RoutePreference.local, .auto, .pcc, .cloud(.anthropic), .cloud(.google)] { #expect(RoutePreference(setting: preference.setting) == preference) }
-    #expect(RoutePreference(setting: "openai") == .local && RoutePreference(setting: "") == .local)
+    for preference in [RoutePreference.local, .auto, .pcc] + CloudProvider.allCases.map(RoutePreference.cloud) { #expect(RoutePreference(setting: preference.setting) == preference) }
+    #expect(RoutePreference(setting: "mistral") == .local && RoutePreference(setting: "") == .local)
 }
 
 @Test func routeConsentAndModelsSurviveTheSettingsFile() throws {

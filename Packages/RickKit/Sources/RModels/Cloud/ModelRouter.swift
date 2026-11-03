@@ -3,13 +3,15 @@ import FoundationModels
 import Network
 import RChat
 import RHome
+import Security
 import os
 
 public enum RouteTarget: Hashable, Sendable {
-    case local, pcc, cloud(CloudProvider)
+    case local, pcc, apple, cloud(CloudProvider)
     public var name: String {
         switch self {
         case .local: "the on-device model"
+        case .apple: "Apple Intelligence"
         case .pcc: "Apple Private Cloud Compute"
         case .cloud(let provider): "\(provider.company)’s model"
         }
@@ -59,6 +61,10 @@ public final class RouteHealth: Sendable {
     private let down = OSAllocatedUnfairLock(initialState: [RouteTarget: ContinuousClock.Instant]())
     public init() {}
     public func fail(_ target: RouteTarget, for duration: Duration) { down.withLock { $0[target] = .now + duration } }
+    /// The failures that move a turn to the next target.
+    static let fallsBack: Set<ErrorClass> = [.auth, .rateLimited, .retryable, .fatal]
+    /// Marks `target` down for as long as a failure of this class lasts: until the key changes for a rejected one, a cooldown otherwise.
+    func fail(_ target: RouteTarget, after kind: ErrorClass) { fail(target, for: kind == .auth || kind == .fatal && target == .pcc ? Self.untilFixed : Self.cooldown) }
     public func reset(_ target: RouteTarget) { down.withLock { _ = $0.removeValue(forKey: target) } }
     public func isDown(_ target: RouteTarget) -> Bool { down.withLock { $0[target].map { $0 > .now } ?? false } }
 }
@@ -85,26 +91,45 @@ public struct ModelRouter: Sendable {
     public var consent: ConsentLedger
     public var health: RouteHealth
     public var hasKey: @Sendable (CloudProvider) -> Bool
-    public var pccReady: @Sendable () -> Bool = { PrivateCloudComputeLanguageModel().isAvailable }
+    public var pccReady: @Sendable () -> Bool = { Self.pccEntitled && Self.pcc.isAvailable }
+    public var appleSeesImages: @Sendable () -> Bool = { AppleSystemModel.status.isAvailable && AppleSystemModel.supportsImages }
     public var online: @Sendable () -> Bool = { Reachability.shared.isOnline }
     public var models: [String: String] = [:]
+    /// Whether a failed or unusable choice is answered on this Mac. Off ends the chain at the chosen target.
+    public var fallbackToLocal = true
+    /// Thinking level per provider rawValue, as Settings stores it.
+    public var efforts: [String: String] = [:]
+    /// `same`, `apple`, or a provider's name: where a request with images is read.
+    public var imageRoute = "same"
+    /// Server address per provider; only `custom` reads it.
+    public var baseURLs: [String: String] = [:]
+    public var catalog = CloudModelList.shared
+    var learned = LearnedQuirks.shared
     public var keychain = CloudProvider.keychain
     public var session = URLSession.shared
 
-    public init(preference: RoutePreference, consent: ConsentLedger, health: RouteHealth, models: [String: String] = [:], keychain: Keychain = CloudProvider.keychain, session: URLSession = .shared, hasKey: (@Sendable (CloudProvider) -> Bool)? = nil) {
-        self.preference = preference; self.consent = consent; self.health = health; self.models = models; self.keychain = keychain; self.session = session
+    public init(preference: RoutePreference, consent: ConsentLedger, health: RouteHealth, models: [String: String] = [:], baseURLs: [String: String] = [:], keychain: Keychain = CloudProvider.keychain, session: URLSession = .shared, hasKey: (@Sendable (CloudProvider) -> Bool)? = nil) {
+        self.preference = preference; self.consent = consent; self.health = health; self.models = models; self.baseURLs = baseURLs; self.keychain = keychain; self.session = session
         self.hasKey = hasKey ?? { (try? keychain.read($0.rawValue)) != nil }
     }
 
-    /// What Settings tells the user about Apple's cloud model, including why it can still be refused.
-    public static var pccNote: String {
-        switch PrivateCloudComputeLanguageModel().availability {
+    private static let signposter = OSSignposter(subsystem: "com.rick.app", category: "perf")
+
+    /// Whether this build carries Apple's Private Cloud Compute entitlement. Without it every model created here prewarms a session that Apple refuses, so nothing may touch `pcc` until this says yes.
+    static let pccEntitled = SecTaskCreateFromSelf(nil).flatMap { SecTaskCopyValueForEntitlement($0, "com.apple.developer.private-cloud-compute" as CFString, nil) } as? Bool == true
+    /// One model for the process, because each one creates sessions of its own.
+    static let pcc = PrivateCloudComputeLanguageModel()
+
+    /// What Settings tells the user about Apple's cloud model, including why it can still be refused. Read once, since Settings asks on every render.
+    public static let pccNote: String = {
+        guard pccEntitled else { return "Private Cloud Compute is unavailable because this build of Rick does not have Apple's Private Cloud Compute entitlement, which Apple grants on request. Rick answers on this Mac." }
+        return switch pcc.availability {
         case .available: "Apple reports Private Cloud Compute as available. It needs an entitlement that Apple grants on request, so a build without it is refused when a reply is sent. Rick then answers on this Mac and says so."
         case .unavailable(.deviceNotEligible): "This Mac does not support Apple Intelligence, so Private Cloud Compute is off."
         case .unavailable(.systemNotReady): "Private Cloud Compute is not ready yet. Check Apple Intelligence in System Settings."
         case .unavailable: "Private Cloud Compute is unavailable."
         }
-    }
+    }()
 
     public struct Need: Sendable {
         public var tokens: Int, images: Bool
@@ -120,43 +145,94 @@ public struct ModelRouter: Sendable {
         public var targets: [RouteTarget]
         /// A plain account of every target skipped before the first usable one, or empty when the first choice is used.
         public var notice: String
+        /// Why a turn cannot run, or empty. Set when "If unavailable, use This Mac" is off and the chosen target is unusable: nothing else answers.
+        public var refusal = ""
     }
 
+    static let fallbackOffNote = "\"If unavailable, use This Mac\" is off, so Rick did not switch."
+
     /// The context window a target answers with. `local` stands in when Private Cloud Compute does not report one.
-    public static func window(of target: RouteTarget, local: Int) async -> Int {
+    public func window(of target: RouteTarget, local: Int) async -> Int {
         switch target {
         case .local: local
-        case .pcc: (try? await PrivateCloudComputeLanguageModel().contextSize) ?? local
-        case .cloud: cloudContextTokens
+        case .apple: LocalBackend.apple.contextSize
+        case .pcc: Self.pccEntitled ? (try? await Self.pcc.contextSize) ?? local : local
+        case .cloud(let provider): await contextTokens(provider)
         }
     }
 
     /// Auto uses a cloud model only when the request would crowd the on-device window or carries images that model cannot read.
     /// Private Cloud Compute answers only when it is chosen by name or the user turned Private Cloud on, so an unconsented request stays on this Mac.
     public func plan(_ need: Need, localWindow: Int, localSeesImages: Bool) -> Plan {
+        let interval = Self.signposter.beginInterval("plan")
+        defer { Self.signposter.endInterval("plan", interval) }
         let providers = CloudProvider.allCases.map(RouteTarget.cloud)
-        let chain: [RouteTarget] = switch preference {
+        let fallback: [RouteTarget] = fallbackToLocal ? [.local] : []
+        var chain: [RouteTarget] = switch preference {
         case .local: [.local]
-        case .pcc: [.pcc, .local]
-        case .cloud(let provider): [.cloud(provider), .pcc, .local]
+        case .pcc: [.pcc] + fallback
+        case .cloud(let provider): [.cloud(provider)] + fallback
         case .auto: need.tokens > localWindow / 2 || need.images && !localSeesImages ? (consent.privateCloud ? [.pcc] : []) + providers + [.local] : [.local]
         }
+        if need.images { chain = readingImages(chain, localSeesImages: localSeesImages) }
         var skipped: [String] = [], targets: [RouteTarget] = []
         for target in chain {
             if let reason = unusable(target) { if targets.isEmpty { skipped.append("\(target.name) (\(reason))") } }
             else { targets.append(target) }
         }
-        let notice = skipped.isEmpty ? "" : "Not using \(skipped.joined(separator: ", ")). Answering with \(targets.first?.name ?? "nothing") instead."
+        if targets.isEmpty && !skipped.isEmpty {
+            // This Mac can answer unless a picture it cannot read is in the way, so the toggle is blamed only when it is what removed this Mac from the chain.
+            let cause = !fallbackToLocal && (!need.images || localSeesImages) ? Self.fallbackOffNote : "Nothing available can read the attached picture, because the model on this Mac cannot see images."
+            return Plan(targets: [], notice: "", refusal: "Not using \(skipped.joined(separator: ", ")). \(cause)")
+        }
+        let notice = skipped.isEmpty ? "" : "Not using \(skipped.joined(separator: ", ")). Answering with \(targets.first?.name ?? RouteTarget.local.name) instead."
         return Plan(targets: targets, notice: notice)
+    }
+
+    /// A request with images goes where `imageRoute` says. `same` keeps the chat's targets that can read them and puts Apple Intelligence in place of those that cannot.
+    private func readingImages(_ chain: [RouteTarget], localSeesImages: Bool) -> [RouteTarget] {
+        let explicit: RouteTarget? = imageRoute == "apple" ? .apple : CloudProvider(rawValue: imageRoute).map(RouteTarget.cloud)
+        if let explicit {
+            let fallback: RouteTarget = localSeesImages ? .local : .apple
+            let reader = reads(explicit, localSeesImages: localSeesImages) ? explicit : .apple
+            return [reader] + (fallbackToLocal && reader != fallback ? [fallback] : [])
+        }
+        let kept = chain.filter { reads($0, localSeesImages: localSeesImages) }
+        return kept.count < chain.count ? kept + [.apple] : kept
+    }
+
+    private func reads(_ target: RouteTarget, localSeesImages: Bool) -> Bool {
+        switch target {
+        case .local: localSeesImages
+        case .apple: true
+        case .pcc: Self.pccEntitled && Self.pcc.capabilities.contains(.vision)
+        case .cloud(let provider): seesImages(provider)
+        }
+    }
+
+    /// Whether the chosen model of a provider reads images. A server that does not say is taken not to, so a picture is not sent to a model that would refuse it.
+    public func seesImages(_ provider: CloudProvider) -> Bool {
+        switch provider {
+        case .anthropic, .google, .openai: true
+        case .minimax: modelID(provider).hasPrefix("MiniMax-M3")
+        case .openrouter, .custom: baseURL(provider).flatMap { catalog.remembered(provider, $0) }?.first { $0.id == modelID(provider) }?.acceptsImages == true
+        }
+    }
+
+    /// The level Settings holds for a provider, or `default` when none is set or the chosen model has no such level.
+    func effort(_ provider: CloudProvider) -> Effort {
+        guard let level = efforts[provider.rawValue].flatMap(Effort.init(rawValue:)), Effort.levels(provider: provider.rawValue, modelID: modelID(provider)).contains(level) else { return .default }
+        return level
     }
 
     private func unusable(_ target: RouteTarget) -> String? {
         switch target {
         case .local: nil
+        case .apple: appleSeesImages() ? nil : "it cannot read images here"
         case .pcc:
             !online() ? "offline" : health.isDown(target) ? "it failed earlier" : !pccReady() ? "not available on this Mac" : preference == .pcc || consent.privateCloud ? nil : "waiting for your OK"
         case .cloud(let provider):
-            !online() ? "offline" : !hasKey(provider) ? "no API key" : !consent.granted(provider) ? "waiting for your OK" : health.isDown(target) ? "it was rejecting or limiting requests" : nil
+            !online() ? "offline" : provider.keyRequired && !hasKey(provider) ? "no API key" : baseURL(provider) == nil ? "no server address" : modelID(provider).isEmpty ? "no model chosen" : !consent.granted(provider) ? "waiting for your OK" : health.isDown(target) ? "it was rejecting or limiting requests" : nil
         }
     }
 
@@ -169,22 +245,52 @@ public struct ModelRouter: Sendable {
     func remote(_ target: RouteTarget, box: FailureBox) async throws -> LocalBackend {
         switch target {
         case .local: throw ChatError.invalidRequest("The on-device model answers through the caller's own backend.")
+        case .apple: return LocalBackend.apple
         case .pcc:
-            let model = PrivateCloudComputeLanguageModel()
+            let model = Self.pcc
             return Self.overNetwork(LocalBackend(model: Self.recording(model, box), contextSize: try await model.contextSize, generationOptions: GenerationOptions(), tokenCount: { Wire.estimate($0, $1) }))
         case .cloud(let provider):
-            let transport = CloudTransport(session: session) { [consent, keychain] in
-                guard consent.granted(provider) else { throw CloudBlock.noConsent(provider) }
-                guard let key = try keychain.read(provider.rawValue), !key.isEmpty else { throw CloudBlock.noKey(provider) }
-                return key
-            }
-            let id = modelID(provider)
+            guard let base = baseURL(provider) else { throw CloudBlock.noAddress(provider) }
+            let id = modelID(provider), transport = transport(provider)
+            guard !id.isEmpty else { throw CloudBlock.noModel(provider) }
             let model: any LanguageModel = switch provider {
-            case .anthropic: Self.recording(AnthropicModel(transport: transport, modelID: id), box)
-            case .google: Self.recording(GoogleModel(transport: transport, modelID: id), box)
+            case .anthropic, .minimax: Self.recording(AnthropicModel(transport: transport, modelID: id, baseURL: base, dialect: provider == .minimax ? .minimax : .anthropic, effort: effort(provider)), box)
+            case .google: Self.recording(GoogleModel(transport: transport, modelID: id, effort: effort(provider)), box)
+            case .openai: Self.recording(OpenAIChatModel(transport: transport, modelID: id, baseURL: base, quirks: .openAI, learned: learned, effort: effort(provider)), box)
+            case .openrouter: Self.recording(OpenAIChatModel(transport: transport, modelID: id, baseURL: base, quirks: OpenAIQuirks(effortObject: true), learned: learned, effort: effort(provider), vision: seesImages(provider)), box)
+            case .custom: Self.recording(OpenAIChatModel(transport: transport, modelID: id, baseURL: base, quirks: OpenAIQuirks(echoesReasoning: base.host()?.localizedCaseInsensitiveContains("deepseek") == true), learned: learned, effort: effort(provider), vision: seesImages(provider)), box)
             }
-            return Self.overNetwork(LocalBackend(model: model, contextSize: Self.cloudContextTokens, generationOptions: GenerationOptions(), tokenCount: { Wire.estimate($0, $1) }))
+            var backend = Self.overNetwork(LocalBackend(model: model, contextSize: await contextTokens(provider), generationOptions: GenerationOptions(), tokenCount: { Wire.estimate($0, $1) }))
+            backend.replyCeiling = backend.contextSize / 4
+            return backend
         }
+    }
+
+    /// Consent and the key are checked each time the transport is used, so a withdrawn consent or a replaced key applies at once. A provider that needs no key sends none.
+    private func transport(_ provider: CloudProvider) -> CloudTransport {
+        CloudTransport(session: session) { [consent, keychain] in
+            guard consent.granted(provider) else { throw CloudBlock.noConsent(provider) }
+            if let key = try keychain.read(provider.rawValue), !key.isEmpty { return key }
+            guard !provider.keyRequired else { throw CloudBlock.noKey(provider) }
+            return ""
+        }
+    }
+
+    func baseURL(_ provider: CloudProvider) -> URL? { provider.baseURL(entered: baseURLs[provider.rawValue]) }
+
+    /// What the provider lists for the chosen model, else the provider's default. Capped at the working budget. The first call for a provider
+    /// reads the list, which `listedModels` skips without consent or while offline and remembers once it has it.
+    func contextTokens(_ provider: CloudProvider) async -> Int {
+        _ = await listedModels(provider)
+        let listed = baseURL(provider).flatMap { catalog.remembered(provider, $0) }?.first { $0.id == modelID(provider) }?.contextTokens
+        return min(listed ?? provider.defaultContextTokens, Self.cloudContextTokens)
+    }
+
+    /// The models a provider serves, read from the provider when Rick is online and the person has agreed to send it data, else its built-in names.
+    /// The read is remembered per provider and address; `refresh` asks again. A server with no address lists nothing.
+    public func listedModels(_ provider: CloudProvider, refresh: Bool = false) async -> [ListedModel] {
+        guard online(), consent.granted(provider), let base = baseURL(provider) else { return provider.models.map { ListedModel(id: $0) } }
+        return await catalog.models(of: provider, at: base, transport: transport(provider), refresh: refresh)
     }
 
     func modelID(_ provider: CloudProvider) -> String { models[provider.rawValue] ?? provider.defaultModel }
@@ -193,6 +299,7 @@ public struct ModelRouter: Sendable {
     public func recorded(_ target: RouteTarget) -> (model: String, provider: String)? {
         switch target {
         case .local: nil
+        case .apple: (AppleSystemModel.identifier, "apple-local")
         case .pcc: ("apple.private-cloud-compute", ConsentLedger.privateCloudKey)
         case .cloud(let provider): (modelID(provider), provider.rawValue)
         }
