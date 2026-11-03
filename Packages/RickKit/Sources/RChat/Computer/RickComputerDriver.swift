@@ -15,6 +15,9 @@ struct ComputerHost: Sendable {
     /// A screenshot of a window, given its id and the longest side wanted (nil for the default, 0 for native).
     var capture: @Sendable (Int, Int?) async throws -> WindowShot = { try await WindowCapture.capture(windowID: $0, maxEdge: $1) }
 
+    /// Rick's own Accessibility and Screen Recording grants.
+    var permissions: @Sendable () -> ComputerPermissions = { .current }
+
     static let live = ComputerHost()
 }
 
@@ -32,12 +35,13 @@ actor RickComputerDriver: CUACalling {
     let input: any RickComputerInput
     let dom: any RickWindowDOM
     let host: ComputerHost
+    let keyFocus: any KeyFocusGuarding
     var store = ComputerSessionStore()
     private var closed = false
 
     init(ax: any ComputerAX = SystemComputerAX(), input: any RickComputerInput = UnavailableComputerInput(), dom: any RickWindowDOM = UnavailableWindowDOM(),
-         host: ComputerHost = .live) {
-        self.ax = ax; self.input = input; self.dom = dom; self.host = host
+         host: ComputerHost = .live, keyFocus: any KeyFocusGuarding = NoKeyFocusGuard()) {
+        self.ax = ax; self.input = input; self.dom = dom; self.host = host; self.keyFocus = keyFocus
     }
 
     func call(_ name: String, _ arguments: [String: JSONValue]) async throws -> JSONValue {
@@ -58,8 +62,16 @@ actor RickComputerDriver: CUACalling {
         case "end_session":
             store.end(args.session)
             return ComputerReply.success("Session \(args.session) ended.", ["session": .string(args.session), "active": .bool(false)])
+        case "health_report": return try await healthReport(args)
+        case "check_permissions": return try await checkPermissions(args)
         case "list_windows": return try await listWindows(args)
         case "get_window_state": return try await windowState(args)
+        case "verify_state": return try await verifyState(args)
+        case "launch_app": return try await launchApp(args)
+        case "click": return try await click(args)
+        case "set_value": return try await setValue(args)
+        case "type_text": return try await typeText(args)
+        case "invoke_menu": return try await invokeMenu(args)
         case "press_key": return try await input.pressKey(try request(name, args))
         case "hotkey": return try await input.hotkey(try request(name, args))
         case "scroll": return try await input.scroll(try request(name, args))
@@ -70,7 +82,7 @@ actor RickComputerDriver: CUACalling {
         case "browser_click": return try await dom.browserClick(try request(name, args))
         case "browser_navigate": return try await dom.browserNavigate(try request(name, args))
         case "page": return try await dom.page(try request(name, args))
-        default: return ComputerReply.failure("\(name) is not built yet.")
+        default: throw SoftFailure("This driver operation is not exposed by Rick.")
         }
     }
 

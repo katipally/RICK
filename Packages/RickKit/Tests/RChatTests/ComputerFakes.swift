@@ -22,6 +22,7 @@ final class FakeComputerElement: ComputerElement, @unchecked Sendable {
         var performed: [String] = []
         var writes: [String: String] = [:]
         var onPerform: (@Sendable (String) -> Void)?
+        var insertsText = false
     }
 
     private let state = OSAllocatedUnfairLock(initialState: State())
@@ -46,6 +47,8 @@ final class FakeComputerElement: ComputerElement, @unchecked Sendable {
     func setHelp(_ text: String) { state.withLock { $0.helpText = text } }
     func setPerformResult(_ outcome: ElementOutcome) { state.withLock { $0.performResult = outcome } }
     func setWriteResult(_ outcome: ElementOutcome) { state.withLock { $0.writeResult = outcome } }
+    /// Makes a write to `AXSelectedText` land in `AXValue`, as a native text field does.
+    func setInsertsText(_ on: Bool) { state.withLock { $0.insertsText = on } }
     func onPerform(_ hook: @escaping @Sendable (String) -> Void) { state.withLock { $0.onPerform = hook } }
     var performed: [String] { state.withLock { $0.performed } }
     var writes: [String: String] { state.withLock { $0.writes } }
@@ -78,6 +81,7 @@ final class FakeComputerElement: ComputerElement, @unchecked Sendable {
             guard state.writeResult == .done else { return state.writeResult }
             state.writes[attribute] = text
             if attribute == kAXValueAttribute { state.attributes[attribute] = text }
+            if attribute == kAXSelectedTextAttribute, state.insertsText { state.attributes[kAXValueAttribute, default: ""] += text }
             return .done
         }
     }

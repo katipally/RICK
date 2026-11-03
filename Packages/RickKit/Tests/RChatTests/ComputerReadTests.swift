@@ -1,0 +1,127 @@
+import CoreGraphics
+import Foundation
+import Testing
+@testable import RChat
+
+private let appPID: pid_t = 4242
+private let windowID = 7
+
+private func buttons(_ count: Int) -> [FakeComputerElement] {
+    (0..<count).map { FakeComputerElement("AXButton", "b\($0)", actions: ["AXPress"], frame: CGRect(x: 0, y: CGFloat($0) * 10, width: 40, height: 10)) }
+}
+
+private func window(_ children: [FakeComputerElement]) -> FakeComputerElement { FakeComputerElement("AXWindow", "Main", window: windowID, children) }
+
+private func makeDriver(_ children: [FakeComputerElement], input: any RickComputerInput = UnavailableComputerInput()) -> RickComputerDriver {
+    let app = FakeComputerElement("AXApplication", "", [window(children)])
+    var host = ComputerHost()
+    host.windows = { [WindowRecord(windowID: windowID, pid: appPID, appName: "Fake", title: "Main", bounds: CGRect(x: 0, y: 0, width: 400, height: 300), layer: 0, zIndex: 1, isOnScreen: true)] }
+    return RickComputerDriver(ax: FakeComputerAX(apps: [appPID: app]), input: input, host: host)
+}
+
+private func read(_ driver: RickComputerDriver, _ extra: [String: JSONValue] = [:]) async throws -> JSONValue {
+    var args: [String: JSONValue] = ["pid": .number(Double(appPID)), "window_id": .number(Double(windowID)), "session": .string("s"), "include_screenshot": .bool(false)]
+    args.merge(extra) { _, new in new }
+    return try await driver.call("get_window_state", args)
+}
+
+@Test func theWalkNumbersControlsInOrderAndStopsAtTheNodeBudget() {
+    let app = FakeComputerElement("AXApplication", "", [window(buttons(40))])
+    var options = TreeOptions()
+    options.maxElements = 6
+    let walk = TreeWalker.walk(application: app, window: windowID, options: options)
+    #expect(walk.stop == .nodeBudget && walk.visited == 6)
+    #expect(walk.addressable.map(\.index) == [0, 1, 2, 3, 4])
+    #expect(walk.pending > 0 && walk.note?.contains("PARTIAL TREE") == true)
+}
+
+@Test func theWalkReadsEveryControlOfASmallWindow() {
+    let app = FakeComputerElement("AXApplication", "", [window(buttons(12))])
+    let walk = TreeWalker.walk(application: app, window: windowID, options: TreeOptions())
+    #expect(walk.stop == nil && walk.addressable.count == 12 && walk.scope == .matched)
+}
+
+@Test func aWindowTheAppDoesNotClaimIsNotAWalkedTree() {
+    let app = FakeComputerElement("AXApplication", "", [window(buttons(3))])
+    let walk = TreeWalker.walk(application: app, window: 999, options: TreeOptions(), owner: { .unknown })
+    #expect(walk.scope == .notFound && walk.nodes.isEmpty)
+}
+
+@Test func aReadPublishesTokensAndAClickThroughOneActsOnItsRow() async throws {
+    let items = buttons(3)
+    let driver = makeDriver(items)
+    let state = try await read(driver)
+    let snapshot = try #require(state["structuredContent"]?["snapshot_id"]?.string)
+    #expect(state["structuredContent"]?["element_count"]?.integer == 3)
+    let reply = try await driver.call("click", ["element_token": .string("\(snapshot):1"), "session": .string("s")])
+    #expect(ActionReport(reply).outcome == .sent)
+    #expect(items[1].performed == ["AXPress"] && items[0].performed.isEmpty && items[2].performed.isEmpty)
+}
+
+@Test func readingAWindowAgainRetiresTheEarlierTokens() async throws {
+    let driver = makeDriver(buttons(2))
+    let first = try #require(try await read(driver)["structuredContent"]?["snapshot_id"]?.string)
+    let second = try await read(driver)
+    #expect(second["structuredContent"]?["invalidated_snapshot_ids"]?.array?.first?.string == first)
+    let stale = try await driver.call("click", ["element_token": .string("\(first):0"), "session": .string("s")])
+    #expect(ActionReport(stale).isStale)
+}
+
+@Test func endingASessionDropsItsTokens() async throws {
+    let driver = makeDriver(buttons(2))
+    let token = try #require(try await read(driver)["structuredContent"]?["snapshot_id"]?.string) + ":0"
+    _ = try await driver.call("end_session", ["session": .string("s")])
+    let gone = try await driver.call("click", ["element_token": .string(token), "session": .string("s")])
+    #expect(ActionReport(gone).isStale)
+}
+
+@Test func aLaterReadOfTheSameViewIsAnsweredAsADiff() async throws {
+    let items = buttons(3)
+    let driver = makeDriver(items)
+    _ = try await read(driver)
+    items[2].edit { $0.title = "renamed" }
+    let diff = try await read(driver, ["since": .string("latest")])
+    let data = try #require(diff["structuredContent"])
+    #expect(data["since_status"]?.string == "diff" && data["tree_diff"]?.string?.contains("renamed") == true)
+    #expect(data["tree_markdown"] == nil)
+}
+
+@Test func aDiffWithNoEarlierReadFallsBackToAFullReadAndSaysWhy() async throws {
+    let driver = makeDriver(buttons(2))
+    let data = try #require(try await read(driver, ["since": .string("latest")])["structuredContent"])
+    #expect(data["since_status"]?.string == "no_baseline" && data["tree_markdown"]?.string?.contains("b1") == true)
+}
+
+@Test func aQueryNarrowsTheMarkdownAndKeepsTheFullWalkAddressable() async throws {
+    let driver = makeDriver(buttons(30))
+    let data = try #require(try await read(driver, ["query": .string("b17")])["structuredContent"])
+    let markdown = try #require(data["tree_markdown"]?.string)
+    #expect(markdown.contains("b17") && !markdown.contains("b3\""))
+}
+
+@Test func theNodeBudgetIsTheCallersMaxElements() async throws {
+    let driver = makeDriver(buttons(40))
+    let data = try #require(try await read(driver, ["max_elements": .number(8)])["structuredContent"])
+    #expect(data["truncated"] == .bool(true) && data["truncation_reason"]?.string == "node_budget")
+    #expect((data["element_count"]?.integer ?? 99) <= 8)
+}
+
+@Test func aWindowThatIsGoneIsRefusedWithAWayForward() async throws {
+    let driver = makeDriver(buttons(1))
+    let reply = try await read(driver, ["window_id": .number(555)])
+    let report = ActionReport(reply)
+    #expect(report.outcome == .refused && report.code == "window_id_not_found" && report.next == "call windows")
+}
+
+@Test func listWindowsHidesOwnWindowsAndNonTopLevelLayersUnlessAPidIsNamed() async throws {
+    let own = ProcessInfo.processInfo.processIdentifier
+    let records = [WindowRecord(windowID: 1, pid: appPID, appName: "Fake", title: "A", bounds: .zero, layer: 0, zIndex: 3, isOnScreen: true),
+                   WindowRecord(windowID: 2, pid: appPID, appName: "Fake", title: "menu", bounds: .zero, layer: 25, zIndex: 2, isOnScreen: true),
+                   WindowRecord(windowID: 3, pid: own, appName: "Rick", title: "me", bounds: .zero, layer: 0, zIndex: 1, isOnScreen: true)]
+    var host = ComputerHost()
+    host.windows = { records }
+    let driver = RickComputerDriver(ax: FakeComputerAX(trusted: false), host: host)
+    func ids(_ reply: JSONValue) -> [Int] { (reply["structuredContent"]?["windows"]?.array ?? []).compactMap { $0["window_id"]?.integer } }
+    #expect(ids(try await driver.call("list_windows", [:])) == [1])
+    #expect(ids(try await driver.call("list_windows", ["pid": .number(Double(appPID))])) == [1, 2])
+}
