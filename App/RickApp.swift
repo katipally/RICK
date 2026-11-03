@@ -117,6 +117,8 @@ final class AppDelegate: NSObject, NSApplicationDelegate, ObservableObject {
                 let manager = NotchScreenManager()
                 self.manager = manager
                 manager.start(core: core, chat: chat, voice: voice)
+                manager.speechLevel = { speech.level }
+                watchSpeaking(of: speech) { manager.isSpeaking = $0 }
                 let engine = try AppEngine(core: core)
                 self.engine = engine
                 do { try await engine.start() }

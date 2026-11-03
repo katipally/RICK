@@ -15,3 +15,12 @@ func watchReplies(of chat: ChatStore, through replies: SpokenReplies, idle: @esc
         }
     }
 }
+
+/// Hands `speech.isSpeaking` to `follow` now and each time it changes, for as long as the app runs.
+@MainActor
+func watchSpeaking(of speech: any SpeechOutput, _ follow: @escaping @MainActor (Bool) -> Void) {
+    let speaking = withObservationTracking { speech.isSpeaking } onChange: {
+        Task { @MainActor in watchSpeaking(of: speech, follow) }
+    }
+    follow(speaking)
+}
