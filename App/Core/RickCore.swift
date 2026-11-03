@@ -25,6 +25,8 @@ final class RickCore {
     /// Set by the engine once it exists. Chat turns read it when they start, so a turn before then simply has no `start_task`.
     var delegate: (any TaskDelegating)? { didSet { backgroundTasks.delegate = delegate } }
     let backgroundTasks: BackgroundTasks
+    /// The app the person used before Rick, for a turn about the desktop. A test replaces it, since the front app of the machine running it is no part of what a turn builds.
+    @ObservationIgnored var screenHint: @MainActor () -> String = { ScreenContextMonitor.shared.targetHint }
     /// Set once the app has built it, so the approval card can show the spoken exchange.
     var voiceApprovals: VoiceApprovals?
     let audit: AuditStore
@@ -144,8 +146,7 @@ final class RickCore {
         sessionWarmTask = Task {
             defer { sessionWarmTask = nil }
             let local = deferredModel()
-            let kit = await turnKit(local: local.backend, localSeesImages: local.seesImages, messages: [], turnContext: "", userWords: "", taskID: nil, caller: "chat", tasks: delegate,
-                                    notes: await memoryNote(matching: "", contextTokens: local.backend.contextSize), stop: {})
+            let kit = await turnKit(source: .notch, local: local.backend, localSeesImages: local.seesImages, messages: [], turnContext: "", userWords: "", taskID: nil, stop: {})
             guard !Task.isCancelled, startsOnDevice(kit.request, local: local.backend, localSeesImages: local.seesImages) else { return }
             let fit = kit.fits.fit(window: local.backend.contextSize)
             FoundationChatModel.prewarm(backend: .apple, system: fit.system, tools: RecoveringTools.wrap(fit.tools))

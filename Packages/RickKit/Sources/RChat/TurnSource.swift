@@ -1,0 +1,50 @@
+import Foundation
+
+/// Where a turn came from. Every source gets the same prompt and tools; the cases below are the only differences, each there because the source requires it.
+public enum TurnSource: String, Sendable, CaseIterable {
+    /// Typed in the Notch.
+    case notch
+    /// Spoken to the Notch.
+    case voice
+    /// `rick run` or `rick chat`.
+    case cli
+    /// A background task the chat handed off with `start_task`.
+    case task
+    /// A scheduled routine run.
+    case routine
+    /// A tool listed or called from outside, such as `rick mcp serve`. No model runs.
+    case mcp
+
+    /// What audit rows and approval cards call the asker.
+    public var caller: String {
+        switch self {
+        case .notch, .voice: "chat"
+        case .cli: "cli"
+        case .task: "task"
+        case .routine: "routine"
+        case .mcp: "external"
+        }
+    }
+
+    /// The Notch: a person is at the screen and can see a reply.
+    public var isChat: Bool { self == .notch || self == .voice }
+    /// Someone can answer a question or an approval card. Nobody is there for a routine.
+    public var unattended: Bool { self == .routine }
+    /// Gets `start_task` and `tasks`. A background task cannot start more, and a routine has no one to report to.
+    public var delegates: Bool { self == .notch || self == .voice || self == .cli }
+    /// Gets `ask_user`: a background task parks until the person answers.
+    public var asksUser: Bool { self == .task }
+    /// A model answers the turn. `mcp` only runs tools.
+    public var runsModel: Bool { self != .mcp }
+    /// A call from outside the person's chat asks before it reads private data too.
+    public var asksReads: Bool { self == .mcp }
+    /// Background work a person did not wait for: its result is announced when it ends.
+    public var reportsBack: Bool { self == .task || self == .routine }
+
+    /// Tools that make no sense outside a Rick conversation: they need the screen, a chat, a task or a model. Not listed over MCP.
+    public static let hiddenFromExternal: Set<String> = [
+        "computer", "screen_context", "desktop_worker", "window_dom",
+        "start_task", "tasks", "ask_user", "wait_until",
+        "render_ui", "update_ui", "find_tools", "use_tool", "find_mcp_tools", "call_mcp_tool"
+    ]
+}

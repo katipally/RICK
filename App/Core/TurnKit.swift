@@ -27,7 +27,7 @@ struct TurnFits: Sendable {
     }
 }
 
-/// A turn's request and tools. The Notch and `rick run` build them here, so a prompt or tool change lands in both.
+/// A turn's request and tools. Every source builds them here, so a prompt or tool change lands in all of them.
 /// `request` and `tools` are for the route's first target; `fits` holds them for every target it can fall back to.
 struct TurnKit {
     var request: ModelRequest
@@ -35,6 +35,12 @@ struct TurnKit {
     var computer: ComputerTurn
     var trace: ToolTrace
     var fits: TurnFits
+    /// The lines this turn's message carries as context. The conversation keeps them on the message so a later turn replays them unchanged.
+    var context: String
+    /// The remembered facts this turn read. A conversation keeps them for its whole length so the prompt prefix holds.
+    var memory: String
+    /// Filled by `ask_user` during a background turn. A turn that ends with a question in it parks until the person answers.
+    var question: QuestionBox?
     /// What the route sends sub-agents to that is not this Mac, or nil when it stays here.
     var remote: @Sendable () async -> LocalBackend?
 }
@@ -46,16 +52,21 @@ extension RickCore {
         return block.isEmpty ? "" : "\n" + block
     }
 
-    /// `skillNote` and `notes` are a caller's own prompt lines. The prompt's text holds still from turn to turn: what only some turns need (the desktop guidance, the screen hint, skills that fit the words)
-    /// follows `turnContext` instead, and a turn of small talk keeps its tools but may not call them.
+    /// What only some turns need (the desktop guidance, the screen hint, skills that fit the words) follows `turnContext`, whose text holds still from turn to turn; a turn of small talk keeps its tools but may not call them.
+    /// `source` decides the few differences between surfaces: only the Notch and the command line can `start_task`, only a background task can `ask_user`, and a tool-only call (`mcp`) asks before reads too.
     /// `waits` gives the turn `wait_until` for its task, which is sized and deferred like any other tool.
-    /// `tasks` gives a chat turn `start_task` and `tasks`; `asksUser` gives a background turn `ask_user`. Neither turn gets the other's tools, so a background task cannot start more.
-    /// `intentWords` is what decides the turn's kind when it is not `userWords`: a resumed background task has no words of the person's, and its brief says what the work is. It picks the prompt and tools, never what is allowed.
-    /// `plan` is the MCP tools a picked skill declared. Tools beyond what a window holds are left to `find_tools`, window by window.
+    /// `intentWords` is what decides the turn's kind and which memories are read when it is not `userWords`: a background task or routine has no words of the person's, and its brief says what the work is. It picks the prompt and tools, never what is allowed.
+    /// `skill` is the skill the message picked and `plan` the MCP tools it declared. Tools beyond what a window holds are left to `find_tools`, window by window.
+    /// `memory` is the block an earlier turn of this conversation read; nil reads it now.
     /// `windows` are the context windows of the route's targets, first target first; the route's own are read when nil.
-    func turnKit(local: DeferredBackend, localSeesImages: Bool, model: ModelArgument? = nil, windows: [Int]? = nil, messages: [NeutralMessage], turnContext: String, userWords: String, intentWords: String? = nil,
-                 taskID: TaskID?, caller: String, readOnly: Bool = false, waits: WaitStore? = nil, tasks: (any TaskDelegating)? = nil, asksUser: QuestionBox? = nil, plan: SkillMCPPlan? = nil, skillNote: String = "", notes: String = "",
+    func turnKit(source: TurnSource, local: DeferredBackend, localSeesImages: Bool, model: ModelArgument? = nil, windows: [Int]? = nil, messages: [NeutralMessage], turnContext: String, userWords: String, intentWords: String? = nil,
+                 taskID: TaskID?, caller: String? = nil, readOnly: Bool = false, waits: WaitStore? = nil, skill: RickSkill? = nil, plan: SkillMCPPlan? = nil, memory: String? = nil,
                  stop: @escaping @MainActor @Sendable () -> Void) async -> TurnKit {
+        let caller = caller ?? source.caller
+        let tasks = source.delegates ? delegate : nil
+        let asksUser = source.asksUser ? QuestionBox() : nil
+        let skillNote = skill.map { "\nThe user selected \($0.name). Follow this workflow within the user's request and available tools:\n\($0.instructions(maxTokens: Self.skillTokens))" } ?? ""
+        let notes = if let memory { memory } else if source.runsModel { await memoryNote(matching: intentWords ?? userWords, contextTokens: local.contextSize) } else { "" }
         await refreshDependencyStatus()
         let trace = ToolTrace(), budget = MCPCallBudget()
         let approveMCP = approver.approval(tool: "mcp", action: "call", risk: .system, taskID: taskID, caller: caller)
@@ -65,7 +76,7 @@ extension RickCore {
             provider.isOffered(consent: consent, keyed: keyedProviders) ? ImageGenerators.make(provider: provider, model: imageOutputModel(for: imageOutput), consent: consent) : nil
         }
         let servers = readOnly ? [] : mcpServers.filter(\.enabled)
-        let intent = TurnIntent.classify(intentWords ?? userWords, history: messages, desktop: readOnly || plan != nil || !skillNote.isEmpty)
+        let intent = TurnIntent.classify(intentWords ?? userWords, history: messages, desktop: readOnly || plan != nil || skill != nil)
         // The route reads the request's size, which is known only once the tools it holds are built, so it is filled in at the end.
         let need = OSAllocatedUnfairLock(initialState: ModelRouter.Need(tokens: 0, images: false))
         let subAgents = subAgents(local: local, localSeesImages: localSeesImages, choice: model) { need.withLock { $0 } }
@@ -76,7 +87,7 @@ extension RickCore {
         let computerTools = computer.tools
         // The five computer tool schemas are a large share of a small window, and a changed tool list restarts the model's prompt cache. A conversation with no desktop message yet finds them with find_tools instead,
         // and one desktop message adds them for good, so the list changes at most once.
-        let pinComputer = readOnly || plan != nil || !skillNote.isEmpty || messages.contains { $0.role == .user && TurnIntent.mentionsDesktop(TurnIntent.typedWords(of: $0)) }
+        let pinComputer = readOnly || plan != nil || skill != nil || messages.contains { $0.role == .user && TurnIntent.mentionsDesktop(TurnIntent.typedWords(of: $0)) }
         // Waits for the first round (bounded by the probe deadline) so the prompt's blocked line is the same from turn 1.
         let snapshot: ProbeSnapshot
         if let latest = await probes.latest() { snapshot = latest } else { snapshot = await probes.refresh() }
@@ -101,7 +112,7 @@ extension RickCore {
                               TasksTool(delegate: tasks, approver: approver, trace: trace, taskID: taskID, caller: caller)]
             }
             if let asksUser { delegation = [AskUserTool(box: asksUser, approver: approver, trace: trace, taskID: taskID, caller: caller)] }
-            var sized = RickTools.make(toolSystem, approver: approver, trace: trace, results: results, readOnly: readOnly, userWords: userWords, taskID: taskID, caller: caller) + delegation
+            var sized = RickTools.make(toolSystem, approver: approver, trace: trace, results: results, readOnly: readOnly, userWords: userWords, taskID: taskID, caller: caller, askReads: source.asksReads) + delegation
                 + RickTools.cards(sources: cardSources, approver: approver, trace: trace, results: results, userWords: userWords, taskID: taskID, caller: caller)
                 + RickTools.images(generator: readOnly ? nil : imageGenerator, directory: home.attachments, approver: approver, trace: trace, results: results, taskID: taskID, caller: caller) + wait
             if !available.isEmpty {
@@ -131,7 +142,8 @@ extension RickCore {
         }
 
         let onDevice = fit(window: local.contextSize)
-        var parts = [turnContext]
+        let context = [turnContext, intent == .desktop ? screenHint() : ""].filter { !$0.isEmpty }.joined(separator: "\n")
+        var parts = [context]
         if intent == .desktop, !readOnly { parts += [DesktopWorkflows.guidance, Self.screenNote] }
         if TurnIntent.launchesAnApp(userWords) { parts.append(TurnIntent.appNote) }
         if intent != .smallTalk, !available.isEmpty {
@@ -147,8 +159,9 @@ extension RickCore {
         request.system = first.system
         let sized = ModelRouter.Need(request)
         need.withLock { $0 = sized }
-        return TurnKit(request: request, tools: first.tools, computer: computer, trace: trace, fits: fits, remote: subAgents.remote)
+        return TurnKit(request: request, tools: first.tools, computer: computer, trace: trace, fits: fits, context: context, memory: notes, question: asksUser, remote: subAgents.remote)
     }
 
+    private static let skillTokens = 2_000
     private static let screenNote = "When the user asks about what they are viewing, use screen_context to read the current app without changing focus or sending input. Do not assume an old screen observation is current. Read first; do not ask which app or what to look for."
 }

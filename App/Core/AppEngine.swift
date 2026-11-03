@@ -95,13 +95,9 @@ final class AppEngine {
         guard core.canChat else { throw ChatError.unavailable(core.modelStatus.detail) }
         core.skillReviewer.cancel()
         let local = core.deferredModel()
-        let record = try? await core.taskStore.task(job.taskID)
-        let background = record?.origin == TaskRecord.backgroundOrigin
-        let question = background ? QuestionBox() : nil
-        let kit = await core.turnKit(local: local.backend, localSeesImages: local.seesImages, model: job.model, messages: job.history + [.user(job.prompt)],
-                                     turnContext: [RickTools.nowLine(now: .now, calendar: core.toolSystem.calendar), background ? backgroundNote : ""].filter { !$0.isEmpty }.joined(separator: "\n"),
-                                     userWords: job.userWords, intentWords: background && job.userWords.isEmpty ? record?.goal : nil, taskID: job.taskID, caller: background ? "task" : job.storedPrompt ? "routine" : "cli", readOnly: DesktopRequestPolicy.requiresReadOnly(job.userWords), waits: core.waitStore, asksUser: question,
-                                     notes: await core.memoryNote(matching: job.userWords, contextTokens: local.backend.contextSize), stop: job.stop)
+        let kit = await core.turnKit(source: job.source, local: local.backend, localSeesImages: local.seesImages, model: job.model, messages: job.history + [.user(job.prompt)],
+                                     turnContext: [RickTools.nowLine(now: .now, calendar: core.toolSystem.calendar), job.source == .task ? backgroundNote : ""].filter { !$0.isEmpty }.joined(separator: "\n"),
+                                     userWords: job.userWords, intentWords: job.intentWords, taskID: job.taskID, readOnly: DesktopRequestPolicy.requiresReadOnly(job.userWords), waits: core.waitStore, stop: job.stop)
         var request = kit.request
         request.budget = job.budget ?? request.budget
         let fits = kit.fits, steer = job.steer, trace = kit.trace
@@ -114,7 +110,7 @@ final class AppEngine {
         }, reviewed: { turn in
             guard let backend = await core.reviewBackend(remote: kit.remote, local: local.backend) else { return }
             await core.skillReviewer.schedule(turn, end: .complete, backend: backend)
-        }, question: question)
+        }, question: kit.question)
     }
 
     private static let backgroundNote = "You run in the background for a user who is chatting. No one sees your steps. Finish with a short report. If you truly need an answer, call ask_user."

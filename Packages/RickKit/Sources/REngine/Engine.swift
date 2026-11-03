@@ -23,9 +23,13 @@ public struct PreparedTurn: Sendable {
 
 public struct TurnJob: Sendable {
     public let taskID: TaskID
+    /// Where the turn came from. It decides the few things a surface may not have: see `TurnSource`.
+    public let source: TurnSource
     public let prompt: String
     /// What the person typed for this task, and nothing a model, a card, a wait or a routine wrote. It alone widens the workspace and lets `remember` skip a prompt.
     public let userWords: String
+    /// What decides the turn's kind and the memories it reads when `userWords` is empty, as a background task's brief or a routine's prompt does. It widens nothing.
+    public let intentWords: String?
     public let history: [NeutralMessage]
     /// Limits the person asked for, or nil for the defaults.
     public let budget: TurnBudget?
@@ -37,6 +41,17 @@ public struct TurnJob: Sendable {
     public let steer: SteerQueue
     /// The prompt was written earlier by someone else, as a routine's is, so it cannot count as the user's words in this turn: it names no folder as theirs and asks for no memory.
     public let storedPrompt: Bool
+
+    public init(taskID: TaskID, source: TurnSource, prompt: String, userWords: String, intentWords: String? = nil, history: [NeutralMessage] = [], budget: TurnBudget? = nil, model: ModelArgument? = nil,
+                stop: @escaping @Sendable () -> Void = {}, steer: SteerQueue = SteerQueue(), storedPrompt: Bool = false) {
+        self.taskID = taskID; self.source = source; self.prompt = prompt; self.userWords = userWords; self.intentWords = intentWords; self.history = history; self.budget = budget; self.model = model
+        self.stop = stop; self.steer = steer; self.storedPrompt = storedPrompt
+    }
+}
+
+extension TurnSource {
+    /// The source of a task by where it came from: a background task, a routine, or anything a client started.
+    init(origin: String) { self = origin == TaskRecord.backgroundOrigin ? .task : origin == Routine.origin ? .routine : .cli }
 }
 
 /// A long job the chat handed off. `userWords` is the person's own latest message; `brief` is the chat model's text, so it widens nothing.
@@ -491,7 +506,8 @@ public actor Engine: EngineBackend {
         steers[id] = steer
         if record.origin == TaskRecord.backgroundOrigin { liveBackground.withLock { _ = $0.insert(id) } }
         runs[id] = SubAgentContext.detached { Task { [self] in
-            let job = TurnJob(taskID: id, prompt: prompt, userWords: userWords, history: history, budget: budget, model: model, stop: { Task { await self.cancel(id) } }, steer: steer, storedPrompt: storedPrompt)
+            let job = TurnJob(taskID: id, source: TurnSource(origin: record.origin), prompt: prompt, userWords: userWords, intentWords: userWords.isEmpty ? record.goal : nil, history: history, budget: budget, model: model,
+                              stop: { Task { await self.cancel(id) } }, steer: steer, storedPrompt: storedPrompt)
             await execute(job, recorder: recorder)
             denier?.cancel()
             await host.approver.setUnattended(id, false)

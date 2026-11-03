@@ -116,7 +116,6 @@ final class ChatStore {
     /// Fires when a message from the person is accepted, whether it starts a reply or joins one.
     @ObservationIgnored var onUserSend: (() -> Void)?
     private var lastPrompt: [ContentBlock]?
-    private static let appleSkillTokens = 2_000
     /// The memory block of the current chat, read when its first message is sent and never again, so the prompt prefix holds.
     @ObservationIgnored private var frozenMemory: (segmentID: String, block: String)?
 
@@ -332,16 +331,13 @@ final class ChatStore {
                 try Task.checkCancellation()
                 let userWords = transcript.last { $0.role == .user }?.content
                     .typedWords ?? ""
-                let skillNote = pickedSkill.map { "\nThe user selected \($0.name). Follow this workflow within the user's request and available tools:\n\($0.instructions(maxTokens: Self.appleSkillTokens))" } ?? ""
                 let notes = await memoryBlock(segment: context.segmentID, query: userWords, contextTokens: local.backend.contextSize)
-                let intent = TurnIntent.classify(userWords, history: transcript, desktop: readOnlyDesktop || pickedSkill != nil)
                 if !retry || lastReportLine.isEmpty { lastReportLine = core.backgroundTasks.takeReportLine() }
-                let turnContext = [RickTools.nowLine(now: .now, calendar: core.toolSystem.calendar), intent == .desktop ? ScreenContextMonitor.shared.targetHint : "", lastReportLine]
-                    .filter { !$0.isEmpty }.joined(separator: "\n")
+                let turnContext = [RickTools.nowLine(now: .now, calendar: core.toolSystem.calendar), lastReportLine].filter { !$0.isEmpty }.joined(separator: "\n")
+                let kit = await core.turnKit(source: .notch, local: local.backend, localSeesImages: local.seesImages, messages: transcript, turnContext: turnContext, userWords: userWords, taskID: recorder?.taskID,
+                                             readOnly: readOnlyDesktop, waits: core.waitStore, skill: pickedSkill, plan: plan, memory: notes, stop: { [weak self] in self?.interrupt() })
                 // The message keeps its context line, so the next turn replays it unchanged and the prompt prefix holds.
-                if !turnContext.isEmpty, let latest = transcript.lastIndex(where: { $0.role == .user }) { transcript[latest].context = turnContext }
-                let kit = await core.turnKit(local: local.backend, localSeesImages: local.seesImages, messages: transcript, turnContext: turnContext, userWords: userWords, taskID: recorder?.taskID,
-                                             caller: "chat", readOnly: readOnlyDesktop, waits: core.waitStore, tasks: core.delegate, plan: plan, skillNote: skillNote, notes: notes, stop: { [weak self] in self?.interrupt() })
+                if !kit.context.isEmpty, let latest = transcript.lastIndex(where: { $0.role == .user }) { transcript[latest].context = kit.context }
                 var request = kit.request
                 request.folds = folds
                 let trace = kit.trace, turn = kit.computer
