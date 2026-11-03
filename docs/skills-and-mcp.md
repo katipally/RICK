@@ -1,6 +1,6 @@
 # Skills and MCP
 
-Rick is a general assistant with normal chat as its default. Computer use is built in and does not replace chat with desktop automation. All AI inference stays on this Mac, in Apple's on-device model or a downloaded open model. External MCP tools may run local programs or contact remote services.
+Rick is a general assistant with normal chat as its default. Computer use is built in and does not replace chat with desktop automation. AI inference runs on this Mac with Apple's on-device model by default. It leaves the Mac only if you turn on Private Cloud Compute or add your own key for Anthropic, Google, OpenAI, MiniMax, OpenRouter or a custom server. External MCP tools may run local programs or contact remote services.
 
 ## Use a skill
 
@@ -37,17 +37,17 @@ A skill can name the MCP servers it depends on with one optional frontmatter lin
 
 When the skill is active, Rick connects its servers at once, in parallel with loading the model, and gives the model those tools as direct tools named `mcp_<server>_<tool>`. A direct tool has the real argument fields (strings, numbers, integers, booleans, enums, arrays, nested objects, required versus optional) instead of a JSON string, which small local models fill in far more reliably. Schema parts Rick cannot express (free-form objects, `oneOf`, mixed types, nesting deeper than 6 levels, objects over 24 fields, enums over 32 values) become a text field the model fills with JSON, which Rick parses back before sending. At most 8 direct tools are offered per turn, taken in the order the skill lists them. `find_mcp_tools` and `call_mcp_tool` stay available for every other tool and server.
 
-Direct tools use the same safeguards as `call_mcp_tool`: arguments are checked against the server's schema, every call shows the server, tool and arguments for a single-use approval (never remembered), the turn shares the 16-operation budget, and each call appears as a step. Server tool and field descriptions are flattened to one line of at most 200 characters and are untrusted. A tool whose top-level fields cannot be listed this way, or whose name contains control characters, stays on `call_mcp_tool`. Arguments over 8 KB are refused before approval.
+Direct tools use the same safeguards as `call_mcp_tool`: arguments are checked against the server's schema, every call shows the server, tool and arguments for an approval (Always allow remembers the server as `mcp.call#system@<server>`, and Auto mode never asks), the turn shares the 16-operation budget, and each call appears as a step. Server tool and field descriptions are flattened to one line of at most 200 characters and are untrusted. A tool whose top-level fields cannot be listed this way, or whose name contains control characters, stays on `call_mcp_tool`. Arguments over 8 KB are refused before approval.
 
 "Active" means you started the message with `$skill-name`. If the model instead loads a skill with `read_skill`, its servers connect and the model is pointed to `find_mcp_tools`; direct tools cannot be added once a reply has started.
 
-If a declared server is not in mcp.json, is disabled, or does not connect within 15 seconds, the turn continues and the model is told in one line which servers are unavailable, so it does not invent their tools. Settings → Skills lists each dependency with its state: configured (in mcp.json, not connected yet), connected, missing, disabled, or error with the reason.
+If a declared server is not in mcp.json, is disabled, or does not connect within 15 seconds, the turn continues and the model is told in one line which servers are unavailable, so it does not invent their tools. Settings → Extensions → Skills lists each dependency with its state: configured (in mcp.json, not connected yet), connected, missing, disabled, or error with the reason.
 
 `call_mcp_tool` keeps `argumentsJSON` as a string. A free-form `arguments` object is not possible there: a runtime schema can only describe known fields, and the tool is the same for every server.
 
 ## Computer use is built in
 
-Computer use is not a skill and has no switch. The `computer` (accessibility) and `computer_use` (visual fallback) tools are in every turn; Rick uses them only when a request needs an app. Settings → Permissions shows the Accessibility and Screen Recording grants. See the README for operations, approvals and limits.
+Computer use is not a skill and has no switch. The `computer` tool, `screen_context` and `delegate` are built in; Rick uses them only when a request needs an app or the screen. Settings → Privacy shows the Accessibility and Screen Recording grants. See the README for operations, approvals and limits.
 
 Packaged Rick uses the signed CUA driver with background-only window input. Unsupported background routes refuse. The explicit native fixture driver remains a foreground test path. Stop and mandatory screenshot boundaries remain in effect.
 
