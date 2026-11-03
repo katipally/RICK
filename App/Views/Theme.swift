@@ -63,7 +63,6 @@ private extension Color {
 
     /// Ink that reads on the surface behind it: white at `dark` in Dark, black at `light` in Light.
     static func ink(dark: CGFloat, light: CGFloat) -> Color { role(light: NSColor(white: 0, alpha: light), dark: NSColor(white: 1, alpha: dark)) }
-
 }
 
 private extension NSColor {
