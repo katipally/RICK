@@ -252,7 +252,7 @@ public actor Engine: EngineBackend {
             }
             return .answered(accepted: await host.approver.answer(id, decision, by: by) == .accepted)
         case .approvals:
-            return .approvals(await host.approver.pending.map { PendingInfo(id: $0.id, taskID: $0.request.taskID, tool: $0.request.tool, action: $0.request.action, summary: $0.request.summary, risk: $0.request.risk, expiresAt: $0.expiresAt) })
+            return .approvals(await host.approver.pending.map { ApprovalCard(id: $0.id, taskID: $0.request.taskID, tool: $0.request.tool, action: $0.request.action, summary: $0.request.summary, risk: $0.request.risk, expiresAt: $0.expiresAt) })
         case .tasks(let limit):
             return .tasks(try await host.store.recent(limit: min(max(limit, 1), 500), excluding: TaskRecord.chatOrigin).filter { $0.parentID == nil })
         case .task(let id):

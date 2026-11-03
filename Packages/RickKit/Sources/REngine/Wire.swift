@@ -93,13 +93,6 @@ public enum Op: Codable, Sendable, Equatable {
     case quit
 }
 
-public struct PendingInfo: Codable, Sendable, Equatable {
-    public var id: String, taskID: TaskID?, tool: String, action: String, summary: String, risk: Risk, expiresAt: Date
-    public init(id: String, taskID: TaskID?, tool: String, action: String, summary: String, risk: Risk, expiresAt: Date) {
-        self.id = id; self.taskID = taskID; self.tool = tool; self.action = action; self.summary = summary; self.risk = risk; self.expiresAt = expiresAt
-    }
-}
-
 public struct AuditRow: Codable, Sendable, Equatable {
     public var seq: Int64
     public var entry: AuditEntry
@@ -134,7 +127,7 @@ public enum Payload: Codable, Sendable, Equatable {
     case tasks([TaskRecord])
     /// `truncated`: events before the oldest retained one were pruned, so reload the task before following the tail.
     case subscribed(truncated: Bool)
-    case approvals([PendingInfo])
+    case approvals([ApprovalCard])
     /// False means another surface answered first.
     case answered(accepted: Bool)
     case audit([AuditRow])

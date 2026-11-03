@@ -250,7 +250,7 @@ struct Commands {
         defer { client.close() }
         guard case .approvals(let pending) = try await client.request(.approvals) else { return .failed }
         let named = rest.first
-        let card: PendingInfo? = named.map { id in pending.first { $0.id == id } } ?? (pending.count == 1 ? pending[0] : nil)
+        let card: ApprovalCard? = named.map { id in pending.first { $0.id == id } } ?? (pending.count == 1 ? pending[0] : nil)
         guard let id = named ?? card?.id else { throw Failure(exit: .usage, message: "Name the approval: rick approvals lists them.") }
         if let card { env.err("Approval \(card.id): \(card.tool) \(card.action), risk \(card.risk.rawValue)\n\(Layout.paint(Layout.wrap(card.summary, width: env.width), "1", env.color))\n") }
         var decision: ApprovalDecision = deny ? .deny : .allowOnce
