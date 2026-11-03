@@ -25,7 +25,7 @@ final class WorkingStatusTests: XCTestCase {
             "screen_context": "Reviewing your screen", "delegate": "Delegating",
             "read_skill": "Reading a skill", "find_mcp_tools": "Calling a tool", "call_mcp_tool": "Calling a tool",
             "mcp_github_search": "Calling a tool", "calendar": "Checking your calendar", "mail": "Working with mail",
-            "browser": "Using the browser", "something_new": "Working"
+            "window_dom": "Using the browser", "something_new": "Working"
         ]
         for (name, title) in titles { XCTAssertEqual(WorkingStatus.tool(name, argument: "").title, title, name) }
     }

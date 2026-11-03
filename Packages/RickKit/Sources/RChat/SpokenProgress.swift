@@ -10,7 +10,7 @@ public struct SpokenProgress: Sendable {
         "reminders": "checking your reminders", "apps": "checking your apps", "shortcuts": "running a shortcut", "mail": "working with your mail",
         "messages": "working with your messages", "contacts": "looking up contacts", "clipboard": "using the clipboard", "computer": "using your Mac",
         "act": "using your Mac", "decide": "using your Mac", "observe": "looking at your screen", "screen_context": "looking at your screen",
-        "browser": "using the browser", "verify": "checking the result", "verify_task": "checking the result", "verify_browser": "checking the result",
+        "window_dom": "using the browser", "verify": "checking the result", "verify_task": "checking the result", "verify_window_dom": "checking the result",
         "delegate": "delegating", "read_skill": "reading a skill", "find_mcp_tools": "calling a tool", "call_mcp_tool": "calling a tool"
     ]
 

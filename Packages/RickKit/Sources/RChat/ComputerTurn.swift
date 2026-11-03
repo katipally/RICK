@@ -21,7 +21,7 @@ public final class ComputerTurn {
     private var worker: OnDemandAgentSession?
     private var cua: EmbeddedCUADriver?
     private var appControl: AppControl?
-    private var browser: BrowserSession?
+    private var windowDOM: WindowDOMSession?
     private var emergencyStop: ComputerEmergencyStop?
     private var ended = false
     private let ownership = ComputerOwnership()
@@ -76,10 +76,10 @@ public final class ComputerTurn {
             }
             if CUADriverPackage.bundled() != nil {
                 let client = try driverClient()
-                let session = browser ?? BrowserSession(client: client, consent: consent, budget: budget, trace: trace)
-                browser = session
-                tools.append(WorkerTool(base: BrowserTool(session: session), budget: meter))
-                tools.append(WorkerTool(base: BrowserVerificationTool(session: session), budget: meter))
+                let session = windowDOM ?? WindowDOMSession(client: client, consent: consent, budget: budget, trace: trace)
+                windowDOM = session
+                tools.append(WorkerTool(base: WindowDOMTool(session: session), budget: meter))
+                tools.append(WorkerTool(base: WindowDOMVerificationTool(session: session), budget: meter))
             }
             return FoundationChatModel(backend: await backend(), tools: tools, trace: trace)
         }
@@ -135,7 +135,7 @@ public final class ComputerTurn {
     public func finish() {
         ownership.finish()
         consent.releaseClaims()
-        ended = true; worker?.finish(); access.finish(); screen.finish(); browser?.finish()
+        ended = true; worker?.finish(); access.finish(); screen.finish(); windowDOM?.finish()
         emergencyStop?.finish(); emergencyStop = nil
         // The control ends its driver sessions first, then closes the driver.
         if let appControl { appControl.finish() } else if let cua { Task { await cua.close() } }

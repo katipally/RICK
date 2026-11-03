@@ -226,7 +226,7 @@ func checkAppleBrowserAndVisualCompletionReview() async throws {
     let checker = TaskCompletionChecker(backend: .apple)
     let browser = TaskVerificationReceipt(bundleID: "com.fixture", target: "page", role: "", attribute: "url",
         expected: "https://example.com/help", actual: "https://example.com/help", satisfied: true, observedAt: .now,
-        source: "browser", context: "Tab tab-1 at https://example.com/help")
+        source: "window_dom", context: "Tab tab-1 at https://example.com/help")
     #expect(try await checker.check(goal: "Navigate to https://example.com/help", report: "Navigated", receipts: [browser]).satisfied)
     #expect(try await !checker.check(goal: "Submit my support request at https://example.com/help", report: "Submitted", receipts: [browser]).satisfied)
     let visual = TaskVerificationReceipt(bundleID: "com.fixture", target: "window 17: Fixture", role: "window", attribute: "visible-task-result",

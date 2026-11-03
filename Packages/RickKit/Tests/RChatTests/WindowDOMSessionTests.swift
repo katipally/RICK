@@ -2,7 +2,7 @@ import Foundation
 import Testing
 @testable import RChat
 
-private actor BrowserFixture: CUACalling {
+private actor WindowDOMFixture: CUACalling {
     var calls: [(String, [String: JSONValue])] = []
     var failClick = false
     var closed = false
@@ -29,15 +29,15 @@ private actor BrowserFixture: CUACalling {
     func close() { closed = true }
 }
 
-@Test @MainActor func browserVerificationUsesFreshReadConsumesOldRefsAndUnlocksRecovery() async throws {
-    let fixture = BrowserFixture(); let session = browser(fixture)
+@Test @MainActor func windowDOMVerificationUsesFreshReadConsumesOldRefsAndUnlocksRecovery() async throws {
+    let fixture = WindowDOMFixture(); let session = windowDOM(fixture)
     _ = try await session.execute(args("bind"))
     _ = try await session.execute(args("inspect"))
     let budget = WorkerToolBudget(); budget.requiresObservation = true
-    let tool = WorkerTool(base: BrowserVerificationTool(session: session), budget: budget)
-    let arguments = BrowserVerificationArguments(targetID: "target-1", tabID: "tab-1", expectedURL: "https://fixture.test/done", attribute: "title", name: "", role: "", expected: "Fixture complete")
+    let tool = WorkerTool(base: WindowDOMVerificationTool(session: session), budget: budget)
+    let arguments = WindowDOMVerificationArguments(targetID: "target-1", tabID: "tab-1", expectedURL: "https://fixture.test/done", attribute: "title", name: "", role: "", expected: "Fixture complete")
     let receipt = try await tool.call(arguments: arguments)
-    #expect(receipt.satisfied && receipt.source == "browser" && receipt.context.contains("https://fixture.test/done"))
+    #expect(receipt.satisfied && receipt.source == "window_dom" && receipt.context.contains("https://fixture.test/done"))
     #expect(!budget.requiresObservation && budget.freshEvidence().count == 1)
     #expect(await fixture.calls.filter { $0.0 == "get_browser_state" }.count == 3)
     do { _ = try await session.execute(args("click")); Issue.record("Verification supersedes old input refs") }
@@ -50,14 +50,14 @@ private actor BrowserFixture: CUACalling {
     #expect(await fixture.calls.allSatisfy { $0.0 == "get_browser_state" })
 }
 
-@Test @MainActor func browserVerificationRefusesUnknownCapabilitiesAndRestartedBrowsers() async throws {
-    let fixture = BrowserFixture(); let session = browser(fixture)
-    let arguments = BrowserVerificationArguments(targetID: "unknown", tabID: "tab-1", expectedURL: "https://fixture.test/done", attribute: "url", name: "", role: "", expected: "https://fixture.test/done")
+@Test @MainActor func windowDOMVerificationRefusesUnknownCapabilitiesAndRestartedBrowsers() async throws {
+    let fixture = WindowDOMFixture(); let session = windowDOM(fixture)
+    let arguments = WindowDOMVerificationArguments(targetID: "unknown", tabID: "tab-1", expectedURL: "https://fixture.test/done", attribute: "url", name: "", role: "", expected: "https://fixture.test/done")
     do { _ = try await session.verify(arguments); Issue.record("Unknown capability cannot be read") }
     catch { #expect(error.localizedDescription.contains("stale browser/tab")) }
     #expect(await fixture.calls.isEmpty)
     var pid: Int32 = 123
-    let restarting = BrowserSession(client: fixture, consent: AppConsent(approveApp: { _ in true }, approveAction: { _ in true }),
+    let restarting = WindowDOMSession(client: fixture, consent: AppConsent(approveApp: { _ in true }, approveAction: { _ in true }),
         budget: ComputerBudget(), trace: ToolTrace(), runningPID: { _ in pid })
     _ = try await restarting.execute(args("bind"))
     pid = 456
@@ -70,16 +70,16 @@ private actor BrowserFixture: CUACalling {
     catch { #expect(error.localizedDescription.contains("session ended")) }
 }
 
-@MainActor private func browser(_ fixture: BrowserFixture) -> BrowserSession {
-    BrowserSession(client: fixture, consent: AppConsent(approveApp: { _ in true }, approveAction: { _ in true }),
+@MainActor private func windowDOM(_ fixture: WindowDOMFixture) -> WindowDOMSession {
+    WindowDOMSession(client: fixture, consent: AppConsent(approveApp: { _ in true }, approveAction: { _ in true }),
         budget: ComputerBudget(), trace: ToolTrace(), runningPID: { $0 == "com.fixture" ? 123 : nil })
 }
-private func args(_ operation: String, target: String = "target-1", tab: String = "tab-1", ref: String = "p1:0", text: String = "") -> BrowserArguments {
-    BrowserArguments(operation: operation, bundleID: "com.fixture", windowID: 42, targetID: target, tabID: tab, ref: ref, text: text)
+private func args(_ operation: String, target: String = "target-1", tab: String = "tab-1", ref: String = "p1:0", text: String = "") -> WindowDOMArguments {
+    WindowDOMArguments(operation: operation, bundleID: "com.fixture", windowID: 42, targetID: target, tabID: tab, ref: ref, text: text)
 }
 
-@Test @MainActor func browserRequiresExactIssuedTabAndFreshRefsAfterEachInput() async throws {
-    let fixture = BrowserFixture(); let session = browser(fixture)
+@Test @MainActor func windowDOMRequiresExactIssuedTabAndFreshRefsAfterEachInput() async throws {
+    let fixture = WindowDOMFixture(); let session = windowDOM(fixture)
     _ = try await session.execute(args("bind"))
     do { _ = try await session.execute(args("inspect", tab: "invented")); Issue.record("Unknown tab must fail") }
     catch { #expect(error.localizedDescription.contains("stale browser/tab capability")) }
@@ -96,8 +96,8 @@ private func args(_ operation: String, target: String = "target-1", tab: String 
     #expect(clicks[0].1["input_route"] == .string("dom_event"))
 }
 
-@Test @MainActor func browserInvalidatesRefsEvenWhenAnInputFails() async throws {
-    let fixture = BrowserFixture(); let session = browser(fixture)
+@Test @MainActor func windowDOMInvalidatesRefsEvenWhenAnInputFails() async throws {
+    let fixture = WindowDOMFixture(); let session = windowDOM(fixture)
     _ = try await session.execute(args("bind"))
     _ = try await session.execute(args("inspect"))
     await fixture.setFailClick()
@@ -108,8 +108,8 @@ private func args(_ operation: String, target: String = "target-1", tab: String 
     #expect(await fixture.calls.filter { $0.0 == "browser_click" }.count == 1)
 }
 
-@Test @MainActor func browserRejectsScriptURLsAndNeverPreparesAnExistingProfile() async throws {
-    let fixture = BrowserFixture(); let session = browser(fixture)
+@Test @MainActor func windowDOMRejectsScriptURLsAndNeverPreparesAnExistingProfile() async throws {
+    let fixture = WindowDOMFixture(); let session = windowDOM(fixture)
     _ = try await session.execute(args("open"))
     let prepare = try #require(await fixture.calls.first)
     #expect(prepare.0 == "browser_prepare")

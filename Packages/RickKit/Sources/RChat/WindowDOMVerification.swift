@@ -1,7 +1,7 @@
 import Foundation
 import FoundationModels
 
-@Generable struct BrowserVerificationArguments: Sendable {
+@Generable struct WindowDOMVerificationArguments: Sendable {
     var targetID: String
     var tabID: String
     @Guide(description: "Exact expected HTTP(S) page URL, including path and query; redirects must be observed first") var expectedURL: String
@@ -11,17 +11,17 @@ import FoundationModels
     @Guide(description: "Literal expected string, or true/false for checked") var expected: String
 }
 
-struct BrowserVerificationTool: Tool {
-    let name = "verify_browser"
+struct WindowDOMVerificationTool: Tool {
+    let name = "verify_window_dom"
     let description = "Read a fresh complete snapshot of an exactly bound tab and test a page URL/title, visible element name, or checkbox state. Never sends input. Requires the exact expected page URL and a unique named role for element checks. A matching URL/title does not prove saving or sending."
-    let session: BrowserSession
-    func call(arguments: BrowserVerificationArguments) async throws -> TaskVerificationReceipt {
+    let session: WindowDOMSession
+    func call(arguments: WindowDOMVerificationArguments) async throws -> TaskVerificationReceipt {
         try await session.verify(arguments)
     }
 }
 
-enum BrowserStateReader {
-    static func read(_ args: BrowserVerificationArguments, response: JSONValue, bundleID: String) throws -> TaskVerificationReceipt {
+enum WindowDOMStateReader {
+    static func read(_ args: WindowDOMVerificationArguments, response: JSONValue, bundleID: String) throws -> TaskVerificationReceipt {
         guard args.expected.count <= 2000, args.name.count <= 399, args.role.count <= 80,
               let url = URL(string: args.expectedURL), ["http", "https"].contains(url.scheme?.lowercased() ?? ""),
               url.host != nil, url.user == nil, url.password == nil, args.expectedURL.count <= 2000 else {
@@ -73,6 +73,6 @@ enum BrowserStateReader {
         }
         return TaskVerificationReceipt(bundleID: bundleID, target: target, role: args.role,
             attribute: args.attribute, expected: args.expected, actual: actual, satisfied: actual == args.expected,
-            observedAt: .now, source: "browser", context: "Tab \(args.tabID) at \(args.expectedURL)")
+            observedAt: .now, source: "window_dom", context: "Tab \(args.tabID) at \(args.expectedURL)")
     }
 }
