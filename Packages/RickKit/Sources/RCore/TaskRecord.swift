@@ -11,6 +11,8 @@ public struct AgentTaskVerification: Codable, Sendable, Equatable {
 public struct TaskRecord: Codable, Sendable, Identifiable, Equatable {
     /// Origin of the task each main-chat turn creates. Task lists for workers leave these out.
     public static let chatOrigin = "chat"
+    /// Origin of a task the chat handed off with `start_task`. It runs beside the chat and reports back to it.
+    public static let backgroundOrigin = "notch-task"
     public let id: TaskID
     public let origin: String
     /// Set on a sub-agent's task. `rootID` is the chat or task at the top of the tree, so cancelling or auditing a tree is one lookup.

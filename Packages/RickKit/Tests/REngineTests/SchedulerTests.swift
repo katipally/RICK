@@ -467,3 +467,18 @@ private func waitFor(_ json: String, _ store: WaitStore?, now: @escaping @Sendab
     #expect(!events.contains { if case .approvalRequested = $0 { true } else { false } })
     await rig.stop()
 }
+
+@Test @MainActor func theLoopSleepsUntilTheNextRoutineIsDueAndAnAddedRoutineWakesIt() async throws {
+    let time = TestTime(start), rig = try await scheduled(time)
+    rig.script(routinePrefix, say("Done."))
+    #expect(try await rig.host.routines?.nextDue() == nil)
+    await rig.engine.startScheduler()
+    try await Task.sleep(for: .milliseconds(200))
+    let due = start.addingTimeInterval(2)
+    _ = try await add(rig, daily(schedule: .once(due)))
+    #expect(try await rig.host.routines?.nextDue() == due)
+    try await Task.sleep(for: .milliseconds(300))
+    time.advance(3)
+    #expect(await waitUntil(.seconds(8)) { (try? await routineTasks(rig).first?.status) == .completed }, "an idle loop naps for up to a minute, so only the wake and the short nap after it can run this in time")
+    await rig.stop()
+}

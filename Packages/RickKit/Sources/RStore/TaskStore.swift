@@ -21,7 +21,7 @@ public struct TaskRetention: Sendable {
 
 /// Durable tasks and their event log. Every change to a task and the events it produced commit in one transaction, so a crash
 /// leaves either both or neither. `seq` comes from one counter for the whole engine, so it orders events across tasks and is the
-/// resume cursor for a stream of all of them. Writes never suspend, so live delivery order equals `seq` order and a subscriber sees
+/// resume cursor for a stream of all of them. Writes that publish and subscriptions take turns, so live delivery order equals `seq` order and a subscriber sees
 /// each event exactly once: storage replay first, then the tail, with no window between them.
 public actor TaskStore: TaskStoring {
     private struct Subscriber { let task: TaskID?; let continuation: AsyncStream<EventEnvelope>.Continuation }
@@ -30,6 +30,8 @@ public actor TaskStore: TaskStoring {
     private let retention: TaskRetention
     private var createdSincePrune = 0
     private var subscribers: [UUID: Subscriber] = [:]
+    private var turnTaken = false
+    private var turnQueue: [CheckedContinuation<Void, Never>] = []
 
     /// Events older than the newest `maxEventsPerTask` of a task are pruned as new ones arrive.
     public init(database: RickDatabase, maxEventsPerTask: Int = 1000, retention: TaskRetention = TaskRetention()) {
@@ -38,8 +40,19 @@ public actor TaskStore: TaskStoring {
         self.retention = retention
     }
 
-    public func create(_ record: TaskRecord, events: [RickEvent]) throws -> TaskRecord {
-        let (saved, sent) = try writer.write { db -> (TaskRecord, [EventEnvelope]) in
+    /// The database calls suspend, so another call could commit or subscribe between a commit and its `publish`. A call that publishes or subscribes holds the turn across both.
+    private func takeTurn() async {
+        if turnTaken { await withCheckedContinuation { turnQueue.append($0) } } else { turnTaken = true }
+    }
+
+    private func endTurn() {
+        if turnQueue.isEmpty { turnTaken = false } else { turnQueue.removeFirst().resume() }
+    }
+
+    public func create(_ record: TaskRecord, events: [RickEvent]) async throws -> TaskRecord {
+        await takeTurn()
+        defer { endTurn() }
+        let (saved, sent) = try await writer.shieldedWrite { db -> (TaskRecord, [EventEnvelope]) in
             var record = record
             record.lastSeq = 0
             let sent = try Self.commit(&record, events, db, keeping: keeping, inserting: true)
@@ -49,7 +62,7 @@ public actor TaskStore: TaskStoring {
         createdSincePrune += 1
         if createdSincePrune >= 64 {
             createdSincePrune = 0
-            do { _ = try enforceRetention() } catch { RickLog.error("Could not prune old tasks: \(error.localizedDescription)") }
+            do { _ = try await enforceRetention() } catch { RickLog.error("Could not prune old tasks: \(error.localizedDescription)") }
         }
         return saved
     }
@@ -58,8 +71,8 @@ public actor TaskStore: TaskStoring {
     /// legacy files are not imported again. Returns how many tasks went. Both limits cut a prefix of the `tasks_updated` order, so this
     /// is O(log n + keepFinished + deleted) plus the unfinished rows met on the way. The audit table is not touched.
     @discardableResult
-    public func enforceRetention(now: Date = .now) throws -> Int {
-        try writer.write { db in
+    public func enforceRetention(now: Date = .now) async throws -> Int {
+        try await writer.shieldedWrite { db in
             let finished = "status IN ('completed', 'failed', 'cancelled')"
             var cuts: [(String, StatementArguments)] = [("updated_at < ?", [now.addingTimeInterval(-retention.maxAge)])]
             if let edge = try Row.fetchOne(db, sql: "SELECT updated_at, id FROM tasks WHERE \(finished) ORDER BY updated_at DESC, id DESC LIMIT 1 OFFSET ?", arguments: [retention.keepFinished]) {
@@ -83,8 +96,8 @@ public actor TaskStore: TaskStoring {
     /// Deletes a finished task, its sub-agent tasks and their events, and remembers the ids as retention does. The audit table is not touched.
     /// Throws when any of them is still going. O(log n + k) for k tasks removed.
     @discardableResult
-    public func remove(_ id: TaskID) throws -> Int {
-        try writer.write { db in
+    public func remove(_ id: TaskID) async throws -> Int {
+        try await writer.shieldedWrite { db in
             let rows = try Row.fetchAll(db, sql: "SELECT id, status FROM tasks WHERE id = ? OR root_id = ?", arguments: [id, id])
             guard !rows.isEmpty else { throw TaskStoreError("No task \(id).") }
             if let live = rows.first(where: { !["completed", "failed", "cancelled"].contains($0["status"] as String) }) {
@@ -100,12 +113,14 @@ public actor TaskStore: TaskStoring {
         }
     }
 
-    public func knows(_ id: TaskID) throws -> Bool {
-        try writer.read { db in try Bool.fetchOne(db, sql: "SELECT EXISTS (SELECT 1 FROM tasks WHERE id = ?) OR EXISTS (SELECT 1 FROM task_tombstones WHERE id = ?)", arguments: [id, id])! }
+    public func knows(_ id: TaskID) async throws -> Bool {
+        try await writer.shieldedRead { db in try Bool.fetchOne(db, sql: "SELECT EXISTS (SELECT 1 FROM tasks WHERE id = ?) OR EXISTS (SELECT 1 FROM task_tombstones WHERE id = ?)", arguments: [id, id])! }
     }
 
-    public func update(_ id: TaskID, _ change: @Sendable (inout TaskRecord) throws -> [RickEvent]) throws -> TaskRecord? {
-        let result = try writer.write { db -> (TaskRecord, [EventEnvelope])? in
+    public func update(_ id: TaskID, _ change: @Sendable (inout TaskRecord) throws -> [RickEvent]) async throws -> TaskRecord? {
+        await takeTurn()
+        defer { endTurn() }
+        let result = try await writer.shieldedWrite { db -> (TaskRecord, [EventEnvelope])? in
             guard let row = try Row.fetchOne(db, sql: "SELECT * FROM tasks WHERE id = ?", arguments: [id]) else { return nil }
             var record = try Self.record(row)
             let events = try change(&record)
@@ -116,13 +131,13 @@ public actor TaskStore: TaskStoring {
         return saved
     }
 
-    public func task(_ id: TaskID) throws -> TaskRecord? {
-        try writer.read { db in try Row.fetchOne(db, sql: "SELECT * FROM tasks WHERE id = ?", arguments: [id]).map(Self.record) }
+    public func task(_ id: TaskID) async throws -> TaskRecord? {
+        try await writer.shieldedRead { db in try Row.fetchOne(db, sql: "SELECT * FROM tasks WHERE id = ?", arguments: [id]).map(Self.record) }
     }
 
     /// O(log n + limit) on `tasks_updated`, plus the rows of `origin` met on the way. Rows that no longer decode are skipped.
-    public func recent(limit: Int, excluding origin: String? = nil) throws -> [TaskRecord] {
-        try writer.read { db in
+    public func recent(limit: Int, excluding origin: String? = nil) async throws -> [TaskRecord] {
+        try await writer.shieldedRead { db in
             try Row.fetchAll(db, sql: "SELECT * FROM tasks \(origin == nil ? "" : "WHERE origin <> ? ")ORDER BY updated_at DESC, id DESC LIMIT ?",
                              arguments: StatementArguments(origin.map { [$0] } ?? []) + [max(limit, 0)]).compactMap { row in
                 do { return try Self.record(row) } catch { RickLog.error("Skipped unreadable task row: \(error.localizedDescription)"); return nil }
@@ -131,18 +146,20 @@ public actor TaskStore: TaskStoring {
     }
 
     /// When the newest completed or failed task not from `origin` last changed. O(log n + k) on `tasks_updated`, k the newer rows that are still working or are from `origin`.
-    public func lastFinished(excluding origin: String) throws -> Date? {
-        try writer.read { db in try Date.fetchOne(db, sql: "SELECT updated_at FROM tasks WHERE status IN ('completed', 'failed') AND origin <> ? ORDER BY updated_at DESC LIMIT 1", arguments: [origin]) }
+    public func lastFinished(excluding origin: String) async throws -> Date? {
+        try await writer.shieldedRead { db in try Date.fetchOne(db, sql: "SELECT updated_at FROM tasks WHERE status IN ('completed', 'failed') AND origin <> ? ORDER BY updated_at DESC LIMIT 1", arguments: [origin]) }
     }
 
     /// Tasks waiting to run again after a restart, oldest first. Scans the retained tasks, which retention bounds.
-    public func queued() throws -> [TaskRecord] {
-        try writer.read { db in try Row.fetchAll(db, sql: "SELECT * FROM tasks WHERE status = 'queued' ORDER BY created_at, id").compactMap { try? Self.record($0) } }
+    public func queued() async throws -> [TaskRecord] {
+        try await writer.shieldedRead { db in try Row.fetchAll(db, sql: "SELECT * FROM tasks WHERE status = 'queued' ORDER BY created_at, id").compactMap { try? Self.record($0) } }
     }
 
     /// O(k log n) for k running tasks, via the partial indexes `tasks_running` and `tasks_approving`. A running row that cannot be read is failed as interrupted.
-    public func recoverInterrupted() throws {
-        let sent = try writer.write { db -> [EventEnvelope] in
+    public func recoverInterrupted() async throws {
+        await takeTurn()
+        defer { endTurn() }
+        let sent = try await writer.shieldedWrite { db -> [EventEnvelope] in
             var sent: [EventEnvelope] = []
             for row in try Row.fetchAll(db, sql: "SELECT * FROM tasks WHERE status = 'running' UNION ALL SELECT * FROM tasks WHERE status = 'needsApproval'") {
                 guard var record = try? Self.record(row) else {
@@ -156,8 +173,10 @@ public actor TaskStore: TaskStoring {
         publish(sent)
     }
 
-    public func importRecords(_ records: [TaskRecord]) throws -> Int {
-        let (count, sent) = try writer.write { db -> (Int, [EventEnvelope]) in
+    public func importRecords(_ records: [TaskRecord]) async throws -> Int {
+        await takeTurn()
+        defer { endTurn() }
+        let (count, sent) = try await writer.shieldedWrite { db -> (Int, [EventEnvelope]) in
             var count = 0, sent: [EventEnvelope] = []
             for var record in records where try !Bool.fetchOne(db, sql: "SELECT EXISTS (SELECT 1 FROM tasks WHERE id = ?) OR EXISTS (SELECT 1 FROM task_tombstones WHERE id = ?)", arguments: [record.id, record.id])! {
                 record.lastSeq = 0
@@ -171,25 +190,27 @@ public actor TaskStore: TaskStoring {
     }
 
     /// Events of `id` with `seq > since`, oldest first, at most `limit`. O(log n + limit) on the `(task_id, seq)` key.
-    public func events(of id: TaskID, since: UInt64 = 0, limit: Int = 500) throws -> EventPage {
-        try writer.read { db in try Self.page(db, task: id, since: since, limit: limit) }
+    public func events(of id: TaskID, since: UInt64 = 0, limit: Int = 500) async throws -> EventPage {
+        try await writer.shieldedRead { db in try Self.page(db, task: id, since: since, limit: limit) }
     }
 
     /// Events of every task with `seq > since`, oldest first, at most `limit`. O(log n + limit) on `task_events_seq`.
-    public func events(since: UInt64 = 0, limit: Int = 500) throws -> EventPage {
-        try writer.read { db in try Self.page(db, task: nil, since: since, limit: limit) }
+    public func events(since: UInt64 = 0, limit: Int = 500) async throws -> EventPage {
+        try await writer.shieldedRead { db in try Self.page(db, task: nil, since: since, limit: limit) }
     }
 
     /// Replays retained events after `since` (0 for all), then delivers new ones. A consumer that falls more than
     /// 1,024 events behind is disconnected and resubscribes with its last `seq`.
-    public func subscribe(_ id: TaskID, since: UInt64 = 0) throws -> EventSubscription { try subscribe(task: id, since: since) }
+    public func subscribe(_ id: TaskID, since: UInt64 = 0) async throws -> EventSubscription { try await subscribe(task: id, since: since) }
 
     /// The same for every task, in one order. When more than the replay buffer is owed, only the newest part is replayed and
     /// `truncated` is set, so the client reloads snapshots and the tail stays contiguous.
-    public func subscribe(since: UInt64 = 0) throws -> EventSubscription { try subscribe(task: nil, since: since) }
+    public func subscribe(since: UInt64 = 0) async throws -> EventSubscription { try await subscribe(task: nil, since: since) }
 
-    private func subscribe(task: TaskID?, since: UInt64) throws -> EventSubscription {
-        let (backlog, truncated) = try writer.read { db -> ([EventEnvelope], Bool) in
+    private func subscribe(task: TaskID?, since: UInt64) async throws -> EventSubscription {
+        await takeTurn()
+        defer { endTurn() }
+        let (backlog, truncated) = try await writer.shieldedRead { db -> ([EventEnvelope], Bool) in
             let owed = try Self.page(db, task: task, since: since, limit: keeping + 1, newest: true)
             return (Array(owed.events.suffix(keeping)), owed.truncated || owed.events.count > keeping)
         }
