@@ -9,6 +9,8 @@ enum AnthropicDialect: Hashable, Sendable {
     /// MiniMax's copy: a bearer key, no API version or beta headers, and `adaptive` thinking on the M3 models, which think only when asked (M3.1-Flash and the M2 ones always think). Only M3 reads images. Source: platform.minimax.io Messages API, 2026-11-02.
     case minimax
 
+    var provider: CloudProvider { self == .minimax ? .minimax : .anthropic }
+
     func authenticate(_ http: inout URLRequest, key: String) {
         switch self {
         case .anthropic: for (name, value) in ["x-api-key": key, "anthropic-version": AnthropicModel.version] { http.setValue(value, forHTTPHeaderField: name) }
@@ -21,11 +23,11 @@ enum AnthropicDialect: Hashable, Sendable {
         switch self {
         case .anthropic:
             // Sonnet 5.5 refuses `disabled`; `between_tools` is its lowest setting. Source: platform.claude.com thinking, 2026-11-02.
-            if effort == .off { return ["type": model.contains("sonnet-5-5") ? "between_tools" : "disabled"] }
+            if effort == .off { return ["type": ModelCatalog.traits(.anthropic, model).cannotDisableThinking ? "between_tools" : "disabled"] }
             var thinking: [String: Any] = ["type": "adaptive", "display": "summarized"]
             if dropMismatched { thinking["block_binding"] = ["prefix_mismatch_behavior": "drop_block"] }
             return thinking
-        case .minimax: return model.hasPrefix("MiniMax-M3") ? ["type": effort == .off ? "disabled" : "adaptive"] : nil
+        case .minimax: return ModelCatalog.traits(.minimax, model).efforts.isEmpty ? nil : ["type": effort == .off ? "disabled" : "adaptive"]
         }
     }
 }
@@ -40,7 +42,7 @@ struct AnthropicModel: LanguageModel {
     /// The API root; requests go to `v1/messages` under it.
     var baseURL = URL(string: "https://api.anthropic.com")!
     var dialect = AnthropicDialect.anthropic
-    var capabilities: LanguageModelCapabilities { LanguageModelCapabilities(dialect == .minimax && !modelID.hasPrefix("MiniMax-M3") ? [.toolCalling, .reasoning] : [.toolCalling, .reasoning, .vision]) }
+    var capabilities: LanguageModelCapabilities { LanguageModelCapabilities(ModelCatalog.traits(dialect.provider, modelID).images == true ? [.toolCalling, .reasoning, .vision] : [.toolCalling, .reasoning]) }
     var binding = ThinkingBinding()
     var effort = Effort.default
     var executorConfiguration: Executor.Configuration { .init(transport: transport, modelID: modelID, baseURL: baseURL, dialect: dialect, clock: TurnClockRef(), binding: binding, effort: effort) }
@@ -172,7 +174,7 @@ struct AnthropicModel: LanguageModel {
             }
             var body: [String: Any] = [
                 "model": model, "stream": true,
-                "max_tokens": request.generationOptions.maximumResponseTokens ?? 16_000,
+                "max_tokens": request.generationOptions.maximumResponseTokens ?? ModelRouter.cloudReplyTokens,
                 "messages": messages.map { ["role": $0.role, "content": $0.content] },
             ]
             body["thinking"] = dialect.thinking(model: model, dropMismatched: dropMismatched, effort: effort)

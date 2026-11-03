@@ -84,6 +84,7 @@ final class Reachability: Sendable {
 public struct ModelRouter: Sendable {
     /// A working budget below every provider's window, so a long task is compacted before it turns slow and costly. Not a provider limit.
     public static let cloudContextTokens = 200_000
+    /// The reply length asked of a cloud model when the request names none.
     public static let cloudReplyTokens = 16_000
     public static let cloudModelStall = Duration.seconds(300)
 
@@ -212,11 +213,8 @@ public struct ModelRouter: Sendable {
 
     /// Whether the chosen model of a provider reads images. A server that does not say is taken not to, so a picture is not sent to a model that would refuse it.
     public func seesImages(_ provider: CloudProvider) -> Bool {
-        switch provider {
-        case .anthropic, .google, .openai: true
-        case .minimax: modelID(provider).hasPrefix("MiniMax-M3")
-        case .openrouter, .custom: baseURL(provider).flatMap { catalog.remembered(provider, $0) }?.first { $0.id == modelID(provider) }?.acceptsImages == true
-        }
+        ModelCatalog.traits(provider, modelID(provider)).images
+            ?? (baseURL(provider).flatMap { catalog.remembered(provider, $0) }?.first { $0.id == modelID(provider) }?.acceptsImages == true)
     }
 
     /// The level Settings holds for a provider, or `default` when none is set or the chosen model has no such level.

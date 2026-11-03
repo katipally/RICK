@@ -186,14 +186,14 @@ struct OpenAIChatModel: LanguageModel {
             if messages.first?["role"] as? String != "user" { messages.insert(["role": "user", "content": "(The conversation so far was shortened.)"], at: 0) }
             if !system.isEmpty { messages.insert(["role": "system", "content": system.joined(separator: "\n\n")], at: 0) }
             var body: [String: Any] = ["model": model, "stream": true, "messages": messages]
-            body[quirks.usesMaxCompletionTokens ? "max_completion_tokens" : "max_tokens"] = request.generationOptions.maximumResponseTokens ?? 16_000
+            body[quirks.usesMaxCompletionTokens ? "max_completion_tokens" : "max_tokens"] = request.generationOptions.maximumResponseTokens ?? ModelRouter.cloudReplyTokens
             if quirks.sendsStreamUsage { body["stream_options"] = ["include_usage": true] }
             if effort != .default, !quirks.refusedEfforts.contains(effort) {
                 if quirks.effortObject { body["reasoning"] = effort == .off ? ["enabled": false] : ["effort": effort.rawValue] }
                 else { body["reasoning_effort"] = effort.chatValue(model: model) }
             }
             if !request.enabledToolDefinitions.isEmpty {
-                if quirks.usesMaxCompletionTokens && model.lowercased().hasPrefix("gpt-6") { body["reasoning_effort"] = "none" }
+                if quirks.usesMaxCompletionTokens, let forced = ModelCatalog.traits(.openai, model).toolsEffort { body["reasoning_effort"] = forced }
                 body["tools"] = request.enabledToolDefinitions.map { ["type": "function", "function": ["name": $0.name, "description": $0.description, "parameters": Wire.schema($0)]] }
             }
             return body

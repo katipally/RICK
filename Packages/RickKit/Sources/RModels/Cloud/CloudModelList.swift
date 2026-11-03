@@ -81,15 +81,15 @@ public final class CloudModelList: Sendable {
     }
 
     private static let contextFields = ["context_length", "max_model_len", "context_window", "max_context_length", "max_input_tokens"]
-    /// Models Chat Completions cannot serve: the `-pro` ones outright, and GPT-6.1 and GPT-6 Astra when tools are sent (developers.openai.com model pages, read 2026-11-02).
+    /// Models Chat Completions cannot serve: the `-pro` ones outright, and those the catalog marks when tools are sent.
     static func responsesOnly(_ id: String, tools: Bool = true) -> Bool {
         let id = id.lowercased()
-        return id.hasSuffix("-pro") || id.contains("-pro-") || tools && (id.hasPrefix("gpt-6.1") || id.hasPrefix("gpt-6-astra"))
+        return id.hasSuffix("-pro") || id.contains("-pro-") || tools && ModelCatalog.traits(.openai, id).responsesOnlyWithTools
     }
 
     /// OpenAI's list also holds embeddings, speech, images and models that only the Responses API serves; these are the names that are not for chat.
     private static func isOpenAIChat(_ id: String) -> Bool {
-        (id.hasPrefix("gpt-") || id.hasPrefix("chatgpt-") || id.contains(/^o\d/)) && !responsesOnly(id) && !["embedding", "whisper", "tts", "dall-e", "moderation", "image", "audio", "realtime", "transcribe", "sora", "codex", "search-preview"].contains { id.contains($0) }
+        (id.hasPrefix("gpt-") || id.hasPrefix("chatgpt-") || ModelCatalog.isOSeries(id)) && !responsesOnly(id) && !["embedding", "whisper", "tts", "dall-e", "moderation", "image", "audio", "realtime", "transcribe", "sora", "codex", "search-preview"].contains { id.contains($0) }
     }
 
     private static func entries(_ provider: CloudProvider, _ page: [String: Any]) -> [ListedModel] {

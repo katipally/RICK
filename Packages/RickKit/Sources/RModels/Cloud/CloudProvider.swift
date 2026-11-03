@@ -77,22 +77,11 @@ public enum CloudProvider: String, CaseIterable, Sendable, Identifiable {
     public func host(entered text: String?) -> String { baseURL(entered: text)?.host() ?? defaultBaseURL?.host() ?? "the server address you enter" }
     public var host: String { host(entered: nil) }
 
-    /// Only a fallback for when the provider's own list cannot be read. Newest and most capable first; the first is the default.
-    /// OpenAI's GPT-6 models take tool calls only on the Responses API, so the Chat Completions default is the GPT-5.6 line. Source: developers.openai.com model pages, 2026-11-02.
-    public var models: [String] {
-        switch self {
-        case .anthropic: ["claude-fable-5-1", "claude-opus-5-5", "claude-sonnet-5-5", "claude-haiku-5-5"]
-        case .google: ["gemini-4-argon", "gemini-3.8-flash", "gemini-3.5-flash-lite"]
-        case .openai: ["gpt-5.6-sol", "gpt-5.6-terra", "gpt-5.6-luna"]
-        case .minimax: ["MiniMax-M3", "MiniMax-M3.1-Flash", "MiniMax-M2.7"]
-        case .openrouter: ["anthropic/claude-sonnet-5.5", "openai/gpt-6.1-sol", "google/gemini-3.8-flash", "deepseek/deepseek-v4-pro"]
-        case .custom: []
-        }
-    }
+    public var models: [String] { ModelCatalog.builtIn[self] ?? [] }
     /// Empty for `custom`, which has no model until the person picks one from their server.
     public var defaultModel: String { models.first ?? "" }
-    /// The window assumed until a listing says otherwise. A server the person runs is usually small (Ollama starts at 4k to 32k by memory, per docs.ollama.com); the compactor handles the rest.
-    var defaultContextTokens: Int { self == .custom ? 8_192 : ModelRouter.cloudContextTokens }
+    /// The window assumed until a listing says otherwise.
+    var defaultContextTokens: Int { self == .custom ? ModelCatalog.customContextTokens : ModelRouter.cloudContextTokens }
     /// What the person agrees to before the first request, named for what it sends and to whom.
     public func disclosure(entered text: String?) -> String {
         let address = host(entered: text), owner = self == .custom ? "That server" : company

@@ -94,7 +94,7 @@ struct GoogleModel: LanguageModel {
                 }
             }
             if contents.first?.role == "model" { contents.insert(("user", [["text": "(The conversation so far was shortened.)"]]), at: 0) }
-            var config: [String: Any] = ["maxOutputTokens": request.generationOptions.maximumResponseTokens ?? 16_000]
+            var config: [String: Any] = ["maxOutputTokens": request.generationOptions.maximumResponseTokens ?? ModelRouter.cloudReplyTokens]
             config["thinkingConfig"] = effort.geminiThinking(model: model)
             var body: [String: Any] = [
                 "contents": contents.map { ["role": $0.role, "parts": $0.parts] },
