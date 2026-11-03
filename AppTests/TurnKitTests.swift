@@ -3,11 +3,21 @@ import CryptoKit
 import Foundation
 import FoundationModels
 import RChat
+import REngine
 import RHome
 import RModels
 import RStore
 import RTools
 import XCTest
+
+private struct NoTasks: TaskDelegating {
+    var running: Set<TaskID> { [] }
+    func start(brief: String, userWords: String, history: [NeutralMessage], from: TaskID?) async throws -> BackgroundSummary { BackgroundSummary(id: "t", title: "", status: .running) }
+    func list() async -> [BackgroundSummary] { [] }
+    func summary(_ id: TaskID) async -> BackgroundSummary? { nil }
+    func steer(_ id: TaskID, _ text: String) async throws {}
+    func stop(_ id: TaskID) async throws {}
+}
 
 @MainActor
 final class TurnKitTests: XCTestCase {
@@ -70,16 +80,69 @@ final class TurnKitTests: XCTestCase {
         XCTAssertFalse(present)
     }
 
-    func testTheCommandLineAndTheNotchGetTheSameToolsForTheSameWindow() async throws {
+    func testTheCommandLineAndTheNotchGetTheSameToolsAndPromptForTheSameInput() async throws {
         let (core, root) = try makeCore()
         defer { try? FileManager.default.removeItem(at: root) }
+        core.delegate = NoTasks()
         let local = DeferredBackend(contextSize: 16_384) { LocalBackend.apple }
-        func names(_ source: TurnSource) async -> [String] {
-            await core.turnKit(source: source, local: local, localSeesImages: false, model: ModelArgument("local"), messages: [.user("hi")], turnContext: "", userWords: "hi", taskID: nil, stop: {}).tools.map(\.name).sorted()
+        func kit(_ source: TurnSource, _ words: String = "hi", taskID: TaskID? = nil, intentWords: String? = nil) async -> TurnKit {
+            await core.turnKit(source: source, local: local, localSeesImages: false, model: ModelArgument("local"), messages: [.user(words)], turnContext: "Now: noon.", userWords: words, intentWords: intentWords, taskID: taskID, stop: {})
         }
-        let cli = await names(.cli), chat = await names(.notch)
-        XCTAssertEqual(cli, chat)
-        XCTAssertTrue(cli.contains("find_tools"))
+        for words in ["hi", "what is on my calendar tomorrow", "click the save button"] {
+            let notch = await kit(.notch, words), voice = await kit(.voice, words), cli = await kit(.cli, words)
+            XCTAssertEqual(cli.tools.map(\.name), notch.tools.map(\.name), words)
+            XCTAssertEqual(voice.tools.map(\.name), notch.tools.map(\.name), words)
+            XCTAssertEqual(cli.request.system, notch.request.system, words)
+            XCTAssertEqual(cli.request.turnContext, notch.request.turnContext, words)
+            XCTAssertEqual(cli.request.toolsAllowed, notch.request.toolsAllowed, words)
+            XCTAssertTrue(cli.tools.map(\.name).contains("start_task"), "the command line can hand work off like the Notch")
+        }
+    }
+
+    func testOnlyTheDifferencesASourceRequiresChangeTheTools() async throws {
+        let (core, root) = try makeCore()
+        defer { try? FileManager.default.removeItem(at: root) }
+        core.delegate = NoTasks()
+        let local = DeferredBackend(contextSize: 200_000) { LocalBackend.apple }
+        func names(_ source: TurnSource) async -> Set<String> {
+            Set(await core.turnKit(source: source, local: local, localSeesImages: false, model: ModelArgument("local"), messages: [.user("hi")], turnContext: "", userWords: "hi", taskID: "t_1", stop: {}).tools.map(\.name))
+        }
+        let notch = await names(.notch), task = await names(.task), routine = await names(.routine)
+        XCTAssertEqual(task, notch.subtracting(["start_task", "tasks"]).union(["ask_user"]), "a background task asks the person but cannot start more tasks")
+        XCTAssertEqual(routine, notch.subtracting(["start_task", "tasks"]), "a routine has no one to ask and no one to report to")
+    }
+
+    func testARoutinesStoredPromptPicksItsIntentEvenThoughItIsNotTheUsersWords() async throws {
+        let (core, root) = try makeCore()
+        defer { try? FileManager.default.removeItem(at: root) }
+        let local = DeferredBackend(contextSize: 8_192) { LocalBackend.apple }
+        func kit(intentWords: String?) async -> TurnKit {
+            await core.turnKit(source: .routine, local: local, localSeesImages: false, model: ModelArgument("local"), messages: [.user("Run the routine.")], turnContext: "", userWords: "", intentWords: intentWords, taskID: "t_r", stop: {})
+        }
+        let bare = await kit(intentWords: nil), described = await kit(intentWords: "click the save button in Notes")
+        XCTAssertNil(bare.request.budget)
+        XCTAssertEqual(described.request.budget, .desktop, "the routine's own words make it desktop work, so it gets the desktop budget and guidance")
+        XCTAssertTrue(described.request.turnContext.contains(String(DesktopWorkflows.guidance.prefix(80))))
+        XCTAssertFalse(bare.request.turnContext.contains(String(DesktopWorkflows.guidance.prefix(80))))
+    }
+
+    func testACommandLineChatIsAConversationTheNotchListsAndContinues() async throws {
+        let (core, root) = try makeCore()
+        defer { try? FileManager.default.removeItem(at: root) }
+        let sessions = SessionManager(database: core.database)
+        let chat = ChatStore(core: core, sessions: sessions)
+        let terminal = TurnRunner(store: core.taskStore, waits: nil, sessions: sessions) { _ in throw ChatError.unavailable("no model in this test") }
+        let opened = try await terminal.open(.new, content: [.text("what is in Downloads")], source: .cli)
+        let result = await terminal.run(TurnJob(taskID: nil, source: .cli, prompt: "what is in Downloads", userWords: "what is in Downloads"), in: opened.segmentID, recorder: nil) { _ in }
+        XCTAssertNotNil(result.failure)
+        let listed = try await sessions.segments().items
+        XCTAssertEqual(listed.map(\.id), [opened.segmentID])
+        XCTAssertEqual(listed.first?.source, "cli")
+        XCTAssertEqual(listed.first?.messageCount, 2, "the message and its reply, stored where the Notch's own chats are")
+        chat.continueConversation(segmentID: opened.segmentID)
+        await chat.finishPendingResponse()
+        XCTAssertEqual(chat.activeSegmentID, opened.segmentID)
+        XCTAssertEqual(chat.messages.first?.text, "what is in Downloads")
     }
 
     func testTheExternalToolListIsTheTurnsOwnWithoutWhatNeedsAScreenAChatOrAModel() async throws {
