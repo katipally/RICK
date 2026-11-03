@@ -1,4 +1,5 @@
 import Foundation
+import Synchronization
 import Testing
 @testable import RChat
 @testable import RTools
@@ -141,6 +142,49 @@ struct FilesTests {
         #expect(try await h.filesTool.call(arguments: .init(action: .read, path: "~/big.txt")).contains("bytes 0-"))
     }
 
+    @Test func readGivesTheTextOfPDFsAndWordFilesAndPagesIt() async throws {
+        let h = Harness()
+        defer { h.cleanUp() }
+        let s = try Scratch(); defer { s.clean() }
+        let pdf = try s.pdf("deck.pdf", pages: ["Alpha page about turbines", "Beta page about glaciers"])
+        let docx = try s.zip("memo.docx", ["word/document.xml": #"<w:document xmlns:w="w"><w:body><w:p><w:r><w:t>Quarterly memo body</w:t></w:r></w:p></w:body></w:document>"#])
+        for file in [pdf, docx] { try FileManager.default.copyItem(at: file, to: h.home.appending(path: file.lastPathComponent)) }
+        let report = try await h.filesTool.call(arguments: .init(action: .read, path: "~/deck.pdf"))
+        #expect(report.contains("text bytes 0-") && report.contains("turbines") && report.contains("glaciers") && !report.contains("more available"))
+        #expect(try await h.filesTool.call(arguments: .init(action: .read, path: "~/memo.docx")).contains("Quarterly memo body"))
+        let tail = try await h.filesTool.call(arguments: .init(action: .read, path: "~/memo.docx", offset: 10))
+        #expect(tail.contains("memo body") && !tail.contains("Quarterly") && tail.contains("bytes 10-"))
+    }
+
+    @Test func aLongDocumentPagesLikeAnyOtherFileAndABrokenOneSaysWhy() async throws {
+        let h = Harness()
+        defer { h.cleanUp() }
+        let paragraph = #"<w:p><w:r><w:t>héllo wörld 😀 and more words to fill the page</w:t></w:r></w:p>"#
+        let s = try Scratch(); defer { s.clean() }
+        let docx = try s.zip("long.docx", ["word/document.xml": #"<w:document xmlns:w="w"><w:body>"# + String(repeating: paragraph, count: 600) + "</w:body></w:document>"])
+        try FileManager.default.copyItem(at: docx, to: h.home.appending(path: "long.docx"))
+        var offset = 0, pages = 0
+        while true {
+            let page = try await h.filesTool.call(arguments: .init(action: .read, path: "~/long.docx", offset: offset))
+            pages += 1
+            guard let hint = page.components(separatedBy: "offset=").dropFirst().last else { break }
+            offset = Int(hint.dropLast())!
+        }
+        #expect(pages > 1)
+        _ = try make(h, "broken.docx", "not a zip")
+        #expect(try await h.filesTool.call(arguments: .init(action: .read, path: "~/broken.docx")).contains("Can’t read the text of this document"))
+    }
+
+    @Test func documentsInCredentialFoldersAreStillNotRead() async throws {
+        let h = Harness()
+        defer { h.cleanUp() }
+        let s = try Scratch(); defer { s.clean() }
+        let pdf = try s.pdf("keys.pdf", pages: ["secret"])
+        try FileManager.default.createDirectory(at: h.home.appending(path: ".ssh"), withIntermediateDirectories: true)
+        try FileManager.default.copyItem(at: pdf, to: h.home.appending(path: ".ssh/keys.pdf"))
+        #expect(try await h.filesTool.call(arguments: .init(action: .read, path: "~/.ssh/keys.pdf")).contains("credential"))
+    }
+
     @Test func readWindowShrinksWithTheModelsContext() async throws {
         let h = Harness()
         defer { h.cleanUp() }
@@ -234,78 +278,77 @@ struct FilesTests {
         #expect(h.workspace.revealed == [file] && h.presenter.asked.isEmpty)
     }
 
-    @Test func searchBuildsANameQueryFiltersNoiseAndSortsNewestFirst() async throws {
+    /// A files tool whose Spotlight answers `name` to a name predicate and `content` to a text predicate, and records every query.
+    private func tool(_ h: Harness, inside: Bool = true, answering: Bool = true, name: [SpotlightSearch.Item] = [], content: [SpotlightSearch.Item] = []) -> (FilesTool, QueryLog) {
+        let log = QueryLog()
+        var tool = FilesTool(gate: h.gate, paths: h.paths, process: h.process, workspace: h.workspace)
+        tool.searchInside = { inside }
+        tool.spotlightAnswering = { answering }
+        tool.spotlight = { predicate, scopes, cap, _ in
+            log.record(predicate, scopes, cap)
+            return predicate.hasPrefix("kMDItemFSName") ? name : content
+        }
+        return (tool, log)
+    }
+
+    @Test func searchBuildsANameQueryFiltersNoiseAndRanksHits() async throws {
         let h = Harness()
         defer { h.cleanUp() }
         let old = try make(h, "Documents/Resume 2019.pdf"), fresh = try make(h, "Desktop/resume-final.pdf")
-        let noise = try make(h, "Library/Caches/resume.pdf"), hidden = try make(h, ".config/resume.pdf")
-        try FileManager.default.setAttributes([.modificationDate: Date(timeIntervalSinceNow: -86_400 * 400)], ofItemAtPath: old.path)
-        let listed = [old, noise, fresh, hidden].map(\.path).joined(separator: "\n")
-        h.process.reply { _ in ProcessResult(output: listed) }
-        let result = try await h.filesTool.call(arguments: .init(action: .search, query: "resume pdf"))
-        #expect(result == "\(fresh.path)\n\(old.path)")
-        let spec = try #require(h.process.specs.first)
-        #expect(spec.executable == "/usr/bin/mdfind" && spec.arguments == [#"kMDItemFSName == "*resume*"cd && kMDItemFSName == "*pdf*"cd"#])
-        #expect(h.presenter.asked.isEmpty)
+        let noise = try make(h, "Library/Caches/resume.pdf"), hidden = try make(h, ".config/resume.pdf"), modules = try make(h, "app/node_modules/x/resume.pdf")
+        let text = try make(h, "Notes/ideas.txt")
+        func item(_ url: URL, age: Double = 0) -> SpotlightSearch.Item { .init(path: url.path, name: url.lastPathComponent, modified: Date(timeIntervalSinceNow: -86_400 * age)) }
+        let (tool, log) = tool(h, name: [item(old, age: 400), item(noise), item(fresh), item(hidden), item(modules)], content: [item(text)])
+        let result = try await tool.call(arguments: .init(action: .search, query: "resume pdf"))
+        #expect(result == [fresh, old, text].map(\.path).joined(separator: "\n"), "names first, then files that only say the words; noise dropped")
+        #expect(log.queries.contains { $0.predicate == #"kMDItemFSName == "*resume*"cd && kMDItemFSName == "*pdf*"cd"# && $0.scopes.contains(h.home.path + "/Documents") })
+        #expect(log.queries.contains { $0.predicate == #"kMDItemTextContent == "resume*"cdw && kMDItemTextContent == "pdf*"cdw"# })
+        #expect(h.presenter.asked.isEmpty && h.process.specs.isEmpty, "no mdfind process")
     }
 
-    @Test func searchUsesAReadyIndexForNamesAndAsksSpotlightOnlyForContent() async throws {
-        let h = Harness()
-        defer { h.cleanUp() }
-        _ = try make(h, "Documents/Resume 2019.pdf")
-        _ = try make(h, "Library/Caches/resume.pdf")
-        let root = FileIndex.canonical(h.home.path)
-        let dbFolder = FileManager.default.temporaryDirectory.appending(path: "files-index-\(UUID().uuidString)")
-        defer { try? FileManager.default.removeItem(at: dbFolder) }
-        let index = try FileIndex(database: dbFolder.appending(path: "i.sqlite"), rules: FileIndexRules(home: root, secretFolders: FilePaths.secretFolders), gate: .open, roots: { [root] })
-        let tool = FilesTool(gate: h.gate, paths: h.paths, process: h.process, workspace: h.workspace, index: index)
-        h.process.reply { _ in ProcessResult(output: "") }
-        _ = try await tool.call(arguments: .init(action: .search, query: "resume"))
-        #expect(h.process.specs.first?.arguments == [#"kMDItemFSName == "*resume*"cd"#], "not ready: Spotlight answers")
-        await index.crawl(root)
-        let before = h.process.specs.count
-        let found = try await tool.call(arguments: .init(action: .search, query: "resume pdf"))
-        #expect(found == root + "/Documents/Resume 2019.pdf" && h.process.specs.count == before)
-        #expect(try await tool.call(arguments: .init(action: .search, query: "zzqx")) == "No files found.")
-        #expect(h.process.specs.dropFirst(before).map(\.arguments) == [["zzqx"]], "only the content search runs")
-    }
-
-    @Test func theSystemsIndexReachesTheFilesTool() async throws {
-        let h = Harness()
-        defer { h.cleanUp() }
-        _ = try make(h, "Documents/Resume 2019.pdf")
-        let root = FileIndex.canonical(h.home.path)
-        let dbFolder = FileManager.default.temporaryDirectory.appending(path: "files-index-\(UUID().uuidString)")
-        defer { try? FileManager.default.removeItem(at: dbFolder) }
-        var system = h.system
-        system.fileIndex = try FileIndex(database: dbFolder.appending(path: "i.sqlite"), rules: FileIndexRules(home: root, secretFolders: FilePaths.secretFolders), gate: .open, roots: { [root] })
-        await system.fileIndex?.crawl(root)
-        let files = try #require(RickTools.make(system, approver: h.approver, trace: h.trace).first { $0.name == "files" } as? FilesTool)
-        let before = h.process.specs.count
-        #expect(try await files.call(arguments: .init(action: .search, query: "resume")) == root + "/Documents/Resume 2019.pdf")
-        #expect(h.process.specs.count == before, "the index answered without Spotlight")
-        #expect(ToolSystem().fileIndex == nil)
-    }
-
-    @Test func searchFallsBackToContentAndStripsQueryOperators() async throws {
+    @Test func searchUnderAFolderIsScopedToItAndRefusesCredentialFolders() async throws {
         let h = Harness()
         defer { h.cleanUp() }
         let hit = try make(h, "Notes/ideas.txt")
-        h.process.reply { spec in spec.arguments.last?.hasPrefix("kMDItemFSName") == true ? ProcessResult() : ProcessResult(output: hit.path) }
-        let result = try await h.filesTool.call(arguments: .init(action: .search, path: "~/Notes", query: #"ide"a* \"#))
-        #expect(result == hit.path)
-        #expect(h.process.specs.count == 2)
-        #expect(h.process.specs[0].arguments == ["-onlyin", h.home.path + "/Notes", #"kMDItemFSName == "*idea*"cd"#])
-        #expect(h.process.specs[1].arguments == ["-onlyin", h.home.path + "/Notes", "idea"])
+        let (tool, log) = tool(h, name: [.init(path: hit.path, name: "ideas.txt")])
+        #expect(try await tool.call(arguments: .init(action: .search, path: "~/Notes", query: "idea")) == hit.path)
+        #expect(log.queries.allSatisfy { $0.scopes == [h.home.path + "/Notes"] })
+        #expect(try await tool.call(arguments: .init(action: .search, path: "~/.ssh", query: "idea")).contains("credential"))
     }
 
-    @Test func searchReportsEmptyBadQueryAndSpotlightFailure() async throws {
+    @Test func searchInsideAFolderNamedBuildStillFindsItsFiles() async throws {
         let h = Harness()
         defer { h.cleanUp() }
-        #expect(try await h.filesTool.call(arguments: .init(action: .search, query: "nothing here")) == "No files found.")
+        let hit = try make(h, "build/app/notes.txt"), junk = try make(h, "build/app/node_modules/notes.txt")
+        let (tool, _) = tool(h, name: [hit, junk].map { .init(path: $0.path, name: "notes.txt") })
+        #expect(try await tool.call(arguments: .init(action: .search, path: "~/build/app", query: "notes")) == hit.path)
+    }
+
+    @Test func searchSkipsWordsInsideFilesWhenThatSettingIsOff() async throws {
+        let h = Harness()
+        defer { h.cleanUp() }
+        let (tool, log) = tool(h, inside: false)
+        _ = try await tool.call(arguments: .init(action: .search, query: "budget"))
+        #expect(log.queries.map(\.predicate) == [#"kMDItemFSName == "*budget*"cd"#])
+    }
+
+    @Test func searchReportsEmptyAndBadQuery() async throws {
+        let h = Harness()
+        defer { h.cleanUp() }
+        #expect(try await tool(h).0.call(arguments: .init(action: .search, query: "nothing here")) == "No files found.")
+        #expect(try await tool(h, answering: false).0.call(arguments: .init(action: .search, query: "nothing here")).contains("Spotlight is not answering"))
         #expect(try await h.filesTool.call(arguments: .init(action: .search, query: "  ")).contains("query"))
-        h.process.reply { _ in ProcessResult(status: 1) }
-        #expect(try await h.filesTool.call(arguments: .init(action: .search, query: "x")).contains("Spotlight"))
+        #expect(try await h.filesTool.call(arguments: .init(action: .search, query: "*")).contains("query"))
+    }
+
+    @Test func searchPagesFifteenAtATime() async throws {
+        let h = Harness()
+        defer { h.cleanUp() }
+        let files = try (1...20).map { try make(h, "Docs/note-\(String(format: "%02d", $0)).txt") }
+        let (tool, _) = tool(h, name: files.map { .init(path: $0.path, name: $0.lastPathComponent) })
+        let first = try await tool.call(arguments: .init(action: .search, query: "note"))
+        #expect(first.split(separator: "\n").filter { $0.hasPrefix(h.home.path) }.count == 15)
+        #expect(first.contains("offset=15"))
     }
 
     @Test func newFilesUnderASymlinkedFolderAreJudgedByWhereTheyLand() async throws {
@@ -357,12 +400,18 @@ struct FilesTests {
         #expect(try await h.filesTool.call(arguments: .init(action: .read, path: "~/pipe")).contains("Not a regular file"))
     }
 
-    @Test func searchWordsCannotBecomeSpotlightOptions() async throws {
+    @Test func searchWordsCannotBreakOutOfTheSpotlightQuery() async throws {
         let h = Harness()
         defer { h.cleanUp() }
-        h.process.reply { _ in ProcessResult() }
-        _ = try await h.filesTool.call(arguments: .init(action: .search, query: "-onlyin /Users -attr kMDItemTextContent --live"))
-        let second = try #require(h.process.specs.last)
-        #expect(second.arguments == ["onlyin", "/Users", "attr", "kMDItemTextContent", "live"])
+        let (tool, log) = tool(h)
+        _ = try await tool.call(arguments: .init(action: .search, query: #"-onlyin "x" || kMDItemFSName == "*"#))
+        #expect(log.queries.map(\.predicate).contains(#"kMDItemFSName == "*-onlyin*"cd && kMDItemFSName == "*\"x\"*"cd && kMDItemFSName == "*||*"cd && kMDItemFSName == "*kMDItemFSName*"cd && kMDItemFSName == "*==*"cd && kMDItemFSName == "*\"*"cd"#))
     }
+}
+
+final class QueryLog: Sendable {
+    struct Query: Sendable { let predicate: String; let scopes: [String]; let cap: Int }
+    private let storage = Mutex<[Query]>([])
+    var queries: [Query] { storage.withLock { $0 } }
+    func record(_ predicate: String, _ scopes: [String], _ cap: Int) { storage.withLock { $0.append(Query(predicate: predicate, scopes: scopes, cap: cap)) } }
 }

@@ -108,8 +108,14 @@ public struct FilesTool: Tool {
     let paths: FilePaths
     let process: any ProcessRunning
     let workspace: any Workspacing
-    /// Answers name searches once it has crawled; until then, and for words inside documents, Spotlight does.
-    var index: FileIndex?
+    /// Runs Spotlight queries; tests swap in a canned one.
+    var spotlight: SpotlightSearch.Source = SpotlightSearch.live
+    /// Whether Spotlight answers at all; tests swap in a canned one.
+    var spotlightAnswering: @Sendable () async -> Bool = SpotlightSearch.isAnswering
+    /// Whether words inside files are searched too.
+    var searchInside: @Sendable () async -> Bool = { true }
+    /// The words of a PDF, Office or rich text file; tests swap in the in-process reader, since the helper is only in the app.
+    var extract: @Sendable (URL) async throws -> ExtractedText = { try await ContentExtractor.extract($0, limit: ContentExtractor.documentLimit) }
     static let writeLimit = 200_000
 
     public func call(arguments a: FilesArguments) async throws -> String {
@@ -117,7 +123,7 @@ public struct FilesTool: Tool {
             switch a.action {
             case .search: return try await search(a)
             case .list: return try list(try paths.resolve(a.path), a.offset)
-            case .read: return try read(try paths.resolve(a.path), a.offset)
+            case .read: return try await read(try paths.resolve(a.path), a.offset)
             case .write:
                 let url = try paths.resolve(a.path)
                 try paths.checkChangeable(url)
@@ -208,12 +214,13 @@ public struct FilesTool: Tool {
         return url.path + "\n" + Page.lines(lines, offset: offset, empty: "(empty folder)", limit: gate.window(after: url.path))
     }
 
-    private func read(_ url: URL, _ offset: Int?) throws -> String {
+    private func read(_ url: URL, _ offset: Int?) async throws -> String {
         try paths.checkReadable(url)
         var isFolder: ObjCBool = false
         guard FileManager.default.fileExists(atPath: url.path, isDirectory: &isFolder) else { throw ChatError.invalidRequest("Not found: \(url.path)") }
         guard !isFolder.boolValue else { throw ChatError.invalidRequest("This is a folder. Use list.") }
         guard (try? url.resourceValues(forKeys: [.isRegularFileKey]))?.isRegularFile == true else { throw ChatError.invalidRequest("Not a regular file.") }
+        if let kind = ContentExtractor.kind(of: url.lastPathComponent), [.pdf, .office, .rich].contains(kind) { return try await readDocument(url, offset) }
         let handle: FileHandle
         do { handle = try FileHandle(forReadingFrom: url) }
         catch { throw ChatError.invalidRequest("Can’t read this file. Allow Rick in System Settings > Privacy & Security > Files and Folders or Full Disk Access.") }
@@ -238,30 +245,33 @@ public struct FilesTool: Tool {
         return header + text + (end < total ? "\n[more available: \(total - end) bytes left. Call again with offset=\(end)]" : "")
     }
 
+    /// Pages the text of a document the way `read` pages a text file; offsets count UTF-8 bytes of that text.
+    private func readDocument(_ url: URL, _ offset: Int?) async throws -> String {
+        let document: ExtractedText
+        do { document = try await extract(url) } catch let failure as ContentExtractor.Failure {
+            switch failure {
+            case .skipped(let why), .failed(let why), .unavailable(let why): throw ChatError.invalidRequest("Can’t read the text of this document: \(why).")
+            }
+        }
+        let bytes = Array(document.text.utf8)
+        var start = min(max(offset ?? 0, 0), bytes.count)
+        start += bytes[start...].prefix(3).prefix { $0 & 0xC0 == 0x80 }.count
+        var end = min(start + gate.window(after: url.path), bytes.count)
+        while end > start, end < bytes.count, bytes[end] & 0xC0 == 0x80 { end -= 1 }
+        let tail = end < bytes.count ? "\n[more available: \(bytes.count - end) bytes left. Call again with offset=\(end)]"
+            : document.truncated ? "\n[The document has more text than could be read.]" : ""
+        return "\(url.path) text bytes \(start)-\(end) of \(bytes.count)\n" + String(decoding: bytes[start..<end], as: UTF8.self) + tail
+    }
+
     private func search(_ a: FilesArguments) async throws -> String {
-        let words = (a.query ?? "").split(whereSeparator: \.isWhitespace).map { String($0.filter { !"\"\\*".contains($0) }.drop { $0 == "-" }) }.filter { !$0.isEmpty }
-        guard !words.isEmpty else { throw ChatError.invalidRequest("Provide query.") }
+        let query = a.query ?? ""
+        guard !SpotlightSearch.terms(query).isEmpty else { throw ChatError.invalidRequest("Provide query.") }
         let scope = try a.path.nonEmpty.map { _ in try paths.resolve(a.path) }
         try scope.map(paths.checkReadable)
-        func mdfind(_ query: [String]) async throws -> [String] {
-            let result = try await process.run(ProcessSpec("/usr/bin/mdfind", (scope.map { ["-onlyin", $0.path] } ?? []) + query, timeout: .seconds(15), maxBytes: 256 * 1024))
-            guard result.status == 0 else { throw ChatError.unavailable("Spotlight search failed. Check that Spotlight indexing is on.") }
-            return result.output.split(separator: "\n").map(String.init)
-        }
-        // File names first (all words, any order); words inside documents only when no name matches.
-        let ready = index.flatMap { $0.isReady ? $0 : nil }
-        let ranked = await ready?.search(words.joined(separator: " "), under: scope?.path, limit: 400).map(\.path) ?? []
-        var found = ranked
-        if found.isEmpty, ready?.status.isCapped != false { found = try await mdfind([words.map { "kMDItemFSName == \"*\($0)*\"cd" }.joined(separator: " && ")]) }
-        if found.isEmpty { found = try await mdfind(words) }
-        let visible = found.filter { path in
-            let relative = path.hasPrefix(paths.home.path + "/") ? String(path.dropFirst(paths.home.path.count + 1)) : path
-            return !relative.hasPrefix("Library/") && !relative.split(separator: "/").contains { $0.hasPrefix(".") }
-        }
-        // Index hits stay best first. Spotlight's are newest first among the first 400 hits; at most one stat each.
-        let lines = ranked.isEmpty ? visible.prefix(400).map { ($0, ((try? FileManager.default.attributesOfItem(atPath: $0))?[.modificationDate] as? Date) ?? .distantPast) }
-            .sorted { $0.1 > $1.1 }.map(\.0) : Array(visible.prefix(400))
-        return Page.lines(lines, offset: a.offset, size: 15, empty: "No files found.", limit: gate.window)
+        let found = await SpotlightSearch(home: paths.home.path, source: spotlight).search(query, under: scope?.path, limit: 400, mode: .thorough, inside: await searchInside())
+        var empty = "No files found."
+        if found.isEmpty, !(await spotlightAnswering()) { empty += " Spotlight is not answering, so its indexing may be off in System Settings." }
+        return Page.lines(found.map(\.path), offset: a.offset, size: 15, empty: empty, limit: gate.window)
     }
 
     static func size(_ bytes: Int) -> String { ByteCountFormatter.string(fromByteCount: Int64(bytes), countStyle: .file) }
