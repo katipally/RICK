@@ -82,6 +82,20 @@ final class TurnKitTests: XCTestCase {
         XCTAssertTrue(cli.contains("find_tools"))
     }
 
+    func testTheExternalToolListIsTheTurnsOwnWithoutWhatNeedsAScreenAChatOrAModel() async throws {
+        let (core, root) = try makeCore()
+        defer { try? FileManager.default.removeItem(at: root) }
+        await core.refreshSkills()
+        let external = Set(await core.externalTools(taskID: nil, caller: "test").map(\.name))
+        let turn = Set(await kit(core, window: 200_000).tools.map(\.name))
+        XCTAssertEqual(external, turn.subtracting(TurnSource.hiddenFromExternal), "one tool kit, whatever asks")
+        XCTAssertTrue(["files", "web", "calendar", "reminders", "contacts", "shell", "clipboard", "notify", "apps", "shortcuts", "mail", "messages", "read_skill"].isSubset(of: external))
+        XCTAssertTrue(external.isDisjoint(with: ["computer", "screen_context", "desktop_worker", "window_dom", "start_task", "tasks", "ask_user", "wait_until", "render_ui", "update_ui", "find_tools", "use_tool"]))
+        for skill in core.skillCatalog { try await core.setSkillEnabled(skill.name, false) }
+        let withoutSkills = Set(await core.externalTools(taskID: nil, caller: "test").map(\.name))
+        XCTAssertFalse(withoutSkills.contains("read_skill"), "a skill that is off is not readable from outside either")
+    }
+
     func testAFallbackWindowGetsItsOwnToolsPromptAndResultBudget() async throws {
         let (core, root) = try makeCore()
         defer { try? FileManager.default.removeItem(at: root) }

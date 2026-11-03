@@ -162,6 +162,18 @@ extension RickCore {
         return TurnKit(request: request, tools: first.tools, computer: computer, trace: trace, fits: fits, context: context, memory: notes, question: asksUser, remote: subAgents.remote)
     }
 
+    /// A window large enough that no tool waits behind `find_tools`: a caller from outside has no `find_tools` to ask.
+    private static let externalWindow = 200_000
+
+    /// The tools `rick tools` lists and `rick mcp serve` publishes, with no model: the turn's own tools, built the same way, minus those that need a screen, a chat, a task or a model (`TurnSource.hiddenFromExternal`).
+    /// They ask before reads too, and a skill that is off is not readable through `read_skill`.
+    func externalTools(taskID: TaskID?, caller: String) async -> [any Tool] {
+        let local = DeferredBackend(contextSize: Self.externalWindow) { LocalBackend.apple }
+        let kit = await turnKit(source: .mcp, local: local, localSeesImages: false, windows: [Self.externalWindow], messages: [], turnContext: "", userWords: "", taskID: taskID, caller: caller, stop: {})
+        kit.computer.finish()
+        return kit.tools.filter { !TurnSource.hiddenFromExternal.contains($0.name) }
+    }
+
     private static let skillTokens = 2_000
     private static let screenNote = "When the user asks about what they are viewing, use screen_context to read the current app without changing focus or sending input. Do not assume an old screen observation is current. Read first; do not ask which app or what to look for."
 }
