@@ -7,15 +7,15 @@ struct TimelinePart: View {
 
     var body: some View {
         let items = node.items ?? []
-        VStack(alignment: .leading, spacing: CardSpace.md) {
-            if let title = node.text, !title.isEmpty { Text(title).font(CardFont.title).foregroundStyle(CardColor.textPrimary) }
+        VStack(alignment: .leading, spacing: RickSpacing.md) {
+            if let title = node.text, !title.isEmpty { Text(title).font(Font.rickRowEmphasis).foregroundStyle(Color.rickTextPrimary) }
             VStack(alignment: .leading, spacing: 0) {
                 ForEach(Array(items.enumerated()), id: \.offset) { index, item in
                     Row(item: item, last: index == items.count - 1, linked: item.status == .complete)
                 }
             }
         }
-        .cardSurface()
+        .rickCard(.tile)
     }
 
     private struct Row: View {
@@ -23,23 +23,23 @@ struct TimelinePart: View {
         private let markerSize: CGFloat = 20
 
         var body: some View {
-            HStack(alignment: .top, spacing: CardSpace.md) {
+            HStack(alignment: .top, spacing: RickSpacing.md) {
                 Marker(status: item.status).frame(width: markerSize, height: markerSize)
-                VStack(alignment: .leading, spacing: CardSpace.xs / 2) {
-                    HStack(alignment: .firstTextBaseline, spacing: CardSpace.xs) {
-                        if let symbol = item.symbol { Image(systemName: symbol).font(CardFont.row).foregroundStyle(CardColor.textSecondary) }
-                        Text(item.title).font(CardFont.title).foregroundStyle(item.status == .pending ? CardColor.textSecondary : CardColor.textPrimary)
+                VStack(alignment: .leading, spacing: RickSpacing.xxs / 2) {
+                    HStack(alignment: .firstTextBaseline, spacing: RickSpacing.xxs) {
+                        if let symbol = item.symbol { Image(systemName: symbol).font(Font.rickRow).foregroundStyle(Color.rickTextSecondary) }
+                        Text(item.title).font(Font.rickRowEmphasis).foregroundStyle(item.status == .pending ? Color.rickTextSecondary : Color.rickTextPrimary)
                     }
-                    if let detail = item.detail, !detail.isEmpty { Text(detail).font(CardFont.caption).foregroundStyle(CardColor.textSecondary) }
+                    if let detail = item.detail, !detail.isEmpty { Text(detail).font(Font.rickCaption).foregroundStyle(Color.rickTextSecondary) }
                 }
                 .frame(maxWidth: .infinity, alignment: .leading)
                 .padding(.top, 1)
-                .padding(.bottom, last ? 0 : CardSpace.lg)
+                .padding(.bottom, last ? 0 : RickSpacing.lg)
             }
             .background(alignment: .topLeading) {
                 if !last {
-                    Capsule().fill(linked ? WidgetNode.Tone.success.color.opacity(0.6) : CardColor.stroke).frame(width: 2)
-                        .padding(.top, markerSize + CardSpace.xs / 2).padding(.leading, markerSize / 2 - 1)
+                    Capsule().fill(linked ? WidgetNode.Tone.success.color.opacity(0.6) : Color.rickStroke).frame(width: 2)
+                        .padding(.top, markerSize + RickSpacing.xxs / 2).padding(.leading, markerSize / 2 - 1)
                 }
             }
             .accessibilityElement(children: .combine)
@@ -57,8 +57,8 @@ struct TimelinePart: View {
             case .current:
                 Circle().fill(WidgetNode.Tone.accent.color.opacity(0.25))
                     .overlay { Circle().fill(WidgetNode.Tone.accent.color).padding(5) }
-            case .pending: Circle().strokeBorder(CardColor.textTertiary, lineWidth: 1.5).padding(2)
-            case nil: Circle().fill(CardColor.textTertiary).padding(6)
+            case .pending: Circle().strokeBorder(Color.rickTextTertiary, lineWidth: 1.5).padding(2)
+            case nil: Circle().fill(Color.rickTextTertiary).padding(6)
             }
         }
 

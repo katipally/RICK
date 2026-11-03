@@ -11,12 +11,12 @@ struct SourcesPart: View {
 
     var body: some View {
         if items.count == 1, let item = items.first {
-            VStack(alignment: .leading, spacing: CardSpace.xs) {
+            VStack(alignment: .leading, spacing: RickSpacing.xxs) {
                 heading
                 LinkCard(item: item)
             }
         } else {
-            VStack(alignment: .leading, spacing: CardSpace.sm) {
+            VStack(alignment: .leading, spacing: RickSpacing.sm) {
                 heading
                 let shown = showAll ? items.count : min(items.count, Self.collapsedCount)
                 VStack(alignment: .leading, spacing: 0) {
@@ -24,16 +24,16 @@ struct SourcesPart: View {
                 }
                 if items.count > Self.collapsedCount {
                     Button(showAll ? "Show fewer" : "Show \(items.count - Self.collapsedCount) more") { showAll.toggle() }
-                        .buttonStyle(.plain).font(CardFont.caption.weight(.medium)).foregroundStyle(CardColor.accent)
+                        .buttonStyle(.plain).font(Font.rickCaption.weight(.medium)).foregroundStyle(Color.rickAccent)
                 }
             }
-            .cardSurface()
+            .rickCard(.tile)
             .accessibilityElement(children: .contain)
         }
     }
 
     @ViewBuilder private var heading: some View {
-        if let title = node.text, !title.isEmpty { Text(title).font(CardFont.caption).foregroundStyle(CardColor.textSecondary) }
+        if let title = node.text, !title.isEmpty { Text(title).font(Font.rickCaption).foregroundStyle(Color.rickTextSecondary) }
     }
 }
 
@@ -49,9 +49,9 @@ private struct Badge: View {
     @ScaledMetric private var size = 28.0
 
     var body: some View {
-        Text(text).font(CardFont.row.weight(.semibold)).foregroundStyle(CardColor.accent)
+        Text(text).font(Font.rickRow.weight(.semibold)).foregroundStyle(Color.rickAccent)
             .frame(width: size, height: size)
-            .background(Circle().fill(CardColor.accent.opacity(0.15)))
+            .background(Circle().fill(Color.rickAccent.opacity(0.15)))
             .accessibilityHidden(true)
     }
 }
@@ -62,17 +62,17 @@ private struct SourceRow: View {
     @Environment(\.openURL) private var openURL
 
     var body: some View {
-        let content = HStack(alignment: .top, spacing: CardSpace.sm) {
-            Text("\(number)").font(CardFont.footnote.monospacedDigit()).foregroundStyle(CardColor.textTertiary).frame(minWidth: 12, alignment: .trailing).padding(.top, CardSpace.xs)
+        let content = HStack(alignment: .top, spacing: RickSpacing.sm) {
+            Text("\(number)").font(Font.rickFootnote.monospacedDigit()).foregroundStyle(Color.rickTextTertiary).frame(minWidth: 12, alignment: .trailing).padding(.top, RickSpacing.xxs)
             Badge(text: item.initial)
             VStack(alignment: .leading, spacing: 2) {
-                Text(item.title).font(CardFont.row).foregroundStyle(CardColor.textPrimary).lineLimit(3)
-                if let line = item.host ?? item.detail { Text(line).font(CardFont.caption).foregroundStyle(CardColor.textSecondary).lineLimit(1).truncationMode(.middle) }
+                Text(item.title).font(Font.rickRow).foregroundStyle(Color.rickTextPrimary).lineLimit(3)
+                if let line = item.host ?? item.detail { Text(line).font(Font.rickCaption).foregroundStyle(Color.rickTextSecondary).lineLimit(1).truncationMode(.middle) }
             }
             .frame(maxWidth: .infinity, alignment: .leading)
-            if item.link != nil { Image(systemName: "arrow.up.right").font(CardFont.footnote).foregroundStyle(CardColor.textTertiary).padding(.top, CardSpace.xs).accessibilityHidden(true) }
+            if item.link != nil { Image(systemName: "arrow.up.right").font(Font.rickFootnote).foregroundStyle(Color.rickTextTertiary).padding(.top, RickSpacing.xxs).accessibilityHidden(true) }
         }
-        .padding(.vertical, CardSpace.xs)
+        .padding(.vertical, RickSpacing.xxs)
         .contentShape(Rectangle())
         if let link = item.link {
             Button { openURL(link) } label: { content }.buttonStyle(.plain)
@@ -89,28 +89,28 @@ private struct LinkCard: View {
     @ScaledMetric private var glyph = 36.0
 
     var body: some View {
-        let content = VStack(alignment: .leading, spacing: CardSpace.sm) {
-            HStack(alignment: .top, spacing: CardSpace.md) {
-                Image(systemName: item.symbol ?? "globe").font(.system(size: glyph * 0.5)).foregroundStyle(CardColor.accent)
-                    .frame(width: glyph, height: glyph).background(RoundedRectangle(cornerRadius: CardRadius.control, style: .continuous).fill(CardColor.accent.opacity(0.15)))
+        let content = VStack(alignment: .leading, spacing: RickSpacing.sm) {
+            HStack(alignment: .top, spacing: RickSpacing.md) {
+                Image(systemName: item.symbol ?? "globe").font(.system(size: glyph * 0.5)).foregroundStyle(Color.rickAccent)
+                    .frame(width: glyph, height: glyph).background(RoundedRectangle(cornerRadius: RickRadius.control, style: .continuous).fill(Color.rickAccent.opacity(0.15)))
                     .accessibilityHidden(true)
-                VStack(alignment: .leading, spacing: CardSpace.xs) {
-                    Text(item.title).font(CardFont.title).foregroundStyle(CardColor.textPrimary).lineLimit(3)
-                    if let detail = item.detail { Text(detail).font(CardFont.row).foregroundStyle(CardColor.textSecondary).lineLimit(3) }
+                VStack(alignment: .leading, spacing: RickSpacing.xxs) {
+                    Text(item.title).font(Font.rickRowEmphasis).foregroundStyle(Color.rickTextPrimary).lineLimit(3)
+                    if let detail = item.detail { Text(detail).font(Font.rickRow).foregroundStyle(Color.rickTextSecondary).lineLimit(3) }
                 }
                 .frame(maxWidth: .infinity, alignment: .leading)
             }
             if item.link != nil || item.host != nil {
-                HStack(spacing: CardSpace.sm) {
-                    if let host = item.host { Text(host).font(CardFont.caption).foregroundStyle(CardColor.textSecondary).lineLimit(1).truncationMode(.middle) }
-                    Spacer(minLength: CardSpace.sm)
-                    if item.link != nil { Label("Open", systemImage: "arrow.up.right").font(CardFont.caption.weight(.semibold)).foregroundStyle(CardColor.accent).fixedSize() }
+                HStack(spacing: RickSpacing.sm) {
+                    if let host = item.host { Text(host).font(Font.rickCaption).foregroundStyle(Color.rickTextSecondary).lineLimit(1).truncationMode(.middle) }
+                    Spacer(minLength: RickSpacing.sm)
+                    if item.link != nil { Label("Open", systemImage: "arrow.up.right").font(Font.rickCaption.weight(.semibold)).foregroundStyle(Color.rickAccent).fixedSize() }
                 }
             }
         }
-        .padding(CardSpace.md)
+        .padding(RickSpacing.md)
         .frame(maxWidth: .infinity, alignment: .leading)
-        .background(RoundedRectangle(cornerRadius: CardRadius.control, style: .continuous).fill(CardColor.surface).strokeBorder(CardColor.stroke, lineWidth: 1))
+        .background(RoundedRectangle(cornerRadius: RickRadius.control, style: .continuous).fill(Color.rickSurface).strokeBorder(Color.rickStroke, lineWidth: 1))
         .contentShape(Rectangle())
         if let link = item.link {
             Button { openURL(link) } label: { content }.buttonStyle(.plain)

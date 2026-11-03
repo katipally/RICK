@@ -28,8 +28,8 @@ struct ChoicePart: View {
     private var tags: [String] { taking ? entries.filter { title in !items.contains { $0.title == title } } : [] }
 
     var body: some View {
-        VStack(alignment: .leading, spacing: CardSpace.sm) {
-            if let label = node.text, !label.isEmpty { Text(label).font(CardFont.row).foregroundStyle(CardColor.textSecondary) }
+        VStack(alignment: .leading, spacing: RickSpacing.sm) {
+            if let label = node.text, !label.isEmpty { Text(label).font(Font.rickRow).foregroundStyle(Color.rickTextSecondary) }
             switch node.mode {
             case .chips?: chips
             case .segments?: ViewThatFits(in: .horizontal) { segments; rows }
@@ -38,7 +38,7 @@ struct ChoicePart: View {
             default: rows
             }
         }
-        .cardSurface()
+        .rickCard(.tile)
         .sensoryFeedback(.selection, trigger: selection)
         .accessibilityElement(children: .contain)
         .accessibilityLabel(node.summary)
@@ -60,13 +60,13 @@ struct ChoicePart: View {
     // MARK: list, radio or checkbox rows
 
     private var rows: some View {
-        VStack(alignment: .leading, spacing: CardSpace.xs) {
+        VStack(alignment: .leading, spacing: RickSpacing.xxs) {
             ForEach(Array(items.enumerated()), id: \.offset) { index, item in
                 let on = picked.contains(index)
                 Button { animated { toggle(index) } } label: {
-                    HStack(alignment: .top, spacing: CardSpace.sm) {
+                    HStack(alignment: .top, spacing: RickSpacing.sm) {
                         Image(systemName: several ? (on ? "checkmark.square.fill" : "square") : (on ? "largecircle.fill.circle" : "circle"))
-                            .foregroundStyle(on ? CardColor.accent : CardColor.textTertiary)
+                            .foregroundStyle(on ? Color.rickAccent : Color.rickTextTertiary)
                         titleAndDetail(item, struck: false)
                     }
                     .padding(.vertical, 2)
@@ -81,8 +81,8 @@ struct ChoicePart: View {
 
     private func titleAndDetail(_ item: WidgetNode.Item, struck: Bool) -> some View {
         VStack(alignment: .leading, spacing: 0) {
-            Text(item.title).font(CardFont.body).foregroundStyle(CardColor.textPrimary).strikethrough(struck)
-            if let detail = item.detail, !detail.isEmpty { Text(detail).font(CardFont.caption).foregroundStyle(CardColor.textSecondary) }
+            Text(item.title).font(Font.rickBody).foregroundStyle(Color.rickTextPrimary).strikethrough(struck)
+            if let detail = item.detail, !detail.isEmpty { Text(detail).font(Font.rickCaption).foregroundStyle(Color.rickTextSecondary) }
         }
         .multilineTextAlignment(.leading)
         .opacity(struck ? 0.55 : 1)
@@ -91,8 +91,8 @@ struct ChoicePart: View {
     // MARK: chips
 
     private var chips: some View {
-        VStack(alignment: .leading, spacing: CardSpace.sm) {
-            FlowLayout(spacing: CardSpace.sm) {
+        VStack(alignment: .leading, spacing: RickSpacing.sm) {
+            FlowLayout(spacing: RickSpacing.sm) {
                 ForEach(Array(items.enumerated()), id: \.offset) { index, item in
                     chip(item.title, on: picked.contains(index), removable: false) { animated { toggle(index) } }
                 }
@@ -101,30 +101,30 @@ struct ChoicePart: View {
                 }
             }
             if taking, tags.count < WidgetLimits.choiceItems {
-                HStack(spacing: CardSpace.sm) {
+                HStack(spacing: RickSpacing.sm) {
                     TextField(node.text ?? "Add", text: $draft, prompt: Text(node.placeholder ?? ""))
-                        .textFieldStyle(.plain).font(CardFont.body)
+                        .textFieldStyle(.plain).font(Font.rickBody)
                         .onSubmit(addDraft)
-                    Button(action: addDraft) { Image(systemName: "plus.circle.fill").foregroundStyle(CardColor.accent) }
+                    Button(action: addDraft) { Image(systemName: "plus.circle.fill").foregroundStyle(Color.rickAccent) }
                         .buttonStyle(.plain).disabled(newTag == nil).accessibilityLabel("Add")
                 }
-                .padding(.horizontal, CardSpace.md).padding(.vertical, CardSpace.sm)
-                .background(RoundedRectangle(cornerRadius: CardRadius.control, style: .continuous).fill(CardColor.surface))
+                .padding(.horizontal, RickSpacing.md).padding(.vertical, RickSpacing.sm)
+                .background(RoundedRectangle(cornerRadius: RickRadius.control, style: .continuous).fill(Color.rickSurface))
             }
         }
     }
 
     private func chip(_ title: String, on: Bool, removable: Bool, action: @escaping () -> Void) -> some View {
         Button(action: action) {
-            HStack(spacing: CardSpace.xs) {
-                if on { Image(systemName: removable ? "xmark" : "checkmark").font(CardFont.footnote.weight(.bold)) }
+            HStack(spacing: RickSpacing.xxs) {
+                if on { Image(systemName: removable ? "xmark" : "checkmark").font(Font.rickFootnote.weight(.bold)) }
                 Text(title).multilineTextAlignment(.leading)
             }
-            .font(CardFont.row)
-            .foregroundStyle(on ? CardColor.accent : CardColor.textPrimary)
-            .padding(.horizontal, CardSpace.md).padding(.vertical, CardSpace.sm)
-            .background(Capsule().fill(on ? CardColor.accent.opacity(0.18) : CardColor.surface))
-            .overlay(Capsule().strokeBorder(on ? CardColor.accent : CardColor.stroke, lineWidth: 1))
+            .font(Font.rickRow)
+            .foregroundStyle(on ? Color.rickAccent : Color.rickTextPrimary)
+            .padding(.horizontal, RickSpacing.md).padding(.vertical, RickSpacing.sm)
+            .background(Capsule().fill(on ? Color.rickAccent.opacity(0.18) : Color.rickSurface))
+            .overlay(Capsule().strokeBorder(on ? Color.rickAccent : Color.rickStroke, lineWidth: 1))
             .contentShape(Capsule())
         }
         .buttonStyle(.plain)
@@ -159,14 +159,14 @@ struct ChoicePart: View {
     // MARK: swatch
 
     private var swatches: some View {
-        VStack(alignment: .leading, spacing: CardSpace.sm) {
-            LazyVGrid(columns: [GridItem(.adaptive(minimum: 36), spacing: CardSpace.sm)], alignment: .leading, spacing: CardSpace.sm) {
+        VStack(alignment: .leading, spacing: RickSpacing.sm) {
+            LazyVGrid(columns: [GridItem(.adaptive(minimum: 36), spacing: RickSpacing.sm)], alignment: .leading, spacing: RickSpacing.sm) {
                 ForEach(Array(items.enumerated()), id: \.offset) { index, item in
-                    let on = picked.contains(index), color = Color(hex: item.detail) ?? CardColor.textTertiary
+                    let on = picked.contains(index), color = Color(hex: item.detail) ?? Color.rickTextTertiary
                     Button { animated { toggle(index) } } label: {
                         Circle().fill(color).padding(on ? 5 : 0)
-                            .overlay { if on { Image(systemName: "checkmark").font(CardFont.row.weight(.bold)).foregroundStyle(color.isLight ? .black : .white) } }
-                            .overlay(Circle().strokeBorder(on ? color : CardColor.stroke, lineWidth: on ? 2 : 1))
+                            .overlay { if on { Image(systemName: "checkmark").font(Font.rickRow.weight(.bold)).foregroundStyle(color.isLight ? .black : .white) } }
+                            .overlay(Circle().strokeBorder(on ? color : Color.rickStroke, lineWidth: on ? 2 : 1))
                             .aspectRatio(1, contentMode: .fit)
                             .frame(maxWidth: 40)
                     }
@@ -175,19 +175,19 @@ struct ChoicePart: View {
                     .accessibilityAddTraits(on ? .isSelected : [])
                 }
             }
-            if let index = picked.first { Text(items[index].title).font(CardFont.caption).foregroundStyle(CardColor.textSecondary) }
+            if let index = picked.first { Text(items[index].title).font(Font.rickCaption).foregroundStyle(Color.rickTextSecondary) }
         }
     }
 
     // MARK: checks
 
     private var checks: some View {
-        VStack(alignment: .leading, spacing: CardSpace.xs) {
+        VStack(alignment: .leading, spacing: RickSpacing.xxs) {
             ForEach(Array(items.enumerated()), id: \.offset) { index, item in
                 let on = picked.contains(index)
                 Button { animated { toggle(index) } } label: {
-                    HStack(alignment: .top, spacing: CardSpace.sm) {
-                        Image(systemName: on ? "checkmark.circle.fill" : "circle").foregroundStyle(on ? CardColor.success : CardColor.textTertiary)
+                    HStack(alignment: .top, spacing: RickSpacing.sm) {
+                        Image(systemName: on ? "checkmark.circle.fill" : "circle").foregroundStyle(on ? Color.rickSuccess : Color.rickTextTertiary)
                         titleAndDetail(item, struck: on)
                     }
                     .padding(.vertical, 2)
@@ -197,7 +197,7 @@ struct ChoicePart: View {
                 .buttonStyle(.plain)
                 .accessibilityAddTraits(on ? .isSelected : [])
             }
-            Text("\(picked.count) of \(items.count) done").font(CardFont.caption).monospacedDigit().foregroundStyle(CardColor.textSecondary)
+            Text("\(picked.count) of \(items.count) done").font(Font.rickCaption).monospacedDigit().foregroundStyle(Color.rickTextSecondary)
         }
     }
 }

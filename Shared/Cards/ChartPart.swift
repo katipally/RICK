@@ -12,10 +12,10 @@ struct ChartPart: View {
     private var color: Color { (node.tone ?? .accent).color }
 
     var body: some View {
-        VStack(alignment: .leading, spacing: CardSpace.xs) {
-            if let title = node.text, !title.isEmpty { Text(title).font(CardFont.caption).foregroundStyle(CardColor.textSecondary) }
+        VStack(alignment: .leading, spacing: RickSpacing.xxs) {
+            if let title = node.text, !title.isEmpty { Text(title).font(Font.rickCaption).foregroundStyle(Color.rickTextSecondary) }
             if points.isEmpty {
-                Text("No data").font(CardFont.row).foregroundStyle(CardColor.textSecondary).frame(maxWidth: .infinity, minHeight: 60)
+                Text("No data").font(Font.rickRow).foregroundStyle(Color.rickTextSecondary).frame(maxWidth: .infinity, minHeight: 60)
             } else {
                 readout
                 chart
@@ -29,12 +29,12 @@ struct ChartPart: View {
 
     private var readout: some View {
         let point = points[shown]
-        return HStack(alignment: .firstTextBaseline, spacing: CardSpace.sm) {
-            Text(point.value.cardNumber + (node.unit.map { " " + $0 } ?? "")).font(.title3.weight(.semibold)).monospacedDigit().foregroundStyle(CardColor.textPrimary)
-            Text(point.label).font(CardFont.caption).foregroundStyle(CardColor.textSecondary).lineLimit(1)
+        return HStack(alignment: .firstTextBaseline, spacing: RickSpacing.sm) {
+            Text(point.value.cardNumber + (node.unit.map { " " + $0 } ?? "")).font(.title3.weight(.semibold)).monospacedDigit().foregroundStyle(Color.rickTextPrimary)
+            Text(point.label).font(Font.rickCaption).foregroundStyle(Color.rickTextSecondary).lineLimit(1)
             if shown > 0, let first = points.first, first.value != 0, abs(first.value) > 1e-9 {
                 let change = (point.value - first.value) / abs(first.value)
-                Text(change.formatted(.percent.precision(.fractionLength(0...1)).sign(strategy: .always())) + " vs " + first.label).font(CardFont.caption).foregroundStyle(CardColor.textTertiary).lineLimit(1)
+                Text(change.formatted(.percent.precision(.fractionLength(0...1)).sign(strategy: .always())) + " vs " + first.label).font(Font.rickCaption).foregroundStyle(Color.rickTextTertiary).lineLimit(1)
             }
         }
     }
@@ -47,7 +47,7 @@ struct ChartPart: View {
             }
             if points.count == 1 { PointMark(x: .value("Item", 0), y: .value("Value", points[0].value)).symbolSize(60) }
             if let selected {
-                RuleMark(x: .value("Item", selected)).foregroundStyle(CardColor.textTertiary).lineStyle(StrokeStyle(lineWidth: 1, dash: [3, 3]))
+                RuleMark(x: .value("Item", selected)).foregroundStyle(Color.rickTextTertiary).lineStyle(StrokeStyle(lineWidth: 1, dash: [3, 3]))
                 if node.chart == .line { PointMark(x: .value("Item", selected), y: .value("Value", points[min(selected, points.count - 1)].value)).symbolSize(60) }
             }
         }

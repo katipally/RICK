@@ -13,16 +13,16 @@ struct FlashcardsPart: View {
     private var current: Int { min(index, max(0, cards.count - 1)) }
 
     var body: some View {
-        VStack(alignment: .leading, spacing: CardSpace.sm) {
-            if let title = node.text, !title.isEmpty { Text(title).font(CardFont.caption).foregroundStyle(CardColor.textSecondary) }
+        VStack(alignment: .leading, spacing: RickSpacing.sm) {
+            if let title = node.text, !title.isEmpty { Text(title).font(Font.rickCaption).foregroundStyle(Color.rickTextSecondary) }
             if let card = cards.indices.contains(current) ? cards[current] : nil {
                 face(card)
                 controls
             } else {
-                Text("No cards").font(CardFont.row).foregroundStyle(CardColor.textSecondary)
+                Text("No cards").font(Font.rickRow).foregroundStyle(Color.rickTextSecondary)
             }
         }
-        .cardSurface()
+        .rickCard(.tile)
         .focusable()
         .onKeyPress(.space) { flip(); return .handled }
         .onKeyPress(.leftArrow) { move(-1); return .handled }
@@ -52,21 +52,21 @@ struct FlashcardsPart: View {
 
     private func side(_ text: String, hint: String) -> some View {
         ScrollView(.vertical) {
-            Text(text).font(.title3.weight(.medium)).foregroundStyle(CardColor.textPrimary).multilineTextAlignment(.center)
-                .minimumScaleFactor(0.7).frame(maxWidth: .infinity, minHeight: minHeight - 2 * CardSpace.md).padding(CardSpace.md)
-                .overlay(alignment: .topTrailing) { Text(hint).font(CardFont.footnote).foregroundStyle(CardColor.textTertiary).padding(CardSpace.xs) }
+            Text(text).font(.title3.weight(.medium)).foregroundStyle(Color.rickTextPrimary).multilineTextAlignment(.center)
+                .minimumScaleFactor(0.7).frame(maxWidth: .infinity, minHeight: minHeight - 2 * RickSpacing.md).padding(RickSpacing.md)
+                .overlay(alignment: .topTrailing) { Text(hint).font(Font.rickFootnote).foregroundStyle(Color.rickTextTertiary).padding(RickSpacing.xxs) }
         }
         .scrollBounceBehavior(.basedOnSize)
         .frame(maxHeight: 280)
-        .background(RoundedRectangle(cornerRadius: CardRadius.control, style: .continuous).fill(CardColor.accent.opacity(0.1)).strokeBorder(CardColor.stroke, lineWidth: 1))
+        .background(RoundedRectangle(cornerRadius: RickRadius.control, style: .continuous).fill(Color.rickAccent.opacity(0.1)).strokeBorder(Color.rickStroke, lineWidth: 1))
     }
 
     private var controls: some View {
         HStack {
             Button { move(-1) } label: { Image(systemName: "chevron.left") }.disabled(current == 0).accessibilityLabel("Previous card")
-            Spacer(minLength: CardSpace.sm)
-            Text("\(current + 1) of \(cards.count)").font(CardFont.caption.monospacedDigit()).foregroundStyle(CardColor.textSecondary)
-            Spacer(minLength: CardSpace.sm)
+            Spacer(minLength: RickSpacing.sm)
+            Text("\(current + 1) of \(cards.count)").font(Font.rickCaption.monospacedDigit()).foregroundStyle(Color.rickTextSecondary)
+            Spacer(minLength: RickSpacing.sm)
             Button { move(1) } label: { Image(systemName: "chevron.right") }.disabled(current >= cards.count - 1).accessibilityLabel("Next card")
         }
         .buttonStyle(.bordered)

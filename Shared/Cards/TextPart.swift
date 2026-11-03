@@ -14,23 +14,23 @@ struct TextPart: View {
 
     private var font: Font {
         switch node.style {
-        case .title?: CardFont.title
-        case .caption?: CardFont.caption
-        case .mono?: CardFont.mono
-        default: CardFont.body
+        case .title?: Font.rickRowEmphasis
+        case .caption?: Font.rickCaption
+        case .mono?: Font.rickMono
+        default: Font.rickBody
         }
     }
 
     var body: some View {
         let text = node.text ?? ""
-        VStack(alignment: .leading, spacing: CardSpace.xs) {
+        VStack(alignment: .leading, spacing: RickSpacing.xxs) {
             Text(text).font(font).textSelection(.enabled)
                 .lineLimit(clampable && !expanded ? Self.lines : nil)
                 .frame(maxWidth: .infinity, alignment: .leading)
                 .background { if clampable { measure(text) } }
             if overflows {
                 Button(expanded ? "Show less" : "Show more") { expanded.toggle() }
-                    .buttonStyle(.plain).font(CardFont.caption.weight(.medium)).foregroundStyle(CardColor.accent)
+                    .buttonStyle(.plain).font(Font.rickCaption.weight(.medium)).foregroundStyle(Color.rickAccent)
                     .accessibilityHint(expanded ? "Collapses the text" : "Shows all the text")
             }
         }

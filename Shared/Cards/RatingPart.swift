@@ -14,9 +14,9 @@ struct RatingPart: View {
     private var rated: Bool { score != nil || node.value != nil }
 
     var body: some View {
-        VStack(alignment: .leading, spacing: CardSpace.sm) {
-            if let label = node.text, !label.isEmpty { Text(label).font(CardFont.row).foregroundStyle(CardColor.textSecondary) }
-            HStack(spacing: CardSpace.xs) {
+        VStack(alignment: .leading, spacing: RickSpacing.sm) {
+            if let label = node.text, !label.isEmpty { Text(label).font(Font.rickRow).foregroundStyle(Color.rickTextSecondary) }
+            HStack(spacing: RickSpacing.xxs) {
                 ForEach(1...top, id: \.self) { star in
                     if interactive {
                         Button { score = String(star) } label: { Star(fill: fill(star)) }
@@ -27,9 +27,9 @@ struct RatingPart: View {
                     }
                 }
             }
-            Text(rated ? "\(shown.cardNumber) of \(top)" : "Not rated").font(CardFont.caption).monospacedDigit().foregroundStyle(CardColor.textSecondary)
+            Text(rated ? "\(shown.cardNumber) of \(top)" : "Not rated").font(Font.rickCaption).monospacedDigit().foregroundStyle(Color.rickTextSecondary)
         }
-        .cardSurface()
+        .rickCard(.tile)
         .accessibilityElement(children: .ignore)
         .accessibilityLabel(interactive ? node.text ?? "Rating" : node.summary)
         .accessibilityValue(interactive ? (rated ? "\(shown.cardNumber) of \(top)" : "Not rated") : "")
@@ -51,7 +51,7 @@ struct RatingPart: View {
         var body: some View {
             Image(systemName: fill >= 1 ? "star.fill" : fill > 0 ? "star.leadinghalf.filled" : "star")
                 .resizable().scaledToFit()
-                .foregroundStyle(fill > 0 ? WidgetNode.Tone.warning.color : CardColor.textTertiary)
+                .foregroundStyle(fill > 0 ? WidgetNode.Tone.warning.color : Color.rickTextTertiary)
                 .contentShape(Rectangle())
         }
     }

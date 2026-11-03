@@ -1,3 +1,4 @@
+import RCore
 import SwiftUI
 
 /// Single source of truth for the notch's fixed geometry constants. Every
@@ -57,6 +58,29 @@ extension Color {
     static let rickWarning = Color(red: 1.0, green: 0.75, blue: 0.3)
     static let rickAccent = Color(nsColor: .controlAccentColor)
     static let rickLink = Color(nsColor: .controlAccentColor)
+}
+
+extension WidgetNode.Tone {
+    var color: Color {
+        switch self {
+        case .neutral: .rickTextSecondary
+        case .success: .rickSuccess
+        case .warning: .rickWarning
+        case .error: .rickError
+        case .accent: .rickAccent
+        }
+    }
+}
+
+extension WidgetNode.Status {
+    var tone: WidgetNode.Tone {
+        switch self {
+        case .pending: .neutral
+        case .current: .accent
+        case .complete: .success
+        case .failed: .error
+        }
+    }
 }
 
 /// Type scale — identical roles use identical fonts across every view.
@@ -157,10 +181,16 @@ enum RickLiquid {
 
 // MARK: - Shared components
 
+/// How a `rickCard` sits: a bare `row` fill for a settings row or notice, or a full-width `tile` with a hairline stroke for a card part.
+enum RickCardStyle { case row, tile }
+
 extension View {
-    /// A padded surface for one settings row or notice.
-    func rickCard(padding: CGFloat = RickSpacing.md, radius: CGFloat = RickRadius.card) -> some View {
-        self.padding(padding).background(RoundedRectangle(cornerRadius: radius).fill(Color.rickSurface))
+    /// A padded surface for one settings row, notice or card part.
+    func rickCard(_ style: RickCardStyle = .row, padding: CGFloat = RickSpacing.md, radius: CGFloat = RickRadius.card) -> some View {
+        let shape = RoundedRectangle(cornerRadius: radius, style: .continuous)
+        return self.padding(padding)
+            .frame(maxWidth: style == .tile ? .infinity : nil, alignment: .leading)
+            .background { if style == .tile { shape.fill(Color.rickSurface).strokeBorder(Color.rickStroke, lineWidth: 1) } else { shape.fill(Color.rickSurface) } }
     }
 }
 

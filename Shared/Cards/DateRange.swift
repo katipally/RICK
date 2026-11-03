@@ -42,11 +42,11 @@ struct DateRange: View {
     }
 
     var body: some View {
-        VStack(alignment: .leading, spacing: CardSpace.sm) {
+        VStack(alignment: .leading, spacing: RickSpacing.sm) {
             header
             weekdays
             grid
-            Text(summary).font(CardFont.caption).foregroundStyle(CardColor.textSecondary).fixedSize(horizontal: false, vertical: true)
+            Text(summary).font(Font.rickCaption).foregroundStyle(Color.rickTextSecondary).fixedSize(horizontal: false, vertical: true)
         }
         .frame(maxWidth: reach, alignment: .leading)
     }
@@ -63,20 +63,20 @@ struct DateRange: View {
         let monthStart = Day(String(format: "%04d-%02d-01", shown / 12, shown % 12 + 1)) ?? first
         return HStack {
             arrow("chevron.left", "Previous month", enabled: shown > Self.index(first)) { month = shown - 1 }
-            Text(DateText.format(monthStart) { $0.month(.wide).year() }).font(CardFont.row.weight(.semibold)).foregroundStyle(CardColor.textPrimary).frame(maxWidth: .infinity)
+            Text(DateText.format(monthStart) { $0.month(.wide).year() }).font(Font.rickRow.weight(.semibold)).foregroundStyle(Color.rickTextPrimary).frame(maxWidth: .infinity)
             arrow("chevron.right", "Next month", enabled: shown < Self.index(last)) { month = shown + 1 }
         }
     }
 
     private func arrow(_ symbol: String, _ label: String, enabled: Bool, action: @escaping () -> Void) -> some View {
-        Button(action: action) { Image(systemName: symbol).font(CardFont.row.weight(.semibold)).frame(width: 32, height: 32).contentShape(Rectangle()) }
-            .buttonStyle(.plain).foregroundStyle(CardColor.textSecondary).opacity(enabled ? 1 : 0.3).disabled(!enabled).accessibilityLabel(label)
+        Button(action: action) { Image(systemName: symbol).font(Font.rickRow.weight(.semibold)).frame(width: 32, height: 32).contentShape(Rectangle()) }
+            .buttonStyle(.plain).foregroundStyle(Color.rickTextSecondary).opacity(enabled ? 1 : 0.3).disabled(!enabled).accessibilityLabel(label)
     }
 
     private var weekdays: some View {
         let symbols = Calendar.current.veryShortStandaloneWeekdaySymbols, begin = Calendar.current.firstWeekday - 1
         return LazyVGrid(columns: Array(repeating: GridItem(.flexible(), spacing: 2), count: 7), spacing: 2) {
-            ForEach(0..<7, id: \.self) { Text(symbols[(begin + $0) % 7]).font(CardFont.footnote).foregroundStyle(CardColor.textTertiary).accessibilityHidden(true) }
+            ForEach(0..<7, id: \.self) { Text(symbols[(begin + $0) % 7]).font(Font.rickFootnote).foregroundStyle(Color.rickTextTertiary).accessibilityHidden(true) }
         }
     }
 
@@ -97,7 +97,7 @@ struct DateRange: View {
     private func cell(_ day: Day, range: (Day, Day)?) -> some View {
         let edge = range.map { day == $0.0 || day == $0.1 } ?? false
         let inside = range.map { $0.0 < day && day < $0.1 } ?? false
-        let band = CardColor.accent.opacity(0.2)
+        let band = Color.rickAccent.opacity(0.2)
         let sweep: [Gradient.Stop]? = {
             guard let range, range.0 < range.1 else { return nil }
             if day == range.0 { return [.init(color: .clear, location: 0.5), .init(color: band, location: 0.5)] }
@@ -105,10 +105,10 @@ struct DateRange: View {
             return nil
         }()
         return Button { pick(day) } label: {
-            Text("\(day.day)").font(CardFont.row).monospacedDigit().minimumScaleFactor(0.5).lineLimit(1)
-                .foregroundStyle(edge ? Color.white : CardColor.textPrimary)
+            Text("\(day.day)").font(Font.rickRow).monospacedDigit().minimumScaleFactor(0.5).lineLimit(1)
+                .foregroundStyle(edge ? Color.white : Color.rickTextPrimary)
                 .frame(maxWidth: .infinity, maxHeight: .infinity)
-                .background { if edge { Circle().fill(CardColor.accent) } }
+                .background { if edge { Circle().fill(Color.rickAccent) } }
                 .background { if let sweep { LinearGradient(stops: sweep, startPoint: .leading, endPoint: .trailing) } else if inside { band } }
                 .aspectRatio(1, contentMode: .fit)
                 .opacity(isEnabled(day) ? 1 : 0.3)

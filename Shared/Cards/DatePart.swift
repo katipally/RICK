@@ -8,15 +8,15 @@ struct DatePart: View {
     @Binding var selection: String?
 
     var body: some View {
-        VStack(alignment: .leading, spacing: CardSpace.sm) {
-            if let label = node.text, !label.isEmpty { Text(label).font(CardFont.row).foregroundStyle(CardColor.textSecondary) }
+        VStack(alignment: .leading, spacing: RickSpacing.sm) {
+            if let label = node.text, !label.isEmpty { Text(label).font(Font.rickRow).foregroundStyle(Color.rickTextSecondary) }
             switch node.mode {
             case .slots?: DateSlots(items: node.items ?? [], selection: $selection)
             case .range?: DateRange(node: node, selection: $selection)
             default: DateStrip(node: node, selection: $selection)
             }
         }
-        .cardSurface()
+        .rickCard(.tile)
         .sensoryFeedback(.selection, trigger: selection)
         .accessibilityElement(children: .contain)
         .accessibilityLabel(node.summary)
@@ -55,10 +55,10 @@ struct DayStrip: View {
 
     var body: some View {
         ScrollViewReader { proxy in
-            HStack(spacing: CardSpace.xs) {
+            HStack(spacing: RickSpacing.xxs) {
                 if days.count > 3 { page(-1, "chevron.left", "Earlier days", proxy) }
                 ScrollView(.horizontal, showsIndicators: false) {
-                    LazyHStack(spacing: CardSpace.xs) {
+                    LazyHStack(spacing: RickSpacing.xxs) {
                         ForEach(Array(days.enumerated()), id: \.element.ordinal) { index, day in
                             DayCell(day: day, month: index == 0 || day.day == 1, on: day == selected, enabled: isEnabled(day), width: cell) { select(day) }
                         }
@@ -99,7 +99,7 @@ struct DayStrip: View {
             anchor = min(max(anchor + direction * 4, 0), days.count - 1)
             scroll(proxy, to: anchor)
         } label: {
-            Image(systemName: symbol).font(CardFont.row.weight(.semibold)).foregroundStyle(CardColor.textSecondary).frame(width: 24, height: cell).contentShape(Rectangle())
+            Image(systemName: symbol).font(Font.rickRow.weight(.semibold)).foregroundStyle(Color.rickTextSecondary).frame(width: 24, height: cell).contentShape(Rectangle())
         }
         .buttonStyle(.plain)
         .accessibilityLabel(label)
@@ -117,15 +117,15 @@ private struct DayCell: View {
     var body: some View {
         Button(action: action) {
             VStack(spacing: 2) {
-                Text(DateText.format(day) { $0.weekday(.narrow) }).font(CardFont.footnote)
-                Text("\(day.day)").font(CardFont.title).monospacedDigit()
-                Text(month ? DateText.format(day) { $0.month(.abbreviated) } : " ").font(CardFont.footnote).lineLimit(1)
+                Text(DateText.format(day) { $0.weekday(.narrow) }).font(Font.rickFootnote)
+                Text("\(day.day)").font(Font.rickRowEmphasis).monospacedDigit()
+                Text(month ? DateText.format(day) { $0.month(.abbreviated) } : " ").font(Font.rickFootnote).lineLimit(1)
             }
-            .foregroundStyle(on ? Color.white : CardColor.textPrimary)
+            .foregroundStyle(on ? Color.white : Color.rickTextPrimary)
             .frame(width: width)
-            .padding(.vertical, CardSpace.sm)
-            .background(RoundedRectangle(cornerRadius: CardRadius.control, style: .continuous).fill(on ? CardColor.accent : CardColor.surface))
-            .overlay(RoundedRectangle(cornerRadius: CardRadius.control, style: .continuous).strokeBorder(on ? CardColor.accent : CardColor.stroke, lineWidth: 1))
+            .padding(.vertical, RickSpacing.sm)
+            .background(RoundedRectangle(cornerRadius: RickRadius.control, style: .continuous).fill(on ? Color.rickAccent : Color.rickSurface))
+            .overlay(RoundedRectangle(cornerRadius: RickRadius.control, style: .continuous).strokeBorder(on ? Color.rickAccent : Color.rickStroke, lineWidth: 1))
             .opacity(enabled ? 1 : 0.35)
             .contentShape(Rectangle())
         }
@@ -155,6 +155,6 @@ private struct DateStrip: View {
     var body: some View {
         let chosen = selection.flatMap { WidgetDates.Day($0) }
         DayStrip(days: window, selected: chosen, isEnabled: { _ in true }) { selection = $0.text }
-        Text(chosen.map(DateText.long) ?? "No day picked").font(CardFont.caption).foregroundStyle(CardColor.textSecondary)
+        Text(chosen.map(DateText.long) ?? "No day picked").font(Font.rickCaption).foregroundStyle(Color.rickTextSecondary)
     }
 }

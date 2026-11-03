@@ -14,20 +14,20 @@ struct ButtonPart: View {
     @Environment(\.accessibilityReduceMotion) private var reduceMotion
 
     private static let holdSeconds = 1.2
-    private var tint: Color { node.tone?.color ?? CardColor.accent }
+    private var tint: Color { node.tone?.color ?? Color.rickAccent }
     private var title: String { node.text ?? "" }
     private var done: Bool { node.action != nil && pressed == node.action }
     private var enabled: Bool { pressed == nil && canPress }
 
     var body: some View {
-        let shape = RoundedRectangle(cornerRadius: CardRadius.control, style: .continuous)
+        let shape = RoundedRectangle(cornerRadius: RickRadius.control, style: .continuous)
         return VStack(spacing: 2) {
-            Label(title, systemImage: done ? "checkmark" : "hand.tap").font(CardFont.row.weight(.semibold))
-            if !done { Text(progress > 0 ? "Keep holding" : "Hold to confirm").font(CardFont.footnote).opacity(0.8) }
+            Label(title, systemImage: done ? "checkmark" : "hand.tap").font(Font.rickRow.weight(.semibold))
+            if !done { Text(progress > 0 ? "Keep holding" : "Hold to confirm").font(Font.rickFootnote).opacity(0.8) }
         }
         .multilineTextAlignment(.center)
         .foregroundStyle(tint)
-        .padding(.horizontal, CardSpace.lg).padding(.vertical, CardSpace.md)
+        .padding(.horizontal, RickSpacing.lg).padding(.vertical, RickSpacing.md)
         .background {
             GeometryReader { proxy in
                 shape.fill(tint.opacity(0.12))

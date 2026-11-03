@@ -26,25 +26,25 @@ struct InputPart: View {
     private var amount: Decimal? { Self.parse(text) }
 
     var body: some View {
-        VStack(alignment: .leading, spacing: CardSpace.sm) {
-            if let label = node.text, !label.isEmpty { Text(label).font(CardFont.row).foregroundStyle(CardColor.textSecondary) }
-            HStack(alignment: .firstTextBaseline, spacing: CardSpace.sm) {
-                Text(code).font(CardFont.row).foregroundStyle(CardColor.textSecondary)
+        VStack(alignment: .leading, spacing: RickSpacing.sm) {
+            if let label = node.text, !label.isEmpty { Text(label).font(Font.rickRow).foregroundStyle(Color.rickTextSecondary) }
+            HStack(alignment: .firstTextBaseline, spacing: RickSpacing.sm) {
+                Text(code).font(Font.rickRow).foregroundStyle(Color.rickTextSecondary)
                 TextField(node.text ?? "Amount", text: $text, prompt: Text(Decimal(0).formatted(.number.precision(.fractionLength(digits)))))
                     .textFieldStyle(.plain)
-                    .font(CardFont.title.monospacedDigit())
+                    .font(Font.rickRowEmphasis.monospacedDigit())
                     .focused($focused)
                     .onChange(of: text) { _, _ in commit() }
             }
-            .padding(.horizontal, CardSpace.md).padding(.vertical, CardSpace.sm)
-            .background(RoundedRectangle(cornerRadius: CardRadius.control, style: .continuous).fill(CardColor.surface).strokeBorder(focused ? CardColor.accent : CardColor.stroke, lineWidth: 1))
+            .padding(.horizontal, RickSpacing.md).padding(.vertical, RickSpacing.sm)
+            .background(RoundedRectangle(cornerRadius: RickRadius.control, style: .continuous).fill(Color.rickSurface).strokeBorder(focused ? Color.rickAccent : Color.rickStroke, lineWidth: 1))
             if clamped {
-                Text("The most is \(limit.formatted(.currency(code: code))).").font(CardFont.caption).foregroundStyle(CardColor.warning)
+                Text("The most is \(limit.formatted(.currency(code: code))).").font(Font.rickCaption).foregroundStyle(Color.rickWarning)
             } else if let amount {
-                Text(amount.formatted(.currency(code: code))).font(CardFont.caption).monospacedDigit().foregroundStyle(CardColor.textSecondary)
+                Text(amount.formatted(.currency(code: code))).font(Font.rickCaption).monospacedDigit().foregroundStyle(Color.rickTextSecondary)
             }
         }
-        .cardSurface()
+        .rickCard(.tile)
         .onAppear { if text.isEmpty, let selection, let value = Decimal(string: selection, locale: Locale(identifier: "en_US")) { text = value.formatted(.number.precision(.fractionLength(digits)).grouping(.never)) } }
     }
 

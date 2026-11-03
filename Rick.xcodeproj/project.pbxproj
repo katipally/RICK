@@ -45,7 +45,6 @@
 		4376B3C8978A41C0A22E68FF /* CommandLineTool.swift in Sources */ = {isa = PBXBuildFile; fileRef = 94C6B433EF89B94DC3D16A5D /* CommandLineTool.swift */; };
 		4426491F15FEBAFA70CB8C94 /* AttachCard.swift in Sources */ = {isa = PBXBuildFile; fileRef = D6439653C223EFF2EEE552A6 /* AttachCard.swift */; };
 		44EC02FBE815F7139DB87178 /* AmountParseTests.swift in Sources */ = {isa = PBXBuildFile; fileRef = 81DDB2AFB70984604864C177 /* AmountParseTests.swift */; };
-		459F2BD3453315BBB6492C70 /* CardTokens.swift in Sources */ = {isa = PBXBuildFile; fileRef = 929CF6836B5DD78DA1B28F9B /* CardTokens.swift */; };
 		47B274E5882BC62855ECFF25 /* MentionLive.swift in Sources */ = {isa = PBXBuildFile; fileRef = 6C240CFC3D79B5ABB6C49B6D /* MentionLive.swift */; };
 		4C5A8FDF41666593F56BA933 /* NotchSurface.swift in Sources */ = {isa = PBXBuildFile; fileRef = 8A60C7BFE7908152E74BCD68 /* NotchSurface.swift */; };
 		4F1CECA021F314C98EABC6BB /* BandAnalyzerTests.swift in Sources */ = {isa = PBXBuildFile; fileRef = CB799895E27C02D05FB591BD /* BandAnalyzerTests.swift */; };
@@ -258,7 +257,6 @@
 		89F5209ED27C4518F702EC10 /* MentionTests.swift */ = {isa = PBXFileReference; lastKnownFileType = sourcecode.swift; path = MentionTests.swift; sourceTree = "<group>"; };
 		8A60C7BFE7908152E74BCD68 /* NotchSurface.swift */ = {isa = PBXFileReference; lastKnownFileType = sourcecode.swift; path = NotchSurface.swift; sourceTree = "<group>"; };
 		902BFFF86432490AE0E48B8A /* NotchScreenManager.swift */ = {isa = PBXFileReference; lastKnownFileType = sourcecode.swift; path = NotchScreenManager.swift; sourceTree = "<group>"; };
-		929CF6836B5DD78DA1B28F9B /* CardTokens.swift */ = {isa = PBXFileReference; lastKnownFileType = sourcecode.swift; path = CardTokens.swift; sourceTree = "<group>"; };
 		93B60C3FDA5C916505EE3CA2 /* NeuralSpeechOutputTests.swift */ = {isa = PBXFileReference; lastKnownFileType = sourcecode.swift; path = NeuralSpeechOutputTests.swift; sourceTree = "<group>"; };
 		94C6B433EF89B94DC3D16A5D /* CommandLineTool.swift */ = {isa = PBXFileReference; lastKnownFileType = sourcecode.swift; path = CommandLineTool.swift; sourceTree = "<group>"; };
 		96181F803CF9D8E773D3B606 /* PillStateTests.swift */ = {isa = PBXFileReference; lastKnownFileType = sourcecode.swift; path = PillStateTests.swift; sourceTree = "<group>"; };
@@ -535,7 +533,6 @@
 				843B25BE3E497800A7BD963A /* ButtonPart.swift */,
 				0C8FFA0A7056D709998A91B7 /* CalloutPart.swift */,
 				C3C1D3262D1403D50F4092A5 /* CardEnvironment.swift */,
-				929CF6836B5DD78DA1B28F9B /* CardTokens.swift */,
 				10B142AC97052ECD91EBCF10 /* ChartPart.swift */,
 				2030A8EA03AD69CBE9F51BBD /* ChoicePart.swift */,
 				CAAAA3782DE9174DE82F4243 /* DatePart.swift */,
@@ -808,7 +805,6 @@
 				A7422BBDA709DC74970D91D1 /* ButtonPart.swift in Sources */,
 				C91C1BCF5E6F3F1D937FD39F /* CalloutPart.swift in Sources */,
 				C6E620594B6DDC00CABCC602 /* CardEnvironment.swift in Sources */,
-				459F2BD3453315BBB6492C70 /* CardTokens.swift in Sources */,
 				87320EB64A5D7405293204AA /* ChartPart.swift in Sources */,
 				9ED8396B8157DA246302353E /* ChatStore.swift in Sources */,
 				8FFDA7F2B22414D184DE6CCD /* ChipView.swift in Sources */,

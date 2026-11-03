@@ -67,9 +67,7 @@ private struct WidgetNodeView: View {
                 if let title = node.text { Text(title).font(.rickRowEmphasis) }
                 ForEach(Array(children.enumerated()), id: \.offset) { _, kid in child(kid) }
             }
-            .padding(RickSpacing.md)
-            .frame(maxWidth: .infinity, alignment: .leading)
-            .background(RoundedRectangle(cornerRadius: RickRadius.card, style: .continuous).fill(Color.rickSurface).strokeBorder(Color.rickStroke, lineWidth: 1))
+            .rickCard(.tile)
         case .list:
             LazyVStack(alignment: .leading, spacing: RickSpacing.xs) {
                 ForEach(Array((node.items ?? []).enumerated()), id: \.offset) { _, item in

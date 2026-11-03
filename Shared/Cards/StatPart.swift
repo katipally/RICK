@@ -14,11 +14,11 @@ struct StatPart: View {
     private var trend: [Double] { (node.points ?? []).map(\.value) }
 
     var body: some View {
-        VStack(alignment: .leading, spacing: CardSpace.xs) {
-            Text(node.text ?? "").font(CardFont.caption).foregroundStyle(CardColor.textSecondary)
-            HStack(alignment: .firstTextBaseline, spacing: CardSpace.xs) {
-                Text(amount).font(.largeTitle.weight(.semibold)).monospacedDigit().foregroundStyle(CardColor.textPrimary)
-                if currency == nil, let unit { Text(unit).font(CardFont.row).foregroundStyle(CardColor.textSecondary) }
+        VStack(alignment: .leading, spacing: RickSpacing.xxs) {
+            Text(node.text ?? "").font(Font.rickCaption).foregroundStyle(Color.rickTextSecondary)
+            HStack(alignment: .firstTextBaseline, spacing: RickSpacing.xxs) {
+                Text(amount).font(.largeTitle.weight(.semibold)).monospacedDigit().foregroundStyle(Color.rickTextPrimary)
+                if currency == nil, let unit { Text(unit).font(Font.rickRow).foregroundStyle(Color.rickTextSecondary) }
             }
             .lineLimit(1)
             .minimumScaleFactor(0.5)
@@ -26,7 +26,7 @@ struct StatPart: View {
             if trend.count >= 2 { Sparkline(values: trend, tone: tone) }
         }
         .frame(minWidth: 120, alignment: .leading)
-        .cardSurface()
+        .rickCard(.tile)
         .accessibilityElement(children: .ignore)
         .accessibilityLabel(node.summary)
     }
@@ -55,10 +55,10 @@ private struct DeltaChip: View {
         let magnitude = abs(percent)
         let text = magnitude > 999 ? ">999%" : (magnitude / 100).formatted(.percent.precision(.fractionLength(0...1)))
         Label(text, systemImage: percent > 0 ? "arrow.up" : percent < 0 ? "arrow.down" : "minus")
-            .font(CardFont.caption.weight(.semibold))
+            .font(Font.rickCaption.weight(.semibold))
             .foregroundStyle(tone.color)
-            .padding(.horizontal, CardSpace.sm)
-            .padding(.vertical, CardSpace.xs / 2)
+            .padding(.horizontal, RickSpacing.sm)
+            .padding(.vertical, RickSpacing.xxs / 2)
             .background(Capsule().fill(tone.color.opacity(0.15)))
     }
 }
@@ -73,12 +73,12 @@ private struct Sparkline: View {
                 .interpolationMethod(.monotone)
                 .lineStyle(StrokeStyle(lineWidth: 1.5, lineCap: .round, lineJoin: .round))
         }
-        .foregroundStyle(tone == .neutral ? CardColor.accent : tone.color)
+        .foregroundStyle(tone == .neutral ? Color.rickAccent : tone.color)
         .chartXAxis(.hidden)
         .chartYAxis(.hidden)
         .chartYScale(domain: .automatic(includesZero: false))
         .frame(height: 36)
-        .padding(.top, CardSpace.xs)
+        .padding(.top, RickSpacing.xxs)
     }
 }
 

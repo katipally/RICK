@@ -41,20 +41,20 @@ struct HeatmapPart: View {
 
     private var model: Model? { Model(node, firstWeekday: Calendar.current.firstWeekday) }
     private var color: Color { (node.tone ?? .accent).color }
-    private func shade(_ level: Int) -> Color { level == 0 ? CardColor.textTertiary.opacity(0.22) : color.opacity([0, 0.3, 0.5, 0.75, 1][level]) }
+    private func shade(_ level: Int) -> Color { level == 0 ? Color.rickTextTertiary.opacity(0.22) : color.opacity([0, 0.3, 0.5, 0.75, 1][level]) }
 
     var body: some View {
-        VStack(alignment: .leading, spacing: CardSpace.sm) {
-            if let title = node.text, !title.isEmpty { Text(title).font(CardFont.caption).foregroundStyle(CardColor.textSecondary) }
+        VStack(alignment: .leading, spacing: RickSpacing.sm) {
+            if let title = node.text, !title.isEmpty { Text(title).font(Font.rickCaption).foregroundStyle(Color.rickTextSecondary) }
             if let model, !model.values.isEmpty {
                 grid(model)
-                Text(readout(model)).font(CardFont.caption).foregroundStyle(CardColor.textSecondary).fixedSize(horizontal: false, vertical: true)
+                Text(readout(model)).font(Font.rickCaption).foregroundStyle(Color.rickTextSecondary).fixedSize(horizontal: false, vertical: true)
                 legend
             } else {
-                Text("No activity").font(CardFont.row).foregroundStyle(CardColor.textSecondary)
+                Text("No activity").font(Font.rickRow).foregroundStyle(Color.rickTextSecondary)
             }
         }
-        .cardSurface()
+        .rickCard(.tile)
         .accessibilityElement(children: .ignore)
         .accessibilityLabel(node.summary)
         .accessibilityValue(model.map { "Longest streak \($0.streak) day\($0.streak == 1 ? "" : "s")" } ?? "")
@@ -71,7 +71,7 @@ struct HeatmapPart: View {
                 VStack(alignment: .trailing, spacing: Self.gap) {
                     Color.clear.frame(width: 0, height: Self.monthRow - Self.gap)
                     ForEach(0..<7, id: \.self) { row in
-                        Text(row % 2 == 1 ? weekdayName(row) : " ").font(CardFont.footnote).foregroundStyle(CardColor.textTertiary).lineLimit(1).frame(width: labelWidth - Self.gap, height: cell, alignment: .trailing)
+                        Text(row % 2 == 1 ? weekdayName(row) : " ").font(Font.rickFootnote).foregroundStyle(Color.rickTextTertiary).lineLimit(1).frame(width: labelWidth - Self.gap, height: cell, alignment: .trailing)
                     }
                 }
                 .frame(width: labelWidth - Self.gap)
@@ -96,10 +96,10 @@ struct HeatmapPart: View {
                 let rect = CGRect(x: CGFloat(slot.week) * pitch, y: Self.monthRow + CGFloat(slot.row) * pitch, width: cell, height: cell)
                 let level = model.level(model.values[ordinal] ?? 0)
                 context.fill(Path(roundedRect: rect, cornerRadius: radius), with: .color(shade(level)))
-                if selected == ordinal { context.stroke(Path(roundedRect: rect.insetBy(dx: -1, dy: -1), cornerRadius: radius + 1), with: .color(CardColor.textPrimary), lineWidth: 1.5) }
+                if selected == ordinal { context.stroke(Path(roundedRect: rect.insetBy(dx: -1, dy: -1), cornerRadius: radius + 1), with: .color(Color.rickTextPrimary), lineWidth: 1.5) }
                 if day.day <= 7, slot.row == 0 || ordinal == model.first.ordinal, slot.week - lastLabel >= 3 {
                     lastLabel = slot.week
-                    context.draw(context.resolve(Text(monthName(day.month)).font(CardFont.footnote).foregroundStyle(CardColor.textTertiary)), at: CGPoint(x: rect.minX, y: 0), anchor: .topLeading)
+                    context.draw(context.resolve(Text(monthName(day.month)).font(Font.rickFootnote).foregroundStyle(Color.rickTextTertiary)), at: CGPoint(x: rect.minX, y: 0), anchor: .topLeading)
                 }
             }
         }
@@ -133,10 +133,10 @@ struct HeatmapPart: View {
     }
 
     private var legend: some View {
-        HStack(spacing: CardSpace.xs) {
-            Text("Less").font(CardFont.footnote).foregroundStyle(CardColor.textTertiary)
+        HStack(spacing: RickSpacing.xxs) {
+            Text("Less").font(Font.rickFootnote).foregroundStyle(Color.rickTextTertiary)
             ForEach(0..<5, id: \.self) { RoundedRectangle(cornerRadius: 2).fill(shade($0)).frame(width: 10, height: 10) }
-            Text("More").font(CardFont.footnote).foregroundStyle(CardColor.textTertiary)
+            Text("More").font(Font.rickFootnote).foregroundStyle(Color.rickTextTertiary)
         }
         .accessibilityHidden(true)
     }

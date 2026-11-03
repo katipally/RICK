@@ -16,11 +16,11 @@ struct PromptsPart: View {
                 let action = "prompt.\(index)", chosen = pressed == action
                 Button { press(action) } label: {
                     Label { Text(item.title).multilineTextAlignment(.leading) } icon: { Image(systemName: chosen ? "checkmark" : "sparkle") }
-                        .font(CardFont.row)
-                        .foregroundStyle(chosen ? CardColor.accent : CardColor.textPrimary)
-                        .padding(.horizontal, CardSpace.md).padding(.vertical, CardSpace.sm)
-                        .background(Capsule().fill(chosen ? CardColor.accent.opacity(0.18) : CardColor.surface))
-                        .overlay(Capsule().strokeBorder(chosen ? CardColor.accent : CardColor.stroke, lineWidth: 1))
+                        .font(Font.rickRow)
+                        .foregroundStyle(chosen ? Color.rickAccent : Color.rickTextPrimary)
+                        .padding(.horizontal, RickSpacing.md).padding(.vertical, RickSpacing.sm)
+                        .background(Capsule().fill(chosen ? Color.rickAccent.opacity(0.18) : Color.rickSurface))
+                        .overlay(Capsule().strokeBorder(chosen ? Color.rickAccent : Color.rickStroke, lineWidth: 1))
                         .opacity(pressed != nil && !chosen ? 0.45 : 1)
                         .contentShape(Capsule())
                 }

@@ -39,7 +39,7 @@ private struct PictureView: View {
             if let loaded {
                 Image(decorative: loaded.image, scale: 1).resizable().scaledToFill()
             } else {
-                Image(systemName: item.symbol ?? "photo").font(.largeTitle).foregroundStyle(CardColor.textTertiary).frame(maxWidth: .infinity, maxHeight: .infinity)
+                Image(systemName: item.symbol ?? "photo").font(.largeTitle).foregroundStyle(Color.rickTextTertiary).frame(maxWidth: .infinity, maxHeight: .infinity)
             }
         }
         .task(id: [file ?? "", attachments?.id ?? ""]) {
@@ -64,12 +64,12 @@ private struct GalleryView: View {
     private var current: Int { min(page ?? 0, max(0, items.count - 1)) }
 
     var body: some View {
-        VStack(alignment: .leading, spacing: CardSpace.sm) {
-            if let title = node.text, !title.isEmpty { Text(title).font(CardFont.caption).foregroundStyle(CardColor.textSecondary) }
+        VStack(alignment: .leading, spacing: RickSpacing.sm) {
+            if let title = node.text, !title.isEmpty { Text(title).font(Font.rickCaption).foregroundStyle(Color.rickTextSecondary) }
             if let enlarged, items.indices.contains(enlarged) {
                 enlargedView(items[enlarged])
             } else if items.isEmpty {
-                Text("No pictures").font(CardFont.row).foregroundStyle(CardColor.textSecondary)
+                Text("No pictures").font(Font.rickRow).foregroundStyle(Color.rickTextSecondary)
             } else {
                 strip
                 if items.count > 1 { pager }
@@ -81,7 +81,7 @@ private struct GalleryView: View {
     private var strip: some View {
         let still = reduceMotion
         return ScrollView(.horizontal, showsIndicators: false) {
-            HStack(alignment: .top, spacing: CardSpace.md) {
+            HStack(alignment: .top, spacing: RickSpacing.md) {
                 ForEach(items.indices, id: \.self) { index in
                     tile(items[index], index: index, width: items.count == 1 ? min(viewport, 420) : min(viewport * 0.8, 320))
                         .scrollTransition(axis: .horizontal) { content, phase in
@@ -100,13 +100,13 @@ private struct GalleryView: View {
 
     private func tile(_ item: WidgetNode.Item, index: Int, width: CGFloat) -> some View {
         Button { enlarged = index } label: {
-            VStack(alignment: .leading, spacing: CardSpace.xs) {
+            VStack(alignment: .leading, spacing: RickSpacing.xxs) {
                 Color.clear.frame(height: width * 0.75)
                     .overlay { PictureView(item: item) }
-                    .background(CardColor.surface)
-                    .clipShape(RoundedRectangle(cornerRadius: CardRadius.control, style: .continuous))
-                    .overlay(RoundedRectangle(cornerRadius: CardRadius.control, style: .continuous).strokeBorder(CardColor.stroke, lineWidth: 1))
-                if !item.title.isEmpty { Text(item.title).font(CardFont.caption).foregroundStyle(CardColor.textSecondary).lineLimit(2) }
+                    .background(Color.rickSurface)
+                    .clipShape(RoundedRectangle(cornerRadius: RickRadius.control, style: .continuous))
+                    .overlay(RoundedRectangle(cornerRadius: RickRadius.control, style: .continuous).strokeBorder(Color.rickStroke, lineWidth: 1))
+                if !item.title.isEmpty { Text(item.title).font(Font.rickCaption).foregroundStyle(Color.rickTextSecondary).lineLimit(2) }
             }
             .frame(width: width, alignment: .leading)
             .contentShape(Rectangle())
@@ -117,13 +117,13 @@ private struct GalleryView: View {
     }
 
     private var pager: some View {
-        HStack(spacing: CardSpace.sm) {
+        HStack(spacing: RickSpacing.sm) {
             Button { go(-1) } label: { Image(systemName: "chevron.left") }.disabled(current == 0).accessibilityLabel("Previous picture")
-            HStack(spacing: CardSpace.xs) {
-                ForEach(items.indices, id: \.self) { Circle().fill($0 == current ? CardColor.textPrimary : CardColor.textTertiary.opacity(0.5)).frame(width: 6, height: 6) }
+            HStack(spacing: RickSpacing.xxs) {
+                ForEach(items.indices, id: \.self) { Circle().fill($0 == current ? Color.rickTextPrimary : Color.rickTextTertiary.opacity(0.5)).frame(width: 6, height: 6) }
             }
             .frame(maxWidth: .infinity).accessibilityHidden(true)
-            Text("\(current + 1) / \(items.count)").font(CardFont.caption.monospacedDigit()).foregroundStyle(CardColor.textSecondary)
+            Text("\(current + 1) / \(items.count)").font(Font.rickCaption.monospacedDigit()).foregroundStyle(Color.rickTextSecondary)
             Button { go(1) } label: { Image(systemName: "chevron.right") }.disabled(current >= items.count - 1).accessibilityLabel("Next picture")
         }
         .buttonStyle(.bordered)
@@ -134,15 +134,15 @@ private struct GalleryView: View {
     }
 
     private func enlargedView(_ item: WidgetNode.Item) -> some View {
-        VStack(alignment: .leading, spacing: CardSpace.xs) {
+        VStack(alignment: .leading, spacing: RickSpacing.xxs) {
             Color.clear.frame(maxWidth: .infinity).aspectRatio(4 / 3, contentMode: .fit)
                 .overlay { PictureView(item: item, maxPixel: 2_000).scaledToFit() }
-                .background(CardColor.surface)
-                .clipShape(RoundedRectangle(cornerRadius: CardRadius.control, style: .continuous))
+                .background(Color.rickSurface)
+                .clipShape(RoundedRectangle(cornerRadius: RickRadius.control, style: .continuous))
             HStack {
-                if !item.title.isEmpty { Text(item.title).font(CardFont.caption).foregroundStyle(CardColor.textSecondary).lineLimit(3) }
-                Spacer(minLength: CardSpace.sm)
-                Button("Close") { enlarged = nil }.buttonStyle(.bordered).font(CardFont.caption)
+                if !item.title.isEmpty { Text(item.title).font(Font.rickCaption).foregroundStyle(Color.rickTextSecondary).lineLimit(3) }
+                Spacer(minLength: RickSpacing.sm)
+                Button("Close") { enlarged = nil }.buttonStyle(.bordered).font(Font.rickCaption)
             }
         }
     }
@@ -158,12 +158,12 @@ private struct PeopleView: View {
     private var people: [WidgetNode.Item] { node.items ?? [] }
 
     var body: some View {
-        VStack(alignment: .leading, spacing: CardSpace.sm) {
-            if let title = node.text, !title.isEmpty { Text(title).font(CardFont.caption).foregroundStyle(CardColor.textSecondary) }
+        VStack(alignment: .leading, spacing: RickSpacing.sm) {
+            if let title = node.text, !title.isEmpty { Text(title).font(Font.rickCaption).foregroundStyle(Color.rickTextSecondary) }
             if people.isEmpty {
-                Text("No people").font(CardFont.row).foregroundStyle(CardColor.textSecondary)
+                Text("No people").font(Font.rickRow).foregroundStyle(Color.rickTextSecondary)
             } else if wide {
-                HStack(alignment: .top, spacing: CardSpace.lg) { stack; names }
+                HStack(alignment: .top, spacing: RickSpacing.lg) { stack; names }
             } else {
                 Button { showNames.toggle() } label: { stack }.buttonStyle(.plain).accessibilityHint(showNames ? "Hides the names" : "Shows the names")
                 if showNames { names }
@@ -179,7 +179,7 @@ private struct PeopleView: View {
         let shown = Array(people.prefix(Self.visible)), extra = people.count - shown.count
         return HStack(spacing: -diameter * 0.3) {
             ForEach(shown.indices, id: \.self) { avatar(shown[$0]).zIndex(Double(shown.count - $0)) }
-            if extra > 0 { badge(Text("+\(extra)").foregroundStyle(CardColor.textPrimary), fill: CardColor.surface).zIndex(0) }
+            if extra > 0 { badge(Text("+\(extra)").foregroundStyle(Color.rickTextPrimary), fill: Color.rickSurface).zIndex(0) }
         }
     }
 
@@ -195,15 +195,15 @@ private struct PeopleView: View {
         content.font(.system(size: diameter * 0.4, weight: .semibold)).lineLimit(1).minimumScaleFactor(0.6)
             .frame(width: diameter, height: diameter)
             .background(Circle().fill(fill))
-            .overlay(Circle().strokeBorder(CardColor.stroke, lineWidth: 1.5))
+            .overlay(Circle().strokeBorder(Color.rickStroke, lineWidth: 1.5))
     }
 
     private var names: some View {
-        VStack(alignment: .leading, spacing: CardSpace.xs) {
+        VStack(alignment: .leading, spacing: RickSpacing.xxs) {
             ForEach(people.indices, id: \.self) { index in
-                HStack(alignment: .firstTextBaseline, spacing: CardSpace.sm) {
-                    Text(people[index].title).font(CardFont.row).foregroundStyle(CardColor.textPrimary)
-                    if let detail = people[index].detail { Text(detail).font(CardFont.caption).foregroundStyle(CardColor.textSecondary) }
+                HStack(alignment: .firstTextBaseline, spacing: RickSpacing.sm) {
+                    Text(people[index].title).font(Font.rickRow).foregroundStyle(Color.rickTextPrimary)
+                    if let detail = people[index].detail { Text(detail).font(Font.rickCaption).foregroundStyle(Color.rickTextSecondary) }
                 }
             }
         }

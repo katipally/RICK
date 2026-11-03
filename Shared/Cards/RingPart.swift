@@ -8,8 +8,8 @@ struct RingPart: View {
 
     private static let keep = 8
     private static let palette: [Color] = [
-        CardColor.accent, CardColor.success, CardColor.warning, CardColor.error,
-        CardColor.accent.opacity(0.55), CardColor.success.opacity(0.55), CardColor.warning.opacity(0.55), CardColor.error.opacity(0.55)
+        Color.rickAccent, Color.rickSuccess, Color.rickWarning, Color.rickError,
+        Color.rickAccent.opacity(0.55), Color.rickSuccess.opacity(0.55), Color.rickWarning.opacity(0.55), Color.rickError.opacity(0.55)
     ]
 
     private struct Slice: Identifiable {
@@ -23,7 +23,7 @@ struct RingPart: View {
         let points = (node.points ?? []).map { (label: $0.label, value: max($0.value, 0)) }
         var out = points.prefix(Self.keep).enumerated().map { Slice(id: $0, label: $1.label, value: $1.value, color: Self.palette[$0]) }
         if points.count > Self.keep {
-            out.append(Slice(id: Self.keep, label: "Other", value: points.dropFirst(Self.keep).reduce(0) { $0 + $1.value }, color: CardColor.textTertiary))
+            out.append(Slice(id: Self.keep, label: "Other", value: points.dropFirst(Self.keep).reduce(0) { $0 + $1.value }, color: Color.rickTextTertiary))
         }
         return out
     }
@@ -33,10 +33,10 @@ struct RingPart: View {
         let ring = Ring(slices: slices, total: total, label: node.text)
         let legend = Legend(slices: slices, total: total)
         ViewThatFits(in: .horizontal) {
-            HStack(alignment: .center, spacing: CardSpace.lg) { ring; legend }
-            VStack(alignment: .leading, spacing: CardSpace.md) { ring.frame(maxWidth: .infinity); legend }
+            HStack(alignment: .center, spacing: RickSpacing.lg) { ring; legend }
+            VStack(alignment: .leading, spacing: RickSpacing.md) { ring.frame(maxWidth: .infinity); legend }
         }
-        .cardSurface()
+        .rickCard(.tile)
         .accessibilityElement(children: .ignore)
         .accessibilityLabel(node.summary)
     }
@@ -52,13 +52,13 @@ struct RingPart: View {
                     .foregroundStyle(slice.color)
             }
             .chartLegend(.hidden)
-            .chartBackground { _ in if total <= 0 { Circle().strokeBorder(CardColor.stroke, lineWidth: size * 0.18) } }
+            .chartBackground { _ in if total <= 0 { Circle().strokeBorder(Color.rickStroke, lineWidth: size * 0.18) } }
             .frame(width: size, height: size)
             .overlay {
                 VStack(spacing: 0) {
-                    Text(total.cardNumber).font(CardFont.title).foregroundStyle(CardColor.textPrimary).lineLimit(1).minimumScaleFactor(0.5)
+                    Text(total.cardNumber).font(Font.rickRowEmphasis).foregroundStyle(Color.rickTextPrimary).lineLimit(1).minimumScaleFactor(0.5)
                     if let label, !label.isEmpty {
-                        Text(label).font(CardFont.footnote).foregroundStyle(CardColor.textSecondary).lineLimit(2).multilineTextAlignment(.center).minimumScaleFactor(0.8)
+                        Text(label).font(Font.rickFootnote).foregroundStyle(Color.rickTextSecondary).lineLimit(2).multilineTextAlignment(.center).minimumScaleFactor(0.8)
                     }
                 }
                 .frame(width: size * 0.5)
@@ -70,16 +70,16 @@ struct RingPart: View {
         let slices: [Slice], total: Double
 
         var body: some View {
-            VStack(alignment: .leading, spacing: CardSpace.sm) {
+            VStack(alignment: .leading, spacing: RickSpacing.sm) {
                 ForEach(slices) { slice in
-                    HStack(alignment: .firstTextBaseline, spacing: CardSpace.sm) {
+                    HStack(alignment: .firstTextBaseline, spacing: RickSpacing.sm) {
                         Circle().fill(slice.color).frame(width: 8, height: 8)
-                        Text(slice.label).font(CardFont.row).foregroundStyle(CardColor.textPrimary).frame(maxWidth: .infinity, alignment: .leading)
-                        Text(slice.value.cardNumber).font(CardFont.row).monospacedDigit().foregroundStyle(CardColor.textPrimary)
-                        if total > 0 { Text(share(slice.value / total)).font(CardFont.caption).monospacedDigit().foregroundStyle(CardColor.textSecondary).frame(minWidth: 34, alignment: .trailing) }
+                        Text(slice.label).font(Font.rickRow).foregroundStyle(Color.rickTextPrimary).frame(maxWidth: .infinity, alignment: .leading)
+                        Text(slice.value.cardNumber).font(Font.rickRow).monospacedDigit().foregroundStyle(Color.rickTextPrimary)
+                        if total > 0 { Text(share(slice.value / total)).font(Font.rickCaption).monospacedDigit().foregroundStyle(Color.rickTextSecondary).frame(minWidth: 34, alignment: .trailing) }
                     }
                 }
-                if total <= 0 { Text("No data").font(CardFont.caption).foregroundStyle(CardColor.textSecondary) }
+                if total <= 0 { Text("No data").font(Font.rickCaption).foregroundStyle(Color.rickTextSecondary) }
             }
             .frame(minWidth: 140)
         }

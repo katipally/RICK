@@ -2,7 +2,7 @@ import SwiftUI
 
 /// Children in rows that wrap at the width offered, so chips never need a fixed column count. O(n) per layout pass.
 struct FlowLayout: Layout {
-    var spacing: CGFloat = CardSpace.sm
+    var spacing: CGFloat = RickSpacing.sm
 
     private func rows(_ subviews: Subviews, width: CGFloat) -> (frames: [CGRect], size: CGSize) {
         var frames: [CGRect] = [], x: CGFloat = 0, y: CGFloat = 0, rowHeight: CGFloat = 0, widest: CGFloat = 0

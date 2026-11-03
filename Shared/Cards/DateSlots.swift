@@ -40,20 +40,20 @@ struct DateSlots: View {
         let zone = all.contains { slot in slot.moment.instant.map { TimeZone.current.secondsFromGMT(for: $0) != slot.moment.offset } ?? false }
 
         if openDays.isEmpty {
-            Text("No times left").font(CardFont.body).foregroundStyle(CardColor.textSecondary)
+            Text("No times left").font(Font.rickBody).foregroundStyle(Color.rickTextSecondary)
         } else {
-            VStack(alignment: .leading, spacing: CardSpace.sm) {
+            VStack(alignment: .leading, spacing: RickSpacing.sm) {
                 if days.count > 1 { DayStrip(days: days, selected: day, isEnabled: openDays.contains) { chosenDay = $0 } }
-                if let day { Text(DateText.long(day)).font(CardFont.caption).foregroundStyle(CardColor.textSecondary) }
-                LazyVGrid(columns: [GridItem(.adaptive(minimum: 84), spacing: CardSpace.sm)], alignment: .leading, spacing: CardSpace.sm) {
+                if let day { Text(DateText.long(day)).font(Font.rickCaption).foregroundStyle(Color.rickTextSecondary) }
+                LazyVGrid(columns: [GridItem(.adaptive(minimum: 84), spacing: RickSpacing.sm)], alignment: .leading, spacing: RickSpacing.sm) {
                     ForEach(all.filter { $0.day == day }, id: \.item.title) { slot in
                         let on = slot.item.title == selection
                         Button { selection = slot.item.title } label: {
-                            Text(slot.time).font(CardFont.row).monospacedDigit().strikethrough(!slot.open)
-                                .foregroundStyle(on ? Color.white : CardColor.textPrimary)
-                                .frame(maxWidth: .infinity).padding(.vertical, CardSpace.sm)
-                                .background(RoundedRectangle(cornerRadius: CardRadius.control, style: .continuous).fill(on ? CardColor.accent : CardColor.surface))
-                                .overlay(RoundedRectangle(cornerRadius: CardRadius.control, style: .continuous).strokeBorder(on ? CardColor.accent : CardColor.stroke, lineWidth: 1))
+                            Text(slot.time).font(Font.rickRow).monospacedDigit().strikethrough(!slot.open)
+                                .foregroundStyle(on ? Color.white : Color.rickTextPrimary)
+                                .frame(maxWidth: .infinity).padding(.vertical, RickSpacing.sm)
+                                .background(RoundedRectangle(cornerRadius: RickRadius.control, style: .continuous).fill(on ? Color.rickAccent : Color.rickSurface))
+                                .overlay(RoundedRectangle(cornerRadius: RickRadius.control, style: .continuous).strokeBorder(on ? Color.rickAccent : Color.rickStroke, lineWidth: 1))
                                 .opacity(slot.open ? 1 : 0.35)
                                 .contentShape(Rectangle())
                         }
@@ -63,7 +63,7 @@ struct DateSlots: View {
                         .accessibilityAddTraits(on ? .isSelected : [])
                     }
                 }
-                if zone { Text("Times in your time zone (\(TimeZone.current.abbreviation() ?? TimeZone.current.identifier))").font(CardFont.footnote).foregroundStyle(CardColor.textTertiary) }
+                if zone { Text("Times in your time zone (\(TimeZone.current.abbreviation() ?? TimeZone.current.identifier))").font(Font.rickFootnote).foregroundStyle(Color.rickTextTertiary) }
             }
         }
     }

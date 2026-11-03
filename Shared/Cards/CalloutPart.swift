@@ -24,20 +24,20 @@ struct CalloutPart<Content: View>: View {
     }
 
     var body: some View {
-        VStack(alignment: .leading, spacing: CardSpace.sm) {
-            HStack(alignment: .firstTextBaseline, spacing: CardSpace.sm) {
-                Image(systemName: symbol).font(CardFont.body.weight(.semibold)).foregroundStyle(tone.color)
-                Text(node.text ?? "").font(CardFont.body).foregroundStyle(CardColor.textPrimary).frame(maxWidth: .infinity, alignment: .leading)
+        VStack(alignment: .leading, spacing: RickSpacing.sm) {
+            HStack(alignment: .firstTextBaseline, spacing: RickSpacing.sm) {
+                Image(systemName: symbol).font(Font.rickBody.weight(.semibold)).foregroundStyle(tone.color)
+                Text(node.text ?? "").font(Font.rickBody).foregroundStyle(Color.rickTextPrimary).frame(maxWidth: .infinity, alignment: .leading)
             }
             .accessibilityElement(children: .ignore)
             .accessibilityLabel(node.summary)
             content
         }
-        .padding(CardSpace.md)
+        .padding(RickSpacing.md)
         .frame(maxWidth: .infinity, alignment: .leading)
         .background {
-            let shape = RoundedRectangle(cornerRadius: CardRadius.card, style: .continuous)
-            if tone == .neutral { shape.fill(CardColor.surface).strokeBorder(CardColor.stroke, lineWidth: 1) }
+            let shape = RoundedRectangle(cornerRadius: RickRadius.card, style: .continuous)
+            if tone == .neutral { shape.fill(Color.rickSurface).strokeBorder(Color.rickStroke, lineWidth: 1) }
             else { shape.fill(tone.color.opacity(0.12)).strokeBorder(tone.color.opacity(0.4), lineWidth: 1) }
         }
     }

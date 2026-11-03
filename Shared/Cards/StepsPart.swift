@@ -12,8 +12,8 @@ struct StepsPart: View {
     private var current: Int { min(max(Int(node.value ?? 0), 0), max(items.count - 1, 0)) }
 
     var body: some View {
-        VStack(alignment: .leading, spacing: CardSpace.md) {
-            if let title = node.text, !title.isEmpty { Text(title).font(CardFont.title).foregroundStyle(CardColor.textPrimary) }
+        VStack(alignment: .leading, spacing: RickSpacing.md) {
+            if let title = node.text, !title.isEmpty { Text(title).font(Font.rickRowEmphasis).foregroundStyle(Color.rickTextPrimary) }
             if !items.isEmpty {
                 ViewThatFits(in: .horizontal) {
                     trail
@@ -21,7 +21,7 @@ struct StepsPart: View {
                 }
             }
         }
-        .cardSurface()
+        .rickCard(.tile)
         .accessibilityElement(children: .ignore)
         .accessibilityLabel(node.summary)
     }
@@ -29,18 +29,18 @@ struct StepsPart: View {
     private var trail: some View {
         HStack(alignment: .top, spacing: 0) {
             ForEach(Array(items.enumerated()), id: \.offset) { index, item in
-                VStack(spacing: CardSpace.sm) {
+                VStack(spacing: RickSpacing.sm) {
                     HStack(spacing: 0) {
                         Bar(on: index <= current).opacity(index == 0 ? 0 : 1)
                         Dot(index: index, current: current).frame(width: dot, height: dot)
                         Bar(on: index < current).opacity(index == items.count - 1 ? 0 : 1)
                     }
                     Text(item.title)
-                        .font(index == current ? CardFont.row.weight(.semibold) : CardFont.caption)
-                        .foregroundStyle(index == current ? CardColor.textPrimary : index < current ? CardColor.textSecondary : CardColor.textTertiary)
+                        .font(index == current ? Font.rickRow.weight(.semibold) : Font.rickCaption)
+                        .foregroundStyle(index == current ? Color.rickTextPrimary : index < current ? Color.rickTextSecondary : Color.rickTextTertiary)
                         .multilineTextAlignment(.center)
                         .lineLimit(2)
-                        .padding(.horizontal, CardSpace.xs)
+                        .padding(.horizontal, RickSpacing.xxs)
                 }
                 .frame(minWidth: cell, maxWidth: .infinity, alignment: .top)
             }
@@ -48,11 +48,11 @@ struct StepsPart: View {
     }
 
     private var compact: some View {
-        VStack(alignment: .leading, spacing: CardSpace.sm) {
+        VStack(alignment: .leading, spacing: RickSpacing.sm) {
             Text("Step \(current + 1) of \(items.count)" + (items[current].title.isEmpty ? "" : ": " + items[current].title))
-                .font(CardFont.row).foregroundStyle(CardColor.textPrimary)
+                .font(Font.rickRow).foregroundStyle(Color.rickTextPrimary)
                 .lineLimit(3)
-            Capsule().fill(CardColor.stroke).frame(height: 4)
+            Capsule().fill(Color.rickStroke).frame(height: 4)
                 .overlay(alignment: .leading) {
                     GeometryReader { Capsule().fill(WidgetNode.Tone.accent.color).frame(width: $0.size.width * Double(current + 1) / Double(items.count)) }
                 }
@@ -62,7 +62,7 @@ struct StepsPart: View {
     private struct Bar: View {
         let on: Bool
         var body: some View {
-            Capsule().fill(on ? WidgetNode.Tone.success.color.opacity(0.6) : CardColor.stroke).frame(height: 2).frame(maxWidth: .infinity)
+            Capsule().fill(on ? WidgetNode.Tone.success.color.opacity(0.6) : Color.rickStroke).frame(height: 2).frame(maxWidth: .infinity)
         }
     }
 
@@ -77,7 +77,7 @@ struct StepsPart: View {
                 Circle().fill(WidgetNode.Tone.accent.color.opacity(0.25))
                     .overlay { Circle().fill(WidgetNode.Tone.accent.color).padding(3).overlay { number(.white) } }
             } else {
-                Circle().strokeBorder(CardColor.textTertiary, lineWidth: 1.5).padding(2).overlay { number(CardColor.textTertiary) }
+                Circle().strokeBorder(Color.rickTextTertiary, lineWidth: 1.5).padding(2).overlay { number(Color.rickTextTertiary) }
             }
         }
 

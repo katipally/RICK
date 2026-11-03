@@ -25,8 +25,8 @@ struct TimerPart: View {
     private var total: Double { max(1, node.value ?? 1) }
 
     var body: some View {
-        VStack(spacing: CardSpace.sm) {
-            if let title = node.text, !title.isEmpty { Text(title).font(CardFont.caption).foregroundStyle(CardColor.textSecondary).lineLimit(2).multilineTextAlignment(.center).accessibilityHidden(true) }
+        VStack(spacing: RickSpacing.sm) {
+            if let title = node.text, !title.isEmpty { Text(title).font(Font.rickCaption).foregroundStyle(Color.rickTextSecondary).lineLimit(2).multilineTextAlignment(.center).accessibilityHidden(true) }
             if let (from, to) = node.deadline {
                 TimelineView(CountdownSchedule(deadline: to)) { context in
                     dial(left: Int(max(0, to.timeIntervalSince(context.date)).rounded(.up)), length: max(1, to.timeIntervalSince(from)))
@@ -36,21 +36,21 @@ struct TimerPart: View {
             }
         }
         .frame(maxWidth: .infinity)
-        .cardSurface()
+        .rickCard(.tile)
     }
 
     private func dial(left: Int, length: Double) -> some View {
         let done = left == 0, urgent = !done && (left <= 10 || Double(left) <= length * 0.1)
-        let color = done ? CardColor.success : urgent ? CardColor.warning : CardColor.accent
+        let color = done ? Color.rickSuccess : urgent ? Color.rickWarning : Color.rickAccent
         return ZStack {
-            Circle().stroke(CardColor.stroke, lineWidth: 8)
+            Circle().stroke(Color.rickStroke, lineWidth: 8)
             Circle().trim(from: 0, to: min(1, Double(left) / length))
                 .stroke(color, style: StrokeStyle(lineWidth: 8, lineCap: .round))
                 .rotationEffect(.degrees(-90))
                 .animation(reduceMotion ? nil : .linear(duration: 1), value: left)
             Text(done ? "Done" : Self.clock(left)).font(.system(size: digits, weight: .semibold, design: .rounded)).monospacedDigit()
-                .foregroundStyle(done ? CardColor.success : CardColor.textPrimary)
-                .lineLimit(1).minimumScaleFactor(0.4).padding(.horizontal, CardSpace.lg + CardSpace.sm)
+                .foregroundStyle(done ? Color.rickSuccess : Color.rickTextPrimary)
+                .lineLimit(1).minimumScaleFactor(0.4).padding(.horizontal, RickSpacing.lg + RickSpacing.sm)
         }
         .aspectRatio(1, contentMode: .fit)
         .frame(maxWidth: 160)
