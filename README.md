@@ -4,7 +4,7 @@ Rick is a native macOS 27+ notch chat app. It uses Apple's on-device `SystemLang
 
 ## Requirements and launch
 
-Build `dist/Rick.app` first with `./scripts/build.sh` (see Build), then open it. Hover over or click the notch, or choose **Open Rick** from the **Rick** menu. The notch also opens by itself when an answer starts streaming (see Working status); approvals and errors show in the pill below the closed notch. Displays without a physical notch get a compact notch at the top center.
+Install it with `./scripts/install.sh` (see Build). Hover over or click the notch, or choose **Open Rick** from the **Rick** menu. The notch also opens by itself when an answer starts streaming (see Working status); approvals and errors show in the pill below the closed notch. Displays without a physical notch get a compact notch at the top center.
 
 On **external displays in native fullscreen**, the resting notch reduces to a neutral **48 × 6-point glass handle**. Compact mode requires both macOS's system fullscreen presentation flag and full-height window coverage of that display (including split fullscreen layouts); an ordinary overlapping or maximized desktop window is not enough. Built-in displays, including models without a physical notch, retain the normal notch. Normal open/close transitions keep the original fixed hosting window for unclipped animation. Only the external fullscreen handle shrinks the actual resting window, so content beside and below it remains interactive. Click the handle to open Rick, or hover for 0.65 seconds; Escape returns it to the compact state while fullscreen remains active. The handle itself receives clicks. Leaving fullscreen restores normal mode, including if Rick is expanded at the time. **Open Rick** in the menu bar also opens it on the display where the action was invoked. The app observes system presentation/Space changes and window bounds only, with a periodic recheck; it neither captures screen images nor moves other apps' windows. Rick cannot reserve a safe area inside another app's fullscreen content.
 
@@ -152,21 +152,23 @@ RICK_TOOLS_INTEGRATION=1 swift test --package-path Packages/RickKit --filter Sys
 
 ## Build
 
-Requires Xcode 27+, XcodeGen, and Cargo to prepare the reviewed CUA source once:
+Requires Xcode 27+, XcodeGen, and Cargo. This is the whole install:
 
 ```sh
-./scripts/prepare-cua-driver.sh /path/to/cua-main
+./scripts/install.sh
 ```
 
-The reviewed driver version is 0.38.0. This builds into `build/cua-driver` and stages its executable and license notices in ignored `Vendor/CUADriver/`; the source reference is not modified. The embed phase signs the helper, pins its signed SHA-256 in sealed app resources, and copies notices into the app. Runtime streams the bundled bytes once into a private owner-only executable copy, hashing exactly what it writes and rejecting a mismatch; the verified copy is reused by every turn of the process for as long as its inode, size, mtime and ctime are unchanged, and removed at exit. Each driver uses an owner-only short socket directory, spawns daemon and proxy directly, verifies the actual host PID/bundle identity, disables telemetry/update checks, and closes only its own children. Model arguments cannot change the executable, permission mode or environment. A clean checkout requires this preparation step before building.
+It builds, quits a running Rick, replaces `/Applications/Rick.app` and opens it once. On launch Rick registers start at login and links `rick` into `~/.local/bin` (see Command line). `scripts/build.sh` alone builds and signs `dist/Rick.app` without installing it.
 
-Start Xcode with `./scripts/xcode.sh` and run the **Rick** scheme, or:
+The reviewed driver version is 0.38.0. `scripts/build.sh` runs `scripts/prepare-cua-driver.sh` itself when `Vendor/CUADriver/cua-driver` is missing, from the CUA source at `RICK_CUA_SOURCE` (default `../Ref/cua-main`). To prepare it by hand: `./scripts/prepare-cua-driver.sh /path/to/cua-main`. This builds into `build/cua-driver` and stages its executable and license notices in ignored `Vendor/CUADriver/`; the source reference is not modified. The embed phase signs the helper, pins its signed SHA-256 in sealed app resources, and copies notices into the app. Runtime streams the bundled bytes once into a private owner-only executable copy, hashing exactly what it writes and rejecting a mismatch; the verified copy is reused by every turn of the process for as long as its inode, size, mtime and ctime are unchanged, and removed at exit. Each driver uses an owner-only short socket directory, spawns daemon and proxy directly, verifies the actual host PID/bundle identity, disables telemetry/update checks, and closes only its own children. Model arguments cannot change the executable, permission mode or environment.
 
-```sh
-./scripts/build.sh
-```
+Start Xcode with `./scripts/xcode.sh` and run the **Rick** scheme. `scripts/build.sh` builds Release and signs `dist/Rick.app` with the certificate selected by `scripts/configure-signing.sh`. Ad hoc signing requires an explicit opt-in (`RICK_SIGNING_IDENTITY=-`, or `RICK_ALLOW_ADHOC_SIGNING=1` when no certificate is visible). The script does not notarize; distribution needs a separate notarization step. `project.yml` is the project source; run `xcodegen generate` after changing it.
 
-The script builds Release and signs `dist/Rick.app` with the certificate selected by `scripts/configure-signing.sh`. Ad hoc signing requires an explicit opt-in (`RICK_SIGNING_IDENTITY=-`, or `RICK_ALLOW_ADHOC_SIGNING=1` when no certificate is visible). The script does not notarize; distribution needs a separate notarization step. `project.yml` is the project source; run `xcodegen generate` after changing it.
+## Command line
+
+The `rick` command is inside the app (`Contents/Helpers/rick`) and talks to the running Rick. Every launch links it into `~/.local/bin` (repairing a stale link; a real file named `rick` there is left alone). That folder is not on a stock macOS `PATH`, so when a login `zsh` does not find it Rick appends one block to `~/.zprofile` (or `$ZDOTDIR/.zprofile`), marked `# rick cli`, once; no other line is touched. Any `rick` command starts Rick if it is not running and waits up to 20 seconds for it; `--no-launch` prevents that. `rick app login on|off|status` and `rick doctor` report and change start at login.
+
+`rick mcp serve` runs Rick's tools as an MCP server on stdin and stdout, and starts Rick the same way when it is down. Point an MCP host at it by hand, for example `claude mcp add rick -- rick mcp serve`. Rick does not write into other apps' configuration. Anything that changes something still asks you in Rick first.
 
 `Config/Build.xcconfig` is the base configuration for Debug and Release and holds the signing identity. The app has no AppIntents declarations, so its unused metadata extraction step is disabled with `LM_SKIP_METADATA_EXTRACTION`; compiler warning reporting stays enabled. The Rick executable target opts out of Xcode's debug dylib layout after a loader stall was observed in the app-host check; executable-target SwiftUI Previews are therefore unavailable. Package previews are unaffected. See [Apple’s build-layout documentation](https://developer.apple.com/documentation/xcode/understanding-build-product-layout-changes) for this per-target setting.
 
