@@ -6,16 +6,15 @@ struct AgentTasksView: View {
     let canResume: Bool
     let onResume: (TaskRecord) -> Void
     @State private var records: [TaskRecord] = []
-    @State private var error: String?
     @State private var expanded: Set<String> = []
     @Environment(\.rickContentHidden) private var hidden
+    @Environment(\.settingsReport) private var report
 
     var body: some View {
         VStack(alignment: .leading, spacing: RickSpacing.md) {
             RickSectionHeader(title: "Agent tasks", actionTitle: "Refresh") { Task { await refresh() } }
             Text("Saved goals and progress stay here after restart. Resume starts a fresh worker that checks the current app before sending input.")
                 .font(.rickFootnote).foregroundStyle(Color.rickTextSecondary)
-            if let error { Text(error).font(.rickCaption).foregroundStyle(Color.rickError) }
             if records.isEmpty {
                 RickEmptyState(symbol: "checklist", title: "No saved agent tasks yet", message: "Goals and progress Rick saves while it works show up here.")
             }
@@ -58,8 +57,8 @@ struct AgentTasksView: View {
         do {
             let latest = try await journal.list(limit: 30)
             guard !Task.isCancelled else { return }
-            records = latest; error = nil
-        } catch { self.error = "Could not load saved tasks: " + error.localizedDescription }
+            records = latest
+        } catch { report.fail("Could not load saved tasks: " + error.localizedDescription) }
     }
     private func label(_ record: TaskRecord) -> String {
         switch (record.status, record.outcome) {

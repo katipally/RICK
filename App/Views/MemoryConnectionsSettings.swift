@@ -62,6 +62,7 @@ struct MemorySettingsView: View {
     @Bindable var core: RickCore
     @State private var model: MemoryPaneModel
     @State private var query = ""
+    @Environment(\.settingsReport) private var report
 
     init(core: RickCore) {
         self.core = core
@@ -83,7 +84,7 @@ struct MemorySettingsView: View {
                 Text("Nothing remembered yet. Ask Rick to remember something, for example \"remember that I prefer short answers\".")
                     .font(.rickCaption).foregroundStyle(Color.rickTextTertiary).fixedSize(horizontal: false, vertical: true)
             } else {
-                if model.facts.count > 8 { TextField("Filter memories", text: $query).textFieldStyle(.roundedBorder) }
+                if model.facts.count > 8 { TextField("Filter memories", text: $query).rickField() }
                 if rows.shown.isEmpty { Text("No memory matches.").font(.rickCaption).foregroundStyle(Color.rickTextTertiary) }
                 LazyVStack(alignment: .leading, spacing: RickSpacing.sm) { ForEach(rows.shown) { row($0) } }
                 if rows.hidden > 0 {
@@ -97,14 +98,12 @@ struct MemorySettingsView: View {
                     Button("Undo") { Task { await model.undo() } }
                 }.rickCard(padding: RickSpacing.sm, radius: RickRadius.inset)
             }
-            if let error = model.error { Text(error).font(.rickCaption).foregroundStyle(Color.rickError).textSelection(.enabled) }
             if model.facts.count >= 300 {
                 Text("Showing the newest 300. Older memories stay in the folder.").font(.rickFootnote).foregroundStyle(Color.rickTextTertiary)
             }
-            Divider().padding(.vertical, RickSpacing.sm)
-            RoutinesSettingsView(core: core)
         }
         .task { await model.load() }
+        .onChange(of: model.error) { if let message = model.error { report.fail(message) } }
     }
 
     private func export() {
@@ -198,7 +197,7 @@ struct ConnectionsSettingsView: View {
                 Text("Some checks did not finish in time (\(snapshot.unfinished.sorted().joined(separator: ", "))). Rescan to try again.")
                     .font(.rickCaption).foregroundStyle(Color.rickWarning).fixedSize(horizontal: false, vertical: true)
             }
-            group("Access", findings.filter { $0.group == .access })
+            group("Access", findings.filter { $0.group == .access && !Self.sharedWithPrivacy.contains($0.name) })
             apps(findings.first { $0.group == .apps })
             group("Command line tools", findings.filter { $0.group == .commands })
             blocked
@@ -220,7 +219,7 @@ struct ConnectionsSettingsView: View {
         return VStack(alignment: .leading, spacing: RickSpacing.sm) {
             RickSectionHeader(title: "Installed apps")
             if let finding { row(finding.name, state: finding.state, group: .apps, detail: finding.detail, pane: nil) }
-            if model.apps.count > 8 { TextField("Filter apps", text: $query).textFieldStyle(.roundedBorder) }
+            if model.apps.count > 8 { TextField("Filter apps", text: $query).rickField() }
             LazyVStack(alignment: .leading, spacing: RickSpacing.xs) {
                 ForEach(rows.shown, id: \.path) { app in
                     VStack(alignment: .leading, spacing: 0) {
@@ -263,6 +262,9 @@ struct ConnectionsSettingsView: View {
         }.rickCard()
     }
 
+    /// Privacy owns these two, so listing them here would be a second copy.
+    private static let sharedWithPrivacy: Set<String> = [Access.accessibility.label, Access.screenRecording.label]
+
     private static func pane(for name: String) -> URL? {
         let privacy = ["Calendar": "Calendars", "Reminders": "Reminders", "Contacts": "Contacts", "Accessibility": "Accessibility", "Screen recording": "ScreenCapture"]
         return privacy[name].flatMap { URL(string: "x-apple.systempreferences:com.apple.preference.security?Privacy_\($0)") }
@@ -275,7 +277,7 @@ struct ConnectionsSettingsView: View {
 struct BrowserConsentView: View {
     @Bindable var core: RickCore
     @State private var installed: [String]?
-    @State private var error: String?
+    @Environment(\.settingsReport) private var report
 
     var body: some View {
         VStack(alignment: .leading, spacing: RickSpacing.sm) {
@@ -287,9 +289,7 @@ struct BrowserConsentView: View {
                 let agreed = core.consentedBrowsers(installed: installed)
                 ForEach(installed, id: \.self) { name in
                     Toggle(isOn: Binding(get: { agreed.contains(name) }, set: { value in
-                        Task {
-                            do { try await core.setBrowserConsent(name, granted: value, installed: installed); error = nil } catch { self.error = error.localizedDescription }
-                        }
+                        report.perform { try await core.setBrowserConsent(name, granted: value, installed: installed) }
                     })) {
                         VStack(alignment: .leading, spacing: RickSpacing.xxs) {
                             Text(name).font(.rickCaption.weight(.semibold))
@@ -299,7 +299,6 @@ struct BrowserConsentView: View {
                     }
                 }
             } else { ProgressView().controlSize(.small) }
-            if let error { Text(error).font(.rickCaption).foregroundStyle(Color.rickError).textSelection(.enabled) }
         }
         .task { installed = ChromiumBrowser.installedBrowsers() }
     }

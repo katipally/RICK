@@ -1,7 +1,7 @@
 import SwiftUI
 
 enum SettingsTab: String, CaseIterable, Identifiable {
-    case general, models, voice, permissions, connections, memory, extensions, agentTasks, about
+    case general, models, voice, privacy, extensions
 
     var id: String { rawValue }
     var index: Int { Self.allCases.firstIndex(of: self) ?? 0 }
@@ -11,12 +11,8 @@ enum SettingsTab: String, CaseIterable, Identifiable {
         case .general: "General"
         case .models: "Models"
         case .voice: "Voice"
-        case .permissions: "Permissions"
-        case .connections: "Connections"
-        case .memory: "Memory"
+        case .privacy: "Privacy"
         case .extensions: "Extensions"
-        case .agentTasks: "Agent tasks"
-        case .about: "About"
         }
     }
 
@@ -25,12 +21,8 @@ enum SettingsTab: String, CaseIterable, Identifiable {
         case .general: "slider.horizontal.3"
         case .models: "cpu"
         case .voice: "mic"
-        case .permissions: "lock.shield"
-        case .connections: "square.grid.2x2"
-        case .memory: "brain"
+        case .privacy: "lock.shield"
         case .extensions: "puzzlepiece.extension"
-        case .agentTasks: "checklist"
-        case .about: "info.circle"
         }
     }
 
@@ -40,17 +32,23 @@ enum SettingsTab: String, CaseIterable, Identifiable {
     }
 }
 
-/// Icons in a glass track. Only the selected tab shows its label, and a glass pill slides to it, its leading edge
-/// reaching the new tab before the trailing edge follows. Label widths are measured, never assumed.
+/// Every tab with its label in a glass track. When the labels do not all fit, only the selected tab keeps its label.
+/// A glass pill slides to the selected tab, its leading edge reaching the new tab before the trailing edge follows.
+/// Label widths are measured, never assumed.
 struct SettingsTabBar: View {
     let selection: SettingsTab
-    var flagged: Set<SettingsTab> = []
     let onSelect: (SettingsTab) -> Void
     @State private var labelWidths: [SettingsTab: CGFloat] = [:]
+    @State private var available: CGFloat = 0
     @State private var lower: CGFloat = 0
     @State private var upper: CGFloat = 0
     @State private var movingUp = true
     @FocusState private var focused: Bool
+
+    private var measured: Bool { labelWidths.count == SettingsTab.allCases.count }
+    private var showsAllLabels: Bool {
+        measured && SettingsTab.allCases.reduce(0) { $0 + labeledWidth(of: $1) + RickSize.tabGap } - RickSize.tabGap <= available
+    }
 
     var body: some View {
         ZStack(alignment: .leading) {
@@ -66,7 +64,8 @@ struct SettingsTabBar: View {
         .padding(RickSize.tabGap)
         .background(Capsule().fill(Color.rickSurface).overlay(Capsule().strokeBorder(Color.rickStroke)))
         .frame(maxWidth: .infinity)
-        .opacity(labelWidths.count == SettingsTab.allCases.count ? 1 : 0)
+        .onGeometryChange(for: CGFloat.self) { $0.size.width - 2 * RickSize.tabGap } action: { available = $0 }
+        .opacity(measured && available > 0 ? 1 : 0)
         .focusable().focused($focused).focusEffectDisabled()
         .onKeyPress(.leftArrow) { onSelect(selection.moved(by: -1)); return .handled }
         .onKeyPress(.rightArrow) { onSelect(selection.moved(by: 1)); return .handled }
@@ -74,15 +73,13 @@ struct SettingsTabBar: View {
             movingUp = new.index > old.index
             place(new)
         }
-        .onChange(of: labelWidths) {
-            var transaction = Transaction()
-            transaction.disablesAnimations = true
-            withTransaction(transaction) { place(selection) }
-        }
+        .onChange(of: labelWidths) { replace() }
+        .onChange(of: showsAllLabels) { replace() }
     }
 
     private func cell(_ tab: SettingsTab) -> some View {
         let selected = tab == selection
+        let labeled = selected || showsAllLabels
         return Button {
             focused = true
             onSelect(tab)
@@ -90,13 +87,10 @@ struct SettingsTabBar: View {
             HStack(spacing: RickSpacing.xxs) {
                 Image(systemName: tab.symbol).font(.rickTabGlyph)
                     .frame(width: RickSize.tab, height: RickSize.tab)
-                    .overlay(alignment: .topTrailing) {
-                        if flagged.contains(tab) { Circle().fill(Color.rickWarning).frame(width: RickSize.dot, height: RickSize.dot).padding(RickSpacing.sm) }
-                    }
                 Text(tab.label).font(.rickRow).lineLimit(1).fixedSize()
                     .onGeometryChange(for: CGFloat.self) { $0.size.width } action: { labelWidths[tab] = $0 }
-                    .opacity(selected ? 1 : 0)
-                    .rickAnimation(selected ? .reveal : .dismiss, value: selected)
+                    .opacity(labeled ? 1 : 0)
+                    .rickAnimation(labeled ? .reveal : .dismiss, value: labeled)
             }
             .foregroundStyle(selected ? Color.rickTextPrimary : Color.rickTextSecondary)
             .frame(width: width(of: tab, selected: selected), height: RickSize.tab, alignment: .leading)
@@ -105,17 +99,27 @@ struct SettingsTabBar: View {
         }
         .buttonStyle(.plain)
         .help(tab.label)
-        .accessibilityLabel(flagged.contains(tab) ? "\(tab.label), needs attention" : tab.label)
+        .accessibilityLabel(tab.label)
         .accessibilityAddTraits(selected ? .isSelected : [])
     }
 
-    private func width(of tab: SettingsTab, selected: Bool) -> CGFloat {
-        RickSize.tab + (selected ? RickSpacing.xxs + (labelWidths[tab] ?? 0) + RickSpacing.sm : 0)
+    private func labeledWidth(of tab: SettingsTab) -> CGFloat {
+        RickSize.tab + RickSpacing.xxs + (labelWidths[tab] ?? 0) + RickSpacing.sm
     }
 
-    /// Every tab before the selected one is collapsed, so its left edge is a fixed count of cells in.
+    private func width(of tab: SettingsTab, selected: Bool) -> CGFloat {
+        selected || showsAllLabels ? labeledWidth(of: tab) : RickSize.tab
+    }
+
+    private func replace() {
+        var transaction = Transaction()
+        transaction.disablesAnimations = true
+        withTransaction(transaction) { place(selection) }
+    }
+
+    /// The cells before the selected one set its left edge.
     private func place(_ tab: SettingsTab) {
-        lower = CGFloat(tab.index) * (RickSize.tab + RickSize.tabGap)
+        lower = SettingsTab.allCases.prefix(tab.index).reduce(0) { $0 + width(of: $1, selected: false) + RickSize.tabGap }
         upper = lower + width(of: tab, selected: true)
     }
 

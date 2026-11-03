@@ -1,8 +1,12 @@
 @testable import Rick
 import RHome
 import AppKit
+import CoreText
 import ImageIO
+import RChat
 import RStore
+import RTools
+import Synchronization
 import XCTest
 
 @MainActor
@@ -38,7 +42,7 @@ final class AttachCardTests: XCTestCase {
     func testUnreadableAndOversizedFilesFailInlineWhileTheRestLoad() async throws {
         let card = openCard()
         await card.take([try file("ok.txt", Data("fine".utf8)),
-                   try file("big.txt", Data(count: AttachmentLoader.maxTextBytes + 1)),
+                   try file("big.txt", Data(count: 300_000)),
                    try file("bin.dat", Data([0xFF, 0xFE, 0x00]))])
         XCTAssertEqual(card.picks.map(\.filename), ["ok.txt"])
         XCTAssertTrue(card.error?.contains("big.txt") == true && card.error?.contains("bin.dat") == true)
@@ -162,5 +166,153 @@ final class AttachCardTests: XCTestCase {
         XCTAssertTrue(vm.trayRect(open: true).contains(CGPoint(x: screen.frame.midX, y: vm.visibleRect(open: true).minY - NotchMetrics.trayGap - 1)))
         vm.attachCard.close()
         XCTAssertTrue(vm.trayRect(open: true).contains(corner), "stays through the shrink")
+    }
+}
+
+final class AttachmentLoaderTests: XCTestCase {
+    private var root: URL!
+
+    override func setUp() async throws {
+        root = FileManager.default.temporaryDirectory.appendingPathComponent("rick-loader-test-\(UUID().uuidString)")
+        try FileManager.default.createDirectory(at: root, withIntermediateDirectories: true)
+    }
+
+    override func tearDown() async throws { try? FileManager.default.removeItem(at: root) }
+
+    @discardableResult
+    private func file(_ name: String, _ data: Data) throws -> URL {
+        let url = root.appendingPathComponent(name)
+        try data.write(to: url)
+        return url
+    }
+
+    private func pdf(_ name: String, pages: [String]) throws -> URL {
+        let data = NSMutableData()
+        var box = CGRect(x: 0, y: 0, width: 612, height: 792)
+        let context = try XCTUnwrap(CGContext(consumer: try XCTUnwrap(CGDataConsumer(data: data)), mediaBox: &box, nil))
+        let font = CTFontCreateWithName("Helvetica" as CFString, 18, nil)
+        for text in pages {
+            context.beginPDFPage(nil)
+            context.textPosition = CGPoint(x: 72, y: 700)
+            CTLineDraw(CTLineCreateWithAttributedString(NSAttributedString(string: text, attributes: [NSAttributedString.Key(kCTFontAttributeName as String): font])), context)
+            context.endPDFPage()
+        }
+        context.closePDF()
+        return try file(name, data as Data)
+    }
+
+    private func docx(_ name: String, text: String) throws -> URL {
+        let staging = root.appendingPathComponent("stage-\(UUID().uuidString)/word")
+        try FileManager.default.createDirectory(at: staging, withIntermediateDirectories: true)
+        try Data(#"<w:document xmlns:w="w"><w:body><w:p><w:r><w:t>\#(text)</w:t></w:r></w:p></w:body></w:document>"#.utf8).write(to: staging.appendingPathComponent("document.xml"))
+        let target = root.appendingPathComponent(name)
+        let zip = Process()
+        zip.executableURL = URL(fileURLWithPath: "/usr/bin/zip")
+        zip.arguments = ["-q", "-X", "-r", target.path, "."]
+        zip.currentDirectoryURL = staging.deletingLastPathComponent()
+        try zip.run()
+        zip.waitUntilExit()
+        return target
+    }
+
+    /// The helper process only exists inside the app bundle, so tests read PDFs in this process.
+    private let inProcess: (URL, Int) async throws -> ExtractedText = { try await ContentExtractor.extract($0, limit: $1, inProcess: true) }
+    private let local: (URL) async -> Bool = { _ in true }
+
+    private func attached(_ url: URL, characters: Int = 5_000) async throws -> Attachment {
+        let attachment = await load(url, characters: characters)
+        return try XCTUnwrap(attachment)
+    }
+
+    private func load(_ url: URL, characters: Int = 5_000) async -> Attachment? {
+        await AttachmentLoader.load(url: url, characters: characters, materialize: local, extract: inProcess)
+    }
+
+    func testPDFAndWordFilesBecomeTextAttachments() async throws {
+        let report = try await attached(try pdf("report.pdf", pages: ["Alpha page about turbines", "Beta page about glaciers"]))
+        XCTAssertEqual(report.filename, "report.pdf")
+        XCTAssertTrue(report.text?.contains("turbines") == true && report.text?.contains("glaciers") == true)
+        XCTAssertNil(report.image)
+        let memo = try await attached(try docx("memo.docx", text: "Quarterly memo body"))
+        XCTAssertEqual(memo.text, "Quarterly memo body")
+    }
+
+    func testALongFileIsCutWithAMarkerThatSaysHowMuchWasKept() async throws {
+        let long = String(repeating: "word ", count: 60)
+        let text = try await attached(try file("long.txt", Data(long.utf8)), characters: 100).text
+        XCTAssertEqual(text, String(long.prefix(100)) + "\n\n[truncated: first 100 of 300 characters]")
+    }
+
+    func testAFileTheExtractorCutHasNoTotalToQuote() async throws {
+        let cut = ExtractedText(text: "abcdef", truncated: true)
+        let attachment = await AttachmentLoader.load(url: try file("big.pdf", Data("x".utf8)), characters: 4, materialize: local, extract: { _, _ in cut })
+        XCTAssertEqual(attachment?.text, "abcd\n\n[truncated: first 4 characters]")
+        XCTAssertEqual(AttachmentLoader.fit(ExtractedText(text: "abc", truncated: true), characters: 100), "abc\n\n[truncated: first 3 characters]")
+        XCTAssertEqual(AttachmentLoader.fit(ExtractedText(text: "abc"), characters: 3), "abc")
+    }
+
+    func testTheCharacterCapAsksTheExtractorForNoMoreThanItCanUse() async throws {
+        let asked = Mutex<Int?>(nil)
+        _ = await AttachmentLoader.load(url: try file("a.pdf", Data("x".utf8)), characters: 250, materialize: local, extract: { _, limit in
+            asked.withLock { $0 = limit }
+            return ExtractedText(text: "x")
+        })
+        XCTAssertEqual(asked.withLock { $0 }, 1_000)
+    }
+
+    func testBinaryAndUnreadableFilesStayPathChips() async throws {
+        let blank = try pdf("scan.pdf", pages: [""])
+        for url in [try file("blob.dat", Data([0xFF, 0xFE, 0x00, 0x01])), try file("zeros.txt", Data(count: 300_000)), try file(".env", Data("KEY=secret".utf8)),
+                    try file("id_rsa", Data("-----BEGIN-----".utf8)),
+                    try file(".npmrc", Data("x".utf8)), try file("notes.txt", Data("key AKIAABCDEFGHIJKLMNOP".utf8)), try file("KEYS", Data("-----BEGIN PRIVATE KEY-----".utf8)),
+                    try file("broken.docx", Data("not a zip".utf8)), blank, root!] {
+            let attachment = await load(url)
+            XCTAssertNil(attachment, url.lastPathComponent)
+        }
+    }
+
+    func testAFileWithNoKnownExtensionIsReadAsTextWhenItIsText() async throws {
+        let make = try await attached(try file("Makefile", Data("all:\n\techo hi\n".utf8)))
+        XCTAssertEqual(make.text, "all:\n\techo hi\n")
+        let cut = try await attached(try file("NOTES", Data(String(repeating: "é", count: 50).utf8)), characters: 10)
+        XCTAssertEqual(cut.text, String(repeating: "é", count: 10) + "\n\n[truncated: first 10 characters]", "the read stopped at the byte budget, so the total is unknown")
+    }
+
+    func testAPlaceholderIsMaterializedFirstAndAFailedDownloadReadsNothing() async throws {
+        let url = try file("cloud.pdf", Data("x".utf8))
+        let log = Mutex<[String]>([])
+        let attachment = await AttachmentLoader.load(url: url, materialize: { _ in log.withLock { $0.append("materialize") }; return false },
+                                                     extract: { _, _ in log.withLock { $0.append("extract") }; return ExtractedText(text: "x") })
+        XCTAssertNil(attachment)
+        XCTAssertEqual(log.withLock { $0 }, ["materialize"])
+        let loaded = await AttachmentLoader.load(url: url, materialize: { _ in log.withLock { $0.append("materialize") }; return true },
+                                                 extract: { _, _ in log.withLock { $0.append("extract") }; return ExtractedText(text: "x") })
+        XCTAssertEqual(loaded?.text, "x")
+        XCTAssertEqual(log.withLock { $0 }, ["materialize", "materialize", "extract"])
+    }
+
+    func testMaterializingWaitsForTheDownloadAndGivesUpAtTheTimeout() async {
+        let url = URL(fileURLWithPath: "/x")
+        let local = Mutex(false), started = Mutex(0), stopped = Mutex(0)
+        let arrived = await AttachmentLoader.materialized(url, timeout: .seconds(5), dataless: { _ in !local.withLock { $0 } },
+                                                          download: { _ in started.withLock { $0 += 1 }; Task { try? await Task.sleep(for: .milliseconds(300)); local.withLock { $0 = true } }; return { stopped.withLock { $0 += 1 } } })
+        XCTAssertTrue(arrived)
+        XCTAssertEqual(stopped.withLock { $0 }, 0, "a download that arrived is not cancelled")
+        XCTAssertEqual(started.withLock { $0 }, 1)
+        let stuck = await AttachmentLoader.materialized(url, timeout: .milliseconds(400), dataless: { _ in true }, download: { _ in { stopped.withLock { $0 += 1 } } })
+        XCTAssertFalse(stuck)
+        XCTAssertEqual(stopped.withLock { $0 }, 1, "a download that timed out is cancelled")
+        let already = await AttachmentLoader.materialized(url, dataless: { _ in false }, download: { _ in XCTFail("a local file is not downloaded"); return {} })
+        XCTAssertTrue(already)
+    }
+
+    func testOnlyAPlaceholderGetsTheICloudNotice() throws {
+        XCTAssertNil(AttachmentLoader.cloudNotice(for: try file("here.txt", Data("x".utf8))))
+        XCTAssertNil(AttachmentLoader.cloudNotice(for: root.appendingPathComponent("missing")))
+    }
+
+    func testARealFileIsNotAPlaceholder() throws {
+        XCTAssertFalse(AttachmentLoader.isDataless(try file("here.txt", Data("x".utf8))))
+        XCTAssertFalse(AttachmentLoader.isDataless(root.appendingPathComponent("missing")))
     }
 }

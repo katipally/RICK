@@ -11,6 +11,7 @@ final class HistoryUIState {
     var selected: SessionManager.SegmentSummary?
     var detail: HistoryFeed?
     var detailPosition = ScrollPosition(edge: .bottom)
+    var section = HistorySection.chats
 
     func closeDetail() { selected = nil; detail = nil }
 }

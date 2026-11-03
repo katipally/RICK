@@ -34,7 +34,10 @@ struct HomeView: View {
     var scrollToLatestTick: Int = 0
     /// True while the panel animates a resize. Growing the viewport can itself put the content at the bottom.
     var isResizing = false
+    /// Shows a background task where the person manages tasks.
+    var onOpenTask: () -> Void = {}
 
+    @AppStorage(TurnDetail.key) private var showDetails = false
     @State private var isDropTargeted = false
     @State private var currentTurnHeight: CGFloat = 0
     @State private var currentTurnWidth: CGFloat = 0
@@ -71,7 +74,7 @@ struct HomeView: View {
         .dropDestination(for: URL.self) { urls, _ in
             Task {
                 for url in urls {
-                    if let attachment = await AttachmentLoader.loadOffMain(url: url) { chat.addAttachment(attachment) }
+                    if let attachment = await AttachmentLoader.loadOffMain(url: url, characters: chat.attachCharacters) { chat.addAttachment(attachment) }
                 }
             }
             return true
@@ -197,7 +200,8 @@ struct HomeView: View {
                        onRetry: (message.role == .assistant && chat.canRetry
                                  && message.id == latestID)
                            ? { chat.retryLast() } : nil,
-                       onWidgetPress: { chat.sendWidgetPress($0) })
+                       onWidgetPress: { chat.sendWidgetPress($0) },
+                       onPaste: { if let text = NSPasteboard.general.string(forType: .string) { chat.appendText(text) } })
                 .fixedSize(horizontal: false, vertical: true)
                 .id(message.id)
         }
@@ -228,9 +232,13 @@ struct HomeView: View {
     /// and errors stay visually attached to the conversation.
     @ViewBuilder
     private var accessories: some View {
-        let hasContent = chat.errorText != nil || chat.contextNotice != nil || !chat.attachments.isEmpty || chat.phase == .responding
+        // The trim notice is a detail; retry and deferred notices are live status and always show.
+        let notice = chat.contextNotice.flatMap { showDetails || $0 != ChatEngine.contextTrimmedNotice ? $0 : nil }
+        let background = chat.core.backgroundTasks
+        let hasContent = chat.errorText != nil || notice != nil || chat.phase == .responding || !BackgroundTasksStrip(tasks: background).shown.isEmpty
         VStack(spacing: RickSpacing.sm) {
-            if let notice = chat.contextNotice {
+            BackgroundTasksStrip(tasks: background, onOpen: onOpenTask)
+            if let notice {
                 Label(notice, systemImage: "info.circle")
                     .font(.rickFootnote).foregroundStyle(Color.rickTextSecondary)
                     .frame(maxWidth: .infinity, alignment: .leading)
@@ -240,19 +248,9 @@ struct HomeView: View {
                 errorBanner(error)
                     .transition(.opacity.combined(with: .move(edge: .bottom)))
             }
-            if !chat.attachments.isEmpty {
-                ScrollView(.horizontal, showsIndicators: false) {
-                    HStack(spacing: RickSpacing.xs) {
-                        ForEach(chat.attachments) { attachment in
-                            AttachmentChip(attachment: attachment) { chat.removeAttachment(attachment.id) }
-                        }
-                    }
-                }
-            }
         }
         .padding(.top, hasContent ? RickSpacing.sm : 0)
         .rickAnimation(RickMotion.content, value: chat.errorText)
-        .rickAnimation(.budOut, value: chat.attachments)
         .onGeometryChange(for: CGFloat.self) { $0.size.height } action: { height in
             accessoriesHeight = height
             reportBodySize()
@@ -332,7 +330,10 @@ struct MessageRow: View {
     var onRetry: (() -> Void)? = nil
     /// Sends a card's button press as a message. Nil where the chat is only being read, which leaves the buttons off.
     var onWidgetPress: ((String) -> Bool)? = nil
+    /// Puts the clipboard text in the composer. Nil where there is no composer, which leaves Paste off the menu.
+    var onPaste: (() -> Void)? = nil
 
+    @AppStorage(TurnDetail.key) private var showDetails = false
     /// Reasoning timing, measured live from this row's stream (nil for restored
     /// history, where the elapsed time can't be reconstructed).
     @State private var thinkingStartedAt: Date?
@@ -343,20 +344,34 @@ struct MessageRow: View {
         NSPasteboard.general.setString(message.text, forType: .string)
     }
 
-    /// Parts on screen: text, and steps that have finished. A running step belongs to the pill.
-    private var shownParts: Int {
-        message.reply.parts.count { part in
-            if case .tool(let step) = part { step.status != .running } else { true }
+    /// Text and chips in the order written, as one run of text so they wrap together and select as one. Interpolation, not `+`, which is deprecated.
+    private var userText: Text {
+        let segments = message.bubbleSegments
+        guard !segments.isEmpty else { return Text(verbatim: message.text) }
+        return segments.reduce(Text(verbatim: "")) { text, segment in
+            switch segment {
+            case .text(let words): Text("\(text)\(words)")
+            case .attachment(let attachment): Text("\(text)\(chip(attachment.image == nil ? "doc.text" : "photo", attachment.filename))")
+            case .mention(let mention): Text("\(text)\(chip(mention.kind.symbol, mention.name))")
+            }
         }
     }
 
+    private func chip(_ symbol: String, _ label: String) -> Text {
+        Text("\(Image(systemName: symbol)) \(label)").foregroundStyle(Color.rickAccent)
+    }
+
+    private var shownParts: Int { TurnDetail.shownParts(message.reply.parts, details: showDetails) }
+
     @ViewBuilder private var footer: some View {
-        switch message.reply.end {
-        case .stopped: ReplyNote("Stopped", symbol: "stop.circle")
-        case .interrupted: ReplyNote("Interrupted before the reply finished", symbol: "exclamationmark.circle")
-        case .cutOff: ReplyNote("Reply cut off at the length limit. Ask Rick to continue or raise the reply budget in Settings.", symbol: "scissors")
-        case .failed(let error), .unavailable(let error): ReplyNote(error, symbol: "exclamationmark.triangle.fill", isError: true, onRetry: onRetry)
-        case .complete, nil: EmptyView()
+        if TurnDetail.showsEndNote(message.reply.end, shown: shownParts, details: showDetails) {
+            switch message.reply.end {
+            case .stopped: ReplyNote("Stopped", symbol: "stop.circle")
+            case .interrupted: ReplyNote("Interrupted before the reply finished", symbol: "exclamationmark.circle")
+            case .cutOff: ReplyNote("Reply cut off at the length limit. Ask Rick to continue or raise the reply budget in Settings.", symbol: "scissors")
+            case .failed(let error), .unavailable(let error): ReplyNote(error, symbol: "exclamationmark.triangle.fill", isError: true, onRetry: onRetry)
+            case .complete, nil: EmptyView()
+            }
         }
     }
 
@@ -373,15 +388,19 @@ struct MessageRow: View {
                 }
                 if !message.text.isEmpty {
                     BubbleWidth {
-                        Text(message.text)
+                        userText
                             .font(.rickBody)
                             .foregroundStyle(Color.rickTextPrimary)
                             .multilineTextAlignment(.leading)
+                            .textSelection(.enabled)
                             .padding(.horizontal, RickSpacing.md)
                             .padding(.vertical, RickSpacing.sm)
                             .background(Color.rickAccent.opacity(0.2), in: RoundedRectangle(cornerRadius: RickRadius.panel, style: .continuous))
                             .contextMenu {
                                 Button("Copy", action: copyText)
+                                if let onPaste { Button("Paste", action: onPaste) }
+                                Divider()
+                                Toggle("Show Details", isOn: $showDetails)
                             }
                     }
                 }
@@ -389,7 +408,7 @@ struct MessageRow: View {
             .frame(maxWidth: .infinity, alignment: .trailing)
         default:
             VStack(alignment: .leading, spacing: RickSpacing.xs) {
-                if !message.thinking.isEmpty {
+                if showDetails, !message.thinking.isEmpty {
                     ThinkingDisclosure(text: message.thinking, duration: thinkingDuration, isStreaming: message.isStreaming && !message.hasText)
                 }
                 // Parts only ever append, so position is a stable identity: a text
@@ -399,27 +418,27 @@ struct MessageRow: View {
                     case .text(let text):
                         FadingMarkdown(text: text, streaming: message.isStreaming && index == message.reply.parts.count - 1)
                             .textSelection(.enabled)
-                            .contextMenu {
-                                Button("Copy", action: copyText)
-                                if let onRetry {
-                                    Button("Try again", action: onRetry)
-                                }
-                            }
                     case .widget(let card): WidgetView(card: card, send: onWidgetPress)
+                    case .image(let source): ReplyImage(source: source, cacheKey: "\(message.id)#\(index)")
                     case .tool(let step):
                         // A running step is the pill's to show; it joins the list once it has finished.
-                        if step.status != .running { ToolStepRow(step: step) }
+                        if showDetails, step.status != .running { ToolStepRow(step: step) }
                     }
                 }
-                if message.isStreaming, message.thinking.isEmpty, shownParts == 0 { StatusSpace() }
-                if !message.isStreaming, shownParts > 0, let ranOn = message.reply.ranOn {
+                if message.isStreaming, !showDetails || message.thinking.isEmpty, shownParts == 0 { StatusSpace() }
+                if showDetails, !message.isStreaming, shownParts > 0, let ranOn = message.reply.ranOn {
                     Text(ranOn).font(.rickFootnote).foregroundStyle(Color.rickTextSecondary)
                 }
                 footer
             }
             .frame(maxWidth: .infinity, alignment: .leading)
+            .contentShape(Rectangle())
+            .contextMenu {
+                TurnMenu(message: message, onCopy: copyText, onPaste: onPaste, onRetry: onRetry, showDetails: $showDetails)
+            }
             // Explicit, since the transcript's transaction drops inherited animation. A tool row reveals.
             .rickAnimation(.reveal, value: shownParts)
+            .rickAnimation(.reveal, value: showDetails)
             .onAppear {
                 if !message.thinking.isEmpty, thinkingStartedAt == nil { thinkingStartedAt = Date() }
             }
@@ -432,6 +451,60 @@ struct MessageRow: View {
                 }
             }
         }
+    }
+}
+
+/// The right-click menu of an assistant turn. A view of its own so link and file detection runs when the menu opens, not on every render.
+private struct TurnMenu: View {
+    let message: DisplayMessage
+    let onCopy: () -> Void
+    let onPaste: (() -> Void)?
+    let onRetry: (() -> Void)?
+    @Binding var showDetails: Bool
+    @Environment(\.attachmentStore) private var store
+
+    private func strings() -> [String] {
+        message.reply.parts.flatMap { part -> [String] in
+            switch part {
+            case .text(let text): [text]
+            case .tool(let step): [step.argument, step.result]
+            case .widget, .image: []
+            }
+        }
+    }
+
+    var body: some View {
+        let pictures = TurnPictures.files(in: message.reply.parts, store: store)
+        let targets = TurnTargets.find(in: strings())
+        let links = targets.filter { $0.kind == .link }
+        let files = targets.filter { $0.kind == .file && !pictures.contains($0.url) }
+        Button("Copy", action: onCopy)
+        if let onPaste { Button("Paste", action: onPaste) }
+        if !targets.isEmpty || !pictures.isEmpty { Divider() }
+        ForEach(Array(pictures.enumerated()), id: \.element) { index, picture in
+            let which = pictures.count > 1 ? " \(index + 1)" : ""
+            Button("Copy Image" + which) { TurnPictures.copy(picture) }
+            Button("Open Image" + which) { NSWorkspace.shared.open(picture) }
+            Button("Show Image\(which) in Finder") { NSWorkspace.shared.activateFileViewerSelecting([picture]) }
+            Button("Save Image\(which) As…") { TurnPictures.save(picture) }
+        }
+        ForEach(links, id: \.url) { link in
+            Button(links.count > 1 ? "Open \(link.name)" : "Open Link") { NSWorkspace.shared.open(link.url) }
+            Button(links.count > 1 ? "Copy Link to \(link.name)" : "Copy Link") {
+                NSPasteboard.general.clearContents()
+                NSPasteboard.general.setString(link.url.absoluteString, forType: .string)
+            }
+        }
+        ForEach(targets.filter { $0.kind == .app }, id: \.url) { app in
+            Button("Open \(app.name)") { NSWorkspace.shared.open(app.url) }
+        }
+        ForEach(files, id: \.url) { file in
+            Button(files.count > 1 ? "Open \(file.name)" : "Open") { NSWorkspace.shared.open(file.url) }
+            Button(files.count > 1 ? "Show \(file.name) in Finder" : "Show in Finder") { NSWorkspace.shared.activateFileViewerSelecting([file.url]) }
+        }
+        if let onRetry { Button("Try again", action: onRetry) }
+        Divider()
+        Toggle("Show Details", isOn: $showDetails)
     }
 }
 
@@ -496,6 +569,68 @@ private struct ImageThumbnail: View {
             }
         }
         .task(id: key) { loaded = await ThumbnailCache.thumbnail(image, key: key, pixels: size * displayScale, store: store) }
+    }
+}
+
+/// A picture the reply made, fitted to the width it is given. Until it decodes, and when its file is gone, its description stands in.
+private struct ReplyImage: View {
+    let source: ImageSource
+    /// Identifies an inline image in the decode cache. Stored images are keyed by file.
+    let cacheKey: String
+    @Environment(\.attachmentStore) private var store
+    @Environment(\.displayScale) private var displayScale
+    @Environment(\.accessibilityReduceMotion) private var reduceMotion
+    @State private var loaded: NSImage?
+    @State private var missing = false
+
+    private var pixels: CGFloat { NotchMetrics.readingWidth * displayScale }
+    private var key: String { "\(source.file ?? cacheKey)@\(Int(pixels))" }
+
+    var body: some View {
+        let image = loaded ?? ThumbnailCache.cached(key)
+        Group {
+            if let image {
+                SquareBox {
+                    Image(nsImage: image)
+                        .resizable()
+                        .scaledToFit()
+                        .clipShape(RoundedRectangle(cornerRadius: RickRadius.card, style: .continuous))
+                }
+                .accessibilityLabel(source.name ?? "Picture")
+            } else {
+                Label(source.name ?? "Picture", systemImage: missing ? "photo.badge.exclamationmark" : "photo")
+                    .font(.rickFootnote)
+                    .foregroundStyle(Color.rickTextTertiary)
+                    .lineLimit(2)
+                    .padding(RickSpacing.sm)
+                    .background(RoundedRectangle(cornerRadius: RickRadius.card, style: .continuous).fill(Color.rickSurface))
+            }
+        }
+        .rickAnimation(.reveal, value: image == nil)
+        .transition(reduceMotion ? .opacity : .opacity.combined(with: .offset(y: -RickSpacing.xs)))
+        .task(id: key) {
+            let decoded = await ThumbnailCache.thumbnail(source, key: key, pixels: pixels, store: store)
+            guard !Task.isCancelled else { return }
+            loaded = decoded
+            missing = decoded == nil
+        }
+    }
+}
+
+/// Offers its one child a square as wide as the room it has, up to the reading width, so a picture fits the width and never grows taller than it is wide.
+/// Tied to width, not to the panel's height, which itself follows the reply and would chase the picture.
+private struct SquareBox: Layout {
+    private func square(_ proposal: ProposedViewSize) -> ProposedViewSize {
+        let side = min(proposal.width ?? .infinity, NotchMetrics.readingWidth)
+        return ProposedViewSize(width: side, height: side)
+    }
+
+    func sizeThatFits(proposal: ProposedViewSize, subviews: Subviews, cache: inout ()) -> CGSize {
+        subviews[0].sizeThatFits(square(proposal))
+    }
+
+    func placeSubviews(in bounds: CGRect, proposal: ProposedViewSize, subviews: Subviews, cache: inout ()) {
+        subviews[0].place(at: bounds.origin, proposal: square(proposal))
     }
 }
 
@@ -616,6 +751,7 @@ struct AttachmentChip: View {
             Text(attachment.filename)
                 .font(.rickCaption)
                 .lineLimit(1)
+                .truncationMode(.middle)
                 .frame(maxWidth: 120)
             Button(action: onRemove) {
                 Image(systemName: "xmark")

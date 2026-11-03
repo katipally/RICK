@@ -16,8 +16,8 @@ enum NotchMetrics {
     /// edge and the tray, and the tray's own height. The window reserves both so
     /// a max-height answer plus the tray still fits inside the fixed panel.
     static let trayGap: CGFloat = 10
-    /// Hit-region + reserve height for the tray. Tall enough to hold the
-    /// composer grown to its 3-line maximum (it grows downward from the body).
+    /// Hit-region + reserve height for the tray. The composer's row is one
+    /// button tall; a taller capsule grows downward and reports its height.
     static let trayHeight: CGFloat = 84
     /// Tallest the attach sheet grows, from the [+] button's top edge, before its content scrolls. The window reserves it, down to the display's visible bottom.
     static let attachSheetMaxHeight: CGFloat = 360
@@ -55,14 +55,16 @@ extension Color {
     static let rickError = Color(red: 1.0, green: 0.45, blue: 0.45)
     static let rickSuccess = Color(red: 0.4, green: 0.85, blue: 0.5)
     static let rickWarning = Color(red: 1.0, green: 0.75, blue: 0.3)
-    static let rickAccent = Color(red: 0.3, green: 0.55, blue: 1.0)
-    static let rickLink = Color(red: 0.4, green: 0.7, blue: 1.0)
+    static let rickAccent = Color(nsColor: .controlAccentColor)
+    static let rickLink = Color(nsColor: .controlAccentColor)
 }
 
 /// Type scale — identical roles use identical fonts across every view.
 extension Font {
     static let rickTitle = Font.system(size: 15, weight: .semibold)
-    static let rickBody = Font.system(size: 13)
+    /// The point size of `rickBody`, for the AppKit text view that must match it.
+    static let rickBodySize: CGFloat = 13
+    static let rickBody = Font.system(size: rickBodySize)
     static let rickRow = Font.system(size: 12, weight: .medium)
     static let rickCaption = Font.system(size: 11)
     static let rickFootnote = Font.system(size: 10)
@@ -140,6 +142,8 @@ enum RickSize {
     static let switchInset: CGFloat = 2
     static let editor: CGFloat = 90
     static let editorTall: CGFloat = 135
+    /// The share of a Settings page's visible height a scrolling list may fill before it scrolls on its own.
+    static let listShare: CGFloat = 0.6
 }
 
 /// Liquid-glass geometry, in points: shapes inside one container within `mergeDistance`

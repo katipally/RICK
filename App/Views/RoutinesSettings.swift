@@ -104,6 +104,8 @@ struct RoutineForm: Equatable {
 
 struct RoutinesSettingsView: View {
     @Bindable var core: RickCore
+    @Environment(\.rickContentHidden) private var hidden
+    @Environment(\.settingsReport) private var report
     @State private var model: RoutinesModel
     @State private var form = RoutineForm()
     @State private var adding = false
@@ -127,14 +129,14 @@ struct RoutinesSettingsView: View {
                     .font(.rickCaption).foregroundStyle(Color.rickTextTertiary).fixedSize(horizontal: false, vertical: true)
             }
             LazyVStack(alignment: .leading, spacing: RickSpacing.sm) { ForEach(model.routines) { row($0) } }
-            if let error = model.error { Text(error).font(.rickCaption).foregroundStyle(Color.rickError).textSelection(.enabled) }
         }
-        .task {
-            while !Task.isCancelled {
+        .task(id: hidden) {
+            while !hidden, !Task.isCancelled {
                 await model.load()
                 try? await Task.sleep(for: .seconds(5))
             }
         }
+        .onChange(of: model.error) { if let message = model.error { report.fail(message) } }
         .confirmationDialog("Remove \"\(removing?.name ?? "")\"?", isPresented: Binding(get: { removing != nil }, set: { if !$0 { removing = nil } }), presenting: removing) { routine in
             Button("Remove", role: .destructive) { Task { await model.remove(routine) } }
         } message: { _ in Text("Its run history goes with it.") }
@@ -152,7 +154,7 @@ struct RoutinesSettingsView: View {
             }
             Spacer(minLength: 0)
             VStack(alignment: .trailing, spacing: RickSpacing.xs) {
-                Toggle("On", isOn: Binding(get: { routine.enabled }, set: { value in Task { await model.setEnabled(routine, value) } })).toggleStyle(.switch).labelsHidden()
+                Toggle("On", isOn: Binding(get: { routine.enabled }, set: { value in Task { await model.setEnabled(routine, value) } })).labelsHidden()
                     .accessibilityLabel("\(routine.name) on or off")
                 Button("Run now") { Task { await model.runNow(routine) } }.disabled(!routine.enabled)
                 Button("Remove", role: .destructive) { removing = routine }
@@ -162,20 +164,27 @@ struct RoutinesSettingsView: View {
 
     private var addForm: some View {
         VStack(alignment: .leading, spacing: RickSpacing.sm) {
-            TextField("Name", text: $form.name).textFieldStyle(.roundedBorder)
-            TextField("What should Rick do?", text: $form.prompt, axis: .vertical).lineLimit(2...6).textFieldStyle(.roundedBorder)
-            Picker("When", selection: $form.kind) { ForEach(RoutineForm.Kind.allCases) { Text($0.rawValue).tag($0) } }.pickerStyle(.segmented)
+            TextField("Name", text: $form.name).rickField()
+            TextField("What should Rick do?", text: $form.prompt, axis: .vertical).lineLimit(2...6).rickField()
+            RickSegmented(options: RoutineForm.Kind.allCases, selection: $form.kind, title: \.rawValue)
             switch form.kind {
             case .every:
-                HStack {
-                    Stepper("\(form.amount)", value: $form.amount, in: 1...999).fixedSize()
-                    Picker("Unit", selection: $form.unit) { ForEach(RoutineForm.Unit.allCases) { Text($0.rawValue).tag($0) } }.labelsHidden().fixedSize()
+                HStack(spacing: RickSpacing.md) {
+                    RickStepper(value: $form.amount, range: 1...999)
+                    SettingsMenu(selection: $form.unit, options: RoutineForm.Unit.allCases, title: \.rawValue)
                 }
             case .daily:
                 DatePicker("At", selection: $form.time, displayedComponents: .hourAndMinute)
                 LazyVGrid(columns: [GridItem(.adaptive(minimum: 48), spacing: RickSpacing.xs)], alignment: .leading, spacing: RickSpacing.xs) {
                     ForEach(1...7, id: \.self) { day in
-                        Toggle(Calendar.current.shortWeekdaySymbols[day - 1], isOn: Binding(get: { form.days.contains(day) }, set: { if $0 { form.days.insert(day) } else { form.days.remove(day) } })).toggleStyle(.button)
+                        let chosen = form.days.contains(day)
+                        Button { if chosen { form.days.remove(day) } else { form.days.insert(day) } } label: {
+                            Text(Calendar.current.shortWeekdaySymbols[day - 1]).font(.rickCaption).lineLimit(1)
+                                .foregroundStyle(chosen ? Color.rickTextPrimary : Color.rickTextSecondary)
+                                .padding(.vertical, RickSpacing.xs).frame(maxWidth: .infinity)
+                                .background(Capsule().fill(chosen ? Color.rickAccent : Color.rickSurface).overlay(Capsule().strokeBorder(Color.rickStroke)))
+                                .contentShape(Capsule())
+                        }.buttonStyle(.plain).accessibilityAddTraits(chosen ? .isSelected : [])
                     }
                 }
                 Text(form.days.isEmpty ? "Every day" : "Only the days chosen").font(.rickFootnote).foregroundStyle(Color.rickTextTertiary)
@@ -186,11 +195,11 @@ struct RoutinesSettingsView: View {
             Toggle("If Rick was off at that time, run once when it is back", isOn: $form.runWhenMissed)
             Toggle("Quiet check: only run when something changes", isOn: $form.watching)
             if form.watching {
-                Picker("Run when", selection: $form.watch) { ForEach(RoutineForm.Watch.allCases) { Text($0.rawValue).tag($0) } }
+                SettingsRow("Run when") { SettingsMenu(selection: $form.watch, options: RoutineForm.Watch.allCases, title: \.rawValue) }
                 switch form.watch {
                 case .file:
                     HStack {
-                        TextField("File path", text: $form.path).textFieldStyle(.roundedBorder)
+                        TextField("File path", text: $form.path).rickField()
                         Button("Choose…") {
                             let panel = NSOpenPanel()
                             panel.canChooseDirectories = false
@@ -198,7 +207,7 @@ struct RoutinesSettingsView: View {
                         }
                     }
                 case .calendar:
-                    Stepper("Looking \(form.lookAheadHours) hours ahead", value: $form.lookAheadHours, in: 1...RoutineCheck.maxLookAhead)
+                    SettingsRow("Look ahead") { RickStepper(value: $form.lookAheadHours, range: 1...RoutineCheck.maxLookAhead, format: { "\($0) hours" }) }
                     Text("Uses the Calendar access Rick already has. Without it the check stays quiet.").font(.rickFootnote).foregroundStyle(Color.rickTextTertiary)
                 case .tasks:
                     Text("Routine runs do not count, so a routine cannot start itself.").font(.rickFootnote).foregroundStyle(Color.rickTextTertiary)

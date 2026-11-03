@@ -20,10 +20,13 @@ final class AttachCard {
     @ObservationIgnored private var settling: Task<Void, Never>?
     /// The panel the card lives in, which takes the keyboard back when the picker closes.
     @ObservationIgnored weak var host: NSWindow?
+    /// How much of a document one pick may carry, set by whoever opens the card.
+    @ObservationIgnored private var characters = MentionCategories.characters(contextTokens: nil)
 
     var canAdd: Bool { !picks.isEmpty }
 
-    func open() {
+    func open(characters: Int = MentionCategories.characters(contextTokens: nil)) {
+        self.characters = characters
         settling?.cancel()
         (isOpen, isMounted, added) = (true, true, false)
     }
@@ -50,11 +53,11 @@ final class AttachCard {
         guard isOpen else { return }
         var failed: [String] = []
         for url in urls {
-            let attachment = await AttachmentLoader.loadOffMain(url: url)
+            let attachment = await AttachmentLoader.loadOffMain(url: url, characters: characters)
             guard isOpen else { return }
             if let attachment { picks.append(attachment) } else { failed.append(url.lastPathComponent) }
         }
-        error = failed.isEmpty ? nil : "Couldn’t read \(failed.formatted()). Attach an image or a UTF-8 text file."
+        error = failed.isEmpty ? nil : "Couldn’t read \(failed.formatted()). Attach an image, a document or a text file."
     }
 
     func choose() {
@@ -63,7 +66,7 @@ final class AttachCard {
         let panel = NSOpenPanel()
         panel.allowsMultipleSelection = true
         panel.canChooseDirectories = false
-        panel.allowedContentTypes = [.image, .text, .sourceCode, .json]
+        panel.allowedContentTypes = [.image, .text, .sourceCode, .json, .pdf, .rtf] + ["docx", "xlsx", "pptx", "doc", "odt"].compactMap { UTType(filenameExtension: $0) }
         panel.begin { [weak self] result in
             Task { @MainActor in
                 self?.isPicking = false
@@ -233,7 +236,7 @@ struct AttachCardView: View {
                 return !urls.isEmpty
             } isTargeted: { targeted = $0 }
             .rickAnimation(RickMotion.micro, value: targeted)
-            Text("Images up to 20 MB, text up to 200 KB")
+            Text("Images up to 20 MB. PDF, Office and text files are read as text.")
                 .font(.rickFootnote)
                 .foregroundStyle(Color.rickTextTertiary)
             if !card.picks.isEmpty {
