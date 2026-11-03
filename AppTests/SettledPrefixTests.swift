@@ -44,9 +44,9 @@ final class SettledPrefixTests: XCTestCase {
     }
 
     func testGapIsTheLargerThemeMargin() {
-        XCTAssertEqual(gaps("Para\n\n## Head\n\nText\n"), [10, 3])
-        XCTAssertEqual(gaps("# Big\n\nPara\n"), [4])
-        XCTAssertEqual(gaps("### Small\n\nPara\n"), [2])
+        XCTAssertEqual(gaps("Para\n\n## Head\n\nText\n"), [10, 5])
+        XCTAssertEqual(gaps("# Big\n\nPara\n"), [6])
+        XCTAssertEqual(gaps("### Small\n\nPara\n"), [4])
         XCTAssertEqual(gaps("Para\n\n```\ncode\n```\n\nText\n"), [10, 6])
     }
 

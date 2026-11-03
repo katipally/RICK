@@ -87,7 +87,7 @@ final class SettledPrefix {
             let level = line.prefix(while: { $0 == UInt8(ascii: "#") }).count
             let after = line.dropFirst(level).first
             guard level <= 3, after == nil || isSpace(after!) else { return Margins() }
-            return Margins(top: [8, 6, 4][level - 1], bottom: [4, 3, 2][level - 1])
+            return Margins(top: [8, 6, 4][level - 1], bottom: [6, 5, 4][level - 1])
         }
         return isPlain(line) ? Margins(top: 0, bottom: 10, isParagraph: true) : Margins()
     }

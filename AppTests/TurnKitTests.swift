@@ -84,7 +84,7 @@ final class TurnKitTests: XCTestCase {
         let (core, root) = try makeCore()
         defer { try? FileManager.default.removeItem(at: root) }
         core.delegate = NoTasks()
-        let local = DeferredBackend(contextSize: 16_384) { LocalBackend.apple }
+        let local = DeferredBackend(contextSize: 200_000) { LocalBackend.apple }
         func kit(_ source: TurnSource, _ words: String = "hi", taskID: TaskID? = nil, intentWords: String? = nil) async -> TurnKit {
             await core.turnKit(source: source, local: local, localSeesImages: false, model: ModelArgument("local"), messages: [.user(words)], turnContext: "Now: noon.", userWords: words, intentWords: intentWords, taskID: taskID, stop: {})
         }
@@ -152,7 +152,7 @@ final class TurnKitTests: XCTestCase {
         let external = Set(await core.externalTools(taskID: nil, caller: "test").map(\.name))
         let turn = Set(await kit(core, window: 200_000).tools.map(\.name))
         XCTAssertEqual(external, turn.subtracting(TurnSource.hiddenFromExternal), "one tool kit, whatever asks")
-        XCTAssertTrue(["files", "web", "calendar", "reminders", "contacts", "shell", "clipboard", "notify", "apps", "shortcuts", "mail", "messages", "read_skill"].isSubset(of: external))
+        XCTAssertTrue(Set(["files", "web", "calendar", "reminders", "contacts", "shell", "clipboard", "notify", "apps", "shortcuts", "mail", "messages", "read_skill"]).isSubset(of: external))
         XCTAssertTrue(external.isDisjoint(with: ["computer", "screen_context", "desktop_worker", "window_dom", "start_task", "tasks", "ask_user", "wait_until", "render_ui", "update_ui", "find_tools", "use_tool"]))
         for skill in core.skillCatalog { try await core.setSkillEnabled(skill.name, false) }
         let withoutSkills = Set(await core.externalTools(taskID: nil, caller: "test").map(\.name))

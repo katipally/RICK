@@ -27,7 +27,6 @@ enum NotchMetrics {
     static let mentionMaxHeight: CGFloat = 240
     /// Notch drop shadow. Hover and open share one resting value so hover flows into expansion without a step.
     static let shadowRadius: CGFloat = 8
-    static let shadowOffsetY: CGFloat = shadowRadius / 4
     /// Total width the closed notch grows by while hovered, in points.
     static let hoverLift: CGFloat = shadowRadius / 2
     /// Corner radii: (top, bottom) for the closed notch and the open panel.
@@ -227,7 +226,7 @@ enum RickSize {
     static let rowIcon: CGFloat = 16
     /// Rick's mark beside a pill's label, and alone as the listening indicator, before they scale with text size.
     static let pillMark: CGFloat = 18
-    static let voiceMark: CGFloat = 26
+    static let voiceMark: CGFloat = 20
     /// The compact notch's handle bar.
     static let handle = CGSize(width: 28, height: 2)
     /// The smallest comfortable pointer target.
