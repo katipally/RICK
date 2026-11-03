@@ -116,7 +116,7 @@ struct NotchView: View {
                             .environment(\.attachmentStore, chat?.sessions.attachments)
                             .environment(\.cardSources, core?.cardSources)
                             .buttonStyle(.rick())
-                            .padding(.horizontal, NotchMetrics.bodyInset).padding(.top, 8).padding(.bottom, 16)
+                            .padding(.horizontal, NotchMetrics.bodyInset).padding(.top, RickSpacing.sm).padding(.bottom, RickSpacing.lg)
                             .frame(width: layoutSize.width,
                                    height: max(0, layoutSize.height - vm.closedNotchSize.height), alignment: .top)
                             // This transaction is unconditional: an inserted tab has
@@ -265,7 +265,7 @@ struct NotchView: View {
         Button { vm.open() } label: {
             Capsule()
                 .fill(needsAttention ? Color.rickAccent : voiceHere ? Color.rickAccent : hovering ? Color.rickTextPrimary : Color.rickTextSecondary)
-                .frame(width: 28, height: 2)
+                .frame(width: RickSize.handle.width, height: RickSize.handle.height)
                 .frame(width: size.width, height: size.height)
                 .background(Capsule().hitSurface())
                 .glassEffect(.regular, in: .capsule)
@@ -288,7 +288,7 @@ struct NotchView: View {
             tabButton(.settings)
                 .frame(width: 2 * RickSize.notchTab.width + RickSpacing.lg, alignment: .trailing)
             Spacer(minLength: 0)
-        }.padding(.top, 2)
+        }.padding(.top, RickSpacing.hair)
     }
     private func tabButton(_ tab: NotchViewModel.Tab) -> some View {
         Button { vm.select(tab) } label: {

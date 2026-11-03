@@ -14,8 +14,8 @@ struct VoiceWaveform: View {
 
     var body: some View {
         let listening = voice.phase == .listening
-        let tint = Color.rickAccent.opacity(listening ? 0.95 : 0.5)
-        TimelineView(.animation(minimumInterval: reduceMotion ? 1.0 / 30.0 : 1.0 / 60.0, paused: !listening)) { context in
+        let tint = Color.rickAccent.opacity(listening ? 1 : RickOpacity.dimmed)
+        TimelineView(.animation(minimumInterval: RickMotion.Waveform.frameInterval(reduceMotion: reduceMotion), paused: !listening)) { context in
             let levels = listening
                 ? bars.advance(to: context.date.timeIntervalSinceReferenceDate, target: voice.dueBands(), smooth: !reduceMotion)
                 : bars.rest()
@@ -41,8 +41,8 @@ struct VoiceWaveform: View {
 /// Each bar rises fast and falls slowly toward the latest band values (coefficients are per 60 Hz frame, so a frame-rate change
 /// does not change how it feels). Advanced from the waveform's timeline, so nothing runs while it is paused.
 final class BarSmoother {
-    private static let attack: Float = 0.7
-    private static let release: Float = 0.2
+    private static let attack = RickMotion.Waveform.attack
+    private static let release = RickMotion.Waveform.release
     private var target = Bands()
     private var shown = Bands()
     private var clock: Double?

@@ -60,7 +60,7 @@ private struct RickGlass<S: Shape>: ViewModifier {
                 .rickAnimation(hidden ? RickMotion.Pill.fadeOutAnimation : RickMotion.Pill.fadeInAnimation, value: hidden)
                 .scaleEffect(scale)
                 .glassEffect(hidden ? .identity : interactive ? .regular.interactive() : .regular, in: shape.scale(scale))
-                .shadow(color: hidden ? .clear : .rickShadow, radius: 8, y: 3)
+                .shadow(color: hidden ? .clear : .rickShadow, radius: RickGlassLook.shadowRadius, y: RickGlassLook.shadowOffsetY)
         }
     }
 }
@@ -69,10 +69,8 @@ private extension RickGlass {
     /// The edge lit from above: a soft highlight over the top, and a thin inner stroke bright at the top edge and a little at the bottom.
     var rim: some View {
         ZStack {
-            shape.fill(LinearGradient(colors: [.white.opacity(0.14), .clear], startPoint: .top, endPoint: UnitPoint(x: 0.5, y: 0.5)))
-            shape.stroke(LinearGradient(stops: [.init(color: .white.opacity(0.55), location: 0), .init(color: .white.opacity(0.12), location: 0.2),
-                                                .init(color: .white.opacity(0.04), location: 0.6), .init(color: .white.opacity(0.3), location: 1)],
-                                        startPoint: .top, endPoint: .bottom), lineWidth: 2)
+            shape.fill(LinearGradient(colors: [RickGlassLook.rimSheen, .clear], startPoint: .top, endPoint: UnitPoint(x: 0.5, y: 0.5)))
+            shape.stroke(LinearGradient(stops: RickGlassLook.rimStops, startPoint: .top, endPoint: .bottom), lineWidth: RickGlassLook.rimWidth)
         }
         .clipShape(shape)
         .blendMode(.plusLighter)
@@ -103,17 +101,12 @@ struct NotchSurface: View {
 
             // A truly opaque camera strip, followed by a continuous dark-to-glass fade.
             VStack(spacing: 0) {
-                Color.black.frame(height: cameraHeight)
-                LinearGradient(stops: [
-                    .init(color: .black, location: 0),
-                    .init(color: .black.opacity(0.88), location: 0.2),
-                    .init(color: .black.opacity(0.52), location: 0.58),
-                    .init(color: .black.opacity(0.12), location: 1)
-                ], startPoint: .top, endPoint: .bottom)
+                Color.rickNotch.frame(height: cameraHeight)
+                LinearGradient(stops: RickGlassLook.bodyFade, startPoint: .top, endPoint: .bottom)
             }
 
             // Preserve the compact notch's seamless join to the physical camera.
-            shape.fill(.black).opacity(isExpanded ? 0 : 1)
+            shape.fill(Color.rickNotch).opacity(isExpanded ? 0 : 1)
 
         }
         .clipShape(shape)

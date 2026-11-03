@@ -45,7 +45,7 @@ enum NotchMetrics {
     static let composerWidth = composerPillWidth + 2 * (composerButton + composerGap)
     /// How far below the closed notch the detached composer rests.
     static let dropGap: CGFloat = 28
-    /// Body text wraps at 36 em of the 13 pt body size, a comfortable line length however wide the panel grows.
+    /// Body text wraps at 36 em of the body size, a comfortable line length however wide the panel grows.
     static let readingWidth: CGFloat = 36 * NSFont.rickBody.pointSize
     /// Inset of the open panel's content from its left and right edges.
     static let bodyInset: CGFloat = 34
@@ -222,6 +222,17 @@ enum RickSize {
     static let hairline: CGFloat = 1
     /// A notch header tab: its icon box.
     static let notchTab = CGSize(width: 30, height: 26)
+    /// A small round icon button, like a close or remove x, and a row action's icon button.
+    static let iconButton: CGFloat = 20
+    static let iconAction: CGFloat = 24
+    /// The icon column of a list row.
+    static let rowIcon: CGFloat = 16
+    /// The compact notch's handle bar.
+    static let handle = CGSize(width: 28, height: 2)
+    /// The smallest comfortable pointer target.
+    static let hitTarget: CGFloat = 44
+    /// The height of a scrolling list's faded top and bottom edge.
+    static let fadeEdge: CGFloat = 12
     /// Settings tab: its height and the width of an unselected one.
     static let tab: CGFloat = 36
     /// Gap between a tab bar's cells, and between the bar and its pill.
@@ -234,6 +245,28 @@ enum RickSize {
     static let editorTall: CGFloat = 135
     /// The share of a Settings page's visible height a scrolling list may fill before it scrolls on its own.
     static let listShare: CGFloat = 0.6
+}
+
+/// The notch's glass: its drop shadow, the lit rim drawn on an unfocused pill, and how the black body fades into glass.
+enum RickGlassLook {
+    static let shadowRadius = NotchMetrics.shadowRadius
+    static let shadowOffsetY: CGFloat = 3
+    static let rimWidth: CGFloat = 2
+    /// A soft highlight over the top half.
+    static let rimSheen = Color.white.opacity(0.14)
+    /// The inner stroke, bright at the top edge and a little at the bottom.
+    static let rimStops: [Gradient.Stop] = [.init(color: .white.opacity(0.55), location: 0), .init(color: .white.opacity(0.12), location: 0.2),
+                                            .init(color: .white.opacity(0.04), location: 0.6), .init(color: .white.opacity(0.3), location: 1)]
+    /// Solid notch black at the camera, thinning to near clear at the bottom edge.
+    static let bodyFade: [Gradient.Stop] = [.init(color: .rickNotch, location: 0), .init(color: Color.rickNotch.opacity(0.88), location: 0.2),
+                                            .init(color: Color.rickNotch.opacity(0.52), location: 0.58), .init(color: Color.rickNotch.opacity(0.12), location: 1)]
+}
+
+extension LinearGradient {
+    /// A mask for the edge of a scrolling list: opaque at `1`, clear at `0`, fading from the top value to the bottom one.
+    static func rickFade(from top: Double, to bottom: Double) -> LinearGradient {
+        LinearGradient(colors: [.black.opacity(top), .black.opacity(bottom)], startPoint: .top, endPoint: .bottom)
+    }
 }
 
 /// Liquid-glass geometry, in points: shapes inside one container within `mergeDistance`
@@ -290,7 +323,7 @@ struct RickEmptyState: View {
                     .buttonStyle(.rick(.ghost, size: .bare))
                     .font(.rickRow)
                     .foregroundStyle(Color.rickLink)
-                    .padding(.top, 2)
+                    .padding(.top, RickSpacing.hair)
             }
             Spacer()
         }

@@ -70,12 +70,12 @@ struct DateRange: View {
 
     private func arrow(_ symbol: String, _ label: String, enabled: Bool, action: @escaping () -> Void) -> some View {
         Button(action: action) { Image(systemName: symbol).font(Font.rickRow.weight(.semibold)).frame(width: 32, height: 32).contentShape(Rectangle()) }
-            .buttonStyle(.plain).foregroundStyle(Color.rickTextSecondary).opacity(enabled ? 1 : 0.3).disabled(!enabled).accessibilityLabel(label)
+            .buttonStyle(.plain).foregroundStyle(Color.rickTextSecondary).opacity(enabled ? 1 : RickOpacity.disabled).disabled(!enabled).accessibilityLabel(label)
     }
 
     private var weekdays: some View {
         let symbols = Calendar.current.veryShortStandaloneWeekdaySymbols, begin = Calendar.current.firstWeekday - 1
-        return LazyVGrid(columns: Array(repeating: GridItem(.flexible(), spacing: 2), count: 7), spacing: 2) {
+        return LazyVGrid(columns: Array(repeating: GridItem(.flexible(), spacing: RickSpacing.hair), count: 7), spacing: RickSpacing.hair) {
             ForEach(0..<7, id: \.self) { Text(symbols[(begin + $0) % 7]).font(Font.rickFootnote).foregroundStyle(Color.rickTextTertiary).accessibilityHidden(true) }
         }
     }
@@ -85,7 +85,7 @@ struct DateRange: View {
         let length = (28...31).last { monthStart.adding(days: $0 - 1).month == monthStart.month } ?? 28
         let blanks = (monthStart.weekday - (Calendar.current.firstWeekday - 1) + 7) % 7
         let range = start.map { ($0, $0) } ?? chosen.map { ($0.from, $0.to) }
-        return LazyVGrid(columns: Array(repeating: GridItem(.flexible(), spacing: 2), count: 7), spacing: 2) {
+        return LazyVGrid(columns: Array(repeating: GridItem(.flexible(), spacing: RickSpacing.hair), count: 7), spacing: RickSpacing.hair) {
             ForEach(0..<blanks, id: \.self) { _ in Color.clear.aspectRatio(1, contentMode: .fit) }
             ForEach(0..<length, id: \.self) { offset in
                 let day = monthStart.adding(days: offset)
@@ -97,7 +97,7 @@ struct DateRange: View {
     private func cell(_ day: Day, range: (Day, Day)?) -> some View {
         let edge = range.map { day == $0.0 || day == $0.1 } ?? false
         let inside = range.map { $0.0 < day && day < $0.1 } ?? false
-        let band = Color.rickAccent.opacity(0.2)
+        let band = Color.rickAccent.opacity(RickOpacity.tint)
         let sweep: [Gradient.Stop]? = {
             guard let range, range.0 < range.1 else { return nil }
             if day == range.0 { return [.init(color: .clear, location: 0.5), .init(color: band, location: 0.5)] }
@@ -111,7 +111,7 @@ struct DateRange: View {
                 .background { if edge { Circle().fill(Color.rickAccent) } }
                 .background { if let sweep { LinearGradient(stops: sweep, startPoint: .leading, endPoint: .trailing) } else if inside { band } }
                 .aspectRatio(1, contentMode: .fit)
-                .opacity(isEnabled(day) ? 1 : 0.3)
+                .opacity(isEnabled(day) ? 1 : RickOpacity.disabled)
                 .contentShape(Rectangle())
         }
         .buttonStyle(.plain)

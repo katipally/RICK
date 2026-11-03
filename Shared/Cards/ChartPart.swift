@@ -43,7 +43,7 @@ struct ChartPart: View {
         Chart {
             ForEach(Array(points.enumerated()), id: \.offset) { index, point in
                 if node.chart == .line { LineMark(x: .value("Item", index), y: .value("Value", point.value)).interpolationMethod(.monotone) }
-                else { BarMark(x: .value("Item", index), y: .value("Value", point.value)).opacity(selected == nil || selected == index ? 1 : 0.45) }
+                else { BarMark(x: .value("Item", index), y: .value("Value", point.value)).opacity(selected == nil || selected == index ? 1 : RickOpacity.dimmed) }
             }
             if points.count == 1 { PointMark(x: .value("Item", 0), y: .value("Value", points[0].value)).symbolSize(60) }
             if let selected {
@@ -74,7 +74,7 @@ struct ChartPart: View {
                     })
             }
         }
-        .animation(reduceMotion ? nil : .easeOut(duration: 0.12), value: selected)
+        .animation(reduceMotion ? nil : RickMotion.micro, value: selected)
         .aspectRatio(2, contentMode: .fit)
         .frame(maxHeight: 240)
     }

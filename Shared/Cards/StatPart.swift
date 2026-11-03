@@ -58,8 +58,8 @@ private struct DeltaChip: View {
             .font(Font.rickCaption.weight(.semibold))
             .foregroundStyle(tone.color)
             .padding(.horizontal, RickSpacing.sm)
-            .padding(.vertical, RickSpacing.xxs / 2)
-            .background(Capsule().fill(tone.color.opacity(0.15)))
+            .padding(.vertical, RickSpacing.hair)
+            .background(Capsule().fill(tone.color.opacity(RickOpacity.tint)))
     }
 }
 

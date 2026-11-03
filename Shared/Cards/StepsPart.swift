@@ -62,7 +62,7 @@ struct StepsPart: View {
     private struct Bar: View {
         let on: Bool
         var body: some View {
-            Capsule().fill(on ? WidgetNode.Tone.success.color.opacity(0.6) : Color.rickStroke).frame(height: 2).frame(maxWidth: .infinity)
+            Capsule().fill(on ? WidgetNode.Tone.success.color.opacity(RickOpacity.outline) : Color.rickStroke).frame(height: 2).frame(maxWidth: .infinity)
         }
     }
 
@@ -74,7 +74,7 @@ struct StepsPart: View {
                 Circle().fill(WidgetNode.Tone.success.color)
                     .overlay { Image(systemName: "checkmark").font(Font.rickGlyph.weight(.heavy)).foregroundStyle(Color.rickOnAccent) }
             } else if index == current {
-                Circle().fill(WidgetNode.Tone.accent.color.opacity(0.25))
+                Circle().fill(WidgetNode.Tone.accent.color.opacity(RickOpacity.tint))
                     .overlay { Circle().fill(WidgetNode.Tone.accent.color).padding(3).overlay { number(Color.rickOnAccent) } }
             } else {
                 Circle().strokeBorder(Color.rickTextTertiary, lineWidth: 1.5).padding(2).overlay { number(Color.rickTextTertiary) }

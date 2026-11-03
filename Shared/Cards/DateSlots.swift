@@ -54,7 +54,7 @@ struct DateSlots: View {
                                 .frame(maxWidth: .infinity).padding(.vertical, RickSpacing.sm)
                                 .background(RoundedRectangle(cornerRadius: RickRadius.control, style: .continuous).fill(on ? Color.rickAccent : Color.rickSurface))
                                 .overlay(RoundedRectangle(cornerRadius: RickRadius.control, style: .continuous).strokeBorder(on ? Color.rickAccent : Color.rickStroke, lineWidth: 1))
-                                .opacity(slot.open ? 1 : 0.35)
+                                .opacity(slot.open ? 1 : RickOpacity.disabled)
                                 .contentShape(Rectangle())
                         }
                         .buttonStyle(.plain)

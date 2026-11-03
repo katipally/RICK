@@ -85,7 +85,7 @@ private struct GalleryView: View {
                 ForEach(items.indices, id: \.self) { index in
                     tile(items[index], index: index, width: items.count == 1 ? min(viewport, 420) : min(viewport * 0.8, 320))
                         .scrollTransition(axis: .horizontal) { content, phase in
-                            content.scaleEffect(phase.isIdentity || still ? 1 : 0.95).opacity(phase.isIdentity ? 1 : 0.6)
+                            content.scaleEffect(phase.isIdentity || still ? 1 : 0.95).opacity(phase.isIdentity ? 1 : RickOpacity.dimmed)
                         }
                         .id(index)
                 }
@@ -120,7 +120,7 @@ private struct GalleryView: View {
         HStack(spacing: RickSpacing.sm) {
             Button { go(-1) } label: { Image(systemName: "chevron.left") }.disabled(current == 0).accessibilityLabel("Previous picture")
             HStack(spacing: RickSpacing.xxs) {
-                ForEach(items.indices, id: \.self) { Circle().fill($0 == current ? Color.rickTextPrimary : Color.rickTextTertiary.opacity(0.5)).frame(width: 6, height: 6) }
+                ForEach(items.indices, id: \.self) { Circle().fill($0 == current ? Color.rickTextPrimary : Color.rickTextTertiary.opacity(RickOpacity.dimmed)).frame(width: 6, height: 6) }
             }
             .frame(maxWidth: .infinity).accessibilityHidden(true)
             Text("\(current + 1) / \(items.count)").font(Font.rickCaption.monospacedDigit()).foregroundStyle(Color.rickTextSecondary)
@@ -130,7 +130,7 @@ private struct GalleryView: View {
     }
 
     private func go(_ step: Int) {
-        withAnimation(reduceMotion ? nil : .smooth) { page = min(max(current + step, 0), items.count - 1) }
+        withAnimation(reduceMotion ? nil : RickMotion.page) { page = min(max(current + step, 0), items.count - 1) }
     }
 
     private func enlargedView(_ item: WidgetNode.Item) -> some View {

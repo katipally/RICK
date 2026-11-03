@@ -47,7 +47,7 @@ struct TimerPart: View {
             Circle().trim(from: 0, to: min(1, Double(left) / length))
                 .stroke(color, style: StrokeStyle(lineWidth: 8, lineCap: .round))
                 .rotationEffect(.degrees(-90))
-                .animation(reduceMotion ? nil : .linear(duration: 1), value: left)
+                .animation(reduceMotion ? nil : RickMotion.tick, value: left)
             Text(done ? "Done" : Self.clock(left)).font(.system(size: digits, weight: .semibold, design: .rounded)).monospacedDigit()
                 .foregroundStyle(done ? Color.rickSuccess : Color.rickTextPrimary)
                 .lineLimit(1).minimumScaleFactor(0.4).padding(.horizontal, RickSpacing.lg + RickSpacing.sm)

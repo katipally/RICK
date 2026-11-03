@@ -44,7 +44,7 @@ private struct RickSwitch: View {
             }.rickAnimation(movingUp ? .morph : .snap, value: lower)
         }
         .frame(width: RickSize.switchTrack.width, height: RickSize.switchTrack.height)
-        .opacity(isEnabled ? 1 : 0.5)
+        .opacity(isEnabled ? 1 : RickOpacity.disabled)
         .onChange(of: isOn) { _, on in
             let edges = Self.rest(on)
             movingUp = edges.lower > lower

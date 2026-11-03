@@ -63,7 +63,7 @@ struct DayStrip: View {
                             DayCell(day: day, month: index == 0 || day.day == 1, on: day == selected, enabled: isEnabled(day), width: cell) { select(day) }
                         }
                     }
-                    .padding(.vertical, 2)
+                    .padding(.vertical, RickSpacing.hair)
                 }
                 .fixedSize(horizontal: false, vertical: true)
                 if days.count > 3 { page(1, "chevron.right", "Later days", proxy) }
@@ -91,7 +91,7 @@ struct DayStrip: View {
 
     private func scroll(_ proxy: ScrollViewProxy, to index: Int) {
         guard let day = days[safe: index] else { return }
-        if reduceMotion { proxy.scrollTo(day.ordinal, anchor: .center) } else { withAnimation(.snappy) { proxy.scrollTo(day.ordinal, anchor: .center) } }
+        if reduceMotion { proxy.scrollTo(day.ordinal, anchor: .center) } else { withAnimation(RickMotion.page) { proxy.scrollTo(day.ordinal, anchor: .center) } }
     }
 
     private func page(_ direction: Int, _ symbol: String, _ label: String, _ proxy: ScrollViewProxy) -> some View {
@@ -99,7 +99,7 @@ struct DayStrip: View {
             anchor = min(max(anchor + direction * 4, 0), days.count - 1)
             scroll(proxy, to: anchor)
         } label: {
-            Image(systemName: symbol).font(Font.rickRow.weight(.semibold)).foregroundStyle(Color.rickTextSecondary).frame(width: 24, height: cell).contentShape(Rectangle())
+            Image(systemName: symbol).font(Font.rickRow.weight(.semibold)).foregroundStyle(Color.rickTextSecondary).frame(width: RickSize.iconAction, height: cell).contentShape(Rectangle())
         }
         .buttonStyle(.plain)
         .accessibilityLabel(label)
@@ -116,7 +116,7 @@ private struct DayCell: View {
 
     var body: some View {
         Button(action: action) {
-            VStack(spacing: 2) {
+            VStack(spacing: RickSpacing.hair) {
                 Text(DateText.format(day) { $0.weekday(.narrow) }).font(Font.rickFootnote)
                 Text("\(day.day)").font(Font.rickRowEmphasis).monospacedDigit()
                 Text(month ? DateText.format(day) { $0.month(.abbreviated) } : " ").font(Font.rickFootnote).lineLimit(1)
@@ -126,7 +126,7 @@ private struct DayCell: View {
             .padding(.vertical, RickSpacing.sm)
             .background(RoundedRectangle(cornerRadius: RickRadius.control, style: .continuous).fill(on ? Color.rickAccent : Color.rickSurface))
             .overlay(RoundedRectangle(cornerRadius: RickRadius.control, style: .continuous).strokeBorder(on ? Color.rickAccent : Color.rickStroke, lineWidth: 1))
-            .opacity(enabled ? 1 : 0.35)
+            .opacity(enabled ? 1 : RickOpacity.disabled)
             .contentShape(Rectangle())
         }
         .buttonStyle(.plain)

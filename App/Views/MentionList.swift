@@ -67,7 +67,7 @@ private struct MentionRowView: View {
     var body: some View {
         VStack(alignment: .leading, spacing: 0) {
             HStack(spacing: RickSpacing.sm) {
-                icon.frame(width: 16, height: 16)
+                icon.frame(width: RickSize.rowIcon, height: RickSize.rowIcon)
                 title
                     .lineLimit(row.item.access == .ready ? 1 : 2)
                     .truncationMode(.middle)
@@ -88,7 +88,7 @@ private struct MentionRowView: View {
                     .foregroundStyle(Color.rickTextTertiary)
                     .lineLimit(1)
                     .truncationMode(.tail)
-                    .padding(.leading, 16 + RickSpacing.sm)
+                    .padding(.leading, RickSize.rowIcon + RickSpacing.sm)
             }
         }
         .padding(.horizontal, RickSpacing.sm)

@@ -21,23 +21,23 @@ struct ButtonPart: View {
 
     var body: some View {
         let shape = RoundedRectangle(cornerRadius: RickRadius.control, style: .continuous)
-        return VStack(spacing: 2) {
+        return VStack(spacing: RickSpacing.hair) {
             Label(title, systemImage: done ? "checkmark" : "hand.tap").font(Font.rickRow.weight(.semibold))
-            if !done { Text(progress > 0 ? "Keep holding" : "Hold to confirm").font(Font.rickFootnote).opacity(0.8) }
+            if !done { Text(progress > 0 ? "Keep holding" : "Hold to confirm").font(Font.rickFootnote).opacity(RickOpacity.outline) }
         }
         .multilineTextAlignment(.center)
         .foregroundStyle(tint)
         .padding(.horizontal, RickSpacing.lg).padding(.vertical, RickSpacing.md)
         .background {
             GeometryReader { proxy in
-                shape.fill(tint.opacity(0.12))
-                Rectangle().fill(tint.opacity(0.35)).frame(width: proxy.size.width * (done ? 1 : progress)).frame(maxHeight: .infinity)
+                shape.fill(tint.opacity(RickOpacity.wash))
+                Rectangle().fill(tint.opacity(RickOpacity.edge)).frame(width: proxy.size.width * (done ? 1 : progress)).frame(maxHeight: .infinity)
             }
             .clipShape(shape)
         }
-        .overlay(shape.strokeBorder(tint.opacity(0.7), lineWidth: 1))
+        .overlay(shape.strokeBorder(tint.opacity(RickOpacity.outline), lineWidth: 1))
         .contentShape(shape)
-        .opacity(enabled || done ? 1 : 0.5)
+        .opacity(enabled || done ? 1 : RickOpacity.disabled)
         .onLongPressGesture(minimumDuration: Self.holdSeconds, maximumDistance: 24, perform: complete, onPressingChanged: holding)
         .allowsHitTesting(enabled)
         .focusable(enabled)
@@ -57,7 +57,7 @@ struct ButtonPart: View {
     private func holding(_ down: Bool) {
         if down { withAnimation(.linear(duration: Self.holdSeconds)) { progress = 1 } }
         else if reduceMotion { progress = 0 }
-        else { withAnimation(.easeOut(duration: 0.2)) { progress = 0 } }
+        else { withAnimation(RickMotion.content) { progress = 0 } }
     }
 
     private func complete() {

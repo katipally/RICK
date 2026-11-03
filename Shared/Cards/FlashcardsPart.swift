@@ -34,10 +34,10 @@ struct FlashcardsPart: View {
         Group {
             if reduceMotion {
                 ZStack { front.opacity(flipped ? 0 : 1); back.opacity(flipped ? 1 : 0) }
-                    .animation(.easeInOut(duration: 0.2), value: flipped)
+                    .animation(RickMotion.content, value: flipped)
             } else {
                 Flip(angle: flipped ? 180 : 0, front: front, back: back)
-                    .animation(.smooth(duration: 0.45), value: flipped)
+                    .animation(RickMotion.flip, value: flipped)
             }
         }
         .contentShape(Rectangle())
@@ -58,7 +58,7 @@ struct FlashcardsPart: View {
         }
         .scrollBounceBehavior(.basedOnSize)
         .frame(maxHeight: 280)
-        .background(RoundedRectangle(cornerRadius: RickRadius.control, style: .continuous).fill(Color.rickAccent.opacity(0.1)).strokeBorder(Color.rickStroke, lineWidth: 1))
+        .background(RoundedRectangle(cornerRadius: RickRadius.control, style: .continuous).fill(Color.rickAccent.opacity(RickOpacity.wash)).strokeBorder(Color.rickStroke, lineWidth: 1))
     }
 
     private var controls: some View {

@@ -202,7 +202,7 @@ struct AttachCardView: View {
                     Image(systemName: "xmark")
                         .font(.rickClose)
                         .foregroundStyle(Color.rickTextSecondary)
-                        .frame(width: 20, height: 20)
+                        .frame(width: RickSize.iconButton, height: RickSize.iconButton)
                         .background(Circle().fill(Color.rickSurface))
                         .contentShape(Circle())
                 }

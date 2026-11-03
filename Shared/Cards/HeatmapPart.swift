@@ -41,7 +41,7 @@ struct HeatmapPart: View {
 
     private var model: Model? { Model(node, firstWeekday: Calendar.current.firstWeekday) }
     private var color: Color { (node.tone ?? .accent).color }
-    private func shade(_ level: Int) -> Color { level == 0 ? Color.rickTextTertiary.opacity(0.22) : color.opacity([0, 0.3, 0.5, 0.75, 1][level]) }
+    private func shade(_ level: Int) -> Color { level == 0 ? Color.rickTextTertiary.opacity(RickOpacity.tint) : color.opacity([0, 0.3, 0.5, 0.75, 1][level]) }
 
     var body: some View {
         VStack(alignment: .leading, spacing: RickSpacing.sm) {

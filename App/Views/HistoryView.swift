@@ -180,8 +180,8 @@ struct HistoryView: View {
                     .mask {
                         VStack(spacing: 0) {
                             Rectangle()
-                            LinearGradient(colors: [.black, .black.opacity(0.1)], startPoint: .top, endPoint: .bottom)
-                                .frame(height: 14)
+                            LinearGradient.rickFade(from: 1, to: 0.1)
+                                .frame(height: RickSize.fadeEdge)
                         }
                     }
                 }
@@ -239,7 +239,7 @@ struct HistoryView: View {
                     Image(systemName: "chevron.left")
                         .font(.rickRowEmphasis)
                         .foregroundStyle(Color.rickTextSecondary)
-                        .frame(width: 26, height: 26)
+                        .frame(width: RickSize.iconAction, height: RickSize.iconAction)
                         .background(Circle().fill(Color.rickSurface))
                         .contentShape(Circle())
                 }
@@ -288,11 +288,11 @@ struct HistoryView: View {
                     .scrollIndicators(.hidden)
                     .mask {
                         VStack(spacing: 0) {
-                            LinearGradient(colors: [.black.opacity(0.05), .black], startPoint: .top, endPoint: .bottom)
-                                .frame(height: 12)
+                            LinearGradient.rickFade(from: 0.05, to: 1)
+                                .frame(height: RickSize.fadeEdge)
                             Rectangle()
-                            LinearGradient(colors: [.black, .black.opacity(0.1)], startPoint: .top, endPoint: .bottom)
-                                .frame(height: 12)
+                            LinearGradient.rickFade(from: 1, to: 0.1)
+                                .frame(height: RickSize.fadeEdge)
                         }
                     }
                 }
@@ -342,12 +342,12 @@ private struct ConversationCard: View {
 
                 // Hover-revealed management, mirrored in the context menu.
                 if isHovering {
-                    HStack(spacing: 2) {
+                    HStack(spacing: RickSpacing.hair) {
                         Button(action: rename) {
                             Image(systemName: "pencil")
                                 .font(.rickCaptionMedium)
                                 .foregroundStyle(Color.rickTextSecondary)
-                                .frame(width: 24, height: 24)
+                                .frame(width: RickSize.iconAction, height: RickSize.iconAction)
                                 .contentShape(Circle())
                         }
                         .buttonStyle(.rick(.ghost, size: .bare))
@@ -358,7 +358,7 @@ private struct ConversationCard: View {
                             Image(systemName: "trash")
                                 .font(.rickCaptionMedium)
                                 .foregroundStyle(Color.rickTextSecondary)
-                                .frame(width: 24, height: 24)
+                                .frame(width: RickSize.iconAction, height: RickSize.iconAction)
                                 .contentShape(Circle())
                         }
                         .buttonStyle(.rick(.ghost, size: .bare))

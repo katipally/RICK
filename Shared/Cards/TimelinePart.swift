@@ -38,8 +38,8 @@ struct TimelinePart: View {
             }
             .background(alignment: .topLeading) {
                 if !last {
-                    Capsule().fill(linked ? WidgetNode.Tone.success.color.opacity(0.6) : Color.rickStroke).frame(width: 2)
-                        .padding(.top, markerSize + RickSpacing.xxs / 2).padding(.leading, markerSize / 2 - 1)
+                    Capsule().fill(linked ? WidgetNode.Tone.success.color.opacity(RickOpacity.outline) : Color.rickStroke).frame(width: 2)
+                        .padding(.top, markerSize + RickSpacing.hair).padding(.leading, markerSize / 2 - 1)
                 }
             }
             .accessibilityElement(children: .combine)
@@ -55,7 +55,7 @@ struct TimelinePart: View {
             case .complete: filled("checkmark", .success)
             case .failed: filled("xmark", .error)
             case .current:
-                Circle().fill(WidgetNode.Tone.accent.color.opacity(0.25))
+                Circle().fill(WidgetNode.Tone.accent.color.opacity(RickOpacity.tint))
                     .overlay { Circle().fill(WidgetNode.Tone.accent.color).padding(5) }
             case .pending: Circle().strokeBorder(Color.rickTextTertiary, lineWidth: 1.5).padding(2)
             case nil: Circle().fill(Color.rickTextTertiary).padding(6)

@@ -114,7 +114,7 @@ struct SliderPart: View {
                 }
                 .onEnded { _ in dragging = nil })
         }
-        .frame(height: max(44, thumbSize + RickSpacing.md))
+        .frame(height: max(RickSize.hitTarget, thumbSize + RickSpacing.md))
     }
 
     private func handle(_ thumb: Thumb, value: Double) -> some View {
@@ -149,7 +149,7 @@ private struct StepButton: View {
             .frame(width: size, height: size)
             .background(Circle().fill(Color.rickSurface))
             .overlay(Circle().strokeBorder(Color.rickStroke, lineWidth: 1))
-            .opacity(enabled ? 1 : 0.4)
+            .opacity(enabled ? 1 : RickOpacity.disabled)
             .contentShape(Circle())
             .gesture(DragGesture(minimumDistance: 0).onChanged { _ in begin() }.onEnded { _ in end() })
             .onDisappear(perform: end)

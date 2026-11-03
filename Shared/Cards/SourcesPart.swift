@@ -51,7 +51,7 @@ private struct Badge: View {
     var body: some View {
         Text(text).font(Font.rickRow.weight(.semibold)).foregroundStyle(Color.rickAccent)
             .frame(width: size, height: size)
-            .background(Circle().fill(Color.rickAccent.opacity(0.15)))
+            .background(Circle().fill(Color.rickAccent.opacity(RickOpacity.tint)))
             .accessibilityHidden(true)
     }
 }
@@ -65,7 +65,7 @@ private struct SourceRow: View {
         let content = HStack(alignment: .top, spacing: RickSpacing.sm) {
             Text("\(number)").font(Font.rickFootnote.monospacedDigit()).foregroundStyle(Color.rickTextTertiary).frame(minWidth: 12, alignment: .trailing).padding(.top, RickSpacing.xxs)
             Badge(text: item.initial)
-            VStack(alignment: .leading, spacing: 2) {
+            VStack(alignment: .leading, spacing: RickSpacing.hair) {
                 Text(item.title).font(Font.rickRow).foregroundStyle(Color.rickTextPrimary).lineLimit(3)
                 if let line = item.host ?? item.detail { Text(line).font(Font.rickCaption).foregroundStyle(Color.rickTextSecondary).lineLimit(1).truncationMode(.middle) }
             }
@@ -92,7 +92,7 @@ private struct LinkCard: View {
         let content = VStack(alignment: .leading, spacing: RickSpacing.sm) {
             HStack(alignment: .top, spacing: RickSpacing.md) {
                 Image(systemName: item.symbol ?? "globe").font(.system(size: glyph * 0.5)).foregroundStyle(Color.rickAccent)
-                    .frame(width: glyph, height: glyph).background(RoundedRectangle(cornerRadius: RickRadius.control, style: .continuous).fill(Color.rickAccent.opacity(0.15)))
+                    .frame(width: glyph, height: glyph).background(RoundedRectangle(cornerRadius: RickRadius.control, style: .continuous).fill(Color.rickAccent.opacity(RickOpacity.tint)))
                     .accessibilityHidden(true)
                 VStack(alignment: .leading, spacing: RickSpacing.xxs) {
                     Text(item.title).font(Font.rickRowEmphasis).foregroundStyle(Color.rickTextPrimary).lineLimit(3)

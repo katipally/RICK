@@ -337,7 +337,7 @@ struct NotchComposer: View {
                 .font(.rickBody.weight(.semibold))
                 .contentTransition(.symbolEffect(.replace))
                 .rickAnimation(.snap, value: symbol)
-                .foregroundStyle(.primary.opacity(enabled ? 1 : 0.35))
+                .foregroundStyle(Color.rickTextPrimary.opacity(enabled ? 1 : RickOpacity.disabled))
                 .opacity(rest && contentOn ? 1 : 0)
                 .rickAnimation(contentOn ? RickMotion.Pill.fadeInAnimation : RickMotion.Pill.fadeOutAnimation, value: contentOn)
                 .frame(width: NotchMetrics.composerButton, height: NotchMetrics.composerButton)

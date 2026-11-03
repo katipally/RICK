@@ -55,7 +55,7 @@ struct ChoicePart: View {
         commit(chosen, tags: tags)
     }
 
-    private func animated(_ body: () -> Void) { if reduceMotion { body() } else { withAnimation(.snappy(duration: 0.2), body) } }
+    private func animated(_ body: () -> Void) { if reduceMotion { body() } else { withAnimation(RickMotion.micro, body) } }
 
     // MARK: list, radio or checkbox rows
 
@@ -69,7 +69,7 @@ struct ChoicePart: View {
                             .foregroundStyle(on ? Color.rickAccent : Color.rickTextTertiary)
                         titleAndDetail(item, struck: false)
                     }
-                    .padding(.vertical, 2)
+                    .padding(.vertical, RickSpacing.hair)
                     .frame(maxWidth: .infinity, alignment: .leading)
                     .contentShape(Rectangle())
                 }
@@ -85,7 +85,7 @@ struct ChoicePart: View {
             if let detail = item.detail, !detail.isEmpty { Text(detail).font(Font.rickCaption).foregroundStyle(Color.rickTextSecondary) }
         }
         .multilineTextAlignment(.leading)
-        .opacity(struck ? 0.55 : 1)
+        .opacity(struck ? RickOpacity.dimmed : 1)
     }
 
     // MARK: chips
@@ -123,7 +123,7 @@ struct ChoicePart: View {
             .font(Font.rickRow)
             .foregroundStyle(on ? Color.rickAccent : Color.rickTextPrimary)
             .padding(.horizontal, RickSpacing.md).padding(.vertical, RickSpacing.sm)
-            .background(Capsule().fill(on ? Color.rickAccent.opacity(0.18) : Color.rickSurface))
+            .background(Capsule().fill(on ? Color.rickAccent.opacity(RickOpacity.tint) : Color.rickSurface))
             .overlay(Capsule().strokeBorder(on ? Color.rickAccent : Color.rickStroke, lineWidth: 1))
             .contentShape(Capsule())
         }
@@ -190,7 +190,7 @@ struct ChoicePart: View {
                         Image(systemName: on ? "checkmark.circle.fill" : "circle").foregroundStyle(on ? Color.rickSuccess : Color.rickTextTertiary)
                         titleAndDetail(item, struck: on)
                     }
-                    .padding(.vertical, 2)
+                    .padding(.vertical, RickSpacing.hair)
                     .frame(maxWidth: .infinity, alignment: .leading)
                     .contentShape(Rectangle())
                 }

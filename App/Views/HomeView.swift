@@ -139,7 +139,7 @@ struct HomeView: View {
             }
             .coordinateSpace(.named(turnsSpace))
             .scrollTargetLayout()
-            .padding(.top, 4)
+            .padding(.top, RickSpacing.xxs)
             .padding(.bottom, 10)
         }
         .scrollPosition($position)
@@ -149,11 +149,11 @@ struct HomeView: View {
         .scrollIndicators(.automatic)
         .mask {
             VStack(spacing: 0) {
-                LinearGradient(colors: [.black.opacity(0.2), .black], startPoint: .top, endPoint: .bottom)
-                    .frame(height: 10)
+                LinearGradient.rickFade(from: 0.2, to: 1)
+                    .frame(height: RickSize.fadeEdge)
                 Rectangle()
-                LinearGradient(colors: [.black, .black.opacity(0.2)], startPoint: .top, endPoint: .bottom)
-                    .frame(height: 8)
+                LinearGradient.rickFade(from: 1, to: 0.2)
+                    .frame(height: RickSize.fadeEdge)
             }
         }
         .onChange(of: lastUserID, initial: true) { _, _ in
@@ -276,7 +276,7 @@ struct HomeView: View {
                 Image(systemName: "xmark")
                     .font(.rickFootnote.weight(.bold))
                     .foregroundStyle(Color.rickTextTertiary)
-                    .frame(width: 20, height: 20)
+                    .frame(width: RickSize.iconButton, height: RickSize.iconButton)
                     .contentShape(Circle())
             }
             .buttonStyle(.rick(.ghost, size: .bare))
@@ -284,7 +284,7 @@ struct HomeView: View {
         }
         .padding(.horizontal, RickSpacing.md)
         .padding(.vertical, RickSpacing.sm)
-        .background(RoundedRectangle(cornerRadius: RickRadius.inset, style: .continuous).fill(Color.rickError.opacity(0.12)))
+        .background(RoundedRectangle(cornerRadius: RickRadius.inset, style: .continuous).fill(Color.rickError.opacity(RickOpacity.wash)))
     }
 }
 
@@ -317,7 +317,7 @@ private struct GreetingView: View {
             Text("Ask anything, or drop a file to attach")
                 .font(.rickCaption)
                 .foregroundStyle(Color.rickTextTertiary)
-                .padding(.top, 2)
+                .padding(.top, RickSpacing.hair)
             Spacer()
         }
         .multilineTextAlignment(.center)
@@ -395,7 +395,7 @@ struct MessageRow: View {
                             .textSelection(.enabled)
                             .padding(.horizontal, RickSpacing.md)
                             .padding(.vertical, RickSpacing.sm)
-                            .background(Color.rickAccent.opacity(0.2), in: RoundedRectangle(cornerRadius: RickRadius.panel, style: .continuous))
+                            .background(Color.rickAccent.opacity(RickOpacity.tint), in: RoundedRectangle(cornerRadius: RickRadius.panel, style: .continuous))
                             .contextMenu {
                                 Button("Copy", action: copyText)
                                 if let onPaste { Button("Paste", action: onPaste) }
@@ -691,7 +691,7 @@ private struct ToolStepRow: View {
             .pointerStyle(.link)
             .accessibilityLabel("\(step.name) \(step.argument)")
             if expanded {
-                VStack(alignment: .leading, spacing: 2) {
+                VStack(alignment: .leading, spacing: RickSpacing.hair) {
                     if !step.argument.isEmpty { Text(step.argument) }
                     if !step.result.isEmpty { Text(step.result).foregroundStyle(tint == .rickTextSecondary ? Color.rickTextSecondary : tint) }
                 }
@@ -731,7 +731,7 @@ private struct ReplyNote: View {
                     .foregroundStyle(Color.rickTextSecondary)
             }
         }
-        .padding(.top, 2)
+        .padding(.top, RickSpacing.hair)
     }
 }
 
@@ -756,7 +756,7 @@ struct AttachmentChip: View {
             Button(action: onRemove) {
                 Image(systemName: "xmark")
                     .font(.rickClose)
-                    .frame(width: 20, height: 20)
+                    .frame(width: RickSize.iconButton, height: RickSize.iconButton)
                     .contentShape(Circle())
             }
             .buttonStyle(.rick(.ghost, size: .bare))
@@ -764,7 +764,7 @@ struct AttachmentChip: View {
         }
         .foregroundStyle(Color.rickTextSecondary)
         .padding(.leading, RickSpacing.sm)
-        .padding(.trailing, 2)
+        .padding(.trailing, RickSpacing.hair)
         .padding(.vertical, RickSpacing.xxs)
         .background(Capsule().fill(Color.rickSurface))
         .transition(reduceMotion ? .opacity : .asymmetric(

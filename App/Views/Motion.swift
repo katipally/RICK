@@ -7,6 +7,14 @@ enum RickMotion {
     static let content = Animation.easeInOut(duration: 0.22)
     /// Hover and small toggles.
     static let micro = Animation.snappy(duration: 0.16)
+    /// A carousel or calendar scrolling to a page.
+    static let page = Animation.smooth
+    /// A flashcard turning over.
+    static let flip = Animation.smooth(duration: 0.45)
+    /// One step of a countdown ring.
+    static let tick = Animation.linear(duration: 1)
+    /// Reduce Motion replaces a movement with a cross-fade of this length.
+    static let reducedFade: TimeInterval = 0.15
     /// How far a pressed control shrinks.
     static let pressScale: CGFloat = 0.94
     /// A streamed word fading in: same length as `content`, and how far it settles upward in points.
@@ -63,13 +71,30 @@ enum RickMotion {
         /// Fade in, as it starts at t=0, for the last `fadeIn` of the clock.
         static let reveal = fadeInAnimation.delay(total - fadeIn)
         /// Reduce Motion: the shape snaps and content cross-fades.
-        static let reduced = Animation.easeInOut(duration: 0.15)
+        static let reduced = Animation.easeInOut(duration: RickMotion.reducedFade)
+    }
+
+    /// The sweep across working text: one clock for every instance so they stay in phase, drawn at a modest frame rate.
+    enum Shimmer {
+        static let period: TimeInterval = 1.6
+        static let frameInterval: TimeInterval = 1.0 / 30
+        /// The band's width as a share of the text, with a floor for short text.
+        static let bandShare: CGFloat = 0.5
+        static let bandMin: CGFloat = 44
+        /// How far the dark band dips the text, faint enough to keep 4.5:1 against the pill over a white backdrop.
+        static let dip = 0.14
+    }
+
+    /// The voice waveform's bars rise and fall by these shares of the distance to their target per 60 Hz frame.
+    enum Waveform {
+        static let attack: Float = 0.7
+        static let release: Float = 0.2
+        static func frameInterval(reduceMotion: Bool) -> TimeInterval { 1.0 / (reduceMotion ? 30 : 60) }
     }
 
     /// The pill's drop out of a closed notch runs on a linear clock; `DropCurve` carries the weight. The close is the same poses backwards, quicker.
     enum Dictation {
-        /// A Reduce Motion fade, matching `rickAnimation`'s reduced animation.
-        static let fade: TimeInterval = 0.15
+        static let fade = RickMotion.reducedFade
         /// One frame at 60 Hz.
         static let mountFrame = Duration.milliseconds(16)
 
@@ -95,7 +120,7 @@ nonisolated enum DropCurve {
 
 extension View {
     func rickAnimation<V: Equatable>(_ animation: Animation, value: V) -> some View {
-        modifier(RickAnimation(animation: animation, reduced: .easeInOut(duration: 0.15), value: value))
+        modifier(RickAnimation(animation: animation, reduced: .easeInOut(duration: RickMotion.reducedFade), value: value))
     }
 
     func rickAnimation<V: Equatable>(_ role: RickMotion.Role, value: V) -> some View {

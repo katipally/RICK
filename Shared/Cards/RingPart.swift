@@ -9,7 +9,7 @@ struct RingPart: View {
     private static let keep = 8
     private static let palette: [Color] = [
         Color.rickAccent, Color.rickSuccess, Color.rickWarning, Color.rickError,
-        Color.rickAccent.opacity(0.55), Color.rickSuccess.opacity(0.55), Color.rickWarning.opacity(0.55), Color.rickError.opacity(0.55)
+        Color.rickAccent.opacity(RickOpacity.dimmed), Color.rickSuccess.opacity(RickOpacity.dimmed), Color.rickWarning.opacity(RickOpacity.dimmed), Color.rickError.opacity(RickOpacity.dimmed)
     ]
 
     private struct Slice: Identifiable {
