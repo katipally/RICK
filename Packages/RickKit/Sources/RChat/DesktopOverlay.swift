@@ -21,6 +21,36 @@ enum OverlayGeometry {
     }
 }
 
+/// The overlay's look, as AppKit values. The app's Theme.swift cannot be imported here, so the few roles the overlay needs are mirrored
+/// in this one place: change them together with the Rick tokens they name.
+enum OverlayLook {
+    /// RickSpacing.xs, .md and .lg.
+    static let tight: CGFloat = 6, gap: CGFloat = 12, inset: CGFloat = 16
+    /// RickRadius.card.
+    static let controlsRadius: CGFloat = 12
+    /// The Stop and status panel never grows wider than this share of the display, so a long app name truncates.
+    static let controlsWidthShare: CGFloat = 0.3
+    static let pulse = Duration.milliseconds(160)
+
+    /// A system text style at `weight`, so the overlay follows the text size like the Rick fonts it mirrors.
+    static func font(_ style: NSFont.TextStyle, weight: NSFont.Weight = .regular) -> NSFont {
+        .systemFont(ofSize: NSFont.preferredFont(forTextStyle: style).pointSize, weight: weight)
+    }
+
+    /// Color.rickError: light and dark values of one role.
+    static let error = NSColor(name: nil) {
+        $0.bestMatch(from: [.darkAqua, .aqua]) == .darkAqua ? NSColor(srgbRed: 1, green: 0.45, blue: 0.45, alpha: 1) : NSColor(srgbRed: 0.78, green: 0.12, blue: 0.12, alpha: 1)
+    }
+
+    /// The cursor's name badge is dark in both appearances, like the notch it belongs to, because it sits over any app.
+    static let badge = NSColor(white: 0.09, alpha: 0.94)
+    static let badgeText = NSColor(white: 1, alpha: 0.92)
+    static let badgeRim = NSColor(white: 1, alpha: 0.22)
+    static let cursorOutline = NSColor(white: 1, alpha: 0.96)
+    static let cursorShadow = NSColor(white: 0, alpha: 0.38)
+    static let haloRest: CGFloat = 0.06, haloPressed: CGFloat = 0.20
+}
+
 /// A separate, click-through agent cursor. It identifies Rick's actions; the
 /// underlying public CGEvent driver still uses the shared foreground desktop.
 @MainActor
@@ -63,38 +93,38 @@ final class DesktopOverlay: NSObject {
         background.blendingMode = .behindWindow
         background.state = .active
         background.wantsLayer = true
-        background.layer?.cornerRadius = 16
+        background.layer?.cornerRadius = OverlayLook.controlsRadius
         background.layer?.masksToBounds = true
         controls.contentView = background
-        label.font = .systemFont(ofSize: 12, weight: .semibold)
+        label.font = OverlayLook.font(.callout, weight: .semibold)
         label.lineBreakMode = .byTruncatingTail
         label.setContentCompressionResistancePriority(.defaultLow, for: .horizontal)
         let hint = NSTextField(labelWithString: "Move mouse to take over · ⌃⌥Esc to stop")
-        hint.font = .systemFont(ofSize: 10)
+        hint.font = OverlayLook.font(.footnote)
         hint.textColor = .secondaryLabelColor
         let text = NSStackView(views: [label, hint])
         text.orientation = .vertical
         text.alignment = .leading
-        text.spacing = 5
+        text.spacing = OverlayLook.tight
         let button = NSButton(title: "Stop", target: self, action: #selector(stopClicked))
         button.bezelStyle = .rounded
-        button.contentTintColor = .systemRed
+        button.contentTintColor = OverlayLook.error
         let row = NSStackView(views: [text, button])
-        row.spacing = 12
+        row.spacing = OverlayLook.gap
         row.translatesAutoresizingMaskIntoConstraints = false
         background.addSubview(row)
         NSLayoutConstraint.activate([
-            row.leadingAnchor.constraint(equalTo: background.leadingAnchor, constant: 16),
-            row.trailingAnchor.constraint(equalTo: background.trailingAnchor, constant: -16),
-            row.topAnchor.constraint(equalTo: background.topAnchor, constant: 14),
-            row.bottomAnchor.constraint(equalTo: background.bottomAnchor, constant: -14)
+            row.leadingAnchor.constraint(equalTo: background.leadingAnchor, constant: OverlayLook.inset),
+            row.trailingAnchor.constraint(equalTo: background.trailingAnchor, constant: -OverlayLook.inset),
+            row.topAnchor.constraint(equalTo: background.topAnchor, constant: OverlayLook.gap),
+            row.bottomAnchor.constraint(equalTo: background.bottomAnchor, constant: -OverlayLook.gap)
         ])
     }
 
     func show(app: String) {
         label.stringValue = "Rick · \(app)"
         let width = (NSScreen.screens.first(where: { $0.frame.contains(NSEvent.mouseLocation) }) ?? NSScreen.screens.first)?.visibleFrame.width
-        labelCap.constant = width.map { $0 * 0.3 } ?? .greatestFiniteMagnitude
+        labelCap.constant = width.map { $0 * OverlayLook.controlsWidthShare } ?? .greatestFiniteMagnitude
         controls.setContentSize(controls.contentView?.fittingSize ?? .zero)
         if !visible {
             placeControls()
@@ -123,7 +153,7 @@ final class DesktopOverlay: NSObject {
 
     private func placeControls() {
         if let origin = OverlayGeometry.controlsOrigin(size: controls.frame.size, mouse: NSEvent.mouseLocation,
-                                                        visibleFrames: NSScreen.screens.map(\.visibleFrame), margin: 16) {
+                                                        visibleFrames: NSScreen.screens.map(\.visibleFrame), margin: OverlayLook.inset) {
             controls.setFrameOrigin(origin)
         }
     }
@@ -138,7 +168,7 @@ final class DesktopOverlay: NSObject {
         cursorView.clicked = true
         cursorView.needsDisplay = true
         Task { @MainActor [weak self] in
-            try? await Task.sleep(for: .milliseconds(160))
+            try? await Task.sleep(for: OverlayLook.pulse)
             self?.cursorView.clicked = false
             self?.cursorView.needsDisplay = true
         }
@@ -164,14 +194,14 @@ final class RickCursorView: NSView {
     override func draw(_ dirtyRect: NSRect) {
         NSGraphicsContext.saveGraphicsState()
         let halo = NSBezierPath(ovalIn: NSRect(x: 4, y: 29, width: 40, height: 40))
-        NSColor.controlAccentColor.withAlphaComponent(clicked ? 0.20 : 0.06).setFill()
+        NSColor.controlAccentColor.withAlphaComponent(clicked ? OverlayLook.haloPressed : OverlayLook.haloRest).setFill()
         halo.fill()
         if clicked {
             NSColor.controlAccentColor.highlight(withLevel: 0.3)?.withAlphaComponent(0.7).setStroke()
             halo.lineWidth = 1.5; halo.stroke()
         }
         let shadow = NSShadow()
-        shadow.shadowColor = NSColor.black.withAlphaComponent(0.38)
+        shadow.shadowColor = OverlayLook.cursorShadow
         shadow.shadowBlurRadius = 5
         shadow.shadowOffset = NSSize(width: 0, height: -2)
         shadow.set()
@@ -190,18 +220,18 @@ final class RickCursorView: NSView {
         arrow.close()
         NSGradient(starting: .controlAccentColor,
                    ending: NSColor.controlAccentColor.blended(withFraction: 0.35, of: .black) ?? .controlAccentColor)?.draw(in: arrow, angle: -90)
-        NSColor.white.withAlphaComponent(0.96).setStroke()
+        OverlayLook.cursorOutline.setStroke()
         arrow.lineWidth = 1.5
         arrow.lineJoinStyle = .round
         arrow.stroke()
         NSGraphicsContext.restoreGraphicsState()
         let badge = NSBezierPath(roundedRect: NSRect(x: 49, y: 8, width: 45, height: 23), xRadius: 11.5, yRadius: 11.5)
-        NSColor(calibratedWhite: 0.09, alpha: 0.94).setFill(); badge.fill()
-        NSColor.white.withAlphaComponent(0.22).setStroke(); badge.lineWidth = 0.7; badge.stroke()
+        OverlayLook.badge.setFill(); badge.fill()
+        OverlayLook.badgeRim.setStroke(); badge.lineWidth = 0.7; badge.stroke()
         NSColor.controlAccentColor.highlight(withLevel: 0.25)?.setFill()
         NSBezierPath(ovalIn: NSRect(x: 57, y: 17, width: 4, height: 4)).fill()
         let attributes: [NSAttributedString.Key: Any] = [
-            .font: NSFont.systemFont(ofSize: 10, weight: .semibold), .foregroundColor: NSColor.white
+            .font: OverlayLook.font(.footnote, weight: .semibold), .foregroundColor: OverlayLook.badgeText
         ]
         ("Rick" as NSString).draw(at: NSPoint(x: 65, y: 13), withAttributes: attributes)
     }
