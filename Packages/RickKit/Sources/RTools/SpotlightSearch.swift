@@ -32,12 +32,12 @@ public struct SpotlightSearch: Sendable {
 
     let home: String
     let source: Source
-    let rules: FileIndexRules
+    let rules: FileSearchRules
 
     public init(home: String = NSHomeDirectory(), source: @escaping Source = SpotlightSearch.live) {
         self.home = home
         self.source = source
-        rules = FileIndexRules(home: home, secretFolders: FilePaths.secretFolders)
+        rules = FileSearchRules(home: home, secretFolders: FilePaths.secretFolders)
     }
 
     var cloud: String { home + "/Library/Mobile Documents/com~apple~CloudDocs" }

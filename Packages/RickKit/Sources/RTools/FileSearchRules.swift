@@ -1,7 +1,7 @@
 import Foundation
 
 /// What file search keeps out: hidden items, `Library`, app bundles (the Apps group lists those), dependency and build folders, and credential folders.
-public struct FileIndexRules: Sendable {
+public struct FileSearchRules: Sendable {
     public static let junkFolders: Set<String> = ["node_modules", "Pods", "Carthage", "DerivedData", "build", "dist", "__pycache__", "site-packages", "venv"]
     /// Bundles that are one item to a person; search lists them and does not look inside.
     static let packages: Set<String> = ["framework", "bundle", "plugin", "photoslibrary", "musiclibrary", "xcodeproj", "xcworkspace", "playground", "xcassets", "rtfd", "sparsebundle", "dsym", "appex", "xpc", "kext", "logicx", "fcpbundle", "imovielibrary"]

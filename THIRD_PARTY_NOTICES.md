@@ -4,7 +4,7 @@
 
 The file text reader is ported from DigUp: `OfficeText.swift` (`Packages/RickKit/Sources/RTools`) holds `OfficeText`, `ZipArchive` and `XMLScanner` from `Sources/DigUpKit/OfficeText.swift` and `Sources/DigUpKit/Platform/Apple/Zip+Apple.swift`,
 `ContentExtractor.swift` follows `plainText(fromHTML:)` in `Sources/DigUpKit/Extractors.swift`, `ExtractHelper.swift` follows the PDF title lookup in `Sources/DigUpKit/Platform/Apple/Extractors+Apple.swift` and the memory watchdog in `Sources/digup/Watchdog.swift`.
-The dataless (placeholder) file flag in `FileStat` (`Packages/RickKit/Sources/RTools/FileIndexSupport.swift`) follows `FileSystem.info(of:)` in DigUp's `Sources/DigUpKit/Platform/Apple/Files+Apple.swift`.
+The dataless (placeholder) file flag in `FileStat` (`Packages/RickKit/Sources/RTools/FileSearchRules.swift`) follows `FileSystem.info(of:)` in DigUp's `Sources/DigUpKit/Platform/Apple/Files+Apple.swift`.
 
 DigUp is distributed under the MIT License:
 

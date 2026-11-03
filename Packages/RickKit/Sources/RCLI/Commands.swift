@@ -493,7 +493,7 @@ struct Commands {
         return .completed
     }
 
-    /// The file indexer's helper: one file's text as JSON, read in this process so a runaway PDF costs only this process.
+    /// The content extractor's helper: one file's text as JSON, read in this process so a runaway PDF costs only this process.
     private func extract(_ rest: [String]) throws -> Exit {
         guard rest.count == 1 else { throw Failure(exit: .usage, message: "Usage: rick extract FILE [--limit BYTES]") }
         let (json, succeeded) = ExtractHelper.run(path: rest[0], limit: try args.number("limit") ?? ContentExtractor.documentLimit)

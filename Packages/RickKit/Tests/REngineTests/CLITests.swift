@@ -610,7 +610,7 @@ private final class MCPBook: Sendable {
     await rig.stop()
 }
 
-@Test @MainActor func extractPrintsOneJSONReplyForTheFileIndexer() async throws {
+@Test @MainActor func extractPrintsOneJSONReplyForTheContentExtractor() async throws {
     let rig = try Rig()
     let folder = FileManager.default.temporaryDirectory.appending(path: "rick-extract-\(UUID().uuidString)")
     try FileManager.default.createDirectory(at: folder, withIntermediateDirectories: true)

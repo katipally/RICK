@@ -59,7 +59,7 @@ rick: the command line for Rick. Rick.app runs the work; this talks to it.
   rick routines on|off|rm|run|runs ID
   rick waits [list | cancel ID]      tasks paused until a file, page or process changes
   rick logs [-n COUNT] [--follow]
-  rick extract FILE [--limit BYTES]  a file's text as one JSON line; what Rick's file indexer runs for PDF and rich text files
+  rick extract FILE [--limit BYTES]  a file's text as one JSON line; what Rick's file search runs for PDF and rich text files
   rick stay-awake on [--for 2h] | off | status
                                      keep the Mac from idle sleep (default 8h, never longer than 24h)
   rick mcp list
