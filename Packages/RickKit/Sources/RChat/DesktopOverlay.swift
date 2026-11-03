@@ -62,6 +62,7 @@ final class DesktopOverlay: NSObject {
     private let cursorView = RickCursorView(frame: NSRect(origin: .zero, size: RickCursorView.size))
     private let stop: @MainActor @Sendable () -> Void
     private var visible = false
+    private var finished = false
     private var lastPoint: CGPoint?
     private var screenWatcher: NSObjectProtocol?
     private let labelCap: NSLayoutConstraint
@@ -123,6 +124,7 @@ final class DesktopOverlay: NSObject {
     }
 
     func show(app: String) {
+        finished = false
         label.stringValue = "Rick · \(app)"
         let width = (NSScreen.screens.first(where: { $0.frame.contains(NSEvent.mouseLocation) }) ?? NSScreen.screens.first)?.visibleFrame.width
         labelCap.constant = width.map { $0 * OverlayLook.controlsWidthShare } ?? .greatestFiniteMagnitude
@@ -138,6 +140,7 @@ final class DesktopOverlay: NSObject {
     }
 
     func move(to point: CGPoint) {
+        guard !finished else { return }
         lastPoint = point
         placeCursor(point)
     }
@@ -176,6 +179,7 @@ final class DesktopOverlay: NSObject {
     }
 
     func hide() {
+        finished = true
         if let screenWatcher { NotificationCenter.default.removeObserver(screenWatcher) }
         screenWatcher = nil
         lastPoint = nil

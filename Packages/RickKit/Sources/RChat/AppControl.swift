@@ -261,7 +261,7 @@ struct FieldFacts: Sendable, Equatable {
         let lease = foreground ? try await locks.acquireExclusive() : try await locks.acquire(pid: app.pid)
         defer { lease.end() }
         guard running().contains(where: { $0.pid == app.pid }) else { throw NotPerformed("\(app.name) is no longer running", next: "launch it") }
-        // The agent cursor is the driver's, one per app session; the overlay only carries the Stop panel.
+        // Rick's overlay draws the agent cursor and the Stop panel; the driver glides it to each action.
         overlay?.show(app: app.name)
         let windows = try await openWindows(app)
         let context = Context(app: app, window: try pick(a.window, from: windows), windows: windows, session: session(for: app), lease: lease, foreground: foreground)
