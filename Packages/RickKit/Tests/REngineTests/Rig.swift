@@ -127,6 +127,7 @@ final class TestTime: Sendable {
             let script = book.pick(job.prompt, userWords: job.userWords)
             return PreparedTurn(model: FakeModel { c in try await script(job, approver, c) }, request: ModelRequest(messages: job.history + [.user(job.prompt)]))
         }
+        host.sessions = SessionManager(database: database)
         host.tools = { id in [EchoTool()] + (tools?(approver, id) ?? []) }
         host.agents = agents
         if let time {

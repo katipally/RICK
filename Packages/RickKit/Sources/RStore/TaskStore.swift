@@ -260,9 +260,9 @@ public actor TaskStore: TaskStoring {
                                           record.pendingTool, record.outwardAt, verification, Int64(record.lastSeq), record.updatedAt, envelopes.count, record.id]
         if inserting {
             try db.execute(sql: """
-                INSERT INTO tasks (status, outcome, progress, report, attempts, restarts, pending_tool, outward_at, verification_json, last_seq, updated_at, event_count, id, origin, goal, created_at, parent_id, root_id)
-                VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?)
-                """, arguments: values + [record.origin, record.goal, record.createdAt, record.parentID, record.rootID])
+                INSERT INTO tasks (status, outcome, progress, report, attempts, restarts, pending_tool, outward_at, verification_json, last_seq, updated_at, event_count, id, origin, goal, created_at, parent_id, root_id, conversation)
+                VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?)
+                """, arguments: values + [record.origin, record.goal, record.createdAt, record.parentID, record.rootID, record.conversation])
         } else {
             try db.execute(sql: """
                 UPDATE tasks SET status = ?, outcome = ?, progress = ?, report = ?, attempts = ?, restarts = ?, pending_tool = ?, outward_at = ?,
@@ -295,7 +295,7 @@ public actor TaskStore: TaskStoring {
                           attempts: row["attempts"], restarts: row["restarts"], pendingTool: row["pending_tool"], outwardAt: row["outward_at"],
                           verification: (row["verification_json"] as String?).flatMap { try? JSONDecoder().decode(AgentTaskVerification.self, from: Data($0.utf8)) },
                           lastSeq: UInt64(clamping: row["last_seq"] as Int64), createdAt: row["created_at"], updatedAt: row["updated_at"],
-                          parentID: row["parent_id"], rootID: row["root_id"])
+                          parentID: row["parent_id"], rootID: row["root_id"], conversation: row["conversation"])
     }
 }
 

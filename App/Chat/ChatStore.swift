@@ -239,7 +239,7 @@ final class ChatStore {
         guard phase == .idle else { return }
         let source = retry ? lastSource : source
         let resumeID = retry ? lastResumeCheckpointID : checkpointID
-        let mentioned = Self.skillName(in: content)
+        let mentioned = TurnRunner.skillName(in: content)
         let skillName = resumeID == nil ? (retry ? (lastSkillName ?? mentioned) : mentioned) : nil
         do { _ = try core.pickedSkill(named: skillName) } catch {
             errorText = error.localizedDescription
@@ -276,9 +276,8 @@ final class ChatStore {
                 lastSkillName = skillName
                 lastSource = source
                 lastResumeCheckpointID = resumeID
-                try Task.checkCancellation()
                 if !retry || lastReportLine.isEmpty { lastReportLine = core.backgroundTasks.takeReportLine() }
-                let recorder = resumeID == nil ? await TurnRecorder.begin(goal: content.compactMap { switch $0 { case .text(let text): text; case .mention(let mention): mention.text; default: nil } }.joined(separator: "\n\n"), store: core.taskStore) : nil
+                let recorder = resumeID == nil ? await TurnRecorder.begin(goal: content.compactMap { switch $0 { case .text(let text): text; case .mention(let mention): mention.text; default: nil } }.joined(separator: "\n\n"), conversation: opened.segmentID, store: core.taskStore) : nil
                 let words = content.typedWords
                 let job = TurnJob(taskID: recorder?.taskID, source: source, prompt: words, content: content, userWords: words, stop: { Task { @MainActor [weak self] in self?.interrupt() } }, steer: steer,
                                   skill: skillName, resuming: resumeID, report: lastReportLine)
@@ -313,12 +312,6 @@ final class ChatStore {
         case .steered: queued = steer.pending
         default: break
         }
-    }
-
-    /// The skill the message picks: a skill chip anywhere in it, else `$name` as the first word of its text.
-    static func skillName(in content: [ContentBlock]) -> String? {
-        for case .mention(let mention) in content where mention.kind == .skill { return mention.name }
-        return RickSkill.invocation(in: content.compactMap { if case .text(let text) = $0 { text } else { nil } }.joined(separator: " "))
     }
 
     func beginWorking() {

@@ -210,6 +210,49 @@ private let shellAsk: Script = { job, approver, c in
     await rig.stop()
 }
 
+@Test @MainActor func aChatLandsInASessionAsTheCommandLinesOwn() async throws {
+    let rig = try Rig()
+    rig.script("first", say("one"))
+    rig.script("second", say("two"))
+    _ = await rick(rig, ["chat"], input: ["first", "second", "/exit"])
+    let sessions = try #require(rig.host.sessions)
+    let chats = try await sessions.segments().items
+    #expect(chats.count == 1 && chats[0].source == "cli" && chats[0].messageCount == 4)
+    let stored = await sessions.messages(inSegment: chats[0].id)
+    #expect(stored.map(\.role) == [.user, .assistant, .user, .assistant] && stored.map { $0.reply.text } == ["first", "one", "second", "two"])
+    let tasks = try await rig.store.recent(limit: 10, excluding: nil)
+    #expect(tasks.count == 2 && tasks.allSatisfy { $0.conversation == chats[0].id })
+    await rig.stop()
+}
+
+@Test @MainActor func runSessionContinuesAChatFromEitherPlaceAndAnUnknownOneIsRefused() async throws {
+    let rig = try Rig()
+    rig.script("first", say("one"))
+    rig.script("again", { job, _, c in c.yield(.textSnapshot("history \(job.history.count)")); c.yield(.stop(.endTurn)) })
+    let (_, started) = await rick(rig, ["run", "first", "--json"])
+    let session = try #require((try JSONSerialization.jsonObject(with: Data(started.out.utf8)) as? [String: Any])?["session"] as? String)
+    let (code, continued) = await rick(rig, ["run", "--session", session, "again"])
+    #expect(code == 0 && continued.out == "history 2\n")
+    let sessions = try #require(rig.host.sessions)
+    #expect(await sessions.messages(inSegment: session).count == 4)
+    let (missing, io) = await rick(rig, ["run", "--session", "nope", "again"])
+    #expect(missing == 2 && io.err.contains("no longer exists"))
+    await rig.stop()
+}
+
+@Test @MainActor func sessionsListAndShowTheNotchsChatsToo() async throws {
+    let rig = try Rig()
+    let sessions = try #require(rig.host.sessions)
+    let id = try await sessions.startConversation(source: "notch")
+    try await sessions.append(role: .user, content: [.text("plan my week")], status: .complete, to: id)
+    try await sessions.append(role: .assistant, content: [.text("Monday first.")], status: .complete, to: id)
+    let (_, listed) = await rick(rig, ["sessions"])
+    #expect(listed.out.contains(id) && listed.out.contains("chat") && listed.out.contains("plan my week"))
+    let (code, shown) = await rick(rig, ["sessions", "show", id])
+    #expect(code == 0 && shown.out == "user: plan my week\n\nassistant: Monday first.\n")
+    await rig.stop()
+}
+
 @Test @MainActor func engineDownExitsThreeAndLaunchingTheAppBringsItUp() async throws {
     let rig = try Rig(start: false)
     let (env, io, _) = environment(rig)
@@ -263,7 +306,8 @@ private let shellAsk: Script = { job, approver, c in
     #expect(narrow.out.split(separator: "\n").allSatisfy { $0.count <= 50 } && narrow.out.contains("…"))
     #expect(piped.out.contains(goal) && !piped.out.contains("…"))
     let (_, json) = await rick(rig, ["sessions", "--json"])
-    #expect(try JSONSerialization.jsonObject(with: Data(json.out.utf8)) is [Any])
+    let listed = try #require(JSONSerialization.jsonObject(with: Data(json.out.utf8)) as? [String: Any])
+    #expect(listed["tasks"] is [Any] && listed["conversations"] is [Any])
     await rig.stop()
 }
 

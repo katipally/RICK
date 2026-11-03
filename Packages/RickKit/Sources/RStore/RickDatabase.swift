@@ -197,6 +197,9 @@ public final class RickDatabase: Sendable {
         migrator.registerMigration("v15_conversation_source") { db in
             try db.execute(sql: "ALTER TABLE segment ADD COLUMN source TEXT NOT NULL DEFAULT 'notch'")
         }
+        migrator.registerMigration("v16_task_conversation") { db in
+            try db.execute(sql: "ALTER TABLE tasks ADD COLUMN conversation TEXT")
+        }
         return migrator
     }
 }

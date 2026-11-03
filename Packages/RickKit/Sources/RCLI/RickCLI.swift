@@ -25,17 +25,18 @@ let helpText = """
 rick: the command line for Rick. Rick.app runs the work; this talks to it.
 
   rick chat [--agent claude|codex] [--session ID]
-                                     talk to Rick, or to an agent that keeps its own session; approvals inline (--stream-json prints every event)
+                                     talk to Rick, or to an agent that keeps its own session; approvals inline (--stream-json prints every event).
+                                     Rick's chats are kept in the Notch's History; --session ID continues one, from either place
   rick run "prompt" | -              one task; prompt from the argument or stdin
   rick run --agent claude|codex "prompt"
                                      hand the task to Claude Code or Codex in --cwd FOLDER (default: here)
                                      The approvals it asks Rick for come to you like any other. Its own allow rules (~/.claude/settings.json,
                                      ~/.codex/rules) still apply and run without asking; Rick shows those steps as agent-policy.
                                      Codex also edits files in its working folder without asking (workspace-write sandbox).
-  rick run --session ID "prompt"     start from that task's request and answer; with --agent, continue its Claude Code or Codex session in the folder it used
+  rick run --session ID "prompt"     continue that chat (the session= id a run prints, or one from rick sessions); with --agent, continue that task's Claude Code or Codex session in the folder it used
   rick agents                        whether Claude Code and Codex are installed and logged in
   rick resume [ID | --last]          continue a task; an agent task continues the agent's own session and is told to check what already ran
-  rick sessions [list|show ID]       tasks from every surface
+  rick sessions [list|show ID]       tasks from every surface, and the Notch's chats; show also prints a chat's messages
   rick sessions rm ID                remove a finished task and its events (a person at a terminal types y; the audit log keeps its rows)
   rick sessions export ID [--out FILE]
                                      save a task and its events as JSON, credential-looking lines replaced (default ./rick-session-ID.json)

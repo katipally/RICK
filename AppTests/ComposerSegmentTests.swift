@@ -1,6 +1,7 @@
 @testable import Rick
 import Foundation
 import RChat
+import REngine
 import RHome
 import RStore
 import XCTest
@@ -120,9 +121,9 @@ final class ComposerSegmentTests: XCTestCase {
     }
 
     func testASkillChipAnywhereActivatesItAndTheTextFallbackStillWorks() {
-        XCTAssertEqual(ChatStore.skillName(in: [.text("please run it"), .mention(plan), .text("now")]), "plan")
-        XCTAssertEqual(ChatStore.skillName(in: [.text("$review this"), .mention(slack)]), "review")
-        XCTAssertNil(ChatStore.skillName(in: [.text("review this"), .mention(slack)]))
+        XCTAssertEqual(TurnRunner.skillName(in: [.text("please run it"), .mention(plan), .text("now")]), "plan")
+        XCTAssertEqual(TurnRunner.skillName(in: [.text("$review this"), .mention(slack)]), "review")
+        XCTAssertNil(TurnRunner.skillName(in: [.text("review this"), .mention(slack)]))
     }
 
     func testSendingOrdersTheBlocksAsWritten() throws {

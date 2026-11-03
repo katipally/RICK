@@ -149,6 +149,12 @@ public final class TurnRunner: Sendable {
     public func attach(_ sessions: SessionManager) { state.withLock { $0.sessions = sessions } }
     public var sessions: SessionManager? { state.withLock { $0.sessions } }
 
+    /// The skill a message picks: a skill chip anywhere in it, else `$name` as the first word of its text.
+    public static func skillName(in content: [ContentBlock]) -> String? {
+        for case .mention(let mention) in content where mention.kind == .skill { return mention.name }
+        return RickSkill.invocation(in: content.compactMap { if case .text(let text) = $0 { text } else { nil } }.joined(separator: " "))
+    }
+
     // MARK: conversations
 
     /// Joins the conversation `target` names and stores the person's message in it. The conversation is held until `run` ends, so two replies never write into one at once.
@@ -238,6 +244,8 @@ public final class TurnRunner: Sendable {
                 live = id
                 await observe(.replyStarted(id: id))
                 let held = state.withLock { $0.conversations[segment] }
+                // The stored message, with its pictures loaded when the conversation was read from the store.
+                if let latest = held?.transcript.last { job.content = latest.content }
                 job.history = Array((held?.transcript ?? []).dropLast())
                 job.memory = held?.memory
             }

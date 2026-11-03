@@ -1,6 +1,6 @@
 # Chat history files
 
-Rick keeps every chat in two places:
+Rick keeps every chat in two places, whether you started it in the Notch, by voice, or with `rick run` or `rick chat`:
 
 ```
   Rick  --writes-->  data/rick.sqlite   source of truth
@@ -28,10 +28,10 @@ UTF-8, one JSON object per line, keys sorted, no pretty-printing. Newlines, tabs
 Line 1 is the header:
 
 ```json
-{"created_at":"2027-01-15T13:30:00+05:30","fingerprint":"2:96:1632","id":"AAAAAAAA-0000-0000-0000-000000000001","message_count":2,"title":"Trip to Lisbon","type":"chat","updated_at":"2027-01-15T13:30:02+05:30","version":2}
+{"created_at":"2027-01-15T13:30:00+05:30","fingerprint":"2:96:1632","id":"AAAAAAAA-0000-0000-0000-000000000001","message_count":2,"source":"notch","title":"Trip to Lisbon","type":"chat","updated_at":"2027-01-15T13:30:02+05:30","version":3}
 ```
 
-`title` is the name History shows. `updated_at` is the chat's last activity. `message_count` is the number of message lines that follow.
+`title` is the name History shows. `updated_at` is the chat's last activity. `message_count` is the number of message lines that follow. `source` is the surface that started the chat: `notch`, `voice` or `cli`. Files written before version 3 have no `source`; their chats count as `notch`.
 
 `fingerprint` is `count:size:signature`, computed by the database over the chat's active messages: how many there are, the total length of their stored content, and a sum that weighs each message's length and status by its position. It changes whenever a message is added, removed, reordered, changes status, or changes length, so Rick can tell a file is stale from this one line. It is not a hash of the text and you can ignore it. `version` is the file layout; a file with an older version is rewritten once.
 

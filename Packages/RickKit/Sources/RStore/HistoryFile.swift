@@ -44,7 +44,7 @@ enum HistoryFile {
         name.wholeMatch(of: /[0-9]{4}-[0-9]{2}-[0-9]{2}_[0-9]{4}_[a-z0-9-]*__(?<id>[0-9A-F]{8}-[0-9A-F]{4}-[0-9A-F]{4}-[0-9A-F]{4}-[0-9A-F]{12})\.jsonl/).map { String($0.id) }
     }
 
-    static let version = 2
+    static let version = 3
 
     /// Changes whenever the active messages of a chat change in count, size, order or status, without reading any content
     /// outside SQLite. `segment` limits it to one chat; otherwise every chat with active messages gets one, in one pass.
@@ -65,7 +65,7 @@ enum HistoryFile {
     static func header(_ segment: Segment, fingerprint: String, timeZone: TimeZone) -> Data {
         line([
             "type": "chat", "version": version, "id": segment.id,
-            "title": segment.title ?? segment.preview,
+            "title": segment.title ?? segment.preview, "source": segment.source,
             "created_at": iso(segment.startedAt, timeZone), "updated_at": iso(segment.lastActivityAt, timeZone),
             "message_count": segment.messageCount, "fingerprint": fingerprint
         ])

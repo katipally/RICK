@@ -94,13 +94,14 @@ struct Commands {
     // MARK: tasks
 
     private func follow(_ record: TaskRecord, on client: EngineClient, since: UInt64) async -> Exit {
-        if output == .human { env.err("task \(record.id) origin=\(record.origin)\n") }
+        if output == .human { env.err("task \(record.id) origin=\(record.origin)" + (record.conversation.map { " session=\($0)" } ?? "") + "\n") }
         let summary = await Follower(client: client, env: env, output: output, noWait: args.flags.contains("no-wait"), unattended: args.flags.contains("unattended"), taskID: record.id).run(since: since)
-        if output == .json { try? print(Summary(task_id: summary.taskID, status: summary.status.rawValue, result: summary.text, steps: summary.steps, rounds: summary.rounds, limit: summary.limit?.rawValue, approvals: summary.approvals, exit: Int(summary.exit.rawValue))) }
+        if output == .json { try? print(Summary(task_id: summary.taskID, session: record.conversation, status: summary.status.rawValue, result: summary.text, steps: summary.steps, rounds: summary.rounds, limit: summary.limit?.rawValue, approvals: summary.approvals, exit: Int(summary.exit.rawValue))) }
         return summary.exit
     }
 
-    private struct Summary: Encodable { let task_id: String, status: String, result: String, steps: Int, rounds: Int, limit: String?, approvals: [String], exit: Int }
+    private struct Sessions: Encodable { let conversations: [ConversationInfo], tasks: [TaskRecord] }
+    private struct Summary: Encodable { let task_id: String, session: String?, status: String, result: String, steps: Int, rounds: Int, limit: String?, approvals: [String], exit: Int }
 
     private func prompt(_ rest: [String]) async throws -> String {
         var text = rest.joined(separator: " ")
@@ -125,15 +126,8 @@ struct Commands {
         let budget = try args.budget(), model = try args.model(), agent = try args.agent(), folder = try args.folder(), session = args.values["session"]
         let client = try await connect()
         defer { client.close() }
-        let history = session != nil && agent == nil ? try await earlier(session!, on: client) : []
-        let record = try task(try await client.request(.run(goal: goal, options: RunOptions(surface: env.surface, history: history, unattended: args.flags.contains("unattended"), budget: budget, model: model, agent: agent, cwd: folder, session: agent == nil ? nil : session))))
+        let record = try task(try await client.request(.run(goal: goal, options: RunOptions(surface: env.surface, unattended: args.flags.contains("unattended"), budget: budget, model: model, agent: agent, cwd: folder, session: session))))
         return await follow(record, on: client, since: 0)
-    }
-
-    /// Without `--agent`, `--session ID` carries that task's request and answer into the new one, as the lines of a chat are carried.
-    private func earlier(_ id: String, on client: EngineClient) async throws -> [Turn] {
-        let record = try task(try await client.request(.task(id: id)))
-        return [Turn(role: .user, text: record.goal)] + (record.report.isEmpty ? [] : [Turn(role: .assistant, text: record.report)])
     }
 
     private func resume(_ rest: [String]) async throws -> Exit {
@@ -151,16 +145,9 @@ struct Commands {
     private func chat() async throws -> Exit {
         try refuseUnbuiltFlags()
         let budget = try args.budget(), model = try args.model(), agent = try args.agent(), folder = try args.folder()
-        // An agent keeps its own conversation: each line continues the CLI session of the line before. Rick's own loop is sent the lines so far.
+        // An agent keeps its own conversation: each line continues the CLI session of the line before. Rick's own conversation lives in the Notch's History, and each line continues it by its id.
         var session = args.values["session"]
-        var history: [Turn] = []
         var launch = true
-        if agent == nil, let session {
-            let client = try await connect()
-            defer { client.close() }
-            history = try await earlier(session, on: client)
-            launch = false
-        }
         while !Task.isCancelled {
             if env.interactive { env.err("you> ") }
             guard let line = await env.readLine()?.trimmingCharacters(in: .whitespaces) else { break }
@@ -169,12 +156,10 @@ struct Commands {
             let client = try await connect(launch: launch)
             launch = false
             defer { client.close() }
-            let record = try task(try await client.request(.run(goal: line, options: RunOptions(surface: env.surface, history: history, unattended: args.flags.contains("unattended"), budget: budget, model: model, agent: agent, cwd: folder, session: agent == nil ? nil : session))))
+            let record = try task(try await client.request(.run(goal: line, options: RunOptions(surface: env.surface, unattended: args.flags.contains("unattended"), budget: budget, model: model, agent: agent, cwd: folder, session: session))))
             let summary = await Follower(client: client, env: env, output: output == .stream ? .stream : .human, noWait: args.flags.contains("no-wait"), taskID: record.id).run(since: 0)
             if summary.exit == .engineDown || summary.exit == .interrupted || summary.exit == .needsApproval { return summary.exit }
-            if agent != nil { if summary.exit == .completed { session = record.id }; continue }
-            history += [Turn(role: .user, text: line), Turn(role: .assistant, text: summary.text)]
-            while history.reduce(0, { $0 + $1.text.count }) > 24_000, history.count > 2 { history.removeFirst(2) }
+            if agent != nil { if summary.exit == .completed { session = record.id } } else { session = record.conversation ?? session }
         }
         return Task.isCancelled ? .interrupted : .completed
     }
@@ -184,15 +169,27 @@ struct Commands {
         case "list":
             let client = try await connect()
             defer { client.close() }
-            guard case .tasks(let all) = try await client.request(.tasks(limit: try args.number("limit") ?? 20)) else { return .failed }
-            if output != .human { try print(all) }
-            else if all.isEmpty { env.out("No tasks yet.\n") }
-            else { env.out(Layout.table(["ID", "SURFACE", "STATUS", "GOAL"], all.map { [$0.id, $0.origin, $0.status.rawValue, $0.goal] }, width: env.width)) }
+            let limit = try args.number("limit") ?? 20
+            guard case .tasks(let all) = try await client.request(.tasks(limit: limit)), case .conversations(let chats) = try await client.request(.conversations(limit: limit)) else { return .failed }
+            // A conversation the command line kept is listed by its turns, as a task each; the Notch's are listed as chats, which have no task of their own.
+            let notch = chats.filter { $0.source != "cli" }
+            if output != .human { try print(Sessions(conversations: notch, tasks: all)) }
+            else if all.isEmpty && notch.isEmpty { env.out("No tasks yet.\n") }
+            else {
+                let rows = notch.map { (at: $0.lastActivityAt, row: [$0.id, $0.source, "chat", $0.title]) } + all.map { (at: $0.updatedAt, row: [$0.id, $0.origin, $0.status.rawValue, $0.goal]) }
+                env.out(Layout.table(["ID", "SURFACE", "STATUS", "GOAL"], rows.sorted { $0.at > $1.at }.prefix(limit).map(\.row), width: env.width))
+            }
         case "show":
             guard rest.count == 2 else { throw Failure(exit: .usage, message: "Usage: rick sessions show ID") }
             let client = try await connect()
             defer { client.close() }
-            let record = try task(try await client.request(.task(id: rest[1])))
+            let record: TaskRecord
+            do { record = try task(try await client.request(.task(id: rest[1]))) }
+            catch let missing as EngineError where missing.code == .notFound {
+                guard case .text(let chat) = try await client.request(.conversation(id: rest[1])) else { return .failed }
+                env.out(chat + "\n")
+                return .completed
+            }
             if output != .human { try print(record) }
             else { env.out("\(record.id)  \(record.origin)  \(record.status.rawValue)\ngoal: \(record.goal)\nprogress: \(record.progress)\n" + (record.report.isEmpty ? "" : "\n\(record.report)\n")) }
         case "rm":

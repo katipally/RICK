@@ -10,18 +10,9 @@ public enum Wire {
     public static let maxLine = 1 << 20
 }
 
-public struct Turn: Codable, Sendable, Equatable {
-    public enum Role: String, Codable, Sendable { case user, assistant }
-    public var role: Role
-    public var text: String
-    public init(role: Role, text: String) { self.role = role; self.text = text }
-}
-
 public struct RunOptions: Codable, Sendable, Equatable {
     /// Where the task came from, for example `cli:ttys004`. Becomes the task's origin.
     public var surface: String
-    /// Earlier turns of an interactive chat. The client holds them; the engine keeps no conversation.
-    public var history: [Turn]
     /// Any approval not already granted is denied instead of asked.
     public var unattended: Bool
     /// Limits for this task, or nil for the defaults.
@@ -32,10 +23,11 @@ public struct RunOptions: Codable, Sendable, Equatable {
     public var agent: String?
     /// The folder an agent works in: absolute, and it must exist.
     public var cwd: String?
+    /// Without `agent`: the conversation this prompt continues, which the task it starts reports as `conversation`; nil starts a new one.
     /// With `agent`: the earlier task whose agent session this prompt continues. Its folder is used unless `cwd` is given.
-    public var session: TaskID?
-    public init(surface: String, history: [Turn] = [], unattended: Bool = false, budget: TurnBudget? = nil, model: String? = nil, agent: String? = nil, cwd: String? = nil, session: TaskID? = nil) {
-        self.surface = surface; self.history = history; self.unattended = unattended; self.budget = budget; self.model = model; self.agent = agent; self.cwd = cwd; self.session = session
+    public var session: String?
+    public init(surface: String, unattended: Bool = false, budget: TurnBudget? = nil, model: String? = nil, agent: String? = nil, cwd: String? = nil, session: String? = nil) {
+        self.surface = surface; self.unattended = unattended; self.budget = budget; self.model = model; self.agent = agent; self.cwd = cwd; self.session = session
     }
 }
 
@@ -57,6 +49,10 @@ public enum Op: Codable, Sendable, Equatable {
     case approvals
     case tasks(limit: Int)
     case task(id: TaskID)
+    /// The conversations of every surface, newest first.
+    case conversations(limit: Int)
+    /// One conversation's messages as text.
+    case conversation(id: String)
     /// Deletes a finished task and its events. The audit log keeps its rows. Only a person at a terminal may ask: `human` is that claim, and a script's is refused.
     case taskRemove(id: TaskID, surface: String, human: Bool)
     /// The task and its events as scrubbed JSON text.
@@ -93,6 +89,19 @@ public enum Op: Codable, Sendable, Equatable {
     case quit
 }
 
+/// One conversation in the Notch's History, whichever surface opened it.
+public struct ConversationInfo: Codable, Sendable, Equatable {
+    public var id: String
+    /// The surface that opened it: `notch`, `voice` or `cli`.
+    public var source: String
+    public var title: String
+    public var messageCount: Int
+    public var lastActivityAt: Date
+    public init(id: String, source: String, title: String, messageCount: Int, lastActivityAt: Date) {
+        self.id = id; self.source = source; self.title = title; self.messageCount = messageCount; self.lastActivityAt = lastActivityAt
+    }
+}
+
 public struct AuditRow: Codable, Sendable, Equatable {
     public var seq: Int64
     public var entry: AuditEntry
@@ -125,6 +134,7 @@ public enum Payload: Codable, Sendable, Equatable {
     case none
     case task(TaskRecord)
     case tasks([TaskRecord])
+    case conversations([ConversationInfo])
     /// `truncated`: events before the oldest retained one were pruned, so reload the task before following the tail.
     case subscribed(truncated: Bool)
     case approvals([ApprovalCard])

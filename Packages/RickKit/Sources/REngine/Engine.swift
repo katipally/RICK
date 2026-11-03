@@ -213,10 +213,21 @@ public actor Engine: EngineBackend {
                 return argument
             }
             if let agent = options.agent { return try await launchAgent(agent, goal: text, options: options, surface: Self.surface(options.surface, via: channel)) }
-            guard options.session == nil else { throw EngineError(.usage, "--session continues an agent's own session, so it goes with --agent.") }
-            guard let recorder = await TurnRecorder.begin(goal: text, origin: Self.surface(options.surface, via: channel), store: host.store) else { throw EngineError(.unavailable, "Rick could not create the task. Check free disk space.") }
-            let history = options.history.suffix(40).map { $0.role == .user ? NeutralMessage.user($0.text) : .assistant($0.text) }
-            return .task(try await launch(recorder, prompt: text, userWords: text, history: history, unattended: options.unattended, budget: options.budget, model: model))
+            let surface = Self.surface(options.surface, via: channel)
+            let content: [ContentBlock] = [.text(text)]
+            // A prompt joins the conversation `--session` names, or starts one. An engine with no conversations answers it alone.
+            var opened: TurnRunner.Opened?
+            if runner.sessions != nil {
+                do { opened = try await runner.open(options.session.map(TurnRunner.Target.existing) ?? .new, content: content, source: .cli) }
+                catch let error as ChatError { throw EngineError(.usage, error.localizedDescription) }
+            }
+            do {
+                guard let recorder = await TurnRecorder.begin(goal: text, origin: surface, conversation: opened?.segmentID, store: host.store) else { throw EngineError(.unavailable, "Rick could not create the task. Check free disk space.") }
+                return .task(try await launch(recorder, prompt: text, userWords: text, history: [], unattended: options.unattended, budget: options.budget, model: model, segment: opened?.segmentID, skill: TurnRunner.skillName(in: content)))
+            } catch {
+                if let opened { runner.release(opened.segmentID) }
+                throw error
+            }
         case .resume(let id, let surface):
             return .task(try await restart(id, surface: Self.surface(surface, via: channel), unattended: false))
         case .stop(let id):
@@ -252,6 +263,20 @@ public actor Engine: EngineBackend {
         case .task(let id):
             guard let record = try await host.store.task(id) else { throw EngineError(.notFound, "No task \(id).") }
             return .task(record)
+        case .conversations(let limit):
+            guard let sessions = runner.sessions else { throw EngineError(.unsupported, "Conversations are not available in this build.") }
+            return .conversations(try await sessions.segments(limit: min(max(limit, 1), 200)).items.map { ConversationInfo(id: $0.id, source: $0.source, title: $0.title ?? $0.preview, messageCount: $0.messageCount, lastActivityAt: $0.lastActivityAt) })
+        case .conversation(let id):
+            guard let sessions = runner.sessions, await sessions.segment(id) != nil else { throw EngineError(.notFound, "No conversation \(id).") }
+            return .text(await sessions.messages(inSegment: id).filter { $0.kind == "chat" && ($0.role == .user || $0.role == .assistant) }.map { message in
+                "\(message.role.rawValue): " + message.content.map { block -> String in
+                    switch block {
+                    case .text(let text): text
+                    case .mention(let mention): mention.text
+                    default: ""
+                    }
+                }.joined()
+            }.joined(separator: "\n\n"))
         case .taskRemove(let id, let surface, let human):
             guard case .socket = channel, human else { throw EngineError(.usage, "Removing a session needs a person at a terminal. Run: rick sessions rm ID") }
             guard let record = try await host.store.task(id) else { throw EngineError(.notFound, "No task \(id).") }
@@ -475,7 +500,8 @@ public actor Engine: EngineBackend {
         return text
     }
 
-    private func launch(_ recorder: TurnRecorder, prompt: String, userWords: String, history: [NeutralMessage], unattended: Bool, budget: TurnBudget? = nil, model: ModelArgument? = nil, record known: TaskRecord? = nil, storedPrompt: Bool = false) async throws -> TaskRecord {
+    private func launch(_ recorder: TurnRecorder, prompt: String, userWords: String, history: [NeutralMessage], unattended: Bool, budget: TurnBudget? = nil, model: ModelArgument? = nil, record known: TaskRecord? = nil, storedPrompt: Bool = false,
+                        segment: String? = nil, skill: String? = nil) async throws -> TaskRecord {
         let id = recorder.taskID
         let stored = try await host.store.task(id)
         guard let record = known ?? stored else { throw EngineError(.internalError, "The task disappeared.") }
@@ -486,8 +512,8 @@ public actor Engine: EngineBackend {
         if record.origin == TaskRecord.backgroundOrigin { liveBackground.withLock { _ = $0.insert(id) } }
         runs[id] = SubAgentContext.detached { Task { [self] in
             let job = TurnJob(taskID: id, source: TurnSource(origin: record.origin), prompt: prompt, userWords: userWords, intentWords: userWords.isEmpty ? record.goal : nil, history: history, budget: budget, model: model,
-                              stop: { Task { await self.cancel(id) } }, steer: steer, storedPrompt: storedPrompt)
-            await execute(job, recorder: recorder)
+                              stop: { Task { await self.cancel(id) } }, steer: steer, storedPrompt: storedPrompt, skill: skill)
+            await execute(job, recorder: recorder, segment: segment)
             denier?.cancel()
             await host.approver.setUnattended(id, false)
             finished(id)
@@ -617,8 +643,8 @@ public actor Engine: EngineBackend {
         }
     }
 
-    private func execute(_ job: TurnJob, recorder: TurnRecorder) async {
-        _ = await runner.run(job, in: nil, recorder: recorder, beforeEnd: { [self] in await mayEnd(job, recorder: recorder) }) { _ in }
+    private func execute(_ job: TurnJob, recorder: TurnRecorder, segment: String?) async {
+        _ = await runner.run(job, in: segment, recorder: recorder, beforeEnd: { [self] in await mayEnd(job, recorder: recorder) }) { _ in }
     }
 
     /// False while the engine quits, which leaves the task running so the next launch resumes it. Otherwise says what the turn ended before applying.

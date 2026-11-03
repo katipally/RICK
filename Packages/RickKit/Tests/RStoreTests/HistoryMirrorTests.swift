@@ -116,7 +116,7 @@ private func chat(_ text: String = "Hello") -> [(MessageRecord.Role, [ContentBlo
 
     let output = try lines(home, try onlyFile(home))
     #expect(output.count == 3)
-    #expect(output[0] == #"{"created_at":"2027-01-15T13:30:00+05:30","fingerprint":"2:543:6902","id":"\#(fixtureID)","message_count":2,"title":"Fixture é","type":"chat","updated_at":"2027-01-15T13:30:02+05:30","version":2}"#)
+    #expect(output[0] == #"{"created_at":"2027-01-15T13:30:00+05:30","fingerprint":"2:543:6902","id":"\#(fixtureID)","message_count":2,"source":"notch","title":"Fixture é","type":"chat","updated_at":"2027-01-15T13:30:02+05:30","version":3}"#)
     #expect(output[1] == #"{"content":[{"text":"Look at /this","type":"text"},{"path":"data/attachments/\#(file)","type":"image"},{"bytes":5,"inline":true,"type":"image"}],"created_at":"2027-01-15T13:30:00+05:30","id":"\#(fixtureID)#0","role":"user","seq":0,"status":"complete","type":"message"}"#)
     #expect(output[2] == #"{"content":[{"text":"hmm","type":"thinking"},{"argument":"files/read","duration_ms":1250,"name":"call_mcp_tool","result":"ok \"quoted\"\nnext","status":"done","type":"tool"},{"argument":"","duration_ms":null,"name":"web","result":"","status":"running","type":"tool"},{"text":"Done 🎉","type":"text"},{"message":"boom","type":"failure"}],"created_at":"2027-01-15T13:30:01+05:30","id":"\#(fixtureID)#1","role":"assistant","seq":1,"status":"complete","type":"message"}"#)
     #expect(!(try read(home, try onlyFile(home))).contains("aGVsbG8"))
@@ -667,7 +667,7 @@ private func fingerprint(_ home: RickHome) throws -> String? {
     #expect(await upgrade.writes == 4)
     for name in names(home) {
         let header = try json(try lines(home, name)[0])
-        #expect(header["version"] as? Int == 2 && header["fingerprint"] is String)
+        #expect(header["version"] as? Int == 3 && header["fingerprint"] is String)
     }
 
     let settled = try names(home).map { try read(home, $0) }
