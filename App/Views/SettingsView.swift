@@ -839,7 +839,7 @@ private struct ExtensionsSettingsView: View {
                                                          set: { enabled in report.perform { try await core.setSkillEnabled(skill.name, enabled) } }))
                             if skill.directory != nil {
                                 Button { pendingRemoval = skill.name } label: { Image(systemName: "trash") }
-                                    .buttonStyle(RickPressStyle()).help("Remove \(skill.name)")
+                                    .buttonStyle(.rick(.ghost, size: .bare)).help("Remove \(skill.name)")
                             }
                         }
                         ForEach(skill.mcp, id: \.server) { SkillMCPRow(dependency: $0, status: core.dependencyStatus[$0.server] ?? .configured) }
@@ -869,7 +869,7 @@ private struct ExtensionsSettingsView: View {
                                 Task { await core.testMCP(server.name); testing.remove(server.name) }
                             }.disabled(!server.enabled || testing.contains(server.name))
                             Button { report.perform { try await core.removeMCP(server.name) } } label: { Image(systemName: "trash") }
-                                .buttonStyle(RickPressStyle()).help("Remove connection")
+                                .buttonStyle(.rick(.ghost, size: .bare)).help("Remove connection")
                         }
                         if let status = core.mcpStatus[server.name] { StatusLabel(text: status, tone: Self.tone(of: status)) }
                     }

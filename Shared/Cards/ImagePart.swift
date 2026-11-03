@@ -126,7 +126,7 @@ private struct GalleryView: View {
             Text("\(current + 1) / \(items.count)").font(Font.rickCaption.monospacedDigit()).foregroundStyle(Color.rickTextSecondary)
             Button { go(1) } label: { Image(systemName: "chevron.right") }.disabled(current >= items.count - 1).accessibilityLabel("Next picture")
         }
-        .buttonStyle(.bordered)
+        .buttonStyle(.rick())
     }
 
     private func go(_ step: Int) {
@@ -142,7 +142,7 @@ private struct GalleryView: View {
             HStack {
                 if !item.title.isEmpty { Text(item.title).font(Font.rickCaption).foregroundStyle(Color.rickTextSecondary).lineLimit(3) }
                 Spacer(minLength: RickSpacing.sm)
-                Button("Close") { enlarged = nil }.buttonStyle(.bordered).font(Font.rickCaption)
+                Button("Close") { enlarged = nil }.buttonStyle(.rick(size: .compact))
             }
         }
     }

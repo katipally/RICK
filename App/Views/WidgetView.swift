@@ -95,7 +95,7 @@ private struct WidgetNodeView: View {
             Button { if let action = node.action { press(action) } } label: {
                 if let action = node.action, pressed == action { Label(node.text ?? "", systemImage: "checkmark") } else { Text(node.text ?? "") }
             }
-            .buttonStyle(.bordered)
+            .buttonStyle(.rick())
             .disabled(pressed != nil || !canPress)
         case .input where node.mode != nil: InputPart(node: node, selection: $values[node.name ?? ""])
         case .input:

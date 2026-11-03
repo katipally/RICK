@@ -61,6 +61,7 @@
 		5BDAD81CFB0871DE4E97A8ED /* TextPart.swift in Sources */ = {isa = PBXBuildFile; fileRef = F3243943816A3A3EB44C2B6D /* TextPart.swift */; };
 		5C75EFD98E150C74309E5BC9 /* WordFadeTests.swift in Sources */ = {isa = PBXBuildFile; fileRef = F05D41A301B6E501410777C2 /* WordFadeTests.swift */; };
 		5D5CAFA9E9D0FE6788443599 /* SpokenAnnouncer.swift in Sources */ = {isa = PBXBuildFile; fileRef = A95E70C23A678E6CAD08458B /* SpokenAnnouncer.swift */; };
+		5DD71518BCD78B8A11DABF03 /* RickButton.swift in Sources */ = {isa = PBXBuildFile; fileRef = 8C3CB1C45A155A1B69B5487F /* RickButton.swift */; };
 		5ED5D405D000E6603E0BB412 /* DatePart.swift in Sources */ = {isa = PBXBuildFile; fileRef = CAAAA3782DE9174DE82F4243 /* DatePart.swift */; };
 		610D38FF0FAED4AAF829A08C /* NeuralSpeechOutput.swift in Sources */ = {isa = PBXBuildFile; fileRef = 9DD8462402E9F7019DC623D4 /* NeuralSpeechOutput.swift */; };
 		619EE12D45B12DF83C1F253D /* DateSlots.swift in Sources */ = {isa = PBXBuildFile; fileRef = C08D365A11DF91697AB4D878 /* DateSlots.swift */; };
@@ -256,6 +257,7 @@
 		88EED7B90FE99CC1B39A3FC8 /* MentionCategories.swift */ = {isa = PBXFileReference; lastKnownFileType = sourcecode.swift; path = MentionCategories.swift; sourceTree = "<group>"; };
 		89F5209ED27C4518F702EC10 /* MentionTests.swift */ = {isa = PBXFileReference; lastKnownFileType = sourcecode.swift; path = MentionTests.swift; sourceTree = "<group>"; };
 		8A60C7BFE7908152E74BCD68 /* NotchSurface.swift */ = {isa = PBXFileReference; lastKnownFileType = sourcecode.swift; path = NotchSurface.swift; sourceTree = "<group>"; };
+		8C3CB1C45A155A1B69B5487F /* RickButton.swift */ = {isa = PBXFileReference; lastKnownFileType = sourcecode.swift; path = RickButton.swift; sourceTree = "<group>"; };
 		902BFFF86432490AE0E48B8A /* NotchScreenManager.swift */ = {isa = PBXFileReference; lastKnownFileType = sourcecode.swift; path = NotchScreenManager.swift; sourceTree = "<group>"; };
 		93B60C3FDA5C916505EE3CA2 /* NeuralSpeechOutputTests.swift */ = {isa = PBXFileReference; lastKnownFileType = sourcecode.swift; path = NeuralSpeechOutputTests.swift; sourceTree = "<group>"; };
 		94C6B433EF89B94DC3D16A5D /* CommandLineTool.swift */ = {isa = PBXFileReference; lastKnownFileType = sourcecode.swift; path = CommandLineTool.swift; sourceTree = "<group>"; };
@@ -375,6 +377,7 @@
 				8A60C7BFE7908152E74BCD68 /* NotchSurface.swift */,
 				9AEDAF56428B39B8054437FD /* PillContent.swift */,
 				E6310557BA73932155ACF256 /* PillState.swift */,
+				8C3CB1C45A155A1B69B5487F /* RickButton.swift */,
 				1278BD93DD45021228E14CAF /* RickToggleStyle.swift */,
 				B282D2FFF5A177005C25BE5A /* RoutinesSettings.swift */,
 				F36A41F4545035DC5ABAB441 /* SandboxedHTML.swift */,
@@ -855,6 +858,7 @@
 				18ECD7464073A6F54A721764 /* PushToTalkMonitor.swift in Sources */,
 				DA3E3097EFB8D83E7494BF47 /* RatingPart.swift in Sources */,
 				E4B46F35DFE5A63786E865C5 /* RickApp.swift in Sources */,
+				5DD71518BCD78B8A11DABF03 /* RickButton.swift in Sources */,
 				D94DFB401BE9B4A376668135 /* RickCore.swift in Sources */,
 				5930BF39DD3656B6A5530E51 /* RickToggleStyle.swift in Sources */,
 				55AA2ADD49C4DF61BBE9C052 /* RingPart.swift in Sources */,

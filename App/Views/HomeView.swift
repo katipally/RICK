@@ -268,7 +268,7 @@ struct HomeView: View {
                 .frame(maxWidth: .infinity, alignment: .leading)
             if chat.canRetry && chat.newestReplyFailed {
                 Button("Retry") { chat.retryLast() }
-                    .buttonStyle(RickPressStyle())
+                    .buttonStyle(.rick(.ghost, size: .bare))
                     .font(.rickCaption.weight(.semibold))
                     .foregroundStyle(Color.rickTextPrimary)
             }
@@ -279,7 +279,7 @@ struct HomeView: View {
                     .frame(width: 20, height: 20)
                     .contentShape(Circle())
             }
-            .buttonStyle(RickPressStyle())
+            .buttonStyle(.rick(.ghost, size: .bare))
             .accessibilityLabel("Dismiss error")
         }
         .padding(.horizontal, RickSpacing.md)
@@ -726,7 +726,7 @@ private struct ReplyNote: View {
                 .frame(maxWidth: .infinity, alignment: .leading)
             if let onRetry {
                 Button("Retry", action: onRetry)
-                    .buttonStyle(RickPressStyle())
+                    .buttonStyle(.rick(.ghost, size: .bare))
                     .font(.rickFootnote.weight(.semibold))
                     .foregroundStyle(Color.rickTextSecondary)
             }
@@ -759,7 +759,7 @@ struct AttachmentChip: View {
                     .frame(width: 20, height: 20)
                     .contentShape(Circle())
             }
-            .buttonStyle(RickPressStyle())
+            .buttonStyle(.rick(.ghost, size: .bare))
             .accessibilityLabel("Remove \(attachment.filename)")
         }
         .foregroundStyle(Color.rickTextSecondary)

@@ -137,7 +137,7 @@ struct HistoryView: View {
                         .foregroundStyle(Color.rickTextTertiary)
                         .contentShape(Circle())
                 }
-                .buttonStyle(RickPressStyle())
+                .buttonStyle(.rick(.ghost, size: .bare))
                 .accessibilityLabel("Clear search")
             }
         }
@@ -243,7 +243,7 @@ struct HistoryView: View {
                         .background(Circle().fill(Color.rickSurface))
                         .contentShape(Circle())
                 }
-                .buttonStyle(RickPressStyle())
+                .buttonStyle(.rick(.ghost, size: .bare))
                 .pointerStyle(.link)
                 .keyboardShortcut(.cancelAction)
                 .accessibilityLabel("Back to conversations")
@@ -350,7 +350,7 @@ private struct ConversationCard: View {
                                 .frame(width: 24, height: 24)
                                 .contentShape(Circle())
                         }
-                        .buttonStyle(RickPressStyle())
+                        .buttonStyle(.rick(.ghost, size: .bare))
                         .pointerStyle(.link)
                         .accessibilityLabel("Rename conversation")
 
@@ -361,7 +361,7 @@ private struct ConversationCard: View {
                                 .frame(width: 24, height: 24)
                                 .contentShape(Circle())
                         }
-                        .buttonStyle(RickPressStyle())
+                        .buttonStyle(.rick(.ghost, size: .bare))
                         .pointerStyle(.link)
                         .accessibilityLabel("Delete conversation")
                     }

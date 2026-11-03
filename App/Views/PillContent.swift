@@ -127,13 +127,12 @@ struct PillContent: View {
                 Image(systemName: "stop.fill").font(.rickGlyph).symbolEffect(.pulse, isActive: !reduceMotion && !sizing)
                 Text("Stop").font(.rickCaptionMedium)
             }
-            .foregroundStyle(.primary)
+            .foregroundStyle(Color.rickTextPrimary)
             .fixedSize()
             .padding(.leading, RickSpacing.sm).padding(.trailing, RickSpacing.md).padding(.vertical, RickSpacing.sm)
             .contentShape(Capsule())
         }
-        .buttonStyle(RickPressStyle())
-        .pointerStyle(.link)
+        .buttonStyle(.rick(.ghost, size: .bare))
         .help(stop.help)
         .accessibilityLabel(stop.help)
     }
@@ -145,12 +144,11 @@ struct PillContent: View {
                     Image(systemName: symbol).font(.rickGlyph).accessibilityHidden(true)
                     Text(title).font(.rickCaptionMedium).lineLimit(1)
                 }
-                .foregroundStyle(.primary)
+                .foregroundStyle(Color.rickTextPrimary)
                 .padding(EdgeInsets(top: RickSpacing.sm, leading: RickSpacing.lg, bottom: RickSpacing.sm, trailing: stop == nil ? RickSpacing.lg : RickSpacing.xs))
                 .contentShape(Capsule())
             }
-            .buttonStyle(RickPressStyle())
-            .pointerStyle(.link)
+            .buttonStyle(.rick(.ghost, size: .bare))
             .layoutPriority(1)
             if let stop { stopButton(stop) }
         }
@@ -169,9 +167,9 @@ struct PillContent: View {
             if chat.canRetry {
                 Button("Retry") { chat.retryLast() }
                     .accessibilityHint("Sends your last message again")
-                    .buttonStyle(RickPressStyle())
+                    .buttonStyle(.rick(.ghost, size: .bare))
                     .font(.rickCaptionMedium)
-                    .foregroundStyle(.primary)
+                    .foregroundStyle(Color.rickTextPrimary)
                     .fixedSize()
                     .padding(.horizontal, RickSpacing.sm).padding(.vertical, RickSpacing.sm)
                     .contentShape(Capsule())
@@ -184,8 +182,7 @@ struct PillContent: View {
                     .padding(.leading, RickSpacing.xs).padding(.trailing, RickSpacing.md).padding(.vertical, RickSpacing.sm)
                     .contentShape(Capsule())
             }
-            .buttonStyle(RickPressStyle())
-            .pointerStyle(.link)
+            .buttonStyle(.rick(.ghost, size: .bare))
             .help("Dismiss")
             .accessibilityLabel("Dismiss")
         }
@@ -317,6 +314,7 @@ struct PillApproval: View {
 
     private var deny: some View {
         Button("Deny") { approvals.decide(.deny, for: pending.id) }
+            .buttonStyle(.rick())
             .keyboardShortcut(sizing ? nil : KeyboardShortcut.cancelAction)
             .accessibilityHint("Declines this action. Shortcut: Escape")
     }
@@ -327,15 +325,14 @@ struct PillApproval: View {
     private var allow: some View {
         HStack(spacing: RickSpacing.sm) {
             Button("Always allow") { approvals.decide(.alwaysAllow, for: pending.id) }
+                .buttonStyle(.rick())
                 .accessibilityHint("Allows now and skips asking for this action in future")
             Button("Allow") { if !Self.isHeldKey(NSApp.currentEvent) { approvals.decide(.allowOnce, for: pending.id) } }
                 .keyboardShortcut(sizing || isHigh ? nil : KeyboardShortcut.defaultAction)
-                .buttonStyle(.borderedProminent)
-                .tint(tint)
+                .buttonStyle(.rick(isHigh ? .destructive : .primary))
                 .accessibilityHint(isHigh ? "Allows this action once. High risk, click only" : "Allows this action once. Shortcut: Return")
         }
         .disabled(!approvals.isArmed)
-        .opacity(approvals.isArmed ? 1 : 0.5)
     }
 }
 
@@ -398,7 +395,7 @@ struct PillQuestion: View {
 
     private var choices: some View {
         ForEach(question.options, id: \.self) { option in
-            Button(option) { tasks.answer(question.id, text: option) }.buttonStyle(.bordered)
+            Button(option) { tasks.answer(question.id, text: option) }.buttonStyle(.rick())
         }
     }
 
@@ -408,10 +405,10 @@ struct PillQuestion: View {
                 .textFieldStyle(.roundedBorder)
                 .onSubmit(send)
             Button("Answer", action: send)
-                .buttonStyle(.borderedProminent)
+                .buttonStyle(.rick(.primary))
                 .disabled(typed.isEmpty)
             Button("Dismiss") { tasks.dismiss(question.id) }
-                .buttonStyle(.bordered)
+                .buttonStyle(.rick())
                 .help("Keep the task waiting and answer later from its row")
         }
         .controlSize(.small)

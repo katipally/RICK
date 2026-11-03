@@ -92,12 +92,11 @@ struct SettingsTabBar: View {
                     .opacity(labeled ? 1 : 0)
                     .rickAnimation(labeled ? .reveal : .dismiss, value: labeled)
             }
-            .foregroundStyle(selected ? Color.rickTextPrimary : Color.rickTextSecondary)
             .frame(width: width(of: tab, selected: selected), height: RickSize.tab, alignment: .leading)
             .clipped()
             .contentShape(Capsule())
         }
-        .buttonStyle(.plain)
+        .buttonStyle(RickTabStyle(selected: selected))
         .help(tab.label)
         .accessibilityLabel(tab.label)
         .accessibilityAddTraits(selected ? .isSelected : [])

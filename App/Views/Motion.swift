@@ -7,6 +7,8 @@ enum RickMotion {
     static let content = Animation.easeInOut(duration: 0.22)
     /// Hover and small toggles.
     static let micro = Animation.snappy(duration: 0.16)
+    /// How far a pressed control shrinks.
+    static let pressScale: CGFloat = 0.94
     /// A streamed word fading in: same length as `content`, and how far it settles upward in points.
     static let wordFadeDuration: TimeInterval = 0.22
     static let wordFadeRise: CGFloat = 2
@@ -113,14 +115,19 @@ private struct RickAnimation<V: Equatable>: ViewModifier {
     }
 }
 
-/// A button that shrinks while pressed and settles back on release. Under Reduce Motion it dims instead.
-struct RickPressStyle: ButtonStyle {
+extension View {
+    /// Shrinks while pressed and settles back on release. Under Reduce Motion it dims instead.
+    func rickPress(_ isPressed: Bool) -> some View { modifier(RickPress(isPressed: isPressed)) }
+}
+
+private struct RickPress: ViewModifier {
+    let isPressed: Bool
     @Environment(\.accessibilityReduceMotion) private var reduceMotion
 
-    func makeBody(configuration: Configuration) -> some View {
-        configuration.label
-            .scaleEffect(configuration.isPressed && !reduceMotion ? 0.94 : 1)
-            .opacity(configuration.isPressed && reduceMotion ? 0.6 : 1)
-            .rickAnimation(configuration.isPressed ? RickMotion.Role.press : .release, value: configuration.isPressed)
+    func body(content: Content) -> some View {
+        content
+            .scaleEffect(isPressed && !reduceMotion ? RickMotion.pressScale : 1)
+            .opacity(isPressed && reduceMotion ? RickOpacity.pressed : 1)
+            .rickAnimation(isPressed ? RickMotion.Role.press : .release, value: isPressed)
     }
 }

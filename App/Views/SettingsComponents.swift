@@ -241,7 +241,7 @@ struct RickStepper: View {
             Image(systemName: symbol).font(.rickGlyph).foregroundStyle(Color.rickTextPrimary)
                 .padding(RickSpacing.xs).background(Circle().fill(Color.rickSurfaceActive)).contentShape(Circle())
         }
-        .buttonStyle(RickPressStyle()).disabled(target == value).accessibilityLabel(label)
+        .buttonStyle(.rick(.ghost, size: .bare)).disabled(target == value).accessibilityLabel(label)
     }
 }
 

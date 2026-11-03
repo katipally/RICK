@@ -115,6 +115,7 @@ struct NotchView: View {
                         content
                             .environment(\.attachmentStore, chat?.sessions.attachments)
                             .environment(\.cardSources, core?.cardSources)
+                            .buttonStyle(.rick())
                             .padding(.horizontal, NotchMetrics.bodyInset).padding(.top, 8).padding(.bottom, 16)
                             .frame(width: layoutSize.width,
                                    height: max(0, layoutSize.height - vm.closedNotchSize.height), alignment: .top)
@@ -254,8 +255,8 @@ struct NotchView: View {
             .background(Capsule().fill(Color.rickAccent))
             .contentShape(Capsule())
         }
-        .buttonStyle(RickPressStyle())
-        .offset(y: size.height + 6)
+        .buttonStyle(.rick(.ghost, size: .bare))
+        .offset(y: size.height + RickSpacing.xs)
         .accessibilityLabel("Rick needs your attention")
         .accessibilityHint("Opens Rick")
     }
@@ -285,7 +286,7 @@ struct NotchView: View {
             HStack(spacing: RickSpacing.lg) { tabButton(.home); tabButton(.history) }
             Color.clear.frame(width: vm.closedNotchSize.width + NotchMetrics.headerCameraReserve)
             tabButton(.settings)
-                .frame(width: 76, alignment: .trailing)
+                .frame(width: 2 * RickSize.notchTab.width + RickSpacing.lg, alignment: .trailing)
             Spacer(minLength: 0)
         }.padding(.top, 2)
     }
@@ -293,15 +294,10 @@ struct NotchView: View {
         Button { vm.select(tab) } label: {
             Image(systemName: tab.symbol)
                 .font(.rickBody.weight(.medium))
-                .foregroundStyle(vm.selectedTab == tab ? .white : Color.rickTextTertiary)
-                .frame(width: 30, height: 26)
-                .background {
-                    RoundedRectangle(cornerRadius: RickRadius.chip)
-                        .fill(Color.rickSurfaceHover.opacity(vm.selectedTab == tab ? 1 : 0))
-                }
-                .rickAnimation(RickMotion.content, value: vm.selectedTab)
+                .frame(width: RickSize.notchTab.width, height: RickSize.notchTab.height)
         }
-        .buttonStyle(RickPressStyle())
+        .buttonStyle(RickTabStyle(selected: vm.selectedTab == tab, fillsSelection: true))
+        .accessibilityAddTraits(vm.selectedTab == tab ? .isSelected : [])
         .keyboardShortcut(KeyEquivalent(Character("\((NotchViewModel.Tab.allCases.firstIndex(of: tab) ?? 0) + 1)")), modifiers: .command)
         .help(tab.label).accessibilityLabel(tab.label)
     }

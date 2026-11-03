@@ -206,22 +206,15 @@ struct AttachCardView: View {
                         .background(Circle().fill(Color.rickSurface))
                         .contentShape(Circle())
                 }
-                .buttonStyle(RickPressStyle())
+                .buttonStyle(.rick(.ghost, size: .bare))
                 .help("Close (Esc)")
                 .accessibilityLabel("Close attach card")
             }
             VStack(spacing: RickSpacing.sm) {
                 Image(systemName: "arrow.down.doc").font(.rickTitle)
                 Text("Drop files or images").font(.rickRow)
-                Button { card.choose() } label: {
-                    Text("Choose files")
-                        .font(.rickRow)
-                        .foregroundStyle(.primary)
-                        .padding(.horizontal, RickSpacing.md).padding(.vertical, RickSpacing.xs)
-                        .background(Capsule().fill(Color.rickSurfaceActive))
-                        .contentShape(Capsule())
-                }
-                .buttonStyle(RickPressStyle())
+                Button("Choose files") { card.choose() }
+                    .buttonStyle(.rick())
             }
             .foregroundStyle(Color.rickTextSecondary)
             .frame(maxWidth: .infinity)
@@ -273,7 +266,7 @@ struct AttachCardView: View {
         return Button { card.commit(into: chat) } label: {
             Text("Add")
                 .font(.rickBody.weight(.semibold))
-                .foregroundStyle(.primary)
+                .foregroundStyle(Color.rickTextPrimary)
                 .blur(radius: budded || reduceMotion ? 0 : 6)
                 .opacity(budded ? 1 : 0)
                 .rickAnimation(budded ? RickMotion.Pill.reveal : RickMotion.Pill.fadeOutAnimation, value: budded)

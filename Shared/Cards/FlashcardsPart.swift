@@ -69,7 +69,7 @@ struct FlashcardsPart: View {
             Spacer(minLength: RickSpacing.sm)
             Button { move(1) } label: { Image(systemName: "chevron.right") }.disabled(current >= cards.count - 1).accessibilityLabel("Next card")
         }
-        .buttonStyle(.bordered)
+        .buttonStyle(.rick())
     }
 
     private func flip() { flipped.toggle() }

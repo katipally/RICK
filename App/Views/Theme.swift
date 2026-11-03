@@ -186,8 +186,27 @@ enum RickRadius {
     static let pill: CGFloat = 100
 }
 
+/// Opacity steps for state and tint, so identical meanings fade by identical amounts.
+enum RickOpacity {
+    /// Anything that cannot be used right now.
+    static let disabled = 0.4
+    /// Present but set back: a struck item, an unselected series, a pending step.
+    static let dimmed = 0.55
+    /// A pressed control under Reduce Motion, where it dims instead of shrinking.
+    static let pressed = 0.6
+    /// A tint's quiet fill behind a notice or row.
+    static let wash = 0.12
+    /// A tint's selected or hovered fill.
+    static let tint = 0.2
+    /// A tint's border, and a progress fill.
+    static let edge = 0.4
+    /// A tint's outline.
+    static let outline = 0.7
+}
+
 /// Spacing scale for padding and stack gaps.
 enum RickSpacing {
+    static let hair: CGFloat = 2
     static let xxs: CGFloat = 4
     static let xs: CGFloat = 6
     static let sm: CGFloat = 8
@@ -199,6 +218,10 @@ enum RickSpacing {
 
 /// Fixed control geometry, in points, for Settings.
 enum RickSize {
+    /// Stroke of a card or control outline.
+    static let hairline: CGFloat = 1
+    /// A notch header tab: its icon box.
+    static let notchTab = CGSize(width: 30, height: 26)
     /// Settings tab: its height and the width of an unselected one.
     static let tab: CGFloat = 36
     /// Gap between a tab bar's cells, and between the bar and its pill.
@@ -264,7 +287,7 @@ struct RickEmptyState: View {
             }
             if let actionTitle, let action {
                 Button(actionTitle, action: action)
-                    .buttonStyle(RickPressStyle())
+                    .buttonStyle(.rick(.ghost, size: .bare))
                     .font(.rickRow)
                     .foregroundStyle(Color.rickLink)
                     .padding(.top, 2)
@@ -290,7 +313,7 @@ struct RickSectionHeader: View {
             Spacer()
             if let actionTitle, let action {
                 Button(actionTitle, action: action)
-                    .buttonStyle(RickPressStyle())
+                    .buttonStyle(.rick(.ghost, size: .bare))
                     .font(.rickCaption)
                     .foregroundStyle(Color.rickLink)
             }
