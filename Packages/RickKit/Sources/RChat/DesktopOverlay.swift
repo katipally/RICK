@@ -1,4 +1,5 @@
 import AppKit
+import RCore
 
 /// Screen math for the cursor and Stop panel. Quartz points have a top-left origin on the primary display;
 /// AppKit's have a bottom-left origin. Other displays can sit at negative coordinates in both.
@@ -225,14 +226,15 @@ final class RickCursorView: NSView {
         arrow.lineJoinStyle = .round
         arrow.stroke()
         NSGraphicsContext.restoreGraphicsState()
-        let badge = NSBezierPath(roundedRect: NSRect(x: 49, y: 8, width: 45, height: 23), xRadius: 11.5, yRadius: 11.5)
+        let badgeRect = NSRect(x: 49, y: 8, width: 23, height: 23)
+        let badge = NSBezierPath(ovalIn: badgeRect)
         OverlayLook.badge.setFill(); badge.fill()
         OverlayLook.badgeRim.setStroke(); badge.lineWidth = 0.7; badge.stroke()
-        NSColor.controlAccentColor.highlight(withLevel: 0.25)?.setFill()
-        NSBezierPath(ovalIn: NSRect(x: 57, y: 17, width: 4, height: 4)).fill()
-        let attributes: [NSAttributedString.Key: Any] = [
-            .font: OverlayLook.font(.footnote, weight: .semibold), .foregroundColor: OverlayLook.badgeText
-        ]
-        ("Rick" as NSString).draw(at: NSPoint(x: 65, y: 13), withAttributes: attributes)
+        for dot in MarkGeometry.dots {
+            (dot.isAccent ? NSColor.controlAccentColor.highlight(withLevel: 0.25) ?? .controlAccentColor : OverlayLook.badgeText).setFill()
+            let radius = dot.radius * badgeRect.width
+            NSBezierPath(ovalIn: NSRect(x: badgeRect.minX + dot.x * badgeRect.width - radius, y: badgeRect.maxY - dot.y * badgeRect.height - radius,
+                                        width: 2 * radius, height: 2 * radius)).fill()
+        }
     }
 }
