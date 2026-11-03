@@ -755,7 +755,7 @@ struct AttachmentChip: View {
                 .frame(maxWidth: 120)
             Button(action: onRemove) {
                 Image(systemName: "xmark")
-                    .font(.system(size: 8, weight: .bold))
+                    .font(.rickClose)
                     .frame(width: 20, height: 20)
                     .contentShape(Circle())
             }
@@ -824,7 +824,7 @@ private struct ThinkingDisclosureStyle: DisclosureGroupStyle {
                 HStack(spacing: RickSpacing.xxs) {
                     configuration.label
                     Image(systemName: "chevron.right")
-                        .font(.system(size: 8, weight: .semibold))
+                        .font(.rickGlyph)
                         .foregroundStyle(Color.rickTextTertiary)
                         .rotationEffect(.degrees(configuration.isExpanded ? 90 : 0))
                 }

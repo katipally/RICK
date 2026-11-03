@@ -60,9 +60,9 @@ enum ComposerStorage {
 final class ComposerNSTextView: NSTextView {
     var onPaste: ((NSPasteboard) -> Bool)?
     var onFocusChange: (() -> Void)?
-    private let placeholder = NSAttributedString(string: "Ask Rick…", attributes: [.font: NSFont.systemFont(ofSize: Font.rickBodySize), .foregroundColor: NSColor.secondaryLabelColor])
+    private let placeholder = NSAttributedString(string: "Ask Rick…", attributes: [.font: NSFont.rickBody, .foregroundColor: NSColor.secondaryLabelColor])
 
-    static let font = NSFont.systemFont(ofSize: Font.rickBodySize)
+    static let font = NSFont.rickBody
     static let attributes: [NSAttributedString.Key: Any] = [.font: font, .foregroundColor: NSColor.labelColor]
 
     private var lineHeight: CGFloat { ceil(Self.font.ascender - Self.font.descender + Self.font.leading) }

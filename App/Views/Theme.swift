@@ -46,7 +46,7 @@ enum NotchMetrics {
     /// How far below the closed notch the detached composer rests.
     static let dropGap: CGFloat = 28
     /// Body text wraps at 36 em of the 13 pt body size, a comfortable line length however wide the panel grows.
-    static let readingWidth: CGFloat = 36 * 13
+    static let readingWidth: CGFloat = 36 * NSFont.rickBody.pointSize
     /// Inset of the open panel's content from its left and right edges.
     static let bodyInset: CGFloat = 34
 }
@@ -141,27 +141,35 @@ extension WidgetNode.Status {
     }
 }
 
-/// Type scale — identical roles use identical fonts across every view.
+/// Type scale: each role is a system text style plus a weight, so it follows the system text size where macOS supports it.
+/// On macOS a style's default size is fixed (body 13, callout 12, subheadline 11, footnote 10), and none of these goes below footnote.
 extension Font {
-    static let rickTitle = Font.system(size: 15, weight: .semibold)
-    /// The point size of `rickBody`, for the AppKit text view that must match it.
-    static let rickBodySize: CGFloat = 13
-    static let rickBody = Font.system(size: rickBodySize)
-    static let rickRow = Font.system(size: 12, weight: .medium)
-    static let rickCaption = Font.system(size: 11)
-    static let rickFootnote = Font.system(size: 10)
-    static let rickGreeting = Font.system(size: 26, weight: .medium)
-    static let rickRowEmphasis = Font.system(size: 12, weight: .semibold)
-    static let rickCaptionMedium = Font.system(size: 11, weight: .medium)
+    static let rickTitle = Font.system(.title3, weight: .semibold)
+    static let rickBody = Font.system(.body)
+    static let rickRow = Font.system(.callout, weight: .medium)
+    static let rickCaption = Font.system(.subheadline)
+    static let rickFootnote = Font.system(.footnote)
+    static let rickGreeting = Font.system(.largeTitle, weight: .medium)
+    static let rickRowEmphasis = Font.system(.callout, weight: .semibold)
+    static let rickCaptionMedium = Font.system(.subheadline, weight: .medium)
     /// Small SF Symbol glyphs inside tray buttons and pills.
-    static let rickGlyph = Font.system(size: 10, weight: .semibold)
+    static let rickGlyph = Font.system(.footnote, weight: .semibold)
     /// A feature icon at the head of a card.
-    static let rickIcon = Font.system(size: 22)
-    static let rickMono = Font.system(size: 11, design: .monospaced)
+    static let rickIcon = Font.system(.title)
+    static let rickMono = Font.system(.subheadline, design: .monospaced)
     /// The x on a close or cancel button.
-    static let rickClose = Font.system(size: 9, weight: .semibold)
+    static let rickClose = Font.system(.footnote, weight: .semibold)
     /// Settings tab glyph and label.
-    static let rickTabGlyph = Font.system(size: 14, weight: .medium)
+    static let rickTabGlyph = Font.system(.title3, weight: .medium)
+    /// A card's lead line, like a flashcard face.
+    static let rickLead = Font.system(.title3, weight: .medium)
+    /// A card's headline number.
+    static let rickDisplay = Font.system(.largeTitle, weight: .semibold)
+}
+
+extension NSFont {
+    /// `rickBody` for the AppKit text view that must match it, scaled with the same text size.
+    static var rickBody: NSFont { .preferredFont(forTextStyle: .body) }
 }
 
 /// Corner-radius scale. Three steps: controls (badges, pills, small buttons),
@@ -242,7 +250,7 @@ struct RickEmptyState: View {
         VStack(spacing: 10) {
             Spacer()
             Image(systemName: symbol)
-                .font(.system(size: 22, weight: .light))
+                .font(Font.rickIcon.weight(.light))
                 .foregroundStyle(Color.rickTextTertiary)
             Text(title)
                 .font(.rickRow)

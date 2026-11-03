@@ -17,7 +17,7 @@ struct StatPart: View {
         VStack(alignment: .leading, spacing: RickSpacing.xxs) {
             Text(node.text ?? "").font(Font.rickCaption).foregroundStyle(Color.rickTextSecondary)
             HStack(alignment: .firstTextBaseline, spacing: RickSpacing.xxs) {
-                Text(amount).font(.largeTitle.weight(.semibold)).monospacedDigit().foregroundStyle(Color.rickTextPrimary)
+                Text(amount).font(.rickDisplay).monospacedDigit().foregroundStyle(Color.rickTextPrimary)
                 if currency == nil, let unit { Text(unit).font(Font.rickRow).foregroundStyle(Color.rickTextSecondary) }
             }
             .lineLimit(1)

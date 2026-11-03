@@ -72,7 +72,7 @@ struct StepsPart: View {
         var body: some View {
             if index < current {
                 Circle().fill(WidgetNode.Tone.success.color)
-                    .overlay { Image(systemName: "checkmark").font(.system(size: 10, weight: .heavy)).foregroundStyle(Color.rickOnAccent) }
+                    .overlay { Image(systemName: "checkmark").font(Font.rickGlyph.weight(.heavy)).foregroundStyle(Color.rickOnAccent) }
             } else if index == current {
                 Circle().fill(WidgetNode.Tone.accent.color.opacity(0.25))
                     .overlay { Circle().fill(WidgetNode.Tone.accent.color).padding(3).overlay { number(Color.rickOnAccent) } }
@@ -82,7 +82,7 @@ struct StepsPart: View {
         }
 
         private func number(_ color: Color) -> some View {
-            Text("\(index + 1)").font(.system(size: 10, weight: .semibold)).monospacedDigit().foregroundStyle(color)
+            Text("\(index + 1)").font(.rickGlyph).monospacedDigit().foregroundStyle(color)
         }
     }
 }

@@ -63,7 +63,7 @@ struct TimelinePart: View {
         }
 
         private func filled(_ symbol: String, _ tone: WidgetNode.Tone) -> some View {
-            Circle().fill(tone.color).padding(1).overlay { Image(systemName: symbol).font(.system(size: 9, weight: .heavy)).foregroundStyle(Color.rickOnAccent) }
+            Circle().fill(tone.color).padding(1).overlay { Image(systemName: symbol).font(Font.rickGlyph.weight(.heavy)).foregroundStyle(Color.rickOnAccent) }
         }
     }
 }

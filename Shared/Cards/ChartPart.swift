@@ -30,7 +30,7 @@ struct ChartPart: View {
     private var readout: some View {
         let point = points[shown]
         return HStack(alignment: .firstTextBaseline, spacing: RickSpacing.sm) {
-            Text(point.value.cardNumber + (node.unit.map { " " + $0 } ?? "")).font(.title3.weight(.semibold)).monospacedDigit().foregroundStyle(Color.rickTextPrimary)
+            Text(point.value.cardNumber + (node.unit.map { " " + $0 } ?? "")).font(.rickTitle).monospacedDigit().foregroundStyle(Color.rickTextPrimary)
             Text(point.label).font(Font.rickCaption).foregroundStyle(Color.rickTextSecondary).lineLimit(1)
             if shown > 0, let first = points.first, first.value != 0, abs(first.value) > 1e-9 {
                 let change = (point.value - first.value) / abs(first.value)

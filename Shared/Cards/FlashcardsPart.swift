@@ -52,7 +52,7 @@ struct FlashcardsPart: View {
 
     private func side(_ text: String, hint: String) -> some View {
         ScrollView(.vertical) {
-            Text(text).font(.title3.weight(.medium)).foregroundStyle(Color.rickTextPrimary).multilineTextAlignment(.center)
+            Text(text).font(.rickLead).foregroundStyle(Color.rickTextPrimary).multilineTextAlignment(.center)
                 .minimumScaleFactor(0.7).frame(maxWidth: .infinity, minHeight: minHeight - 2 * RickSpacing.md).padding(RickSpacing.md)
                 .overlay(alignment: .topTrailing) { Text(hint).font(Font.rickFootnote).foregroundStyle(Color.rickTextTertiary).padding(RickSpacing.xxs) }
         }

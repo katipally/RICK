@@ -1,18 +1,19 @@
+import AppKit
 import MarkdownUI
 import SwiftUI
 
 extension MarkdownUI.Theme {
-    /// Compact dark theme tuned for the notch's narrow width.
+    /// Compact theme tuned for the notch's narrow width. Sizes are the body size and fixed ratios of it, so it follows the text size.
     @MainActor
     static var rick: MarkdownUI.Theme {
         MarkdownUI.Theme()
             .text {
                 ForegroundColor(.rickTextPrimary)
-                FontSize(13)
+                FontSize(NSFont.rickBody.pointSize)
             }
             .code {
                 FontFamilyVariant(.monospaced)
-                FontSize(12)
+                FontSize(.em(0.92))
                 ForegroundColor(.rickCodeText)
                 BackgroundColor(.rickSurface)
             }
@@ -21,22 +22,22 @@ extension MarkdownUI.Theme {
             .heading1 { config in
                 config.label
                     .markdownMargin(top: 8, bottom: 6)
-                    .markdownTextStyle { FontSize(17); FontWeight(.bold) }
+                    .markdownTextStyle { FontSize(.em(1.3)); FontWeight(.bold) }
             }
             .heading2 { config in
                 config.label
                     .markdownMargin(top: 6, bottom: 5)
-                    .markdownTextStyle { FontSize(15); FontWeight(.semibold) }
+                    .markdownTextStyle { FontSize(.em(1.15)); FontWeight(.semibold) }
             }
             .heading3 { config in
                 config.label
                     .markdownMargin(top: 4, bottom: 4)
-                    .markdownTextStyle { FontSize(14); FontWeight(.semibold) }
+                    .markdownTextStyle { FontSize(.em(1.08)); FontWeight(.semibold) }
             }
             .codeBlock { config in
                 // Hugs its longest line up to the offered width, then scrolls.
                 let code = config.label
-                    .markdownTextStyle { FontFamilyVariant(.monospaced); FontSize(12) }
+                    .markdownTextStyle { FontFamilyVariant(.monospaced); FontSize(.em(0.92)) }
                     .fixedSize(horizontal: true, vertical: false)
                     .padding(RickSpacing.sm)
                 ViewThatFits(in: .horizontal) {

@@ -200,7 +200,7 @@ struct AttachCardView: View {
                 Spacer(minLength: 0)
                 Button { card.close() } label: {
                     Image(systemName: "xmark")
-                        .font(.system(size: 9, weight: .semibold))
+                        .font(.rickClose)
                         .foregroundStyle(Color.rickTextSecondary)
                         .frame(width: 20, height: 20)
                         .background(Circle().fill(Color.rickSurface))
