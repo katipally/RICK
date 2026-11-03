@@ -27,7 +27,6 @@ enum NotchMetrics {
     static let mentionMaxHeight: CGFloat = 240
     /// Notch drop shadow. Hover and open share one resting value so hover flows into expansion without a step.
     static let shadowRadius: CGFloat = 8
-    static let shadowOpacity: CGFloat = 0.7
     static let shadowOffsetY: CGFloat = shadowRadius / 4
     /// Total width the closed notch grows by while hovered, in points.
     static let hoverLift: CGFloat = shadowRadius / 2

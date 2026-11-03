@@ -85,14 +85,13 @@ enum RickMotion {
         static let dip = 0.14
     }
 
-    /// The voice waveform's bars rise and fall by these shares of the distance to their target per 60 Hz frame.
+    /// The voice levels rise and fall by these shares of the distance to their target per 60 Hz frame.
     enum Waveform {
         static let attack: Float = 0.7
         static let release: Float = 0.2
-        static func frameInterval(reduceMotion: Bool) -> TimeInterval { 1.0 / (reduceMotion ? 30 : 60) }
     }
 
-    /// Rick's mark: dots ease toward their targets by these shares of the distance per 60 Hz frame, like the waveform bars.
+    /// Rick's mark: dots ease toward their targets by these shares of the distance per 60 Hz frame.
     enum Mark {
         static let attack = 0.7
         static let release = 0.2

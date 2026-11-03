@@ -1,12 +1,11 @@
 import RChat
 
-/// What Rick is doing right now, as a short title and an SF Symbol.
+/// What Rick is doing right now, as a short title.
 struct WorkingStatus: Equatable {
     var title: String
-    var symbol: String
 
-    static let thinking = WorkingStatus(title: "Thinking", symbol: "sparkles")
-    static let writing = WorkingStatus(title: "Writing answer", symbol: "pencil")
+    static let thinking = WorkingStatus(title: "Thinking")
+    static let writing = WorkingStatus(title: "Writing answer")
     static let maxDetailLength = 36
 
     private enum Detail { case none, whole, afterAction, operation }
@@ -25,40 +24,40 @@ struct WorkingStatus: Equatable {
     /// Tool names are the strings steps report through `ToolTrace`. Tools that report `"<action> <detail>"`
     /// drop the action word; tools whose argument is private text (mail, clipboard) show none, and Mac actions show the operation and app only.
     static func tool(_ name: String, argument: String) -> WorkingStatus {
-        let (title, symbol, detail): (String, String, Detail) = switch name {
-        case "shell": ("Running a command", "terminal", .afterAction)
-        case "files": ("Working with files", "folder", .afterAction)
-        case "web": (argument.hasPrefix("fetch") ? "Reading a page" : "Searching the web", "globe", .afterAction)
-        case "calendar": ("Checking your calendar", "calendar", .afterAction)
-        case "reminders": ("Checking reminders", "checklist", .afterAction)
-        case "apps": ("Checking your apps", "square.grid.2x2", .afterAction)
-        case "shortcuts": ("Running a shortcut", "square.stack.3d.up", .afterAction)
-        case "mail": ("Working with mail", "envelope", .none)
-        case "messages": ("Working with messages", "message", .none)
-        case "contacts": ("Looking up contacts", "person.crop.circle", .none)
-        case "clipboard": ("Using the clipboard", "doc.on.clipboard", .none)
-        case "notify": ("Sending a notification", "bell", .none)
-        case "computer", "act": ("Using your Mac", "cursorarrow.rays", .operation)
-        case "decide": ("Using your Mac", "cursorarrow.rays", .none)
-        case "observe", "screen_context": ("Reviewing your screen", "eye", .whole)
-        case "window_dom": ("Using the browser", "safari", .none)
-        case "verify", "verify_task", "verify_window_dom": ("Checking the result", "checkmark.circle", .none)
-        case "desktop_worker": ("Delegating", "person.2", .whole)
-        case "read_skill": ("Reading a skill", "book", .whole)
-        case "find_mcp_tools", "call_mcp_tool": ("Calling a tool", "puzzlepiece.extension", .whole)
-        case _ where name.hasPrefix("mcp_"): ("Calling a tool", "puzzlepiece.extension", .whole)
-        default: ("Working", "sparkles", .none)
+        let (title, detail): (String, Detail) = switch name {
+        case "shell": ("Running a command", .afterAction)
+        case "files": ("Working with files", .afterAction)
+        case "web": (argument.hasPrefix("fetch") ? "Reading a page" : "Searching the web", .afterAction)
+        case "calendar": ("Checking your calendar", .afterAction)
+        case "reminders": ("Checking reminders", .afterAction)
+        case "apps": ("Checking your apps", .afterAction)
+        case "shortcuts": ("Running a shortcut", .afterAction)
+        case "mail": ("Working with mail", .none)
+        case "messages": ("Working with messages", .none)
+        case "contacts": ("Looking up contacts", .none)
+        case "clipboard": ("Using the clipboard", .none)
+        case "notify": ("Sending a notification", .none)
+        case "computer", "act": ("Using your Mac", .operation)
+        case "decide": ("Using your Mac", .none)
+        case "observe", "screen_context": ("Reviewing your screen", .whole)
+        case "window_dom": ("Using the browser", .none)
+        case "verify", "verify_task", "verify_window_dom": ("Checking the result", .none)
+        case "desktop_worker": ("Delegating", .whole)
+        case "read_skill": ("Reading a skill", .whole)
+        case "find_mcp_tools", "call_mcp_tool": ("Calling a tool", .whole)
+        case _ where name.hasPrefix("mcp_"): ("Calling a tool", .whole)
+        default: ("Working", .none)
         }
         let line = argument.split(whereSeparator: \.isNewline).first.map { $0.trimmingCharacters(in: .whitespaces) } ?? ""
-        if detail == .operation { return WorkingStatus(title: operation(of: line), symbol: symbol) }
+        if detail == .operation { return WorkingStatus(title: operation(of: line)) }
         let text = switch detail {
         case .none, .operation: ""
         case .whole: line
         case .afterAction: line.split(separator: " ", maxSplits: 1).dropFirst().first.map(String.init) ?? ""
         }
-        guard !text.isEmpty else { return WorkingStatus(title: title, symbol: symbol) }
+        guard !text.isEmpty else { return WorkingStatus(title: title) }
         let shown = text.count > maxDetailLength ? String(text.prefix(maxDetailLength - 1)) + "…" : text
-        return WorkingStatus(title: "\(title): \(shown)", symbol: symbol)
+        return WorkingStatus(title: "\(title): \(shown)")
     }
 }
 
