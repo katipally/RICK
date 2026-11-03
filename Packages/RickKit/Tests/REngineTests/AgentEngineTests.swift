@@ -272,18 +272,18 @@ private func taskID(_ rig: Rig) async throws -> String { try #require(try await 
     let (missing, _) = await cli(rig, ["run", "--agent", "codex", "--session", "t_nope", "second"])
     #expect(missing != 0)
     let (bare, _) = await cli(rig, ["run", "--session", id, "second"])
-    #expect(bare == 0 && adapter.sessions.count == 2)
+    #expect(bare == 2 && adapter.sessions.count == 2)
     await rig.stop()
 }
 
-@Test @MainActor func runningWithASessionAndNoAgentStartsFromThatTasksRequestAndAnswer() async throws {
+@Test @MainActor func runningWithASessionAndNoAgentContinuesThatChatsRequestAndAnswer() async throws {
     let seen = OSAllocatedUnfairLock(initialState: [[NeutralMessage]]())
     let rig = try Rig()
     rig.script("first", say("Found 3 files."))
     rig.script("second") { job, _, c in seen.withLock { $0.append(job.history) }; c.yield(.textSnapshot("ok")); c.yield(.stop(.endTurn)) }
     _ = await cli(rig, ["run", "first"])
-    let id = try await taskID(rig)
-    let (code, _) = await cli(rig, ["run", "--session", id, "second"])
+    let chat = try #require(try await rig.store.task(try await taskID(rig))?.conversation)
+    let (code, _) = await cli(rig, ["run", "--session", chat, "second"])
     let history = try #require(seen.withLock { $0.first })
     #expect(code == 0 && history.count == 2)
     await rig.stop()

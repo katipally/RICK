@@ -148,7 +148,7 @@ private struct UnavailableScreenTool: Tool {
     let budget = WorkerToolBudget()
     budget.requiresObservation = true
     let read = WorkerTool(base: FailedReadTool(), budget: budget)
-    _ = try await read.call(arguments: ComputerAction(operation: "inspect", app: "fixture.app"))
+    _ = try await read.call(arguments: ComputerAction(operation: "look", app: "fixture.app"))
     #expect(budget.requiresObservation)
     do { try await budget.before("computer_use", observation: false); Issue.record("Compound visual tool must not bypass recovery") }
     catch { #expect(error.localizedDescription.contains("Read current")) }
