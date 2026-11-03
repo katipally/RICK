@@ -49,7 +49,7 @@ If a declared server is not in mcp.json, is disabled, or does not connect within
 
 Computer use is not a skill and has no switch. The `computer` tool, `screen_context` and `desktop_worker` are built in; Rick uses them only when a request needs an app or the screen. Settings → Privacy shows the Accessibility and Screen Recording grants. See the README for operations, approvals and limits.
 
-Packaged Rick uses the signed CUA driver with background-only window input. Unsupported background routes refuse. The explicit native fixture driver remains a foreground test path. Stop and mandatory screenshot boundaries remain in effect.
+Computer use runs inside Rick with no helper app, so Rick.app itself needs Accessibility and Screen Recording. Input is background-only window input. Unsupported background routes refuse. The explicit native fixture driver remains a foreground test path. Stop and mandatory screenshot boundaries remain in effect.
 
 Explicit “read-only”, “draft only”, “show the draft”, or “do not change/edit/type” requests restrict that chat turn to screen/AX observation and enabled skill text. No input, clipboard, filesystem, MCP or delegation tools are registered. The observation wrapper rejects action operations even if the model calls them. This conservative phrase restriction can only remove capabilities; it does not understand every possible paraphrase or grant authorization. Worker budgets also block input for recognized explicit read-only goals.
 
