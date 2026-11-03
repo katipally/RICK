@@ -64,7 +64,7 @@ private func refused(_ json: String) -> String? {
     #expect(never.tree.nodes.first { $0.id == "events" }!.liveNotes == ["Not available"])
 }
 
-@Test func theSnapshotSurvivesStorageAndAPhoneDecodesIt() async throws {
+@Test func theSnapshotSurvivesStorage() async throws {
     let tree = await card().filled(at: at) { _ in reading(2) }.tree
     let stored = try JSONDecoder().decode(WidgetTree.self, from: JSONEncoder().encode(tree))
     #expect(stored == tree && stored.sources.first?.asOf == at)

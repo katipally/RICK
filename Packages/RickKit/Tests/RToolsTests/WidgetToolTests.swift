@@ -49,6 +49,60 @@ struct WidgetToolTests {
         #expect(widgets(h).count == 2)
     }
 
+    private func timerAt(_ h: Harness, _ now: Date) -> (RenderUITool, UpdateUITool) {
+        let board = WidgetBoard(trace: h.trace, now: { now })
+        return (RenderUITool(gate: h.gate, board: board), UpdateUITool(gate: h.gate, board: board))
+    }
+
+    @Test func aTimerGetsItsDeadlineFromRickAndTheModelsOwnIsDiscarded() async throws {
+        let h = Harness()
+        defer { h.cleanUp() }
+        let now = Date(timeIntervalSince1970: 1_793_696_400)
+        let (render, update) = timerAt(h, now)
+        _ = try await render.call(arguments: .init(tree: #"{"type":"col","children":[{"type":"timer","id":"t","value":180,"from":"2020-01-01T00:00:00Z","to":"2020-01-01T00:03:00Z"},{"type":"text","id":"x","text":"a"}]}"#, summary: ""))
+        guard case .widget(let id, let tree, _)? = widgets(h).first else { Issue.record("no card event"); return }
+        let deadline = try #require(tree.nodes.first { $0.type == .timer }?.deadline)
+        #expect(deadline.from == now && deadline.to == now.addingTimeInterval(180))
+        _ = try await update.call(arguments: .init(card: id, part: "x", tree: #"{"type":"text","text":"b"}"#, summary: ""))
+        guard case .widgetUpdate(_, let plain, _)? = widgets(h).last else { Issue.record("no update event"); return }
+        #expect(plain.target == "x")
+        _ = try await update.call(arguments: .init(card: id, part: "x", tree: #"{"type":"timer","value":60}"#, summary: ""))
+        guard case .widgetUpdate(_, let whole, _)? = widgets(h).last else { Issue.record("no update event"); return }
+        let timers = try WidgetTree(root: whole.node).nodes.filter { $0.type == .timer }.compactMap(\.deadline)
+        #expect(whole.target == nil && timers.count == 2 && timers.map(\.to.timeIntervalSince1970).sorted() == [now.addingTimeInterval(60), now.addingTimeInterval(180)].map(\.timeIntervalSince1970))
+    }
+
+    @Test func aLookupAnswersWithShapesAndShowsNoCard() async throws {
+        let h = Harness()
+        defer { h.cleanUp() }
+        let (render, _) = tools(h)
+        let reply = try await render.call(arguments: .init(tree: "heatmap, date", summary: ""))
+        #expect(reply.hasPrefix("Nothing was shown.") && reply.contains(#""type":"heatmap""#) && reply.contains(#""type":"date""#) && widgets(h).isEmpty)
+        let unknown = try await render.call(arguments: .init(tree: "heatmap wobble", summary: ""))
+        #expect(unknown.contains("Unknown: wobble") && widgets(h).isEmpty)
+        #expect(try await render.call(arguments: .init(tree: "wobble", summary: "")).contains("JSON"))
+        #expect(try await render.call(arguments: .init(tree: list, summary: "Today.")).contains("card w") && widgets(h).count == 1)
+    }
+
+    @Test func aTurnGetsThreeLookupsThenAPlainRefusalAndCardsStillWork() async throws {
+        let h = Harness()
+        defer { h.cleanUp() }
+        let (render, _) = tools(h)
+        for _ in 0..<WidgetGuide.lookupsPerTurn { #expect(try await render.call(arguments: .init(tree: "timer", summary: "")).hasPrefix("Nothing was shown.")) }
+        let refused = try await render.call(arguments: .init(tree: "timer", summary: ""))
+        #expect(!refused.hasPrefix("Nothing was shown.") && refused.contains("\(WidgetGuide.lookupsPerTurn) times"))
+        #expect(try await render.call(arguments: .init(tree: list, summary: "")).contains("card w"))
+        #expect(widgets(h).count == 1)
+    }
+
+    @Test func aRefusedCardTeachesTheShapeOfThePartThatFailed() async throws {
+        let h = Harness()
+        defer { h.cleanUp() }
+        let (render, _) = tools(h)
+        let reply = try await render.call(arguments: .init(tree: #"{"type":"date","mode":"strip","name":"d","from":"2026-11-03"}"#, summary: ""))
+        #expect(reply.contains("together") && reply.contains(#"{"type":"date","mode":"strip""#) && widgets(h).isEmpty)
+    }
+
     @Test func aTurnCannotFloodTheChatWithCards() async throws {
         let h = Harness()
         defer { h.cleanUp() }
@@ -144,4 +198,15 @@ actor FakeTaskStore: TaskStoring {
     func recent(limit: Int, excluding origin: String?) -> [TaskRecord] { [] }
     func recoverInterrupted() {}
     func importRecords(_ records: [TaskRecord]) -> Int { 0 }
+}
+
+@Test func theModelsManualNamesEveryKindOfPart() {
+    for kind in WidgetNode.Kind.allCases { #expect(WidgetGuide.manual.contains(kind.rawValue), "\(kind)") }
+}
+
+@MainActor @Test func theManualStaysCheapSoRenderUIFitsSmallWindows() {
+    let h = Harness()
+    defer { h.cleanUp() }
+    let render = RenderUITool(gate: h.gate, board: WidgetBoard(trace: h.trace))
+    #expect(ToolDeferral.cost(render) <= 450, "\(ToolDeferral.cost(render))")
 }

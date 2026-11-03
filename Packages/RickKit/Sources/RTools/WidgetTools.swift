@@ -11,9 +11,31 @@ final class WidgetBoard: Sendable {
     private let sources: CardSources?
     private let taskID: TaskID?
     private let userWords: String
+    private let lookups = OSAllocatedUnfairLock(initialState: 0)
+    private let clock: (@Sendable () -> Date)?
 
-    init(trace: ToolTrace, sources: CardSources? = nil, taskID: TaskID? = nil, userWords: String = "") {
-        self.trace = trace; self.sources = sources; self.taskID = taskID; self.userWords = userWords
+    init(trace: ToolTrace, sources: CardSources? = nil, taskID: TaskID? = nil, userWords: String = "", now: (@Sendable () -> Date)? = nil) {
+        self.trace = trace; self.sources = sources; self.taskID = taskID; self.userWords = userWords; clock = now
+    }
+
+    /// The shapes a tree made only of part and mode names asks for, or nil when `request` is a card. A turn gets `WidgetGuide.lookupsPerTurn` of them, so a small model cannot loop on help.
+    func lookup(_ request: String) throws -> String? {
+        guard !request.trimmingCharacters(in: .whitespacesAndNewlines).hasPrefix("{"), let shapes = WidgetGuide.shapes(for: request) else { return nil }
+        guard lookups.withLock({ $0 += 1; return $0 <= WidgetGuide.lookupsPerTurn }) else {
+            throw ChatError.invalidRequest("Shapes were already given \(WidgetGuide.lookupsPerTurn) times this turn. Use what they said, then call render_ui with a JSON card, or answer in text.")
+        }
+        return shapes
+    }
+
+    /// A timer counts to a deadline Rick sets when the card is shown, so a card opened later counts to the same moment. O(n).
+    private func stamped(_ tree: WidgetTree) throws -> WidgetTree {
+        guard tree.nodes.contains(where: { $0.type == .timer && $0.from == nil }) else { return tree }
+        let start = clock?() ?? sources?.now() ?? Date()
+        return try WidgetTree(root: tree.root.mapped { node in
+            guard node.type == .timer, node.from == nil, let seconds = node.value else { return }
+            node.from = WidgetDates.string(from: start)
+            node.to = WidgetDates.string(from: start.addingTimeInterval(seconds))
+        })
     }
 
     /// Reads the card's live lists once, with the person present. With no sources they stay unread and say "Not available".
@@ -25,7 +47,7 @@ final class WidgetBoard: Sendable {
     }
 
     func show(_ tree: WidgetTree, summary: String) async throws -> WidgetCard {
-        let tree = try await read(tree)
+        let tree = try stamped(try await read(tree))
         let card = WidgetCard(id: "w" + UUID().uuidString.prefix(6).lowercased(), tree: tree, fallback: WidgetCard.fallback(summary, for: tree))
         let kept = cards.withLock { cards in
             guard cards.count < Self.perTurn else { return false }
@@ -42,33 +64,38 @@ final class WidgetBoard: Sendable {
             throw ChatError.invalidRequest("No card \(id) was shown this turn. Cards: \(cards.withLock { $0.keys.sorted().joined(separator: ", ") }).")
         }
         let applied = try card.applying(patch, fallback: summary)
-        let next: WidgetCard, sent: WidgetPatch
+        var next: WidgetCard, sent: WidgetPatch
         if applied.tree.sources.isEmpty { next = applied; sent = patch } else {
             // Reading changes what the card holds beyond the part the model replaced, so the whole card goes out.
             let tree = try await read(applied.tree)
             next = WidgetCard(id: id, tree: tree, fallback: WidgetCard.fallback(summary, for: tree))
             sent = WidgetPatch(target: nil, node: tree.root)
         }
-        cards.withLock { $0[id] = next }
-        trace.report(child: .widgetUpdate(id: id, patch: sent, fallback: next.fallback))
+        let timed = try stamped(next.tree)
+        if timed != next.tree {
+            next = WidgetCard(id: id, tree: timed, fallback: next.fallback)
+            sent = WidgetPatch(target: nil, node: timed.root)
+        }
+        let stored = next
+        cards.withLock { $0[id] = stored }
+        trace.report(child: .widgetUpdate(id: id, patch: sent, fallback: stored.fallback))
     }
 }
 
-private let nodeTypes = "text(text,style title|body|caption|mono) row col card(text=title) list(items:[{title,detail}]; or source:{kind calendar|reminders|files|task, target folder or task id, limit} for live items the app reads and refreshes itself: you never see them, so write no items) table(columns,rows) chart(chart bar|line,points:[{label,value}]) button(text,action,payload) input(name,text,placeholder) slider(name,text,min,max,value) image(symbol) progress(text,value 0 to 1) html(html: plain HTML and CSS, no script, no network)"
-
 @Generable public struct RenderUIArguments: Sendable {
-    @Guide(description: "One JSON object, for example {\"type\":\"col\",\"children\":[{\"type\":\"text\",\"text\":\"Hi\"}]}. Parts: \(nodeTypes). Give ids to parts you may change. Limits: 32 KB, 250 parts, 10 deep, 60 table rows, 100 chart points, 6 images.") public var tree: String
+    @Guide(description: "\(WidgetGuide.manual)") public var tree: String
     @Guide(description: "One or two plain sentences saying what the card shows. Later turns see only this.") public var summary: String
 }
 
 public struct RenderUITool: Tool {
     public let name = "render_ui"
-    public let description = "Show a card in the chat for a schedule, list, table, chart, form or buttons. Most answers need no card. A button press comes back as the user's message."
+    public let description = "Show a card in the chat for a schedule, list, table, chart, stat, progress, timeline, alert, rating, sources, choice, form or buttons. Most answers need no card. A button press comes back as the user's message."
     let gate: ToolGate
     let board: WidgetBoard
 
     public func call(arguments a: RenderUIArguments) async throws -> String {
         try await gate.run(name, "show", Page.clip(a.summary, 60), ask: { nil }) {
+            if let shapes = try board.lookup(a.tree) { return shapes }
             let card = try await board.show(try WidgetTree(json: a.tree), summary: a.summary)
             return "Shown to the user as card \(card.id). Do not repeat its content in text. Change it with update_ui."
         }

@@ -119,3 +119,57 @@ private let schedule = #"""
     live.finish(.complete)
     #expect(Reply(blocks: live.blocks, end: .complete).parts == live.parts)
 }
+
+private let newKinds: [(good: String, bad: String)] = [
+    (#"{"type":"stat","text":"Revenue","value":12400,"unit":"USD","delta":0.12,"points":[{"label":"a","value":1}]}"#, #"{"type":"stat","text":"Revenue"}"#),
+    (#"{"type":"ring","text":"Spend","points":[{"label":"Rent","value":1200},{"label":"Food","value":400}]}"#, #"{"type":"ring","points":[{"label":"Rent","value":-1}]}"#),
+    (#"{"type":"timeline","items":[{"title":"Packed","detail":"Warehouse","status":"complete"},{"title":"Shipped","status":"current"}]}"#, #"{"type":"timeline","items":[{"title":"Packed","status":"lost"}]}"#),
+    (#"{"type":"callout","tone":"warning","symbol":"exclamationmark.triangle","text":"Disk 92% full","children":[{"type":"text","text":"Clean up"}]}"#, #"{"type":"callout","tone":"loud","text":"x"}"#),
+    (#"{"type":"steps","items":[{"title":"Cart"},{"title":"Pay"},{"title":"Ship"},{"title":"Done"}],"value":1}"#, #"{"type":"steps","items":[{"title":"Cart"}],"value":1}"#),
+    (#"{"type":"rating","text":"Quality","value":4.5,"max":5}"#, #"{"type":"rating","text":"Quality","value":6}"#),
+    (#"{"type":"sources","items":[{"title":"Docs","detail":"example.com","url":"https://example.com/a"},{"title":"Note"}]}"#, #"{"type":"sources","items":[{"title":"Docs","url":"http://example.com"}]}"#),
+    (#"{"type":"choice","name":"size","text":"Size","items":[{"title":"S"},{"title":"M"}],"value":1}"#, #"{"type":"choice","name":"size","items":[{"title":"S"}]}"#)
+]
+
+@Test func everyNewKindDecodesWhenWellFormedAndIsRefusedWhenNot() throws {
+    #expect(newKinds.count == 8)
+    for (good, bad) in newKinds {
+        let tree = try WidgetTree(json: good)
+        #expect(try JSONDecoder().decode(WidgetTree.self, from: JSONEncoder().encode(tree)) == tree, "\(good)")
+        let message = refused(bad)
+        #expect(message != nil && !message!.isEmpty, "\(bad)")
+    }
+}
+
+@Test func theNewKindsRefuseTheirOtherEdges() {
+    let tooMany = { (n: Int, item: String) in Array(repeating: item, count: n).joined(separator: ",") }
+    #expect(refused(#"{"type":"ring","points":[\#(tooMany(13, #"{"label":"a","value":1}"#))]}"#)?.contains("12") == true)
+    #expect(refused(#"{"type":"timeline","items":[\#(tooMany(31, #"{"title":"a"}"#))]}"#)?.contains("30") == true)
+    #expect(refused(#"{"type":"steps","items":[\#(tooMany(13, #"{"title":"a"}"#))]}"#)?.contains("12") == true)
+    #expect(refused(#"{"type":"steps","items":[{"title":"a"},{"title":"b"}],"value":2}"#) != nil)
+    #expect(refused(#"{"type":"rating","value":3,"max":11}"#)?.contains("10") == true)
+    #expect(refused(#"{"type":"rating","name":"r","text":"Rate"}"#) == nil)
+    #expect(refused(#"{"type":"sources","items":[{"title":"a","url":"https:///x"}]}"#)?.contains("https") == true)
+    #expect(refused(#"{"type":"choice","name":"c","items":[{"title":"a"},{"title":"a"}]}"#) != nil)
+    #expect(refused(#"{"type":"choice","items":[{"title":"a"},{"title":"b"}]}"#) != nil)
+    #expect(refused(#"{"type":"stat","text":"x","value":1,"delta":1e999}"#) != nil)
+    #expect(refused(#"{"type":"text","text":"x","children":[{"type":"text","text":"y"}]}"#)?.contains("callout") == true)
+}
+
+@Test func theNewKindsReadAsOneLineEach() throws {
+    func line(_ json: String) throws -> String { try WidgetTree(json: json).text }
+    #expect(try line(newKinds[0].good) == "Revenue: 12,400 USD (+12%)")
+    #expect(try line(newKinds[1].good) == "Spend: Rent 1,200, Food 400")
+    #expect(try line(newKinds[2].good) == "Timeline: Packed (complete), Shipped (current)")
+    #expect(try line(newKinds[3].good) == "Warning: Disk 92% full\nClean up")
+    #expect(try line(newKinds[4].good) == "Step 2 of 4: Pay")
+    #expect(try line(newKinds[5].good) == "Quality: 4.5 of 5")
+    #expect(try line(newKinds[6].good) == "Sources: Docs (example.com), Note")
+    #expect(try line(newKinds[7].good) == "Size: S, M (selected)")
+}
+
+@Test func aPressCarriesARatingAndChoiceValueButNotAnUnnamedRating() throws {
+    let tree = try WidgetTree(json: #"{"type":"col","children":[{"type":"rating","name":"stars","text":"Quality"},{"type":"rating","text":"Shown","value":3},{"type":"choice","name":"toppings","items":[{"title":"Ham"},{"title":"Olives"}],"multi":true},{"type":"button","text":"Send","action":"go"}]}"#)
+    let message = try #require(WidgetCard(id: "w1", tree: tree, fallback: "").press("go", values: ["stars": "4", "toppings": "Ham, Olives", "": "x"]))
+    #expect(message.contains("stars: 4") && message.contains("toppings: Ham, Olives") && !message.contains(": x"))
+}

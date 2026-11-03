@@ -1,0 +1,69 @@
+import RCore
+import SwiftUI
+
+/// Steps down a rail: each node shows its status by shape as well as color, and the title and detail always show.
+struct TimelinePart: View {
+    let node: WidgetNode
+
+    var body: some View {
+        let items = node.items ?? []
+        VStack(alignment: .leading, spacing: CardSpace.md) {
+            if let title = node.text, !title.isEmpty { Text(title).font(CardFont.title).foregroundStyle(CardColor.textPrimary) }
+            VStack(alignment: .leading, spacing: 0) {
+                ForEach(Array(items.enumerated()), id: \.offset) { index, item in
+                    Row(item: item, last: index == items.count - 1, linked: item.status == .complete)
+                }
+            }
+        }
+        .cardSurface()
+    }
+
+    private struct Row: View {
+        let item: WidgetNode.Item, last: Bool, linked: Bool
+        private let markerSize: CGFloat = 20
+
+        var body: some View {
+            HStack(alignment: .top, spacing: CardSpace.md) {
+                Marker(status: item.status).frame(width: markerSize, height: markerSize)
+                VStack(alignment: .leading, spacing: CardSpace.xs / 2) {
+                    HStack(alignment: .firstTextBaseline, spacing: CardSpace.xs) {
+                        if let symbol = item.symbol { Image(systemName: symbol).font(CardFont.row).foregroundStyle(CardColor.textSecondary) }
+                        Text(item.title).font(CardFont.title).foregroundStyle(item.status == .pending ? CardColor.textSecondary : CardColor.textPrimary)
+                    }
+                    if let detail = item.detail, !detail.isEmpty { Text(detail).font(CardFont.caption).foregroundStyle(CardColor.textSecondary) }
+                }
+                .frame(maxWidth: .infinity, alignment: .leading)
+                .padding(.top, 1)
+                .padding(.bottom, last ? 0 : CardSpace.lg)
+            }
+            .background(alignment: .topLeading) {
+                if !last {
+                    Capsule().fill(linked ? WidgetNode.Tone.success.color.opacity(0.6) : CardColor.stroke).frame(width: 2)
+                        .padding(.top, markerSize + CardSpace.xs / 2).padding(.leading, markerSize / 2 - 1)
+                }
+            }
+            .accessibilityElement(children: .combine)
+            .accessibilityValue(item.status?.rawValue ?? "")
+        }
+    }
+
+    private struct Marker: View {
+        let status: WidgetNode.Status?
+
+        var body: some View {
+            switch status {
+            case .complete: filled("checkmark", .success)
+            case .failed: filled("xmark", .error)
+            case .current:
+                Circle().fill(WidgetNode.Tone.accent.color.opacity(0.25))
+                    .overlay { Circle().fill(WidgetNode.Tone.accent.color).padding(5) }
+            case .pending: Circle().strokeBorder(CardColor.textTertiary, lineWidth: 1.5).padding(2)
+            case nil: Circle().fill(CardColor.textTertiary).padding(6)
+            }
+        }
+
+        private func filled(_ symbol: String, _ tone: WidgetNode.Tone) -> some View {
+            Circle().fill(tone.color).padding(1).overlay { Image(systemName: symbol).font(.system(size: 9, weight: .heavy)).foregroundStyle(.white) }
+        }
+    }
+}

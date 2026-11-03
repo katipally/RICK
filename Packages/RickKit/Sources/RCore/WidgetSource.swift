@@ -38,6 +38,14 @@ extension WidgetNode {
         return node
     }
 
+    /// Rebuilds this part and its children, handing every part to `change`, parents first. O(n).
+    public func mapped(_ change: (inout WidgetNode) -> Void) -> WidgetNode {
+        var node = self
+        change(&node)
+        node.children = node.children?.map { $0.mapped(change) }
+        return node
+    }
+
     /// A live list as a model wrote it: whatever items or read time it claimed are dropped, so only a read by Rick can set them.
     mutating func unread() { items = []; source?.asOf = nil; source?.more = nil }
 
