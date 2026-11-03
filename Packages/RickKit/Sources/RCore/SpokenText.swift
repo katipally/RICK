@@ -144,22 +144,50 @@ public enum SpokenText {
 
 /// Turns the growing text of one reply into sentences to say as they complete, so Rick starts talking before the reply is done.
 /// A sentence is said only once its end has arrived, so a half secret or half path is never read. Snapshots are cumulative across tool steps; each is read from where the last stopped.
-/// Code blocks, lists and tables are skipped and stay on screen. The first sentence of a text part is held back, because it is usually "Let me check..." before a tool;
-/// the tool dropping it, a second sentence, the end of the reply or `holdFor` passing releases it. At most `budget` characters and `maxSentences` are said per reply.
+/// A sentence that runs long is cut at a comma, semicolon or colon once `clauseFrom` characters are in, and at a space once `cap` are, so speech never waits for a full stop that is far off.
+/// Abbreviations (Dr., e.g., p.m.), initials and decimals do not end a sentence. Nothing is cut inside inline code or a link label.
+/// Code blocks, lists and tables are skipped and stay on screen. The first piece of a text part is held back, because it is usually "Let me check..." before a tool;
+/// the tool dropping it, a second piece, the end of the reply or `holdFor` passing releases it. At most `budget` characters and `maxSentences` sentences are said per reply.
+/// Every byte of the text is looked at once, so a reply costs O(n) however it is split into snapshots.
 public struct SpokenStream: Sendable {
     public static let holdFor = Duration.milliseconds(900)
     public static let tail = "The rest is on screen."
+    /// Characters of a sentence before a comma may end a spoken piece.
+    static let clauseFrom = 80
+    /// Characters of a sentence before the next space ends a spoken piece.
+    static let cap = 240
+    /// How much of a line is looked at to tell a code fence, list item or table row from prose.
+    private static let head = 80
+    /// Bytes compared to tell that a snapshot still continues the text read so far.
+    private static let window = 64
+
+    private enum Mark { case stop(at: Int), clause(at: Int) }
+    private enum Verdict { case yes, no, wait }
+    private struct Cut {
+        enum Kind { case line, sentence, fragment }
+        var end: Int, next: Int, kind: Kind
+        var lineStart: Bool
+    }
 
     private let budget: Int
     private let maxSentences: Int
     private var seen = ""
     /// How many utf8 bytes of `seen` are done with: said, held, skipped or dropped.
     private var consumed = 0
+    /// How many utf8 bytes of `seen` have been looked at for a place to cut. At least `consumed`; the bytes between hold no cut yet.
+    private var scanned = 0
+    private var mark: Mark?
+    private var inCode = false
+    private var inLabel = false
+    /// False after a cut in the middle of a line, so the rest of that line is never mistaken for a list item or a fence.
+    private var lineStart = true
     private var inFence = false
     /// The line before was a secret cue such as "Your password is:", so the value on this one is dropped unread.
     private var dropNextLine = false
     private var saidCodeBlock = false
     private var partSentences = 0
+    /// Pieces cut from a sentence that was still running; they do not use up `maxSentences`.
+    private var continuations = 0
     private var held: [String] = []
     private var heldAt: ContinuousClock.Instant?
     private var said = 0
@@ -173,19 +201,22 @@ public struct SpokenStream: Sendable {
 
     /// Marks text that was on screen before this reply was spoken, so joining a reply part way never re-reads it.
     public mutating func skip(_ snapshot: String) {
-        seen = snapshot; consumed = snapshot.utf8.count
+        seen = snapshot
+        consume(to: snapshot.utf8.count)
         inFence = snapshot.split(whereSeparator: \.isNewline).reduce(false) { open, line in
             let trimmed = line.drop(while: \.isWhitespace)
             return trimmed.hasPrefix("```") ? !open && !trimmed.dropFirst(3).contains("```") : open
         }
     }
 
-    /// The sentences that completed since the last call. O(new text), plus a prefix check of the text already read.
+    /// The pieces that completed since the last call. O(new text).
     public mutating func accept(snapshot: String, at now: ContinuousClock.Instant = .now) -> [String] {
         // Text that is not an extension of what was read has been rewritten; nothing of it is said until it grows past what was read.
-        let extends = snapshot.utf8.starts(with: seen.utf8.prefix(consumed))
+        let grew = Self.continues(snapshot, seen, through: scanned)
+        let extends = grew || Self.continues(snapshot, seen, through: consumed)
         seen = snapshot
-        if !extends { consumed = snapshot.utf8.count }
+        if !extends { consume(to: snapshot.utf8.count) }
+        else if !grew { rewind() }
         return drain(final: false, at: now) + release(at: now)
     }
 
@@ -193,11 +224,11 @@ public struct SpokenStream: Sendable {
     public mutating func toolStarted() {
         held = []
         heldAt = nil
-        consumed = seen.utf8.count
+        consume(to: seen.utf8.count)
         partSentences = 0
     }
 
-    /// The held sentence once `holdFor` has passed without a tool starting.
+    /// The held piece once `holdFor` has passed without a tool starting.
     public mutating func release(at now: ContinuousClock.Instant = .now) -> [String] {
         guard let heldAt, now - heldAt >= Self.holdFor else { return [] }
         return flushHeld()
@@ -208,8 +239,31 @@ public struct SpokenStream: Sendable {
 
     /// The run ended with `reply` as its newest answer. After a steer that is only the text written since, which this stream already holds in full, so only the end is said.
     public mutating func settle(with reply: String, at now: ContinuousClock.Instant = .now) -> [String] {
-        let extends = reply.utf8.starts(with: seen.utf8.prefix(consumed))
+        let extends = Self.continues(reply, seen, through: consumed)
         return (extends ? accept(snapshot: reply, at: now) : []) + finish()
+    }
+
+    /// True when `new` starts with the last `window` bytes of `old` before `end`. Comparing only the tail keeps a snapshot O(1) to check.
+    private static func continues(_ new: String, _ old: String, through end: Int) -> Bool {
+        let (a, b) = (new.utf8, old.utf8)
+        guard a.count >= end, b.count >= end else { return false }
+        let from = max(0, end - window)
+        let (lo, hi) = (a.index(a.startIndex, offsetBy: from), a.index(a.startIndex, offsetBy: end))
+        return a[lo..<hi].elementsEqual(b[b.index(b.startIndex, offsetBy: from)..<b.index(b.startIndex, offsetBy: end)])
+    }
+
+    private mutating func consume(to offset: Int, atLineStart: Bool = true) {
+        consumed = offset
+        lineStart = atLineStart
+        rewind()
+    }
+
+    /// Forgets what was looked at beyond `consumed`, so it is looked at again.
+    private mutating func rewind() {
+        scanned = consumed
+        mark = nil
+        inCode = false
+        inLabel = false
     }
 
     private mutating func flushHeld() -> [String] {
@@ -219,51 +273,124 @@ public struct SpokenStream: Sendable {
 
     private mutating func drain(final: Bool, at now: ContinuousClock.Instant) -> [String] {
         var out: [String] = []
-        while consumed < seen.utf8.count {
+        let total = seen.utf8.count
+        while consumed < total {
             let rest = seen[seen.utf8.index(seen.utf8.startIndex, offsetBy: consumed)...]
-            let lineEnd = rest.firstIndex(where: \.isNewline)
-            let line = lineEnd.map { rest[..<$0] } ?? rest
-            let trimmed = line.drop(while: \.isWhitespace)
-            if dropNextLine, !trimmed.isEmpty, !trimmed.hasPrefix("```") {
-                guard lineEnd != nil || final else { break }
+            let trimmed = rest.prefix(Self.head).prefix { !$0.isNewline }.drop(while: \.isWhitespace)
+            let fenced = trimmed.hasPrefix("```")
+            let dropping = dropNextLine && !trimmed.isEmpty && !fenced
+            let structural = inFence || lineStart && (fenced || Self.isListOrTable(trimmed))
+            let skipping = dropping || structural
+            guard let cut = nextCut(prose: !skipping) ?? (final ? Cut(end: total, next: total, kind: .line, lineStart: false) : nil) else { break }
+            let line = seen[span(consumed, cut.end)]
+            if skipping {
                 dropNextLine = false
-                consumed = lineEnd.map { seen.utf8.distance(from: seen.startIndex, to: seen.index(after: $0)) } ?? seen.utf8.count
-            } else if inFence || trimmed.hasPrefix("```") || Self.isListOrTable(trimmed) {
-                guard lineEnd != nil || final else { break }
-                dropNextLine = false
-                if trimmed.hasPrefix("```") {
+                let opening = line.drop(while: \.isWhitespace)
+                if !dropping, opening.hasPrefix("```") {
                     let opened = !inFence
-                    inFence = opened && !trimmed.dropFirst(3).contains("```")
-                    if opened, !saidCodeBlock { saidCodeBlock = true; out += add("a code block", at: now) }
+                    inFence = opened && !opening.dropFirst(3).contains("```")
+                    if opened, !saidCodeBlock { saidCodeBlock = true; out += add("a code block", whole: true, at: now) }
                 }
-                consumed = lineEnd.map { seen.utf8.distance(from: seen.startIndex, to: seen.index(after: $0)) } ?? seen.utf8.count
-            } else if let end = Self.sentenceEnd(in: line) {
-                out += add(String(line[..<end]), at: now)
-                consumed = seen.utf8.distance(from: seen.startIndex, to: seen.index(after: end))
-            } else if lineEnd != nil || final {
-                dropNextLine = dropNextLine || SpokenText.endsWithSecretCue(String(line))
-                out += add(String(line), at: now)
-                consumed = lineEnd.map { seen.utf8.distance(from: seen.startIndex, to: seen.index(after: $0)) } ?? seen.utf8.count
-            } else { break }
+            } else {
+                if cut.kind == .line { dropNextLine = dropNextLine || SpokenText.endsWithSecretCue(String(line)) }
+                out += add(String(line), whole: cut.kind != .fragment, at: now)
+            }
+            consume(to: cut.next, atLineStart: cut.lineStart)
         }
         return out
     }
 
-    /// The first sentence of a part waits for a second; after that each one goes out as it completes.
-    private mutating func add(_ raw: String, at now: ContinuousClock.Instant) -> [String] {
+    private func offset(_ bytes: Int) -> String.Index { seen.utf8.index(seen.utf8.startIndex, offsetBy: bytes) }
+
+    private func span(_ from: Int, _ to: Int) -> Range<String.Index> { offset(from)..<offset(to) }
+
+    /// Where the text from `consumed` next breaks: at a line end, or in prose at a sentence end or a cut in a long one. Nil when more text is needed.
+    /// Resumes at `scanned`, so each byte is examined once. Only ASCII bytes are examined, which never occur inside a longer character.
+    private mutating func nextCut(prose: Bool) -> Cut? {
+        let bytes = seen.utf8
+        let total = bytes.count
+        var i = scanned
+        var index = offset(i)
+        while i < total {
+            let byte = bytes[index]
+            if byte == 10 { return Cut(end: i, next: i + 1, kind: .line, lineStart: true) }
+            if prose {
+                switch byte {
+                case 32, 9, 13:
+                    let pending = mark
+                    mark = nil
+                    var kind: Cut.Kind?
+                    switch pending {
+                    case .stop(let dot)?:
+                        switch verdict(forStopAt: dot, spaceAt: i) {
+                        case .yes: kind = .sentence
+                        case .no: break
+                        case .wait: scanned = i; mark = pending; return nil
+                        }
+                    case .clause(let at)?:
+                        if i - consumed >= Self.clauseFrom, !inCode, !inLabel, !endsWithSecretCue(through: at) { kind = .fragment }
+                    case nil: break
+                    }
+                    if kind == nil, i - consumed >= Self.cap, !inCode, !inLabel { kind = .fragment }
+                    if let kind { return Cut(end: i, next: i + 1, kind: kind, lineStart: false) }
+                case 46, 33, 63: mark = .stop(at: i)
+                case 44, 59, 58: mark = .clause(at: i)
+                case 34, 39, 41, 42, 95: break
+                case 93: inLabel = false
+                case 96: inCode.toggle(); mark = nil
+                case 91: inLabel = !inCode; mark = nil
+                default: mark = nil
+                }
+            }
+            i += 1
+            bytes.formIndex(after: &index)
+        }
+        scanned = total
+        return nil
+    }
+
+    /// A full stop is not the end of a sentence after a title, an initial or a Latin abbreviation, and an abbreviation that may end one ("etc.", "p.m.") is not when a lower case word follows.
+    private func verdict(forStopAt dot: Int, spaceAt space: Int) -> Verdict {
+        let bytes = seen.utf8
+        guard bytes[offset(dot)] == 46 else { return .yes }
+        var start = dot
+        while start > consumed, dot - start < 12, Self.isTokenByte(bytes[offset(start - 1)]) { start -= 1 }
+        let token = String(decoding: bytes[offset(start)..<offset(dot)], as: UTF8.self)
+        if Self.titles.contains(token.lowercased()) || token.count == 1 && token.first!.isUppercase { return .no }
+        guard Self.mayEnd.contains(token.lowercased()) else { return .yes }
+        var next = space
+        while next < bytes.count, [32, 9, 13].contains(bytes[offset(next)]) { next += 1 }
+        guard next < bytes.count else { return .wait }
+        return (97...122).contains(bytes[offset(next)]) ? .no : .yes
+    }
+
+    private func endsWithSecretCue(through colon: Int) -> Bool {
+        seen.utf8[offset(colon)] == 58 && SpokenText.endsWithSecretCue(String(seen[span(consumed, colon + 1)]))
+    }
+
+    private static let titles: Set<String> = ["mr", "mrs", "ms", "dr", "prof", "sr", "jr", "st", "vs", "fig", "e.g", "i.e", "cf", "approx", "dept", "est", "vol", "rev", "gen", "gov", "sen", "mt"]
+    private static let mayEnd: Set<String> = ["etc", "a.m", "p.m", "u.s", "u.k", "inc", "ltd", "co", "corp"]
+
+    private static func isTokenByte(_ byte: UInt8) -> Bool {
+        (48...57).contains(byte) || (65...90).contains(byte) || (97...122).contains(byte) || byte == 46
+    }
+
+    /// The first piece of a part waits for a second; after that each one goes out as it completes.
+    private mutating func add(_ raw: String, whole: Bool, at now: ContinuousClock.Instant) -> [String] {
         guard let sentence = SpokenText.aloud(raw) else { return [] }
+        if !whole { continuations += 1 }
         partSentences += 1
         if partSentences == 1 { held = [sentence]; heldAt = now; return [] }
         defer { held = []; heldAt = nil }
         return fit(held + [sentence])
     }
 
-    /// Spends the budget. The first sentence over it ends the reply with a pointer to the screen.
+    /// Spends the budget. The first piece over it ends the reply with a pointer to the screen.
     private mutating func fit(_ candidates: [String]) -> [String] {
         var out: [String] = []
         for candidate in candidates where !exhausted {
             let (text, cut) = said == 0 ? SpokenText.clip(candidate, to: budget) : (candidate, false)
-            guard said + text.count <= budget, sentences < maxSentences else { exhausted = true; out.append(Self.tail); break }
+            guard said + text.count <= budget, sentences - continuations < maxSentences else { exhausted = true; out.append(Self.tail); break }
             out.append(text)
             said += text.count
             sentences += 1
@@ -277,18 +404,5 @@ public struct SpokenStream: Sendable {
         let marker = line.prefix { !$0.isWhitespace }
         guard line.dropFirst(marker.count).first?.isWhitespace == true else { return false }
         return ["-", "*", "+"].contains(marker) || marker.count > 1 && ".)".contains(marker.last!) && marker.dropLast().allSatisfy(\.isNumber)
-    }
-
-    /// The end of the first sentence in `line`: a `.`, `!` or `?` (and any closing quote or bracket) that is followed by whitespace.
-    private static func sentenceEnd(in line: Substring) -> Substring.Index? {
-        var i = line.startIndex
-        while i < line.endIndex {
-            guard ".!?".contains(line[i]) else { i = line.index(after: i); continue }
-            var j = line.index(after: i)
-            while j < line.endIndex, ".!?\"')]*_".contains(line[j]) { j = line.index(after: j) }
-            if j < line.endIndex, line[j].isWhitespace { return j }
-            i = j
-        }
-        return nil
     }
 }

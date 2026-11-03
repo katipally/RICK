@@ -259,6 +259,51 @@ struct SpokenStreamTests {
         #expect(whole.settle(with: "One. Two. Three.", at: t0) == ["Three."])
     }
 
+    @Test func titlesInitialsAndLatinAbbreviationsDoNotEndASentence() {
+        let text = "Dr. Smith met Mr. Jones at 5 p.m. tomorrow. Then e.g. this one. J. R. R. Tolkien wrote it. Done."
+        let expected = ["Dr. Smith met Mr. Jones at 5 p.m. tomorrow.", "Then e.g. this one.", "J. R. R. Tolkien wrote it.", "Done."]
+        for step in [1, 4, 9, 500] { #expect(stream(text, step: step) == expected, "step \(step)") }
+    }
+
+    @Test func anAbbreviationThatMayEndASentenceDoesWhenACapitalFollows() {
+        let text = "It shipped in the U.S. Then it grew. Bring pens, paper, etc. Then leave."
+        let expected = ["It shipped in the U.S.", "Then it grew.", "Bring pens, paper, etc.", "Then leave."]
+        for step in [1, 5, 500] { #expect(stream(text, step: step) == expected, "step \(step)") }
+    }
+
+    @Test func decimalsVersionsPricesAndLinksDoNotEndASentence() {
+        let text = "Version 3.5.1 is out. Read https://example.com/a.b?x=1 now. It costs $4.99. Done."
+        let expected = ["Version 3.5.1 is out.", "Read example.com now.", "It costs $4.99.", "Done."]
+        for step in [1, 6, 500] { #expect(stream(text, step: step) == expected, "step \(step)") }
+    }
+
+    @Test func aLongSentenceIsCutAtACommaButAShortOneIsNot() {
+        let lead = String(repeating: "word ", count: 17) + "here,"
+        let rest = "and then the rest of this sentence goes on."
+        for step in [1, 8, 500] { #expect(stream("\(lead) \(rest) Done.", step: step) == [lead, rest, "Done."], "step \(step)") }
+        #expect(stream("Well, yes, that works. Done.") == ["Well, yes, that works.", "Done."])
+    }
+
+    @Test func aSentenceWithNoPunctuationIsCutAtASpaceOnceItReachesTheCap() {
+        let words = String(repeating: "word ", count: 80)
+        let first = String(repeating: "word ", count: 48) + "word"
+        let second = String(repeating: "word ", count: 31) + "end."
+        for step in [1, 13, 1000] { #expect(stream(words + "end. Done.", step: step) == [first, second, "Done."], "step \(step)") }
+    }
+
+    @Test func nothingIsCutInsideInlineCodeOrALinkLabel() {
+        let lead = String(repeating: "word ", count: 17)
+        let said = stream(lead + "see [the docs, the guide] now and `a, b` ok.")
+        #expect(said.count == 1 && said[0].contains("the docs, the guide"))
+    }
+
+    @Test func aPieceCutFromARunningSentenceDoesNotUseUpASentenceOfTheLimit() {
+        var spoken = SpokenStream(budget: 2000, maxSentences: 2)
+        let lead = String(repeating: "word ", count: 17) + "here,"
+        let rest = "and then the rest of this sentence goes on."
+        #expect(spoken.accept(snapshot: "\(lead) \(rest) Two. Three. ", at: t0) + spoken.finish() == [lead, rest, "Two.", "The rest is on screen."])
+    }
+
     @Test func aRewrittenSnapshotSaysNothingUntilItGrows() {
         var spoken = SpokenStream()
         _ = spoken.accept(snapshot: "First part. Second part. ", at: t0)
