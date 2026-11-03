@@ -22,7 +22,7 @@ extension MentionSeams {
             default: .denied
             }
         }
-        seams.requestContacts = { _ = try? await CNContactStore().requestAccess(for: .contacts) }
+        seams.requestContacts = { await contacts.requestAccess() }
         seams.contacts = contacts
         seams.photosAccess = {
             switch PHPhotoLibrary.authorizationStatus(for: .readWrite) {
@@ -107,7 +107,7 @@ actor PhotoLibrarySearch {
             if index % 64 == 0, Task.isCancelled { break }
             let asset = assets.object(at: index)
             let known = names[asset.localIdentifier] ?? {
-                let name = PHAssetResource.assetResources(for: asset).first?.originalFilename ?? ""
+                let name = PHAssetResource.assetResources(for: asset).first?.filename ?? ""
                 return (name, Self.fold(name))
             }()
             names[asset.localIdentifier] = known
@@ -150,7 +150,7 @@ actor PhotoLibrarySearch {
         options.deliveryMode = .highQualityFormat
         options.isNetworkAccessAllowed = true
         let edge = AttachmentLoader.maxImageDimension
-        let name = PHAssetResource.assetResources(for: asset).first?.originalFilename ?? "Photo"
+        let name = PHAssetResource.assetResources(for: asset).first?.filename ?? "Photo"
         return await withCheckedContinuation { continuation in
             PHImageManager.default().requestImage(for: asset, targetSize: CGSize(width: edge, height: edge), contentMode: .aspectFit, options: options) { image, info in
                 guard image == nil || info?[PHImageResultIsDegradedKey] as? Bool != true else { return }

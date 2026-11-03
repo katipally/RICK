@@ -33,13 +33,16 @@ struct NotchView: View {
     /// Sized from Home, the only tab with a composer, so the drop matches it whichever tab the panel last showed.
     private var trayWidth: CGFloat { PillFit.maxWidth(layoutWidth: vm.openContentSize(for: .home).width) }
     private var awaitingApproval: Bool { core?.approvals.current != nil }
-    /// A request is waiting that no floating pill shows (a compact handle, or dictation holding the pill): the notch pulses and shows a badge.
-    private var needsAttention: Bool { vm.state == .closed && awaitingApproval && floating != .approval }
+    private var awaitingAnswer: Bool { core?.backgroundTasks.activeQuestion != nil }
+    /// A request or a task's question is waiting that no floating pill shows (a compact handle, or dictation holding the pill): the notch pulses and shows a badge.
+    private var needsAttention: Bool { vm.state == .closed && (awaitingApproval || awaitingAnswer) && floating?.isCard != true }
     private var isOpen: Bool { vm.state == .open }
+    /// The finished-task chip is out under the closed notch now, as opposed to merely owed while an approval, question, voice or reply holds the pill.
+    private var taskDoneShown: Bool { !isOpen && closedPill.target == .taskDone }
     /// The one pill's state, from voice, approvals, scroll and the running reply; see `PillState.resolve`. A closed notch has no tab or scroll position.
     private var pill: PillState {
         PillState.resolve(.init(voice: voiceHere ? voice?.phase ?? .idle : .idle, clickDictation: voice?.source == .click,
-                                approval: awaitingApproval, tab: isOpen ? vm.selectedTab : .home, scrolledUp: isOpen && homeUI.scrolledUp,
+                                approval: awaitingApproval, question: awaitingAnswer, taskDone: !isOpen && (core?.backgroundTasks.unseenFinished ?? 0) > 0, tab: isOpen ? vm.selectedTab : .home, scrolledUp: isOpen && homeUI.scrolledUp,
                                 status: workingStatus, responding: chat?.phase == .responding,
                                 failed: chat?.showsFailure ?? false, historyOpen: isOpen && historyUI.selected != nil))
     }
@@ -53,7 +56,7 @@ struct NotchView: View {
     /// Between the notch's bottom edge and the pill.
     private var composerGap: CGFloat { isOpen ? NotchMetrics.trayGap : NotchMetrics.dropGap }
     /// A tap on the status opens the panel, except dictation and the approval card.
-    private var tapOpens: Bool { !isOpen && closedPill.shown != .approval && !closedPill.shown.isVoice }
+    private var tapOpens: Bool { !isOpen && !closedPill.shown.isCard && !closedPill.shown.isVoice }
 
     var body: some View {
         ZStack(alignment: .top) {
@@ -143,8 +146,8 @@ struct NotchView: View {
                 vm.open(on: .home)
                 Task {
                     for url in urls {
-                        if let attachment = await AttachmentLoader.loadOffMain(url: url) { chat.addAttachment(attachment) }
-                        else { chat.errorText = "Couldn’t read \(url.lastPathComponent). Use an image or UTF-8 text file." }
+                        if let attachment = await AttachmentLoader.loadOffMain(url: url, characters: chat.attachCharacters) { chat.addAttachment(attachment) }
+                        else { chat.errorText = "Couldn’t read \(url.lastPathComponent). Use an image, a document or a text file." }
                     }
                 }
                 return !urls.isEmpty
@@ -159,7 +162,8 @@ struct NotchView: View {
         .onExitCommand {
             if vm.attachCard.isOpen { vm.attachCard.close() }
             else if voiceHere { voice?.cancel() }
-            else if vm.selectedTab == .home, let approvals = core?.approvals, approvals.current != nil { approvals.decide(.deny) } else { vm.close() }
+            else if vm.selectedTab == .home, let approvals = core?.approvals, approvals.current != nil { approvals.decide(.deny) }
+            else if core?.approvals.current == nil, chat?.canStop == true { chat?.interrupt() } else { vm.close() }
         }
         .onChange(of: floating, initial: true) { _, now in
             closedPill.follow(now, finishedCleanly: !isOpen && chat?.endedCleanly == true)
@@ -172,7 +176,8 @@ struct NotchView: View {
                 closedPill.follow(nil, finishedCleanly: false)
                 dropper.reset()
                 AppCatalog.shared.refresh()
-                if awaitingApproval { vm.select(.home) }
+                if awaitingApproval || awaitingAnswer { vm.select(.home) }
+                core?.backgroundTasks.markSeen()
             }
         }
         .onChange(of: chat?.runID) { if isOpen { closeForSend() } }
@@ -183,7 +188,15 @@ struct NotchView: View {
             if now != .composer { vm.attachCard.close() }
         }
         .onChange(of: spokenPill.spoken()) { announce(spokenPill) }
-        .onChange(of: pill == .approval, initial: true) { _, card in vm.showsCard = card }
+        .onChange(of: pill.isCard, initial: true) { _, card in vm.showsCard = card }
+        .onChange(of: core?.backgroundTasks.activeQuestion?.id) { _, id in
+            if id != nil, vm.state == .open { vm.select(.home) }
+        }
+        .task(id: taskDoneShown ? core?.backgroundTasks.unseenFinished ?? 0 : 0) {
+            guard taskDoneShown else { return }
+            try? await Task.sleep(for: .seconds(6))
+            if !Task.isCancelled { core?.backgroundTasks.markSeen() }
+        }
         .onChange(of: vm.selectedTab) { old, _ in
             guard old == .home else { return }
             homeUI.followLatest()
@@ -194,12 +207,8 @@ struct NotchView: View {
         .onChange(of: vm.isTransitioning) { _, transitioning in
             if !transitioning, vm.state == .closed { homeUI.followLatest(); vm.releaseHover() }
         }
-        .task(id: vm.state == .open) {
-            guard vm.state == .open else { return }
-            while !Task.isCancelled {
-                core?.refreshModelStatus()
-                do { try await Task.sleep(for: .seconds(5)) } catch { return }
-            }
+        .onChange(of: vm.state == .open, initial: true) { _, open in
+            if open { core?.refreshModelStatus() }
         }
     }
 
@@ -240,21 +249,21 @@ struct NotchView: View {
                 if let count = core?.approvals.queue.count, count > 1 { Text("\(count)").monospacedDigit() }
             }
             .font(.rickFootnote.weight(.bold))
-            .foregroundStyle(.black)
+            .foregroundStyle(.white)
             .padding(.horizontal, RickSpacing.sm).padding(.vertical, RickSpacing.xxs)
-            .background(Capsule().fill(Color.rickWarning))
+            .background(Capsule().fill(Color.rickAccent))
             .contentShape(Capsule())
         }
         .buttonStyle(RickPressStyle())
         .offset(y: size.height + 6)
-        .accessibilityLabel("Rick needs your approval")
+        .accessibilityLabel("Rick needs your attention")
         .accessibilityHint("Opens Rick")
     }
 
     private var compactHandle: some View {
         Button { vm.open() } label: {
             Capsule()
-                .fill(needsAttention ? Color.rickWarning : voiceHere ? Color.rickAccent : hovering ? Color.rickTextPrimary : Color.rickTextSecondary)
+                .fill(needsAttention ? Color.rickAccent : voiceHere ? Color.rickAccent : hovering ? Color.rickTextPrimary : Color.rickTextSecondary)
                 .frame(width: 28, height: 2)
                 .frame(width: size.width, height: size.height)
                 .background(Capsule().hitSurface())
@@ -312,18 +321,17 @@ struct NotchView: View {
                         let height = (size.height / step).rounded(.up) * step, width = (size.width / step).rounded(.up) * step
                         guard height != vm.homeBodyHeight || width != vm.homeBodyWidth else { return }
                         withAnimation(RickMotion.panel) { vm.homeBodyHeight = height; vm.homeBodyWidth = width }
-                    }, scrollToLatestTick: latestTick, isResizing: vm.isTransitioning)
+                    }, scrollToLatestTick: latestTick, isResizing: vm.isTransitioning, onOpenTask: { historyUI.section = .tasks; vm.select(.history) })
                     .id(chat.activeSegmentID)
                 }
             case .history:
-                HistoryView(sessions: chat.sessions, ui: historyUI, onDelete: { chat.conversationDeleted($0) },
-                            onContinue: continueConversation, onNewChat: {
+                HistoryTabView(core: core, chat: chat, ui: historyUI, onDelete: { chat.conversationDeleted($0) },
+                               onContinue: continueConversation, onNewChat: {
                     historyUI.closeDetail()
                     chat.newSession()
                     vm.select(.home)
-                })
-                    .disabled(chat.phase != .idle)
-            case .settings: SettingsView(core: core, draft: settingsDraft, chat: chat, onTaskResume: { vm.select(.home) })
+                }, onTaskResume: { vm.select(.home) })
+            case .settings: SettingsView(core: core, draft: settingsDraft)
             }
         } else { ProgressView().controlSize(.small) }
     }

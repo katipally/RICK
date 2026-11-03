@@ -4,6 +4,7 @@ import Observation
 import RHome
 import RModels
 import RTools
+import Synchronization
 
 /// Apps in the usual folders. The names are read once and read again each time the panel opens.
 @MainActor @Observable
@@ -38,70 +39,23 @@ final class AppCatalog {
     }
 }
 
-/// File names that contain a query, under the home folder, best first. The file index answers once it has crawled;
-/// until then Spotlight does, and cancelling the caller's task stops mdfind.
+extension MentionItem {
+    init(_ hit: FileHit) {
+        self.init(group: .files, title: hit.name, detail: hit.path, snippet: hit.snippet, viaContent: hit.via != .name)
+    }
+}
+
+/// Files that match a query, best first, found by Spotlight. Cancelling the caller's task stops the query.
 enum FileSearch {
-    nonisolated static let index = try? FileIndex.standard(database: RickHome.resolved().data.appendingPathComponent("file-index.sqlite"), embedder: EmbeddingGemma.standard())
+    /// The Search inside files setting a search reads; `apply` keeps it current.
+    private nonisolated static let inside = Mutex(true)
 
-    /// Starts the crawl and the FSEvents watcher, and follows volumes as they mount and unmount.
-    @MainActor static func startIndex() {
-        guard let index else { return }
-        Task { await index.start() }
-        for name in [NSWorkspace.didMountNotification, NSWorkspace.didUnmountNotification] {
-            NotificationCenter.default.addObserver(forName: name, object: nil, queue: nil) { _ in Task { await index.refreshRoots() } }
-        }
+    @MainActor static func apply(_ settings: RickSettings) {
+        inside.withLock { $0 = settings.searchInsideFiles }
     }
 
-
-    /// Lines read from mdfind before it is stopped, so a one-letter query over a huge index stays cheap.
-    nonisolated private static let scanCap = 10_000
-    nonisolated private static let junkFolders = FileIndexRules.junkFolders
-
-    /// Reads at most `scanCap` lines, O(scanCap * path length) with junk dropped on the way, then ranks the survivors in O(s log s), s <= scanCap.
-    nonisolated static func find(_ query: String, limit: Int = 50) async -> [String] {
-        if let index, index.isReady {
-            let hits = await index.search(query, limit: limit).map(\.path)
-            if !hits.isEmpty || !index.status.isCapped { return hits }
-        }
-        let home = NSHomeDirectory()
-        let escaped = query.replacing("\\", with: "\\\\").replacing("\"", with: "\\\"")
-        let process = Process()
-        process.executableURL = URL(fileURLWithPath: "/usr/bin/mdfind")
-        process.arguments = ["-onlyin", home, "kMDItemFSName == \"*\(escaped)*\"cd"]
-        let pipe = Pipe()
-        process.standardOutput = pipe
-        guard (try? process.run()) != nil else { return [] }
-        let found = await withTaskCancellationHandler {
-            var paths: [String] = []
-            var read = 0
-            do {
-                for try await line in pipe.fileHandleForReading.bytes.lines {
-                    if isUserPath(line, home: home) { paths.append(line) }
-                    read += 1
-                    if read == scanCap { break }
-                }
-            } catch {}
-            if process.isRunning { process.terminate() }
-            return paths
-        } onCancel: {
-            if process.isRunning { process.terminate() }
-        }
-        return Task.isCancelled ? [] : best(found, for: query, limit: limit)
-    }
-
-    /// Name matches ahead of word-start and mid-word ones, then shallower paths first, so a project's own file beats one buried in a vendored folder.
-    nonisolated static func best(_ paths: [String], for query: String, limit: Int) -> [String] {
-        paths.map { path -> (path: String, rank: Int, depth: Int) in
-            let name = URL(fileURLWithPath: path).lastPathComponent
-            return (path, MentionMatcher.hit(name, query)?.rank ?? 3, path.utf8.count { $0 == UInt8(ascii: "/") })
-        }
-        .sorted { ($0.rank, $0.depth, $0.path) < ($1.rank, $1.depth, $1.path) }
-        .prefix(limit)
-        .map(\.path)
-    }
-
-    /// Skips hidden items, the Library folder, app bundles, which the Apps group already lists, and dependency and build folders.
-    nonisolated static func isUserPath(_ path: String, home: String) -> Bool {
-        !path.dropFirst(home.count).split(separator: "/").contains { $0.hasPrefix(".") || $0 == "Library" || $0.hasSuffix(".app") || junkFolders.contains(String($0)) }
+    /// Files for the `@` list, best first, with where each was found. Names answer first; words inside files join them when Search inside files is on.
+    nonisolated static func findHits(_ query: String, limit: Int = 50, search: SpotlightSearch = SpotlightSearch()) async -> [FileHit] {
+        await search.search(query, limit: limit, mode: .interactive, inside: inside.withLock { $0 })
     }
 }

@@ -10,8 +10,15 @@ enum PillState: Equatable {
     /// Scrolled up in the reply; `stop` while the reply still runs.
     case latest(stop: Bool)
     case approval, failure, continueChat
+    /// A background task is waiting on an answer.
+    case question
     /// The reply finished while the notch stayed closed.
     case done
+    /// A background task finished while the notch stayed closed.
+    case taskDone
+
+    /// A card that spans the composer's width, not a label.
+    var isCard: Bool { self == .approval || self == .question }
 
     var isVoice: Bool {
         switch self {
@@ -35,7 +42,7 @@ enum PillState: Equatable {
     /// Without it they fall back to a name that stays the same while the detail changes, so it also tells whether a new state began. Nil where the state's own controls speak.
     func spoken(detail: String? = nil) -> String? {
         switch self {
-        case .hidden, .composer, .approval, .latest, .continueChat: nil
+        case .hidden, .composer, .approval, .question, .latest, .continueChat: nil
         case .listening: "Listening"
         case .preparing: detail ?? "Getting ready…"
         case .notice: detail ?? "Notice"
@@ -44,6 +51,7 @@ enum PillState: Equatable {
         case .writing: WorkingStatus.writing.title
         case .failure: "Couldn’t finish"
         case .done: "Done"
+        case .taskDone: detail ?? "Task done"
         }
     }
 
@@ -51,6 +59,10 @@ enum PillState: Equatable {
         var voice = VoiceController.Phase.idle
         var clickDictation = false
         var approval = false
+        /// A background task is asking the person something.
+        var question = false
+        /// A background task finished unseen. Only a closed notch says so, so the open panel passes false.
+        var taskDone = false
         var tab = NotchViewModel.Tab.home
         var scrolledUp = false
         var status: WorkingStatus?
@@ -59,7 +71,7 @@ enum PillState: Equatable {
         var historyOpen = false
     }
 
-    /// Voice wins over everything, then a waiting approval, then browsing up, then the running reply.
+    /// Voice wins over everything, then a waiting approval, then a task's question, then browsing up, then the running reply.
     static func resolve(_ input: Inputs) -> PillState {
         switch input.voice {
         case .preparing: return .preparing
@@ -69,6 +81,7 @@ enum PillState: Equatable {
         case .idle: break
         }
         if input.approval { return .approval }
+        if input.question { return .question }
         let busy = input.responding || input.status != nil
         if input.tab == .home, input.scrolledUp { return .latest(stop: input.responding) }
         if busy {
@@ -79,7 +92,7 @@ enum PillState: Equatable {
             }
         }
         switch input.tab {
-        case .home: return input.failed ? .failure : .composer
+        case .home: return input.failed ? .failure : input.taskDone ? .taskDone : .composer
         case .history: return input.historyOpen ? .continueChat : .hidden
         case .settings: return .hidden
         }
@@ -99,7 +112,7 @@ enum PillFit {
         switch state {
         case .composer:
             return CGSize(width: NotchComposer.pillWidth(in: maxWidth), height: max(button, fieldHeight))
-        case .approval:
+        case .approval, .question:
             return CGSize(width: max(button, maxWidth), height: min(max(button, ideal.height), max(button, maxHeight)))
         default:
             return CGSize(width: min(max(button, ideal.width), max(button, maxWidth)), height: max(button, ideal.height))

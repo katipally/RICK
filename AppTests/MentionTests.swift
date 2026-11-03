@@ -1,4 +1,6 @@
 @testable import Rick
+import RTools
+import Synchronization
 import XCTest
 
 final class MentionTests: XCTestCase {
@@ -78,18 +80,90 @@ final class MentionTests: XCTestCase {
         XCTAssertFalse(try XCTUnwrap(MentionTrigger.parse("look @re")).isSameToken(as: at))
     }
 
-    func testSearchDropsDependencyAndBuildFolders() {
-        let home = "/Users/me"
-        XCTAssertTrue(FileSearch.isUserPath("/Users/me/Documents/readme.md", home: home))
-        XCTAssertFalse(FileSearch.isUserPath("/Users/me/app/node_modules/pkg/readme.md", home: home))
-        XCTAssertFalse(FileSearch.isUserPath("/Users/me/app/build/readme.md", home: home))
-        XCTAssertFalse(FileSearch.isUserPath("/Users/me/.cache/readme.md", home: home))
-        XCTAssertFalse(FileSearch.isUserPath("/Users/me/Library/readme.md", home: home))
+    private func content(_ name: String, snippet: String = "a passage") -> MentionItem {
+        MentionItem(group: .files, title: name, detail: "/x/\(name)", snippet: snippet, viaContent: true)
     }
 
-    func testSearchRanksBeforeItCapsSoTheBestMatchSurvives() {
-        let deep = (1...20).map { "/Users/me/p\($0)/a/b/c/my-readme-\($0).txt" }
-        let paths = deep + ["/Users/me/Docs/notes/README.md", "/Users/me/readme.txt"]
-        XCTAssertEqual(FileSearch.best(paths, for: "readme", limit: 2), ["/Users/me/readme.txt", "/Users/me/Docs/notes/README.md"])
+    func testAFileFoundOnlyByItsContentIsShownWithItsSnippet() {
+        let rows = MentionMatcher.rows(for: "turbine", in: [content("Q3 report.pdf", snippet: "the turbine blades wore")])
+        XCTAssertEqual(rows.map(\.item.title), ["Q3 report.pdf"])
+        XCTAssertEqual(rows.first?.item.snippet, "the turbine blades wore")
+        XCTAssertEqual(rows.first?.rank, MentionMatcher.contentRank)
+        XCTAssertEqual(rows.first?.match.isEmpty, true)
+    }
+
+    func testAFileWithoutContentOrNameMatchStaysOut() {
+        XCTAssertTrue(MentionMatcher.rows(for: "turbine", in: [item(.files, "notes.txt")]).isEmpty)
+    }
+
+    func testContentHitsFollowNameHitsKeepTheIndexOrderAndNeverCrowdNamesOut() {
+        let byContent = ["zeta.pdf", "alpha.pdf", "mid.pdf", "beta.pdf", "omega.pdf"].map { content($0) }
+        let names = (1...8).map { item(.files, "turbine \($0).txt") }
+        let rows = MentionMatcher.rows(for: "turbine", in: byContent + names)
+        XCTAssertEqual(rows.count, MentionMatcher.perGroup)
+        XCTAssertEqual(rows.map(\.item.title), names.map(\.title), "eight names fill the group, so no content row is left")
+        let some = MentionMatcher.rows(for: "turbine", in: byContent + names.prefix(2))
+        XCTAssertEqual(some.map(\.item.title), ["turbine 1.txt", "turbine 2.txt", "zeta.pdf", "alpha.pdf", "mid.pdf"], "name hits first, then at most three content hits in index order")
+    }
+
+    func testAContentHitWhoseNameAlsoMatchesRanksAsAName() {
+        let both = MentionItem(group: .files, title: "turbine.pdf", detail: "/x/turbine.pdf", snippet: "s", viaContent: true)
+        let rows = MentionMatcher.rows(for: "turb", in: [content("zeta.pdf"), both])
+        XCTAssertEqual(rows.map(\.item.title), ["turbine.pdf", "zeta.pdf"])
+        XCTAssertEqual(rows.map(\.rank), [0, MentionMatcher.contentRank])
+    }
+
+    func testAnIndexHitCarriesItsSnippetAndHowItWasFound() {
+        let found = FileHit(path: "/Users/me/Q3.pdf", name: "Q3.pdf", isDirectory: false, size: 1, modified: .now, score: 1, snippet: "turbine blades", via: .content)
+        let named = FileHit(path: "/Users/me/turbine.txt", name: "turbine.txt", isDirectory: false, size: 1, modified: .now, score: 1)
+        let items = [found, named].map(MentionItem.init)
+        XCTAssertEqual(items.map(\.group), [.files, .files])
+        XCTAssertEqual(items[0].title, "Q3.pdf")
+        XCTAssertEqual(items[0].detail, "/Users/me/Q3.pdf")
+        XCTAssertEqual(items[0].snippet, "turbine blades")
+        XCTAssertTrue(items[0].viaContent)
+        XCTAssertNil(items[1].snippet)
+        XCTAssertFalse(items[1].viaContent)
+    }
+
+    func testSpotlightAnswersTheMentionList() async throws {
+        let folder = FileManager.default.temporaryDirectory.appendingPathComponent("mention-\(UUID().uuidString)")
+        try FileManager.default.createDirectory(at: folder, withIntermediateDirectories: true)
+        defer { try? FileManager.default.removeItem(at: folder) }
+        let sheet = folder.appendingPathComponent("budget.xlsx")
+        try Data("x".utf8).write(to: sheet)
+        let asked = Mutex<[String]>([])
+        let search = SpotlightSearch(home: folder.path, source: { predicate, _, _, _ in
+            asked.withLock { $0.append(predicate) }
+            return predicate.hasPrefix("kMDItemFSName") ? [.init(path: sheet.path, name: "budget.xlsx")] : []
+        })
+        let hits = await FileSearch.findHits("budget", limit: 5, search: search)
+        XCTAssertTrue(asked.withLock { $0 }.contains(#"kMDItemFSName == "*budget*"cd"#))
+        XCTAssertEqual(hits.map(\.path), [sheet.path])
+        XCTAssertEqual(hits.map(\.name), ["budget.xlsx"])
+        XCTAssertEqual(hits.map(\.via), [.name])
+        XCTAssertNil(hits.first?.snippet)
+    }
+
+    func testASpotlightHitBecomesAChipTheComposerCanAttach() async throws {
+        let folder = FileManager.default.temporaryDirectory.appendingPathComponent("mention-\(UUID().uuidString)")
+        try FileManager.default.createDirectory(at: folder, withIntermediateDirectories: true)
+        defer { try? FileManager.default.removeItem(at: folder) }
+        let note = folder.appendingPathComponent("Budget notes.txt")
+        try Data("Q3 budget: turbine overhaul".utf8).write(to: note)
+        let search = SpotlightSearch(home: folder.path, source: { predicate, _, _, _ in
+            predicate.hasPrefix("kMDItemFSName") ? [.init(path: note.path, name: "Budget notes.txt", size: 27, modified: .now)] : []
+        })
+        let hits = await FileSearch.findHits("budget", search: search)
+        let hit = try XCTUnwrap(hits.first)
+        let item = MentionItem(hit)
+        XCTAssertEqual(item.group, .files)
+        XCTAssertEqual(item.title, "Budget notes.txt")
+        XCTAssertEqual(item.detail, note.path)
+        XCTAssertFalse(item.viaContent)
+        // The composer reads the file from the row's path alone.
+        let attachment = await AttachmentLoader.loadOffMain(url: URL(fileURLWithPath: item.detail))
+        XCTAssertEqual(attachment?.filename, "Budget notes.txt")
+        XCTAssertEqual(attachment?.text?.contains("turbine overhaul"), true)
     }
 }

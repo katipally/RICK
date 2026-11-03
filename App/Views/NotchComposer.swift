@@ -1,4 +1,5 @@
 import AppKit
+import RChat
 import RStore
 import SwiftUI
 
@@ -39,7 +40,10 @@ struct NotchComposer: View {
         var buttons = true
     }
 
-    @FocusState private var inputFocused: Bool
+    @State private var inputFocused = false
+    @State private var editor = ComposerEditor()
+    /// The typed text from the last chip to the caret, which the `@` token is read from.
+    @State private var mentionContext = ""
     /// What is drawn, which trails `state` by the fade-out; nil until the first frame.
     @State private var shown: PillState?
     @State private var contentOn = true
@@ -55,7 +59,7 @@ struct NotchComposer: View {
     @State private var morphing = false
     @State private var change: Task<Void, Never>?
     @State private var resize: Task<Void, Never>?
-    /// Spotlight's names for the current `@` query; apps and skills are matched live from their own lists.
+    /// The index's or Spotlight's files for the current `@` query; apps and skills are matched live from their own lists.
     @State private var files: [MentionItem] = []
     /// Attachments, People, Photos and Windows for the current query.
     @State private var categories: [MentionItem] = []
@@ -83,7 +87,7 @@ struct NotchComposer: View {
     /// The `@` token being typed, while the field is up, uncovered and not dismissed.
     private var mention: MentionTrigger? {
         guard inComposer, !covered, !mentionDismissed else { return nil }
-        return MentionTrigger.parse(chat.input)
+        return MentionTrigger.parse(mentionContext)
     }
     private var fileQuery: String? {
         guard let query = mention?.query, !query.isEmpty else { return nil }
@@ -105,7 +109,7 @@ struct NotchComposer: View {
 
     var body: some View {
         GlassEffectContainer(spacing: morphing || !layout.buttons ? RickLiquid.mergeDistance : NotchMetrics.composerRestSpacing) {
-            ZStack(alignment: .bottom) {
+            ZStack(alignment: .top) {
                 pill.covered(covered || faded)
                 HStack(spacing: 0) {
                     leading
@@ -134,14 +138,16 @@ struct NotchComposer: View {
         }
         .frame(width: width)
         // Outside the row's glass container, so the sheet never fuses with it.
-        .background(alignment: .bottomLeading) {
+        .background(alignment: .topLeading) {
             if let card, card.isMounted {
-                AttachCardView(card: card, chat: chat, room: attachRoom, width: width, rowHeight: rowHeight)
+                // The sheet hangs from the [+] button's top, the capsule's top edge, so it is one button tall for the sheet's own math.
+                AttachCardView(card: card, chat: chat, room: attachRoom, width: width, rowHeight: NotchMetrics.composerButton)
+                    .offset(y: NotchMetrics.composerButton)
             }
         }
         .background(alignment: .top) {
             PillContent(state: state, chat: chat, voice: voice, width: width, sizing: true)
-                .fixedSize(horizontal: state != .approval, vertical: true)
+                .fixedSize(horizontal: !state.isCard, vertical: true)
                 .hidden()
                 .allowsHitTesting(false)
                 .accessibilityHidden(true)
@@ -157,8 +163,8 @@ struct NotchComposer: View {
             if !placed { place() } else if shown == state { settle() }
         }
         .onChange(of: limits) { if placed { refit() } }
-        .onChange(of: fieldHeight) { _, height in
-            onTrayHeight(height)
+        .onChange(of: fieldHeight) {
+            onTrayHeight(fieldHeight)
             if placed, inComposer, !morphing { place() }
         }
         .task(id: card?.isOpen == true) {
@@ -172,7 +178,7 @@ struct NotchComposer: View {
         .onChange(of: card?.isPicking) { _, picking in
             if picking == false { focus() }
         }
-        .onChange(of: MentionTrigger.parse(chat.input)) { old, new in
+        .onChange(of: MentionTrigger.parse(mentionContext)) { old, new in
             if let old, let new, new.isSameToken(as: old) { return }
             mentionDismissed = false
         }
@@ -184,9 +190,9 @@ struct NotchComposer: View {
         .task(id: fileQuery) {
             guard let fileQuery else { files = []; return }
             guard (try? await Task.sleep(for: .milliseconds(150))) != nil else { return }
-            let paths = await FileSearch.find(fileQuery)
+            let hits = await FileSearch.findHits(fileQuery)
             guard !Task.isCancelled else { return }
-            files = paths.map { MentionItem(group: .files, title: URL(fileURLWithPath: $0).lastPathComponent, detail: $0) }
+            files = hits.map(MentionItem.init)
         }
         .task(id: mention.map { "\(accessChanges)|\($0.query)" }) {
             guard let query = mention?.query else { categories = []; return }
@@ -263,46 +269,41 @@ struct NotchComposer: View {
     }
 
     private var field: some View {
-        TextField("", text: $chat.input, prompt: Text("Ask Rick…").foregroundStyle(.secondary), axis: .vertical)
-            .textFieldStyle(.plain)
-            .font(.rickBody)
-            .foregroundStyle(.primary)
-            .lineLimit(1...3) // grows to 3 lines, then the text scrolls inside
-            .focused($inputFocused)
-            // Return sends; Shift+Return inserts a newline (the field grows).
-            // No .onSubmit, since it would also fire on Shift+Return and send.
-            .onKeyPress(.return) {
-                if NSEvent.modifierFlags.contains(.shift) || state != .composer { return .ignored }
-                if let mention, let row = activeRow,
-                   MentionMatcher.returnAccepts(query: mention.query, chosen: row.id == highlighted) {
-                    accept(row)
-                    return .handled
-                }
-                send()
-                return .handled
-            }
-            .onKeyPress(.tab) {
-                guard let row = activeRow else { return .ignored }
-                accept(row)
-                return .handled
-            }
-            .onKeyPress(.upArrow) { moveHighlight(-1) }
-            .onKeyPress(.downArrow) { moveHighlight(1) }
-            .onKeyPress(.escape) {
-                guard mention != nil else { return .ignored }
-                mentionDismissed = true
-                return .handled
-            }
-            .padding(.vertical, RickSpacing.sm)
-            .padding(.horizontal, RickSpacing.lg)
+        ComposerTextView(draft: $chat.draft, focused: $inputFocused, isEditable: inComposer && !covered, editor: editor,
+                         draftID: chat.draftID, canAttach: chat.phase == .idle, attachCharacters: chat.attachCharacters,
+                         onCaret: { if mentionContext != $0 { mentionContext = $0 } }, onNotice: { chat.errorText = $0 },
+                         onReturn: submit, onTab: acceptActive, onMove: moveHighlight, onEscape: dismissMention)
             .onGeometryChange(for: CGFloat.self) { $0.size.height } action: { fieldHeight = $0 }
             // Mounted in every state, so the draft survives; collapsed so a tall one does not keep the pill tall under Stop.
             .frame(height: inComposer ? nil : 0)
             .opacity(inComposer ? 1 : 0)
-            .disabled(!inComposer || covered)
             .allowsHitTesting(inComposer && !covered)
-            .accessibilityLabel("Message to Rick")
             .accessibilityHidden(!inComposer)
+    }
+
+    // The keys the editor hands up: Return sends (Shift+Return is a newline, which the editor handles), Tab, arrows and Esc work the `@` list.
+
+    private func submit() -> Bool {
+        if state != .composer { return false }
+        if let mention, let row = activeRow,
+           MentionMatcher.returnAccepts(query: mention.query, chosen: row.id == highlighted) {
+            accept(row)
+            return true
+        }
+        send()
+        return true
+    }
+
+    private func acceptActive() -> Bool {
+        guard let row = activeRow else { return false }
+        accept(row)
+        return true
+    }
+
+    private func dismissMention() -> Bool {
+        guard mention != nil else { return false }
+        mentionDismissed = true
+        return true
     }
 
     // MARK: - Buttons
@@ -312,9 +313,9 @@ struct NotchComposer: View {
         if card?.isMounted == true {
             Color.clear.frame(width: NotchMetrics.composerButton, height: NotchMetrics.composerButton)
                 .contentShape(Circle())
-                .onTapGesture { if card?.isOpen == false { card?.open() } }
+                .onTapGesture { if card?.isOpen == false { card?.open(characters: chat.attachCharacters) } }
         } else {
-            button(symbol: "plus", label: "Attach files", help: "Attach images or text files", side: 1) { card?.open() }
+            button(symbol: "plus", label: "Attach files", help: "Attach images, documents or text files", side: 1) { card?.open(characters: chat.attachCharacters) }
         }
     }
 
@@ -355,55 +356,57 @@ struct NotchComposer: View {
 
     private func send() {
         guard state == .composer else { return }
-        chat.send()
+        if chat.phase == .responding { chat.queueDraft() } else { chat.send() }
         focus()
     }
 
-    private func moveHighlight(_ step: Int) -> KeyPress.Result {
+    private func moveHighlight(_ step: Int) -> Bool {
         let rows = mentionRows
-        guard !rows.isEmpty else { return .ignored }
+        guard !rows.isEmpty else { return false }
         let index = rows.firstIndex { $0.id == highlighted } ?? 0
         highlighted = rows[min(max(index + step, 0), rows.count - 1)].id
-        return .handled
+        return true
     }
 
-    /// A file becomes an attachment chip when the attachment loader takes it; anything else, or a file too big for it, goes in as its path for the agent's tools.
-    /// An app or skill goes in as the text the model reads: `$name` is how a skill is picked in a message.
+    /// A file becomes an attachment chip when the attachment loader takes it; anything else, or a file too big for it, becomes a file chip that gives the agent's tools its path.
+    /// An app or skill becomes a chip whose text is what the model reads: `$name` is how a skill is picked in a message.
     private func accept(_ row: MentionRow) {
         guard let mention else { return }
         guard row.item.access == .ready else { resolveAccess(row.item); return }
         highlighted = nil
-        let head = mention.head
-        chat.input = head
+        let anchor = editor.removeToken("@" + mention.query)
         switch row.item.group {
         case .files:
             let path = row.item.detail
             let draft = chat.draftID
             Task {
-                let attachment = await Task.detached { AttachmentLoader.load(url: URL(fileURLWithPath: path)) }.value
+                let url = URL(fileURLWithPath: path)
+                let attachment = await AttachmentLoader.loadOffMain(url: url, characters: chat.attachCharacters)
                 guard chat.draftID == draft else { return }
-                if let attachment, chat.phase == .idle { chat.addAttachment(attachment); return }
-                insert(path, after: head)
+                if let attachment, chat.phase == .idle { insert([.attachment(attachment), .text(" ")], at: anchor); return }
+                if attachment == nil, let notice = AttachmentLoader.cloudNotice(for: url) { chat.errorText = notice }
+                insert([.mention(Mention(kind: .file, name: URL(fileURLWithPath: path).lastPathComponent, text: path)), .text(" ")], at: anchor)
             }
-        case .skills: chat.input += "$\(row.item.title) "
-        case .apps: chat.input += "Use the \(row.item.title) app "
+        case .skills: insert([.mention(Mention(kind: .skill, name: row.item.title, text: "$\(row.item.title)")), .text(" ")], at: anchor)
+        case .apps: insert([.mention(Mention(kind: .app, name: row.item.title, text: "Use the \(row.item.title) app")), .text(" ")], at: anchor)
         case .attachments, .people, .photos, .windows:
             let (item, draft, seams) = (row.item, chat.draftID, mentionSeams)
             let (vision, characters) = (chat.core.supportsImages, MentionCategories.characters(contextTokens: chat.core.contextSize))
             Task {
                 let payload = await MentionCategories.payload(for: item, seams: seams, vision: vision, characters: characters)
                 guard chat.draftID == draft else { return }
-                if chat.phase == .idle { payload.attachments.forEach(chat.addAttachment) }
-                if !payload.text.isEmpty { insert(payload.text, after: head) }
+                var chips: [ComposerSegment] = []
+                if chat.phase == .idle { chips = payload.attachments.flatMap { [.attachment($0), .text(" ")] } }
+                if !payload.text.isEmpty { chips += [.mention(Mention(kind: item.group.mentionKind, name: item.title, text: payload.text)), .text(" ")] }
+                insert(chips, at: anchor)
             }
         }
         focus()
     }
 
     /// Text typed while a mention loaded stays after it.
-    private func insert(_ text: String, after head: String) {
-        let at = chat.input.hasPrefix(head) ? chat.input.index(chat.input.startIndex, offsetBy: head.count) : chat.input.endIndex
-        chat.input.insert(contentsOf: text + " ", at: at)
+    private func insert(_ segments: [ComposerSegment], at anchor: Int?) {
+        editor.insert(segments, at: anchor)
     }
 
     /// A row that asks for a permission asks once, on the user's pick; one that says it was refused opens the Settings pane. The typed token stays.

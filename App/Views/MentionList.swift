@@ -65,22 +65,32 @@ private struct MentionRowView: View {
     @State private var fileIcon: NSImage?
 
     var body: some View {
-        HStack(spacing: RickSpacing.sm) {
-            icon.frame(width: 16, height: 16)
-            title
-                .lineLimit(row.item.access == .ready ? 1 : 2)
-                .truncationMode(.middle)
-                .layoutPriority(1)
-            Spacer(minLength: RickSpacing.sm)
-            if let detail {
-                Text(detail)
-                    .lineLimit(1)
-                    .truncationMode(row.item.group == .files ? .head : .tail)
+        VStack(alignment: .leading, spacing: 0) {
+            HStack(spacing: RickSpacing.sm) {
+                icon.frame(width: 16, height: 16)
+                title
+                    .lineLimit(row.item.access == .ready ? 1 : 2)
+                    .truncationMode(.middle)
+                    .layoutPriority(1)
+                Spacer(minLength: RickSpacing.sm)
+                if let detail {
+                    Text(detail)
+                        .lineLimit(1)
+                        .truncationMode(row.item.group == .files ? .head : .tail)
+                        .foregroundStyle(Color.rickTextTertiary)
+                }
+            }
+            .font(.rickRow)
+            .foregroundStyle(Color.rickTextPrimary)
+            if let snippet = row.item.snippet, !snippet.isEmpty {
+                Text(snippet)
+                    .font(.rickCaption)
                     .foregroundStyle(Color.rickTextTertiary)
+                    .lineLimit(1)
+                    .truncationMode(.tail)
+                    .padding(.leading, 16 + RickSpacing.sm)
             }
         }
-        .font(.rickRow)
-        .foregroundStyle(Color.rickTextPrimary)
         .padding(.horizontal, RickSpacing.sm)
         .padding(.vertical, RickSpacing.xs)
         .background(RoundedRectangle(cornerRadius: RickRadius.control, style: .continuous).fill(highlighted ? Color.rickSurfaceActive : .clear))

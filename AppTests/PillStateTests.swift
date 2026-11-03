@@ -409,6 +409,38 @@ final class PillStateTests: XCTestCase {
         XCTAssertFalse(PillApproval.isHeldKey(nil), "a click is not a held key")
     }
 
+    // MARK: - Background tasks
+
+    func testATasksQuestionWinsOverBrowsingAndTheRunningReplyButNotOverAnApprovalOrVoice() {
+        XCTAssertEqual(resolve { $0.question = true; $0.scrolledUp = true; $0.responding = true; $0.status = .thinking }, .question)
+        XCTAssertEqual(resolve { $0.question = true; $0.tab = .settings }, .question)
+        XCTAssertEqual(resolve { $0.question = true; $0.approval = true }, .approval)
+        XCTAssertEqual(resolve { $0.question = true; $0.voice = .listening }, .listening(stop: false))
+    }
+
+    func testAFinishedTaskShowsOnlyWhenNothingElseHoldsThePill() {
+        XCTAssertEqual(resolve { $0.taskDone = true }, .taskDone)
+        XCTAssertEqual(resolve { $0.taskDone = true; $0.failed = true }, .failure)
+        XCTAssertEqual(resolve { $0.taskDone = true; $0.responding = true }, .thinking)
+        XCTAssertEqual(resolve { $0.taskDone = true; $0.tab = .settings }, .hidden)
+        XCTAssertEqual(resolve { $0.taskDone = false }, .composer, "an open panel passes false, so it keeps the composer")
+    }
+
+    func testTheNewStatesFloatOnAClosedNotchAndOnlyTheQuestionIsACard() {
+        XCTAssertTrue(PillState.question.floatsWhenClosed && PillState.taskDone.floatsWhenClosed)
+        XCTAssertTrue(PillState.question.isCard && PillState.approval.isCard)
+        XCTAssertFalse(PillState.taskDone.isCard || PillState.composer.isCard)
+        XCTAssertNil(PillState.question.spoken(), "the card's own controls speak")
+        XCTAssertEqual(PillState.taskDone.spoken(detail: "Task done: Sort files"), "Task done: Sort files")
+        XCTAssertEqual(PillState.taskDone.spoken(), "Task done")
+    }
+
+    func testAQuestionIsSizedLikeAnApprovalCard() {
+        let ideal = CGSize(width: 120, height: 200)
+        XCTAssertEqual(PillFit.size(.question, ideal: ideal, fieldHeight: 30, maxWidth: 500, maxHeight: 400), PillFit.size(.approval, ideal: ideal, fieldHeight: 30, maxWidth: 500, maxHeight: 400))
+        XCTAssertEqual(PillFit.size(.question, ideal: ideal, fieldHeight: 30, maxWidth: 500, maxHeight: 150).height, 150)
+    }
+
     // MARK: - The clock
 
     func testTheClockLandsEverythingAtThreeHundredFortyMilliseconds() {

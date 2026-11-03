@@ -305,7 +305,7 @@ final class NotchScreenManager {
         vm.onStateChange = { [weak self, weak vm] in
             self?.updateMouseMonitors()
             self?.refreshNotchVisibility()
-            if vm?.state == .open { self?.core?.prewarmModel(); self?.core?.prewarmSession() }
+            if vm?.state == .open { self?.core?.prewarmSession() }
             else if let self, let vm { autoOpen.noteClosed(run: chat?.runID ?? 0, bySend: vm.closedBySend) }
         }
         return Panel(window: window, vm: vm)
@@ -468,7 +468,7 @@ final class NotchScreenManager {
     private func canAutoClose(_ panel: Panel, allowPressedButton: Bool = false) -> Bool {
         guard panel.vm.canAutoClose else { return false }
         guard NotchAutoOpen.mayCollapse(isAutoOpened: panel.vm.isAutoOpened, isResponding: chat?.phase == .responding,
-                                        approvalPending: core?.approvals.current != nil,
+                                        approvalPending: core?.approvals.current != nil || core?.backgroundTasks.activeQuestion != nil,
                                         pointerInside: closeZone(panel.vm).contains(NSEvent.mouseLocation),
                                         hasDraft: chat?.hasDraft == true) else { return false }
         // The pressed-button guard protects the HOVER path from closing mid-drag

@@ -58,6 +58,14 @@ struct PillContent: View {
             failure
         case .done:
             row { stateLabel("checkmark.circle.fill", tint: .rickSuccess) }
+        case .taskDone:
+            row { stateLabel("checkmark.circle.fill", tint: .rickSuccess) }
+        case .question:
+            if let question = chat.core.backgroundTasks.activeQuestion {
+                PillQuestion(question: question, tasks: chat.core.backgroundTasks, sizing: sizing)
+                    .frame(width: width)
+                    .id(question.id)
+            }
         case .approval:
             if let pending = chat.core.approvals.current {
                 PillApproval(pending: pending, approvals: chat.core.approvals, voice: chat.core.voiceApprovals, sizing: sizing)
@@ -77,6 +85,7 @@ struct PillContent: View {
         case .preparing: voice?.modelProgress.map { "Preparing speech model \(Int($0 * 100))%" }
         case .notice: voice?.notice ?? notice
         case .working: working.title
+        case .taskDone: chat.core.backgroundTasks.lastFinishedTitle.map { "Task done: " + $0 }
         default: nil as String?
         }
         return state.spoken(detail: detail) ?? ""
@@ -243,10 +252,10 @@ struct PillApproval: View {
         .padding(RickSpacing.md)
         .contentShape(Rectangle())
         .accessibilityElement(children: .contain)
-        .accessibilityLabel("\(isHigh ? "High risk approval" : "Approval") needed. \(toolName) \(request.action).\(total > 1 ? " 1 of \(total)." : "")")
+        .accessibilityLabel("\(isHigh ? "High risk approval" : "Approval") needed.\(request.taskLabel.map { " Task: \($0)." } ?? "") \(toolName) \(request.action).\(total > 1 ? " 1 of \(total)." : "")")
         .accessibilityAction(named: "Deny") { approvals.decide(.deny, for: pending.id) }
         .accessibilityAction(named: "Allow once") { if approvals.isArmed { approvals.decide(.allowOnce, for: pending.id) } }
-        .accessibilityAction(named: "Always allow") { if approvals.isArmed, request.canRemember { approvals.decide(.alwaysAllow, for: pending.id) } }
+        .accessibilityAction(named: "Always allow") { if approvals.isArmed { approvals.decide(.alwaysAllow, for: pending.id) } }
         .onAppear {
             guard !sizing else { return }
             approvals.cardAppeared(pending.id)
@@ -256,6 +265,10 @@ struct PillApproval: View {
 
     private var approvalText: some View {
         VStack(alignment: .leading, spacing: RickSpacing.sm) {
+            if let label = request.taskLabel {
+                Text("Task: " + label).font(.rickCaption).foregroundStyle(Color.rickTextSecondary).lineLimit(1)
+                    .frame(maxWidth: .infinity, alignment: .leading)
+            }
             header
             if !request.headline.isEmpty {
                 Text(request.headline).font(.rickBody).foregroundStyle(Color.rickTextPrimary)
@@ -313,10 +326,8 @@ struct PillApproval: View {
 
     private var allow: some View {
         HStack(spacing: RickSpacing.sm) {
-            if request.canRemember {
-                Button("Always allow") { approvals.decide(.alwaysAllow, for: pending.id) }
-                    .accessibilityHint("Allows now and skips asking for this action in future")
-            }
+            Button("Always allow") { approvals.decide(.alwaysAllow, for: pending.id) }
+                .accessibilityHint("Allows now and skips asking for this action in future")
             Button("Allow") { if !Self.isHeldKey(NSApp.currentEvent) { approvals.decide(.allowOnce, for: pending.id) } }
                 .keyboardShortcut(sizing || isHigh ? nil : KeyboardShortcut.defaultAction)
                 .buttonStyle(.borderedProminent)
@@ -325,6 +336,91 @@ struct PillApproval: View {
         }
         .disabled(!approvals.isArmed)
         .opacity(approvals.isArmed ? 1 : 0.5)
+    }
+}
+
+/// A background task's question in the pill: its text, the answers it offered, and a field for any other. The answer resumes the task.
+struct PillQuestion: View {
+    let question: BackgroundTasks.Question
+    let tasks: BackgroundTasks
+    /// The measuring copy shows everything unscrolled, so the pill knows the height it wants.
+    var sizing = false
+
+    @State private var reply = ""
+    @State private var bodyHeight: CGFloat = 0
+
+    private var typed: String { reply.trimmingCharacters(in: .whitespacesAndNewlines) }
+    private var answered: Bool { tasks.answering.contains(question.id) }
+
+    var body: some View {
+        VStack(alignment: .leading, spacing: RickSpacing.sm) {
+            if sizing {
+                questionText
+            } else {
+                ScrollView {
+                    questionText.onGeometryChange(for: CGFloat.self) { $0.size.height } action: { bodyHeight = $0 }
+                }
+                .frame(maxHeight: bodyHeight)
+                .scrollBounceBehavior(.basedOnSize)
+            }
+            if !question.options.isEmpty { options }
+            field
+        }
+        .disabled(answered)
+        .padding(RickSpacing.md)
+        .contentShape(Rectangle())
+        .accessibilityElement(children: .contain)
+        .accessibilityLabel("Question from the task \(question.title). \(question.text)")
+        .onAppear {
+            guard !sizing else { return }
+            AccessibilityNotification.Announcement("Question: \(question.text)").post()
+        }
+    }
+
+    private var questionText: some View {
+        VStack(alignment: .leading, spacing: RickSpacing.sm) {
+            HStack(spacing: RickSpacing.xs) {
+                Image(systemName: "questionmark.bubble.fill").foregroundStyle(Color.rickAccent)
+                Text("Task: " + question.title).font(.rickRow).lineLimit(1)
+            }
+            Text(question.text).font(.rickBody).foregroundStyle(Color.rickTextPrimary)
+                .frame(maxWidth: .infinity, alignment: .leading)
+        }
+    }
+
+    private var options: some View {
+        ViewThatFits(in: .horizontal) {
+            HStack(spacing: RickSpacing.xs) { choices }
+            VStack(alignment: .leading, spacing: RickSpacing.xs) { choices }
+        }
+        .controlSize(.small)
+    }
+
+    private var choices: some View {
+        ForEach(question.options, id: \.self) { option in
+            Button(option) { tasks.answer(question.id, text: option) }.buttonStyle(.bordered)
+        }
+    }
+
+    private var field: some View {
+        HStack(spacing: RickSpacing.sm) {
+            TextField("Your answer", text: $reply)
+                .textFieldStyle(.roundedBorder)
+                .onSubmit(send)
+            Button("Answer", action: send)
+                .buttonStyle(.borderedProminent)
+                .disabled(typed.isEmpty)
+            Button("Dismiss") { tasks.dismiss(question.id) }
+                .buttonStyle(.bordered)
+                .help("Keep the task waiting and answer later from its row")
+        }
+        .controlSize(.small)
+    }
+
+    private func send() {
+        guard !typed.isEmpty else { return }
+        tasks.answer(question.id, text: typed)
+        reply = ""
     }
 }
 
