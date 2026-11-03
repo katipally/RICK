@@ -63,23 +63,6 @@ final class SettingsPanesTests: XCTestCase {
         XCTAssertEqual(MemoryPaneModel.visible(facts, matching: "zebra").shown.count, 0)
     }
 
-    func testAppsAreFilteredByNameOrBundleAndCapped() {
-        var apps = (0..<5_000).map { InstalledApp(name: "App \($0)", bundleID: "com.example.app\($0)", path: "/Applications/App \($0).app") }
-        apps.append(InstalledApp(name: "Mail", bundleID: "com.apple.mail", path: "/System/Applications/Mail.app"))
-        let all = ConnectionsModel.visible(apps, matching: "")
-        XCTAssertEqual(all.shown.count, ConnectionsModel.appLimit)
-        XCTAssertEqual(all.hidden, 5_001 - ConnectionsModel.appLimit)
-        XCTAssertEqual(ConnectionsModel.visible(apps, matching: "apple.mail").shown.map(\.name), ["Mail"])
-        XCTAssertTrue(ConnectionsModel.visible([], matching: "x").shown.isEmpty)
-    }
-
-    func testUnknownIsNeverShownAsReady() {
-        XCTAssertEqual(ProbeFinding.State.unknown.label(in: .access), "Unknown")
-        XCTAssertEqual(ProbeFinding.State.unknown.label(in: .commands), "Unknown")
-        XCTAssertEqual(ProbeFinding.State.unknown.label(in: .apps), "Unknown")
-        XCTAssertTrue(ProbeSnapshot.findings(nil).allSatisfy { $0.state.label(in: $0.group) == "Unknown" })
-    }
-
     func testBrowserConsentDefaultsToTheFirstBrowserAndChangesPerBrowser() async throws {
         let root = folder()
         let home = RickHome(root: root)

@@ -30,9 +30,6 @@ enum LoginItem {
         UserDefaults.standard.set(Bundle.main.bundleURL.path, forKey: registeredPathKey)
     }
 
-    /// Registered and the job is alive or ran cleanly, as launchd reports it.
-    static var isRunning: Bool { service.status == .enabled && job().isHealthy }
-
     static func perform(_ action: LoginAction) async -> String {
         switch action {
         case .status: return await describe()

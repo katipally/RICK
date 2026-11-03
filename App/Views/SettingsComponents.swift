@@ -106,16 +106,15 @@ private struct SettingsLabel: View {
 struct SettingsRow<Trailing: View>: View {
     let title: String
     var footnote: String?
-    var footnoteColor = Color.rickTextTertiary
     let trailing: Trailing
 
-    init(_ title: String, footnote: String? = nil, footnoteColor: Color = .rickTextTertiary, @ViewBuilder trailing: () -> Trailing) {
-        self.title = title; self.footnote = footnote; self.footnoteColor = footnoteColor; self.trailing = trailing()
+    init(_ title: String, footnote: String? = nil, @ViewBuilder trailing: () -> Trailing) {
+        self.title = title; self.footnote = footnote; self.trailing = trailing()
     }
 
     var body: some View {
         HStack(spacing: RickSpacing.md) {
-            SettingsLabel(title: title, footnote: footnote, footnoteColor: footnoteColor).frame(maxWidth: .infinity, alignment: .leading)
+            SettingsLabel(title: title, footnote: footnote, footnoteColor: .rickTextTertiary).frame(maxWidth: .infinity, alignment: .leading)
             trailing.layoutPriority(1)
         }
     }
@@ -272,7 +271,6 @@ final class SettingsReport {
 
     func fail(_ text: String) { message = Message(text: text, tone: .error) }
     func fail(_ error: any Error) { fail(error.localizedDescription) }
-    func note(_ text: String) { message = Message(text: text, tone: .neutral) }
     func dismiss() { message = nil }
 }
 

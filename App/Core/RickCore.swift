@@ -308,7 +308,6 @@ final class RickCore {
 
     func setNaturalVoice(_ enabled: Bool) throws { try settingsFile.update { $0.naturalVoice = enabled } }
     func setAutoOpenOnAnswer(_ enabled: Bool) throws { try settingsFile.update { $0.autoOpenOnAnswer = enabled } }
-    func setScriptsMayAnswerApprovals(_ enabled: Bool) throws { try settingsFile.update { $0.scriptsMayAnswerApprovals = enabled } }
     func setApprovalMode(_ mode: ApprovalMode) throws { try settingsFile.update { $0.approvalMode = mode } }
     func forgetPermission(_ key: String) throws { try settingsFile.update { $0.alwaysAllow.removeAll { $0 == key } } }
     func forgetAllPermissions() throws { try settingsFile.update { $0.alwaysAllow = [] } }

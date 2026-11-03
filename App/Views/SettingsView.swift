@@ -72,16 +72,11 @@ private struct GeneralSettingsView: View {
     @Bindable var core: RickCore
     @Bindable var draft: SettingsDraft
     @AppStorage(TurnDetail.key) private var showDetails = false
-    @State private var driverStatus: String?
-    @State private var checkingDriver = false
     @Environment(\.settingsReport) private var report
 
     var body: some View {
         VStack(alignment: .leading, spacing: RickSpacing.lg) {
             SettingsSection {
-                SettingsToggle("Start Rick at login", isOn: Binding(get: { LoginItem.isRunning }, set: { value in
-                    report.perform { let said = await LoginItem.perform(value ? .enable : .disable); if value, !LoginItem.isRunning { throw ChatError.unavailable(said) } }
-                }))
                 SettingsToggle("Open the notch when Rick answers",
                                footnote: "A closed notch opens by itself, without taking the keyboard, when an answer starts, a reply fails or an approval needs you. It closes again after the reply if you leave it alone.",
                                isOn: Binding(get: { core.autoOpenOnAnswer }, set: { value in report.attempt { try core.setAutoOpenOnAnswer(value) } }))
@@ -125,33 +120,10 @@ private struct GeneralSettingsView: View {
             }
         }
         SettingsSection("Tools") {
-            SettingsToggle("Allow scripts to answer approvals",
-                           footnote: "Lets a program on this Mac allow Rick's approvals with rick approve, as the benchmark runner does. Risk: any program running as you could then allow a send, a delete or a shell command with no one watching. Keep it off unless you are running a benchmark.",
-                           isOn: Binding(get: { core.settingsFile.value.scriptsMayAnswerApprovals }, set: { value in report.attempt { try core.setScriptsMayAnswerApprovals(value) } }))
-            SettingsRow("Install command line tool", footnote: "The rick command talks to this app, so using it starts Rick if it is not running. Quitting Rick stops it; running tasks resume when Rick starts again.") {
-                Button("Install") {
-                    report.attempt {
-                        let link = try CommandLineTool.install()
-                        report.note("Linked \(link.path). Make sure \(link.deletingLastPathComponent().path) is on your PATH.")
-                    }
-                }
-            }
             SettingsRow("Open ~/.rick in Finder", footnote: "settings.json and mcp.json can be edited by hand; changes apply while Rick is running.") {
                 Button("Open") { NSWorkspace.shared.open(core.home.root) }
             }
         }
-        SettingsSection("Computer use") {
-            SettingsRow("Show this Rick in Finder", footnote: ComputerAppIdentity.current.permissionHelp) {
-                Button("Show") { NSWorkspace.shared.activateFileViewerSelecting([Bundle.main.bundleURL]) }
-            }
-            SettingsRow("Check background driver", footnote: driverStatus, footnoteColor: .rickTextSecondary) {
-                Button(checkingDriver ? "Checking…" : "Check") {
-                    checkingDriver = true
-                    Task { driverStatus = await ComputerDriverDiagnostics.check(); checkingDriver = false }
-                }.disabled(checkingDriver)
-            }
-        }
-        ConnectionsSettingsView(core: core)
         Text(Self.versionLine).settingsFootnote()
     }
 

@@ -36,9 +36,6 @@ public struct ComputerAppIdentity: Sendable {
         case nil: "Signing identity could not be inspected."
         }
     }
-    public var permissionHelp: String {
-        "Running copy: \(path)\n\(signingSummary) If Settings shows Rick enabled but this copy is unavailable, its saved entry may refer to another signature or copy. Use this copy when reviewing the grant, and restart Rick after a screen-recording change if macOS requests it."
-    }
 }
 
 /// Live status of the two privacy grants computer use depends on.
