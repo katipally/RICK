@@ -245,6 +245,37 @@ Gradium's larger 40M voices are licensed CC BY-NC 4.0 and are not used.
    limitations under the License.
 ```
 
+## Cua Driver (consulted reference)
+
+Rick's native computer driver (`Packages/RickKit/Sources/RChat/Computer`) was written against the behavior and reply shapes of Cua Driver (`libs/cua-driver/rust` in https://github.com/trycua/cua): the element token scheme, the accessibility tree rendering and its row diff, the walk budget, the window scoping rules, the state predicates of `verify_state` and the reply fields Rick already parses.
+The Swift is an independent implementation; no source is copied. "Cua" is a trademark of Cua AI, Inc. and is not used to name any part of Rick.
+
+Cua Driver is distributed under the MIT License:
+
+```
+MIT License
+
+Copyright (c) 2025 Cua AI, Inc.
+
+Permission is hereby granted, free of charge, to any person obtaining a copy
+of this software and associated documentation files (the "Software"), to deal
+in the Software without restriction, including without limitation the rights
+to use, copy, modify, merge, publish, distribute, sublicense, and/or sell
+copies of the Software, and to permit persons to whom the Software is
+furnished to do so, subject to the following conditions:
+
+The above copyright notice and this permission notice shall be included in all
+copies or substantial portions of the Software.
+
+THE SOFTWARE IS PROVIDED "AS IS", WITHOUT WARRANTY OF ANY KIND, EXPRESS OR
+IMPLIED, INCLUDING BUT NOT LIMITED TO THE WARRANTIES OF MERCHANTABILITY,
+FITNESS FOR A PARTICULAR PURPOSE AND NONINFRINGEMENT. IN NO EVENT SHALL THE
+AUTHORS OR COPYRIGHT HOLDERS BE LIABLE FOR ANY CLAIM, DAMAGES OR OTHER
+LIABILITY, WHETHER IN AN ACTION OF CONTRACT, TORT OR OTHERWISE, ARISING FROM,
+OUT OF OR IN CONNECTION WITH THE SOFTWARE OR THE USE OR OTHER DEALINGS IN THE
+SOFTWARE.
+```
+
 ## SwiftPieces (inspiration only)
 
 The layouts and interaction ideas of some generative card parts under `Shared/Cards` were inspired by the SwiftPieces component gallery (https://github.com/Saivion/SwiftPieces). No SwiftPieces source code is included in this repository; the parts are independent SwiftUI implementations. SwiftPieces is licensed under MIT + Commons Clause License Condition v1.0 and is not redistributed here.
