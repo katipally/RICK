@@ -46,7 +46,7 @@ public struct TurnJob: Sendable {
 
 extension TurnSource {
     /// The source of a task by where it came from: a background task, a routine, or anything a client started.
-    init(origin: String) { self = origin == TaskRecord.backgroundOrigin ? .task : origin == Routine.origin ? .routine : .cli }
+    public init(origin: String) { self = origin == TaskRecord.backgroundOrigin ? .task : origin == Routine.origin ? .routine : .cli }
 }
 
 /// What a turn shows a surface as it goes. Updates arrive in order, on the caller's actor.

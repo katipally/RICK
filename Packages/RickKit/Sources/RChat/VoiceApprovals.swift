@@ -6,7 +6,7 @@ import RCore
 /// `enqueue` is the other way in: it adds a line behind the ones already queued, and the output makes it while the line before is still playing, so a streamed reply has no gaps.
 /// Implementations are observable, so `isSpeaking` and `level` can drive a view.
 @MainActor
-public protocol SpeechOutput: AnyObject {
+public protocol SpeechOutput: AnyObject, Sendable {
     /// True when the text was said to its end. False when it was cut off or this Mac could not speak it.
     func speak(_ text: String) async -> Bool
     func enqueue(_ text: String)
