@@ -398,3 +398,20 @@ private struct RecordingLanguageModel: LanguageModel {
     #expect(Array(turns[1].prefix(turns[0].count - 2)) == Array(turns[0].dropLast(2)), "Everything before the new message is byte-identical, summary included")
     #expect(summaryAt == 1)
 }
+
+@Test func aMentionReachesTheModelAsTextInTheOrderTyped() throws {
+    let image = ImageSource(mediaType: "image/png", base64Data: "iVBORw0KGgoAAAANSUhEUgAAAAEAAAABCAQAAAC1HAwCAAAAC0lEQVR42mP8/x8AAwMCAO+aL1sAAAAASUVORK5CYII=", name: "shot.png")
+    let blocks: [ContentBlock] = [.text("compare"), .image(image), .text("with"), .mention(Mention(kind: .app, name: "Slack", text: "Use the Slack app")),
+                                  .mention(Mention(kind: .person, name: "Ann", text: "")), .text("now")]
+    let order = try LocalTranscript.segments(for: blocks).map { segment -> String in
+        switch segment {
+        case .text(let text): text.content
+        case .attachment: "[image]"
+        default: "?"
+        }
+    }
+    #expect(order == ["compare", "[image]", "with", "Use the Slack app", "now"])
+    let prepared = try LocalTranscript.prepare(ModelRequest(messages: [.init(role: .user, content: blocks)]))
+    guard case .prompt(let entry) = prepared.promptEntry else { Issue.record("Expected a prompt"); return }
+    #expect(entry.segments.count == 5)
+}

@@ -157,8 +157,11 @@ public actor LiveEventStore: EventStoring {
 }
 
 public actor LiveContacts: ContactSearching {
-    private let store = CNContactStore()
+    /// Created on first use: a store registers with the account daemons, which a Mac that never touches Contacts should not pay for.
+    private lazy var store = CNContactStore()
     public init() {}
+
+    public func requestAccess() async { _ = try? await store.requestAccess(for: .contacts) }
 
     public func search(_ query: String, limit: Int) async throws -> [ContactItem] {
         if CNContactStore.authorizationStatus(for: .contacts) == .notDetermined { _ = try await store.requestAccess(for: .contacts) }

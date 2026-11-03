@@ -2,7 +2,7 @@ import Foundation
 import REngine
 import ServiceManagement
 
-/// Start at login, as a launch agent that runs this same executable with `--engine`, so there is one app identity for permissions.
+/// Start at login, as a launch agent that runs this same executable, so there is one app identity for permissions.
 /// Registering is never taken as proof: the job is read back from launchd.
 enum LoginItem {
     static let label = "com.rick.app.engine"

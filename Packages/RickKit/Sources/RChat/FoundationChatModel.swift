@@ -43,6 +43,12 @@ public struct LocalBackend: Sendable {
     public var generationOptions: GenerationOptions
     /// Silence after which a round is cancelled and retried. A model on this Mac answers or fails fast; one over the network can think much longer.
     public var modelStall = Duration.seconds(90)
+    /// The least a short reply may be allowed: a model that thinks spends its reply budget on thinking first, so a verdict capped at 256 tokens would end mid-thought.
+    public var replyFloor = 0
+    /// The most a reply may be allowed, so a request never asks for more output than the window can hold beside its prompt.
+    public var replyCeiling = Int.max
+    /// False when the person turned thinking off, so the reply budget holds no room for it.
+    public var reasoningAllowed = true
 
     public init(model: any LanguageModel, contextSize: Int, unavailableReason: String? = nil,
                 generationOptions: GenerationOptions = GenerationOptions(),
@@ -51,10 +57,10 @@ public struct LocalBackend: Sendable {
         self.generationOptions = generationOptions
     }
     public var supportsImages: Bool { model.capabilities.contains(.vision) }
-    public var reasons: Bool { model.capabilities.contains(.reasoning) }
+    public var reasons: Bool { reasoningAllowed && model.capabilities.contains(.reasoning) }
     public func options(maximumResponseTokens: Int) -> GenerationOptions {
         var options = generationOptions
-        options.maximumResponseTokens = maximumResponseTokens
+        options.maximumResponseTokens = min(max(maximumResponseTokens, replyFloor), replyCeiling)
         return options
     }
 
@@ -75,7 +81,17 @@ private extension LocalBackend {
 
 public enum AppleSystemModel {
     public static let identifier = "apple.system.on-device"
+    private static let cached = OSAllocatedUnfairLock<(status: LocalModelStatus, at: ContinuousClock.Instant)?>(initialState: nil)
+    /// Each read of Apple's availability creates a model bundle and registers system observers, and a notch open or a turn asks many times. Two seconds still shows a change at once to a person.
     public static var status: LocalModelStatus {
+        cached.withLock { entry in
+            if let entry, entry.at.duration(to: .now) < .seconds(2) { return entry.status }
+            let status = read()
+            entry = (status, .now)
+            return status
+        }
+    }
+    private static func read() -> LocalModelStatus {
         switch SystemLanguageModel.default.availability {
         case .available: .available
         case .unavailable(let reason):
@@ -92,7 +108,7 @@ public enum AppleSystemModel {
     public static var contextSize: Int { SystemLanguageModel.default.contextSize }
 }
 
-/// Streams a chat turn from any FoundationModels `LanguageModel`: Apple's system model or an MLX one.
+/// Streams a chat turn from any FoundationModels `LanguageModel`: Apple's system model or a cloud one.
 public struct FoundationChatModel: ChatModel {
     private let backend: LocalBackend
     private let tools: [any Tool]
@@ -162,11 +178,11 @@ public struct FoundationChatModel: ChatModel {
     /// How long the session parked for the next turn is kept. Its idle clock starts when it is parked.
     public static func keepParkedSession(for idle: Duration) { SessionKeeper.shared.keepParked(for: idle) }
 
-    /// Lets the parked session go, which frees the conversation it holds, images included. A running turn is not affected.
-    public static func dropParkedSession() { SessionKeeper.shared.dropParked() }
-
     /// True while a turn is running on any model, when warming a session would only compete with it.
     public static var isRunning: Bool { SessionKeeper.shared.isRunning }
+
+    /// True while the system is short of memory, when it refuses the on-device model new work and a warm-up would only be refused too.
+    public static var isUnderMemoryPressure: Bool { SessionKeeper.shared.isUnderPressure }
 
     /// The model rewrites a digest of the folded conversation; a failure here leaves the digest itself as the summary.
     private static func summary(of digest: String, using model: some LanguageModel) async throws -> String {
@@ -352,16 +368,6 @@ struct LocalTranscript {
         }
     }
 
-    static func droppingOldestTurn(_ entries: [Transcript.Entry]) -> [Transcript.Entry] {
-        guard !entries.isEmpty else { return [] }
-        // Remove the earliest prompt and its answer together; retain a user-led suffix.
-        var index = 1
-        while index < entries.count {
-            if case .prompt = entries[index] { break }
-            index += 1
-        }
-        return Array(entries.dropFirst(index))
-    }
     /// Bound decoded pixels before allocating a full-resolution camera image.
     /// Stored attachments retain their original bytes; model input uses this preview.
     static let maximumImageDimension = 2048
@@ -405,6 +411,7 @@ struct LocalTranscript {
             case .text(let text): return text.isEmpty ? nil : .text(.init(content: text))
             case .image(let source): return .attachment(.init(content: .image(.init(try image(source)))))
             case .widget(let card): return .text(.init(content: card.fallback))
+            case .mention(let mention): return mention.text.isEmpty ? nil : .text(.init(content: mention.text))
             case .thinking, .tool, .failure: return nil
             }
         }

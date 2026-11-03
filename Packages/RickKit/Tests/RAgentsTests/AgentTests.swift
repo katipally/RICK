@@ -229,7 +229,7 @@ private let work = FileManager.default.temporaryDirectory
     defer { cli.remove() }
     let audit = MemoryAudit(), approver = makeApprover(Answering(.deny), audit: audit)
     for adapter in [ClaudeAdapter(home: RickHome(root: cli.dir), rick: URL(fileURLWithPath: "/usr/bin/true"), locate: { nil }) as any AgentAdapter, CodexAdapter(locate: { nil })] {
-        guard case .unavailable(let said) = await AgentRun(adapter: adapter, taskID: "t", approver: approver, audit: audit) { _ in }.run(prompt: "x", cwd: work).end else { Issue.record("expected unavailable"); return }
+        guard case .unavailable(let said) = await AgentRun(adapter: adapter, taskID: "t", approver: approver, audit: audit, emit: { _ in }).run(prompt: "x", cwd: work).end else { Issue.record("expected unavailable"); return }
         #expect(said.contains("not installed") && said.contains("login"))
         let probe = await adapter.probe()
         #expect(!probe.installed)

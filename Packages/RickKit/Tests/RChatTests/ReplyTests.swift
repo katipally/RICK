@@ -19,13 +19,15 @@ private struct TracingModel: ChatModel {
     }
 }
 
+/// Holds the stream open after "ab" until `release` is called, so the only way "ab" arrives first is the coalescer's own trailing delivery.
 private struct SlowTailModel: ChatModel {
+    let release: AsyncStream<Void>
     func stream(_ request: ModelRequest) -> AsyncThrowingStream<ModelStreamEvent, Error> {
         AsyncThrowingStream { continuation in
             Task {
                 continuation.yield(.textSnapshot("a"))
                 continuation.yield(.textSnapshot("ab"))
-                try? await Task.sleep(for: .milliseconds(1500))
+                for await _ in release { break }
                 continuation.yield(.stop(.endTurn))
                 continuation.finish()
             }
@@ -78,14 +80,13 @@ private struct HangingModel: ChatModel {
     #expect(reply.text == "ab")
 }
 
-@Test func trailingSnapshotArrivesWithoutWaitingForTheNextEvent() async {
-    let start = ContinuousClock.now
-    var arrival: Duration?
-    for await event in ChatEngine(model: SlowTailModel()).run(ModelRequest(messages: [.user("Hi")])) {
-        if case .textSnapshot("ab") = event { arrival = ContinuousClock.now - start }
+@Test(.timeLimit(.minutes(1))) func trailingSnapshotArrivesWithoutWaitingForTheNextEvent() async {
+    let (release, open) = AsyncStream.makeStream(of: Void.self)
+    var arrivedBeforeStop = false
+    for await event in ChatEngine(model: SlowTailModel(release: release)).run(ModelRequest(messages: [.user("Hi")])) {
+        if case .textSnapshot("ab") = event { arrivedBeforeStop = true; open.yield() }
     }
-    #expect(arrival != nil)
-    #expect(arrival.map { $0 < .milliseconds(1000) } == true)
+    #expect(arrivedBeforeStop)
 }
 
 @Test func toolStepsStayOrderedBetweenTheTextAroundThem() async {
@@ -187,8 +188,25 @@ private struct DenyingModel: ChatModel {
     #expect(Reply(blocks: blocks, end: .complete).text == "hello")
 }
 
+@Test func aPictureKeepsItsPlaceBetweenTextWhetherLiveOrRestored() throws {
+    let picture = ImageSource(mediaType: "image/png", file: String(repeating: "a", count: 64) + ".png", name: "A red fox")
+    let events: [RickEvent] = [.textSnapshot(text: "Here."), .image(source: picture), .textSnapshot(text: "Here. Enjoy.")]
+    var live = Reply()
+    for event in events { live.apply(event) }
+    guard case .text("Here.") = live.parts[0], case .image(let shown) = live.parts[1], case .text(" Enjoy.") = live.parts[2] else { Issue.record("order \(live.parts)"); return }
+    #expect(shown == picture)
+    let replayed = try events.map { try JSONDecoder().decode(RickEvent.self, from: JSONEncoder().encode($0)) }
+    var again = Reply()
+    for event in replayed { again.apply(event) }
+    #expect(again == live)
+    live.finish(.complete)
+    let stored = try JSONDecoder().decode([ContentBlock].self, from: JSONEncoder().encode(live.blocks))
+    #expect(stored == [.text("Here."), .image(picture), .text(" Enjoy.")])
+    #expect(Reply(blocks: stored, end: .complete).parts == live.parts)
+}
+
 @Test func aReplySaysWhereItRanInPlainWordsAndNothingWhenItIsNotKnown() {
-    let words = ["apple-local": "On device", "mlx-local": "On device", "apple-pcc": "Private Cloud", "anthropic": "Your key, Claude", "google": "Your key, Gemini"]
+    let words = ["apple-local": "On device", "apple-pcc": "Private Cloud", "anthropic": "Your key, Claude", "google": "Your key, Gemini", "openai": "Your key, OpenAI", "minimax": "Your key, MiniMax", "openrouter": "Your key, OpenRouter", "custom": "Your server"]
     for (provider, said) in words { #expect(Reply(blocks: [], end: .complete, provider: provider).ranOn == said) }
     #expect(Reply(blocks: [], end: .complete).ranOn == nil)
     #expect(Reply(blocks: [], end: .complete, provider: "something-new").ranOn == nil)
@@ -204,6 +222,6 @@ private struct DenyingModel: ChatModel {
 }
 
 @Test func theAnsweredEventSurvivesTheWire() throws {
-    let event = RickEvent.answered(model: "gemma", provider: "mlx-local")
+    let event = RickEvent.answered(model: "claude-fable-5-1", provider: "anthropic")
     #expect(try JSONDecoder().decode(RickEvent.self, from: JSONEncoder().encode(event)) == event)
 }

@@ -5,6 +5,7 @@ import RChat
 import RHome
 import RStore
 import RTools
+import os
 
 /// One turn ready to run: the model, what it is asked, and what to release afterwards.
 public struct PreparedTurn: Sendable {
@@ -13,8 +14,10 @@ public struct PreparedTurn: Sendable {
     public var cleanup: @Sendable () async -> Void
     /// Told of a task's turn once it ended on its own, with the steps it took, so the app can review it for a skill.
     public var reviewed: (@Sendable (SkillReview.Turn) async -> Void)?
-    public init(model: any ChatModel, request: ModelRequest, cleanup: @escaping @Sendable () async -> Void = {}, reviewed: (@Sendable (SkillReview.Turn) async -> Void)? = nil) {
-        self.model = model; self.request = request; self.cleanup = cleanup; self.reviewed = reviewed
+    /// Filled by `ask_user` during a background turn. A turn that ends with a question in it parks until the person answers.
+    public var question: QuestionBox?
+    public init(model: any ChatModel, request: ModelRequest, cleanup: @escaping @Sendable () async -> Void = {}, reviewed: (@Sendable (SkillReview.Turn) async -> Void)? = nil, question: QuestionBox? = nil) {
+        self.model = model; self.request = request; self.cleanup = cleanup; self.reviewed = reviewed; self.question = question
     }
 }
 
@@ -36,6 +39,18 @@ public struct TurnJob: Sendable {
     public let storedPrompt: Bool
 }
 
+/// A long job the chat handed off. `userWords` is the person's own latest message; `brief` is the chat model's text, so it widens nothing.
+public struct BackgroundJob: Sendable {
+    public var brief: String
+    public var userWords: String
+    public var history: [NeutralMessage]
+    /// The chat turn that handed it off, noted on the task.
+    public var startedBy: TaskID?
+    public init(brief: String, userWords: String, history: [NeutralMessage] = [], startedBy: TaskID? = nil) {
+        self.brief = brief; self.userWords = userWords; self.history = history; self.startedBy = startedBy
+    }
+}
+
 /// Everything the engine needs from the app around it. The app supplies live pieces and tests supply fakes; the optional ones default to a refusal.
 public struct EngineHost: Sendable {
     public var store: TaskStore
@@ -53,7 +68,6 @@ public struct EngineHost: Sendable {
     public var doctor: @Sendable () async -> [DoctorCheck] = { [] }
     public var login: @Sendable (LoginAction) async -> String = { _ in "Start at login is not available in this build." }
     public var stayAwake: @Sendable (StayAwakeAction) async throws -> Date? = { _ in throw EngineError(.unsupported, "Stay-awake is not available in this build.") }
-    public var pair: @Sendable (PairAction) async throws -> Payload = { _ in throw EngineError(.unsupported, "Phone pairing is not available in this build.") }
     public var agents = AgentCatalog()
     public var routines: RoutineStore?
     public var waits: WaitStore?
@@ -96,6 +110,7 @@ extension WaitStore {
                 record.status = .waiting; record.pendingTool = nil; record.progress = progress; record.report = String(text.prefix(4000)); record.updatedAt = .now
                 return [.turnEnded(status: .waiting, outcome: nil), .taskStatus(status: .waiting, reason: "wait")]
             }
+            NotificationCenter.default.announceScheduleChange()
             return true
         } catch {
             RickLog.error("Could not park task \(id) on its wait: \(error.localizedDescription)")
@@ -104,7 +119,7 @@ extension WaitStore {
     }
 }
 
-/// Runs tasks without a window: the headless runner behind the Notch, the CLI and later the phone. It owns no state beyond the live runs;
+/// Runs tasks without a window: the headless runner behind the Notch and the CLI. It owns no state beyond the live runs;
 /// tasks, events and approvals live in the store and the approver, so any surface sees the same thing.
 public actor Engine: EngineBackend {
     /// Starts the message of a failure that came from the model being unreachable. Clients read the task's `modelUnavailable` outcome, not this text.
@@ -116,6 +131,13 @@ public actor Engine: EngineBackend {
     private var runs: [TaskID: Task<Void, Never>] = [:]
     private var steers: [TaskID: SteerQueue] = [:]
     private var agentRuns: [TaskID: AgentRun] = [:]
+    /// Background tasks with a live run. Readable without waiting on the engine, so the app can tell which approvals a Stop in the chat must leave alone.
+    public nonisolated let liveBackground = OSAllocatedUnfairLock(initialState: Set<TaskID>())
+    private var startingBackground = 0
+    public static let maxBackground = 3
+    private static let backgroundFull = EngineError(.usage, "\(maxBackground) background tasks are already running. Wait for one to finish or stop one.")
+    /// Background tasks that came due while every slot was taken: queued after a restart, or ended wait. The next slot to free starts the first.
+    private var deferred: [(id: TaskID, note: String?)] = []
     private var shuttingDown = false
     private var scheduler: Scheduler?
     private var schedulerRun: Task<Void, Never>?
@@ -126,7 +148,7 @@ public actor Engine: EngineBackend {
     public func startScheduler() {
         guard schedulerRun == nil else { return }
         let scheduler = makeScheduler()
-        schedulerRun = Task { await scheduler.run() }
+        schedulerRun = Task(priority: .utility) { await scheduler.run() }
     }
 
     /// The scheduler without its loop, so a test can tick it at times it chooses.
@@ -138,7 +160,10 @@ public actor Engine: EngineBackend {
     }
 
     /// Checks routines and waits now, without waiting for the next tick. The app calls it after wake or a clock or zone change.
-    public func tick() async { await scheduler?.tick() }
+    public func tick() async {
+        await scheduler?.tick()
+        await scheduler?.nudge()
+    }
 
     public func info() async -> EngineInfo {
         EngineInfo(pid: ProcessInfo.processInfo.processIdentifier, version: host.version, startedAt: startedAt, running: runs.count, peers: host.peers)
@@ -165,10 +190,21 @@ public actor Engine: EngineBackend {
         await host.agents.ledger?.reapStale()
         do {
             for record in try await host.store.queued() where record.parentID == nil && record.origin != TaskRecord.chatOrigin && record.origin != "subagent" && runs[record.id] == nil {
-                do { _ = try await restart(record.id, surface: record.origin, unattended: false) }
-                catch { RickLog.error("Could not rerun queued task \(record.id): \(error.localizedDescription)") }
+                await restartOrDefer(record.id, surface: record.origin)
             }
         } catch { RickLog.error("Could not read queued tasks: \(error.localizedDescription)") }
+    }
+
+    private var backgroundIsFull: Bool { liveBackground.withLock { $0.count } + startingBackground >= Self.maxBackground }
+
+    /// Starts a task beside the chat and returns at once. The brief is the task's goal, so a restart carries it on its own.
+    public func startBackground(_ job: BackgroundJob) async throws -> TaskRecord {
+        guard !backgroundIsFull else { throw Self.backgroundFull }
+        startingBackground += 1
+        defer { startingBackground -= 1 }
+        guard let recorder = await TurnRecorder.begin(goal: job.brief, origin: TaskRecord.backgroundOrigin, store: host.store) else { throw EngineError(.unavailable, "Rick could not create the task. Check free disk space.") }
+        if let chat = job.startedBy { await recorder.record(.notice(text: "Started from chat \(chat)")) }
+        return try await launch(recorder, prompt: job.brief, userWords: job.userWords, history: job.history, unattended: false)
     }
 
     public func perform(_ op: Op) async throws -> Payload { try await perform(op, via: .app) }
@@ -179,7 +215,7 @@ public actor Engine: EngineBackend {
             let text = goal.trimmingCharacters(in: .whitespacesAndNewlines)
             guard !text.isEmpty, text.count <= 6000 else { throw EngineError(.usage, "Give a task of 1 to 6,000 characters.") }
             let model = try options.model.map { text -> ModelArgument in
-                guard let argument = ModelArgument(text) else { throw EngineError(.usage, "--model takes auto, local, pcc, anthropic[:ID] or google[:ID].") }
+                guard let argument = ModelArgument(text) else { throw EngineError(.usage, ModelArgument.usage) }
                 return argument
             }
             if let agent = options.agent { return try await launchAgent(agent, goal: text, options: options, surface: Self.surface(options.surface, via: channel)) }
@@ -191,16 +227,17 @@ public actor Engine: EngineBackend {
             return .task(try await restart(id, surface: Self.surface(surface, via: channel), unattended: false))
         case .stop(let id):
             if let run = runs[id] { run.cancel(); return .none }
-            guard let record = try await host.store.task(id), record.status == .waiting else { throw EngineError(.notFound, "Task \(id) is not running.") }
+            guard let record = try await host.store.task(id), Self.parked(record) else { throw EngineError(.notFound, "Task \(id) is not running.") }
             _ = try await host.waits?.cancelAll(of: id, reason: "The task was stopped.", now: host.now())
             _ = try await host.store.update(id) { record in
-                guard record.status == .waiting else { return [] }
+                guard Self.parked(record) else { return [] }
                 record.status = .cancelled; record.outcome = .cancelled; record.updatedAt = .now
                 return [.turnEnded(status: .cancelled, outcome: .cancelled), .taskStatus(status: .cancelled, reason: TaskOutcome.cancelled.rawValue)]
             }
             return .none
         case .steer(let id, let text):
-            guard let queue = steers[id] else { throw runs[id] == nil ? EngineError(.notFound, "Task \(id) is not running.") : EngineError(.unsupported, "Task \(id) is not Rick's own model turn, so there is nothing to add to.") }
+            guard let queue = steers[id] else { return try await answerQuestion(id, text) }
+            if SpokenStop.matches(text) { runs[id]?.cancel(); return .none }
             guard queue.push(text) != nil else { throw EngineError(.usage, "Give a message of up to \(SteerQueue.maxCharacters.formatted()) characters. The task may already hold as many as it takes at once.") }
             return .none
         case .subscribe:
@@ -287,8 +324,6 @@ public actor Engine: EngineBackend {
             return .text(await host.login(action))
         case .stayAwake(let action):
             return .awake(since: try await host.stayAwake(action))
-        case .pair(let action):
-            return try await host.pair(action)
         case .routines:
             return .routines(try await routineStore().list())
         case .routineAdd(let draft):
@@ -362,7 +397,7 @@ public actor Engine: EngineBackend {
     }
 
     /// Keeps `kind:name` shaped, short and printable, since it lands in the task's origin and in the audit trail.
-    /// A command-line client may only name itself `cli` or `mcp:`; anything else would let a script pass as the notch, a phone or a routine.
+    /// A command-line client may only name itself `cli` or `mcp:`; anything else would let a script pass as the notch or a routine.
     private static func surface(_ text: String, via channel: Channel) -> String {
         let clean = surface(text)
         guard case .socket(let pid) = channel, clean != "cli", !clean.hasPrefix("cli:"), !clean.hasPrefix("mcp:") else { return clean }
@@ -372,6 +407,25 @@ public actor Engine: EngineBackend {
     private static func surface(_ text: String) -> String {
         let clean = String(text.unicodeScalars.filter { $0.isASCII && !$0.properties.isWhitespace && $0.value >= 0x20 }.prefix(64).map(Character.init))
         return clean.isEmpty ? "cli" : clean
+    }
+
+    /// Waiting on a wait, or on the person's answer to a background task's question.
+    private static func parked(_ record: TaskRecord) -> Bool { record.status == .waiting || record.status == .needsInput && record.origin == TaskRecord.backgroundOrigin }
+
+    /// A steer to a task with no live turn. A background task that asked a question takes it as the answer and continues; anything else is not running.
+    private func answerQuestion(_ id: TaskID, _ text: String) async throws -> Payload {
+        guard runs[id] == nil else { throw EngineError(.unsupported, "Task \(id) is not Rick's own model turn, so there is nothing to add to.") }
+        guard let record = try await host.store.task(id), record.status == .needsInput, record.origin == TaskRecord.backgroundOrigin else { throw EngineError(.notFound, "Task \(id) is not running.") }
+        let answer = text.trimmingCharacters(in: .whitespacesAndNewlines)
+        guard !answer.isEmpty, answer.count <= SteerQueue.maxCharacters else { throw EngineError(.usage, "Give an answer of up to \(SteerQueue.maxCharacters.formatted()) characters.") }
+        let asked = BackgroundSummary(record).question ?? ""
+        _ = try await restart(id, surface: record.origin, unattended: false, afterWait: "[You asked: \(Self.quoted(asked)). The user answered: \(Self.quoted(answer))]")
+        return .none
+    }
+
+    /// A value placed inside a frame the model reads as the person's words, so neither the question nor the answer can close the quote and write the rest of the frame.
+    static func quoted(_ text: String) -> String {
+        "\"" + text.replacingOccurrences(of: "\\", with: "\\\\").replacingOccurrences(of: "\"", with: "\\\"").replacingOccurrences(of: "\r", with: "\\n").replacingOccurrences(of: "\n", with: "\\n") + "\""
     }
 
     private func routineStore() throws -> RoutineStore {
@@ -389,6 +443,12 @@ public actor Engine: EngineBackend {
         guard let record = try await host.store.task(id) else { throw EngineError(.notFound, "No task \(id).") }
         guard record.parentID == nil, record.origin != "subagent" else { throw EngineError(.unsupported, "A sub-agent task runs only inside its parent.") }
         guard runs[id] == nil, !record.status.isWorking, record.status != .completed else { throw EngineError(.usage, "Task \(id) is already \(record.status == .completed ? "completed" : "running").") }
+        let background = record.origin == TaskRecord.backgroundOrigin
+        if background {
+            guard !backgroundIsFull else { throw Self.backgroundFull }
+            startingBackground += 1
+        }
+        defer { if background { startingBackground -= 1 } }
         if afterWait == nil, record.status == .waiting, try await host.waits?.pending(of: id).isEmpty == false {
             throw EngineError(.usage, "Task \(id) is waiting and continues by itself. Cancel the wait with: rick waits cancel ID")
         }
@@ -400,7 +460,7 @@ public actor Engine: EngineBackend {
         if routine { prompt = Self.routineNotice + "\n\n" + prompt }
         let resumed: TaskRecord
         do { resumed = try await journal.start(goal: "", resuming: id) } catch { throw EngineError(.usage, error.localizedDescription) }
-        return try await launch(TurnRecorder.attach(to: id, store: host.store), prompt: prompt, userWords: routine ? "" : record.goal, history: [], unattended: unattended || routine, record: resumed, storedPrompt: routine)
+        return try await launch(TurnRecorder.attach(to: id, store: host.store), prompt: prompt, userWords: routine || record.origin == TaskRecord.backgroundOrigin ? "" : record.goal, history: [], unattended: unattended || routine, record: resumed, storedPrompt: routine)
     }
 
     /// The task's own goal, then what already ran, so the model verifies instead of repeating an action that happened.
@@ -429,13 +489,14 @@ public actor Engine: EngineBackend {
         if unattended { await host.approver.setUnattended(id, true) }
         let steer = SteerQueue()
         steers[id] = steer
-        runs[id] = Task { [self] in
+        if record.origin == TaskRecord.backgroundOrigin { liveBackground.withLock { _ = $0.insert(id) } }
+        runs[id] = SubAgentContext.detached { Task { [self] in
             let job = TurnJob(taskID: id, prompt: prompt, userWords: userWords, history: history, budget: budget, model: model, stop: { Task { await self.cancel(id) } }, steer: steer, storedPrompt: storedPrompt)
             await execute(job, recorder: recorder)
             denier?.cancel()
             await host.approver.setUnattended(id, false)
             finished(id)
-        }
+        } }
         return record
     }
 
@@ -527,12 +588,29 @@ public actor Engine: EngineBackend {
     /// Continues a task parked by `wait_until` once its wait has ended. A task that is no longer waiting, because it was stopped, is left alone.
     private func resumeAfterWait(_ id: TaskID, _ note: String) async {
         guard !shuttingDown, let record = try? await host.store.task(id), record.status == .waiting else { return }
-        do { _ = try await restart(id, surface: record.origin, unattended: false, afterWait: note) }
-        catch { RickLog.error("Could not continue task \(id) after its wait: \(error.localizedDescription)") }
+        await restartOrDefer(id, surface: record.origin, afterWait: note)
+    }
+
+    /// A background task that finds every slot taken waits in `deferred` instead of failing; anything else that cannot restart is logged.
+    private func restartOrDefer(_ id: TaskID, surface: String, afterWait: String? = nil) async {
+        do { _ = try await restart(id, surface: surface, unattended: false, afterWait: afterWait) }
+        catch let error as EngineError where error == Self.backgroundFull { deferred.append((id, afterWait)) }
+        catch { RickLog.error("Could not continue task \(id): \(error.localizedDescription)") }
+    }
+
+    private func startDeferred() async {
+        while !shuttingDown, !backgroundIsFull, !deferred.isEmpty {
+            let next = deferred.removeFirst()
+            guard runs[next.id] == nil, let record = try? await host.store.task(next.id), record.status == (next.note == nil ? .queued : .waiting) else { continue }
+            await restartOrDefer(next.id, surface: record.origin, afterWait: next.note)
+        }
     }
 
     private func cancel(_ id: TaskID) { runs[id]?.cancel() }
-    private func finished(_ id: TaskID) { runs[id] = nil; steers[id] = nil }
+    private func finished(_ id: TaskID) {
+        runs[id] = nil; steers[id] = nil; liveBackground.withLock { _ = $0.remove(id) }
+        if !deferred.isEmpty { Task { await startDeferred() } }
+    }
 
     /// An unattended task never waits on a person: whatever it asks that is not already allowed is denied.
     private func denyApprovals(of id: TaskID, since: UInt64) -> Task<Void, Never> {
@@ -553,7 +631,7 @@ public actor Engine: EngineBackend {
             chat = running
             for await event in running.run(ready.request) {
                 switch event {
-                case .textSnapshot, .thinkingSnapshot, .toolStarted, .toolFinished, .steered, .childStarted, .childEnded, .turnStats, .notice, .answered, .widget, .widgetUpdate: reply.apply(event); await recorder.record(event)
+                case .textSnapshot, .thinkingSnapshot, .toolStarted, .toolFinished, .steered, .childStarted, .childEnded, .turnStats, .notice, .answered, .widget, .widgetUpdate, .image: reply.apply(event); await recorder.record(event)
                 case .failed(let message): failure = message
                 case .cutOff: cutOff = true
                 default: break
@@ -569,6 +647,7 @@ public actor Engine: EngineBackend {
         let late = job.steer.drain()
         if !late.isEmpty { await recorder.record(.notice(text: "Not applied, because the task ended first: " + SteerQueue.joined(late))) }
         let stopped = Task.isCancelled
+        if !stopped, failure == nil, let asked = prepared?.question?.question, await park(job.taskID, asking: asked, recorder: recorder, text: chat?.latestText ?? "") { return }
         if !stopped, failure == nil, let waits = host.waits, await waits.park(job.taskID, recorder: recorder, text: chat?.latestText ?? "", store: host.store) { return }
         _ = try? await host.waits?.cancelAll(of: job.taskID, reason: "The task ended.", now: host.now())
         if stopped, let chat { for event in [RickEvent.textSnapshot(text: chat.latestText), .thinkingSnapshot(text: chat.latestThinking)] { await recorder.record(event) } }
@@ -578,6 +657,25 @@ public actor Engine: EngineBackend {
         // Routines have no words of the person's to learn from.
         if end == .complete, !job.userWords.isEmpty {
             await prepared?.reviewed?(SkillReview.Turn(request: job.userWords, steps: reply.parts.compactMap { if case .tool(let step) = $0 { step } else { nil } }, reply: chat?.latestText ?? ""))
+        }
+    }
+
+    /// A background turn that asked a question is not finished: the task shows as needing input and continues when the person answers.
+    private func park(_ id: TaskID, asking question: QuestionBox.Question, recorder: TurnRecorder, text: String) async -> Bool {
+        let progress = BackgroundSummary.askedMarker + question.text
+        await recorder.record(.textSnapshot(text: text))
+        await recorder.record(.notice(text: progress))
+        do {
+            let parked = try await host.store.update(id) { record in
+                guard record.status == .running else { return [] }
+                record.status = .needsInput; record.pendingTool = nil; record.progress = progress; record.report = String(text.prefix(4000)); record.updatedAt = .now
+                return [.question(id: "q_" + UUID().uuidString.lowercased().prefix(6), text: question.text, options: question.options),
+                        .turnEnded(status: .needsInput, outcome: nil), .taskStatus(status: .needsInput, reason: "question")]
+            }
+            return parked?.status == .needsInput
+        } catch {
+            RickLog.error("Could not park task \(id) on its question: \(error.localizedDescription)")
+            return false
         }
     }
 

@@ -64,7 +64,7 @@ public actor TurnRecorder {
         case .toolStarted(let name, _, _, _):
             await write([event]) { $0.pendingTool = name; $0.progress = "Running \(name). If Rick restarts, check what is already done before repeating it." }
             return
-        case .steered, .childStarted, .childEnded, .turnStats, .notice, .answered, .widget, .widgetUpdate: await write([event]); return
+        case .steered, .childStarted, .childEnded, .turnStats, .notice, .answered, .widget, .widgetUpdate, .image: await write([event]); return
         case .toolFinished(let name, _, _, _, _):
             let progress = "\(name) finished."
             await write([event, .checkpoint(progress: progress)]) { $0.pendingTool = nil; $0.progress = progress }

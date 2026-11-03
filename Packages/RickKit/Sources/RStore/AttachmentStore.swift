@@ -19,7 +19,7 @@ public struct AttachmentStore: Sendable {
             try FileManager.default.createDirectory(at: directory, withIntermediateDirectories: true)
             try data.write(to: url, options: .atomic)
         }
-        return ImageSource(mediaType: source.mediaType, file: name)
+        return ImageSource(mediaType: source.mediaType, file: name, name: source.name)
     }
 
     /// Nil for inline images and for names that are not ones this store wrote.

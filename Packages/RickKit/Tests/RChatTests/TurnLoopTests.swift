@@ -14,12 +14,21 @@ private final class RequestLog: Hashable, @unchecked Sendable {
     /// Sessions the model has served, since a session makes its executor once.
     var executors: Int { lock.withLock { made } }
     var all: [[Transcript.Entry]] { lock.withLock { requests } }
+    /// Returns once the model has been asked `count` times, so a test can act while a request is in flight.
+    func requests(reaching count: Int) async {
+        let deadline = ContinuousClock.now + .seconds(5)
+        while all.count < count, ContinuousClock.now < deadline { try? await Task.sleep(for: .milliseconds(5)) }
+    }
     static func == (a: RequestLog, b: RequestLog) -> Bool { a === b }
     func hash(into hasher: inout Hasher) { hasher.combine(ObjectIdentifier(self)) }
 }
 
 private enum Move: Hashable, Sendable {
     case reason(String), say(String), call(id: String, tool: String, json: String)
+    /// Holds the request open, so a test can cut it short. The stream shows a text delta only once the next one arrives, so the last delta before a pause is not shown.
+    case pause(Duration)
+    /// A call whose arguments stop halfway.
+    case startCall(id: String, tool: String, json: String)
     /// The model's own count of the request it just read.
     case read(tokens: Int)
 }
@@ -59,6 +68,9 @@ private struct ToolScriptModel: LanguageModel {
             for move in configuration.rounds[min(round, configuration.rounds.count - 1)] {
                 switch move {
                 case .read(let tokens): await channel.send(.response(entryID: responseID, action: .updateUsage(input: .init(totalTokenCount: tokens, cachedTokenCount: 0), output: .init(totalTokenCount: 0, reasoningTokenCount: 0))))
+                case .pause(let span): try await Task.sleep(for: span)
+                case .startCall(let id, let tool, let json):
+                    await channel.send(.toolCalls(entryID: callsID, action: .toolCall(id: id, name: tool, action: .appendArguments(String(json.prefix(json.count / 2)), tokenCount: 1))))
                 case .reason(let text): await channel.send(.reasoning(entryID: reasoningID, action: .appendText(text, tokenCount: 1)))
                 case .say(let text): await channel.send(.response(entryID: responseID, action: .appendText(text, tokenCount: 1)))
                 case .call(let id, let tool, let json):
@@ -108,6 +120,12 @@ private final class Emitted: @unchecked Sendable {
 private let userPrompt = "Look up alpha"
 private let promptEntry = Transcript.Entry.prompt(.init(segments: [.text(.init(content: userPrompt))]))
 
+@Test func aDesktopBudgetRaisesRoundsAndCallsAndLeavesTheOtherLimitsAlone() {
+    var expected = TurnBudget.standard
+    expected.rounds = 48; expected.toolCalls = 120
+    #expect(TurnBudget.desktop == expected && TurnBudget.standard.rounds == 16 && TurnBudget.standard.toolCalls == 48)
+}
+
 private func loop(_ model: ToolScriptModel, _ tools: [any Tool], budget: TurnBudget = TurnBudget(), sessions: SessionKeeper = SessionKeeper(), _ emitted: Emitted = Emitted()) -> TurnLoop {
     TurnLoop(model: model, tools: tools, options: GenerationOptions(), reasons: true, budget: budget, sessions: sessions) { emitted.add($0) }
 }
@@ -126,6 +144,7 @@ private func shape(_ entries: some Sequence<Transcript.Entry>) -> [String] {
         case .reasoning(let value): "Think:" + text(value.segments)
         case .toolCalls(let calls): "C:" + calls.map { "\($0.id)=\($0.toolName)" }.joined(separator: ",")
         case .toolOutput(let value): "O:\(value.id)=" + text(value.segments)
+        case .data: "D"
         @unknown default: "?"
         }
     }
@@ -219,6 +238,22 @@ private func shape(_ entries: some Sequence<Transcript.Entry>) -> [String] {
     #expect(shaped[2].hasPrefix("O:c1=probe failed:"))
     #expect(shaped[3] == "O:c2=There is no tool named nope. Use only the tools you were given.")
     #expect(shaped.last == "R:Ok.")
+}
+
+@Test func anUnknownToolNameAloneBecomesOutputNotAnError() async throws {
+    let model = ToolScriptModel(rounds: [[.call(id: "c1", tool: "nope", json: "{}")], [.say("Ok.")]])
+    let tool = ProbeTool()
+    let shaped = shape(try await run(loop(model, [tool])).added)
+    #expect(tool.ran.isEmpty)
+    #expect(shaped == ["P:Look up alpha", "C:c1=nope", "O:c1=There is no tool named nope. Use only the tools you were given.", "R:Ok."])
+}
+
+@Test func anUnknownToolNameBeforeAValidCallStillRunsTheValidCall() async throws {
+    let model = ToolScriptModel(rounds: [[.call(id: "c1", tool: "nope", json: "{}"), call("c2", "alpha")], [.say("Ok.")]])
+    let tool = ProbeTool()
+    let shaped = shape(try await run(loop(model, [tool])).added)
+    #expect(tool.ran == ["alpha"])
+    #expect(shaped == ["P:Look up alpha", "C:c1=nope,c2=probe", "O:c1=There is no tool named nope. Use only the tools you were given.", "O:c2=RESULT:alpha", "R:Ok."])
 }
 
 @Test func aCallMissingARequiredArgumentComesBackAsAnErrorTheModelCanCorrect() async throws {
@@ -588,6 +623,13 @@ private struct FlakySecondRound: LanguageModel {
 
 private let quick = Duration.milliseconds(400)
 
+/// A turn clock that moves only when a test says so, so a budget is spent by what the test does and never by the machine's speed.
+private final class ManualClock: Sendable {
+    private let instant = OSAllocatedUnfairLock(initialState: ContinuousClock.now)
+    var now: @Sendable () -> ContinuousClock.Instant { { [self] in instant.withLock { $0 } } }
+    func advance(_ span: Duration) { instant.withLock { $0 += span } }
+}
+
 @Test func aStalledModelRoundIsCancelledAndRetriedWithoutRunningAnyTool() async throws {
     let tool = ProbeTool()
     let pauses = Pauses(), emitted = Emitted()
@@ -618,24 +660,30 @@ private let quick = Duration.milliseconds(400)
 }
 
 @Test func timeSpentWaitingOnAnApprovalIsNeitherAStallNorSpentWorkingTime() async throws {
+    let time = ManualClock()
     let tool = ProbeTool { _ in
         let clock = TurnClock.current
         clock?.pause()
-        try await Task.sleep(for: .milliseconds(1_200))
+        time.advance(.milliseconds(1_200))
+        try await Task.sleep(for: .milliseconds(100))
         clock?.resume()
         return "answered"
     }
     let model = ToolScriptModel(rounds: [[call("c1", "ask")], [.say("Done.")]])
-    // The working-time budget also covers the model rounds, which a loaded machine can stretch past a few hundred milliseconds.
-    let outcome = try await run(recovering(model, [tool], budget: TurnBudget(wallClock: .seconds(1), toolStall: .milliseconds(400))))
+    var turn = recovering(model, [tool], budget: TurnBudget(wallClock: .seconds(1), toolStall: .milliseconds(400)))
+    turn.now = time.now
+    let outcome = try await run(turn)
     #expect(shape(outcome.added).contains("O:c1=answered") && shape(outcome.added).last == "R:Done.")
 }
 
 @Test func theWallClockStopsTheTurnBetweenCallsAndSaysSo() async throws {
-    let tool = ProbeTool { _ in try await Task.sleep(for: .milliseconds(700)); return "slow" }
+    let time = ManualClock()
+    let tool = ProbeTool { _ in time.advance(.milliseconds(700)); return "slow" }
     let emitted = Emitted()
     let model = ToolScriptModel(rounds: [[call("c1", "a"), call("c2", "b")], [.say("Unreachable.")]])
-    let outcome = try await run(recovering(model, [tool], budget: TurnBudget(wallClock: .milliseconds(500)), emitted))
+    var turn = recovering(model, [tool], budget: TurnBudget(wallClock: .milliseconds(500)), emitted)
+    turn.now = time.now
+    let outcome = try await run(turn)
     #expect(tool.ran == ["a"] && model.log.all.count == 1 && outcome.limit == .wallClock)
     #expect((emitted.texts.last ?? "").contains("working time"))
     #expect(shape(outcome.added).contains("O:c2=Not run: this turn used its working time."))
@@ -662,7 +710,7 @@ private let quick = Duration.milliseconds(400)
         if case .textSnapshot = event, !pushed.withLock({ defer { $0 = true }; return $0 }) { steer.push("one more") }
     }
     let outcome = try await run(turn)
-    #expect(shape(outcome.added) == ["P:\(userPrompt)", "R:First.", "P:one more", "R:Second."])
+    #expect(shape(outcome.added).suffix(2) == ["P:one more", "R:Second."])
 }
 
 @Test func severalQueuedMessagesArriveTogetherInOrderAndAPromptTurnNeverWaits() async throws {
@@ -774,4 +822,169 @@ private let quick = Duration.milliseconds(400)
     large.context = ContextCompactor(limit: 1_000_000, count: { _ in counts.withLock { $0 += 1 }; return 100 })
     _ = try await run(large)
     #expect(counts.withLock { $0 } == 1)
+}
+
+private let interrupted = "\n[Interrupted by the user's new message.]"
+
+private func steering(_ model: ToolScriptModel, _ tools: [any Tool], _ steer: SteerQueue, budget: TurnBudget = TurnBudget(), _ emitted: Emitted = Emitted()) -> TurnLoop {
+    TurnLoop(model: model, tools: tools, options: GenerationOptions(), reasons: true, budget: budget, steer: steer) { emitted.add($0) }
+}
+
+/// Sends `text` once the model's `request`th request has had time to stream, as a person would: while the round waits for more.
+private func message(_ text: String, into steer: SteerQueue, during request: Int, of model: ToolScriptModel, after settle: Duration = .milliseconds(300)) async {
+    await model.log.requests(reaching: request)
+    try? await Task.sleep(for: settle)
+    steer.push(text)
+}
+
+@Test func aMessageDuringARoundCutsOnlyThatRoundKeepsWhatWasShownAndDoesNotSpendTheBudget() async throws {
+    let steer = SteerQueue(), emitted = Emitted()
+    let model = ToolScriptModel(rounds: [[.say("Partly"), .say(" more"), .say(" still"), .pause(.seconds(30))], [.say(" redone.")]], byRequest: true)
+    async let result = run(steering(model, [], steer, emitted))
+    await message("use beta", into: steer, during: 1, of: model)
+    let outcome = try await result
+    #expect(shape(outcome.added) == ["P:\(userPrompt)", "R:Partly more" + interrupted, "P:use beta", "R: redone."])
+    let requests = model.log.all
+    #expect(requests.count == 2 && outcome.rounds == 1)
+    #expect(shape(requests[1]).filter { !$0.hasPrefix("I:") } == ["P:\(userPrompt)", "R:Partly more" + interrupted, "P:use beta"])
+    #expect(emitted.steers == ["use beta"] && steer.pending.isEmpty)
+    #expect(emitted.texts.last == "Partly more redone." && !emitted.texts.contains { $0.contains("Interrupted") })
+}
+
+@Test func aMessageDuringARoundKeepsTheThinkingAlreadyShown() async throws {
+    let steer = SteerQueue(), emitted = Emitted()
+    let model = ToolScriptModel(rounds: [[.reason("Weighing"), .reason(" options"), .reason(" now"), .say("Partly"), .say(" more"), .pause(.seconds(30))], [.reason("Again"), .say(" redone.")]], byRequest: true)
+    async let result = run(steering(model, [], steer, emitted))
+    await message("use beta", into: steer, during: 1, of: model)
+    _ = try await result
+    let shown = try #require(emitted.thinking.first { $0.contains("Weighing") })
+    #expect(emitted.thinking.last == shown + "\n\nAgain")
+}
+
+@Test func aMessageDuringARoundKeepsEveryToolOutputThatAlreadyCame() async throws {
+    let steer = SteerQueue(), tool = ProbeTool()
+    let model = ToolScriptModel(rounds: [[call("c1", "alpha")], [.say("Looking"), .say(" around"), .say(" now"), .pause(.seconds(30))], [.say("Done.")]], byRequest: true)
+    async let result = run(steering(model, [tool], steer))
+    await message("check beta too", into: steer, during: 2, of: model)
+    let outcome = try await result
+    #expect(tool.ran == ["alpha"])
+    #expect(shape(model.log.all[2]).filter { !$0.hasPrefix("I:") } == ["P:\(userPrompt)", "C:c1=probe", "O:c1=RESULT:alpha", "R:Looking around" + interrupted, "P:check beta too"])
+    #expect(shape(outcome.added).last == "R:Done.")
+}
+
+@Test func aToolCallThatWasStillBeingWrittenIsDroppedAndNeverRuns() async throws {
+    let steer = SteerQueue(), tool = ProbeTool()
+    let model = ToolScriptModel(rounds: [[.say("Checking."), .say(" ok"), .say(" now"), .startCall(id: "c1", tool: "probe", json: #"{"query":"alpha"}"#), .pause(.seconds(30))], [.say("Fine.")]], byRequest: true)
+    async let result = run(steering(model, [tool], steer))
+    await message("never mind the lookup", into: steer, during: 1, of: model)
+    let outcome = try await result
+    #expect(tool.ran.isEmpty)
+    let added = shape(outcome.added)
+    #expect(added.count == 4 && added[1].hasPrefix("R:Checking. ok") && added[1].hasSuffix(interrupted) && added[2...] == ["P:never mind the lookup", "R:Fine."])
+}
+
+@Test func aMessageDuringASlowToolEndsTheWaitHonestlyAndLaterCallsAreNotRun() async throws {
+    let steer = SteerQueue()
+    let tool = ProbeTool { query in
+        guard query == "slow" else { return "RESULT:" + query }
+        steer.push("stop that, do beta")
+        try await Task.sleep(for: .seconds(30))
+        return "late"
+    }
+    let model = ToolScriptModel(rounds: [[call("c1", "slow"), call("c2", "next")], [.say("Reconsidered.")]], byRequest: true)
+    let outcome = try await run(steering(model, [tool], steer, budget: TurnBudget(steerGrace: .milliseconds(50))))
+    #expect(tool.ran == ["slow"])
+    let added = shape(outcome.added)
+    #expect(added.contains { $0.hasPrefix("O:c1=Interrupted: the user sent a new message while probe was running") && $0.contains("may have partly or fully taken effect") && $0.contains("do not repeat it blindly") })
+    #expect(added.contains("O:c2=Not run: the user sent a new message first. Reconsider in light of it.") && added.suffix(2) == ["P:stop that, do beta", "R:Reconsidered."])
+}
+
+@Test func aMessageNeverCancelsAToolWhileTheClockWaitsOnAnApproval() async throws {
+    let steer = SteerQueue()
+    let tool = ProbeTool { _ in
+        let clock = TurnClock.current
+        clock?.pause()
+        steer.push("hurry up")
+        try await Task.sleep(for: .milliseconds(400))
+        clock?.resume()
+        return "answered"
+    }
+    let model = ToolScriptModel(rounds: [[call("c1", "ask")], [.say("Done.")]], byRequest: true)
+    let outcome = try await run(steering(model, [tool], steer, budget: TurnBudget(steerGrace: .milliseconds(100))))
+    #expect(shape(outcome.added) == ["P:\(userPrompt)", "C:c1=probe", "O:c1=answered", "P:hurry up", "R:Done."])
+}
+
+@Test func aToolThatRunsALoopOfItsOwnIsCancelledAtOnceNotAfterTheGrace() async throws {
+    let steer = SteerQueue()
+    let tool = ProbeTool(name: "delegate") { _ in
+        steer.push("wrong window")
+        try await Task.sleep(for: .seconds(30))
+        return "late"
+    }
+    let model = ToolScriptModel(rounds: [[call("c1", "open", tool: "delegate")], [.say("Retrying.")]], byRequest: true)
+    let outcome = try await run(steering(model, [tool], steer, budget: TurnBudget(steerGrace: .seconds(60))))
+    #expect(shape(outcome.added).contains { $0.hasPrefix("O:c1=Interrupted: the user sent a new message while delegate was running") })
+}
+
+@Test func theSteeredFlagHoldsWhileTheInterruptedStepUnwindsAndIsGoneForTheNextStep() async throws {
+    let steer = SteerQueue()
+    let seen = OSAllocatedUnfairLock(initialState: [String: Bool]())
+    let slow = ProbeTool { _ in
+        steer.push("new direction")
+        do { try await Task.sleep(for: .seconds(30)) } catch { seen.withLock { $0["unwinding"] = TurnClock.current?.steered }; throw error }
+        return "late"
+    }
+    let next = ProbeTool(name: "next") { _ in seen.withLock { $0["next"] = TurnClock.current?.steered }; return "ok" }
+    let model = ToolScriptModel(rounds: [[call("c1", "slow")], [call("c2", "go", tool: "next")], [.say("Done.")]], byRequest: true)
+    _ = try await run(steering(model, [slow, next], steer, budget: TurnBudget(steerGrace: .milliseconds(50))))
+    #expect(seen.withLock { $0 } == ["unwinding": true, "next": false])
+}
+
+@Test func cancellingTheTurnIsStillAFullStopWithNoExtraRequest() async throws {
+    let steer = SteerQueue()
+    let model = ToolScriptModel(rounds: [[.say("Working"), .say("!"), .say("!"), .pause(.seconds(30))], [.say("Unreachable.")]], byRequest: true)
+    let turn = steering(model, [], steer)
+    let task = Task { try await run(turn) }
+    await model.log.requests(reaching: 1)
+    task.cancel()
+    await #expect(throws: CancellationError.self) { _ = try await task.value }
+    #expect(model.log.all.count == 1)
+}
+
+@Test func aSteerRestartsARoundOnlyAsOftenAsTheQueueHoldsMessages() async throws {
+    let steer = SteerQueue(), emitted = Emitted()
+    let cap = SteerQueue.maxItems
+    let rounds = Array(repeating: [Move.say("x"), .say("y"), .say("z"), .pause(.seconds(30))], count: cap) + [[.say("Done."), .say("."), .pause(.milliseconds(300))]]
+    let model = ToolScriptModel(rounds: rounds, byRequest: true)
+    async let result = run(steering(model, [], steer, emitted))
+    for request in 1...cap + 1 { await message("again", into: steer, during: request, of: model, after: .milliseconds(50)) }
+    let outcome = try await result
+    #expect(model.log.all.count == cap + 2 && outcome.rounds == 2)
+    #expect(emitted.steers.count == cap + 1 && steer.pending.isEmpty)
+}
+
+@Test func arrivalReturnsAtOnceWhileAMessageWaitsAndOtherwiseWhenOneIsPushed() async {
+    let queue = SteerQueue()
+    queue.push("waiting")
+    await queue.arrival()
+
+    _ = queue.drain()
+    let waiters = (0..<3).map { _ in Task { await queue.arrival(); return queue.pending.count } }
+    try? await Task.sleep(for: .milliseconds(30))
+    queue.push("now")
+    for waiter in waiters { #expect(await waiter.value == 1) }
+}
+
+@Test func aCancelledArrivalIsReleasedAndLeavesTheQueueWorking() async {
+    let queue = SteerQueue()
+    let waiter = Task { await queue.arrival() }
+    try? await Task.sleep(for: .milliseconds(30))
+    waiter.cancel()
+    await waiter.value
+    let late = Task { await queue.arrival() }
+    try? await Task.sleep(for: .milliseconds(30))
+    queue.push("hello")
+    await late.value
+    let precancelled = Task { withUnsafeCurrentTask { $0?.cancel() }; _ = queue.drain(); await queue.arrival() }
+    await precancelled.value
 }

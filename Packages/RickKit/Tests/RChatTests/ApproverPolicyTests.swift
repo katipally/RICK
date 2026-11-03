@@ -24,10 +24,11 @@ private struct BrokenAudit: AuditLogging {
     func append(_ entry: AuditEntry) async throws -> Int64 { throw ChatError.unavailable("disk full") }
 }
 
-@MainActor private func settings(alwaysAllow: [String] = []) throws -> ConfigFile<RickSettings> {
+@MainActor private func settings(alwaysAllow: [String] = [], mode: ApprovalMode = .askOnce) throws -> ConfigFile<RickSettings> {
     let url = FileManager.default.temporaryDirectory.appendingPathComponent("rick-approver-\(UUID().uuidString).json")
     let file = ConfigFile(url: url, fallback: RickSettings(), decode: RickSettings.decode, encode: { try $0.encoded() })
     if !alwaysAllow.isEmpty { try file.update { $0.alwaysAllow = alwaysAllow } }
+    if mode != .askOnce { try file.update { $0.approvalMode = mode } }
     return file
 }
 
@@ -47,11 +48,11 @@ struct ApproverPolicyTests {
         let run = Task { try await approver.authorize(request(.externalEffect, tool: "mail", action: "send")) }
         await waitForPending(approver)
         let id = try #require(approver.pending.first?.id)
-        #expect(approver.answer(id, .allowOnce, by: .phone("ab12")) == .accepted)
+        #expect(approver.answer(id, .allowOnce, by: .cli) == .accepted)
         #expect(approver.answer(id, .deny, by: .notch) == .staleApproval)
         _ = try await run.value
         let rows = try await audit.recent()
-        #expect(rows.first?.entry.decidedBy == "phone:ab12" && rows.first?.entry.decision == .allowed)
+        #expect(rows.first?.entry.decidedBy == "cli" && rows.first?.entry.decision == .allowed)
         #expect(approver.pending.isEmpty)
     }
 
@@ -83,18 +84,120 @@ struct ApproverPolicyTests {
         #expect(presenter.asked.map(\.risk) == [.reversibleWrite, .externalEffect, .destructive, .system])
     }
 
-    @Test func onlyAReversibleWriteIsRememberedAndOldKeysDoNotWidenAccess() async throws {
+    @Test func everyRiskIsRememberedUnderItsOwnKeyAndOldKeysDoNotWidenAccess() async throws {
         let file = try settings(alwaysAllow: ["mail.send", "files.trash", "shell.run", "computer.act"])
         let presenter = AnsweringPresenter(.alwaysAllow)
         let approver = Approver(settings: file, presenter: presenter)
-        for (risk, tool, action) in [(Risk.externalEffect, "mail", "send"), (.destructive, "files", "trash"), (.system, "shell", "run"), (.destructive, "computer", "act")] {
-            try await approver.authorize(request(risk, tool: tool, action: action))
-        }
-        #expect(presenter.asked.count == 4)
-        try await approver.authorize(request(.reversibleWrite, tool: "browse", action: "click"))
-        try await approver.authorize(request(.reversibleWrite, tool: "browse", action: "click"))
+        let calls = [(Risk.externalEffect, "mail", "send"), (.destructive, "files", "trash"), (.system, "shell", "run"), (.destructive, "computer", "act"), (.reversibleWrite, "browse", "click")]
+        for (risk, tool, action) in calls { try await approver.authorize(request(risk, tool: tool, action: action)) }
+        #expect(presenter.asked.count == 5, "an old unqualified key answers nothing above a reversible write")
+        for (risk, tool, action) in calls { try await approver.authorize(request(risk, tool: tool, action: action)) }
         #expect(presenter.asked.count == 5)
-        #expect(file.value.alwaysAllow.contains("browse.click") && file.value.alwaysAllow.count == 5)
+        #expect(Set(file.value.alwaysAllow).isSuperset(of: ["mail.send#externalEffect", "files.trash#destructive", "shell.run#system", "computer.act#destructive", "browse.click"]))
+        try await approver.authorize(request(.system, tool: "browse", action: "click"))
+        #expect(presenter.asked.count == 6, "a remembered harmless click does not cover a risky one")
+    }
+
+    @Test func autoModeAllowsEveryRiskWithoutAPromptAndLogsItAsAuto() async throws {
+        let audit = AuditStore(database: try .inMemory())
+        let presenter = AnsweringPresenter(.deny)
+        let approver = Approver(settings: try settings(mode: .auto), presenter: presenter, audit: audit)
+        for risk in [Risk.reversibleWrite, .externalEffect, .destructive, .system] { try await approver.authorize(request(risk, tool: "t", action: risk.rawValue)) }
+        #expect(presenter.asked.isEmpty && approver.pending.isEmpty)
+        let rows = try await audit.recent().map(\.entry)
+        #expect(rows.count == 4 && rows.allSatisfy { $0.decision == .allowed && $0.decidedBy == "auto" })
+    }
+
+    @Test func autoModeAllowsAnUnattendedTask() async throws {
+        let presenter = AnsweringPresenter(.deny)
+        let approver = Approver(settings: try settings(mode: .auto), presenter: presenter)
+        approver.setUnattended("routine-1", true)
+        try await approver.authorize(request(.externalEffect, tool: "mail", action: "send", taskID: "routine-1"))
+        #expect(presenter.asked.isEmpty)
+    }
+
+    @Test func autoModeStillRefusesAHardlineCommand() async throws {
+        let audit = AuditStore(database: try .inMemory())
+        let presenter = AnsweringPresenter(.allowOnce)
+        let approver = Approver(settings: try settings(mode: .auto), presenter: presenter, audit: audit)
+        await #expect(throws: ChatError.self) { try await approver.authorize(request(.system, tool: "shell", action: "run", summary: "Run in /tmp:\nsudo rm -rf /")) }
+        #expect(presenter.asked.isEmpty)
+        #expect(try await audit.recent().first?.entry.decision == .refused)
+    }
+
+    @Test func askOnceRemembersSystemAndDestructiveRequestsPerScope() async throws {
+        let file = try settings()
+        let presenter = AnsweringPresenter(.alwaysAllow)
+        let approver = Approver(settings: file, presenter: presenter)
+        func ask(_ risk: Risk, _ scope: String) async throws { try await approver.authorize(ApprovalRequest(tool: "computer", action: "x", summary: "Do it", risk: risk, scope: scope)) }
+        try await ask(.system, "com.t.a"); try await ask(.system, "com.t.a")
+        try await ask(.destructive, "com.t.a"); try await ask(.destructive, "com.t.a")
+        #expect(presenter.asked.count == 2)
+        try await ask(.system, "com.t.b")
+        #expect(presenter.asked.count == 3)
+        #expect(file.value.alwaysAllow == ["computer.x#system@com.t.a", "computer.x#destructive@com.t.a", "computer.x#system@com.t.b"])
+    }
+
+    @Test func aRememberedAnswerDoesNotCoverARunWithNobodyThere() async throws {
+        let presenter = AnsweringPresenter(.allowOnce)
+        let approver = Approver(settings: try settings(alwaysAllow: ["shell.run#system"]), presenter: presenter)
+        approver.setUnattended("routine-1", true)
+        await #expect(throws: ChatError.self) { try await approver.authorize(request(.system, tool: "shell", action: "run", taskID: "routine-1")) }
+        try await approver.authorize(request(.system, tool: "shell", action: "run", taskID: "chat-1"))
+        #expect(presenter.asked.isEmpty)
+    }
+
+    @Test func aRememberedAppSurvivesANewAppConsentAndAnotherAppStillAsks() async throws {
+        let file = try settings()
+        let presenter = AnsweringPresenter(.alwaysAllow)
+        let approver = Approver(settings: file, presenter: presenter)
+        func consent() -> AppConsent {
+            AppConsent(approveApp: approver.approval(tool: "computer", action: "app", risk: .system), approveAction: approver.approval(tool: "computer", action: "act", risk: .destructive))
+        }
+        try await consent().authorizeApp(bundleID: "com.t.alpha", appName: "Alpha", action: "click")
+        try await consent().authorizeApp(bundleID: "com.t.alpha", appName: "Alpha", action: "click")
+        try await consent().authorize(bundleID: "com.t.alpha", appName: "Alpha", action: "click Delete", destructiveTarget: "Delete")
+        try await consent().authorize(bundleID: "com.t.alpha", appName: "Alpha", action: "click Delete", destructiveTarget: "Delete")
+        try await consent().authorizeApp(bundleID: "com.t.beta", appName: "Beta", action: "click")
+        #expect(presenter.asked.map(\.key) == ["computer.app#system@com.t.alpha", "computer.act#destructive@com.t.alpha", "computer.app#system@com.t.beta"])
+    }
+
+    @Test func mcpIsRememberedPerServer() async throws {
+        let file = try settings()
+        let presenter = AnsweringPresenter(.alwaysAllow)
+        let approve = Approver(settings: file, presenter: presenter).approval(tool: "mcp", action: "call", risk: .system)
+        for server in ["files", "files", "github"] { #expect(await ApprovalScope.$current.withValue(server, operation: { await approve("Call it") })) }
+        #expect(presenter.asked.map(\.key) == ["mcp.call#system@files", "mcp.call#system@github"])
+    }
+
+    @Test func aSpokenAlwaysAllowIsStillOnlyAllowOnce() async throws {
+        let file = try settings()
+        let approver = Approver(settings: file, presenter: HoldingPresenter())
+        let run = Task { try await approver.authorize(request(.system, tool: "shell", action: "run")) }
+        await waitForPending(approver)
+        approver.answer(try #require(approver.pending.first?.id), .alwaysAllow, by: .voice)
+        _ = try await run.value
+        #expect(file.value.alwaysAllow.isEmpty)
+    }
+
+    @Test func aCommandLineAlwaysAllowIsRemembered() async throws {
+        let file = try settings()
+        let approver = Approver(settings: file, presenter: HoldingPresenter())
+        let run = Task { try await approver.authorize(request(.externalEffect, tool: "mail", action: "send")) }
+        await waitForPending(approver)
+        approver.answer(try #require(approver.pending.first?.id), .alwaysAllow, by: .cli)
+        _ = try await run.value
+        #expect(file.value.alwaysAllow == ["mail.send#externalEffect"])
+    }
+
+    @Test func aSavedKeyIsListedInWords() {
+        let app = RememberedPermission(key: "computer.app#system@com.apple.Notes")
+        #expect(app.title == "Computer app" && app.scope == "com.apple.Notes" && app.risk == .system)
+        let mcp = RememberedPermission(key: "mcp.call#system@my.server@x")
+        #expect(mcp.title == "MCP call" && mcp.scope == "my.server@x")
+        let plain = RememberedPermission(key: "calendar.create")
+        #expect(plain.title == "Calendar create" && plain.scope == nil && plain.risk == nil)
+        #expect(RememberedPermission(key: "odd").action.isEmpty && RememberedPermission(key: "").title.isEmpty)
     }
 
     @Test func hardlineCommandsAreRefusedBeforeAnyPromptAndLogged() async throws {
@@ -151,6 +254,16 @@ struct ApproverPolicyTests {
         #expect(presenter.asked.isEmpty, "the standing rule answers once the task is no longer unattended")
     }
 
+    @Test func aSubAgentRequestKeepsTheTaskItCameFromAsParent() async throws {
+        let presenter = AnsweringPresenter(.allowOnce)
+        let approver = Approver(settings: try settings(), presenter: presenter, audit: AuditStore(database: try .inMemory()))
+        _ = try await SubAgentContext.$taskID.withValue("child-1") { try await approver.authorize(request(.system, tool: "computer", action: "act", taskID: "task-1")) }
+        let asked = try #require(presenter.asked.first)
+        #expect(asked.taskID == "child-1" && asked.parentTaskID == "task-1")
+        _ = try await approver.authorize(request(.system, tool: "computer", action: "act", taskID: "task-1"))
+        #expect(presenter.asked.last?.parentTaskID == nil && presenter.asked.last?.taskLabel == nil)
+    }
+
     @Test func anAnswerThatArrivesTheMomentTheRequestIsAnnouncedStillLandsAndDoesNotLeaveTheCardWaiting() async throws {
         let tasks = TaskStore(database: try .inMemory())
         let approver = Approver(settings: try settings(), presenter: HoldingPresenter(), tasks: tasks, timeout: .seconds(3))
@@ -159,7 +272,7 @@ struct ApproverPolicyTests {
             let watcher = Task {
                 guard let stream = try? await tasks.subscribe(record.id, since: 0) else { return }
                 for await envelope in stream.events {
-                    if case .approvalRequested(let id, _, _, _, _, _) = envelope.event { await approver.answer(id, .deny, by: .policy); return }
+                    if case .approvalRequested(let id, _, _, _, _, _) = envelope.event { approver.answer(id, .deny, by: .policy); return }
                 }
             }
             let began = ContinuousClock.now
@@ -240,6 +353,20 @@ struct ApproverPolicyTests {
 
     @Test func everyRiskClassIsOutwardExceptRead() {
         #expect(Risk.allCases.filter(\.isOutward) == [.reversibleWrite, .externalEffect, .destructive, .system])
-        #expect(Risk.allCases.filter(\.canRemember) == [.reversibleWrite])
+    }
+
+    @Test func aBackgroundTasksRequestNamesTheTaskAndOthersDoNot() async throws {
+        let store = TaskStore(database: try .inMemory())
+        _ = try await store.create(TaskRecord(id: "bg1", origin: TaskRecord.backgroundOrigin, goal: String(repeating: "Sort the invoices. ", count: 10)), events: [])
+        _ = try await store.create(TaskRecord(id: "chat1", origin: TaskRecord.chatOrigin, goal: "hello"), events: [])
+        let presenter = HoldingPresenter()
+        let approver = Approver(settings: try settings(), presenter: presenter, tasks: store, timeout: .seconds(60))
+        let background = Task { try await approver.authorize(ApprovalRequest(tool: "mail", action: "send", summary: "Send it", risk: .externalEffect, taskID: "bg1", caller: "task")) }
+        let chat = Task { try await approver.authorize(ApprovalRequest(tool: "mail", action: "send", summary: "Send it", risk: .externalEffect, taskID: "chat1", caller: "chat")) }
+        for _ in 0..<500 where presenter.asked.count < 2 { try? await Task.sleep(for: .milliseconds(5)) }
+        let byTask = Dictionary(uniqueKeysWithValues: presenter.asked.map { ($0.taskID ?? "", $0.taskLabel) })
+        #expect(byTask["bg1"] == String(String(repeating: "Sort the invoices. ", count: 10).prefix(60)))
+        #expect(byTask["chat1"] == .some(nil))
+        background.cancel(); chat.cancel()
     }
 }

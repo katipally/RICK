@@ -278,12 +278,22 @@ struct WebSearchRobustnessTests {
     }
 
     @Test func malformedMarkupIsParsedInLinearTime() throws {
-        let unterminated = String(repeating: "<a ", count: 130_000)
-        let unclosed = String(repeating: #"<a class="result__a" href="https://example.com/x">t "#, count: 8_000) + "</a>"
-        for hostile in [unterminated, unclosed] {
-            let start = ContinuousClock.now
-            _ = try? DuckDuckGo.parse(hostile)
-            #expect(ContinuousClock.now - start < .seconds(2))
+        func seconds(_ html: String) -> Double {
+            // This thread's own CPU time, so other work on a busy machine does not stretch it; the fastest of a few runs drops cache noise.
+            (0..<3).map { _ in
+                let start = clock_gettime_nsec_np(CLOCK_THREAD_CPUTIME_ID)
+                _ = try? DuckDuckGo.parse(html)
+                return Double(clock_gettime_nsec_np(CLOCK_THREAD_CPUTIME_ID) - start) / 1e9
+            }.min()!
+        }
+        let shapes: [(Int) -> String] = [
+            { String(repeating: "<a ", count: $0 * 32_500) },
+            { String(repeating: #"<a class="result__a" href="https://example.com/x">t "#, count: $0 * 2_000) + "</a>" },
+        ]
+        for hostile in shapes {
+            let (small, large) = (seconds(hostile(1)), seconds(hostile(4)))
+            // Four times the input costs about four times as much; a quadratic parse would cost sixteen.
+            #expect(large < 8 * small + 0.01)
         }
     }
 

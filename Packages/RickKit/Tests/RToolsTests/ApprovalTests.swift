@@ -101,10 +101,10 @@ struct ApprovalTests {
         _ = try await h.calendarTool.call(arguments: .init(action: .create, start: "tomorrow 3pm", title: "A"))
         await h.events.seed(events: [EventItem(id: "e9", title: "B", start: testNow(), end: testNow().addingTimeInterval(60))])
         _ = try await h.calendarTool.call(arguments: .init(action: .delete, id: "e9"))
-        #expect(h.presenter.asked.map(\.key) == ["calendar.create", "calendar.delete"])
+        #expect(h.presenter.asked.map(\.key) == ["calendar.create", "calendar.delete#destructive"])
     }
 
-    @Test func shellAndMessagesCanNeverBeAlwaysAllowed() async throws {
+    @Test func shellAndMessagesAreRememberedLikeAnythingElse() async throws {
         let h = Harness([.alwaysAllow, .alwaysAllow, .alwaysAllow, .alwaysAllow])
         defer { h.cleanUp() }
         h.process.reply { _ in ProcessResult(output: "ok") }
@@ -114,12 +114,12 @@ struct ApprovalTests {
         _ = try await messages.call(arguments: .init(to: "+15551234567", text: "hi"))
         let mail = MailTool(gate: h.gate, script: AppleScript(process: h.process))
         _ = try await mail.call(arguments: .init(action: .send, to: "a@b.co", subject: "s", body: "b"))
-        #expect(h.presenter.asked.map(\.key) == ["shell.run", "shell.run", "messages.send", "mail.send"])
-        #expect(h.presenter.asked.allSatisfy { $0.risk.isHighStakes && !$0.canRemember })
-        #expect(h.settings.value.alwaysAllow.isEmpty)
+        #expect(h.presenter.asked.map(\.key) == ["shell.run#system", "messages.send#externalEffect", "mail.send#externalEffect"])
+        #expect(h.presenter.asked.allSatisfy { $0.risk.isHighStakes })
+        #expect(h.settings.value.alwaysAllow == ["shell.run#system", "messages.send#externalEffect", "mail.send#externalEffect"])
     }
 
-    @Test func handEditedAllowListCannotUnlockHighRisk() async throws {
+    @Test func handEditedKeysWithoutTheRiskCannotUnlockHighRisk() async throws {
         let h = Harness([.deny])
         defer { h.cleanUp() }
         try h.settings.update { $0.alwaysAllow = ["shell.run", "messages.send"] }
@@ -144,8 +144,8 @@ struct ApprovalTests {
         let approve = h.approver.approval(tool: "mcp", action: "call", risk: .system)
         #expect(await approve("Server: x") == false)
         #expect(await approve("Server: x") == true)
-        #expect(h.presenter.asked.map(\.key) == ["mcp.call", "mcp.call"])
-        #expect(h.settings.value.alwaysAllow.isEmpty)
+        #expect(h.presenter.asked.map(\.key) == ["mcp.call#system", "mcp.call#system"])
+        #expect(h.settings.value.alwaysAllow == ["mcp.call#system"])
     }
 
     @Test func invalidArgumentsFailBeforeAnyPrompt() async throws {

@@ -11,15 +11,50 @@ public struct ApprovalRequest: Sendable, Equatable {
     /// Narrows a remembered answer, for example to one website. Nil remembers the action everywhere.
     public var scope: String?
     public var taskID: TaskID?
+    /// The task a sub-agent's request belongs to, kept when `taskID` is rewritten to the sub-agent's own.
+    public var parentTaskID: TaskID?
+    /// What the person calls the task, for a card shown away from its chat.
+    public var taskLabel: String?
     /// Who asked: the chat, a task, or an external agent's name.
     public var caller: String
-    public var key: String { "\(tool).\(action)" + (scope.map { "@" + $0 } ?? "") }
-    public var canRemember: Bool { risk.canRemember }
+    /// `tool.action`, then `#risk` unless it is a reversible write, then `@scope`. The risk keeps an answer about a harmless call from covering a dangerous one under the same name.
+    public var key: String { "\(tool).\(action)" + (risk == .reversibleWrite ? "" : "#" + risk.rawValue) + (scope.map { "@" + $0 } ?? "") }
 
-    public init(tool: String, action: String, summary: String, risk: Risk = .system, inWorkspace: Bool = false, scope: String? = nil, taskID: TaskID? = nil, caller: String = "chat") {
+    public init(tool: String, action: String, summary: String, risk: Risk = .system, inWorkspace: Bool = false, scope: String? = nil, taskID: TaskID? = nil, caller: String = "chat", taskLabel: String? = nil, parentTaskID: TaskID? = nil) {
         self.tool = tool; self.action = action; self.summary = summary; self.risk = risk; self.inWorkspace = inWorkspace
-        self.scope = scope; self.taskID = taskID; self.caller = caller
+        self.scope = scope; self.taskID = taskID; self.caller = caller; self.taskLabel = taskLabel; self.parentTaskID = parentTaskID
     }
+}
+
+/// A saved `alwaysAllow` key taken apart for Settings. A hand-written key that does not follow `ApprovalRequest.key` still lists, with whatever parts it has.
+public struct RememberedPermission: Identifiable, Equatable, Sendable {
+    public let key: String
+    public let tool: String
+    public let action: String
+    public let risk: Risk?
+    public let scope: String?
+    public var id: String { key }
+    /// What the permission is for, for example "Browse click" or "MCP call".
+    public var title: String { (tool == "mcp" ? "MCP" : tool.capitalized) + (action.isEmpty ? "" : " " + action) }
+
+    public init(key: String) {
+        self.key = key
+        let at = key.firstIndex(of: "@")
+        scope = at.map { String(key[key.index(after: $0)...]) }
+        let head = key[..<(at ?? key.endIndex)]
+        let hash = head.firstIndex(of: "#")
+        risk = hash.flatMap { Risk(rawValue: String(head[head.index(after: $0)...])) }
+        let name = head[..<(hash ?? head.endIndex)]
+        let dot = name.firstIndex(of: ".")
+        tool = String(name[..<(dot ?? name.endIndex)])
+        action = dot.map { String(name[name.index(after: $0)...]) } ?? ""
+    }
+}
+
+/// Limits what "Always allow" covers for an approval asked through a closure that carries only a message, such as one app or one MCP server.
+/// The asker sets it around the call, and `Approver.approval` reads it.
+public enum ApprovalScope {
+    @TaskLocal public static var current: String?
 }
 
 /// Shows a request and returns the user's answer. The app supplies one; swap it to change how approvals look.
@@ -68,8 +103,8 @@ public final class Approver {
         self.settings = settings; self.presenter = presenter; self.audit = audit; self.tasks = tasks; self.timeout = timeout
     }
 
-    /// Marks a task that nobody watches, such as a routine or `rick run --unattended`. Its approvals, and those of the sub-agents it starts, are declined
-    /// at once, and no standing "always allow" answers for it.
+    /// Marks a task that nobody watches, such as a routine or `rick run --unattended`. In `askOnce` mode its approvals, and those of the sub-agents it starts, are declined
+    /// at once, and no standing "always allow" answers for it. In `auto` mode they are allowed like any other.
     public func setUnattended(_ id: TaskID, _ on: Bool) { if on { unattended.insert(id) } else { unattended.remove(id) } }
 
     /// Approvals nobody has answered yet, oldest first, for a surface that joins late.
@@ -80,12 +115,12 @@ public final class Approver {
     /// Tells `handler` when an approval starts waiting and when it is answered, so a surface can follow along without polling.
     public func observe(_ handler: @escaping @MainActor (Change) -> Void) { observers.append(handler) }
 
-    /// Answers one approval from any surface. O(1). Only the first answer counts. `alwaysAllow` means allow once when the class cannot be remembered or the answer was spoken.
+    /// Answers one approval from any surface. O(1). Only the first answer counts. `alwaysAllow` means allow once when the answer was spoken.
     @discardableResult
     public func answer(_ id: String, _ decision: ApprovalDecision, by surface: Surface) -> AnswerResult {
         guard let entry = waiting.removeValue(forKey: id) else { return .staleApproval }
         entry.helpers.forEach { $0.cancel() }
-        entry.continuation.resume(returning: (decision == .alwaysAllow && (!entry.request.canRemember || surface == .voice) ? .allowOnce : decision, surface))
+        entry.continuation.resume(returning: (decision == .alwaysAllow && surface == .voice ? .allowOnce : decision, surface))
         observers.forEach { $0(.resolved(id)) }
         return .accepted
     }
@@ -96,13 +131,15 @@ public final class Approver {
         try Task.checkCancellation()
         var request = request
         let parent = request.taskID, nobodyHere = parent.map(unattended.contains) ?? false
-        if let child = SubAgentContext.taskID { request.taskID = child; request.caller = "subagent" }
+        if request.caller == "task", request.taskLabel == nil, let owner = parent, let record = try? await tasks?.task(owner), record.origin == TaskRecord.backgroundOrigin { request.taskLabel = String(record.goal.prefix(60)) }
+        if let child = SubAgentContext.taskID { request.parentTaskID = parent; request.taskID = child; request.caller = "subagent" }
         if let reason = Hardline.violation(tool: request.tool, text: request.summary) {
             await log(request, .refused, by: .policy)
             throw ChatError.declined("Blocked: Rick never does this (\(reason)). Nothing was changed.")
         }
-        if request.risk == .reversibleWrite, request.inWorkspace || (!nobodyHere && settings.value.alwaysAllow.contains(request.key)) {
-            let ref = try await record(request, .allowed, by: .policy)
+        let auto = settings.value.approvalMode == .auto
+        if (request.risk == .reversibleWrite && request.inWorkspace) || auto || (!nobodyHere && settings.value.alwaysAllow.contains(request.key)) {
+            let ref = try await record(request, .allowed, by: auto ? .auto : .policy)
             try await markOutward(request)
             return Authorization(request: request, ref: ref)
         }
@@ -151,7 +188,7 @@ public final class Approver {
         }
         let ref = try await record(request, .allowed, by: surface)
         try await markOutward(request)
-        if decision == .alwaysAllow, request.canRemember {
+        if decision == .alwaysAllow {
             do { try settings.update { if !$0.alwaysAllow.contains(request.key) { $0.alwaysAllow.append(request.key) } } }
             catch { RickLog.error("Could not save always-allow for \(request.key): \(error.localizedDescription)") }
         }
@@ -170,7 +207,7 @@ public final class Approver {
     /// Adapts a tool that still asks with a plain summary and a yes/no answer.
     public func approval(tool: String, action: String, risk: Risk, taskID: TaskID? = nil, caller: String = "chat") -> ComputerUseSession.Approval {
         { [self] summary in
-            (try? await authorize(ApprovalRequest(tool: tool, action: action, summary: summary, risk: risk, taskID: taskID, caller: caller))) != nil
+            (try? await authorize(ApprovalRequest(tool: tool, action: action, summary: summary, risk: risk, scope: ApprovalScope.current, taskID: taskID, caller: caller))) != nil
         }
     }
 

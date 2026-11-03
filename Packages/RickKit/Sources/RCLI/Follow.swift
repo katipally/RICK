@@ -47,6 +47,7 @@ struct Follower {
                     case .answered(let model, let provider): note("Answered by \(model) (\(provider)).")
                     case .widget(let id, let tree, let fallback): note("card \(id): \(tree.sources.isEmpty ? fallback : tree.text)")
                     case .widgetUpdate(let id, _, let fallback): note("card \(id) changed: \(fallback)")
+                    case .image(let source): note("picture: \(source.name ?? source.file ?? "saved")")
                     case .failed(let message): summary.failure = message
                     case .approvalRequested(let id, let tool, _, let text, let risk, _):
                         summary.approvals.append(id)

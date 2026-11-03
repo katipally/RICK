@@ -9,8 +9,7 @@ extension CapabilityCatalog {
     private static let needs: [String: [Need]] = [
         "calendar": [.access(.calendar)], "reminders": [.access(.reminders)], "contacts": [.access(.contacts)],
         "mail": [.app("com.apple.mail")], "messages": [.app("com.apple.MobileSMS")], "shortcuts": [.command("shortcuts")],
-        "computer": [.access(.accessibility)], "type_text": [.access(.accessibility)], "screen_context": [.access(.screenRecording)],
-        "computer_use": [.access(.accessibility), .access(.screenRecording)]
+        "computer": [.access(.accessibility)], "screen_context": [.access(.screenRecording)]
     ]
 
     /// Plain words a request uses for a tool that its name and description do not hold, so find_tools reaches it from "what meetings do I have tomorrow".
@@ -28,8 +27,7 @@ extension CapabilityCatalog {
         "apps": ["open", "launch", "quit", "application"],
         "notify": ["notification", "alert"],
         "remember": ["memory", "note", "save", "preference"],
-        "computer": ["click", "type", "menu", "button", "window", "app"],
-        "type_text": ["type", "write", "enter", "field"],
+        "computer": ["click", "type", "write", "enter", "field", "menu", "button", "window", "app"],
         "screen_context": ["screen", "viewing", "looking", "visible", "window"]
     ]
 

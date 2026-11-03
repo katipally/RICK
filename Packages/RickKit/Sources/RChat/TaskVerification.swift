@@ -9,6 +9,15 @@ import FoundationModels
     var expected: String
 }
 
+/// An independent look at the screen before the agent says it is done.
+@Generable
+struct CompletionVerdict: Sendable, Equatable {
+    @Guide(description: "True only if current observations prove the entire requested end state")
+    var satisfied: Bool
+    @Guide(description: "One sentence naming the observed evidence that proves or disproves the requested result")
+    var evidence: String
+}
+
 /// Constructed by a live reader, never decoded from model output or UI text.
 struct TaskVerificationReceipt: Sendable, PromptRepresentable, Codable, Equatable {
     let bundleID: String

@@ -4,6 +4,7 @@ import RChat
 import REngine
 import RHome
 import RStore
+import RTools
 
 struct Commands {
     let env: CLIEnvironment
@@ -39,7 +40,7 @@ struct Commands {
             case "routines": return try await routines(rest)
             case "waits": return try await waits(rest)
             case "stay-awake": return try await stayAwake(rest)
-            case "pair": return try await pair(rest)
+            case "extract": return try extract(rest)
             case "mcp": return try await mcpAdmin(rest)
             default: throw Failure(exit: .usage, message: "Unknown command \(name). Run: rick --help")
             }
@@ -337,7 +338,7 @@ struct Commands {
         return .completed
     }
 
-    // MARK: phone
+    // MARK: stay awake
 
     private func stayAwake(_ rest: [String]) async throws -> Exit {
         let action: StayAwakeAction
@@ -357,37 +358,6 @@ struct Commands {
     }
 
     private struct StayAwakeStatus: Encodable { let awake: Bool, since: Date? }
-
-    private func pair(_ rest: [String]) async throws -> Exit {
-        let action: PairAction
-        switch rest.first ?? "start" {
-        case "start": action = .start
-        case "list": action = .list
-        case "revoke":
-            guard rest.count == 2 else { throw Failure(exit: .usage, message: "Usage: rick pair revoke ID") }
-            action = .revoke(id: rest[1])
-        case "apns":
-            guard let path = args.values["key"], let id = args.values["key-id"], let team = args.values["team-id"], let bundle = args.values["bundle-id"] else { throw Failure(exit: .usage, message: "Usage: rick pair apns --key FILE.p8 --key-id ID --team-id ID --bundle-id ID") }
-            guard let pem = try? String(contentsOfFile: (path as NSString).expandingTildeInPath, encoding: .utf8) else { throw Failure(exit: .usage, message: "Could not read \(path).") }
-            action = .apns(pem: pem, keyID: id, teamID: team, bundleID: bundle)
-        default: throw Failure(exit: .usage, message: "Usage: rick pair [list | revoke ID | apns ...]")
-        }
-        let client = try await connect()
-        defer { client.close() }
-        switch try await client.request(.pair(action)) {
-        case .text(let said) where action == .start:
-            if output != .human { try print(["link": said]); return .completed }
-            if env.width != nil, let code = QRCode.lines(said) { env.out(code.joined(separator: "\n") + "\n") }
-            env.out("Scan this with the Rick app, or open the link on the phone. It works once, for 5 minutes, on the same Wi-Fi.\n\(said)\n")
-        case .text(let said): env.out(said + "\n")
-        case .named(let phones):
-            if output != .human { try print(phones) }
-            else if phones.isEmpty { env.out("No phone is paired. Run: rick pair\n") }
-            else { env.out(Layout.table(["PHONE", "STATE"], phones.map { [$0.name, $0.detail] }, width: env.width)) }
-        default: return .failed
-        }
-        return .completed
-    }
 
     // MARK: routines and waits
 
@@ -521,6 +491,14 @@ struct Commands {
         default: throw Failure(exit: .usage, message: "Usage: rick app start|stop|status|login on|off|status")
         }
         return .completed
+    }
+
+    /// The file indexer's helper: one file's text as JSON, read in this process so a runaway PDF costs only this process.
+    private func extract(_ rest: [String]) throws -> Exit {
+        guard rest.count == 1 else { throw Failure(exit: .usage, message: "Usage: rick extract FILE [--limit BYTES]") }
+        let (json, succeeded) = ExtractHelper.run(path: rest[0], limit: try args.number("limit") ?? ContentExtractor.documentLimit)
+        env.out(json)
+        return succeeded ? .completed : .failed
     }
 
     private func logs() async throws -> Exit {

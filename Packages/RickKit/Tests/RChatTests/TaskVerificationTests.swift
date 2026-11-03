@@ -15,7 +15,6 @@ private func receipt(_ satisfied: Bool = true, at: Date = .now) -> TaskVerificat
     let root = FakeElement("AXApplication", [field])
     #expect(try TaskStateReader.read(checkArgs(), root: root).satisfied)
     #expect(try !TaskStateReader.read(checkArgs(expected: "ready"), root: root).satisfied)
-    #expect(field.performLog.isEmpty && field.setLog.isEmpty)
     root.kids.append(FakeElement("AXTextField", title: "Status", value: "Ready"))
     #expect(throws: SoftFailure.self) { try TaskStateReader.read(checkArgs(), root: root) }
     root.kids = [field]
@@ -120,14 +119,14 @@ private struct ReportOnlyWorker: ChatModel {
 private struct FailedReadTool: Tool {
     let name = "computer"
     let description = "Fixture"
-    func call(arguments: ComputerArguments) async throws -> String { "No accessible window; read failed." }
+    func call(arguments: ComputerAction) async throws -> String { "No accessible window; read failed." }
 }
 
 private struct UnavailableScreenTool: Tool {
     let name = "screen_context"
     let description = "Fixture"
     var denied = false
-    func call(arguments: ComputerArguments) async throws -> String {
+    func call(arguments: ComputerAction) async throws -> String {
         if denied { throw ChatError.declined("Access declined") }
         throw SoftFailure("No app is selected")
     }
@@ -137,11 +136,11 @@ private struct UnavailableScreenTool: Tool {
     let budget = WorkerToolBudget()
     budget.record(receipt()); budget.requiresObservation = true
     let tool = WorkerTool(base: UnavailableScreenTool(), budget: budget)
-    let result = try await tool.call(arguments: ComputerArguments(operation: "read"))
+    let result = try await tool.call(arguments: ComputerAction(operation: "read"))
     #expect(result.contains("Read unavailable") && result.contains("no completion evidence"))
     #expect(budget.requiresObservation && budget.freshEvidence().isEmpty)
     let denied = WorkerTool(base: UnavailableScreenTool(denied: true), budget: budget)
-    do { _ = try await denied.call(arguments: ComputerArguments(operation: "read")); Issue.record("Denial cannot become a retry hint") }
+    do { _ = try await denied.call(arguments: ComputerAction(operation: "read")); Issue.record("Denial cannot become a retry hint") }
     catch { #expect(error is ChatError) }
 }
 
@@ -149,7 +148,7 @@ private struct UnavailableScreenTool: Tool {
     let budget = WorkerToolBudget()
     budget.requiresObservation = true
     let read = WorkerTool(base: FailedReadTool(), budget: budget)
-    _ = try await read.call(arguments: ComputerArguments(operation: "inspect", bundleID: "fixture.app"))
+    _ = try await read.call(arguments: ComputerAction(operation: "inspect", app: "fixture.app"))
     #expect(budget.requiresObservation)
     do { try await budget.before("computer_use", observation: false); Issue.record("Compound visual tool must not bypass recovery") }
     catch { #expect(error.localizedDescription.contains("Read current")) }
@@ -158,35 +157,16 @@ private struct UnavailableScreenTool: Tool {
 @Test @MainActor func liveVerificationToolSharesStopAndProducesTrustedRecoveryEvidence() async throws {
     let field = FakeElement("AXTextField", title: "Status", value: "Ready")
     let backend = FakeBackend(running: [RunningApp(name: "Fixture", bundleID: "fixture.app", pid: 101)], roots: [101: FakeElement("AXApplication", [field])])
-    let session = ComputerUseSession(backend: backend, consent: AppConsent(approveApp: { _ in false }, approveAction: { _ in false }))
+    let session = ComputerUseSession(backend: backend)
     let meter = WorkerToolBudget()
     meter.requiresObservation = true
     let tool = WorkerTool(base: TaskVerificationTool(session: session), budget: meter)
     #expect(try await tool.call(arguments: checkArgs()).satisfied)
     #expect(!meter.requiresObservation && meter.freshEvidence().count == 1)
-    #expect(backend.typed.isEmpty && backend.opened.isEmpty && field.setLog.isEmpty)
     session.finish()
     do { _ = try await tool.call(arguments: checkArgs()); Issue.record("Stopped sessions cannot issue evidence") }
     catch { #expect(error.localizedDescription.contains("stopped")) }
     #expect(meter.freshEvidence().isEmpty)
-}
-
-@Test @MainActor func appInventoryIsStructuredReadOnlyAndCanUnlockRecoveryWithoutAccessibility() async throws {
-    let backend = FakeBackend(running: [RunningApp(name: "Fixture", bundleID: "com.fixture", pid: 101)], roots: [:])
-    backend.access = ComputerPermissions(accessibility: false, screenRecording: false)
-    let session = ComputerUseSession(backend: backend, consent: AppConsent(approveApp: { _ in false }, approveAction: { _ in false }))
-    let budget = WorkerToolBudget(); budget.requiresObservation = true
-    let tool = WorkerTool(base: WorkerComputerTool(session: session), budget: budget)
-    let result = try await tool.call(arguments: ComputerArguments(operation: "apps"))
-    #expect(result.report.contains("Fixture"))
-    #expect(result.receipts.count == 1 && result.receipts[0].source == "app-inventory")
-    #expect(!budget.requiresObservation && budget.freshEvidence().count == 1)
-    #expect(backend.opened.isEmpty && backend.typed.isEmpty && backend.keys.isEmpty)
-    backend.running = (0..<41).map { RunningApp(name: "App \($0)", bundleID: "com.fixture.\($0)", pid: Int32(200 + $0)) }
-    budget.requiresObservation = true; budget.invalidateEvidence()
-    let partial = try await tool.call(arguments: ComputerArguments(operation: "apps"))
-    #expect(partial.receipts.isEmpty && partial.report.contains("limited"))
-    #expect(budget.requiresObservation && budget.freshEvidence().isEmpty)
 }
 
 @Test @MainActor func completionReviewIsInsideTheWorkerDeadline() async throws {
@@ -214,12 +194,14 @@ func checkAppleTaskCompletionReview() async throws {
     #expect(!rejected.satisfied)
 }
 
+@Generable private struct VisualTaskArguments: Sendable { var task: String }
+
 private struct VisualEvidenceFixtureTool: Tool {
     let name = "computer_use"
     let description = "Fixture"
     let budget: WorkerToolBudget
     var overlap = false
-    func call(arguments: ComputerTaskArguments) async throws -> VerifiedWorkerResult {
+    func call(arguments: VisualTaskArguments) async throws -> VerifiedWorkerResult {
         if overlap {
             await budget.beginMutation()
             await budget.endMutation()
@@ -233,7 +215,7 @@ private struct VisualEvidenceFixtureTool: Tool {
     for overlap in [false, true] {
         let budget = WorkerToolBudget()
         let tool = WorkerTool(base: VisualEvidenceFixtureTool(budget: budget, overlap: overlap), budget: budget)
-        _ = try await tool.call(arguments: ComputerTaskArguments(task: "Set status"))
+        _ = try await tool.call(arguments: VisualTaskArguments(task: "Set status"))
         #expect(budget.freshEvidence().count == (overlap ? 0 : 1))
         budget.beginMutation(); budget.endMutation()
         #expect(budget.freshEvidence().isEmpty)

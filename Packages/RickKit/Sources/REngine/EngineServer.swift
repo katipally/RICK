@@ -13,7 +13,7 @@ public struct EngineError: Error, LocalizedError, Equatable {
 
 /// Who is on the other end of an op. What a client says about itself is only a hint; the engine decides from the channel.
 public enum Channel: Sendable, Equatable {
-    /// Code inside Rick.app: the notch, and the phone link, which has already paired and named its device.
+    /// Code inside Rick.app: the notch.
     case app
     /// Any process of this user that got through the peer check.
     case socket(pid: Int32)

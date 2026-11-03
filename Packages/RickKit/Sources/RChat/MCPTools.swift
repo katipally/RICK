@@ -153,7 +153,7 @@ func callMCP(registry: MCPRegistry, approve: ComputerUseSession.Approval, server
     let catalog = try await registry.tools(server: server)
     guard let info = catalog.first(where: { $0.name == tool }) else { throw ChatError.invalidRequest("Discover the exact tool name first.") }
     try MCPInput.validate(value, schema: info.schema)
-    guard await approve("Server: \(server)\nTool: \(tool)\n\nArguments:\n\(display)") else {
+    guard await ApprovalScope.$current.withValue(server, operation: { await approve("Server: \(server)\nTool: \(tool)\n\nArguments:\n\(display)") }) else {
         throw ChatError.declined("MCP tool call declined. No request was sent.")
     }
     try Task.checkCancellation()

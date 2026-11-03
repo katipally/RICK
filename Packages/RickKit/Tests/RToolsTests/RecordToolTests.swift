@@ -121,7 +121,7 @@ struct RecordToolTests {
         #expect(try await h.remindersTool.call(arguments: .init(action: .list)) == "No reminders.")
         #expect(try await h.remindersTool.call(arguments: .init(action: .search)).contains("query"))
         #expect(try await h.remindersTool.call(arguments: .init(action: .create)).contains("title"))
-        #expect(h.presenter.asked.map(\.key) == ["reminders.update", "reminders.delete"])
+        #expect(h.presenter.asked.map(\.key) == ["reminders.update", "reminders.delete#destructive"])
     }
 
     @Test func contactsAreReadOnlyAndCompact() async throws {

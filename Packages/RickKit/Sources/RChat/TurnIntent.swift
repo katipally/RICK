@@ -6,7 +6,7 @@ public enum TurnIntent: Sendable, Equatable {
     case smallTalk, task, desktop
 
     /// The tools that read or act on the Mac's apps and screen.
-    public static let desktopTools: Set<String> = ["computer", "type_text", "computer_use", "screen_context", "delegate"]
+    public static let desktopTools: Set<String> = ["computer", "screen_context", "delegate"]
 
     /// Greetings, thanks and checks that Rick is there. A message is small talk only when every word is one of these, so any other word makes it a task.
     private static let chatter: Set<String> = [
@@ -54,7 +54,7 @@ public enum TurnIntent: Sendable, Equatable {
 
     /// The part of a user message the person wrote: no attached file text and no card data.
     public static func typedWords(of message: NeutralMessage) -> String {
-        message.content.compactMap { if case .text(let text) = $0, !text.hasPrefix("Attached file: ") { WidgetCard.typedWords(text) } else { nil } }.joined(separator: "\n")
+        message.content.typedWords
     }
 
     private static func tokens(_ words: String) -> [String] {

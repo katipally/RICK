@@ -66,6 +66,35 @@ final class ChatSessionTests: XCTestCase {
         XCTAssertEqual(chat.phase, .idle)
     }
 
+    func testASpokenStopWhileIdleStartsNothingAndLeavesTheDraftAlone() throws {
+        let (chat, root) = try makeChat()
+        defer { try? FileManager.default.removeItem(at: root) }
+        chat.input = "half typed"
+        XCTAssertTrue(chat.sendDictation("Stop."))
+        XCTAssertEqual(chat.phase, .idle)
+        XCTAssertEqual(chat.runID, 0)
+        XCTAssertEqual(chat.input, "half typed")
+    }
+
+    func testADraftWithMentionsStaysInTheComposerWhenNothingIsRunningToTakeIt() throws {
+        let (chat, root) = try makeChat()
+        defer { try? FileManager.default.removeItem(at: root) }
+        chat.draft = [.text("use "), .mention(Mention(kind: .skill, name: "review", text: "$review")), .text(" now")]
+        chat.queueDraft()
+        XCTAssertEqual(chat.draft.count, 3)
+        XCTAssertTrue(chat.queued.isEmpty)
+    }
+
+    func testADraftWithAnAttachmentIsKeptAndExplainedInsteadOfJoiningARunningReply() throws {
+        let (chat, root) = try makeChat()
+        defer { try? FileManager.default.removeItem(at: root) }
+        chat.draft = [.text("see "), .attachment(Attachment(filename: "notes.txt", text: "Notes"))]
+        chat.queueDraft()
+        XCTAssertEqual(chat.draft.count, 2)
+        XCTAssertNotNil(chat.errorText)
+        XCTAssertTrue(chat.queued.isEmpty)
+    }
+
     func testRefreshingModelStatusRereadsTheSystemModelOnlyWhenAvailabilityChanges() throws {
         let (chat, root) = try makeChat()
         defer { try? FileManager.default.removeItem(at: root) }
@@ -159,5 +188,36 @@ final class ChatSessionTests: XCTestCase {
         XCTAssertEqual(chat.input, "Typed so far and spoken")
         XCTAssertTrue(chat.showsFailure)
         XCTAssertFalse(chat.canRetry)
+    }
+
+    private struct Running: TaskDelegating {
+        var running: Set<TaskID>
+        func start(brief: String, userWords: String, history: [NeutralMessage], from: TaskID?) async throws -> BackgroundSummary { BackgroundSummary(id: "x", title: "", status: .running) }
+        func list() async -> [BackgroundSummary] { [] }
+        func summary(_ id: TaskID) async -> BackgroundSummary? { nil }
+        func steer(_ id: TaskID, _ text: String) async throws {}
+        func stop(_ id: TaskID) async throws {}
+    }
+
+    func testAChatStopLeavesABackgroundTasksApprovalPendingAndDeniesTheChatsOwn() async throws {
+        let (chat, root) = try makeChat()
+        defer { try? FileManager.default.removeItem(at: root) }
+        chat.core.delegate = Running(running: ["bg1"])
+        let approvals = chat.core.approvals
+        func request(_ tool: String, task: TaskID, parent: TaskID? = nil) -> ApprovalRequest { ApprovalRequest(tool: tool, action: "send", summary: "Send it", risk: .externalEffect, taskID: task, parentTaskID: parent) }
+        let chatAsk = Task { await approvals.present(request("chat-mail", task: "chat1")) }
+        let background = Task { await approvals.present(request("bg-mail", task: "bg1")) }
+        let child = Task { await approvals.present(request("child-mail", task: "sub1", parent: "bg1")) }
+        for _ in 0..<500 where approvals.queue.count < 3 { try await Task.sleep(for: .milliseconds(5)) }
+        XCTAssertEqual(approvals.queue.count, 3)
+
+        chat.interrupt()
+        let denied = await chatAsk.value
+        XCTAssertEqual(denied, .deny)
+        XCTAssertEqual(approvals.queue.map(\.request.tool), ["bg-mail", "child-mail"])
+
+        approvals.cancelAll()
+        let rest = [await background.value, await child.value]
+        XCTAssertEqual(rest, [.deny, .deny], "app quit denies everything")
     }
 }

@@ -93,6 +93,8 @@ enum HistoryFile {
                     "duration_ms": milliseconds.map { $0 as Any } ?? NSNull()]
         case .widget(let card):
             return ["type": "widget", "id": card.id, "text": card.fallback]
+        case .mention(let mention):
+            return ["type": "mention", "kind": mention.kind.rawValue, "name": mention.name, "text": mention.text]
         case .image(let image):
             if let file = image.file {
                 return ["type": "image", "path": home.relativePath(home.attachments.appendingPathComponent(file))]

@@ -49,12 +49,14 @@ private func tempFolder() throws -> URL {
 }
 
 /// Stands in for the visual delegate so the integration checks never touch the desktop.
+@Generable private struct FixtureTaskArguments: Sendable { var task: String }
+
 private struct FixtureComputerTool: Tool {
     let name = "computer_use"
     let description = "Use for a user-requested task in Mac apps. Returns the observed result."
     let execute: @Sendable (String) async throws -> String
     init(execute: @escaping @Sendable (String) async throws -> String) { self.execute = execute }
-    func call(arguments: ComputerTaskArguments) async throws -> String { try await execute(arguments.task) }
+    func call(arguments: FixtureTaskArguments) async throws -> String { try await execute(arguments.task) }
 }
 
 func checkComputerSkillSupportsNestedLocalInference() async throws {

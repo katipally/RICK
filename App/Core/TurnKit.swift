@@ -5,6 +5,7 @@ import RHome
 import RModels
 import RStore
 import RTools
+import os
 
 /// What the model reads on one window: the prompt and the tools whose schemas and results are sized for it.
 struct TurnFit: Sendable {
@@ -34,6 +35,8 @@ struct TurnKit {
     var computer: ComputerTurn
     var trace: ToolTrace
     var fits: TurnFits
+    /// What the route sends sub-agents to that is not this Mac, or nil when it stays here.
+    var remote: @Sendable () async -> LocalBackend?
 }
 
 extension RickCore {
@@ -46,19 +49,28 @@ extension RickCore {
     /// `skillNote` and `notes` are a caller's own prompt lines. The prompt's text holds still from turn to turn: what only some turns need (the desktop guidance, the screen hint, skills that fit the words)
     /// follows `turnContext` instead, and a turn of small talk keeps its tools but may not call them.
     /// `waits` gives the turn `wait_until` for its task, which is sized and deferred like any other tool.
+    /// `tasks` gives a chat turn `start_task` and `tasks`; `asksUser` gives a background turn `ask_user`. Neither turn gets the other's tools, so a background task cannot start more.
+    /// `intentWords` is what decides the turn's kind when it is not `userWords`: a resumed background task has no words of the person's, and its brief says what the work is. It picks the prompt and tools, never what is allowed.
     /// `plan` is the MCP tools a picked skill declared. Tools beyond what a window holds are left to `find_tools`, window by window.
     /// `windows` are the context windows of the route's targets, first target first; the route's own are read when nil.
-    func turnKit(local: DeferredBackend, localSeesImages: Bool, model: ModelArgument? = nil, windows: [Int]? = nil, messages: [NeutralMessage], turnContext: String, userWords: String,
-                 taskID: TaskID?, caller: String, readOnly: Bool = false, waits: WaitStore? = nil, plan: SkillMCPPlan? = nil, skillNote: String = "", notes: String = "",
+    func turnKit(local: DeferredBackend, localSeesImages: Bool, model: ModelArgument? = nil, windows: [Int]? = nil, messages: [NeutralMessage], turnContext: String, userWords: String, intentWords: String? = nil,
+                 taskID: TaskID?, caller: String, readOnly: Bool = false, waits: WaitStore? = nil, tasks: (any TaskDelegating)? = nil, asksUser: QuestionBox? = nil, plan: SkillMCPPlan? = nil, skillNote: String = "", notes: String = "",
                  stop: @escaping @MainActor @Sendable () -> Void) async -> TurnKit {
         await refreshDependencyStatus()
         let trace = ToolTrace(), budget = MCPCallBudget()
         let approveMCP = approver.approval(tool: "mcp", action: "call", risk: .system, taskID: taskID, caller: caller)
         let available = enabledSkills
+        // Offered only once image output is chosen and is usable (agreed to and keyed for a cloud provider, available for Apple's), so a model never sees a tool that can only be refused.
+        let imageGenerator = ImageProvider(rawValue: imageOutput).flatMap { provider in
+            provider.isOffered(consent: consent, keyed: keyedProviders) ? ImageGenerators.make(provider: provider, model: imageOutputModel(for: imageOutput), consent: consent) : nil
+        }
         let servers = readOnly ? [] : mcpServers.filter(\.enabled)
-        let intent = TurnIntent.classify(userWords, history: messages, desktop: readOnly || plan != nil || !skillNote.isEmpty)
-        let computer = ComputerTurn(backend: local, approver: approver, trace: trace, instructions: customInstructions, maxTokens: maxReplyTokens, journal: taskJournal,
-                                    parentTaskID: taskID, caller: caller, skillLibrary: skillLibrary, skills: available, readOnly: readOnly, intent: intent, ownBrowser: toolSystem.browser, stop: stop)
+        let intent = TurnIntent.classify(intentWords ?? userWords, history: messages, desktop: readOnly || plan != nil || !skillNote.isEmpty)
+        // The route reads the request's size, which is known only once the tools it holds are built, so it is filled in at the end.
+        let need = OSAllocatedUnfairLock(initialState: ModelRouter.Need(tokens: 0, images: false))
+        let subAgents = subAgents(local: local, localSeesImages: localSeesImages, choice: model) { need.withLock { $0 } }
+        let computer = ComputerTurn(backend: subAgents.backend, approver: approver, trace: trace, instructions: customInstructions, maxTokens: maxReplyTokens, journal: taskJournal,
+                                    parentTaskID: taskID, caller: caller, skillLibrary: skillLibrary, skills: available, readOnly: readOnly, intent: intent, stop: stop)
         var states: [String: MCPDependencyStatus] = [:]
         for server in servers { states[server.name] = await mcp.status(of: server.name) }
         let computerTools = computer.tools
@@ -73,6 +85,7 @@ extension RickCore {
             let results = ResultBudget(contextTokens: window)
             let direct = plan?.directTools(registry: mcp, budget: budget, approve: approveMCP, trace: trace, results: results) ?? []
             var system = SystemPrompt.text(contextTokens: window, customInstructions: customInstructions)
+            if tasks != nil, !readOnly { system += "\n" + SystemPrompt.delegation }
             system += skillNote
             if let line = plan?.unavailableLine { system += "\n" + line }
             if !direct.isEmpty { system += "\nThis skill's MCP tools are listed as mcp_* tools. Call them directly with their fields; no JSON text and no find_mcp_tools needed for them." }
@@ -82,8 +95,15 @@ extension RickCore {
             system += notes
             var wait: [any Tool] = []
             if let waits, let taskID { wait = [waits.tool(system: toolSystem, approver: approver, trace: trace, taskID: taskID, caller: caller)] }
-            var sized = RickTools.make(toolSystem, approver: approver, trace: trace, results: results, readOnly: readOnly, userWords: userWords, taskID: taskID, caller: caller)
-                + RickTools.cards(sources: cardSources, approver: approver, trace: trace, results: results, userWords: userWords, taskID: taskID, caller: caller) + wait
+            var delegation: [any Tool] = []
+            if let tasks, !readOnly {
+                delegation = [StartTaskTool(delegate: tasks, approver: approver, trace: trace, messages: messages, userWords: userWords, taskID: taskID, caller: caller),
+                              TasksTool(delegate: tasks, approver: approver, trace: trace, taskID: taskID, caller: caller)]
+            }
+            if let asksUser { delegation = [AskUserTool(box: asksUser, approver: approver, trace: trace, taskID: taskID, caller: caller)] }
+            var sized = RickTools.make(toolSystem, approver: approver, trace: trace, results: results, readOnly: readOnly, userWords: userWords, taskID: taskID, caller: caller) + delegation
+                + RickTools.cards(sources: cardSources, approver: approver, trace: trace, results: results, userWords: userWords, taskID: taskID, caller: caller)
+                + RickTools.images(generator: readOnly ? nil : imageGenerator, directory: home.attachments, approver: approver, trace: trace, results: results, taskID: taskID, caller: caller) + wait
             if !available.isEmpty {
                 sized.append(SkillReadTool(library: skillLibrary, enabled: Set(available.map(\.name)), registry: readOnly ? nil : mcp,
                                            dependencies: Dictionary(available.map { ($0.name, $0.mcp) }, uniquingKeysWith: { first, _ in first }), trace: trace))
@@ -120,11 +140,14 @@ extension RickCore {
         }
         var request = ModelRequest(system: onDevice.system, messages: messages, maxTokens: maxReplyTokens, turnContext: parts.filter { !$0.isEmpty }.joined(separator: "\n"))
         request.toolsAllowed = intent.toolsAllowed
+        if intent == .desktop { request.budget = .desktop }
         let landing = if let windows { windows } else { await routeWindows(request, local: local, localSeesImages: localSeesImages, choice: model) }
         let fits = TurnFits(byWindow: Set([local.contextSize] + landing).sorted().map { ($0, $0 == local.contextSize ? onDevice : fit(window: $0)) })
         let first = fits.fit(window: landing.first ?? local.contextSize)
         request.system = first.system
-        return TurnKit(request: request, tools: first.tools, computer: computer, trace: trace, fits: fits)
+        let sized = ModelRouter.Need(request)
+        need.withLock { $0 = sized }
+        return TurnKit(request: request, tools: first.tools, computer: computer, trace: trace, fits: fits, remote: subAgents.remote)
     }
 
     private static let screenNote = "When the user asks about what they are viewing, use screen_context to read the current app without changing focus or sending input. Do not assume an old screen observation is current. Read first; do not ask which app or what to look for."

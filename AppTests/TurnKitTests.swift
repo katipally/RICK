@@ -4,6 +4,7 @@ import Foundation
 import FoundationModels
 import RChat
 import RHome
+import RModels
 import RStore
 import RTools
 import XCTest
@@ -33,6 +34,38 @@ final class TurnKitTests: XCTestCase {
         XCTAssertTrue(largeNames.contains("find_tools") && !largeNames.contains("use_tool"))
         XCTAssertFalse(large.request.system.contains("More tools, not listed here"))
         XCTAssertLessThan(smallNames.count, largeNames.count)
+    }
+
+    func testGenerateImageIsOfferedOnlyWhenImageOutputIsOnAgreedToAndKeyed() async throws {
+        let (core, root) = try makeCore()
+        defer { try? FileManager.default.removeItem(at: root) }
+        func offered(window: Int = 200_000) async -> Bool { await kit(core, window: window).tools.map(\.name).contains("generate_image") }
+        var present = await offered()
+        XCTAssertFalse(present, "off by default")
+        try core.setImageOutput("openai")
+        present = await offered()
+        XCTAssertFalse(present, "a cloud provider without the person's OK is not offered")
+        try core.setConsent(.openai, granted: true)
+        // The Keychain is the real one, so a key the person already saved is never overwritten.
+        let hadKey = core.keyedProviders.contains(.openai)
+        if !hadKey {
+            present = await offered()
+            XCTAssertFalse(present, "agreed to but with no saved key is not offered")
+            try core.connect(.openai, key: "sk-test-\(UUID().uuidString)")
+        }
+        defer { if !hadKey { try? core.disconnect(.openai) } }
+        present = await offered()
+        XCTAssertTrue(present)
+        let small = await kit(core, window: 2_048)
+        XCTAssertFalse(small.tools.map(\.name).contains("generate_image"))
+        XCTAssertTrue(small.request.system.contains("generate_image"), "deferred, but find_tools can be asked for it")
+        try core.setImageOutput("apple")
+        try core.setConsent(.openai, granted: false)
+        present = await offered()
+        XCTAssertEqual(present, ImageProvider.apple.isOffered(consent: ConsentLedger(), keyed: []), "Apple's needs no OK or key, only Image Playground on this Mac")
+        try core.setImageOutput("off")
+        present = await offered()
+        XCTAssertFalse(present)
     }
 
     func testTheCommandLineAndTheNotchGetTheSameToolsForTheSameWindow() async throws {
@@ -123,7 +156,7 @@ final class TurnKitTests: XCTestCase {
         let scenarios: [(words: String, window: Int, expected: String)] = [
             ("hey", 4_096, "false files,web,find_tools,use_tool f587ffb80313"),
             ("what's on my calendar tomorrow", 4_096, "true files,web,find_tools,use_tool f587ffb80313"),
-            ("what's on my screen?", 16_384, "true files,web,calendar,reminders,remember,shell,apps,browse,forget,contacts,clipboard,computer,type_text,computer_use,screen_context,delegate,find_tools,use_tool 7eee2126d107"),
+            ("what's on my screen?", 16_384, "true files,web,calendar,reminders,remember,shell,apps,browse,forget,contacts,clipboard,computer,screen_context,delegate,find_tools,use_tool 8184598d210c"),
             ("what's on my calendar tomorrow", 8_192, "true files,web,calendar,reminders,remember,find_tools,use_tool d4e8e96a83b1"),
             ("open Safari", 8_192, "true files,web,calendar,reminders,remember,find_tools,use_tool 9f5f4710c4d9"),
             ("hey", 16_384, "false files,web,calendar,reminders,remember,shell,apps,browse,forget,contacts,clipboard,find_tools,use_tool d0e0452a37d5")
@@ -175,7 +208,11 @@ final class TurnKitTests: XCTestCase {
             XCTAssertTrue(kit.request.turnContext.contains("com.apple.dt.Xcode"), words)
             XCTAssertTrue(kit.tools.map(\.name).contains("screen_context"), words)
             XCTAssertFalse(kit.request.system.contains(DesktopWorkflows.guidance), words)
+            XCTAssertEqual(kit.request.budget, .desktop, "a desktop turn gets the larger budget: \(words)")
         }
+        let (plain, plainRoot) = try await turn("what meetings do I have tomorrow?")
+        defer { try? FileManager.default.removeItem(at: plainRoot) }
+        XCTAssertNil(plain.request.budget, "other turns keep the defaults")
         let (rewrite, root) = try await turn("rewrite this paragraph")
         defer { try? FileManager.default.removeItem(at: root) }
         XCTAssertTrue(rewrite.request.turnContext.contains("rewrite-on-screen") && !rewrite.request.turnContext.contains("move-items"))

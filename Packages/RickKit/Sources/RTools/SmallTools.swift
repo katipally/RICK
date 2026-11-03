@@ -132,7 +132,7 @@ public struct AppsTool: Tool {
 
     private static let launchable: Set<String> = ["workflow", "action", "pkg", "mpkg", "dmg", "terminal", "jar", "saver", "prefpane", "kext", "plugin", "scptd", "webloc", "inetloc", "fileloc"]
 
-    /// Opening an app, script or installer runs it, so that is never remembered.
+    /// Opening an app, script or installer runs it, so it asks as a system action, remembered apart from opening a document.
     private func runsCode(_ url: URL) -> Bool {
         let type = UTType(filenameExtension: url.pathExtension)
         var isFolder: ObjCBool = false

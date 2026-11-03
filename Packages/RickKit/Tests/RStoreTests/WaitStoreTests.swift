@@ -112,3 +112,19 @@ private func add(_ waits: WaitStore, _ task: TaskRecord, now: Date = noon, hours
     _ = try await add(waits, task, now: noon.addingTimeInterval(1000))
     #expect(try await waits.list(limit: 1000).count <= WaitStore.keptEndedLimit + 1)
 }
+
+@Test func theNextTimeIsTheEarlierOfACheckOrADeadlineOverPendingWaitsOnly() async throws {
+    let database = try RickDatabase.inMemory()
+    let waits = WaitStore(database: database), tasks = TaskStore(database: database)
+    #expect(try await waits.nextDue() == nil)
+    let task = try await parked(tasks)
+    let slow = try await add(waits, task, hours: 24)
+    #expect(try await waits.nextDue() == noon.addingTimeInterval(5), "the first check comes before the deadline")
+    try await waits.reschedule(slow.id, every: 900, failures: 1, now: noon)
+    let soon = try await add(waits, task, hours: 0.001)
+    #expect(try await waits.nextDue() == noon.addingTimeInterval(3.6), "a deadline can come before the next check")
+    _ = try await waits.end(soon.id, .cancelled, result: "x")
+    #expect(try await waits.nextDue() == noon.addingTimeInterval(900))
+    _ = try await waits.end(slow.id, .met, result: "x")
+    #expect(try await waits.nextDue() == nil)
+}

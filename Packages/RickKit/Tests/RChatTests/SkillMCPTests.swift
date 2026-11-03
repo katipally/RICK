@@ -1,6 +1,7 @@
 import Foundation
 import FoundationModels
 import os
+import RHome
 import Testing
 @testable import RChat
 
@@ -356,8 +357,16 @@ private func json(_ text: String) throws -> JSONValue { try JSONDecoder().decode
 
 // MARK: Token cost
 
-@Test(.enabled(if: SystemLanguageModel.default.availability == .available))
+/// The model can report itself available and still refuse to count tokens (ModelManager error 1013), so these tests ask it to count something first and skip when it cannot.
+private func skipUnlessAppleModelCountsTokens() async throws {
+    let model = SystemLanguageModel.default
+    if model.availability != .available { try Test.cancel("The Apple on-device model is unavailable") }
+    do { _ = try await model.tokenCount(for: Prompt("probe")) } catch { try Test.cancel("The Apple on-device model cannot count tokens here: \(error.localizedDescription)") }
+}
+
+@Test
 func directToolSchemasStayWithinTheLocalContext() async throws {
+    try await skipUnlessAppleModelCountsTokens()
     let fixture = await Fixture.make().start()
     defer { try? FileManager.default.removeItem(at: fixture.state) }
     let plan = await fixture.registry.prepare([MCPDependency(server: "files", tools: [])])
@@ -481,4 +490,23 @@ private func recordedPID(_ fixture: Fixture) async throws -> pid_t {
     let library = SkillLibrary(directory: root)
     #expect(try await library.list().map(\.name) == ["good"])
     #expect(try await library.issues().count == 1)
+}
+
+@MainActor private final class AlwaysAllowing: ApprovalPresenter {
+    private(set) var asked: [String] = []
+    func present(_ request: ApprovalRequest) async -> ApprovalDecision { asked.append(request.key); return .alwaysAllow }
+}
+
+@Test @MainActor func aRememberedMCPServerIsNotAskedAgainAcrossCalls() async throws {
+    let fixture = await Fixture.make().start()
+    defer { try? FileManager.default.removeItem(at: fixture.state) }
+    let settings = ConfigFile(url: FileManager.default.temporaryDirectory.appendingPathComponent("rick-mcp-\(UUID().uuidString).json"), fallback: RickSettings(), decode: RickSettings.decode, encode: { try $0.encoded() })
+    let presenter = AlwaysAllowing()
+    let approve = Approver(settings: settings, presenter: presenter).approval(tool: "mcp", action: "call", risk: .system)
+    let args = JSONValue.object(["path": .string("/tmp/x")])
+    for tool in ["read_file", "list_directory", "read_file"] {
+        _ = try await callMCP(registry: fixture.registry, approve: approve, server: "files", tool: tool, arguments: args, display: args.json)
+    }
+    #expect(presenter.asked == ["mcp.call#system@files"] && settings.value.alwaysAllow == ["mcp.call#system@files"])
+    await fixture.registry.closeAll()
 }

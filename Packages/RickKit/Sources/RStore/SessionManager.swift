@@ -216,6 +216,10 @@ public actor SessionManager {
             if let model { record.model = model }
             if let provider { record.provider = provider }
             try record.update(db)
+            // A reply's own pictures count as references too, so deleting its conversation removes their files.
+            for case .image(let image) in content ?? [] {
+                if let file = image.file { try db.execute(sql: "INSERT OR IGNORE INTO attachment_ref (message_id, file) VALUES (?, ?)", arguments: [messageID, file]) }
+            }
             return record.segmentId
         }
         if let owner { await history?.changed(owner, partial: status == .streaming) }
@@ -570,6 +574,6 @@ func previewText(_ json: String) -> String {
 /// bootstrap must all see the same words.
 func plainText(_ json: String) -> String {
     decodeContent(json)
-        .compactMap { if case .text(let t) = $0 { t } else { nil } }
+        .compactMap { switch $0 { case .text(let t): t; case .mention(let m): m.text; default: nil } }
         .joined()
 }

@@ -18,6 +18,8 @@ public final class SteerQueue: Sendable {
         var items: [Item] = []
         var next = 0
         var characters = 0
+        var nextWaiter = 0
+        var waiters: [Int: CheckedContinuation<Void, Never>] = [:]
     }
     private let state = OSAllocatedUnfairLock(initialState: State())
 
@@ -28,12 +30,31 @@ public final class SteerQueue: Sendable {
     public func push(_ text: String) -> Item? {
         let words = String(text.trimmingCharacters(in: .whitespacesAndNewlines).prefix(Self.maxCharacters))
         guard !words.isEmpty else { return nil }
-        return state.withLock { state in
-            guard state.items.count < Self.maxItems, state.characters + words.count <= Self.maxTotalCharacters else { return nil }
-            defer { state.next += 1 }
+        let (item, woken) = state.withLock { state -> (Item?, [CheckedContinuation<Void, Never>]) in
+            guard state.items.count < Self.maxItems, state.characters + words.count <= Self.maxTotalCharacters else { return (nil, []) }
+            defer { state.next += 1; state.waiters = [:] }
             let item = Item(id: state.next, text: words)
             state.items.append(item); state.characters += words.count
-            return item
+            return (item, Array(state.waiters.values))
+        }
+        woken.forEach { $0.resume() }
+        return item
+    }
+
+    /// Returns at once while a message waits, otherwise when the next one is pushed. Cancelling the caller releases it.
+    public func arrival() async {
+        let id = state.withLock { state in defer { state.nextWaiter += 1 }; return state.nextWaiter }
+        await withTaskCancellationHandler {
+            await withCheckedContinuation { continuation in
+                let ready = state.withLock { state in
+                    if !state.items.isEmpty || Task.isCancelled { return true }
+                    state.waiters[id] = continuation
+                    return false
+                }
+                if ready { continuation.resume() }
+            }
+        } onCancel: {
+            state.withLock { $0.waiters.removeValue(forKey: id) }?.resume()
         }
     }
 

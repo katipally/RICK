@@ -10,7 +10,7 @@ public struct SkillReview: Sendable {
     public static let cooldown = Duration.seconds(10 * 60)
     static let maxDigestSteps = 12
     /// Their arguments are the user's own text, so the digest names the tool and nothing more.
-    static let privateTools: Set<String> = ["mail", "messages", "contacts", "clipboard", "type_text", "notify", "computer_use"]
+    static let privateTools: Set<String> = ["mail", "messages", "contacts", "clipboard", "notify", "computer", "act"]
     static let instructions = """
         You decide whether a finished task is worth saving as a reusable skill. Reply with exactly NONE unless the same kind of task will likely come back and the steps are general. \
         Otherwise reply with one SKILL.md and nothing else: a --- frontmatter block with `name` (lowercase, hyphenated) and `description` (one sentence saying when to use it), then numbered steps. \
@@ -26,10 +26,11 @@ public struct SkillReview: Sendable {
 
     let model: any LanguageModel
     let library: SkillLibrary
+    public var replyTokens = 450
     public init(model: any LanguageModel, library: SkillLibrary) { self.model = model; self.library = library }
 
     /// Tools whose output holds nothing a web page, sender or server wrote. A tool missing here, including one added later, counts as outside content.
-    static let ownContentTools: Set<String> = ["remember", "forget", "apps", "shortcuts", "reminders", "read_skill", "notify", "type_text"]
+    static let ownContentTools: Set<String> = ["remember", "forget", "apps", "shortcuts", "reminders", "read_skill", "notify"]
     private static let readingActions: Set<String> = ["read", "list", "search"]
 
     /// A turn that ran enough tools, none of which failed or were declined, none of which read outside content, and ended on its own.
@@ -61,7 +62,7 @@ public struct SkillReview: Sendable {
     public func run(_ turn: Turn) async throws -> RickSkill? {
         guard !Self.readsOutside(turn.steps) else { return nil }
         let session = LanguageModelSession(model: model, instructions: Self.instructions)
-        let answer = try await session.respond(to: Self.digest(turn), options: GenerationOptions(maximumResponseTokens: 450)).content
+        let answer = try await session.respond(to: Self.digest(turn), options: GenerationOptions(maximumResponseTokens: replyTokens)).content
         try Task.checkCancellation()
         guard let source = Self.skillSource(from: answer) else { return nil }
         return try await library.saveLearned(source)

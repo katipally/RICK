@@ -182,7 +182,7 @@ private func segmentID(_ database: RickDatabase) async throws -> String {
 @Test func aStoredReplyCarriesTheProviderThatAnsweredIt() async throws {
     let sessions = SessionManager(database: try RickDatabase.inMemory())
     let segment = try await sessions.beginUserTurn().segmentID
-    let id = try await sessions.append(role: .assistant, content: [], status: .streaming, model: "gemma", provider: "mlx-local")
+    let id = try await sessions.append(role: .assistant, content: [], status: .streaming, model: "apple", provider: "apple-local")
     let old = try await sessions.append(role: .assistant, content: [], status: .complete)
     let stored = await sessions.messages(inSegment: segment)
     #expect(stored.first { $0.id == id }?.reply.ranOn == "On device")

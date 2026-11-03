@@ -12,11 +12,19 @@ struct DisplayMessage: Identifiable, Equatable {
     let id: String
     let role: MessageRole
     let images: [ImageSource]
+    /// A user message in the order it was written, with attachments and mentions as chips. Empty for a reply.
+    let segments: [ComposerSegment]
     var reply: Reply { didSet { version &+= 1 } }
     private var version = 0
 
-    init(id: String, role: MessageRole, images: [ImageSource] = [], reply: Reply = Reply()) {
-        self.id = id; self.role = role; self.images = images; self.reply = reply
+    init(id: String, role: MessageRole, images: [ImageSource] = [], segments: [ComposerSegment] = [], reply: Reply = Reply()) {
+        self.id = id; self.role = role; self.images = images; self.segments = segments; self.reply = reply
+    }
+
+    /// What the bubble draws. A message that is only images shows just its thumbnails, and an image saved before names existed has no chip.
+    var bubbleSegments: [ComposerSegment] {
+        guard segments.contains(where: { !$0.isImage }) else { return [] }
+        return segments.filter { if case .attachment(let attachment) = $0 { attachment.image?.name != nil || attachment.image == nil } else { true } }
     }
 
     var text: String { reply.text }
@@ -29,9 +37,9 @@ struct DisplayMessage: Identifiable, Equatable {
     static func == (lhs: DisplayMessage, rhs: DisplayMessage) -> Bool { lhs.id == rhs.id && lhs.version == rhs.version }
 
     static func user(id: String, content: [ContentBlock]) -> DisplayMessage {
-        DisplayMessage(id: id, role: .user,
-            images: content.compactMap { if case .image(let i) = $0 { i } else { nil } },
-            reply: Reply(text: content.compactMap { if case .text(let t) = $0 { t } else { nil } }.joined(separator: "\n\n")))
+        let segments = ComposerSegment.segments(from: content)
+        return DisplayMessage(id: id, role: .user, images: content.compactMap { if case .image(let i) = $0 { i } else { nil } },
+                              segments: segments, reply: Reply(text: ComposerSegment.labelText(of: segments)))
     }
 
     static func rows(from stored: [SessionManager.StoredMessage]) -> [DisplayMessage] {
@@ -56,15 +64,26 @@ final class ChatStore {
     let core: RickCore
     let sessions: SessionManager
     var messages: [DisplayMessage] = []
-    var input = ""
-    var attachments: [Attachment] = []
+    /// The message being written, in order. Attachments and mentions sit between the text runs.
+    var draft: [ComposerSegment] = []
+    /// The text field edits all the draft's text as one string, so typing can never drop a chip; the chips show in a row beside it.
+    /// Setting changes only the edited stretch, wherever it falls in the runs. The inline editor edits `draft` directly instead.
+    var input: String {
+        get { draft.text }
+        set { draft.setText(newValue) }
+    }
+    var attachments: [Attachment] { draft.compactMap { if case .attachment(let attachment) = $0 { attachment } else { nil } } }
     /// Changes whenever the draft is sent or cleared, so a slow load can tell it is now for another draft.
     private(set) var draftID = 0
+    /// How much of a document one attachment may carry: a quarter of the model's window.
+    var attachCharacters: Int { MentionCategories.characters(contextTokens: core.contextSize) }
     var errorText: String?
     var contextNotice: String?
     /// The notice is a retry line, which ends with the next sign of progress.
     @ObservationIgnored private var retryShown = false
     private var lastSkillName: String?
+    /// The finished-tasks line the last message carried. Asking for it clears it, so a retry reuses this copy instead of losing it.
+    private var lastReportLine = ""
     private var lastResumeCheckpointID: String?
     private(set) var phase: Phase = .idle
     /// Live "what Rick is doing" for the compact notch and the chat. Held for `minimumWorking` so fast replies still show it.
@@ -88,14 +107,25 @@ final class ChatStore {
     /// Messages sent during a reply. They join it at the next safe step, or start the next turn if the reply ends first.
     @ObservationIgnored private let steer = SteerQueue()
     private(set) var queued: [SteerQueue.Item] = []
+    /// Queued messages that were spoken, so a reply to them is said aloud even when they start the next run.
+    @ObservationIgnored private var voiceQueued: Set<Int> = []
+    /// Runs the queue started from spoken messages. The run comes with it.
+    @ObservationIgnored var onVoiceRun: ((Int) -> Void)?
+    /// Sees every event of a run before the store handles it. The run comes with it.
+    @ObservationIgnored var onReplyEvent: ((Int, RickEvent) -> Void)?
+    /// Fires when a message from the person is accepted, whether it starts a reply or joins one.
+    @ObservationIgnored var onUserSend: (() -> Void)?
     private var lastPrompt: [ContentBlock]?
     private static let appleSkillTokens = 2_000
     /// The memory block of the current chat, read when its first message is sent and never again, so the prompt prefix holds.
     @ObservationIgnored private var frozenMemory: (segmentID: String, block: String)?
 
-    init(core: RickCore, sessions: SessionManager) { self.core = core; self.sessions = sessions }
-    var canSend: Bool { phase == .idle && (!input.trimmingCharacters(in: .whitespacesAndNewlines).isEmpty || !attachments.isEmpty) }
-    var hasDraft: Bool { !input.isEmpty || !attachments.isEmpty }
+    init(core: RickCore, sessions: SessionManager) {
+        self.core = core; self.sessions = sessions
+        core.backgroundTasks.onAllSettled = { [weak self] in self?.closeBrowserWhenIdle() }
+    }
+    var canSend: Bool { phase == .idle && !draft.isBlank }
+    var hasDraft: Bool { draft.hasContent }
     var latestAssistant: DisplayMessage? { messages.last { $0.role == .assistant } }
     var canRetry: Bool { phase == .idle && lastPrompt != nil && unsentRun != runID }
     /// The error banner offers Retry only for this; other errors leave a good reply alone.
@@ -117,45 +147,72 @@ final class ChatStore {
     private var unsentRun: Int?
     func dismissFailure() { dismissedRun = runID; errorText = nil }
 
-    /// Queues a message for the running reply. False when nothing is running or the queue is full.
+    /// Sends a message to the running reply, which cuts its current step short and takes the message in. A lone "stop" stops the reply instead.
+    /// False when nothing is running, the queue is full, or the message is longer than the queue keeps.
     @discardableResult
-    func queue(_ text: String) -> Bool {
-        guard phase == .responding, steer.push(text) != nil else { return false }
+    func queue(_ text: String, byVoice: Bool = false) -> Bool {
+        guard phase == .responding else { return false }
+        if SpokenStop.matches(text) { interrupt(); return true }
+        guard text.trimmingCharacters(in: .whitespacesAndNewlines).count <= SteerQueue.maxCharacters else {
+            errorText = "That message is too long to send while Rick is replying. Wait for the reply, or shorten it."
+            return false
+        }
+        guard let item = steer.push(text) else { return false }
+        if byVoice { voiceQueued.insert(item.id) }
         queued = steer.pending
+        onUserSend?()
         return true
+    }
+
+    /// Sends the composer's draft to the running reply, mentions as the text the model reads. The draft stays unless all of it was queued.
+    func queueDraft() {
+        if draft.contains(where: { if case .attachment = $0 { true } else { false } }) {
+            errorText = "Attachments can’t join a reply in progress. Remove them, or wait for the reply."
+            return
+        }
+        let text = ComposerSegment.blocks(from: draft).compactMap { block -> String? in
+            switch block {
+            case .text(let text): text
+            case .mention(let mention): mention.text
+            default: nil
+            }
+        }.joined(separator: " ")
+        if queue(text) { draft = [] }
     }
 
     func withdrawQueued(_ id: Int) { steer.withdraw(id); queued = steer.pending }
 
-    /// What was sent during the reply and never landed. It goes out as the next message; when the reply failed it returns to the composer so nothing is lost.
+    /// What was sent during the reply and never landed. It goes out as the next message; when the reply failed or was stopped it returns to the composer so nothing is lost or restarted.
     private func settleQueue(failed: Bool) {
         let items = steer.drain()
+        let spoken = items.contains { voiceQueued.contains($0.id) }
+        voiceQueued = []
         queued = []
         guard !items.isEmpty else { return }
         let text = SteerQueue.joined(items)
-        let (draft, held) = (input, attachments)
-        if !failed { start(content: [.text(text)], unsent: text) }
-        (input, attachments) = phase == .responding ? (draft, held) : (draft.isEmpty ? text : text + "\n\n" + draft, held)
+        let held = draft
+        if !failed {
+            start(content: [.text(text)], unsent: [.text(text)])
+            if spoken, phase == .responding { onVoiceRun?(runID) }
+        }
+        draft = phase == .responding ? held : ([.text(held.text.isEmpty ? text : text + "\n\n")] + held).normalized
     }
 
-    func addAttachment(_ attachment: Attachment) { if phase == .idle { attachments.append(attachment) } }
-    func removeAttachment(_ id: String) { attachments.removeAll { $0.id == id } }
+    func addAttachment(_ attachment: Attachment) { if phase == .idle { draft += [.attachment(attachment), .text(" ")] } }
+    func appendText(_ text: String) { draft.appendText(text) }
+    /// `offset` counts characters of the draft's text; chips already at that spot stay before the new ones.
+    func insert(_ segments: [ComposerSegment], atTextOffset offset: Int) { draft.insert(segments, atTextOffset: offset) }
 
     func send() {
         guard canSend else { return }
-        var content: [ContentBlock] = []
-        let text = input.trimmingCharacters(in: .whitespacesAndNewlines)
-        if !text.isEmpty { content.append(.text(text)) }
-        for attachment in attachments {
-            if let image = attachment.image { content.append(.image(image)) }
-            if let text = attachment.text { content.append(.text("Attached file: \(attachment.filename)\n\(text)")) }
-        }
-        start(content: content)
+        onUserSend?()
+        start(content: ComposerSegment.blocks(from: draft))
     }
 
     /// Sends a card's button press as the user's next message. False when a reply is still running or no model is ready, so the press can be tried again.
     func sendWidgetPress(_ text: String) -> Bool {
         guard phase == .idle, core.canChat else { return false }
+        onUserSend?()
         start(content: [.text(text)])
         return true
     }
@@ -163,27 +220,30 @@ final class ChatStore {
     /// Sends dictated text as its own message and leaves a typed draft and attachments alone.
     /// When it cannot be sent the text is kept in the composer instead.
     func sendDictation(_ text: String) -> Bool {
-        let (draft, held) = (input, attachments)
-        let withWords = draft.isEmpty ? text : draft + " " + text
-        if phase == .idle { start(content: [.text(text)], unsent: withWords) }
-        let sent = phase == .responding
-        (input, attachments) = sent ? (draft, held) : (withWords, held)
+        if phase == .idle, SpokenStop.matches(text) { return true }
+        let held = draft
+        var withWords = held
+        withWords.appendText(held.text.isEmpty ? text : " " + text)
+        let sent: Bool
+        if phase == .responding { sent = queue(text, byVoice: true) } else { start(content: [.text(text)], unsent: withWords); sent = phase == .responding }
+        draft = sent ? held : withWords
         return sent
     }
 
-    var canResumeTask: Bool { phase == .idle && input.trimmingCharacters(in: .whitespacesAndNewlines).isEmpty && attachments.isEmpty && core.canChat }
+    var canResumeTask: Bool { phase == .idle && draft.isBlank && core.canChat }
 
     func resumeTask(_ record: TaskRecord) {
         guard canResumeTask, !record.status.isWorking, record.status != .completed else { return }
+        onUserSend?()
         start(content: [.text("Resume saved task: " + record.goal)], resuming: record.id)
     }
 
     /// `unsent` is what goes back into the composer if the message cannot be saved; it defaults to the current draft.
-    private func start(content: [ContentBlock], retry: Bool = false, resuming checkpointID: String? = nil, unsent: String? = nil) {
+    private func start(content: [ContentBlock], retry: Bool = false, resuming checkpointID: String? = nil, unsent: [ComposerSegment]? = nil) {
         guard phase == .idle else { return }
         let resumeID = retry ? lastResumeCheckpointID : checkpointID
-        let readOnlyDesktop = DesktopRequestPolicy.requiresReadOnly(content.compactMap { if case .text(let text) = $0, !text.hasPrefix("Attached file: ") { WidgetCard.typedWords(text) } else { nil } }.joined(separator: " "))
-        let mentioned = RickSkill.invocation(in: content.compactMap { if case .text(let text) = $0 { text } else { nil } }.joined(separator: " "))
+        let readOnlyDesktop = DesktopRequestPolicy.requiresReadOnly(content.typedWords)
+        let mentioned = Self.skillName(in: content)
         let skillName = resumeID == nil ? (retry ? (lastSkillName ?? mentioned) : mentioned) : nil
         let pickedSkill = core.enabledSkills.first { $0.name == skillName }
         if let skillName, pickedSkill == nil {
@@ -201,23 +261,23 @@ final class ChatStore {
         beginWorking()
         errorText = nil
         contextNotice = nil
-        let draft = unsent ?? input
-        let pendingAttachments = attachments
-        input = ""
-        attachments = []
+        let restore = unsent ?? draft
+        draft = []
         if unsent == nil { draftID += 1 } // dictation hands the same draft back
+        let run = runID
         task = Task { [weak self] in
             guard let self else { return }
             var settledFailed = false
-            defer { self.core.approvals.cancelAll(); self.phase = .idle; self.task = nil; self.endWorking(); self.settleQueue(failed: settledFailed) }
+            defer { self.core.approvals.cancelAll(keeping: self.core.keepsApproval); self.phase = .idle; self.task = nil; self.endWorking(); self.settleQueue(failed: settledFailed || Task.isCancelled) }
             var live: (id: String, index: Int)?
             var engine: ChatEngine?
             var reply = Reply()
             var failure: String?
             var cutOff = false
             var userPersisted = retry
-            var localActivation: LazyActivation?
+            var localBackend: DeferredBackend?
             var computer: ComputerTurn?
+            var remote: @Sendable () async -> LocalBackend? = { nil }
             var recorder: TurnRecorder?
             // Started first so the servers connect while the database and model load.
             var preparing: Task<SkillMCPPlan, Never>?
@@ -245,17 +305,16 @@ final class ChatStore {
                 lastSkillName = skillName
                 lastResumeCheckpointID = resumeID
                 try Task.checkCancellation()
-                let local = await core.deferredModel { [weak self] notice in self?.contextNotice = notice }
-                localActivation = local.activation
+                let local = core.deferredModel()
+                localBackend = local.backend
                 try Task.checkCancellation()
-                let spec = local.choice.spec
                 var routedModel: RoutedChatModel?
                 var answered: (model: String, provider: String)?
                 var providerChanged = false
                 // What really answered is known only once routing has started a model, and after a fallback it is not what started first.
                 func recordAnswer() async throws {
                     guard let live else { return }
-                    let now = await core.answer(of: routedModel, local: local.activation)
+                    let now = await core.answer(of: routedModel, local: local.backend)
                     guard let now, now != answered ?? ("", "") else { return }
                     answered = now
                     reply.apply(.answered(model: now.model, provider: now.provider))
@@ -266,28 +325,28 @@ final class ChatStore {
                 messages.append(DisplayMessage(id: id, role: .assistant))
                 live = (id, messages.count - 1)
                 if resumeID == nil {
-                    recorder = await TurnRecorder.begin(goal: content.compactMap { if case .text(let text) = $0 { text } else { nil } }.joined(separator: "\n\n"), store: core.taskStore)
+                    recorder = await TurnRecorder.begin(goal: content.compactMap { switch $0 { case .text(let text): text; case .mention(let mention): mention.text; default: nil } }.joined(separator: "\n\n"), store: core.taskStore)
                 }
                 let waiting = preparing
                 let plan = await withTaskCancellationHandler { await waiting?.value } onCancel: { waiting?.cancel() }
                 try Task.checkCancellation()
-                // Apple's 8K window cannot hold a long skill.
-                let tightContext = !spec.isDownloadable
                 let userWords = transcript.last { $0.role == .user }?.content
-                    .compactMap { if case .text(let text) = $0, !text.hasPrefix("Attached file: ") { WidgetCard.typedWords(text) } else { nil } }.joined(separator: "\n") ?? ""
-                let skillNote = pickedSkill.map { "\nThe user selected \($0.name). Follow this workflow within the user's request and available tools:\n\(tightContext ? $0.instructions(maxTokens: Self.appleSkillTokens) : $0.instructions)" } ?? ""
+                    .typedWords ?? ""
+                let skillNote = pickedSkill.map { "\nThe user selected \($0.name). Follow this workflow within the user's request and available tools:\n\($0.instructions(maxTokens: Self.appleSkillTokens))" } ?? ""
                 let notes = await memoryBlock(segment: context.segmentID, query: userWords, contextTokens: local.backend.contextSize)
                 let intent = TurnIntent.classify(userWords, history: transcript, desktop: readOnlyDesktop || pickedSkill != nil)
-                let turnContext = [RickTools.nowLine(now: .now, calendar: core.toolSystem.calendar), intent == .desktop ? ScreenContextMonitor.shared.targetHint : ""]
+                if !retry || lastReportLine.isEmpty { lastReportLine = core.backgroundTasks.takeReportLine() }
+                let turnContext = [RickTools.nowLine(now: .now, calendar: core.toolSystem.calendar), intent == .desktop ? ScreenContextMonitor.shared.targetHint : "", lastReportLine]
                     .filter { !$0.isEmpty }.joined(separator: "\n")
                 // The message keeps its context line, so the next turn replays it unchanged and the prompt prefix holds.
                 if !turnContext.isEmpty, let latest = transcript.lastIndex(where: { $0.role == .user }) { transcript[latest].context = turnContext }
                 let kit = await core.turnKit(local: local.backend, localSeesImages: local.seesImages, messages: transcript, turnContext: turnContext, userWords: userWords, taskID: recorder?.taskID,
-                                             caller: "chat", readOnly: readOnlyDesktop, waits: core.waitStore, plan: plan, skillNote: skillNote, notes: notes, stop: { [weak self] in self?.interrupt() })
+                                             caller: "chat", readOnly: readOnlyDesktop, waits: core.waitStore, tasks: core.delegate, plan: plan, skillNote: skillNote, notes: notes, stop: { [weak self] in self?.interrupt() })
                 var request = kit.request
                 request.folds = folds
                 let trace = kit.trace, turn = kit.computer
                 computer = turn
+                remote = kit.remote
                 let model: any ChatModel
                 if let resumeID { model = turn.modelForResumingTask(resumeID) }
                 else {
@@ -303,6 +362,7 @@ final class ChatStore {
                 let running = ChatEngine(model: model)
                 engine = running
                 for await event in running.run(request) {
+                    onReplyEvent?(run, event)
                     track(event)
                     try await recordAnswer()
                     if retryShown, !isRetry(event) { contextNotice = nil; retryShown = false }
@@ -329,7 +389,7 @@ final class ChatStore {
                         live = (nextID, messages.count - 1)
                         reply = reply.continued()
                         await recorder?.record(event)
-                    case .widget, .widgetUpdate: reply.apply(event); await recorder?.record(event); stepBoundary = true
+                    case .widget, .widgetUpdate, .image: reply.apply(event); await recorder?.record(event); stepBoundary = true
                     case .childStarted, .childEnded: await recorder?.record(event); changed = false
                     case .failed(let error): failure = error; changed = false
                     case .cutOff: cutOff = true; changed = false
@@ -345,7 +405,7 @@ final class ChatStore {
             } catch is CancellationError {
             } catch {
                 failure = error.localizedDescription
-                if !userPersisted { (input, attachments, unsentRun) = (draft, pendingAttachments, runID) }
+                if !userPersisted { (draft, unsentRun) = (restore, runID) }
             }
             preparing?.cancel()
             // Stop returns from the stream before the model or a tool has unwound; a new turn must not overlap it.
@@ -353,7 +413,6 @@ final class ChatStore {
                 RickLog.error("The model was still running 5 seconds after the response ended; continuing without it.")
             }
             computer?.finish()
-            if let localActivation { await core.finishModel(localActivation) }
             // Stop cancels this task, so cancellation is read once, here.
             let stopped = Task.isCancelled
             // Stop ends the stream with undelivered snapshots dropped; the engine still holds the newest.
@@ -394,14 +453,20 @@ final class ChatStore {
             catch { errorText = "Couldn’t save the response: " + error.localizedDescription }
             pendingSave = nil
             if let message = transcriptMessage(role: .assistant, content: blocks, status: status) { transcript.append(message) }
-            if let localActivation, await localActivation.wasUsed() { scheduleSkillReview(reply, content: content, backend: await localActivation.get().backend) }
+            if let localBackend, let backend = await core.reviewBackend(remote: remote, local: localBackend) { scheduleSkillReview(reply, content: content, backend: backend) }
         }
+    }
+
+    /// The skill the message picks: a skill chip anywhere in it, else `$name` as the first word of its text.
+    static func skillName(in content: [ContentBlock]) -> String? {
+        for case .mention(let mention) in content where mention.kind == .skill { return mention.name }
+        return RickSkill.invocation(in: content.compactMap { if case .text(let text) = $0 { text } else { nil } }.joined(separator: " "))
     }
 
     /// Runs after the reply is saved and shown; the reviewer decides whether the turn is worth it.
     private func scheduleSkillReview(_ reply: Reply, content: [ContentBlock], backend: LocalBackend) {
         let steps = reply.parts.compactMap { if case .tool(let step) = $0 { step } else { nil } }
-        let request = content.compactMap { if case .text(let text) = $0, !text.hasPrefix("Attached file: ") { text } else { nil } }.joined(separator: "\n")
+        let request = content.typedWords
         core.skillReviewer.schedule(SkillReview.Turn(request: request, steps: steps, reply: reply.text), end: reply.end, backend: backend)
     }
 
@@ -471,11 +536,21 @@ final class ChatStore {
         }
     }
 
-    func interrupt() { openTask?.cancel(); task?.cancel(); core.approvals.cancelAll(); closeBrowser() }
-    private func closeBrowser() { Task { [browser = core.toolSystem.browser] in await browser?.close() } }
+    func interrupt() { openTask?.cancel(); task?.cancel(); core.approvals.cancelAll(keeping: core.keepsApproval); closeBrowser() }
+    /// The last background task is done, and `closeBrowser` could not close the browser for it earlier.
+    private func closeBrowserWhenIdle() {
+        guard phase == .idle else { return }
+        Task { [browser = core.toolSystem.browser] in await browser?.close() }
+    }
+    /// The browser is shared, so a background task still using it keeps it.
+    private func closeBrowser() {
+        guard core.delegate?.running.isEmpty ?? true else { return }
+        Task { [browser = core.toolSystem.browser] in await browser?.close() }
+    }
     func finishPendingResponse() async { await task?.value }
     func retryLast() {
         guard canRetry, let content = lastPrompt else { return }
+        onUserSend?()
         start(content: content, retry: true)
     }
     func conversationDeleted(_ id: String) {
@@ -487,9 +562,9 @@ final class ChatStore {
     /// and drafts, so a new/deleted chat cannot inherit another chat's task.
     private func resetConversation() {
         transcript = []; messages = []; folds.reset(); lastPrompt = nil; activeSegmentID = nil
-        lastSkillName = nil; lastResumeCheckpointID = nil; unsentRun = nil
-        steer.drain(); queued = []
-        input = ""; attachments = []; errorText = nil; contextNotice = nil
+        lastSkillName = nil; lastReportLine = ""; lastResumeCheckpointID = nil; unsentRun = nil
+        _ = steer.drain(); queued = []
+        draft = []; errorText = nil; contextNotice = nil
         draftID += 1
         closeBrowser()
     }

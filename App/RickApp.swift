@@ -32,16 +32,17 @@ final class AppDelegate: NSObject, NSApplicationDelegate, ObservableObject {
     private var chat: ChatStore?
     private var voice: VoiceController?
     private var pushToTalk: PushToTalkMonitor?
+    /// Where background task notices are spoken, through `BackgroundTasks.onNotice`.
+    private var announcer: SpokenAnnouncer?
     private var item: NSStatusItem?
     private var engine: AppEngine?
-    /// True once the engine, link, Keychain, probes, voice and file index have been started. XCTest hosts this app and must never start them.
+    /// True once the engine, Keychain, probes, voice and file index have been started. XCTest hosts this app and must never start them.
     private(set) static var startedServices = false
 
     func applicationDidFinishLaunching(_ notification: Notification) {
         guard !TestRun.isActive else { return }
         Self.startedServices = true
         ScreenContextMonitor.shared.start()
-        FileSearch.startIndex()
         NSApp.setActivationPolicy(.accessory)
         let status = NSStatusBar.system.statusItem(withLength: NSStatusItem.variableLength)
         status.button?.title = "Rick"
@@ -58,7 +59,7 @@ final class AppDelegate: NSObject, NSApplicationDelegate, ObservableObject {
                 try home.prepare()
                 RickLog.use(file: home.logFile)
                 let database = try await RickMigration.run(home: home)
-                let core = RickCore(database: database, home: home, fileIndex: FileSearch.index)
+                let core = RickCore(database: database, home: home)
                 let attachments = AttachmentStore(directory: home.attachments)
                 // A database Rick fell back to is not the one ~/.rick/history may describe.
                 let history = database.isLegacyFallback ? nil : HistoryMirror(database: database, home: home)
@@ -74,30 +75,40 @@ final class AppDelegate: NSObject, NSApplicationDelegate, ObservableObject {
                 try await sessions.recoverOrphanedSegments()
                 let chat = ChatStore(core: core, sessions: sessions)
                 self.chat = chat
-                let speech = SpeechSynthesizerOutput()
-                let approvals = VoiceApprovals(approver: core.approver, speech: speech, canHear: {
-                    core.voiceEnabled && AVCaptureDevice.authorizationStatus(for: .audio) == .authorized && SpeechTranscriber.isAvailable
-                }, keyLabel: { core.voiceKey.label })
-                let replies = SpokenReplies(speech: speech, enabled: { core.voiceEnabled })
+                let speech = NeuralSpeechOutput(model: core.voiceModel, enabled: { core.naturalVoiceEnabled })
+                let canHear = { core.voiceEnabled && AVCaptureDevice.authorizationStatus(for: .audio) == .authorized && SpeechTranscriber.isAvailable }
+                let approvals = VoiceApprovals(approver: core.approver, speech: speech, canHear: canHear,
+                                         micFree: { [weak self] in (self?.voice?.phase ?? .idle) == .idle }, keyLabel: { core.voiceKey.label })
+                let replies = SpokenReplies(speech: speech, enabled: { core.voiceEnabled && approvals.status == .idle }, progress: { core.spokenProgress })
                 approvals.start()
                 core.voiceApprovals = approvals
-                watchReplies(of: chat, through: replies)
-                let voice = VoiceController(isBusy: { chat.phase != .idle }, send: { text in
-                    let run = chat.runID
+                chat.onVoiceRun = { replies.sentByVoice(during: $0) }
+                chat.onReplyEvent = { replies.feed(run: $0, event: $1) }
+                let voice = VoiceController(send: { text in
                     let sent = chat.sendDictation(text)
-                    if sent { replies.sentByVoice(after: run) }
+                    if sent, chat.phase == .responding { replies.sentByVoice(during: chat.runID) }
                     return sent
                 }, capture: {
                     replies.cutOff()
-                    guard let id = approvals.waitingID else { return nil }
-                    return VoiceController.Capture(heard: { approvals.heard($0, for: id) }, abandoned: { approvals.abandon(id) })
+                    approvals.interruptReading()
+                    return .answering(approvals: approvals, tasks: core.backgroundTasks)
                 })
                 let pushToTalk = PushToTalkMonitor(voice: voice)
+                let handsFree = HandsFreeController(voice: voice, replies: replies, settings: { core.handsFree }, approvalsIdle: { approvals.status == .idle },
+                                                    chatIdle: { chat.phase == .idle }, canHear: canHear)
+                let announcer = SpokenAnnouncer(replies: replies, enabled: { core.voiceEnabled && core.speakTaskResults }, chatIdle: { chat.phase == .idle },
+                                                voiceIdle: { voice.phase == .idle }, approvalsIdle: { approvals.status == .idle })
+                self.announcer = announcer
+                core.backgroundTasks.onNotice = { announcer.enqueue($0) }
+                pushToTalk.onTap = { handsFree.tapped() }
+                chat.onUserSend = { replies.cutOff(); handsFree.userSent() }
+                replies.onIdle = { handsFree.finishedSpeaking(); announcer.flush() }
+                watchReplies(of: chat, through: replies) { handsFree.chatBecameIdle(); announcer.flush() }
                 self.voice = voice
                 self.pushToTalk = pushToTalk
                 core.onVoiceChange = { [unowned core] in
                     pushToTalk.apply(enabled: core.voiceEnabled, key: core.voiceKey)
-                    if !core.voiceEnabled { speech.stop() }
+                    if !core.voiceEnabled { speech.unload(); replies.cutOff(); voice.cancel() }
                 }
                 core.onVoiceChange?()
                 let manager = NotchScreenManager()
@@ -131,6 +142,7 @@ final class AppDelegate: NSObject, NSApplicationDelegate, ObservableObject {
     func applicationShouldTerminate(_ sender: NSApplication) -> NSApplication.TerminateReply {
         guard let chat else { return .terminateNow }
         chat.interrupt()
+        chat.core.approvals.cancelAll()
         voice?.cancel()
         pushToTalk?.apply(enabled: false, key: .option)
         Task {

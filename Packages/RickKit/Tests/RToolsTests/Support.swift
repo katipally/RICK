@@ -83,7 +83,7 @@ func testNow(_ calendar: Calendar = testCalendar()) -> Date {
 
     var calendarTool: CalendarTool { CalendarTool(gate: gate, store: events, calendar: system.calendar, now: system.now) }
     var remindersTool: RemindersTool { RemindersTool(gate: gate, store: events, calendar: system.calendar, now: system.now) }
-    var filesTool: FilesTool { FilesTool(gate: gate, paths: paths, process: process, workspace: workspace) }
+    var filesTool: FilesTool { FilesTool(gate: gate, paths: paths, process: process, workspace: workspace, spotlight: { _, _, _, _ in [] }, extract: { try await ContentExtractor.extract($0, inProcess: true) }) }
     var shellTool: ShellTool { ShellTool(gate: gate, paths: paths, process: process) }
     var webTool: WebTool { WebTool(gate: gate, fetcher: fetcher, searcher: system.search) }
 }

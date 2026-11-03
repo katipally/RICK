@@ -53,7 +53,7 @@ public final class InlineApprovalPresenter: ApprovalPresenter {
         guard let head = queue.first, id == nil || id == head.id else { return }
         if decision == .deny { resolve(head.id, .deny); return }
         guard isArmed else { return }
-        resolve(head.id, decision == .alwaysAllow && !head.request.canRemember ? .allowOnce : decision)
+        resolve(head.id, decision)
     }
 
     /// Restarts the arming delay when a high-risk card actually reaches the screen, so a click that opened the notch cannot land on it.
@@ -61,15 +61,15 @@ public final class InlineApprovalPresenter: ApprovalPresenter {
         if queue.first?.id == id, queue[0].request.risk.isHighStakes { arm() }
     }
 
-    /// Denies everything waiting: Stop, a finished turn, or app quit.
-    public func cancelAll() {
-        let drained = waiting
-        waiting = [:]
-        queue = []
-        arming?.cancel()
+    /// Denies everything waiting except what `keep` holds: Stop and a finished turn leave a background task's requests for its owner, and app quit keeps none.
+    public func cancelAll(keeping keep: (ApprovalRequest) -> Bool = { _ in false }) {
+        let head = queue.first?.id
+        let doomed = queue.filter { !keep($0.request) }.map(\.id)
+        queue.removeAll { doomed.contains($0.id) }
+        let drained = doomed.compactMap { waiting.removeValue(forKey: $0) }
         answeredAt = nil
-        isArmed = true
-        for continuation in drained.values { continuation.resume(returning: .deny) }
+        if queue.first?.id != head { arm() }
+        for continuation in drained { continuation.resume(returning: .deny) }
     }
 
     private func resolve(_ id: UUID, _ decision: ApprovalDecision) {

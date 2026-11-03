@@ -42,7 +42,7 @@ rick: the command line for Rick. Rick.app runs the work; this talks to it.
   rick approvals                     approvals waiting for an answer
   rick approve [ID] [--allow|--deny] answer one (first answer wins). At a terminal it shows the whole card and you type y.
                                      A script can only deny, unless Settings has Allow scripts to answer approvals on.
-  rick steer ID "message"            add a message to a running task of Rick's own (not --agent); it joins after the step in progress
+  rick steer ID "message"            add a message to a running task of Rick's own (not --agent); it interrupts the step in progress, and "stop" alone stops the task
   rick tools [list | call NAME JSON] list tools, or run one through the approval gate; reads of Calendar, Reminders,
                                      Contacts, Mail, Messages and files outside your workspace ask first
   rick skills [list|show NAME|install PATH|rm NAME]
@@ -59,12 +59,9 @@ rick: the command line for Rick. Rick.app runs the work; this talks to it.
   rick routines on|off|rm|run|runs ID
   rick waits [list | cancel ID]      tasks paused until a file, page or process changes
   rick logs [-n COUNT] [--follow]
-  rick pair                          a one-time code and QR for pairing an iPhone (good 5 minutes, one phone)
-  rick pair list | revoke ID         the paired phones, or remove one
-  rick pair apns --key FILE.p8 --key-id ID --team-id ID --bundle-id ID
-                                     your Apple push key, so a phone with Rick closed still gets alerts
+  rick extract FILE [--limit BYTES]  a file's text as one JSON line; what Rick's file indexer runs for PDF and rich text files
   rick stay-awake on [--for 2h] | off | status
-                                     keep the Mac from idle sleep so the phone can reach it (default 8h, never longer than 24h)
+                                     keep the Mac from idle sleep (default 8h, never longer than 24h)
   rick mcp list
   rick mcp add NAME COMMAND [ARGS...] | NAME https://URL [--protocol 2025-11-25|2026-07-28]
                                      a card shows the exact command; nothing runs until a person allows it (put -- before --options of the command)
@@ -74,7 +71,7 @@ rick: the command line for Rick. Rick.app runs the work; this talks to it.
 
 Options: --json (one result object), --stream-json (every event as a line), --no-wait (exit 5 instead of waiting
 for an approval), --unattended (deny whatever needs an approval, exit 5; standing always-allow rules do not apply), --budget turns=N,tools=N,tokens=N,time=5m
-(lower this task's limits), --model auto|local|pcc|anthropic[:ID]|google[:ID] (pick the route; consent and keys
+(lower this task's limits), --model auto|local|pcc|PROVIDER[:ID], PROVIDER being anthropic, google, openai, minimax, openrouter or custom (pick the route; consent and keys
 still apply, so an unconsented provider falls back with a notice), --no-launch, -n COUNT.
 Exit codes: 0 done, 1 failed, 2 usage, 3 engine not reachable, 4 denied, 5 needs approval (--no-wait, or --unattended hit one), 6 budget used,
 7 stopped, 8 model unavailable, 9 timeout, 130 Ctrl-C.

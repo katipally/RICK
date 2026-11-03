@@ -27,6 +27,8 @@ public enum ReplyPart: Sendable, Equatable {
     case text(String)
     case tool(ToolStep)
     case widget(WidgetCard)
+    /// A picture the reply made. `name` holds its description, which stands in for it when the file is gone.
+    case image(ImageSource)
 }
 
 /// How a reply ended. `nil` on a `Reply` means it is still streaming.
@@ -73,6 +75,7 @@ public struct Reply: Sendable, Equatable {
             case .text(let text) where !text.isEmpty: parts.append(.text(text))
             case .tool(let step): parts.append(.tool(step))
             case .widget(let card): parts.append(.widget(card))
+            case .image(let source): parts.append(.image(source))
             case .thinking(let text, _): thinking += text
             default: break
             }
@@ -83,10 +86,14 @@ public struct Reply: Sendable, Equatable {
     /// Where the reply ran, in the words the person reads, or nil when the provider is unknown.
     public var ranOn: String? {
         switch provider {
-        case "apple-local", "mlx-local": "On device"
+        case "apple-local": "On device"
         case "apple-pcc": "Private Cloud"
         case "anthropic": "Your key, Claude"
         case "google": "Your key, Gemini"
+        case "openai": "Your key, OpenAI"
+        case "minimax": "Your key, MiniMax"
+        case "openrouter": "Your key, OpenRouter"
+        case "custom": "Your server"
         default: nil
         }
     }
@@ -102,6 +109,7 @@ public struct Reply: Sendable, Equatable {
             case .text(let text): .text(text)
             case .tool(let step): .tool(step)
             case .widget(let card): .widget(card)
+            case .image(let source): .image(source)
             }
         }
         if case .failed(let message) = end { blocks.append(.failure(message)) }
@@ -135,6 +143,9 @@ public struct Reply: Sendable, Equatable {
         case .widget(let id, let tree, let fallback):
             committed = seen
             parts.append(.widget(WidgetCard(id: id, tree: tree, fallback: fallback)))
+        case .image(let source):
+            committed = seen
+            parts.append(.image(source))
         case .widgetUpdate(let id, let patch, let fallback):
             guard let index = parts.lastIndex(where: { if case .widget(let card) = $0 { card.id == id } else { false } }), case .widget(let card) = parts[index],
                   let next = try? card.applying(patch, fallback: fallback) else { return }

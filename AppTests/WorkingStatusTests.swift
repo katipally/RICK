@@ -22,7 +22,7 @@ final class WorkingStatusTests: XCTestCase {
     func testEveryToolRickRegistersHasAFriendlyLabel() {
         let titles: [String: String] = [
             "shell": "Running a command", "files": "Working with files", "computer": "Using your Mac",
-            "computer_use": "Using your Mac", "screen_context": "Reviewing your screen", "delegate": "Delegating",
+            "screen_context": "Reviewing your screen", "delegate": "Delegating",
             "read_skill": "Reading a skill", "find_mcp_tools": "Calling a tool", "call_mcp_tool": "Calling a tool",
             "mcp_github_search": "Calling a tool", "calendar": "Checking your calendar", "mail": "Working with mail",
             "browser": "Using the browser", "something_new": "Working"
@@ -36,15 +36,29 @@ final class WorkingStatusTests: XCTestCase {
     }
 
     func testDetailIsTruncatedToThirtySixCharacters() {
-        let long = String(repeating: "a", count: 80)
-        let title = WorkingStatus.tool("computer_use", argument: long).title
-        XCTAssertEqual(title, "Using your Mac: " + String(repeating: "a", count: 35) + "…")
-        XCTAssertEqual(WorkingStatus.tool("computer_use", argument: String(repeating: "b", count: 36)).title.count, "Using your Mac: ".count + 36)
+        let title = WorkingStatus.tool("web", argument: "search " + String(repeating: "a", count: 80)).title
+        XCTAssertEqual(title, "Searching the web: " + String(repeating: "a", count: 35) + "…")
+        XCTAssertEqual(WorkingStatus.tool("web", argument: "search " + String(repeating: "b", count: 36)).title.count, "Searching the web: ".count + 36)
+    }
+
+    func testMacActionsShowTheOperationAndAppButNeverTheTarget() {
+        XCTAssertEqual(WorkingStatus.tool("act", argument: "Type into textfield “hunter2 is my password” · Notes").title, "Typing in Notes")
+        XCTAssertEqual(WorkingStatus.tool("act", argument: "Replace text in textarea “secret” · Mail").title, "Typing in Mail")
+        XCTAssertEqual(WorkingStatus.tool("act", argument: "Press button “Send” · Mail").title, "Pressing a control in Mail")
+        XCTAssertEqual(WorkingStatus.tool("act", argument: "Open Safari").title, "Opening an app")
+        XCTAssertEqual(WorkingStatus.tool("computer", argument: #"{"op":"type","text":"hunter2"}"#).title, "Using your Mac")
+        XCTAssertEqual(WorkingStatus.tool("act", argument: "Type into textfield · " + String(repeating: "a", count: 80)).title, "Typing in " + String(repeating: "a", count: 35) + "…")
+    }
+
+    func testAStepWithNoAppNeverTakesAnAppFromInsideTheTarget() {
+        XCTAssertEqual(WorkingStatus.tool("act", argument: "Type into textfield “a · secret”").title, "Typing")
+        XCTAssertEqual(WorkingStatus.tool("act", argument: "Type into textfield “a · secret").title, "Typing")
+        XCTAssertEqual(WorkingStatus.tool("act", argument: "Type into textfield “a · b” · Notes").title, "Typing in Notes")
+        XCTAssertEqual(WorkingStatus.tool("act", argument: "Press button · x · y").title, "Pressing a control")
     }
 
     func testPrivateArgumentsAreNeverShown() {
         XCTAssertEqual(WorkingStatus.tool("clipboard", argument: "write hunter2").title, "Using the clipboard")
-        XCTAssertEqual(WorkingStatus.tool("type_text", argument: "my password").title, "Using your Mac")
     }
 
     func testEventMapping() {

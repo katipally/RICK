@@ -43,8 +43,8 @@ public actor AuditStore: AuditLogging {
 
     /// O(log n): reads the newest hash through the primary key, then inserts. The write transaction serializes concurrent appends.
     @discardableResult
-    public func append(_ entry: AuditEntry) throws -> Int64 {
-        try writer.write { db in
+    public func append(_ entry: AuditEntry) async throws -> Int64 {
+        try await writer.shieldedWrite { db in
             let previous = try String.fetchOne(db, sql: "SELECT hash FROM audit ORDER BY seq DESC LIMIT 1") ?? Self.genesis
             let fields = Self.fields(entry)
             try db.execute(sql: """
@@ -56,8 +56,8 @@ public actor AuditStore: AuditLogging {
     }
 
     /// Newest first. O(log n + limit) on `audit_ts` or the primary key. Rows that no longer decode are skipped, never fatal.
-    public func recent(limit: Int = 50, since: Date? = nil) throws -> [AuditRecord] {
-        try writer.read { db in
+    public func recent(limit: Int = 50, since: Date? = nil) async throws -> [AuditRecord] {
+        try await writer.shieldedRead { db in
             let rows = try Row.fetchAll(db, sql: "SELECT * FROM audit WHERE ts >= ? ORDER BY seq DESC LIMIT ?", arguments: [since.map(Self.millis) ?? 0, max(limit, 0)])
             return rows.compactMap { row in
                 guard let entry = Self.entry(row) else { RickLog.error("Skipped unreadable audit row \(row["seq"] as Int64? ?? 0)"); return nil }
@@ -67,14 +67,14 @@ public actor AuditStore: AuditLogging {
     }
 
     /// The hash of the newest row; keep it elsewhere to prove later that nothing after it was cut off. Nil for an empty log.
-    public func head() throws -> String? {
-        try writer.read { db in try String.fetchOne(db, sql: "SELECT hash FROM audit ORDER BY seq DESC LIMIT 1") }
+    public func head() async throws -> String? {
+        try await writer.shieldedRead { db in try String.fetchOne(db, sql: "SELECT hash FROM audit ORDER BY seq DESC LIMIT 1") }
     }
 
     /// Recomputes every hash after row `after` (0 for the whole log). O(n) time, O(1) memory: rows stream from a cursor.
     /// A row that cannot be read, a changed field, a changed link or a gap in `seq` is reported at that row.
-    public func verify(after: Int64 = 0) throws -> AuditVerification {
-        try writer.read { db in
+    public func verify(after: Int64 = 0) async throws -> AuditVerification {
+        try await writer.shieldedRead { db in
             guard var expected = after > 0 ? try String.fetchOne(db, sql: "SELECT hash FROM audit WHERE seq = ?", arguments: [after]) : Self.genesis else { return AuditVerification(rows: 0, brokenAt: after, reason: "Row \(after) is missing.") }
             var count = 0, lastSeq = after
             let cursor = try Row.fetchCursor(db, sql: "SELECT * FROM audit WHERE seq > ? ORDER BY seq", arguments: [after])

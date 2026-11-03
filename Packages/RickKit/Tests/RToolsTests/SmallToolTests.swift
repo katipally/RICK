@@ -29,16 +29,6 @@ struct SmallToolTests {
         #expect(h.notifier.titles == ["Tea ready"] && h.presenter.asked.isEmpty)
     }
 
-    @Test func tightContextDropsOnlyTheNamedTools() {
-        let h = Harness()
-        defer { h.cleanUp() }
-        let all = Set(RickTools.make(h.system, approver: h.approver, trace: h.trace).map(\.name))
-        let tight = Set(RickTools.make(h.system, approver: h.approver, trace: h.trace, omitting: RickTools.tightContextOmitted).map(\.name))
-        #expect(all.isSuperset(of: RickTools.tightContextOmitted))
-        #expect(tight == all.subtracting(RickTools.tightContextOmitted))
-        #expect(tight.isSuperset(of: ["files", "shell", "web", "calendar"]))
-    }
-
     func appsTool(_ h: Harness) -> AppsTool {
         h.workspace.apps = [AppInfo(name: "Safari", bundleID: "com.apple.Safari", pid: 50), AppInfo(name: "Rick", bundleID: "com.rick.app", pid: 1), AppInfo(name: "Notes", bundleID: "com.apple.Notes", pid: 70)]
         return AppsTool(gate: h.gate, workspace: h.workspace, paths: h.paths, ownPID: 1)
@@ -104,7 +94,7 @@ struct SmallToolTests {
         #expect(try await tool.call(arguments: .init(action: .run, name: "Log Water", input: "500 ml")) == "got: 500 ml")
         let run = try #require(h.process.specs.last)
         #expect(run.executable == "/usr/bin/shortcuts" && run.arguments.prefix(2) == ["run", "Log Water"])
-        #expect(h.presenter.asked.map(\.key) == ["shortcuts.run"] && h.presenter.asked[0].summary.contains("500 ml"))
+        #expect(h.presenter.asked.map(\.key) == ["shortcuts.run#externalEffect"] && h.presenter.asked[0].summary.contains("500 ml"))
         #expect(try FileManager.default.contentsOfDirectory(atPath: h.root.path).sorted() == ["home"], "the shortcut's scratch folder is removed")
     }
 

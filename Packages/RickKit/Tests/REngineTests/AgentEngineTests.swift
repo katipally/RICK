@@ -124,7 +124,7 @@ private func folder() -> String { FileManager.default.temporaryDirectory.path }
         #expect(await waitUntil { await !pendingOf(rig).isEmpty })
         let pending = try #require(rig.approver.pending.first)
         #expect(pending.request.caller == "external:codex" && pending.request.tool == "shell" && pending.request.risk == .system && pending.request.taskID != nil)
-        #expect(rig.approver.answer(pending.id, allow ? .allowOnce : .deny, by: .phone("ab12")) == .accepted)
+        #expect(rig.approver.answer(pending.id, allow ? .allowOnce : .deny, by: .cli) == .accepted)
         #expect(rig.approver.answer(pending.id, .allowOnce, by: .notch) == .staleApproval)
         let (code, io) = await running.value
         #expect(io.out == (allow ? "ran it\n" : "was told no\n") && code == (allow ? 0 : 4))

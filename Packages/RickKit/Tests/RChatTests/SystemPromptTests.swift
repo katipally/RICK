@@ -13,12 +13,12 @@ private func instructions(_ request: ModelRequest) throws -> [String] {
 
 @Test func theOnDeviceWindowGetsTheShortPromptAndBiggerOnesGetMore() {
     let apple = SystemPrompt.text(contextTokens: 8_192, customInstructions: "")
-    let gemma = SystemPrompt.text(contextTokens: 16_384, customInstructions: "")
+    let large = SystemPrompt.text(contextTokens: 16_384, customInstructions: "")
     #expect(apple == SystemPrompt.compact)
-    #expect(gemma.hasPrefix(apple) && gemma.count > apple.count)
+    #expect(large.hasPrefix(apple) && large.count > apple.count)
     // Roughly 3.5 characters a token: the short prompt stays under 200 tokens, the long one under 400.
     #expect(Double(apple.count) / 3.5 < 200)
-    #expect(Double(gemma.count) / 3.5 < 400)
+    #expect(Double(large.count) / 3.5 < 400)
     #expect(SystemPrompt.text(contextTokens: 0, customInstructions: "") == apple)
 }
 

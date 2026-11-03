@@ -75,7 +75,7 @@ final class Capture: Sendable {
     rig.script("move", moveFile)
     let (code, io) = await rick(rig, ["run", "move report.pdf", "--no-wait"])
     #expect(code == 5 && io.err.contains("exit 5"))
-    let pending = await rig.approver.pending
+    let pending = rig.approver.pending
     #expect(pending.count == 1)
     let (_, listing) = await rick(rig, ["approvals"])
     #expect(listing.out.contains(pending[0].id) && listing.out.contains("externalEffect") && listing.out.contains("  Move report.pdf to Archive/"))
@@ -147,8 +147,8 @@ private let shellAsk: Script = { job, approver, c in
     let (env, io, _) = environment(rig, interactive: true)
     let waiting = Task { await RickCLI.main(["run", "move report.pdf"], env: env) }
     #expect(await waitUntil { await rig.approver.pending.count == 1 })
-    let id = await rig.approver.pending[0].id
-    await rig.approver.answer(id, .allowOnce, by: .notch)
+    let id = rig.approver.pending[0].id
+    rig.approver.answer(id, .allowOnce, by: .notch)
     let code = await waiting.value
     #expect(code == 0 && io.err.contains("answered from notch"))
     await rig.stop()
@@ -423,7 +423,7 @@ private struct Offline: LocalizedError { var errorDescription: String? { "Model 
     _ = await rick(rig, ["run", "shell it", "--no-wait"])
     let (code, io) = await rick(rig, ["approve", "--allow"])
     #expect(code == 2 && io.err.contains("rm -rf build") && io.err.contains("Allow scripts to answer approvals") && io.out.isEmpty)
-    #expect(await rig.approver.pending.count == 1)
+    #expect(rig.approver.pending.count == 1)
     let (unflagged, usage) = await rick(rig, ["approve"])
     #expect(unflagged == 2 && usage.err.contains("Say which"))
     let (denied, said) = await rick(rig, ["approve", "--deny"])
@@ -551,10 +551,10 @@ private final class MCPBook: Sendable {
     let rig = try Rig(adjust: { book.install(&$0) })
     let running = Task { await rick(rig, ["mcp", "add", "files", "--", "/opt/bin/server", "--root", "/Users/me/My Files", "it's"]) }
     #expect(await waitUntil { await !rig.approver.pending.isEmpty })
-    let card = try #require(await rig.approver.pending.first)
+    let card = try #require(rig.approver.pending.first)
     #expect(card.request.risk == .system && card.request.summary.contains("/opt/bin/server --root '/Users/me/My Files' 'it'\\''s'"))
     #expect(book.servers.isEmpty)
-    await rig.approver.answer(card.id, .allowOnce, by: .notch)
+    rig.approver.answer(card.id, .allowOnce, by: .notch)
     let (code, io) = await running.value
     #expect(code == 0 && io.out.contains("added files") && book.servers.map(\.name) == ["files"] && book.servers[0].args == ["--root", "/Users/me/My Files", "it's"])
     await rig.stop()
@@ -581,9 +581,9 @@ private final class MCPBook: Sendable {
     #expect(code == 0 && io.out.contains("search") && io.out.contains("Find pages.") && !io.out.contains("Second line") && book.tested == ["files"])
     let running = Task { await rick(rig, ["mcp", "rm", "files"]) }
     #expect(await waitUntil { await !rig.approver.pending.isEmpty })
-    let card = try #require(await rig.approver.pending.first)
+    let card = try #require(rig.approver.pending.first)
     #expect(card.request.tool == "mcp" && card.request.action == "remove")
-    await rig.approver.answer(card.id, .deny, by: .notch)
+    rig.approver.answer(card.id, .deny, by: .notch)
     let (denied, _) = await running.value
     #expect(denied != 0)
     await rig.stop()
@@ -608,4 +608,32 @@ private final class MCPBook: Sendable {
     #expect(piped.out.contains("  one two three four five six seven"))
     asking.cancel()
     await rig.stop()
+}
+
+@Test @MainActor func extractPrintsOneJSONReplyForTheFileIndexer() async throws {
+    let rig = try Rig()
+    let folder = FileManager.default.temporaryDirectory.appending(path: "rick-extract-\(UUID().uuidString)")
+    try FileManager.default.createDirectory(at: folder, withIntermediateDirectories: true)
+    defer { try? FileManager.default.removeItem(at: folder) }
+    let note = folder.appending(path: "note.txt"), secret = folder.appending(path: "server.pem")
+    try Data("budget for the harvest festival".utf8).write(to: note)
+    try Data("x".utf8).write(to: secret)
+
+    let (code, io) = await rick(rig, ["extract", note.path, "--limit", "11"])
+    let reply = try JSONDecoder().decode(ExtractReply.self, from: Data(io.out.utf8))
+    #expect(code == 0 && io.out.hasSuffix("\n") && io.out.filter { $0 == "\n" }.count == 1)
+    #expect(reply.text?.text == "budget for " && reply.text?.truncated == true)
+
+    let (skipped, skippedIO) = await rick(rig, ["extract", secret.path])
+    #expect(skipped == 1 && skippedIO.out.contains("\"skipped\":true") && skippedIO.out.contains("credentials"))
+    let (missing, _) = await rick(rig, ["extract", folder.appending(path: "nope.txt").path])
+    #expect(missing == 1)
+    let (usage, usageIO) = await rick(rig, ["extract"])
+    #expect(usage == 2 && usageIO.err.contains("Usage: rick extract"))
+    await rig.stop()
+}
+
+private struct ExtractReply: Decodable {
+    struct Text: Decodable { let text: String; let truncated: Bool }
+    let text: Text?
 }

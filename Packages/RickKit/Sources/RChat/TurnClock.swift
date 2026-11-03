@@ -7,28 +7,34 @@ public final class TurnClock: Sendable {
     @TaskLocal public static var current: TurnClock?
 
     private struct State {
-        var started = ContinuousClock.now
-        var touched = ContinuousClock.now
+        var started: ContinuousClock.Instant
+        var touched: ContinuousClock.Instant
         var waiting = 0
-        var waitingSince = ContinuousClock.now
+        var waitingSince: ContinuousClock.Instant
         var waited = Duration.zero
+        var steerer: ObjectIdentifier?
     }
-    private let state = OSAllocatedUnfairLock(initialState: State())
+    private let state: OSAllocatedUnfairLock<State>
+    private let now: @Sendable () -> ContinuousClock.Instant
     private let parent: TurnClock?
     /// The turn's tool-call limit, so a tool gate inside the turn counts against the same number the loop does.
     public let toolCalls: Int
 
     /// A clock made inside another turn's work (a sub-agent) reports its waits and progress to that turn too.
-    public init(toolCalls: Int = TurnBudget.standard.toolCalls, parent: TurnClock? = TurnClock.current) { self.toolCalls = toolCalls; self.parent = parent }
+    public init(toolCalls: Int = TurnBudget.standard.toolCalls, parent: TurnClock? = TurnClock.current, now: @escaping @Sendable () -> ContinuousClock.Instant = { .now }) {
+        self.toolCalls = toolCalls; self.parent = parent; self.now = now
+        let start = now()
+        state = OSAllocatedUnfairLock(initialState: State(started: start, touched: start, waitingSince: start))
+    }
 
     public func touch() {
-        state.withLock { $0.touched = .now }
+        state.withLock { $0.touched = now() }
         parent?.touch()
     }
 
     public func pause() {
         state.withLock { state in
-            if state.waiting == 0 { state.waitingSince = .now }
+            if state.waiting == 0 { state.waitingSince = now() }
             state.waiting += 1
         }
         parent?.pause()
@@ -39,22 +45,32 @@ public final class TurnClock: Sendable {
             guard state.waiting > 0 else { return }
             state.waiting -= 1
             guard state.waiting == 0 else { return }
-            state.waited += .now - state.waitingSince
-            state.touched = .now
+            state.waited += now() - state.waitingSince
+            state.touched = now()
         }
         parent?.resume()
     }
 
+    /// True while someone is waiting on a person, such as an approval.
+    public var isWaiting: Bool { state.withLock { $0.waiting > 0 } }
+
+    /// Set while a new message is cutting the current step short, so a loop inside it can tell that from Stop.
+    public var steered: Bool { state.withLock { $0.steerer != nil } || parent?.steered == true }
+    func markSteered(by owner: ObjectIdentifier) { state.withLock { $0.steerer = owner } }
+    /// Only the step that set the flag clears it, so a late cleanup cannot erase a later step's.
+    func clearSteered(by owner: ObjectIdentifier) { state.withLock { if $0.steerer == owner { $0.steerer = nil } } }
+
     /// Time spent working since the clock started, not counting waits.
     public var elapsed: Duration {
         state.withLock { state in
-            let waiting = state.waiting > 0 ? .now - state.waitingSince : .zero
-            return .now - state.started - state.waited - waiting
+            let current = now()
+            let waiting = state.waiting > 0 ? current - state.waitingSince : .zero
+            return current - state.started - state.waited - waiting
         }
     }
 
     /// Time since the last sign of progress. Zero while someone is waiting on a person.
-    public var idle: Duration { state.withLock { $0.waiting > 0 ? .zero : .now - $0.touched } }
+    public var idle: Duration { state.withLock { $0.waiting > 0 ? .zero : now() - $0.touched } }
 }
 
 /// The model gave no token for `limit`.
@@ -63,6 +79,9 @@ struct ModelStall: Error, LocalizedError {
     var errorDescription: String? { "The model stopped responding for \(limit.components.seconds) seconds." }
 }
 
+/// A new message cut the current step short. Finished work stays, and the turn goes on.
+struct StepInterrupt: Error {}
+
 /// The tool did not report progress for `limit`.
 struct ToolStall: Error {
     var limit: Duration
@@ -70,10 +89,13 @@ struct ToolStall: Error {
 
 /// Runs `work` under `clock` and gives up with `onStall` once the clock has seen no progress for `limit`.
 /// The caller is released even when `work` ignores cancellation. O(1) per check, one check per `limit / 10`, at most once a second.
-func stallGuarded<T: Sendable>(_ clock: TurnClock, limit: Duration, onStall: Error, _ work: @escaping @Sendable () async throws -> T) async throws -> T {
+/// With `steer`, a message that waits for `steerGrace` of working time (not counting a wait on a person) ends `work` with `StepInterrupt`.
+/// The child is then given up to 2 seconds to unwind, so two model requests never overlap.
+func stallGuarded<T: Sendable>(_ clock: TurnClock, limit: Duration, onStall: Error, steer: SteerQueue? = nil, steerGrace: Duration = .zero, _ work: @escaping @Sendable () async throws -> T) async throws -> T {
     let race = StallRace<T>()
+    let owner = ObjectIdentifier(race)
     clock.touch()
-    let task = Task { race.resolve(await Result { try await TurnClock.$current.withValue(clock, operation: work) }) }
+    let task = Task { race.resolve(await Result { try await TurnClock.$current.withValue(clock, operation: { try await work() }) }) }
     let tick = min(max(limit / 10, .milliseconds(5)), .seconds(1))
     let watchdog = Task {
         while !Task.isCancelled {
@@ -84,11 +106,37 @@ func stallGuarded<T: Sendable>(_ clock: TurnClock, limit: Duration, onStall: Err
             return
         }
     }
-    defer { watchdog.cancel() }
-    return try await withTaskCancellationHandler { try await race.value().get() } onCancel: {
+    let watcher = steer.map { steer in
+        Task {
+            let step = min(max(steerGrace / 10, .milliseconds(50)), .seconds(1))
+            var calm = Duration.zero
+            while !Task.isCancelled {
+                await steer.arrival()
+                calm = .zero
+                while !Task.isCancelled, !steer.pending.isEmpty {
+                    if !clock.isWaiting, calm >= steerGrace {
+                        if race.resolve(.failure(StepInterrupt()), onWin: { clock.markSteered(by: owner) }) { task.cancel() }
+                        return
+                    }
+                    try? await Task.sleep(for: step)
+                    if !clock.isWaiting { calm += step }
+                }
+            }
+        }
+    }
+    defer { watchdog.cancel(); watcher?.cancel() }
+    let result = await withTaskCancellationHandler { await race.value() } onCancel: {
         task.cancel()
         race.resolve(.failure(CancellationError()))
     }
+    if case .failure(let error) = result, error is StepInterrupt {
+        let unwound = StallRace<Void>()
+        // The race stays alive until the cleanup ran, so a later step cannot be handed its address as its owner.
+        Task { _ = await task.value; withExtendedLifetime(race) { clock.clearSteered(by: owner) }; unwound.resolve(.success(())) }
+        Task { try? await Task.sleep(for: .seconds(2)); unwound.resolve(.success(())) }
+        _ = await withTaskCancellationHandler { await unwound.value() } onCancel: { unwound.resolve(.success(())) }
+    }
+    return try result.get()
 }
 
 extension Result where Failure == Error {
@@ -104,14 +152,18 @@ private final class StallRace<T: Sendable>: Sendable {
     }
     private let state = OSAllocatedUnfairLock(initialState: State())
 
-    func resolve(_ result: Result<T, Error>) {
-        let waiting = state.withLock { state -> CheckedContinuation<Result<T, Error>, Never>? in
-            guard state.result == nil else { return nil }
+    /// True when this call decided the race.
+    @discardableResult
+    func resolve(_ result: Result<T, Error>, onWin: @Sendable () -> Void = {}) -> Bool {
+        let (won, waiting) = state.withLock { state -> (Bool, CheckedContinuation<Result<T, Error>, Never>?) in
+            guard state.result == nil else { return (false, nil) }
+            onWin()
             state.result = result
             defer { state.continuation = nil }
-            return state.continuation
+            return (true, state.continuation)
         }
         waiting?.resume(returning: result)
+        return won
     }
 
     func value() async -> Result<T, Error> {

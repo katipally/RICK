@@ -81,6 +81,15 @@ public struct Routine: Codable, Sendable, Equatable, Identifiable {
     public func timeZone(system: TimeZone) -> TimeZone { zone.flatMap(TimeZone.init(identifier:)) ?? system }
 }
 
+extension Notification.Name {
+    /// A routine or wait was added, switched on or made due, so the scheduler's next wake may need to come sooner.
+    public static let rickScheduleChanged = Notification.Name("RickScheduleChanged")
+}
+
+extension NotificationCenter {
+    public func announceScheduleChange() { post(name: .rickScheduleChanged, object: nil) }
+}
+
 /// Routines and the record of every run. A slot, one scheduled instant of one routine, is claimed by inserting its run row, and that row is unique,
 /// so no clock change, restart or race can start the same slot twice.
 public actor RoutineStore {
@@ -142,13 +151,13 @@ public actor RoutineStore {
         }
     }
 
-    public func add(_ draft: RoutineDraft, now: Date = .now, system: TimeZone = .autoupdatingCurrent) throws -> Routine {
+    public func add(_ draft: RoutineDraft, now: Date = .now, system: TimeZone = .autoupdatingCurrent) async throws -> Routine {
         try Self.validate(draft, now: now)
         let name = draft.name.trimmingCharacters(in: .whitespacesAndNewlines), prompt = draft.prompt.trimmingCharacters(in: .whitespacesAndNewlines)
         let zone = draft.zone.flatMap(TimeZone.init(identifier:)) ?? system
         let schedule = String(decoding: try Self.encoder.encode(draft.schedule), as: UTF8.self)
         let check = try draft.check.map { String(decoding: try Self.encoder.encode($0), as: UTF8.self) }
-        return try writer.write { db in
+        let added = try await writer.shieldedWrite { db in
             guard try Int.fetchOne(db, sql: "SELECT COUNT(*) FROM routines")! < Self.maxRoutines else { throw RoutineError("Rick keeps at most \(Self.maxRoutines) routines. Remove one first.") }
             let id = "r_" + UUID().uuidString.prefix(8).lowercased()
             try db.execute(sql: """
@@ -158,71 +167,80 @@ public actor RoutineStore {
                                  draft.schedule.next(after: now, in: zone), now, now])
             return try Self.fetch(db, id: id)!
         }
+        NotificationCenter.default.announceScheduleChange()
+        return added
     }
 
-    public func setEnabled(_ id: String, _ enabled: Bool, now: Date = .now, system: TimeZone = .autoupdatingCurrent) throws {
-        try writer.write { db in
+    public func setEnabled(_ id: String, _ enabled: Bool, now: Date = .now, system: TimeZone = .autoupdatingCurrent) async throws {
+        try await writer.shieldedWrite { db in
             guard let routine = try Self.fetch(db, id: id) else { throw RoutineError("No routine \(id).") }
             let next = enabled ? routine.schedule.next(after: now, in: routine.timeZone(system: system)) : nil
             if enabled, next == nil { throw RoutineError("That time has passed. Remove the routine and add a new one.") }
             try db.execute(sql: "UPDATE routines SET enabled = ?, next_at = ?, computed_zone = ?, updated_at = ? WHERE id = ?",
                            arguments: [enabled, next, routine.zone == nil ? system.identifier : nil, now, id])
         }
+        NotificationCenter.default.announceScheduleChange()
     }
 
-    public func remove(_ id: String) throws {
-        try writer.write { db in
+    public func remove(_ id: String) async throws {
+        try await writer.shieldedWrite { db in
             try db.execute(sql: "DELETE FROM routines WHERE id = ?", arguments: [id])
             guard db.changesCount == 1 else { throw RoutineError("No routine \(id).") }
         }
     }
 
     /// Makes an enabled routine due now. It runs at the next scheduler tick, through the same rules as any other run.
-    public func runNow(_ id: String, now: Date = .now) throws {
-        try writer.write { db in
+    public func runNow(_ id: String, now: Date = .now) async throws {
+        try await writer.shieldedWrite { db in
             try db.execute(sql: "UPDATE routines SET next_at = ?, updated_at = ? WHERE id = ? AND enabled = 1", arguments: [now, now, id])
             guard db.changesCount == 1 else { throw RoutineError("No enabled routine \(id).") }
         }
+        NotificationCenter.default.announceScheduleChange()
     }
 
     // MARK: reading
 
     /// Oldest first. At most `maxRoutines` rows, each with its newest run.
-    public func list() throws -> [Routine] {
-        try writer.read { db in try Row.fetchAll(db, sql: Self.select + " ORDER BY r.created_at, r.id").compactMap(Self.readable) }
+    public func list() async throws -> [Routine] {
+        try await writer.shieldedRead { db in try Row.fetchAll(db, sql: Self.select + " ORDER BY r.created_at, r.id").compactMap(Self.readable) }
     }
 
-    public func routine(_ id: String) throws -> Routine? { try writer.read { db in try Self.fetch(db, id: id) } }
+    public func routine(_ id: String) async throws -> Routine? { try await writer.shieldedRead { db in try Self.fetch(db, id: id) } }
 
     /// Newest first. O(log n + limit) on the routine's run rows.
-    public func runs(of id: String, limit: Int = 20) throws -> [RoutineRun] {
-        try writer.read { db in try Row.fetchAll(db, sql: Self.runSelect + " WHERE u.routine_id = ? ORDER BY u.id DESC LIMIT ?", arguments: [id, max(limit, 0)]).map(Self.run) }
+    public func runs(of id: String, limit: Int = 20) async throws -> [RoutineRun] {
+        try await writer.shieldedRead { db in try Row.fetchAll(db, sql: Self.runSelect + " WHERE u.routine_id = ? ORDER BY u.id DESC LIMIT ?", arguments: [id, max(limit, 0)]).map(Self.run) }
     }
 
     /// Enabled routines whose time has come, earliest first. O(log n + limit) on `routines_due`.
-    public func due(now: Date, limit: Int = 20) throws -> [Routine] {
-        try writer.read { db in try Row.fetchAll(db, sql: Self.select + " WHERE r.enabled = 1 AND r.next_at <= ? ORDER BY r.next_at LIMIT ?", arguments: [now, limit]).compactMap(Self.readable) }
+    public func due(now: Date, limit: Int = 20) async throws -> [Routine] {
+        try await writer.shieldedRead { db in try Row.fetchAll(db, sql: Self.select + " WHERE r.enabled = 1 AND r.next_at <= ? ORDER BY r.next_at LIMIT ?", arguments: [now, limit]).compactMap(Self.readable) }
+    }
+
+    /// When the earliest enabled routine comes due, nil when none is scheduled. O(log n) on `routines_due`.
+    public func nextDue() async throws -> Date? {
+        try await writer.shieldedRead { db in try Date.fetchOne(db, sql: "SELECT MIN(next_at) FROM routines WHERE enabled = 1 AND next_at IS NOT NULL") }
     }
 
     /// Whether an earlier run of this routine is still going, which makes the new one overlap it.
-    public func isRunning(_ id: String) throws -> Bool {
-        try writer.read { db in try Bool.fetchOne(db, sql: "SELECT EXISTS (SELECT 1 FROM routine_runs u JOIN tasks t ON t.id = u.task_id WHERE u.routine_id = ? AND t.status IN \(Self.active))", arguments: [id])! }
+    public func isRunning(_ id: String) async throws -> Bool {
+        try await writer.shieldedRead { db in try Bool.fetchOne(db, sql: "SELECT EXISTS (SELECT 1 FROM routine_runs u JOIN tasks t ON t.id = u.task_id WHERE u.routine_id = ? AND t.status IN \(Self.active))", arguments: [id])! }
     }
 
-    public func runningCount() throws -> Int {
-        try writer.read { db in try Int.fetchOne(db, sql: "SELECT COUNT(*) FROM tasks WHERE origin = ? AND status IN \(Self.active)", arguments: [Routine.origin])! }
+    public func runningCount() async throws -> Int {
+        try await writer.shieldedRead { db in try Int.fetchOne(db, sql: "SELECT COUNT(*) FROM tasks WHERE origin = ? AND status IN \(Self.active)", arguments: [Routine.origin])! }
     }
 
-    public func checkState(_ id: String) throws -> String? {
-        try writer.read { db in try String.fetchOne(db, sql: "SELECT check_state FROM routines WHERE id = ?", arguments: [id]) }
+    public func checkState(_ id: String) async throws -> String? {
+        try await writer.shieldedRead { db in try String.fetchOne(db, sql: "SELECT check_state FROM routines WHERE id = ?", arguments: [id]) }
     }
 
     // MARK: scheduling
 
     /// Claims a slot: records its run and moves `next_at` on, in one transaction. Returns the run's id, or nil when the slot was already claimed,
     /// in which case only `next_at` moves. `next` nil ends a once routine.
-    public func settle(_ id: String, slot: Date, next: Date?, kind: RoutineRun.Kind, note: String, checkState: String? = nil, now: Date) throws -> Int64? {
-        try writer.write { db in
+    public func settle(_ id: String, slot: Date, next: Date?, kind: RoutineRun.Kind, note: String, checkState: String? = nil, now: Date) async throws -> Int64? {
+        try await writer.shieldedWrite { db in
             try db.execute(sql: "UPDATE routines SET next_at = ?, check_state = COALESCE(?, check_state), updated_at = ? WHERE id = ?", arguments: [next, checkState, now, id])
             try db.execute(sql: "INSERT OR IGNORE INTO routine_runs (routine_id, slot_at, started_at, kind, note) VALUES (?, ?, ?, ?, ?)", arguments: [id, slot, now, kind.rawValue, note])
             guard db.changesCount == 1 else { return nil }
@@ -233,16 +251,16 @@ public actor RoutineStore {
     }
 
     /// Ties a claimed run to its task, or turns it into a skip when the task could not start.
-    public func attach(_ run: Int64, task: TaskID?, failure: String? = nil) throws {
-        try writer.write { db in
+    public func attach(_ run: Int64, task: TaskID?, failure: String? = nil) async throws {
+        try await writer.shieldedWrite { db in
             try db.execute(sql: "UPDATE routine_runs SET task_id = ?, kind = ?, note = COALESCE(?, note) WHERE id = ?", arguments: [task, failure == nil ? RoutineRun.Kind.ran.rawValue : RoutineRun.Kind.skipped.rawValue, failure, run])
         }
     }
 
     /// After a backwards clock change, a routine's stored time may lie beyond its schedule's next time: pull it back. A slot that already ran is claimed
     /// and cannot run again. O(R).
-    public func reanchor(now: Date, system: TimeZone) throws {
-        try writer.write { db in
+    public func reanchor(now: Date, system: TimeZone) async throws {
+        try await writer.shieldedWrite { db in
             for routine in try Row.fetchAll(db, sql: Self.select + " WHERE r.enabled = 1 AND r.next_at > ?", arguments: [now]).map(Self.routine) {
                 guard let stored = routine.nextAt, let expected = routine.schedule.next(after: now, in: routine.timeZone(system: system)), stored > expected else { continue }
                 try db.execute(sql: "UPDATE routines SET next_at = ? WHERE id = ?", arguments: [expected, routine.id])
@@ -251,12 +269,12 @@ public actor RoutineStore {
     }
 
     /// Routines that follow this Mac's zone get their next time from the new zone. Missed runs are not made up. O(R) when one needs it; a tick with none costs a read, not the write lock.
-    public func rezone(now: Date, system: TimeZone) throws {
-        let needed = try writer.read { db in
+    public func rezone(now: Date, system: TimeZone) async throws {
+        let needed = try await writer.shieldedRead { db in
             try Bool.fetchOne(db, sql: "SELECT EXISTS (SELECT 1 FROM routines r WHERE r.enabled = 1 AND r.zone IS NULL AND COALESCE(r.computed_zone, '') <> ?)", arguments: [system.identifier])
         }
         guard needed == true else { return }
-        try writer.write { db in
+        try await writer.shieldedWrite { db in
             for routine in try Row.fetchAll(db, sql: Self.select + " WHERE r.enabled = 1 AND r.zone IS NULL AND COALESCE(r.computed_zone, '') <> ?", arguments: [system.identifier]).map(Self.routine) {
                 try db.execute(sql: "UPDATE routines SET next_at = ?, computed_zone = ? WHERE id = ?", arguments: [routine.schedule.next(after: now, in: system), system.identifier, routine.id])
             }
@@ -264,8 +282,8 @@ public actor RoutineStore {
     }
 
     /// A run claimed but never given a task lost its process before it began. It is marked skipped and not retried, so nothing can run twice.
-    public func reconcile() throws {
-        try writer.write { db in
+    public func reconcile() async throws {
+        try await writer.shieldedWrite { db in
             try db.execute(sql: "UPDATE routine_runs SET kind = 'skipped', note = 'Rick quit before this run started.' WHERE kind = 'ran' AND task_id IS NULL")
         }
     }

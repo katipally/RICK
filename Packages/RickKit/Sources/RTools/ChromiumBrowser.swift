@@ -129,7 +129,11 @@ public actor ChromiumBrowser: BrowserDriving {
     public func close() async {
         pauseIdle()
         epoch += 1
-        if let launching { await launching.finish(grace: .zero) }
+        if let stale = launching {
+            await stale.finish(grace: .zero)
+            // The launch that was waiting on it clears this only once it resumes, which may be after close returns.
+            if launching === stale { launching = nil }
+        }
         if let closing { return await closing.value }
         guard let browser = running else { return }
         running = nil; sessions = [:]; numbers = [:]; current = nil; cache = nil; raised = nil; notes = []; handedOff = false
@@ -530,16 +534,5 @@ public actor ChromiumBrowser: BrowserDriving {
         for _ in 0..<20 where try await pages(connection).contains(where: { $0.id == tab }) { try? await Task.sleep(for: .milliseconds(50)) }
         sessions[tab] = nil; cache = nil
         if current == tab { current = nil }
-    }
-}
-
-extension ChromiumBrowser: OwnBrowserInput {
-    /// Reaches only the browser this actor launched on its own pipe; there is no way to attach to another, and none is started for input.
-    public func deliver(_ input: PageInput) async throws -> PageInputOutcome {
-        guard let browser = running, browser.transport.isRunning, await browser.connection.isOpen else { return .skipped("Rick's browser is not running.") }
-        let tab = try await currentTab(browser.connection)
-        let session = try await session(browser.connection, tab)
-        touch()
-        return try await CDPInput(connection: browser.connection, tab: tab, session: session).deliver(input)
     }
 }

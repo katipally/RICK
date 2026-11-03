@@ -49,3 +49,8 @@ func everythingElseIsATaskSoItKeepsItsTools(_ words: String) {
     let message = NeutralMessage(role: .user, content: [.text("hey"), .text("Attached file: notes.txt\nclick the screen")])
     #expect(TurnIntent.typedWords(of: message) == "hey")
 }
+
+@Test func aMentionIsPartOfWhatThePersonTyped() {
+    let message = NeutralMessage(role: .user, content: [.text("hey"), .mention(Mention(kind: .app, name: "Notes", text: "Use the Notes app")), .text("click the screen")])
+    #expect(TurnIntent.typedWords(of: message) == "hey\nUse the Notes app\nclick the screen")
+}

@@ -24,7 +24,8 @@ public final class SkillReviewer {
               last.map({ ContinuousClock.now - $0 >= SkillReview.cooldown }) ?? true,
               !system.isLowPowerModeEnabled, system.thermalState.rawValue < ProcessInfo.ThermalState.serious.rawValue else { return }
         last = .now; turnsSince = 0
-        let review = SkillReview(model: backend.model, library: library)
+        var review = SkillReview(model: backend.model, library: library)
+        review.replyTokens = max(review.replyTokens, backend.replyFloor)
         task = Task.detached(priority: .background) { [saved] in
             do {
                 guard try await review.run(turn) != nil else { return }

@@ -1,6 +1,7 @@
 import Foundation
 import FoundationModels
 import RHome
+import os
 
 /// Thrown by `YieldShim` to end a round at the model's tool call, so Rick runs the call instead of the session.
 struct StepYield: Error {}
@@ -56,11 +57,15 @@ public struct TurnBudget: Equatable, Codable, Sendable {
     var modelStall = Duration.seconds(90)
     /// Silence from one tool after which Rick stops waiting for it and tells the model it may have partly run.
     var toolStall = Duration.seconds(15 * 60)
+    /// How long a tool may run on after a new message arrives before Rick stops waiting for it. Time spent on an approval does not count.
+    var steerGrace = Duration.seconds(10)
 }
 
 extension TurnBudget {
     /// The limits of a turn nobody tightened. Clients start from this and lower what they need.
     public static let standard = TurnBudget()
+    /// Desktop work is many small looks and acts, so it gets more rounds and calls. `ComputerBudget` still caps the actions themselves.
+    public static let desktop: TurnBudget = { var budget = TurnBudget(); budget.rounds = 48; budget.toolCalls = 120; return budget }()
 }
 
 /// Rick's own tool loop. Every round ends at the model's first tool call; Rick then runs the calls in the order the model
@@ -69,6 +74,11 @@ struct TurnLoop: Sendable {
     static let continueMarker = "\u{1}rick-continue"
     /// The same tool with the same arguments this many times in a row is a loop, not progress.
     static let repeatLimit = 3
+    /// Tools that run a loop of their own. They stop at once for a new message and keep the work they finished.
+    static let nestedLoops: Set<String> = ["delegate"]
+    /// The model reads this after the words of a reply a new message cut short. The person never sees it.
+    static let interruptedMark = "\n[Interrupted by the user's new message.]"
+    static let lowMemory = "Your Mac is critically low on memory, so the on-device model can't run right now. Close some apps, then ask again."
 
     let model: any LanguageModel
     let tools: [any Tool]
@@ -82,8 +92,16 @@ struct TurnLoop: Sendable {
     /// Where the turn's session comes from and goes to. The default keeps nothing past the turn.
     var sessions = SessionKeeper()
     var pause: @Sendable (Duration) async throws -> Void = { try await Task.sleep(for: $0) }
+    var now: @Sendable () -> ContinuousClock.Instant = { .now }
     /// Text and thinking snapshots, cumulative across rounds.
     let emit: @Sendable (ModelStreamEvent) -> Void
+
+    /// The latest visible text and thinking of the round being streamed, kept so an interrupted round keeps what the person already read.
+    private final class VisibleText: Sendable {
+        private let value = OSAllocatedUnfairLock(initialState: (text: "", thinking: ""))
+        var text: String { get { value.withLock { $0.text } } set { value.withLock { $0.text = newValue } } }
+        var thinking: String { get { value.withLock { $0.thinking } } set { value.withLock { $0.thinking = newValue } } }
+    }
 
     struct Outcome {
         /// Everything this turn added after `history`: the prompt, the model's output, tool calls and their outputs.
@@ -100,7 +118,8 @@ struct TurnLoop: Sendable {
         var text = "", thinking = "", tokens = 0, spent = 0, rounds = 0
         var ran: [String] = []
         var lastCall: (key: String, count: Int) = ("", 0), looping = false
-        let clock = TurnClock(toolCalls: budget.toolCalls)
+        var restarts = 0
+        let clock = TurnClock(toolCalls: budget.toolCalls, now: now)
         let lease = sessions.lease(model: model, tools: tools)
         defer { lease.end() }
         for index in 0..<budget.rounds {
@@ -109,8 +128,9 @@ struct TurnLoop: Sendable {
             rounds += 1
             var next = index == 0 ? prompt : Prompt(Self.continueMarker)
             var carriesPrompt = index == 0
-            let steered = index == 0 ? [] : steer?.drain() ?? []
-            if !steered.isEmpty {
+            func foldSteer() {
+                let steered = steer?.drain() ?? []
+                guard !steered.isEmpty else { return }
                 let words = SteerQueue.joined(steered)
                 let entry = Transcript.Entry.prompt(.init(segments: [.text(.init(content: words))]))
                 entries.append(entry); added.append(entry)
@@ -118,20 +138,35 @@ struct TurnLoop: Sendable {
                 emit(.steered(words))
             }
             // A recoverable failure repeats this model round only. Tools run after a round ends, so nothing outward runs twice.
+            // A new message cuts the round short instead: it keeps the words already shown, takes the message in, and starts the round again without spending the budget.
             func modelRound() async throws -> (produced: [Transcript.Entry], outputTokens: Int) {
                 var failures: [ErrorClass: Int] = [:], squeeze = 1.0
                 while true {
+                    try Task.checkCancellation()
+                    foldSteer()
                     if let context, squeeze < 1 || !lease.fits(entries, limit: context.limit) {
                         let fitted = try await context.fit(entries, turnStart: turnStart, squeeze: squeeze)
                         if fitted.changed {
                             entries = fitted.entries; turnStart = fitted.turnStart
-                            if fitted.requestClipped, index == 0, case .prompt(let request) = entries[turnStart] { next = try LocalTranscript.prompt(forSegments: request.segments) }
+                            if fitted.requestClipped, index == 0, turnStart == entries.count - 1, case .prompt(let request) = entries[turnStart] { next = try LocalTranscript.prompt(forSegments: request.segments) }
                             emit(.contextTrimmed)
                         }
                     }
-                    do { return try await step(carriesPrompt ? Array(entries.dropLast()) : entries, prompt: next, text: text, thinking: thinking, clock: clock, lease: lease) }
+                    let visible = VisibleText()
+                    do { return try await step(carriesPrompt ? Array(entries.dropLast()) : entries, prompt: next, text: text, thinking: thinking, clock: clock, lease: lease, visible: visible, steer: restarts < SteerQueue.maxItems ? steer : nil) }
+                    catch is StepInterrupt {
+                        restarts += 1
+                        if !visible.thinking.isEmpty { thinking = visible.thinking }
+                        if !visible.text.allSatisfy(\.isWhitespace) {
+                            let entry = Transcript.Entry.response(.init(segments: [.text(.init(content: visible.text + Self.interruptedMark))]))
+                            entries.append(entry); added.append(entry); text += visible.text
+                        }
+                        next = Prompt(Self.continueMarker); carriesPrompt = false
+                    }
                     catch {
                         let kind = ErrorClassifier.classify(error)
+                        // Under critical memory pressure the system refuses or stalls every request, so a retry or a compaction would only be refused again.
+                        if kind != .cancelled, sessions.isCritical { throw ChatError.modelDeclined(Self.lowMemory) }
                         switch ErrorClassifier.recovery(for: error, attempt: failures[kind, default: 0]) {
                         case .retry(let delay):
                             failures[kind, default: 0] += 1
@@ -144,9 +179,9 @@ struct TurnLoop: Sendable {
                 }
             }
             var round = try await modelRound()
-            if Self.isSilent(round.produced) { round = try await modelRound() }
+            if Self.isSilent(round.produced), !sessions.isCritical { round = try await modelRound() }
             if Self.isSilent(round.produced) {
-                let notice = "The model returned an empty reply. Ask again, or switch to another model."
+                let notice = sessions.isCritical ? Self.lowMemory : "The model returned an empty reply. Ask again, or switch to another model."
                 emit(.textSnapshot(Self.join(text, notice)))
                 added.append(.response(.init(segments: [.text(.init(content: notice))])))
                 return Outcome(added: added, outputTokens: round.outputTokens, rounds: rounds)
@@ -175,6 +210,8 @@ struct TurnLoop: Sendable {
                     halted = .wallClock
                     result = "Not run: this turn used its working time."
                     skipped.append(call.toolName)
+                } else if steer?.pending.isEmpty == false {
+                    result = "Not run: the user sent a new message first. Reconsider in light of it."
                 } else {
                     result = try await output(of: call, clock: clock)
                     ran.append(call.toolName)
@@ -218,36 +255,46 @@ struct TurnLoop: Sendable {
     }
 
     /// One model round. `produced` ends at the first tool call: anything the model says after it never reaches the transcript.
-    private func step(_ entries: [Transcript.Entry], prompt: Prompt, text: String, thinking: String, clock: TurnClock, lease: SessionKeeper.Lease) async throws -> (produced: [Transcript.Entry], outputTokens: Int) {
-        try await stallGuarded(clock, limit: budget.modelStall, onStall: ModelStall(limit: budget.modelStall)) {
-            try await self.stream(entries, prompt: prompt, text: text, thinking: thinking, clock: clock, lease: lease)
+    private func step(_ entries: [Transcript.Entry], prompt: Prompt, text: String, thinking: String, clock: TurnClock, lease: SessionKeeper.Lease, visible: VisibleText, steer: SteerQueue?) async throws -> (produced: [Transcript.Entry], outputTokens: Int) {
+        try await stallGuarded(clock, limit: budget.modelStall, onStall: ModelStall(limit: budget.modelStall), steer: steer) {
+            try await self.stream(entries, prompt: prompt, text: text, thinking: thinking, clock: clock, lease: lease, visible: visible)
         }
     }
 
-    private func stream(_ entries: [Transcript.Entry], prompt: Prompt, text: String, thinking: String, clock: TurnClock, lease: SessionKeeper.Lease) async throws -> (produced: [Transcript.Entry], outputTokens: Int) {
+    private func stream(_ entries: [Transcript.Entry], prompt: Prompt, text: String, thinking: String, clock: TurnClock, lease: SessionKeeper.Lease, visible: VisibleText) async throws -> (produced: [Transcript.Entry], outputTokens: Int) {
         let session = lease.take(entries) ?? Self.session(model, lease.tools, entries)
         var shown = text, shownThinking = thinking, tokens = 0, called = false
         let started = ContinuousClock.now
-        var firstToken: Duration?, input = (total: 0, cached: 0), reasoned = 0
-        defer { RickLog.info("model round: \(input.total) input tokens, \(input.cached) cached, \(reasoned) reasoning tokens, first token \(firstToken.map { $0.formatted(.units(allowed: [.milliseconds], width: .abbreviated)) } ?? "never")") }
+        var firstToken: Duration?, input = (total: 0, cached: 0), reasoned = 0, measured = false, finished = false
+        defer {
+            let result = finished ? "finished" : Task.isCancelled ? "cancelled" : "failed"
+            let usage = measured ? "\(input.total) input tokens, \(input.cached) cached, \(reasoned) reasoning tokens" : "usage not reported"
+            RickLog.info("model round \(result): \(usage), first token \(firstToken.map { $0.formatted(.units(allowed: [.milliseconds], width: .abbreviated)) } ?? "never")")
+        }
         do {
             for try await snapshot in session.streamResponse(to: prompt, options: options) {
                 try Task.checkCancellation()
                 clock.touch()
                 firstToken = firstToken ?? ContinuousClock.now - started
+                measured = true
                 input = (snapshot.usage.input.totalTokenCount, snapshot.usage.input.cachedTokenCount)
                 tokens = snapshot.usage.output.totalTokenCount; reasoned = snapshot.usage.output.reasoningTokenCount
                 called = called || snapshot.transcriptEntries.contains(where: Self.isCalls)
                 guard !called else { continue }
                 if reasons {
                     let latest = Self.join(thinking, LocalTranscript.reasoning(in: snapshot.transcriptEntries))
-                    if latest != shownThinking { shownThinking = latest; emit(.thinkingSnapshot(latest)) }
+                    if latest != shownThinking { shownThinking = latest; visible.thinking = latest; emit(.thinkingSnapshot(latest)) }
                 }
+                visible.text = snapshot.content
                 let latest = text + snapshot.content
                 if latest != shown { shown = latest; emit(.textSnapshot(latest)) }
             }
         } catch let error as LanguageModelSession.ToolCallError where error.underlyingError is StepYield {}
+        // A name no tool has makes the session throw a bare ParsingError, in either order against a shim's yield. Unlike unparseable
+        // arguments, it leaves the call as the transcript's last entry, so it ends the round like a yield and `output(of:)` answers it.
+        catch is GeneratedContent.ParsingError where session.transcript.last.map(Self.isCalls) == true {}
         try Task.checkCancellation()
+        finished = true
         lease.keep(session)
         if input.total > 0 { lease.record(tokens: input.total, of: entries) }
         // The session may add entries of its own before the prompt, so the model's output is whatever follows the last prompt.
@@ -268,8 +315,12 @@ struct TurnLoop: Sendable {
         guard let tool = tools.first(where: { $0.name == call.toolName }) else {
             return "There is no tool named \(call.toolName). Use only the tools you were given."
         }
-        do { return try await stallGuarded(clock, limit: budget.toolStall, onStall: ToolStall(limit: budget.toolStall)) { try await Self.invoke(tool, call.arguments) } }
+        let grace = Self.nestedLoops.contains(call.toolName) ? .zero : budget.steerGrace
+        do { return try await stallGuarded(clock, limit: budget.toolStall, onStall: ToolStall(limit: budget.toolStall), steer: steer, steerGrace: grace) { try await Self.invoke(tool, call.arguments) } }
         catch is CancellationError { throw CancellationError() }
+        catch is StepInterrupt {
+            return "Interrupted: the user sent a new message while \(call.toolName) was running, so Rick stopped waiting for it. It may have partly or fully taken effect. Verify the current state before repeating it; do not repeat it blindly."
+        }
         catch let stall as ToolStall {
             emit(.notice("The \(call.toolName) tool stopped responding."))
             return "The \(call.toolName) tool gave no sign of progress for \(stall.limit.components.seconds) seconds, so Rick stopped waiting. It may have partly run. Check the current state before repeating it, and do not repeat it blindly."

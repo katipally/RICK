@@ -47,6 +47,28 @@ private func settingsFile(_ home: RickHome) -> ConfigFile<RickSettings> {
     #expect(try RickSettings.decode(data) == chosen)
 }
 
+@Test func handsFreeVoiceSettingsDefaultClampAndRoundTripFromAnOldFile() throws {
+    let old = try RickSettings.decode(Data(#"{"voice_enabled": true, "future_key": 1}"#.utf8))
+    #expect(!old.handsFreeEnabled && old.handsFreeTrigger == "tap" && old.endpointMs == 850 && !old.conversationMode)
+    #expect(old.conversationWindowSeconds == 6 && old.spokenProgress && old.speakTaskResults)
+    #expect(String(decoding: try old.encoded(), as: UTF8.self).contains("\"future_key\" : 1"))
+    let extremes = try RickSettings.decode(Data(#"{"endpoint_ms": 5, "conversation_window_seconds": 99}"#.utf8))
+    #expect(extremes.endpointMs == 500 && extremes.conversationWindowSeconds == 15)
+    let low = try RickSettings.decode(Data(#"{"endpoint_ms": 9000, "conversation_window_seconds": 0}"#.utf8))
+    #expect(low.endpointMs == 2000 && low.conversationWindowSeconds == 3)
+    var chosen = RickSettings()
+    chosen.handsFreeEnabled = true
+    chosen.handsFreeTrigger = "ctrl+opt+space"
+    chosen.endpointMs = 1200
+    chosen.conversationMode = true
+    chosen.conversationWindowSeconds = 10
+    chosen.spokenProgress = false
+    chosen.speakTaskResults = false
+    let data = try chosen.encoded()
+    #expect(String(decoding: data, as: UTF8.self).contains("\"hands_free_trigger\" : \"ctrl+opt+space\""))
+    #expect(try RickSettings.decode(data) == chosen)
+}
+
 @Test func autoOpenOnAnswerDefaultsOnAndRoundTripsAsSnakeCase() throws {
     #expect(try RickSettings.decode(Data("{}".utf8)).autoOpenOnAnswer)
     var off = RickSettings()
@@ -54,6 +76,27 @@ private func settingsFile(_ home: RickHome) -> ConfigFile<RickSettings> {
     let data = try off.encoded()
     #expect(String(decoding: data, as: UTF8.self).contains("\"auto_open_on_answer\" : false"))
     #expect(try RickSettings.decode(data) == off)
+}
+
+@Test func fileSearchSettingsDefaultAndRoundTripAsSnakeCase() throws {
+    #expect(try RickSettings.decode(Data("{}".utf8)).searchInsideFiles)
+    var chosen = RickSettings()
+    chosen.searchInsideFiles = false
+    let text = String(decoding: try chosen.encoded(), as: UTF8.self)
+    #expect(text.contains("\"search_inside_files\" : false"))
+    #expect(try RickSettings.decode(Data(text.utf8)) == chosen)
+}
+
+@Test func anOldSettingsFileWithRetiredFileSearchKeysStillLoadsKeepsTheRestAndDropsThemOnRewrite() throws {
+    let old = #"{"semantic_search": false, "index_on_battery": true, "content_folders": ["/Volumes/Work"], "search_inside_files": false, "voice_key": "fn", "custom_instructions": "be brief", "handwritten": 7, "model": "gone"}"#
+    let loaded = try RickSettings.decode(Data(old.utf8))
+    #expect(!loaded.searchInsideFiles && loaded.voiceKey == "fn" && loaded.customInstructions == "be brief")
+    let rewritten = String(decoding: try loaded.encoded(), as: UTF8.self)
+    #expect(rewritten.contains("handwritten") && rewritten.contains("\"voice_key\" : \"fn\""))
+    for gone in ["semantic_search", "index_on_battery", "content_folders", "gone"] { #expect(!rewritten.contains(gone), "\(gone) is dropped") }
+    let camel = try RickSettings.decode(Data(#"{"semanticSearch": true, "indexOnBattery": true, "contentFolders": []}"#.utf8)).encoded()
+    #expect(!String(decoding: camel, as: UTF8.self).contains("emantic"))
+    #expect(try RickSettings.decode(Data(rewritten.utf8)) == loaded)
 }
 
 @Test func browserConsentIsUnsetByDefaultAndRoundTripsByName() throws {
@@ -165,12 +208,22 @@ private func settingsFile(_ home: RickHome) -> ConfigFile<RickSettings> {
 
 @Test func modelSettingsDecodeWithDefaultsAndOverrides() throws {
     let defaults = try RickSettings.decode(Data("{}".utf8))
-    #expect(defaults.model == "gemma4-e2b" && defaults.contextTokens == nil && defaults.modelIdleMinutes == 10)
-    let custom = try RickSettings.decode(Data(#"{"model": "apple", "context_tokens": 8192, "model_idle_minutes": 3}"#.utf8))
-    #expect(custom.model == "apple" && custom.contextTokens == 8_192 && custom.modelIdleMinutes == 3)
+    #expect(defaults.modelIdleMinutes == 10)
+    let custom = try RickSettings.decode(Data(#"{"model": "old-model", "context_tokens": 8192, "model_idle_minutes": 3}"#.utf8))
+    #expect(custom.modelIdleMinutes == 3)
     let text = String(decoding: try custom.encoded(), as: UTF8.self)
-    #expect(text.contains("\"model\"") && text.contains("\"context_tokens\""))
+    #expect(text.contains("\"model_idle_minutes\"") && !text.contains("\"model\"") && !text.contains("\"context_tokens\""))
     #expect(try RickSettings.decode(Data(text.utf8)) == custom)
+}
+
+@Test func approvalModeDefaultsToAskOnceAndSurvivesARoundTrip() throws {
+    #expect(try RickSettings.decode(Data("{}".utf8)).approvalMode == .askOnce)
+    #expect(try RickSettings.decode(Data(#"{"approval_mode":"bogus"}"#.utf8)).approvalMode == .askOnce)
+    let auto = try RickSettings.decode(Data(#"{"approval_mode":"auto"}"#.utf8))
+    #expect(auto.approvalMode == .auto)
+    let text = String(decoding: try auto.encoded(), as: UTF8.self)
+    #expect(text.contains("\"approval_mode\" : \"auto\""))
+    #expect(try RickSettings.decode(Data(text.utf8)) == auto)
 }
 
 @Test func removedComputerUseTogglesInOldSettingsFilesAreIgnored() throws {
@@ -191,19 +244,18 @@ private func settingsFile(_ home: RickHome) -> ConfigFile<RickSettings> {
     try hand.write(to: home.settings, atomically: true, encoding: .utf8)
     let file = settingsFile(home)
     file.start()
-    try file.update { $0.sessionGapMinutes = 9; $0.contextTokens = nil }
+    try file.update { $0.sessionGapMinutes = 9 }
 
     let written = try #require(try JSONSerialization.jsonObject(with: Data(contentsOf: home.settings)) as? [String: Any])
     #expect(written["my_note"] as? String == "keep me")
     #expect((written["future"] as? [String: Any])?["b"] as? Bool == true)
     #expect(((written["future"] as? [String: Any])?["a"] as? [Any])?.count == 3)
     #expect(written["session_gap_minutes"] as? Int == 9)
-    // A known key cleared in the app stays cleared, a camelCase spelling is not kept beside its snake_case one,
-    // and retired switches are dropped.
+    // A camelCase spelling is not kept beside its snake_case one, and retired keys are dropped.
     #expect(written["context_tokens"] == nil && written["localReplyTokens"] == nil && written["computer_use_enabled"] == nil && written["deep_mode"] == nil)
     #expect(written["local_reply_tokens"] as? Int == 300)
 
-    try file.update { $0.model = "apple" }
+    try file.update { $0.voiceEnabled = true }
     #expect((try JSONSerialization.jsonObject(with: Data(contentsOf: home.settings)) as? [String: Any])?["my_note"] as? String == "keep me")
 }
 

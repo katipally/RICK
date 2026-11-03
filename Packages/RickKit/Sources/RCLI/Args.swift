@@ -68,10 +68,10 @@ struct Args {
         return budget
     }
 
-    /// `--model auto|local|pcc|anthropic[:ID]|google[:ID]`. It picks a route, never grants consent: a provider the person has not agreed to is still skipped, with a notice.
+    /// `--model auto|local|pcc|PROVIDER[:ID]`. It picks a route, never grants consent: a provider the person has not agreed to is still skipped, with a notice.
     func model() throws -> String? {
         guard let text = values["model"] else { return nil }
-        guard ModelArgument(text) != nil else { throw Invalid(message: "--model takes auto, local, pcc, anthropic[:ID] or google[:ID].") }
+        guard ModelArgument(text) != nil else { throw Invalid(message: ModelArgument.usage) }
         return text
     }
 

@@ -678,3 +678,14 @@ private func fingerprint(_ home: RickHome) throws -> String? {
     #expect(upgraded == 4 && untouched == 0)
     #expect(try names(home).map { try read(home, $0) } == settled)
 }
+
+@Test func aMentionHasItsOwnLineShapeAndCountsAsMessageText() throws {
+    let home = try makeHome()
+    let blocks: [ContentBlock] = [.text("compare "), .mention(Mention(kind: .app, name: "Slack", text: "Use the Slack app")), .text(" now")]
+    let record = MessageRecord(id: "m", segmentId: "s", seq: 0, role: .user, status: .complete, contentJson: encodeContent(blocks), createdAt: origin)
+    let line = try json(String(decoding: HistoryFile.message(record, home: home, timeZone: zone), as: UTF8.self))
+    let content = try #require(line["content"] as? [[String: Any]])
+    #expect(content.map { $0["type"] as? String } == ["text", "mention", "text"])
+    #expect(content[1]["kind"] as? String == "app" && content[1]["name"] as? String == "Slack" && content[1]["text"] as? String == "Use the Slack app")
+    #expect(plainText(encodeContent(blocks)) == "compare Use the Slack app now")
+}

@@ -9,7 +9,11 @@ import os
 /// reported for its last request, which the parked session carries to the next turn. Until it has reported one, two characters stand for a token.
 /// A parked session holds the last conversation, images included, so it is let go after an idle period or when the system is short of memory.
 final class SessionKeeper: Sendable {
-    static let shared = SessionKeeper()
+    static let shared: SessionKeeper = {
+        let keeper = SessionKeeper()
+        keeper.dropOnMemoryPressure()
+        return keeper
+    }()
 
     private static let unknownDensity = 0.5
 
@@ -28,12 +32,16 @@ final class SessionKeeper: Sendable {
         }
     }
 
+    private enum Pressure { case normal, warning, critical }
+
     private struct State {
         var parked: (key: Key, session: LanguageModelSession, density: Double)?
         var running = 0
         var idle = Duration.seconds(600)
         var expiry: Task<Void, Never>?
         var generation = 0
+        var source: (any DispatchSourceMemoryPressure)?
+        var pressure = Pressure.normal
     }
     private let state = OSAllocatedUnfairLock(initialState: State())
 
@@ -91,6 +99,7 @@ final class SessionKeeper: Sendable {
                 case .reasoning(let value): segments = value.segments
                 case .toolOutput(let value): segments = value.segments
                 case .toolCalls(let calls): total += calls.reduce(0) { $0 + $1.toolName.utf8.count + $1.arguments.jsonString.utf8.count }; continue
+                case .data: return nil
                 @unknown default: return nil
                 }
                 for segment in segments {
@@ -107,11 +116,26 @@ final class SessionKeeper: Sendable {
 
     var isRunning: Bool { state.withLock { $0.running > 0 } }
     var holdsSession: Bool { state.withLock { $0.parked != nil } }
+    /// True from a memory warning until the system reports normal again. The system refuses new work to the model while it lasts.
+    var isUnderPressure: Bool { state.withLock { $0.pressure != .normal } }
+    var isCritical: Bool { state.withLock { $0.pressure == .critical } }
 
     func lease(model: some LanguageModel, tools: [any Tool]) -> Lease { Lease(self, model: model, tools: tools) }
 
     /// How long a parked session waits for the next turn before it is dropped.
     func keepParked(for idle: Duration) { state.withLock { $0.idle = idle } }
+
+    private func dropOnMemoryPressure() {
+        let source = DispatchSource.makeMemoryPressureSource(eventMask: [.normal, .warning, .critical], queue: .global(qos: .utility))
+        source.setEventHandler { [weak self, weak source] in
+            guard let self, let event = source?.data else { return }
+            let level: Pressure = event.contains(.critical) ? .critical : event.contains(.warning) ? .warning : .normal
+            state.withLock { $0.pressure = level }
+            if level != .normal { dropParked() }
+        }
+        source.resume()
+        state.withLock { $0.source = source }
+    }
 
     /// Drops the parked session. A running turn keeps the one it holds.
     func dropParked() {
@@ -151,13 +175,15 @@ final class SessionKeeper: Sendable {
         }
     }
 
-    /// Warms the session the next turn takes, which pays off when the turn starts a second or two later. Does nothing while a turn runs.
+    /// Warms the session the next turn takes, which pays off when the turn starts a second or two later. Does nothing while a turn runs,
+    /// while the system is short of memory (it refuses the request), or when the parked session is already warm: one that prewarm made
+    /// was warmed then, and one a turn parked has run.
     /// Without a prompt prefix the warmed cache cut the first token of a reply from about 1 s to about 0.45 s; with one it did not.
     func prewarm(model: some LanguageModel, system: String, tools: [any Tool]) {
         let key = Key(model, tools)
         let session = state.withLock { state -> LanguageModelSession? in
-            guard state.running == 0 else { return nil }
-            if let parked = state.parked, parked.key == key { return parked.session }
+            guard state.running == 0, state.pressure == .normal else { return nil }
+            if let parked = state.parked, parked.key == key { return nil }
             let instructions = Transcript.Entry.instructions(.init(segments: [.text(.init(content: system))], toolDefinitions: []))
             let made = TurnLoop.session(model, tools.map { YieldShim(base: $0) }, [instructions])
             park(&state, key, made, Self.unknownDensity)

@@ -5,6 +5,7 @@ import RHome
 import RModels
 import RStore
 import RTools
+import os
 
 @MainActor @Observable
 final class RickCore {
@@ -17,15 +18,17 @@ final class RickCore {
     let approvals = InlineApprovalPresenter()
     let toolSystem: ToolSystem
     let cardSources: CardSources
-    let models: ModelLibrary
-    let runtime: ModelRuntime
     let mcp = MCPRegistry()
     let taskJournal: AgentTaskJournal
     let taskStore: TaskStore
     let waitStore: WaitStore
+    /// Set by the engine once it exists. Chat turns read it when they start, so a turn before then simply has no `start_task`.
+    var delegate: (any TaskDelegating)? { didSet { backgroundTasks.delegate = delegate } }
+    let backgroundTasks: BackgroundTasks
     /// Set once the app has built it, so the approval card can show the spoken exchange.
     var voiceApprovals: VoiceApprovals?
     let audit: AuditStore
+    let voiceModel: NeuralVoiceModel
     private(set) var skillCatalog: [RickSkill] = []
     @ObservationIgnored private(set) lazy var skillReviewer = SkillReviewer(library: skillLibrary) { [unowned self] in await refreshSkills() }
     private(set) var mcpStatus: [String: String] = [:]
@@ -37,12 +40,7 @@ final class RickCore {
     /// Providers that have a key in the Keychain, for Settings. The key itself is never held here.
     private(set) var keyedProviders: Set<CloudProvider> = []
     private(set) var modelStatus = AppleSystemModel.status
-    private(set) var modelChoice: ModelChoice
-    private(set) var loadedModelID: String?
-    private var refreshTask: Task<Void, Never>?
-    private var prewarmTask: Task<Void, Never>?
     private var sessionWarmTask: Task<Void, Never>?
-    private var modelKeys = RickCore.modelKeys(of: RickSettings())
     private(set) var modelName = "Apple on-device model"
     private(set) var supportsImages = false
     private(set) var contextSize: Int?
@@ -55,45 +53,48 @@ final class RickCore {
     var onSessionGapChange: ((Int) -> Void)?
     var onVoiceChange: (() -> Void)?
     var voiceEnabled: Bool { settingsFile.value.voiceEnabled }
+    var naturalVoiceEnabled: Bool { settingsFile.value.naturalVoice }
     var autoOpenOnAnswer: Bool { settingsFile.value.autoOpenOnAnswer }
     var voiceKey: PushToTalkKey { PushToTalkKey(rawValue: settingsFile.value.voiceKey) ?? .option }
-    var selectedModel: ModelSpec { ModelCatalog.requested(model: settingsFile.value.model) }
-    var canChat: Bool { modelStatus.isAvailable || !models.ready.isEmpty }
+    var canChat: Bool { modelStatus.isAvailable }
 
-    init(database: RickDatabase, home: RickHome, fileIndex: FileIndex? = nil) {
+    init(database: RickDatabase, home: RickHome) {
         self.database = database
         self.home = home
+        voiceModel = NeuralVoiceModel(folder: home.models.appendingPathComponent("phonon", isDirectory: true))
         let tasks = TaskStore(database: database)
         taskStore = tasks
         waitStore = WaitStore(database: database)
+        backgroundTasks = BackgroundTasks(store: tasks)
         taskJournal = AgentTaskJournal(store: tasks)
         audit = AuditStore(database: database)
         let settings = ConfigFile(url: home.settings, fallback: RickSettings(), decode: RickSettings.decode, encode: { try $0.encoded() })
         settingsFile = settings
         approver = Approver(settings: settings, presenter: approvals, audit: audit, tasks: tasks)
-        let system = ToolSystem.live(rickHome: home, fileIndex: fileIndex, useRealProfile: { await MainActor.run { settings.value.browserUseRealProfile } },
+        let system = ToolSystem.live(rickHome: home, searchInsideFiles: { await MainActor.run { settings.value.searchInsideFiles } }, useRealProfile: { await MainActor.run { settings.value.browserUseRealProfile } },
                             allowedBrowsers: { await MainActor.run { settings.value.browserConsent.map(Set.init) } },
                             agreeToDownload: { [approver] card in try await approver.authorize(ApprovalRequest(tool: "browse", action: "download", summary: card, risk: .system, caller: "browser")) })
         toolSystem = system
         cardSources = CardSources(system, tasks: tasks)
         mcpFile = ConfigFile(url: home.mcp, fallback: [], decode: MCPServerConfig.decodeFile, encode: MCPServerConfig.fileData)
         skillLibrary = SkillLibrary(directory: home.skills, builtins: DesktopWorkflows.skills)
-        models = ModelLibrary(folders: ModelFolders(root: home.models))
-        let modelRuntime = ModelRuntime(folders: models.folders)
-        runtime = modelRuntime
-        fileIndex?.pauseEmbeddingDuringTurns(isActive: { modelRuntime.isAnswering }, waitForEnd: { await modelRuntime.waitForIdle() })
-        modelChoice = ModelSelection.choose(requested: ModelCatalog.standard, isDownloaded: models.folders.isDownloaded, availableMemory: SystemMemory.availableBytes())
         consent.replace(with: settings.value.cloudConsent)
         settingsFile.onChange = { [unowned self] settings in
             consent.replace(with: settings.cloudConsent)
+            FileSearch.apply(settings)
             onSessionGapChange?(settings.sessionGapMinutes)
             onVoiceChange?()
             if !settings.browserUseRealProfile { Task { do { try await toolSystem.browser?.revokeRealProfile() } catch { RickLog.error("Browser login copy: \(error.localizedDescription)") } } }
-            if Self.modelKeys(of: settings) != modelKeys { modelSelectionChanged() }
+            keepParkedSession(settings)
         }
-        models.onChange = { [unowned self] in modelSelectionChanged() }
         mcpFile.onChange = { [unowned self] _ in Task { await mcp.configure(mcpServers); await refreshDependencyStatus() } }
     }
+    /// Whether an approval belongs to a background task that is still running, so Stop and the end of a chat turn leave it for the person to answer.
+    func keepsApproval(_ request: ApprovalRequest) -> Bool {
+        guard let running = delegate?.running, !running.isEmpty else { return false }
+        return [request.taskID, request.parentTaskID].contains { $0.map(running.contains) ?? false }
+    }
+
     func load() async throws {
         do {
             let imported = try await taskJournal.importLegacy(from: home.data.appendingPathComponent("tasks", isDirectory: true))
@@ -102,6 +103,8 @@ final class RickCore {
         try await taskJournal.recoverInterrupted()
         do { _ = try await taskStore.enforceRetention() } catch { RickLog.error("Could not prune old tasks: \(error.localizedDescription)") }
         settingsFile.start()
+        FileSearch.apply(settingsFile.value)
+        keepParkedSession(settingsFile.value)
         keyedProviders = Set(CloudProvider.allCases.filter { (try? CloudProvider.keychain.read($0.rawValue)) != nil })
         mcpFile.start()
         await mcp.configure(mcpServers)
@@ -110,7 +113,10 @@ final class RickCore {
         onSessionGapChange?(sessionGapMinutes)
         refreshModelStatus()
     }
+    private static let signposter = OSSignposter(subsystem: "com.rick.app", category: "perf")
     func refreshModelStatus() {
+        let interval = Self.signposter.beginInterval("refreshModelStatus")
+        defer { Self.signposter.endInterval("refreshModelStatus", interval) }
         let status = AppleSystemModel.status
         // Reading the context size and name takes about 13 ms each on the main actor, and they change only with availability.
         if status != modelStatus || status.isAvailable && contextSize == nil {
@@ -118,77 +124,27 @@ final class RickCore {
             modelName = status.isAvailable ? AppleSystemModel.modelName : "Apple on-device model"
             supportsImages = status.isAvailable && AppleSystemModel.supportsImages
         }
-        modelStatus = status
-        refreshTask?.cancel()
-        refreshTask = Task {
-            let choice = await runtime.choice(for: selectedModel, contextTokens: settingsFile.value.contextTokens)
-            let loadedID = await runtime.loadedModelID
-            guard !Task.isCancelled else { return }
-            modelChoice = choice
-            loadedModelID = loadedID
-        }
+        if status != modelStatus { modelStatus = status }
     }
 
-    private static func modelKeys(of settings: RickSettings) -> (model: String, contextTokens: Int?) {
-        (settings.model, settings.contextTokens)
+    private func keepParkedSession(_ settings: RickSettings) {
+        FoundationChatModel.keepParkedSession(for: .seconds(min(max(settings.modelIdleMinutes, 1), 10_080) * 60))
     }
 
-    private func modelSelectionChanged() {
-        modelKeys = Self.modelKeys(of: settingsFile.value)
-        Task { await runtime.clearFailures(); refreshModelStatus() }
-    }
-    func setModel(_ id: String) async throws { try settingsFile.update { $0.model = id }; modelSelectionChanged() }
-
-    /// Loads the selected model, or the best fallback, for one reply. Pair with `finishModel()`.
-    func activateModel() async -> ModelRuntime.Activation {
-        let settings = settingsFile.value
-        let activation = await runtime.activate(requested: selectedModel, contextTokens: settings.contextTokens, idleMinutes: settings.modelIdleMinutes)
-        modelChoice = activation.choice
-        loadedModelID = await runtime.loadedModelID
-        return activation
-    }
-    func finishModel() async { await runtime.finish() }
-
-    /// What a reply on this Mac would use, decided without loading it. `activation` loads it the first time a turn lands on it;
-    /// pair with `finishModel(_:)`. The window and tool set follow the model asked for; a load that then fails falls back to Apple's.
-    /// `notice` is told when a load starts and, once it ends, why another model answered, if one did.
-    func deferredModel(notice: @escaping @MainActor @Sendable (String?) -> Void) async -> (backend: DeferredBackend, activation: LazyActivation, choice: ModelChoice, seesImages: Bool) {
-        let settings = settingsFile.value
-        let choice = await runtime.choice(for: selectedModel, contextTokens: settings.contextTokens)
-        let window = ModelCatalog.contextTokens(for: choice.spec, override: settings.contextTokens) ?? LocalBackend.apple.contextSize
-        let activation = LazyActivation { [self] in await activateModel(notice: notice) }
-        let seesImages = choice.spec.isDownloadable ? choice.spec.capabilities.contains(.vision) : supportsImages
-        return (DeferredBackend(contextSize: window) { await activation.get().backend }, activation, choice, seesImages)
-    }
-    private func activateModel(notice: @MainActor @Sendable (String?) -> Void) async -> ModelRuntime.Activation {
-        let target = selectedModel
-        if models.ready.contains(target.id), loadedModelID != target.id { notice("Loading \(target.displayName)…") }
-        let loaded = await activateModel()
-        notice(loaded.choice.banner)
-        return loaded
-    }
-    func finishModel(_ activation: LazyActivation) async { if await activation.wasUsed() { await finishModel() } }
-
-    /// Warms the selected model when the panel opens. Loads only what is already on disk.
-    func prewarmModel() {
-        let settings = settingsFile.value
-        guard !models.ready.isEmpty, prewarmTask == nil, loadedModelID != selectedModel.id else { return }
-        prewarmTask = Task {
-            await runtime.prewarm(requested: selectedModel, contextTokens: settings.contextTokens, idleMinutes: settings.modelIdleMinutes)
-            prewarmTask = nil
-            refreshModelStatus()
-        }
+    /// What a reply on this Mac would use: Apple's on-device model, whose window is known without loading anything.
+    /// `backend.wasUsed` tells whether a turn ended up on it.
+    func deferredModel() -> (backend: DeferredBackend, seesImages: Bool) {
+        (DeferredBackend(.apple), supportsImages)
     }
 
     /// Warms Apple's on-device session when the panel opens, with the instructions and tools the next message will most likely get.
-    /// A route that starts elsewhere, an MLX model (its prewarm ignores the prompt) and a turn already running are left alone. One warm-up at a time.
+    /// A route that starts elsewhere and a turn already running are left alone. One warm-up at a time.
     func prewarmSession() {
-        guard canChat, sessionWarmTask == nil, !FoundationChatModel.isRunning else { return }
+        guard canChat, sessionWarmTask == nil, !FoundationChatModel.isRunning, !FoundationChatModel.isUnderMemoryPressure else { return }
         sessionWarmTask = Task {
             defer { sessionWarmTask = nil }
-            let local = await deferredModel { _ in }
-            guard !local.choice.spec.isDownloadable else { return }
-            let kit = await turnKit(local: local.backend, localSeesImages: local.seesImages, messages: [], turnContext: "", userWords: "", taskID: nil, caller: "chat",
+            let local = deferredModel()
+            let kit = await turnKit(local: local.backend, localSeesImages: local.seesImages, messages: [], turnContext: "", userWords: "", taskID: nil, caller: "chat", tasks: delegate,
                                     notes: await memoryNote(matching: "", contextTokens: local.backend.contextSize), stop: {})
             guard !Task.isCancelled, startsOnDevice(kit.request, local: local.backend, localSeesImages: local.seesImages) else { return }
             let fit = kit.fits.fit(window: local.backend.contextSize)
@@ -196,24 +152,51 @@ final class RickCore {
         }
     }
 
-    func deleteModel(_ spec: ModelSpec) async throws {
-        guard await runtime.unload(spec) else { throw ModelError.inUse(spec.displayName) }
-        try await models.delete(spec)
-    }
-
-    enum ModelStatus: Equatable { case builtIn, notDownloaded, downloading(Double), ready, loaded }
-    func status(of spec: ModelSpec) -> ModelStatus {
-        if !spec.isDownloadable { return .builtIn }
-        if let fraction = models.progress[spec.id] { return .downloading(fraction) }
-        if models.isDownloading(spec) { return .downloading(0) }
-        if loadedModelID == spec.id { return .loaded }
-        return models.ready.contains(spec.id) ? .ready : .notDownloaded
-    }
-
     var routePreference: RoutePreference { RoutePreference(setting: settingsFile.value.route) }
     func setRoute(_ preference: RoutePreference) throws { try settingsFile.update { $0.route = preference.setting } }
     func cloudModel(for provider: CloudProvider) -> String { settingsFile.value.cloudModels[provider.rawValue] ?? provider.defaultModel }
     func setCloudModel(_ id: String, for provider: CloudProvider) throws { try settingsFile.update { $0.cloudModels[provider.rawValue] = id } }
+    var fallbackToLocal: Bool { settingsFile.value.fallbackToLocal }
+    func setFallbackToLocal(_ on: Bool) throws { try settingsFile.update { $0.fallbackToLocal = on } }
+    /// The thinking level for a provider's `rawValue`, or `local`.
+    func reasoningEffort(for key: String) -> Effort { settingsFile.value.reasoningEffort[key].flatMap(Effort.init(rawValue:)) ?? .default }
+    func setReasoningEffort(_ effort: Effort, for key: String) throws { try settingsFile.update { $0.reasoningEffort[key] = effort == .default ? nil : effort.rawValue } }
+    /// `same`, `apple`, or a cloud provider's `rawValue`.
+    var imageRoute: String { settingsFile.value.imageRoute }
+    func setImageRoute(_ route: String) throws { try settingsFile.update { $0.imageRoute = route } }
+    /// `off`, `openai`, `google`, `openrouter` or `apple`.
+    var imageOutput: String { settingsFile.value.imageOutput }
+    func setImageOutput(_ output: String) throws { try settingsFile.update { $0.imageOutput = output } }
+    /// The model chosen for an `imageOutput` value, or empty for that provider's default.
+    func imageOutputModel(for output: String) -> String { settingsFile.value.imageOutputModels[output] ?? "" }
+    func setImageOutputModel(_ id: String, for output: String) throws { try settingsFile.update { $0.imageOutputModels[output] = id.isEmpty ? nil : id } }
+    /// The server address as the person typed it; only `custom` has one.
+    func baseURL(for provider: CloudProvider) -> String { settingsFile.value.cloudBaseURLs[provider.rawValue] ?? "" }
+    /// A different server is a different recipient: consent and the saved model id belonged to the old one. The key stays, since the person may reuse it.
+    func setBaseURL(_ text: String, for provider: CloudProvider) throws {
+        let trimmed = text.trimmingCharacters(in: .whitespacesAndNewlines)
+        let moved = Self.origin(provider.baseURL(entered: baseURL(for: provider))) != Self.origin(provider.baseURL(entered: trimmed))
+        try settingsFile.update {
+            $0.cloudBaseURLs[provider.rawValue] = trimmed
+            if moved { $0.cloudModels[provider.rawValue] = nil }
+        }
+        if moved { try setConsent(provider, granted: false) }
+        routeHealth.reset(.cloud(provider))
+    }
+    private static func origin(_ url: URL?) -> String? {
+        guard let url, let scheme = url.scheme?.lowercased(), let host = url.host()?.lowercased() else { return nil }
+        return "\(scheme)://\(host):\(url.port ?? (scheme == "https" ? 443 : 80))"
+    }
+    /// Whether Settings has what the provider needs besides the person's OK: a key, or for a server that takes none, a valid address.
+    func isConfigured(_ provider: CloudProvider) -> Bool {
+        provider.keyRequired ? keyedProviders.contains(provider) : provider.baseURL(entered: baseURL(for: provider)) != nil
+    }
+    /// What the provider serves, for the model picker; its built-in names when the list cannot be read.
+    func listedModels(_ provider: CloudProvider, refresh: Bool = false) async -> [ListedModel] {
+        await router(choice: nil).listedModels(provider, refresh: refresh)
+    }
+    /// Whether the provider's chosen model reads images, which is what lets it take the image input.
+    func seesImages(_ provider: CloudProvider) -> Bool { router(choice: nil).seesImages(provider) }
     func hasConsent(_ provider: CloudProvider) -> Bool { settingsFile.value.cloudConsent.contains(provider.rawValue) }
     /// Records the user's agreement, or withdraws it. Nothing goes to a provider while it is withdrawn.
     func setConsent(_ provider: CloudProvider, granted: Bool) throws { try setConsent(named: provider.rawValue, granted: granted) }
@@ -224,14 +207,22 @@ final class RickCore {
         try settingsFile.update { $0.cloudConsent.removeAll { $0 == name }; if granted { $0.cloudConsent.append(name) } }
         consent.replace(with: settingsFile.value.cloudConsent)
     }
-    func saveKey(_ key: String, for provider: CloudProvider) throws {
-        try CloudProvider.keychain.save(key.trimmingCharacters(in: .whitespacesAndNewlines), for: provider.rawValue)
-        keyedProviders.insert(provider)
+    /// Whether Rick may use the provider now: it has what it needs and the person agreed to send data to it.
+    func isConnected(_ provider: CloudProvider) -> Bool { hasConsent(provider) && isConfigured(provider) }
+    /// Saves the key and the person's OK in one step, so a failure leaves neither. A blank key is right only for a server that takes none.
+    func connect(_ provider: CloudProvider, key: String) throws {
+        try provider.connect(key: key) { try setConsent(provider, granted: $0) }
+        if !key.allSatisfy(\.isWhitespace) { keyedProviders.insert(provider) }
         routeHealth.reset(.cloud(provider))
     }
-    func removeKey(for provider: CloudProvider) throws {
-        try CloudProvider.keychain.delete(provider.rawValue)
+    func disconnect(_ provider: CloudProvider) throws {
+        try provider.disconnect { try setConsent(provider, granted: $0) }
         keyedProviders.remove(provider)
+    }
+    /// The models an `imageOutput` value can draw with, or its built-in names when the provider's list cannot be read.
+    func imageModels(for output: String, refresh: Bool = false) async -> [String] {
+        guard let provider = ImageProvider(rawValue: output) else { return [] }
+        return await ImageModelList.shared.models(for: provider, consent: consent, refresh: refresh)
     }
 
     /// The model for one turn: the first target the route allows, with the rest as honest fallbacks. Cloud targets get the larger reply
@@ -247,14 +238,38 @@ final class RickCore {
         let plan = router.plan(.init(request), localWindow: local.contextSize, localSeesImages: localSeesImages)
         let made = await RoutedChatModel.make(plan: plan, router: router, local: local, adapt: adapt, build: build)
         var request = request
-        if let first = plan.targets.first, first != .local { request.maxTokens = ModelRouter.cloudReplyTokens }
+        if let first = plan.targets.first, first != .local, first != .apple { request.maxTokens = ModelRouter.cloudReplyTokens }
         return (made.model, request)
+    }
+
+    /// Where the desktop worker, its checker, the screen reader and the skill review run: on the chat's route, read at each use so a target that has gone down moves the next one along.
+    /// `remote` is the first target the route allows that is not this Mac, or nil when it lands here; `backend` is that with the on-device model behind it.
+    func subAgents(local: DeferredBackend, localSeesImages: Bool, choice: ModelArgument?, need: @escaping @Sendable () -> ModelRouter.Need) -> (backend: DeferredBackend, remote: @Sendable () async -> LocalBackend?) {
+        let router = router(choice: choice)
+        let remote: @Sendable () async -> LocalBackend? = { await router.remoteBackend(need(), localWindow: local.contextSize, localSeesImages: localSeesImages) }
+        // The desktop worker and screen reader look at screenshots, so they follow the image route even when the chat message holds none.
+        let screen: @Sendable () async -> LocalBackend? = {
+            var sized = need()
+            sized.images = true
+            return await router.remoteBackend(sized, localWindow: local.contextSize, localSeesImages: localSeesImages)
+        }
+        return (DeferredBackend(contextSize: local.contextSize) { if let backend = await screen() { backend } else { await local() } }, remote)
+    }
+
+    /// The backend a skill review runs on: the route's remote target, else the on-device model if this turn already used it. Nil otherwise, since a review is not worth waking a model for.
+    func reviewBackend(remote: @Sendable () async -> LocalBackend?, local: DeferredBackend) async -> LocalBackend? {
+        if let backend = await remote() { return backend }
+        return local.wasUsed ? await local() : nil
     }
 
     private func router(choice: ModelArgument?) -> ModelRouter {
         var models = settingsFile.value.cloudModels
         if let choice, let id = choice.model { models[choice.route] = id }
-        return ModelRouter(preference: choice.map { RoutePreference(setting: $0.route) } ?? routePreference, consent: consent, health: routeHealth, models: models)
+        var router = ModelRouter(preference: choice.map { RoutePreference(setting: $0.route) } ?? routePreference, consent: consent, health: routeHealth, models: models, baseURLs: settingsFile.value.cloudBaseURLs)
+        router.fallbackToLocal = settingsFile.value.fallbackToLocal
+        router.efforts = settingsFile.value.reasoningEffort
+        router.imageRoute = settingsFile.value.imageRoute
+        return router
     }
 
     func startsOnDevice(_ request: ModelRequest, local: DeferredBackend, localSeesImages: Bool) -> Bool {
@@ -263,26 +278,27 @@ final class RickCore {
 
     /// The window of the target a turn would start on, so the tool list is sized for the model that reads it.
     func primaryWindow(_ request: ModelRequest, local: DeferredBackend, localSeesImages: Bool, choice: ModelArgument? = nil) async -> Int {
-        let plan = router(choice: choice).plan(.init(request), localWindow: local.contextSize, localSeesImages: localSeesImages)
-        return await ModelRouter.window(of: plan.targets.first ?? .local, local: local.contextSize)
+        let router = router(choice: choice)
+        let plan = router.plan(.init(request), localWindow: local.contextSize, localSeesImages: localSeesImages)
+        return await router.window(of: plan.targets.first ?? .local, local: local.contextSize)
     }
 
     /// The window of every target a turn could land on, the first target first, so each gets the tools and results sized for it.
     func routeWindows(_ request: ModelRequest, local: DeferredBackend, localSeesImages: Bool, choice: ModelArgument? = nil) async -> [Int] {
-        let plan = router(choice: choice).plan(.init(request), localWindow: local.contextSize, localSeesImages: localSeesImages)
+        let router = router(choice: choice)
+        let plan = router.plan(.init(request), localWindow: local.contextSize, localSeesImages: localSeesImages)
         var windows: [Int] = []
-        for target in plan.targets { windows.append(await ModelRouter.window(of: target, local: local.contextSize)) }
+        for target in plan.targets { windows.append(await router.window(of: target, local: local.contextSize)) }
         return windows
     }
 
-    /// What answered a turn: the routed model's current target, or the local model once it has loaded. Nil while nothing has started.
+    /// What answered a turn: the routed model's current target, or the local model once it has been used. Nil while nothing has started.
     /// After a fallback it is not what started first.
-    func answer(of routed: RoutedChatModel?, local: LazyActivation) async -> (model: String, provider: String)? {
+    func answer(of routed: RoutedChatModel?, local: DeferredBackend) -> (model: String, provider: String)? {
         var target = routed?.answeredBy
-        if target == nil, await local.wasUsed() { target = .local }
+        if target == nil, local.wasUsed { target = .local }
         guard target == .local else { return routed?.recordedAnswer }
-        let used = await local.get().choice.spec
-        return (used.isDownloadable ? used.id : AppleSystemModel.identifier, used.isDownloadable ? "mlx-local" : "apple-local")
+        return (AppleSystemModel.identifier, "apple-local")
     }
 
     func setVoice(enabled: Bool, key: PushToTalkKey) throws {
@@ -290,8 +306,13 @@ final class RickCore {
         onVoiceChange?()
     }
 
+    func setNaturalVoice(_ enabled: Bool) throws { try settingsFile.update { $0.naturalVoice = enabled } }
     func setAutoOpenOnAnswer(_ enabled: Bool) throws { try settingsFile.update { $0.autoOpenOnAnswer = enabled } }
     func setScriptsMayAnswerApprovals(_ enabled: Bool) throws { try settingsFile.update { $0.scriptsMayAnswerApprovals = enabled } }
+    func setApprovalMode(_ mode: ApprovalMode) throws { try settingsFile.update { $0.approvalMode = mode } }
+    func forgetPermission(_ key: String) throws { try settingsFile.update { $0.alwaysAllow.removeAll { $0 == key } } }
+    func forgetAllPermissions() throws { try settingsFile.update { $0.alwaysAllow = [] } }
+    func setSearchInsideFiles(_ enabled: Bool) throws { try settingsFile.update { $0.searchInsideFiles = enabled }; FileSearch.apply(settingsFile.value) }
     /// Consent to start Rick's browser from a copy of the user's browser logins. Turning it off deletes the copy.
     func setBrowserUseRealProfile(_ enabled: Bool) async throws {
         try settingsFile.update { $0.browserUseRealProfile = enabled }
@@ -315,6 +336,7 @@ final class RickCore {
         onSessionGapChange?(minutes)
     }
     func setReplyTokens(_ tokens: Int) async throws { try settingsFile.update { $0.localReplyTokens = min(max(tokens, 128), 2048) } }
+    func setModelIdleMinutes(_ minutes: Int) async throws { try settingsFile.update { $0.modelIdleMinutes = min(max(minutes, 1), 10_080) } }
     func setInstructions(_ text: String) async throws { try settingsFile.update { $0.customInstructions = text } }
     var enabledSkills: [RickSkill] { skillCatalog.filter { !disabledSkills.contains($0.name) } }
     func refreshSkills() async {

@@ -7,10 +7,10 @@ public final class RickDatabase: Sendable {
     public var reader: any DatabaseReader { writer }
     /// True for the old `Application Support/Rick` database used when copying into `~/.rick` failed. Rick does not own it.
     public let isLegacyFallback: Bool
-    /// Tasks started from the main thread inherit user-interactive priority, and launch migrations wait synchronously on the database queue, which GRDB defaults to user-initiated.
+    /// Launch migrations wait synchronously on the database queue, so it runs at user-initiated, never lower; store reads and writes are async and do not block callers.
     static var configuration: Configuration {
         var configuration = Configuration()
-        configuration.qos = .userInteractive
+        configuration.qos = .userInitiated
         // WAL stays crash-safe under NORMAL; only the last commits can be lost on power failure, never the file.
         configuration.prepareDatabase { db in try db.execute(sql: "PRAGMA synchronous = NORMAL") }
         return configuration
@@ -196,4 +196,13 @@ public final class RickDatabase: Sendable {
         migrator.registerMigration("v14_search_settled") { db in try MessageSearch.indexOnceSettled(in: db) }
         return migrator
     }
+}
+
+extension DatabaseReader {
+    /// GRDB's async access throws once the calling task is cancelled. A store call made while a task winds down, such as recording that it was cancelled, must still land.
+    func shieldedRead<T: Sendable>(_ value: @Sendable (Database) throws -> T) async throws -> T { try await withTaskCancellationShield { try await read(value) } }
+}
+
+extension DatabaseWriter {
+    func shieldedWrite<T: Sendable>(_ updates: @Sendable (Database) throws -> T) async throws -> T { try await withTaskCancellationShield { try await write(updates) } }
 }

@@ -6,20 +6,24 @@ public struct ImageSource: Sendable, Codable, Equatable {
     public var base64Data: String
     /// File name in the attachment store. Rows saved before the store existed have none and keep their base64.
     public var file: String?
+    /// What the person called it when attaching, shown on its chip. Rows saved before chips existed have none.
+    public var name: String?
 
-    public init(mediaType: String, base64Data: String = "", file: String? = nil) {
+    public init(mediaType: String, base64Data: String = "", file: String? = nil, name: String? = nil) {
         self.mediaType = mediaType
         self.base64Data = base64Data
         self.file = file
+        self.name = name
     }
 
-    private enum CodingKeys: String, CodingKey { case mediaType, base64Data, file }
+    private enum CodingKeys: String, CodingKey { case mediaType, base64Data, file, name }
 
     public init(from decoder: Decoder) throws {
         let values = try decoder.container(keyedBy: CodingKeys.self)
         mediaType = try values.decode(String.self, forKey: .mediaType)
         base64Data = try values.decodeIfPresent(String.self, forKey: .base64Data) ?? ""
         file = try values.decodeIfPresent(String.self, forKey: .file)
+        name = try values.decodeIfPresent(String.self, forKey: .name)
     }
 
     public func encode(to encoder: Encoder) throws {
@@ -27,7 +31,20 @@ public struct ImageSource: Sendable, Codable, Equatable {
         try values.encode(mediaType, forKey: .mediaType)
         if file == nil { try values.encode(base64Data, forKey: .base64Data) }
         try values.encodeIfPresent(file, forKey: .file)
+        try values.encodeIfPresent(name, forKey: .name)
     }
+}
+
+/// A chip the person placed in a message: an app, skill, file, person, photo or window. It sits among the text blocks in the order typed.
+public struct Mention: Sendable, Codable, Hashable {
+    public enum Kind: String, Codable, Sendable { case file, app, skill, person, photo, window }
+    public var kind: Kind
+    /// The chip's label.
+    public var name: String
+    /// Exactly what the model reads at this position.
+    public var text: String
+
+    public init(kind: Kind, name: String, text: String) { (self.kind, self.name, self.text) = (kind, name, text) }
 }
 
 /// Persisted conversation content. Thinking is retained for existing history.
@@ -39,6 +56,35 @@ public enum ContentBlock: Sendable, Codable, Equatable {
     case tool(ToolStep)
     case failure(String)
     case widget(WidgetCard)
+    case mention(Mention)
+}
+
+/// A text file in a message is a text block that starts with its name: `Attached file: NAME\nBODY`.
+public enum AttachedFile {
+    public static let marker = "Attached file: "
+
+    public static func block(name: String, text: String) -> String { "\(marker)\(name)\n\(text)" }
+
+    /// Splits at the first line break; a block without one has an empty body.
+    public static func split(_ block: String) -> (name: String, text: String)? {
+        guard block.hasPrefix(marker) else { return nil }
+        let rest = block.dropFirst(marker.count)
+        guard let end = rest.firstIndex(of: "\n") else { return (String(rest), "") }
+        return (String(rest[..<end]), String(rest[rest.index(after: end)...]))
+    }
+}
+
+extension Array where Element == ContentBlock {
+    /// What the person wrote or chose, in order: no attached file text and no card data. Mentions count because picking a skill or an app is a request.
+    public var typedWords: String {
+        compactMap {
+            switch $0 {
+            case .text(let text): text.hasPrefix(AttachedFile.marker) ? nil : WidgetCard.typedWords(text)
+            case .mention(let mention): mention.text
+            default: nil
+            }
+        }.joined(separator: "\n")
+    }
 }
 
 public enum MessageRole: String, Sendable, Codable {

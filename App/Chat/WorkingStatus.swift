@@ -9,10 +9,21 @@ struct WorkingStatus: Equatable {
     static let writing = WorkingStatus(title: "Writing answer", symbol: "pencil")
     static let maxDetailLength = 36
 
-    private enum Detail { case none, whole, afterAction }
+    private enum Detail { case none, whole, afterAction, operation }
+
+    private static let operations = ["type": "Typing", "replace": "Typing", "press": "Pressing a control", "focus": "Focusing a control", "scroll": "Scrolling",
+                                     "choose": "Choosing a menu item", "send": "Sending a shortcut", "close": "Closing a window", "raise": "Raising a window", "open": "Opening an app"]
+
+    /// Only the operation and the app. A step's target can name what was typed, so it is never shown.
+    private static func operation(of line: String) -> String {
+        guard let phrase = line.split(separator: " ").first.flatMap({ operations[$0.lowercased()] }) else { return "Using your Mac" }
+        let parts = line.replacingOccurrences(of: "“[^”]*(?:”|$)", with: "", options: .regularExpression).components(separatedBy: " · ")
+        guard parts.count == 2, let app = parts.last, !app.isEmpty else { return phrase }
+        return "\(phrase) in \(app.count > maxDetailLength ? String(app.prefix(maxDetailLength - 1)) + "…" : app)"
+    }
 
     /// Tool names are the strings steps report through `ToolTrace`. Tools that report `"<action> <detail>"`
-    /// drop the action word; tools whose argument is private text (mail, clipboard, typed text) show none.
+    /// drop the action word; tools whose argument is private text (mail, clipboard) show none, and Mac actions show the operation and app only.
     static func tool(_ name: String, argument: String) -> WorkingStatus {
         let (title, symbol, detail): (String, String, Detail) = switch name {
         case "shell": ("Running a command", "terminal", .afterAction)
@@ -27,8 +38,8 @@ struct WorkingStatus: Equatable {
         case "contacts": ("Looking up contacts", "person.crop.circle", .none)
         case "clipboard": ("Using the clipboard", "doc.on.clipboard", .none)
         case "notify": ("Sending a notification", "bell", .none)
-        case "computer", "computer_use", "act": ("Using your Mac", "cursorarrow.rays", .whole)
-        case "type_text", "decide": ("Using your Mac", "cursorarrow.rays", .none)
+        case "computer", "act": ("Using your Mac", "cursorarrow.rays", .operation)
+        case "decide": ("Using your Mac", "cursorarrow.rays", .none)
         case "observe", "screen_context": ("Reviewing your screen", "eye", .whole)
         case "browser": ("Using the browser", "safari", .none)
         case "verify", "verify_task", "verify_browser": ("Checking the result", "checkmark.circle", .none)
@@ -39,8 +50,9 @@ struct WorkingStatus: Equatable {
         default: ("Working", "sparkles", .none)
         }
         let line = argument.split(whereSeparator: \.isNewline).first.map { $0.trimmingCharacters(in: .whitespaces) } ?? ""
+        if detail == .operation { return WorkingStatus(title: operation(of: line), symbol: symbol) }
         let text = switch detail {
-        case .none: ""
+        case .none, .operation: ""
         case .whole: line
         case .afterAction: line.split(separator: " ", maxSplits: 1).dropFirst().first.map(String.init) ?? ""
         }

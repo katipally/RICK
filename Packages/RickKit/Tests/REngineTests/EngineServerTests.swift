@@ -64,7 +64,7 @@ private func submit(_ client: EngineClient, _ goal: String, surface: String = "c
     let id = try await submit(client, "move report.pdf", unattended: true)
     let events = await collect(try await client.subscribe(task: id, since: 0), until: isEnd)
     #expect(events.contains { if case .approvalResolved(_, .deny, let by) = $0.event { by == .policy } else { false } })
-    #expect(await rig.approver.pending.isEmpty)
+    #expect(rig.approver.pending.isEmpty)
     await rig.stop()
 }
 
@@ -166,7 +166,7 @@ private func submit(_ client: EngineClient, _ goal: String, surface: String = "c
     #expect(await waitUntil { (try? await rig.store.task(id))?.status == .needsApproval })
     guard case .tasks(let listed) = try await client.request(.tasks(limit: 5)) else { return }
     #expect(listed.first { $0.id == id }?.status == .needsApproval)
-    let card = await rig.approver.pending[0].id
+    let card = rig.approver.pending[0].id
     _ = try await client.request(.approve(id: card, decision: .allowOnce, surface: "cli:test"))
     #expect(await waitUntil { (try? await rig.store.task(id))?.status == .completed })
     let changes = try await rig.store.events(of: id, limit: 100).events.compactMap { if case .taskStatus(let status, _) = $0.event { status } else { nil } }
@@ -311,7 +311,7 @@ private func submit(_ client: EngineClient, _ goal: String, surface: String = "c
     let stream = try await runner.subscribe(task: id, since: 0)
     let asked = await collect(stream) { if case .approvalRequested = $0.event { true } else { false } }
     guard case .approvalRequested(let approvalID, _, _, _, _, _)? = asked.last?.event else { Issue.record("no approval"); return }
-    _ = try await forger.request(.approve(id: approvalID, decision: .allowOnce, surface: "phone:abcd1234"))
+    _ = try await forger.request(.approve(id: approvalID, decision: .allowOnce, surface: "notch"))
     let rest = await collect(stream, until: isEnd)
     #expect(rest.contains { if case .approvalResolved(_, .allowOnce, let by) = $0.event { by.rawValue == "cli:\(getpid())" } else { false } })
     await rig.stop()
@@ -324,13 +324,13 @@ private func submit(_ client: EngineClient, _ goal: String, surface: String = "c
         let client = try await connect(rig)
         let id = try await submit(client, "move report.pdf")
         #expect(await waitUntil { await rig.approver.pending.count == 1 })
-        let card = await rig.approver.pending[0].id
+        let card = rig.approver.pending[0].id
         do {
             _ = try await client.request(.approve(id: card, decision: .allowOnce, surface: "cli:x", human: false))
             #expect(allowed)
         } catch let error as EngineError { #expect(!allowed && error.message.contains("Allow scripts to answer approvals")) }
         if !allowed {
-            #expect(await rig.approver.pending.count == 1)
+            #expect(rig.approver.pending.count == 1)
             #expect(try await client.request(.approve(id: card, decision: .deny, surface: "cli:x", human: false)) == .answered(accepted: true))
         }
         #expect(await waitUntil { (try? await rig.store.task(id))?.status.isWorking == false })

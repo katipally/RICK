@@ -27,7 +27,7 @@ public enum TaskOutcome: String, Codable, Sendable {
 /// The part of a turn's budget that ended it.
 public enum TurnLimit: String, Codable, Sendable { case rounds, toolCalls, outputTokens, wallClock, repeated }
 
-/// Labeled payloads keep the JSON readable and stable for the CLI and phone. A case this build cannot decode is skipped on replay.
+/// Labeled payloads keep the JSON readable and stable for the CLI. A case this build cannot decode is skipped on replay.
 public enum RickEvent: Codable, Sendable, Equatable {
     case taskCreated(goal: String, origin: String)
     case taskStatus(status: TaskStatus, reason: String?)
@@ -53,12 +53,16 @@ public enum RickEvent: Codable, Sendable, Equatable {
     /// A card for the chat. The tree was checked against the limits when it decoded; `fallback` is the text that stands in for it.
     case widget(id: String, tree: WidgetTree, fallback: String)
     case widgetUpdate(id: String, patch: WidgetPatch, fallback: String)
+    /// A picture a tool made, already saved in the attachment store. `source.name` describes it.
+    case image(source: ImageSource)
     case steered(text: String)
     /// A sub-agent began, on its own task. Its tool steps appear in the parent's stream like any other.
     case childStarted(id: TaskID, goal: String)
     case childEnded(id: TaskID, outcome: TaskOutcome, summary: String)
     case retrying(attempt: Int, delaySeconds: Int, reason: String)
     case failed(message: String)
+    /// A background task stopped to ask the person something. Answering with a steer resumes it.
+    case question(id: String, text: String, options: [String])
 }
 
 public struct EventEnvelope: Codable, Sendable, Equatable {

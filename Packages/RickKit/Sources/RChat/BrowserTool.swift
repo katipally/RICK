@@ -41,10 +41,10 @@ struct BrowserTool: Tool {
         self.client = client; self.consent = consent; self.budget = budget; self.trace = trace
         self.runningPID = runningPID
     }
-    func finish() { stopped = true; bindings = [:]; snapshots = [:]; Task { await client.close() } }
+    func finish() { stopped = true; bindings = [:]; snapshots = [:] }
     private func check() throws {
         try Task.checkCancellation()
-        guard !stopped, !consent.denied, !budget.expired else { throw SoftFailure("Browser session ended, timed out, or access was declined.") }
+        guard !stopped, !budget.expired else { throw SoftFailure("Browser session ended or timed out.") }
     }
     private func call(_ name: String, _ args: [String: JSONValue]) async throws -> JSONValue {
         try check()

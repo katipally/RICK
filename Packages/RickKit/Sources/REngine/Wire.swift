@@ -44,15 +44,6 @@ public enum LoginAction: String, Codable, Sendable { case enable, disable, statu
 /// `on` holds the Mac awake for `seconds` at most, so it can never stay on by being forgotten.
 public enum StayAwakeAction: Codable, Sendable, Equatable { case on(seconds: Int), off, status }
 
-public enum PairAction: Codable, Sendable, Equatable {
-    /// Opens a pairing code for five minutes and returns its `rick://pair/...` link.
-    case start
-    case list
-    case revoke(id: String)
-    /// Gives Rick the owner's APNs key so it can alert a closed phone app. The key goes to the Keychain and is never shown again.
-    case apns(pem: String, keyID: String, teamID: String, bundleID: String)
-}
-
 /// Every command a client can send. A new case must be handled by the server's exhaustive switch.
 public enum Op: Codable, Sendable, Equatable {
     case run(goal: String, options: RunOptions)
@@ -85,7 +76,6 @@ public enum Op: Codable, Sendable, Equatable {
     case doctor
     case login(LoginAction)
     case stayAwake(StayAwakeAction)
-    case pair(PairAction)
     case routines
     case routineAdd(RoutineDraft)
     case routineSet(id: String, enabled: Bool)

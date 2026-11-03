@@ -42,7 +42,12 @@ public final class FoldMemory: Sendable {
 /// `route` is the same word Settings stores, so the app reads it with `RoutePreference(setting:)`. It grants nothing: consent and keys still decide.
 public struct ModelArgument: Sendable, Equatable {
     /// Provider names the route setting accepts besides `auto`, `local` and `pcc`. A test keeps this equal to `CloudProvider`.
-    public static let providers = ["anthropic", "google"]
+    public static let providers = ["anthropic", "google", "openai", "minimax", "openrouter", "custom"]
+    /// What `--model` takes, in words, for the error a bad value gets.
+    public static var usage: String {
+        let named = providers.map { "\($0)[:ID]" }
+        return "--model takes auto, local, pcc, \(named.dropLast().joined(separator: ", ")) or \(named.last ?? "")."
+    }
     public let route: String
     public let model: String?
 

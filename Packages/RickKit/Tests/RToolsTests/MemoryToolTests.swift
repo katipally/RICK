@@ -84,7 +84,7 @@ struct MemoryToolTests {
         let tool = ForgetTool(gate: h.gate, store: store)
         #expect(try await tool.call(arguments: .init(memory: "cat")).hasPrefix("Forgot"))
         #expect(await store.facts().map(\.text) == ["The user drinks oat milk."])
-        #expect(h.presenter.asked.map(\.key) == ["forget.delete"])
+        #expect(h.presenter.asked.map(\.key) == ["forget.delete#destructive"])
         let entry = try #require(await store.journal().first)
         try await store.undo(entry.id)
         #expect(await store.facts().count == 2)
@@ -129,7 +129,7 @@ func realAppleModelStoresAFactAndANewChatRecallsIt() async throws {
     func run(_ message: String, memoryQuery: String) async throws -> String {
         let block = await store.snapshot(matching: memoryQuery, characters: MemoryStore.snapshotCharacters(contextTokens: window))
         let system = SystemPrompt.text(contextTokens: window, customInstructions: "") + "\n" + RickTools.capabilityLine + (block.isEmpty ? "" : "\n" + block)
-        let tools = RickTools.make(h.system, approver: h.approver, trace: h.trace, omitting: RickTools.tightContextOmitted, userWords: message)
+        let tools = RickTools.make(h.system, approver: h.approver, trace: h.trace, userWords: message)
         var answer = ""
         for try await event in FoundationChatModel(tools: tools, trace: h.trace).stream(ModelRequest(
             system: system, messages: [.user(message)], maxTokens: 256,

@@ -70,11 +70,11 @@ import Testing
     #expect(result.2 == false)
 }
 
-@Test func databaseQueuesRunAtTheHighestQoSASynchronousCallerCanHave() throws {
+@Test func databaseQueuesRunAtUserInitiatedSoNoSynchronousCallerWaitsOnLowerPriorityWork() throws {
     let path = FileManager.default.temporaryDirectory.appendingPathComponent(UUID().uuidString)
     defer { try? FileManager.default.removeItem(at: path) }
     for store in [try RickDatabase.inMemory(), try RickDatabase.open(directory: path)] {
-        #expect(store.writer.configuration.writeQoS.qosClass == .userInteractive)
-        #expect(store.writer.configuration.readQoS.qosClass == .userInteractive)
+        #expect(store.writer.configuration.writeQoS.qosClass == .userInitiated)
+        #expect(store.writer.configuration.readQoS.qosClass == .userInitiated)
     }
 }

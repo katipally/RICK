@@ -10,7 +10,7 @@ public struct HTTPFailure: Error, LocalizedError, Equatable {
 
     /// Providers answer an oversized prompt with 400 or 413 and say so only in words.
     public var overflowsContext: Bool {
-        status == 413 || status == 400 && ["too long", "exceeds the maximum", "context window", "token count exceeds"].contains { message.localizedCaseInsensitiveContains($0) }
+        status == 413 || status == 400 && ["too long", "exceeds the maximum", "context window", "context length", "token count exceeds"].contains { message.localizedCaseInsensitiveContains($0) }
     }
     public var errorDescription: String? { message.isEmpty ? "The model provider answered HTTP \(status)." : "The model provider answered HTTP \(status): \(message)" }
 }

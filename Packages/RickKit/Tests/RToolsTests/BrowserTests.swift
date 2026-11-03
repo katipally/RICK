@@ -353,8 +353,9 @@ struct BrowseToolTests {
     }
 
     @Test func aScopedRequestKeepsItsActionKeyWhenUnscoped() {
-        #expect(ApprovalRequest(tool: "browse", action: "click", summary: "").key == "browse.click")
-        #expect(ApprovalRequest(tool: "browse", action: "click", summary: "", scope: "a.test:8080").key == "browse.click@a.test:8080")
+        #expect(ApprovalRequest(tool: "browse", action: "click", summary: "", risk: .reversibleWrite).key == "browse.click")
+        #expect(ApprovalRequest(tool: "browse", action: "click", summary: "", risk: .reversibleWrite, scope: "a.test:8080").key == "browse.click@a.test:8080")
+        #expect(ApprovalRequest(tool: "browse", action: "click", summary: "", risk: .externalEffect, scope: "a.test").key == "browse.click#externalEffect@a.test")
     }
 
     @Test func addressesThatResolveInsideTheNetworkAskHighAndRedirectsThereAreRefused() async throws {
@@ -473,17 +474,20 @@ struct BrowseToolTests {
         await fake.configure(element: ElementInfo(label: "Place order", tag: "button", type: "submit", href: "", submit: true, secret: false, formPassword: false, handoff: nil, host: "shop.test"))
         _ = try await tool.call(arguments: .init(action: .click, ref: "e4"))
         #expect(h.presenter.asked.map(\.risk) == [.reversibleWrite, .externalEffect])
-        #expect(!h.presenter.asked[1].canRemember && h.presenter.asked[1].summary.contains("Place order"))
+        #expect(h.presenter.asked[1].key == "browse.click#externalEffect@shop.test" && h.presenter.asked[1].summary.contains("Place order"))
     }
 
-    @Test func riskyClicksAskEveryTimeEvenAfterAlwaysAllow() async throws {
-        let h = Harness([.alwaysAllow, .alwaysAllow, .allowOnce, .allowOnce])
+    @Test func aRememberedRiskyClickDoesNotCoverAnOrdinaryOneOnTheSameSite() async throws {
+        let h = Harness([.alwaysAllow, .allowOnce])
         defer { h.cleanUp() }
         let fake = FakeBrowser()
         await fake.configure(element: ElementInfo(label: "Sign in", tag: "button", type: "submit", href: "", submit: true, secret: false, formPassword: true, handoff: nil, host: "bank.test"))
         let tool = BrowseTool(gate: h.gate, browser: fake)
         for _ in 0..<2 { _ = try await tool.call(arguments: .init(action: .click, ref: "e1")) }
-        #expect(h.presenter.asked.count == 2)
+        #expect(h.presenter.asked.count == 1 && h.settings.value.alwaysAllow == ["browse.click#externalEffect@bank.test"])
+        await fake.configure(element: ElementInfo(label: "Read more", tag: "a", type: "", href: "", submit: false, secret: false, formPassword: false, handoff: nil, host: "bank.test"))
+        _ = try await tool.call(arguments: .init(action: .click, ref: "e2"))
+        #expect(h.presenter.asked.map(\.key) == ["browse.click#externalEffect@bank.test", "browse.click@bank.test"])
     }
 
     @Test func passwordPaymentAndPasskeyPagesStopEveryChange() async throws {

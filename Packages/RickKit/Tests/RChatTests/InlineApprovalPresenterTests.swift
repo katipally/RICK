@@ -82,12 +82,12 @@ struct InlineApprovalPresenterTests {
         #expect(presenter.isArmed)
     }
 
-    @Test func highRiskCanNeverBeAlwaysAllowed() async {
+    @Test func highRiskCanBeAlwaysAllowedOnceArmed() async {
         let presenter = InlineApprovalPresenter(armingDelay: .zero, advanceDelay: .zero)
         let risky = await ask(presenter, high())
         await until { presenter.isArmed }
         presenter.decide(.alwaysAllow)
-        #expect(await risky.value == .allowOnce)
+        #expect(await risky.value == .alwaysAllow)
         let safe = await ask(presenter, standard())
         presenter.decide(.alwaysAllow)
         #expect(await safe.value == .alwaysAllow)
@@ -210,5 +210,34 @@ struct InlineApprovalPresenterTests {
         #expect(high().detail == "ls -la")
         #expect(standard().headline == "Add calendar")
         #expect(standard().detail.isEmpty)
+    }
+
+    @Test func cancelAllKeepingLeavesWhatThePredicateHoldsAndDeniesTheRest() async {
+        let presenter = InlineApprovalPresenter(armingDelay: .zero, advanceDelay: .zero)
+        var chat = standard("chat"), background = standard("background"), child = standard("child")
+        chat.taskID = "chat1"; background.taskID = "bg1"; child.taskID = "sub1"; child.parentTaskID = "bg1"
+        let first = await ask(presenter, chat)
+        let second = await ask(presenter, background)
+        let third = await ask(presenter, child)
+        presenter.cancelAll(keeping: { $0.taskID == "bg1" || $0.parentTaskID == "bg1" })
+        #expect(await first.value == .deny)
+        #expect(presenter.queue.map(\.request.tool) == ["background", "child"] && presenter.current?.request.tool == "background")
+        presenter.decide(.allowOnce)
+        #expect(await second.value == .allowOnce)
+        presenter.decide(.deny)
+        #expect(await third.value == .deny)
+        presenter.cancelAll()
+        #expect(presenter.queue.isEmpty && presenter.isArmed)
+    }
+
+    @Test func cancelAllWithoutAPredicateStillDeniesEveryRequest() async {
+        let presenter = InlineApprovalPresenter()
+        var held = standard("held")
+        held.taskID = "bg1"
+        let first = await ask(presenter, held)
+        let second = await ask(presenter, standard("other"))
+        presenter.cancelAll()
+        let denied = [await first.value, await second.value]
+        #expect(denied == [.deny, .deny] && presenter.queue.isEmpty)
     }
 }

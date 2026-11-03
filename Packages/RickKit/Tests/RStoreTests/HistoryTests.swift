@@ -388,7 +388,7 @@ private func sessionsWithStore(_ database: RickDatabase) -> (SessionManager, Att
         try await SessionManager(database: database, attachments: store).deleteSegment(owner)
         #expect(try await moved == 1)
 
-        let reference = try await legacy.messages(inSegment: keeper).compactMap { message -> ImageSource? in
+        let reference = await legacy.messages(inSegment: keeper).compactMap { message -> ImageSource? in
             if case .image(let source) = message.content.last { source } else { nil }
         }.first
         #expect(try store.data(for: #require(reference)) == Data(base64Encoded: picture.base64Data))

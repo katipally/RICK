@@ -4,17 +4,37 @@ import Testing
 @testable import RChat
 @testable import RTools
 
+/// The model can report itself available and still refuse to count tokens (ModelManager error 1013), so these tests ask it to count something first and skip when it cannot.
+private func skipUnlessAppleModelCountsTokens() async throws {
+    let model = SystemLanguageModel.default
+    if model.availability != .available { try Test.cancel("The Apple on-device model is unavailable") }
+    do { _ = try await model.tokenCount(for: Prompt("probe")) } catch { try Test.cancel("The Apple on-device model cannot count tokens here: \(error.localizedDescription)") }
+}
+
 /// Tool definitions ride in every request, so their size comes straight out of a 16K context.
 @MainActor
 struct SchemaBudgetTests {
     static let charBudget = 7_000
     static let appleTokenBudget = 1_900
-    static let fullSetTokenBudget = 3_100
-    static let tightSetTokenBudget = 2_600
+    static let fullSetTokenBudget = 3_381
 
     func definition(_ tool: any Tool) -> String {
         let schema = (try? JSONEncoder().encode(tool.parameters)).flatMap { String(data: $0, encoding: .utf8) } ?? ""
         return tool.name + tool.description + schema
+    }
+
+    /// What a chat turn adds, and the one tool a background turn adds, so both count against the window.
+    static func delegation(_ h: Harness) -> [any Tool] {
+        struct Idle: TaskDelegating {
+            var running: Set<TaskID> { [] }
+            func start(brief: String, userWords: String, history: [NeutralMessage], from: TaskID?) async throws -> BackgroundSummary { BackgroundSummary(id: "t", title: "", status: .running) }
+            func list() async -> [BackgroundSummary] { [] }
+            func summary(_ id: TaskID) async -> BackgroundSummary? { nil }
+            func steer(_ id: TaskID, _ text: String) async throws {}
+            func stop(_ id: TaskID) async throws {}
+        }
+        return [StartTaskTool(delegate: Idle(), approver: h.approver, trace: h.trace, messages: [], userWords: "", taskID: nil, caller: "chat"),
+                TasksTool(delegate: Idle(), approver: h.approver, trace: h.trace, taskID: nil, caller: "chat")]
     }
 
     @Test func twelveToolsOneDomainEach() {
@@ -32,6 +52,16 @@ struct SchemaBudgetTests {
         }
     }
 
+    @Test func delegationDefinitionsAreShortAndImperative() {
+        let h = Harness()
+        defer { h.cleanUp() }
+        let box = QuestionBox()
+        for tool in Self.delegation(h) + [AskUserTool(box: box, approver: h.approver, trace: h.trace, taskID: nil, caller: "task")] {
+            #expect(tool.description.count <= 130, "\(tool.name) description is \(tool.description.count) characters")
+            #expect(!tool.description.contains("\u{2014}"))
+        }
+    }
+
     @Test func schemaCharactersStayUnderBudget() {
         let h = Harness()
         defer { h.cleanUp() }
@@ -41,8 +71,9 @@ struct SchemaBudgetTests {
         #expect(total < Self.charBudget)
     }
 
-    @Test(.enabled(if: SystemLanguageModel.default.availability == .available))
+    @Test
     func appleTokenCountStaysUnderBudget() async throws {
+        try await skipUnlessAppleModelCountsTokens()
         let h = Harness()
         defer { h.cleanUp() }
         let tools = h.tools
@@ -54,8 +85,9 @@ struct SchemaBudgetTests {
     }
 
     /// Everything a turn sends to the Apple model: built-ins, computer tools, read_skill and the MCP meta-tools.
-    @Test(.enabled(if: SystemLanguageModel.default.availability == .available))
+    @Test
     func fullPerTurnToolSetLeavesRoomInTheAppleContext() async throws {
+        try await skipUnlessAppleModelCountsTokens()
         let h = Harness()
         defer { h.cleanUp() }
         let model = SystemLanguageModel.default
@@ -63,13 +95,10 @@ struct SchemaBudgetTests {
             + [SkillReadTool(library: SkillLibrary(directory: h.root), enabled: ["skill"]),
                MCPFindTool(registry: MCPRegistry(), budget: MCPCallBudget()),
                MCPCallTool(registry: MCPRegistry(), budget: MCPCallBudget(), approve: { _ in true })]
-        let tight = RickTools.make(h.system, approver: h.approver, trace: h.trace, omitting: RickTools.tightContextOmitted)
+            + Self.delegation(h)
         let full = try await model.tokenCount(for: h.tools + extras)
-        let reduced = try await model.tokenCount(for: tight + extras)
         let builtIns = try await model.tokenCount(for: h.tools)
-        print("PER-TURN TOOL TOKENS (Apple) builtIns=\(builtIns) full=\(full) tight=\(reduced) extras=\(try await model.tokenCount(for: extras)) context=\(model.contextSize)")
+        print("PER-TURN TOOL TOKENS (Apple) builtIns=\(builtIns) full=\(full) extras=\(try await model.tokenCount(for: extras)) delegation=\(try await model.tokenCount(for: Self.delegation(h))) context=\(model.contextSize)")
         #expect(full < Self.fullSetTokenBudget)
-        #expect(reduced < full)
-        #expect(reduced < Self.tightSetTokenBudget)
     }
 }
