@@ -231,3 +231,10 @@ private func code(_ reply: JSONValue) -> String? { data(reply)["code"]?.string }
     let reply = try await NativeWindowDOM().page(ComputerInputRequest(tool: "page", arguments: ComputerArguments([:]), session: "s", target: nil))
     #expect(code(reply) == "browser_unavailable")
 }
+
+@Test func theNativeFactoryRegistersPidAddressedInputAndDevToolsDom() async throws {
+    let driver = RickComputerDriver.native()
+    #expect(driver.input is NativeComputerInput)
+    #expect(driver.dom is NativeWindowDOM)
+    #expect(driver.keyFocus is KeyFocusGuard)
+}

@@ -110,3 +110,11 @@ actor RickComputerDriver: CUACalling {
         return ComputerInputRequest(tool: tool, arguments: args, session: args.session, target: target)
     }
 }
+
+extension RickComputerDriver {
+    /// The in-process driver with every route filled: pid-addressed input, DevTools for Rick's own browser, and key-focus protection.
+    /// `cursor` is Rick's overlay cursor (`OverlayComputerCursor`); without one nothing is drawn but every action still lands.
+    static func native(cursor: any ComputerCursor = NoComputerCursor()) -> RickComputerDriver {
+        RickComputerDriver(input: NativeComputerInput(cursor: cursor), dom: NativeWindowDOM(), keyFocus: KeyFocusGuard.shared)
+    }
+}
