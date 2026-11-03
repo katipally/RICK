@@ -43,6 +43,7 @@ final class AppDelegate: NSObject, NSApplicationDelegate, ObservableObject {
 
     func applicationDidFinishLaunching(_ notification: Notification) {
         guard !TestRun.isActive else { return }
+        guard !Self.olderInstanceRunning else { NSApp.terminate(nil); return }
         Self.startedServices = true
         ScreenContextMonitor.shared.start()
         NSApp.setActivationPolicy(.accessory)
@@ -130,6 +131,15 @@ final class AppDelegate: NSObject, NSApplicationDelegate, ObservableObject {
                 alert.informativeText = error.localizedDescription
                 alert.runModal()
             }
+        }
+    }
+    /// Checked before the core loads: loading marks the live instance's running tasks interrupted. Of two instances started together, only the younger yields.
+    private static var olderInstanceRunning: Bool {
+        guard let id = Bundle.main.bundleIdentifier else { return false }
+        let me = NSRunningApplication.current
+        return NSRunningApplication.runningApplications(withBundleIdentifier: id).contains { other in
+            guard other != me, !other.isTerminated else { return false }
+            return (other.launchDate ?? .distantFuture, other.processIdentifier) < (me.launchDate ?? .distantFuture, me.processIdentifier)
         }
     }
     @objc fileprivate func openRick() { manager?.openChat() }
