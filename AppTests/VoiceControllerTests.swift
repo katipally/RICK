@@ -1,6 +1,7 @@
 @testable import Rick
 import AVFoundation
 import Foundation
+import RChat
 import RHome
 import RStore
 import XCTest
@@ -60,9 +61,9 @@ final class VoiceControllerTests: XCTestCase {
     private var engines: [FakeEngine] = []
     private var sent: [String] = []
 
-    private func makeVoice(heard: String = "", busy: Bool = false, accepts: Bool = true) -> (VoiceController, FakeEngine) {
+    private func makeVoice(heard: String = "", accepts: Bool = true) -> (VoiceController, FakeEngine) {
         let engine = FakeEngine(heard: heard)
-        let voice = VoiceController(makeEngine: { [unowned self] in engines.append(engine); return engine }, isBusy: { busy },
+        let voice = VoiceController(makeEngine: { [unowned self] in engines.append(engine); return engine },
                                     send: { [unowned self] in sent.append($0); return accepts }, noticeDuration: .milliseconds(40))
         return (voice, engine)
     }
@@ -72,6 +73,40 @@ final class VoiceControllerTests: XCTestCase {
         XCTAssertEqual(voice.phase, .preparing)
         engine.emit(.listening)
         await eventually { voice.phase == .listening }
+    }
+
+    func testEndpointingSendsOnceTheTranscriptHasBeenQuietAndKeepsTheStopControl() async {
+        let (voice, engine) = makeVoice(heard: "open mail")
+        voice.begin(source: .click, endpointing: Endpointer(quiet: .milliseconds(80)))
+        engine.emit(.listening)
+        await eventually { voice.phase == .listening }
+        engine.emit(.partial("open"))
+        try? await Task.sleep(for: .milliseconds(30))
+        XCTAssertTrue(sent.isEmpty)
+        engine.emit(.partial("open mail"))
+        await eventually { sent == ["open mail"] }
+        XCTAssertEqual(voice.source, .click)
+        await eventually { voice.phase == .idle }
+    }
+
+    func testEndpointingClosesSilentlyWhenNothingIsSaid() async {
+        let (voice, engine) = makeVoice(heard: "")
+        voice.begin(source: .click, endpointing: Endpointer(noSpeech: .milliseconds(80)))
+        engine.emit(.listening)
+        await eventually { voice.phase == .idle }
+        XCTAssertNil(voice.notice)
+        XCTAssertTrue(sent.isEmpty)
+        await eventually { engine.stops == 1 }
+    }
+
+    func testASessionWithoutEndpointingNeverEndsOnItsOwn() async {
+        let (voice, engine) = makeVoice(heard: "hi")
+        await listening(voice, engine)
+        engine.emit(.partial("hi"))
+        try? await Task.sleep(for: .milliseconds(200))
+        XCTAssertEqual(voice.phase, .listening)
+        XCTAssertTrue(sent.isEmpty)
+        voice.cancel()
     }
 
     func testHoldStreamsTranscriptAndSendsWhatWasHeardOnFinish() async {
@@ -175,16 +210,18 @@ final class VoiceControllerTests: XCTestCase {
         await eventually { engine.stops == 1 }
     }
 
-    func testBusyChatRefusesToStartAndNeverCreatesAnEngine() {
-        let (voice, _) = makeVoice(busy: true)
-        voice.begin()
-        XCTAssertEqual(voice.phase, .notice)
-        XCTAssertTrue(engines.isEmpty)
+    func testBeginWorksWhileTheChatIsBusyAndTheWordsGoToSend() async {
+        let (voice, engine) = makeVoice(heard: "also check beta")
+        await listening(voice, engine)
+        XCTAssertEqual(engines.count, 1)
+        voice.finish()
+        await eventually { voice.phase == .idle }
+        XCTAssertEqual(sent, ["also check beta"])
     }
 
     private func makeHungVoice(stopLimit: Duration = .milliseconds(80)) -> (VoiceController, HangingEngine) {
         let engine = HangingEngine()
-        let voice = VoiceController(makeEngine: { engine }, isBusy: { false }, send: { [unowned self] in sent.append($0); return true },
+        let voice = VoiceController(makeEngine: { engine }, send: { [unowned self] in sent.append($0); return true },
                                     noticeDuration: .milliseconds(40), stopLimit: stopLimit)
         return (voice, engine)
     }

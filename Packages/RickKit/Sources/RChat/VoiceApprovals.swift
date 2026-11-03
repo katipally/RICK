@@ -10,7 +10,7 @@ public protocol SpeechOutput: AnyObject {
     func stop()
 }
 
-/// Reads each approval back and takes a spoken answer through the same approver as the notch, the command line and the phone.
+/// Reads each approval back and takes a spoken answer through the same approver as the notch and the command line.
 /// The first answer wins, so a late spoken one is stale. Voice only ever allows once, and only after the whole read-back was heard.
 @MainActor @Observable
 public final class VoiceApprovals {
@@ -22,17 +22,24 @@ public final class VoiceApprovals {
     private let approver: Approver
     private let speech: any SpeechOutput
     private let canHear: () -> Bool
+    private let micFree: () -> Bool
     private let keyLabel: () -> String
     private let window: Duration
+    private let recheck: Duration
     @ObservationIgnored private var queue: [PendingApproval] = []
     @ObservationIgnored private var current: String?
     @ObservationIgnored private var mayApprove = false
+    @ObservationIgnored private var reasked = false
     @ObservationIgnored private var task: Task<Void, Never>?
+    @ObservationIgnored private var waiter: Task<Void, Never>?
 
     /// `canHear` is true only when voice is on and the microphone and speech recognition can work, so nothing is read when no answer could come back.
-    /// A request nobody answers aloud within `window` after its read-back is denied.
-    public init(approver: Approver, speech: any SpeechOutput, canHear: @escaping () -> Bool, keyLabel: @escaping () -> String, window: Duration = .seconds(25)) {
-        self.approver = approver; self.speech = speech; self.canHear = canHear; self.keyLabel = keyLabel; self.window = window
+    /// `micFree` is false while a session is listening, so a read-back never plays into it. A read-back that cannot start yet waits, checked every `recheck`.
+    /// Listening for a request stops `window` after its read-back; the request itself stays open for the other surfaces until they answer or it expires.
+    public init(approver: Approver, speech: any SpeechOutput, canHear: @escaping () -> Bool, micFree: @escaping () -> Bool = { true }, keyLabel: @escaping () -> String,
+                window: Duration = .seconds(25), recheck: Duration = .milliseconds(250)) {
+        self.approver = approver; self.speech = speech; self.canHear = canHear; self.micFree = micFree; self.keyLabel = keyLabel
+        self.window = window; self.recheck = recheck
     }
 
     public func start() { approver.observe { [weak self] in self?.change($0) } }
@@ -41,14 +48,21 @@ public final class VoiceApprovals {
     public var waitingID: String? { if case .waiting(let id, _) = status { id } else { nil } }
 
     /// Applies what was heard to approval `id`. Returns a line to show when the answer did not settle it.
+    /// An answer that is neither yes nor no is asked for once more in the same window, then the card stays pending for the other surfaces; it is never denied for being unclear.
     public func heard(_ text: String, for id: String) -> String? {
         guard waitingID == id else { return "That was already answered." }
         exchange?.heard = text
         let answer = SpokenAnswer(heard: text)
+        if answer == .unclear {
+            guard !reasked else { return "Still not clear, so it stays waiting. Check the screen." }
+            reasked = true
+            Task { _ = await speech.speak("Say confirm or no.") }
+            return "Didn't understand. Hold \(keyLabel()) and say confirm or no."
+        }
         if answer == .confirm, !mayApprove { return "I could not read all of it aloud. Check the screen." }
         switch approver.answer(id, answer == .confirm ? .allowOnce : .deny, by: .voice) {
         case .staleApproval: return "That was already answered."
-        case .accepted: return answer == .unclear ? "Didn't understand, so I denied it." : nil
+        case .accepted: return nil
         }
     }
 
@@ -59,6 +73,11 @@ public final class VoiceApprovals {
         current = nil
         status = .idle
         next()
+    }
+
+    /// The hold key went down while a read-back plays. The read-back stops so it is not heard as the person, and its approval stays open for the other surfaces.
+    public func interruptReading() {
+        if case .reading = status { speech.stop() }
     }
 
     private func change(_ change: Approver.Change) {
@@ -78,15 +97,21 @@ public final class VoiceApprovals {
     }
 
     private func next() {
-        guard current == nil else { return }
-        while !queue.isEmpty {
-            let pending = queue.removeFirst()
-            guard canHear() else { continue }
-            current = pending.id
-            status = .reading(pending.id)
-            task = Task { await run(pending) }
+        guard current == nil, !queue.isEmpty else { return }
+        guard canHear(), micFree() else {
+            waiter?.cancel()
+            waiter = Task { [weak self, recheck] in
+                try? await Task.sleep(for: recheck)
+                guard let self, !Task.isCancelled else { return }
+                next()
+            }
             return
         }
+        let pending = queue.removeFirst()
+        current = pending.id
+        reasked = false
+        status = .reading(pending.id)
+        task = Task { await run(pending) }
     }
 
     private func run(_ pending: PendingApproval) async {
@@ -99,42 +124,132 @@ public final class VoiceApprovals {
         status = .waiting(pending.id, until: Date.now.addingTimeInterval(Double(window.components.seconds)))
         try? await Task.sleep(for: window)
         guard !Task.isCancelled, current == pending.id else { return }
-        approver.answer(pending.id, .deny, by: .timeout)
+        abandon(pending.id)
     }
 }
 
-/// Speaks a reply when the message that caused it was spoken. A new message, the hold key, or turning voice off cuts it off.
+/// Speaks a reply as it is written, when the message that caused it was spoken. A new message, the hold key, or turning voice off cuts it off.
+/// Sentences go through one serial consumer, because a new `speak` replaces whatever is playing.
 @MainActor
 public final class SpokenReplies {
     private let speech: any SpeechOutput
     private let enabled: () -> Bool
+    private let progressEnabled: () -> Bool
+    private let now: () -> ContinuousClock.Instant
+    private let tick: Duration
     private var voiceRun: Int?
-    private var spoken = 0
-    private var active: Int?
+    private var stream = SpokenStream()
+    private var progress = SpokenProgress()
+    private var started = ContinuousClock.Instant.now
+    private var tool = ""
+    private var latest: (run: Int, text: String)?
+    private var pending: [String] = []
+    private var consumer: Task<Void, Never>?
+    private var ticker: Task<Void, Never>?
 
-    public init(speech: any SpeechOutput, enabled: @escaping () -> Bool) { self.speech = speech; self.enabled = enabled }
+    /// True from the moment something is queued until it was all said or cut off.
+    public var isSpeaking: Bool { consumer != nil }
+    /// A reply, not an announcement or a progress note, was queued since the last cut or spoken message.
+    public private(set) var replied = false
+    /// A task's question that waits for an answer was queued since the last cut or spoken message.
+    public private(set) var asked = false
+    /// Everything queued was said to its end.
+    public var onIdle: (() -> Void)?
 
-    /// A spoken message was sent while the chat was on run `run`; its reply is the one to say.
-    public func sentByVoice(after run: Int) { voiceRun = run }
+    /// `tick` is how often a held first sentence and a progress note are checked for.
+    public init(speech: any SpeechOutput, enabled: @escaping () -> Bool, progress: @escaping () -> Bool = { false },
+                now: @escaping () -> ContinuousClock.Instant = { .now }, tick: Duration = .milliseconds(250)) {
+        self.speech = speech; self.enabled = enabled; progressEnabled = progress; self.now = now; self.tick = tick
+    }
 
-    /// The chat is idle on run `run` with `reply` as its newest answer. Says it only if a spoken message started a run since.
-    public func settled(run: Int, reply: String?) {
-        guard let started = voiceRun, started != run else { return }
-        voiceRun = nil
-        guard enabled(), let reply, let line = SpokenText.reply(reply) else { return }
-        spoken += 1
-        let mine = spoken
-        active = mine
-        Task {
-            _ = await speech.speak(line)
-            if active == mine { active = nil }
+    /// A spoken message started run `run` or joined it while it ran; that run's reply is the one to say. Text already written is not read.
+    public func sentByVoice(during run: Int) {
+        guard voiceRun != run else { return }
+        voiceRun = run
+        stream = SpokenStream()
+        progress = SpokenProgress()
+        started = now()
+        tool = ""
+        consumeFollowUp()
+        if let latest, latest.run == run { stream.skip(latest.text) }
+        ticker?.cancel()
+        ticker = Task { [weak self, tick] in
+            while !Task.isCancelled {
+                try? await Task.sleep(for: tick)
+                guard let self, !Task.isCancelled else { return }
+                check()
+            }
         }
     }
 
-    /// Stops only a reply of its own, never a read-back that began since.
+    /// Every event of run `run`, before the chat handles it.
+    public func feed(run: Int, event: RickEvent) {
+        switch event {
+        case .textSnapshot(let text):
+            latest = (run, text)
+            if voiceRun == run { enqueue(stream.accept(snapshot: text, at: now())) }
+        case .toolStarted(let name, _, _, _):
+            guard voiceRun == run else { return }
+            tool = name
+            stream.toolStarted()
+        case .toolFinished:
+            if voiceRun == run { tool = "" }
+        default: break
+        }
+    }
+
+    /// The chat is idle on run `run` with `reply` as its newest answer. Says what is left of it if a spoken message belongs to that run; a run that did not end cleanly goes quiet.
+    public func settled(run: Int, reply: String?) {
+        guard voiceRun == run else { return }
+        voiceRun = nil
+        ticker?.cancel()
+        guard let reply else { return cutOff() }
+        enqueue(stream.settle(with: reply, at: now()))
+    }
+
+    /// Says a line that is not a reply, in turn with the replies, never over them. `asking` marks a question that waits for an answer.
+    public func announce(_ line: String, asking: Bool = false) { enqueue([line], reply: false, asking: asking) }
+
+    /// The microphone was opened for what `replied` and `asked` stand for, so the next spoken line does not open it again.
+    public func consumeFollowUp() { (replied, asked) = (false, false) }
+
+    /// Silences what is playing and queued, and the rest of the current run. Stops only speech of its own, never a read-back that began since.
     public func cutOff() {
-        guard active != nil else { return }
-        active = nil
+        voiceRun = nil
+        ticker?.cancel()
+        pending = []
+        consumeFollowUp()
+        guard let consumer else { return }
+        consumer.cancel()
+        self.consumer = nil
         speech.stop()
+    }
+
+    private func check() {
+        let at = now()
+        enqueue(stream.release(at: at))
+        guard progressEnabled(), !isSpeaking, let line = progress.note(label: tool, elapsed: at - started, spokenSoFar: stream.hasSpoken, now: at) else { return }
+        enqueue([line], reply: false)
+    }
+
+    private func enqueue(_ lines: [String], reply: Bool = true, asking: Bool = false) {
+        guard !lines.isEmpty, enabled() else { return }
+        replied = replied || reply
+        asked = asked || asking
+        pending += lines
+        if consumer == nil { consumer = Task { [weak self] in await self?.drain() } }
+    }
+
+    /// Everything queued while one line plays is said as one, so a burst of sentences is not chopped up.
+    private func drain() async {
+        while !pending.isEmpty {
+            let text = pending.joined(separator: " ")
+            pending = []
+            let said = await speech.speak(text)
+            guard !Task.isCancelled else { return }
+            guard said else { pending = []; consumer = nil; return }
+        }
+        consumer = nil
+        onIdle?()
     }
 }

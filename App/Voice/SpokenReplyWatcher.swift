@@ -1,13 +1,17 @@
 import Observation
 import RChat
 
-/// Follows the chat's phase for as long as the app runs: a finished run's reply goes to `replies`, and a new run cuts a spoken one off.
+/// Follows the chat's phase for as long as the app runs: a finished run's reply goes to `replies`, and `idle` runs once the chat is idle.
+/// Cutting speech off is not done here, since a message that started the run has already registered it; `ChatStore.onUserSend` and the hold key do that.
 @MainActor
-func watchReplies(of chat: ChatStore, through replies: SpokenReplies) {
+func watchReplies(of chat: ChatStore, through replies: SpokenReplies, idle: @escaping @MainActor () -> Void = {}) {
     withObservationTracking { _ = chat.phase } onChange: {
         Task { @MainActor in
-            if chat.phase == .idle { replies.settled(run: chat.runID, reply: chat.endedCleanly ? chat.latestAssistant?.text : nil) } else { replies.cutOff() }
-            watchReplies(of: chat, through: replies)
+            if chat.phase == .idle {
+                replies.settled(run: chat.runID, reply: chat.endedCleanly ? chat.latestAssistant?.text : nil)
+                idle()
+            }
+            watchReplies(of: chat, through: replies, idle: idle)
         }
     }
 }

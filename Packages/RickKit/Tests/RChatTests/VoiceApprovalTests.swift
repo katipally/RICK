@@ -34,13 +34,13 @@ private final class Held: ApprovalPresenter {
     func present(_ request: ApprovalRequest) async -> ApprovalDecision { try? await Task.sleep(for: .seconds(60)); return .deny }
 }
 
-@MainActor private func desk(hear: @escaping () -> Bool = { true }, window: Duration = .seconds(60), timeout: Duration = .seconds(60)) throws -> Desk {
+@MainActor private func desk(hear: @escaping () -> Bool = { true }, mic: @escaping () -> Bool = { true }, window: Duration = .seconds(60), timeout: Duration = .seconds(60)) throws -> Desk {
     let url = FileManager.default.temporaryDirectory.appendingPathComponent("rick-voice-\(UUID().uuidString).json")
     let settings = ConfigFile(url: url, fallback: RickSettings(), decode: RickSettings.decode, encode: { try $0.encoded() })
     let audit = AuditStore(database: try .inMemory())
     let approver = Approver(settings: settings, presenter: Held(), audit: audit, timeout: timeout)
     let speech = FakeSpeech()
-    let voice = VoiceApprovals(approver: approver, speech: speech, canHear: hear, keyLabel: { "Option" }, window: window)
+    let voice = VoiceApprovals(approver: approver, speech: speech, canHear: hear, micFree: mic, keyLabel: { "Option" }, window: window, recheck: .milliseconds(10))
     voice.start()
     return Desk(approver: approver, audit: audit, speech: speech, voice: voice, settings: settings)
 }
@@ -48,6 +48,8 @@ private final class Held: ApprovalPresenter {
 private func ask(_ desk: Desk, _ summary: String = "Send the Q3 budget to alex@example.com", risk: Risk = .externalEffect, tool: String = "mail", action: String = "send") -> Task<Void, Error> {
     Task { @MainActor in try await desk.approver.authorize(ApprovalRequest(tool: tool, action: action, summary: summary, risk: risk)) }
 }
+
+@MainActor private final class Gate { var open = false }
 
 @MainActor private func until(_ condition: () -> Bool) async {
     for _ in 0..<600 where !condition() { try? await Task.sleep(for: .milliseconds(5)) }
@@ -72,15 +74,19 @@ struct VoiceApprovalTests {
         #expect(d.settings.value.alwaysAllow.isEmpty && d.voice.status == .idle)
     }
 
-    @Test func unclearSpeechDeniesAndIsRecordedAsDeniedByVoice() async throws {
-        for said in ["mumble mumble", "yes no", ""] {
+    @Test func unclearSpeechAsksOnceMoreThenLeavesTheCardPendingWithoutDenying() async throws {
+        for said in ["mumble mumble", "yes no", "", "yes, delete everything"] {
             let d = try desk()
             let run = ask(d)
             let id = await heardWindow(d)
-            #expect(d.voice.heard(said, for: id) == "Didn't understand, so I denied it.")
-            await #expect(throws: ChatError.self) { try await run.value }
-            let row = try #require(try await d.audit.recent().first?.entry)
-            #expect(row.decision == .denied && row.decidedBy == "voice", "\(said)")
+            #expect(d.voice.heard(said, for: id) == "Didn't understand. Hold Option and say confirm or no.")
+            await until { d.speech.said.count == 2 }
+            #expect(d.speech.said.last == "Say confirm or no.", "\(said)")
+            #expect(d.voice.waitingID == id && d.approver.pending.map(\.id) == [id], "the same window stays open")
+            #expect(d.voice.heard(said, for: id) == "Still not clear, so it stays waiting. Check the screen.")
+            #expect(d.speech.said.count == 2 && d.voice.waitingID == id && d.approver.pending.count == 1, "asked only once and still not denied")
+            #expect(d.voice.heard("confirm", for: id) == nil, "a clear answer still settles it")
+            try await run.value
         }
     }
 
@@ -91,9 +97,24 @@ struct VoiceApprovalTests {
         await #expect(throws: ChatError.self) { try await run.value }
     }
 
-    @Test func noAnswerAfterTheReadBackIsDeniedAsTimedOut() async throws {
+    @Test func noSpokenAnswerStopsListeningButLeavesTheApprovalForTheOtherSurfaces() async throws {
         let d = try desk(window: .milliseconds(60))
         let run = ask(d)
+        let id = await heardWindow(d)
+        await until { d.voice.status == .idle }
+        #expect(d.voice.status == .idle && d.approver.pending.map(\.id) == [id], "still pending after the listening window")
+        #expect(d.voice.heard("confirm", for: id) == "That was already answered.")
+        #expect(d.approver.answer(id, .allowOnce, by: .notch) == .accepted)
+        try await run.value
+        let row = try #require(try await d.audit.recent().first?.entry)
+        #expect(row.decision == .allowed && row.decidedBy == "notch")
+    }
+
+    @Test func theApprovalStillExpiresOnItsOwnClockAfterListeningStopped() async throws {
+        let d = try desk(window: .milliseconds(30), timeout: .milliseconds(300))
+        let run = ask(d)
+        await until { d.voice.status == .idle && d.voice.waitingID == nil && !d.speech.said.isEmpty }
+        #expect(d.approver.pending.count == 1)
         await #expect(throws: ChatError.self) { try await run.value }
         let row = try #require(try await d.audit.recent().first?.entry)
         #expect(row.decision == .timedOut && row.decidedBy == "timeout")
@@ -123,9 +144,10 @@ struct VoiceApprovalTests {
         d.speech.finish()
         let id = await heardWindow(d)
         _ = d.voice.heard("um", for: id)
-        #expect(d.voice.exchange == nil)
+        #expect(d.voice.exchange?.heard == "um")
         d.approver.answer(id, .deny, by: .notch)
         await #expect(throws: ChatError.self) { try await run.value }
+        #expect(d.voice.exchange == nil)
     }
 
     @Test func aReadBackCutOffByBargeInLeavesTheApprovalToTheOtherSurfaces() async throws {
@@ -149,7 +171,7 @@ struct VoiceApprovalTests {
         try await Task.sleep(for: .milliseconds(120))
         let id = try #require(d.approver.pending.first?.id)
         #expect(d.voice.waitingID == nil)
-        d.approver.answer(id, .deny, by: .phone("ab12"))
+        d.approver.answer(id, .deny, by: .cli)
         await #expect(throws: ChatError.self) { try await run.value }
     }
 
@@ -165,11 +187,11 @@ struct VoiceApprovalTests {
         #expect(row.decision == .denied && row.decidedBy == "notch")
     }
 
-    @Test func aYesAndAPhoneTapRacingGiveExactlyOneAnswer() async throws {
+    @Test func aYesAndACommandLineAnswerRacingGiveExactlyOneAnswer() async throws {
         let d = try desk()
         let run = ask(d)
         let id = await heardWindow(d)
-        #expect(d.approver.answer(id, .allowOnce, by: .phone("ab12")) == .accepted)
+        #expect(d.approver.answer(id, .allowOnce, by: .cli) == .accepted)
         #expect(d.voice.heard("confirm", for: id) == "That was already answered.")
         try await run.value
         #expect(try await d.audit.recent().filter { $0.entry.phase == .decided }.count == 1)
@@ -183,6 +205,46 @@ struct VoiceApprovalTests {
         #expect(d.speech.said.isEmpty && d.voice.status == .idle)
         d.approver.answer(try #require(d.approver.pending.first?.id), .allowOnce, by: .cli)
         try await run.value
+    }
+
+    @Test func aReadBackWaitsWhileTheMicrophoneIsBusyAndPlaysOnceItIsFree() async throws {
+        let gate = Gate()
+        let d = try desk(mic: { gate.open })
+        let run = ask(d)
+        let id = try #require(await { await until { !d.approver.pending.isEmpty }; return d.approver.pending.first?.id }())
+        try await Task.sleep(for: .milliseconds(80))
+        #expect(d.speech.said.isEmpty && d.voice.status == .idle, "nothing is read into an open microphone")
+        gate.open = true
+        #expect(await heardWindow(d) == id && d.speech.said.count == 1, "the read-back was delayed, not dropped")
+        #expect(d.voice.heard("confirm", for: id) == nil)
+        try await run.value
+    }
+
+    @Test func aReadBackWaitsForVoiceToBeUsableInsteadOfBeingDropped() async throws {
+        let gate = Gate()
+        let d = try desk(hear: { gate.open })
+        let run = ask(d)
+        try await Task.sleep(for: .milliseconds(60))
+        #expect(d.speech.said.isEmpty)
+        gate.open = true
+        let id = await heardWindow(d)
+        #expect(d.voice.heard("no", for: id) == nil)
+        await #expect(throws: ChatError.self) { try await run.value }
+    }
+
+    @Test func holdingTheKeyDuringAReadBackStopsItAndLeavesTheApprovalToTheOtherSurfaces() async throws {
+        let d = try desk()
+        d.speech.holdOpen = true
+        let run = ask(d)
+        await until { !d.speech.said.isEmpty }
+        d.voice.interruptReading()
+        await until { d.voice.status == .idle }
+        let id = try #require(d.approver.pending.first?.id)
+        #expect(d.speech.stops == 1 && d.voice.waitingID == nil && d.voice.heard("confirm", for: id) == "That was already answered.")
+        d.voice.interruptReading()
+        #expect(d.speech.stops == 1, "nothing is reading, so nothing is stopped")
+        d.approver.answer(id, .deny, by: .cli)
+        await #expect(throws: ChatError.self) { try await run.value }
     }
 
     @Test func aReadBackThatCouldNotBeCompleteCanOnlyBeDeniedByVoice() async throws {
@@ -258,22 +320,31 @@ struct SpokenReplyTests {
         let speech = FakeSpeech()
         let replies = SpokenReplies(speech: speech, enabled: { true })
         replies.settled(run: 1, reply: "A typed answer")
-        replies.sentByVoice(after: 1)
-        replies.settled(run: 1, reply: "Not started yet")
+        replies.sentByVoice(during: 2)
+        replies.settled(run: 1, reply: "Another run")
         replies.settled(run: 2, reply: "The spoken answer")
         replies.settled(run: 2, reply: "Said once")
         await until { !speech.said.isEmpty }
         #expect(speech.said == ["The spoken answer"])
     }
 
+    @Test func aSpokenMessageThatJoinedARunningRunGetsThatRunsReplySpoken() async throws {
+        let speech = FakeSpeech()
+        let replies = SpokenReplies(speech: speech, enabled: { true })
+        replies.sentByVoice(during: 5)
+        replies.settled(run: 5, reply: "Done with both")
+        await until { !speech.said.isEmpty }
+        #expect(speech.said == ["Done with both"])
+    }
+
     @Test func aReplyIsNotSpokenWhenVoiceIsOffOrThereIsNothingToSay() async throws {
         let speech = FakeSpeech()
         var on = false
         let replies = SpokenReplies(speech: speech, enabled: { on })
-        replies.sentByVoice(after: 0); replies.settled(run: 1, reply: "Hello")
+        replies.sentByVoice(during: 1); replies.settled(run: 1, reply: "Hello")
         on = true
-        replies.sentByVoice(after: 1); replies.settled(run: 2, reply: nil)
-        replies.sentByVoice(after: 2); replies.settled(run: 3, reply: "```\nonly code\n```")
+        replies.sentByVoice(during: 2); replies.settled(run: 2, reply: nil)
+        replies.sentByVoice(during: 3); replies.settled(run: 3, reply: "```\nonly code\n```")
         await until { !speech.said.isEmpty }
         #expect(speech.said == ["a code block"])
     }
@@ -282,11 +353,189 @@ struct SpokenReplyTests {
         let speech = FakeSpeech()
         speech.holdOpen = true
         let replies = SpokenReplies(speech: speech, enabled: { true })
-        replies.sentByVoice(after: 0); replies.settled(run: 1, reply: "A long answer")
+        replies.sentByVoice(during: 1); replies.settled(run: 1, reply: "A long answer")
         await until { !speech.said.isEmpty }
         replies.cutOff()
         #expect(speech.stops == 1)
         replies.cutOff()
         #expect(speech.said == ["A long answer"])
+    }
+}
+
+@MainActor private final class Clock {
+    var offset = Duration.zero
+    let start = ContinuousClock.now
+    var now: ContinuousClock.Instant { start + offset }
+}
+
+@MainActor
+struct StreamedReplyTests {
+    private func snapshot(_ text: String) -> RickEvent { .textSnapshot(text: text) }
+
+    private func spoken(_ speech: FakeSpeech) -> String { speech.said.joined(separator: " ") }
+
+    @Test func sentencesArePlayedInOrderAsTheyCompleteAndABurstIsJoinedIntoOneCall() async throws {
+        let speech = FakeSpeech()
+        let replies = SpokenReplies(speech: speech, enabled: { true })
+        replies.sentByVoice(during: 1)
+        replies.feed(run: 1, event: snapshot("First. Second. Thi"))
+        await until { speech.said.count == 1 }
+        replies.feed(run: 1, event: snapshot("First. Second. Third. Fourth. Fi"))
+        replies.feed(run: 1, event: snapshot("First. Second. Third. Fourth. Fifth. "))
+        await until { speech.said.count == 2 }
+        #expect(speech.said == ["First. Second.", "Third. Fourth. Fifth."])
+    }
+
+    @Test func aSteeredRunSpeaksItsFinalSentenceEvenWithoutATerminator() async throws {
+        let speech = FakeSpeech()
+        let replies = SpokenReplies(speech: speech, enabled: { true })
+        replies.sentByVoice(during: 1)
+        replies.feed(run: 1, event: snapshot("Checking now. Two files differ. "))
+        await until { !speech.said.isEmpty }
+        replies.feed(run: 1, event: .toolStarted(name: "files", id: "1", argument: "read x"))
+        replies.feed(run: 1, event: snapshot("Checking now. Two files differ. Beta is clean"))
+        replies.settled(run: 1, reply: "Beta is clean")
+        await until { speech.said.count == 2 }
+        #expect(speech.said.last == "Beta is clean")
+    }
+
+    @Test func aQuestionAnnouncementArmsAFollowUpUntilItIsConsumedOrCut() async throws {
+        let speech = FakeSpeech()
+        let replies = SpokenReplies(speech: speech, enabled: { true })
+        replies.announce("Task Sort asks: which folder?", asking: true)
+        #expect(replies.asked && !replies.replied)
+        replies.consumeFollowUp()
+        #expect(!replies.asked)
+        replies.announce("Task Sort asks: which folder?", asking: true)
+        replies.cutOff()
+        #expect(!replies.asked)
+    }
+
+    @Test func nothingIsSpokenTwiceWhenTheRunSettles() async throws {
+        let speech = FakeSpeech()
+        let replies = SpokenReplies(speech: speech, enabled: { true })
+        replies.sentByVoice(during: 1)
+        replies.feed(run: 1, event: snapshot("One. Two. Three. "))
+        await until { !speech.said.isEmpty }
+        replies.settled(run: 1, reply: "One. Two. Three. Four.")
+        await until { speech.said.count == 2 }
+        #expect(speech.said == ["One. Two. Three.", "Four."])
+        replies.settled(run: 1, reply: "One. Two. Three. Four.")
+        try await Task.sleep(for: .milliseconds(30))
+        #expect(speech.said.count == 2)
+    }
+
+    @Test func aRunNoSpokenMessageStartedStaysSilentWhileStreamingAndAtTheEnd() async throws {
+        let speech = FakeSpeech()
+        let replies = SpokenReplies(speech: speech, enabled: { true })
+        replies.feed(run: 1, event: snapshot("Typed. Typed too. And more. "))
+        replies.settled(run: 1, reply: "Typed. Typed too. And more.")
+        try await Task.sleep(for: .milliseconds(30))
+        #expect(speech.said.isEmpty && !replies.isSpeaking)
+    }
+
+    @Test func chatterBeforeAToolIsNeverSpoken() async throws {
+        let speech = FakeSpeech()
+        let replies = SpokenReplies(speech: speech, enabled: { true })
+        replies.sentByVoice(during: 1)
+        replies.feed(run: 1, event: snapshot("Let me check. "))
+        replies.feed(run: 1, event: .toolStarted(name: "web", id: "1", argument: "search x"))
+        replies.feed(run: 1, event: snapshot("Let me check. Found it. It is ready. "))
+        await until { !speech.said.isEmpty }
+        #expect(speech.said == ["Found it. It is ready."])
+    }
+
+    @Test func aLoneFirstSentenceIsSpokenOnceTheHoldPassesWithNoTool() async throws {
+        let speech = FakeSpeech()
+        let clock = Clock()
+        let replies = SpokenReplies(speech: speech, enabled: { true }, now: { clock.now }, tick: .milliseconds(5))
+        replies.sentByVoice(during: 1)
+        replies.feed(run: 1, event: snapshot("Yes, that works. "))
+        try await Task.sleep(for: .milliseconds(40))
+        #expect(speech.said.isEmpty)
+        clock.offset = .seconds(1)
+        await until { !speech.said.isEmpty }
+        #expect(speech.said == ["Yes, that works."])
+    }
+
+    @Test func cuttingOffFlushesTheQueueStopsTheVoiceAndSilencesTheRestOfTheRun() async throws {
+        let speech = FakeSpeech()
+        speech.holdOpen = true
+        let replies = SpokenReplies(speech: speech, enabled: { true })
+        replies.sentByVoice(during: 1)
+        replies.feed(run: 1, event: snapshot("One. Two. "))
+        await until { speech.said.count == 1 }
+        replies.feed(run: 1, event: snapshot("One. Two. Three. Four. "))
+        #expect(replies.isSpeaking)
+        replies.cutOff()
+        #expect(speech.stops == 1 && !replies.isSpeaking)
+        replies.feed(run: 1, event: snapshot("One. Two. Three. Four. Five. Six. "))
+        replies.settled(run: 1, reply: "One. Two. Three. Four. Five. Six.")
+        try await Task.sleep(for: .milliseconds(30))
+        #expect(speech.said == ["One. Two."], "the queued and later sentences never play")
+    }
+
+    @Test func joiningARunPartWayReadsOnlyWhatComesAfter() async throws {
+        let speech = FakeSpeech()
+        let replies = SpokenReplies(speech: speech, enabled: { true })
+        replies.feed(run: 3, event: snapshot("Old text. More of it. "))
+        replies.sentByVoice(during: 3)
+        replies.feed(run: 3, event: snapshot("Old text. More of it. New one. Newer. "))
+        await until { !speech.said.isEmpty }
+        #expect(speech.said == ["New one. Newer."])
+    }
+
+    @Test func itReportsSpeakingAndIdleAndAnnouncementsQueueBehindReplies() async throws {
+        let speech = FakeSpeech()
+        speech.holdOpen = true
+        let replies = SpokenReplies(speech: speech, enabled: { true })
+        var idles = 0
+        replies.onIdle = { idles += 1 }
+        replies.sentByVoice(during: 1)
+        replies.feed(run: 1, event: snapshot("One. Two. "))
+        await until { speech.said.count == 1 }
+        replies.announce("Your task finished.")
+        #expect(replies.isSpeaking && idles == 0 && speech.said.count == 1, "an announcement waits for the reply")
+        speech.finish()
+        await until { speech.said.count == 2 }
+        #expect(speech.said.last == "Your task finished.")
+        speech.finish()
+        await until { idles == 1 }
+        #expect(!replies.isSpeaking && replies.replied)
+    }
+
+    @Test func aLongRunSaysItIsStillWorkingAtMostThreeTimesAndNeverOverItsOwnWords() async throws {
+        let speech = FakeSpeech()
+        let clock = Clock()
+        let replies = SpokenReplies(speech: speech, enabled: { true }, progress: { true }, now: { clock.now }, tick: .milliseconds(5))
+        replies.sentByVoice(during: 1)
+        replies.feed(run: 1, event: .toolStarted(name: "web", id: "1", argument: "search x"))
+        clock.offset = .seconds(10)
+        try await Task.sleep(for: .milliseconds(30))
+        #expect(speech.said.isEmpty)
+        for (second, count) in [(21, 1), (40, 1), (52, 2), (85, 3), (130, 3), (200, 3)] {
+            clock.offset = .seconds(second)
+            try await Task.sleep(for: .milliseconds(40))
+            #expect(speech.said.count == count, "at \(second)s")
+        }
+        #expect(Set(speech.said) == ["Still searching the web."] && !replies.replied)
+    }
+
+    @Test func progressIsSilentWhenTheSettingIsOffOrTheRunAlreadySpoke() async throws {
+        let speech = FakeSpeech()
+        let clock = Clock()
+        var on = false
+        let replies = SpokenReplies(speech: speech, enabled: { true }, progress: { on }, now: { clock.now }, tick: .milliseconds(5))
+        replies.sentByVoice(during: 1)
+        replies.feed(run: 1, event: .toolStarted(name: "web", id: "1", argument: ""))
+        clock.offset = .seconds(25)
+        try await Task.sleep(for: .milliseconds(30))
+        #expect(speech.said.isEmpty)
+        on = true
+        replies.feed(run: 1, event: snapshot("An answer. Another. "))
+        await until { !speech.said.isEmpty }
+        clock.offset = .seconds(90)
+        try await Task.sleep(for: .milliseconds(30))
+        #expect(speech.said == ["An answer. Another."])
     }
 }

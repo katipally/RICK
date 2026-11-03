@@ -1,6 +1,8 @@
 @testable import Rick
 import Foundation
 import RChat
+import RHome
+import RStore
 import XCTest
 
 @MainActor
@@ -9,9 +11,9 @@ final class VoiceCaptureTests: XCTestCase {
     private var heard: [String] = []
     private var abandoned = 0
 
-    private func makeVoice(heard said: String, busy: Bool, answer: String? = nil, capturing: Bool = true) -> (VoiceController, FakeEngine) {
+    private func makeVoice(heard said: String, answer: String? = nil, capturing: Bool = true) -> (VoiceController, FakeEngine) {
         let engine = FakeEngine(heard: said)
-        let voice = VoiceController(makeEngine: { engine }, isBusy: { busy }, send: { [unowned self] in sent.append($0); return true }, capture: { [unowned self] in
+        let voice = VoiceController(makeEngine: { engine }, send: { [unowned self] in sent.append($0); return true }, capture: { [unowned self] in
             capturing ? VoiceController.Capture(heard: { [unowned self] in heard.append($0); return answer }, abandoned: { [unowned self] in abandoned += 1 }) : nil
         }, noticeDuration: .milliseconds(40))
         return (voice, engine)
@@ -25,7 +27,7 @@ final class VoiceCaptureTests: XCTestCase {
     }
 
     func testAHoldThatAnswersAnApprovalWorksWhileRickIsBusyAndNeverBecomesAMessage() async {
-        let (voice, engine) = makeVoice(heard: "confirm", busy: true)
+        let (voice, engine) = makeVoice(heard: "confirm")
         await hold(voice, engine)
         await eventually { voice.phase == .idle }
         XCTAssertEqual(heard, ["confirm"])
@@ -34,23 +36,23 @@ final class VoiceCaptureTests: XCTestCase {
     }
 
     func testAnAnswerThatDidNotSettleTheApprovalShowsItsLine() async {
-        let (voice, engine) = makeVoice(heard: "confirm", busy: true, answer: "That was already answered.")
+        let (voice, engine) = makeVoice(heard: "confirm", answer: "That was already answered.")
         await hold(voice, engine)
         await eventually { voice.phase == .notice }
         XCTAssertEqual(voice.notice, "That was already answered.")
         XCTAssertTrue(sent.isEmpty)
     }
 
-    func testWithNoApprovalWaitingARunningChatStillRefusesTheHold() async {
-        let (voice, _) = makeVoice(heard: "confirm", busy: true, capturing: false)
-        voice.begin(source: .hold)
-        XCTAssertEqual(voice.phase, .notice)
-        XCTAssertEqual(voice.notice, "Rick is busy. Try again in a moment.")
-        XCTAssertTrue(heard.isEmpty && sent.isEmpty)
+    func testWithNoApprovalWaitingAHoldWhileRickIsBusySendsTheWordsAsASteer() async {
+        let (voice, engine) = makeVoice(heard: "also check beta", capturing: false)
+        await hold(voice, engine)
+        await eventually { voice.phase == .idle }
+        XCTAssertEqual(sent, ["also check beta"])
+        XCTAssertTrue(heard.isEmpty)
     }
 
     func testWithNoApprovalWaitingADictationIsSentAsBefore() async {
-        let (voice, engine) = makeVoice(heard: "open the pod bay doors", busy: false, capturing: false)
+        let (voice, engine) = makeVoice(heard: "open the pod bay doors", capturing: false)
         await hold(voice, engine)
         await eventually { voice.phase == .idle }
         XCTAssertEqual(sent, ["open the pod bay doors"])
@@ -58,14 +60,14 @@ final class VoiceCaptureTests: XCTestCase {
     }
 
     func testEscOrAFailureGivesTheApprovalBackToTheOtherSurfaces() async {
-        let (voice, engine) = makeVoice(heard: "", busy: true)
+        let (voice, engine) = makeVoice(heard: "")
         voice.begin(source: .hold)
         engine.emit(.listening)
         await eventually { voice.phase == .listening }
         voice.cancel()
         XCTAssertEqual(abandoned, 1)
 
-        let (failing, failingEngine) = makeVoice(heard: "", busy: true)
+        let (failing, failingEngine) = makeVoice(heard: "")
         failing.begin(source: .hold)
         failingEngine.emit(.failed("Microphone access is off for Rick."))
         await eventually { failing.phase == .notice }
@@ -74,11 +76,78 @@ final class VoiceCaptureTests: XCTestCase {
     }
 
     func testSilenceKeepsTheApprovalWindowOpen() async {
-        let (voice, engine) = makeVoice(heard: "", busy: true)
+        let (voice, engine) = makeVoice(heard: "")
         await hold(voice, engine)
         await eventually { voice.phase == .notice }
         XCTAssertEqual(voice.notice, "Didn't catch that.")
         XCTAssertEqual(abandoned, 0)
         XCTAssertTrue(heard.isEmpty && sent.isEmpty)
+    }
+
+    func testAStopThatTimedOutNeverAnswersWithAHalfHeardTranscript() async {
+        let engine = HangingEngine()
+        let voice = VoiceController(makeEngine: { engine }, send: { [unowned self] in sent.append($0); return true }, capture: { [unowned self] in
+            VoiceController.Capture(heard: { [unowned self] in heard.append($0); return nil }, abandoned: { [unowned self] in abandoned += 1 })
+        }, noticeDuration: .milliseconds(40), stopLimit: .milliseconds(60))
+        voice.begin(source: .hold)
+        engine.emit(.listening)
+        await eventually { voice.phase == .listening }
+        engine.emit(.partial("yes"))
+        await eventually { voice.transcript == "yes" }
+        voice.finish()
+        await eventually { voice.phase == .idle }
+        XCTAssertEqual(heard, [""], "an answer needs a final transcript, so \"yes\" cut off mid-word is unclear")
+        XCTAssertTrue(sent.isEmpty)
+    }
+}
+
+private struct StubDelegate: TaskDelegating {
+    let steered: Steered
+    var running: Set<TaskID> { [] }
+    func start(brief: String, userWords: String, history: [NeutralMessage], from: TaskID?) async throws -> BackgroundSummary { BackgroundSummary(id: "x", title: "", status: .running) }
+    func list() async -> [BackgroundSummary] { [] }
+    func summary(_ id: TaskID) async -> BackgroundSummary? { nil }
+    func steer(_ id: TaskID, _ text: String) async throws { await MainActor.run { steered.texts.append(id + ":" + text) } }
+    func stop(_ id: TaskID) async throws {}
+}
+
+private final class Steered: @unchecked Sendable { var texts: [String] = [] }
+
+@MainActor
+final class VoiceRoutingTests: XCTestCase {
+    func testAnApprovalBeatsATaskQuestionAndBothBeatTheChat() async throws {
+        let root = FileManager.default.temporaryDirectory.appendingPathComponent("rick-route-test-\(UUID().uuidString)")
+        let home = RickHome(root: root)
+        try home.prepare()
+        defer { try? FileManager.default.removeItem(at: root) }
+        let database = try RickDatabase.inMemory()
+        let core = RickCore(database: database, home: home)
+        let approvals = VoiceApprovals(approver: core.approver, speech: RecordingSpeech(), canHear: { true }, keyLabel: { "Option" })
+        approvals.start()
+        let store = TaskStore(database: database)
+        let steered = Steered()
+        let tasks = BackgroundTasks(store: store)
+        tasks.delegate = StubDelegate(steered: steered)
+
+        XCTAssertNil(VoiceController.Capture.answering(approvals: approvals, tasks: tasks), "nothing waits, so the words go to the chat")
+
+        _ = try await store.create(TaskRecord(id: "bg1", origin: TaskRecord.backgroundOrigin, goal: "Sort the invoices."), events: [])
+        await tasks.apply(EventEnvelope(seq: 1, taskID: "bg1", turnID: nil, event: .taskCreated(goal: "Sort the invoices.", origin: TaskRecord.backgroundOrigin)))
+        _ = try await store.update("bg1") { $0.status = .needsInput; $0.progress = "Asked: Which folder?"; return [] }
+        await tasks.apply(EventEnvelope(seq: 2, taskID: "bg1", turnID: nil, event: .question(id: "q_1", text: "Which folder?", options: [])))
+        XCTAssertNotNil(tasks.activeQuestion)
+
+        let question = try XCTUnwrap(VoiceController.Capture.answering(approvals: approvals, tasks: tasks))
+        XCTAssertEqual(question.heard(""), "Didn't catch that.")
+        XCTAssertNil(question.heard("Docs"))
+        try await Task.sleep(for: .milliseconds(50))
+        XCTAssertEqual(steered.texts, ["bg1:Docs"])
+
+        let asked = Task { try await core.approver.authorize(ApprovalRequest(tool: "mail", action: "send", summary: "Send hi to a@b.com", risk: .externalEffect)) }
+        await eventually { approvals.waitingID != nil }
+        let approval = try XCTUnwrap(VoiceController.Capture.answering(approvals: approvals, tasks: tasks))
+        XCTAssertNil(approval.heard("confirm"))
+        try await asked.value
+        XCTAssertEqual(steered.texts, ["bg1:Docs"], "the approval took the words, the question did not")
     }
 }

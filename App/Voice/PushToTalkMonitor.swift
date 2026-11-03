@@ -19,6 +19,7 @@ enum PushToTalkKey: String, CaseIterable, Identifiable {
 
 /// Hold the chosen modifier alone for `holdDelay` to start listening, release to send, Esc to cancel.
 /// Any other key during the hold abandons it, so Option+letter shortcuts keep working.
+/// A release before `holdDelay` with no other key is a tap, reported through `onTap` even while a session is already running.
 /// The global monitor needs Accessibility; without it the gesture works only while Rick is frontmost.
 @MainActor
 final class PushToTalkMonitor {
@@ -31,6 +32,7 @@ final class PushToTalkMonitor {
     private let heldModifiers: () -> NSEvent.ModifierFlags
     private let pollInterval: Duration
     private(set) var key = PushToTalkKey.option
+    var onTap: (() -> Void)?
     private var monitors: [Any] = []
     private var holding = false
     private var listeningByHold = false
@@ -71,11 +73,13 @@ final class PushToTalkMonitor {
     }
 
     private func press() {
-        guard !holding, voice.phase == .idle || voice.phase == .notice else { return }
+        let idle = voice.phase == .idle || voice.phase == .notice
+        guard !holding, idle || onTap != nil else { return }
         holding = true
         holdTask = Task { [weak self, holdDelay, sleep] in
             try? await sleep(holdDelay)
             guard let self, !Task.isCancelled, holding else { return }
+            guard idle else { holding = false; return }
             listeningByHold = true
             voice.begin(source: .hold)
             watchForMissedRelease()
@@ -87,9 +91,12 @@ final class PushToTalkMonitor {
 
     private func end(send: Bool) {
         holdTask?.cancel(); watchdog?.cancel()
-        let wasListening = listeningByHold
+        let (wasListening, wasHolding) = (listeningByHold, holding)
         (holding, listeningByHold) = (false, false)
-        guard wasListening else { return }
+        guard wasListening else {
+            if send, wasHolding { onTap?() }
+            return
+        }
         if send { voice.finish() } else { voice.cancel() }
     }
 

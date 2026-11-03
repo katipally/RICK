@@ -28,7 +28,7 @@ final class PushToTalkMonitorTests: XCTestCase {
     private var monitor: PushToTalkMonitor!
 
     override func setUp() async throws {
-        voice = VoiceController(makeEngine: { [unowned self] in engine }, isBusy: { false },
+        voice = VoiceController(makeEngine: { [unowned self] in engine },
                                 send: { [unowned self] in sent.append($0); return true }, noticeDuration: .milliseconds(40))
         monitor = PushToTalkMonitor(voice: voice, pollInterval: .milliseconds(10),
                                     sleep: { [gate] in try await gate.wait($0) }, heldModifiers: { [keys] in keys.current })
@@ -64,6 +64,48 @@ final class PushToTalkMonitorTests: XCTestCase {
         await settle()
         XCTAssertEqual(voice.phase, .idle)
         XCTAssertTrue(sent.isEmpty)
+    }
+
+    func testReleaseBeforeThresholdIsATapAndAHoldIsNot() async {
+        var taps = 0
+        monitor.onTap = { taps += 1 }
+        monitor.flagsChanged(keyCode: 58, flags: .option)
+        monitor.flagsChanged(keyCode: 58, flags: [])
+        XCTAssertEqual(taps, 1)
+        XCTAssertEqual(voice.phase, .idle)
+
+        await holdUntilListening()
+        monitor.flagsChanged(keyCode: 58, flags: [])
+        await eventually { sent == ["hello"] }
+        XCTAssertEqual(taps, 1)
+    }
+
+    func testAnotherKeyDuringThePressIsNotATap() async {
+        var taps = 0
+        monitor.onTap = { taps += 1 }
+        monitor.flagsChanged(keyCode: 58, flags: .option)
+        monitor.keyDown(keyCode: 0)
+        monitor.flagsChanged(keyCode: 58, flags: [])
+        XCTAssertEqual(taps, 0)
+    }
+
+    func testATapIsReportedWhileASessionIsAlreadyRunningButALongPressIsNot() async {
+        var taps = 0
+        monitor.onTap = { taps += 1 }
+        voice.begin(source: .click)
+        engine.emit(.listening)
+        await eventually { voice.phase == .listening }
+        monitor.flagsChanged(keyCode: 58, flags: .option)
+        monitor.flagsChanged(keyCode: 58, flags: [])
+        XCTAssertEqual(taps, 1)
+        XCTAssertEqual(voice.phase, .listening, "the monitor leaves the session to its listener")
+
+        monitor.flagsChanged(keyCode: 58, flags: .option)
+        gate.open()
+        await settle()
+        monitor.flagsChanged(keyCode: 58, flags: [])
+        XCTAssertEqual(taps, 1)
+        voice.cancel()
     }
 
     func testHoldingPastThresholdListensAndReleaseSendsTheTranscript() async {
@@ -109,7 +151,7 @@ final class PushToTalkMonitorTests: XCTestCase {
     }
 
     func testEscapeDuringANoticeDismissesItAtOnce() async {
-        voice = VoiceController(makeEngine: { [unowned self] in engine }, isBusy: { false },
+        voice = VoiceController(makeEngine: { [unowned self] in engine },
                                 send: { [unowned self] in sent.append($0); return true }, noticeDuration: .seconds(30))
         monitor = PushToTalkMonitor(voice: voice, pollInterval: .milliseconds(10),
                                     sleep: { [gate] in try await gate.wait($0) }, heldModifiers: { [keys] in keys.current })
@@ -162,7 +204,7 @@ final class PushToTalkMonitorTests: XCTestCase {
 
     func testReleaseWithAnEngineThatNeverFinishesStillEndsTheSession() async {
         let hung = HangingEngine()
-        voice = VoiceController(makeEngine: { hung }, isBusy: { false }, send: { [unowned self] in sent.append($0); return true },
+        voice = VoiceController(makeEngine: { hung }, send: { [unowned self] in sent.append($0); return true },
                                 noticeDuration: .milliseconds(40), stopLimit: .milliseconds(80))
         monitor = PushToTalkMonitor(voice: voice, pollInterval: .milliseconds(10),
                                     sleep: { [gate] in try await gate.wait($0) }, heldModifiers: { [keys] in keys.current })
