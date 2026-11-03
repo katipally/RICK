@@ -50,7 +50,7 @@ struct DateSlots: View {
                         let on = slot.item.title == selection
                         Button { selection = slot.item.title } label: {
                             Text(slot.time).font(Font.rickRow).monospacedDigit().strikethrough(!slot.open)
-                                .foregroundStyle(on ? Color.white : Color.rickTextPrimary)
+                                .foregroundStyle(on ? Color.rickOnAccent : Color.rickTextPrimary)
                                 .frame(maxWidth: .infinity).padding(.vertical, RickSpacing.sm)
                                 .background(RoundedRectangle(cornerRadius: RickRadius.control, style: .continuous).fill(on ? Color.rickAccent : Color.rickSurface))
                                 .overlay(RoundedRectangle(cornerRadius: RickRadius.control, style: .continuous).strokeBorder(on ? Color.rickAccent : Color.rickStroke, lineWidth: 1))

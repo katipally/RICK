@@ -118,10 +118,10 @@ struct SliderPart: View {
     }
 
     private func handle(_ thumb: Thumb, value: Double) -> some View {
-        Circle().fill(.white)
+        Circle().fill(Color.rickOnAccent)
             .frame(width: thumbSize, height: thumbSize)
             .overlay(Circle().strokeBorder(Color.rickAccent, lineWidth: dragging == thumb ? 3 : 2))
-            .shadow(color: .black.opacity(0.25), radius: 1.5, y: 1)
+            .shadow(color: .rickShadow, radius: 1.5, y: 1)
             .scaleEffect(dragging == thumb && !reduceMotion ? 1.12 : 1)
             .focusable()
             .onKeyPress(keys: [.upArrow, .rightArrow]) { _ in nudge(thumb, 1); return .handled }

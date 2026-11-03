@@ -302,7 +302,7 @@ struct PillApproval: View {
             .textSelection(.enabled)
             .frame(maxWidth: .infinity, alignment: .leading)
             .padding(RickSpacing.sm)
-            .background(RoundedRectangle(cornerRadius: RickRadius.control, style: .continuous).fill(.black.opacity(0.3)))
+            .background(RoundedRectangle(cornerRadius: RickRadius.control, style: .continuous).fill(Color.rickWell))
             .accessibilityLabel("Exact details")
             .accessibilityValue(request.detail)
     }

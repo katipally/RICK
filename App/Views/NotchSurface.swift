@@ -4,7 +4,7 @@ extension Shape {
     /// WindowServer routes mouse and scroll events only to window pixels with
     /// nonzero alpha, and glass or gradient areas count as clear, so events
     /// there fall through to the app behind. A faint fill keeps the whole shape live.
-    func hitSurface() -> some View { fill(Color.black.opacity(0.02)) }
+    func hitSurface() -> some View { fill(Color.rickHit) }
 }
 
 extension View {
@@ -46,7 +46,7 @@ private struct RickGlass<S: Shape>: ViewModifier {
     func body(content: Content) -> some View {
         if reduceTransparency {
             content
-                .background(shape.fill(tint ?? Color(white: 0.15)))
+                .background(shape.fill(tint ?? Color.rickSolidRaised))
                 .overlay(shape.stroke(Color.rickStroke))
                 .opacity(hidden ? 0 : 1)
                 .rickAnimation(hidden ? RickMotion.Pill.fadeOutAnimation : RickMotion.Pill.fadeInAnimation, value: hidden)
@@ -54,14 +54,13 @@ private struct RickGlass<S: Shape>: ViewModifier {
         } else {
             content
                 .background(shape.hitSurface())
-                // 0.5 keeps the pill's text at 4.5:1 over a white backdrop, where glass alone reads mid gray.
-                .background { shape.fill(tint ?? Color.black.opacity(0.5)) }
+                .background { shape.fill(tint ?? Color.rickScrim) }
                 .overlay { rim }
                 .opacity(hidden ? 0 : 1)
                 .rickAnimation(hidden ? RickMotion.Pill.fadeOutAnimation : RickMotion.Pill.fadeInAnimation, value: hidden)
                 .scaleEffect(scale)
                 .glassEffect(hidden ? .identity : interactive ? .regular.interactive() : .regular, in: shape.scale(scale))
-                .shadow(color: .black.opacity(hidden ? 0 : 0.18), radius: 8, y: 3)
+                .shadow(color: hidden ? .clear : .rickShadow, radius: 8, y: 3)
         }
     }
 }
@@ -97,7 +96,7 @@ struct NotchSurface: View {
     var body: some View {
         ZStack {
             if reduceTransparency {
-                shape.fill(Color(white: 0.075))
+                shape.fill(Color.rickSolid)
             } else {
                 Color.clear.glassEffect(.regular, in: shape)
             }

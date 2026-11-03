@@ -121,7 +121,7 @@ private struct DayCell: View {
                 Text("\(day.day)").font(Font.rickRowEmphasis).monospacedDigit()
                 Text(month ? DateText.format(day) { $0.month(.abbreviated) } : " ").font(Font.rickFootnote).lineLimit(1)
             }
-            .foregroundStyle(on ? Color.white : Color.rickTextPrimary)
+            .foregroundStyle(on ? Color.rickOnAccent : Color.rickTextPrimary)
             .frame(width: width)
             .padding(.vertical, RickSpacing.sm)
             .background(RoundedRectangle(cornerRadius: RickRadius.control, style: .continuous).fill(on ? Color.rickAccent : Color.rickSurface))

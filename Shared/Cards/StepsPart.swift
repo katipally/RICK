@@ -72,10 +72,10 @@ struct StepsPart: View {
         var body: some View {
             if index < current {
                 Circle().fill(WidgetNode.Tone.success.color)
-                    .overlay { Image(systemName: "checkmark").font(.system(size: 10, weight: .heavy)).foregroundStyle(.white) }
+                    .overlay { Image(systemName: "checkmark").font(.system(size: 10, weight: .heavy)).foregroundStyle(Color.rickOnAccent) }
             } else if index == current {
                 Circle().fill(WidgetNode.Tone.accent.color.opacity(0.25))
-                    .overlay { Circle().fill(WidgetNode.Tone.accent.color).padding(3).overlay { number(.white) } }
+                    .overlay { Circle().fill(WidgetNode.Tone.accent.color).padding(3).overlay { number(Color.rickOnAccent) } }
             } else {
                 Circle().strokeBorder(Color.rickTextTertiary, lineWidth: 1.5).padding(2).overlay { number(Color.rickTextTertiary) }
             }

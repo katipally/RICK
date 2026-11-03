@@ -188,7 +188,7 @@ private struct PeopleView: View {
         let initials = Self.initials(person.title)
         let symbol = person.symbol ?? (initials.isEmpty ? "person.fill" : nil)
         let face = symbol.map { AnyView(Image(systemName: $0)) } ?? AnyView(Text(initials))
-        return badge(face.foregroundStyle(.white), fill: Color(hue: hue, saturation: 0.5, brightness: 0.7))
+        return badge(face.foregroundStyle(Color.rickOnAccent), fill: .rickIdentity(hue: hue))
     }
 
     private func badge(_ content: some View, fill: Color) -> some View {

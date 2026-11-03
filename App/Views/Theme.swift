@@ -1,3 +1,4 @@
+import AppKit
 import RCore
 import SwiftUI
 
@@ -50,14 +51,71 @@ enum NotchMetrics {
     static let bodyInset: CGFloat = 34
 }
 
-/// Semantic palette — every status/accent color in the notch UI routes through
-/// these so identical meanings always use identical colors.
+extension NSColor {
+    /// One role, two values: resolves against the appearance it is drawn in.
+    static func rick(light: NSColor, dark: NSColor) -> NSColor {
+        NSColor(name: nil) { $0.bestMatch(from: [.darkAqua, .aqua]) == .darkAqua ? dark : light }
+    }
+}
+
+private extension Color {
+    static func role(light: NSColor, dark: NSColor) -> Color { Color(nsColor: .rick(light: light, dark: dark)) }
+
+    /// Ink that reads on the surface behind it: white at `dark` in Dark, black at `light` in Light.
+    static func ink(dark: CGFloat, light: CGFloat) -> Color { role(light: NSColor(white: 0, alpha: light), dark: NSColor(white: 1, alpha: dark)) }
+
+}
+
+private extension NSColor {
+    static func rgb(_ r: CGFloat, _ g: CGFloat, _ b: CGFloat) -> NSColor { NSColor(srgbRed: r, green: g, blue: b, alpha: 1) }
+}
+
+/// Semantic palette: every color in the app is a role below, each with a Light and a Dark value. The notch panel forces Dark
+/// because it extends the black hardware notch; the roles still resolve, so a view hosted anywhere else follows the system appearance.
 extension Color {
-    static let rickError = Color(red: 1.0, green: 0.45, blue: 0.45)
-    static let rickSuccess = Color(red: 0.4, green: 0.85, blue: 0.5)
-    static let rickWarning = Color(red: 1.0, green: 0.75, blue: 0.3)
+    // Status
+    static let rickError = Color.role(light: .rgb(0.78, 0.12, 0.12), dark: .rgb(1.0, 0.45, 0.45))
+    static let rickSuccess = Color.role(light: .rgb(0.06, 0.45, 0.20), dark: .rgb(0.4, 0.85, 0.5))
+    static let rickWarning = Color.role(light: .rgb(0.62, 0.36, 0.0), dark: .rgb(1.0, 0.75, 0.3))
     static let rickAccent = Color(nsColor: .controlAccentColor)
     static let rickLink = Color(nsColor: .controlAccentColor)
+    /// Content on an accent, status or other saturated fill.
+    static let rickOnAccent = Color.white
+
+    // Surfaces. Each step is a little brighter (Dark) or darker (Light) than the one behind it.
+    /// Card / pill / row fill, bright enough to separate from the black body.
+    static let rickSurface = Color.ink(dark: 0.08, light: 0.05)
+    static let rickSurfaceHover = Color.ink(dark: 0.13, light: 0.08)
+    /// Raised surface: user bubbles, selected states, the pressed or on end of a control.
+    static let rickSurfaceActive = Color.ink(dark: 0.15, light: 0.11)
+    /// A recess in a surface: code and detail wells, task rows.
+    static let rickWell = Color.role(light: NSColor(white: 0, alpha: 0.06), dark: NSColor(white: 0, alpha: 0.3))
+    /// Hairline stroke that keeps surfaces from dissolving into the background.
+    static let rickStroke = Color.ink(dark: 0.10, light: 0.12)
+    /// Solid stand-ins for the notch body and for glass when Reduce Transparency is on.
+    static let rickSolid = Color.role(light: NSColor(white: 0.96, alpha: 1), dark: NSColor(white: 0.075, alpha: 1))
+    static let rickSolidRaised = Color.role(light: NSColor(white: 1, alpha: 1), dark: NSColor(white: 0.15, alpha: 1))
+
+    // Overlays, the same in both appearances: the glass sits over arbitrary wallpaper, so it needs the same dimming either way.
+    /// Dims the backdrop under glass so light content keeps 4.5:1 over a white wallpaper, where glass alone reads mid gray.
+    static let rickScrim = Color.black.opacity(0.5)
+    /// The physical notch.
+    static let rickNotch = Color.black
+    /// Nearly clear but not zero: WindowServer only routes events to pixels with some alpha.
+    static let rickHit = Color.black.opacity(0.02)
+    static let rickShadow = Color.black.opacity(0.18)
+
+    // Text. Tertiary holds 4.5:1 on a raised surface over lit glass; the others clear it by more.
+    /// Body text and titles.
+    static let rickTextPrimary = Color.ink(dark: 0.92, light: 0.88)
+    /// Supporting text: metadata, subtitles, row detail.
+    static let rickTextSecondary = Color.ink(dark: 0.74, light: 0.66)
+    /// De-emphasized text: timestamps, placeholders, empty states.
+    static let rickTextTertiary = Color.ink(dark: 0.66, light: 0.58)
+    /// A person's avatar fill, from a hue of 0 to 1 derived from their name. Dark enough for `rickOnAccent` text.
+    static func rickIdentity(hue: Double) -> Color { Color(hue: hue, saturation: 0.5, brightness: 0.5) }
+    /// Inline code.
+    static let rickCodeText = Color.role(light: .rgb(0.10, 0.25, 0.55), dark: .rgb(0.85, 0.9, 1.0))
 }
 
 extension WidgetNode.Tone {
@@ -104,29 +162,6 @@ extension Font {
     static let rickClose = Font.system(size: 9, weight: .semibold)
     /// Settings tab glyph and label.
     static let rickTabGlyph = Font.system(size: 14, weight: .medium)
-}
-
-// MARK: - Surfaces on the dark glass notch
-
-extension Color {
-    /// Card / pill / row fill — bright enough to separate from the black body.
-    static let rickSurface = Color.white.opacity(0.08)
-    static let rickSurfaceHover = Color.white.opacity(0.13)
-    /// Emphasized surface (user bubbles, selected states).
-    static let rickSurfaceActive = Color.white.opacity(0.15)
-    /// Hairline stroke that keeps surfaces from dissolving into the background.
-    static let rickStroke = Color.white.opacity(0.10)
-}
-
-// MARK: - Text hierarchy
-
-extension Color {
-    /// Body text and titles.
-    static let rickTextPrimary = Color.white.opacity(0.92)
-    /// Supporting text: metadata, subtitles, row detail.
-    static let rickTextSecondary = Color.white.opacity(0.65)
-    /// De-emphasized text: timestamps, placeholders, empty states.
-    static let rickTextTertiary = Color.white.opacity(0.58)
 }
 
 /// Corner-radius scale. Three steps: controls (badges, pills, small buttons),

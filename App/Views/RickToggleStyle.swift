@@ -39,7 +39,7 @@ private struct RickSwitch: View {
                 .rickAnimation(.snap, value: isOn)
             RickEdge(value: lower) { lo in
                 RickEdge(value: upper) { hi in
-                    Capsule().fill(.white).frame(width: max(hi - lo, 0), height: Self.thumb).offset(x: lo)
+                    Capsule().fill(Color.rickOnAccent).frame(width: max(hi - lo, 0), height: Self.thumb).offset(x: lo)
                 }.rickAnimation(movingUp ? .snap : .morph, value: upper)
             }.rickAnimation(movingUp ? .morph : .snap, value: lower)
         }

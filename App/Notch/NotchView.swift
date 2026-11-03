@@ -249,7 +249,7 @@ struct NotchView: View {
                 if let count = core?.approvals.queue.count, count > 1 { Text("\(count)").monospacedDigit() }
             }
             .font(.rickFootnote.weight(.bold))
-            .foregroundStyle(.white)
+            .foregroundStyle(Color.rickOnAccent)
             .padding(.horizontal, RickSpacing.sm).padding(.vertical, RickSpacing.xxs)
             .background(Capsule().fill(Color.rickAccent))
             .contentShape(Capsule())

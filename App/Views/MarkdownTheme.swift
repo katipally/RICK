@@ -13,7 +13,7 @@ extension MarkdownUI.Theme {
             .code {
                 FontFamilyVariant(.monospaced)
                 FontSize(12)
-                ForegroundColor(Color(red: 0.85, green: 0.9, blue: 1.0))
+                ForegroundColor(.rickCodeText)
                 BackgroundColor(.rickSurface)
             }
             .strong { FontWeight(.semibold) }

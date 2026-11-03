@@ -307,7 +307,7 @@ private struct GreetingView: View {
             Spacer()
             Text(greeting)
                 .font(.rickGreeting)
-                .foregroundStyle(.white)
+                .foregroundStyle(Color.rickTextPrimary)
             TimelineView(.everyMinute) { context in
                 Text(context.date.formatted(.dateTime.weekday(.wide).month(.abbreviated).day().hour().minute()))
                     .font(.rickRow)

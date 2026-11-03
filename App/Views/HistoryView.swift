@@ -201,7 +201,7 @@ struct HistoryView: View {
         func flush() {
             var part = AttributedString(run)
             if matched {
-                part.foregroundColor = .white
+                part.foregroundColor = .rickTextPrimary
                 part.font = .rickCaption.weight(.semibold)
             }
             result += part

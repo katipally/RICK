@@ -106,7 +106,7 @@ struct DateRange: View {
         }()
         return Button { pick(day) } label: {
             Text("\(day.day)").font(Font.rickRow).monospacedDigit().minimumScaleFactor(0.5).lineLimit(1)
-                .foregroundStyle(edge ? Color.white : Color.rickTextPrimary)
+                .foregroundStyle(edge ? Color.rickOnAccent : Color.rickTextPrimary)
                 .frame(maxWidth: .infinity, maxHeight: .infinity)
                 .background { if edge { Circle().fill(Color.rickAccent) } }
                 .background { if let sweep { LinearGradient(stops: sweep, startPoint: .leading, endPoint: .trailing) } else if inside { band } }

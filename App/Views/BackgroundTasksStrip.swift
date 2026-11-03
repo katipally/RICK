@@ -41,7 +41,7 @@ struct BackgroundTasksStrip: View {
         }
         .controlSize(.small)
         .padding(.horizontal, RickSpacing.sm).padding(.vertical, RickSpacing.xs)
-        .background(RoundedRectangle(cornerRadius: RickRadius.control, style: .continuous).fill(.black.opacity(0.3)))
+        .background(RoundedRectangle(cornerRadius: RickRadius.control, style: .continuous).fill(Color.rickWell))
     }
 
     private func detail(_ task: BackgroundSummary) -> String? {
