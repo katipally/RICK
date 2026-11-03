@@ -66,7 +66,8 @@ extension RickCore {
         let tasks = source.delegates ? delegate : nil
         let asksUser = source.asksUser ? QuestionBox() : nil
         let skillNote = skill.map { "\nThe user selected \($0.name). Follow this workflow within the user's request and available tools:\n\($0.instructions(maxTokens: Self.skillTokens))" } ?? ""
-        let notes = if let memory { memory } else if source.runsModel { await memoryNote(matching: intentWords ?? userWords, contextTokens: local.contextSize) } else { "" }
+        var notes = memory ?? ""
+        if memory == nil, source.runsModel { notes = await memoryNote(matching: intentWords ?? userWords, contextTokens: local.contextSize) }
         await refreshDependencyStatus()
         let trace = ToolTrace(), budget = MCPCallBudget()
         let approveMCP = approver.approval(tool: "mcp", action: "call", risk: .system, taskID: taskID, caller: caller)
