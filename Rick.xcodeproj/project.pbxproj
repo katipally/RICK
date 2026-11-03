@@ -22,6 +22,7 @@
 		0E83A1E88E8CB354C6466BC3 /* PushToTalkMonitorTests.swift in Sources */ = {isa = PBXBuildFile; fileRef = 4BB8BDF5B5780537D8A77CE7 /* PushToTalkMonitorTests.swift */; };
 		0ED2ABCD98508303CAA620BD /* WorkingStatus.swift in Sources */ = {isa = PBXBuildFile; fileRef = D0495B92752B436875BD9ADF /* WorkingStatus.swift */; };
 		11444E22E3BC68A9D79781BD /* FileSearchSettings.swift in Sources */ = {isa = PBXBuildFile; fileRef = C513526B8A2180307A802BD8 /* FileSearchSettings.swift */; };
+		143CD6C9B9771F97B5F610DC /* RickMark.swift in Sources */ = {isa = PBXBuildFile; fileRef = B2CB0464F3BDC72500EFC841 /* RickMark.swift */; };
 		168C43A93B585370E06A68A6 /* WordPacer.swift in Sources */ = {isa = PBXBuildFile; fileRef = AFEC99283F3DFB108749CC40 /* WordPacer.swift */; };
 		18ECD7464073A6F54A721764 /* PushToTalkMonitor.swift in Sources */ = {isa = PBXBuildFile; fileRef = 217B0C94E5595FD4535DA5D8 /* PushToTalkMonitor.swift */; };
 		19C14E81000693C88E557B77 /* NotchShape.swift in Sources */ = {isa = PBXBuildFile; fileRef = D4AF1DBFB1948959D0C16657 /* NotchShape.swift */; };
@@ -288,6 +289,7 @@
 		B1A68FF689467B0B4BB9A238 /* StepsPart.swift */ = {isa = PBXFileReference; lastKnownFileType = sourcecode.swift; path = StepsPart.swift; sourceTree = "<group>"; };
 		B2072FD05056F355585A25EC /* RickAppTests.xctest */ = {isa = PBXFileReference; explicitFileType = wrapper.cfbundle; includeInIndex = 0; path = RickAppTests.xctest; sourceTree = BUILT_PRODUCTS_DIR; };
 		B282D2FFF5A177005C25BE5A /* RoutinesSettings.swift */ = {isa = PBXFileReference; lastKnownFileType = sourcecode.swift; path = RoutinesSettings.swift; sourceTree = "<group>"; };
+		B2CB0464F3BDC72500EFC841 /* RickMark.swift */ = {isa = PBXFileReference; lastKnownFileType = sourcecode.swift; path = RickMark.swift; sourceTree = "<group>"; };
 		B76DA7A880825CEA885650AF /* TimerPart.swift */ = {isa = PBXFileReference; lastKnownFileType = sourcecode.swift; path = TimerPart.swift; sourceTree = "<group>"; };
 		B791919242EE836D4083D8B8 /* ComposerTextView.swift */ = {isa = PBXFileReference; lastKnownFileType = sourcecode.swift; path = ComposerTextView.swift; sourceTree = "<group>"; };
 		B861F77220C98CE96E003297 /* HeatmapPart.swift */ = {isa = PBXFileReference; lastKnownFileType = sourcecode.swift; path = HeatmapPart.swift; sourceTree = "<group>"; };
@@ -380,6 +382,7 @@
 				9AEDAF56428B39B8054437FD /* PillContent.swift */,
 				E6310557BA73932155ACF256 /* PillState.swift */,
 				8C3CB1C45A155A1B69B5487F /* RickButton.swift */,
+				B2CB0464F3BDC72500EFC841 /* RickMark.swift */,
 				1278BD93DD45021228E14CAF /* RickToggleStyle.swift */,
 				B282D2FFF5A177005C25BE5A /* RoutinesSettings.swift */,
 				F36A41F4545035DC5ABAB441 /* SandboxedHTML.swift */,
@@ -875,6 +878,7 @@
 				E4B46F35DFE5A63786E865C5 /* RickApp.swift in Sources */,
 				5DD71518BCD78B8A11DABF03 /* RickButton.swift in Sources */,
 				D94DFB401BE9B4A376668135 /* RickCore.swift in Sources */,
+				143CD6C9B9771F97B5F610DC /* RickMark.swift in Sources */,
 				5930BF39DD3656B6A5530E51 /* RickToggleStyle.swift in Sources */,
 				55AA2ADD49C4DF61BBE9C052 /* RingPart.swift in Sources */,
 				4FE3C51F2FBF1EE5D0EE63B9 /* RoutinesSettings.swift in Sources */,

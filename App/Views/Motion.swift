@@ -92,6 +92,25 @@ enum RickMotion {
         static func frameInterval(reduceMotion: Bool) -> TimeInterval { 1.0 / (reduceMotion ? 30 : 60) }
     }
 
+    /// Rick's mark: dots ease toward their targets by these shares of the distance per 60 Hz frame, like the waveform bars.
+    enum Mark {
+        static let attack = 0.7
+        static let release = 0.2
+        /// Seconds for one idle breath, one chase lap around the ring, and one speaking pulse.
+        static let breathPeriod = 4.0
+        static let chasePeriod = 1.1
+        static let speakPeriod = 0.65
+        /// How long the success or failure tint takes to fade out.
+        static let flash = 0.9
+        /// Largest growth of a dot over its resting size: audio at full scale (the most the top dot can swell before it leaves the square), breathing, and the done or error swell.
+        static let audioGrowth = 0.4
+        static let breathGrowth = 0.05
+        static let flashGrowth = 0.2
+        /// Chase tail length in dots, and the dimmest a dot gets while another leads.
+        static let chaseTail = 1.1
+        static let dimmest = 0.35
+    }
+
     /// The pill's drop out of a closed notch runs on a linear clock; `DropCurve` carries the weight. The close is the same poses backwards, quicker.
     enum Dictation {
         static let fade = RickMotion.reducedFade
