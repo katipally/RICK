@@ -85,12 +85,6 @@ enum RickMotion {
         static let dip = 0.14
     }
 
-    /// The voice levels rise and fall by these shares of the distance to their target per 60 Hz frame.
-    enum Waveform {
-        static let attack: Float = 0.7
-        static let release: Float = 0.2
-    }
-
     /// Rick's mark: dots ease toward their targets by these shares of the distance per 60 Hz frame.
     enum Mark {
         static let attack = 0.7
