@@ -1,6 +1,11 @@
 import Foundation
 
-/// Reads the embedded driver's replies: refusal codes, success checks and window frames.
+protocol CUACalling: Sendable {
+    func call(_ name: String, _ arguments: [String: JSONValue]) async throws -> JSONValue
+    func close() async
+}
+
+/// Reads the computer driver's replies: refusal codes, success checks and window frames.
 enum CUADesktopDriver {
     /// Where a refusal puts its code: `refusal.code` for token refusals, `code` for most errors, `error.code` on a refused action result.
     static func refusalCode(_ result: JSONValue) -> String? {

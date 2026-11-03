@@ -2,7 +2,6 @@
 set -euo pipefail
 cd "${0:A:h:h}"
 signing_identity=$(./scripts/configure-signing.sh)
-[[ -x Vendor/CUADriver/cua-driver ]] || ./scripts/prepare-cua-driver.sh "${RICK_CUA_SOURCE:-../Ref/cua-main}"
 xcodegen generate
 xcodebuild -project Rick.xcodeproj -scheme Rick -configuration Release \
   -derivedDataPath build/DerivedData -clonedSourcePackagesDirPath build/SourcePackages \

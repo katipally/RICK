@@ -212,7 +212,9 @@ private struct RecordingInput: RickComputerInput {
 @Test func onlyTheHelpersToolNamesAreServed() async throws {
     let driver = RickComputerDriver(ax: FakeComputerAX())
     await #expect(throws: SoftFailure.self) { _ = try await driver.call("get_cursor_position", [:]) }
-    #expect(RickComputerDriver.allowed == EmbeddedCUADriver.allowed)
+    #expect(RickComputerDriver.allowed == Set(["health_report", "check_permissions", "list_windows", "get_window_state", "launch_app", "click", "type_text", "set_value", "press_key",
+         "hotkey", "invoke_menu", "scroll", "drag", "move_cursor", "verify_state", "end_session", "page", "get_browser_state", "browser_prepare",
+         "browser_click", "browser_navigate"]))
     let ended = try await driver.call("end_session", ["session": .string("a")])
     #expect(ended["structuredContent"]?["active"] == .bool(false))
     await driver.close()
@@ -225,4 +227,23 @@ final class LockedBox<Value: Sendable>: @unchecked Sendable {
     init(_ value: Value) { stored = value }
     var value: Value { lock.lock(); defer { lock.unlock() }; return stored }
     func set(_ value: Value) { lock.lock(); stored = value; lock.unlock() }
+}
+
+@Test func driverReplyThatRefusesOrReportsForegroundDeliveryIsNotSuccess() {
+    #expect(throws: SoftFailure.self) {
+        try CUADesktopDriver.requireSuccess(.object(["structuredContent": .object(["delivery": .object(["mode": .string("foreground")])])]))
+    }
+    #expect(throws: SoftFailure.self) {
+        try CUADesktopDriver.requireSuccess(.object(["isError": .bool(true)]))
+    }
+}
+
+@Test func nothingPostsToTheGlobalHIDTap() throws {
+    let sources = URL(fileURLWithPath: #filePath).deletingLastPathComponent().deletingLastPathComponent().deletingLastPathComponent().appendingPathComponent("Sources")
+    let files = try #require(FileManager.default.enumerator(at: sources, includingPropertiesForKeys: nil))
+    var posting: [String] = []
+    for case let file as URL in files where file.pathExtension == "swift" {
+        if try String(contentsOf: file, encoding: .utf8).contains(".cghidEventTap") { posting.append(file.lastPathComponent) }
+    }
+    #expect(posting.isEmpty)
 }

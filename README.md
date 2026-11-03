@@ -152,15 +152,13 @@ RICK_TOOLS_INTEGRATION=1 swift test --package-path Packages/RickKit --filter Sys
 
 ## Build
 
-Requires Xcode 27+, XcodeGen, and Cargo. This is the whole install:
+Requires Xcode 27+ and XcodeGen. This is the whole install:
 
 ```sh
 ./scripts/install.sh
 ```
 
 It builds, quits a running Rick, replaces `/Applications/Rick.app` and opens it once. On launch Rick registers start at login and links `rick` into `~/.local/bin` (see Command line). `scripts/build.sh` alone builds and signs `dist/Rick.app` without installing it.
-
-The reviewed driver version is 0.38.0. `scripts/build.sh` runs `scripts/prepare-cua-driver.sh` itself when `Vendor/CUADriver/cua-driver` is missing, from the CUA source at `RICK_CUA_SOURCE` (default `../Ref/cua-main`). To prepare it by hand: `./scripts/prepare-cua-driver.sh /path/to/cua-main`. This builds into `build/cua-driver` and stages its executable and license notices in ignored `Vendor/CUADriver/`; the source reference is not modified. The embed phase signs the helper, pins its signed SHA-256 in sealed app resources, and copies notices into the app. Runtime streams the bundled bytes once into a private owner-only executable copy, hashing exactly what it writes and rejecting a mismatch; the verified copy is reused by every turn of the process for as long as its inode, size, mtime and ctime are unchanged, and removed at exit. Each driver uses an owner-only short socket directory, spawns daemon and proxy directly, verifies the actual host PID/bundle identity, disables telemetry/update checks, and closes only its own children. Model arguments cannot change the executable, permission mode or environment.
 
 Start Xcode with `./scripts/xcode.sh` and run the **Rick** scheme. `scripts/build.sh` builds Release and signs `dist/Rick.app` with the certificate selected by `scripts/configure-signing.sh`. Ad hoc signing requires an explicit opt-in (`RICK_SIGNING_IDENTITY=-`, or `RICK_ALLOW_ADHOC_SIGNING=1` when no certificate is visible). The script does not notarize; distribution needs a separate notarization step. `project.yml` is the project source; run `xcodegen generate` after changing it.
 
@@ -177,7 +175,7 @@ The pasted `linkd.autoShortcut` / Cocoa 4097 messages describe a failed connecti
 
 ## Verification
 
-`./scripts/evaluate-agent.sh --regression` writes a source/dependency/helper fingerprint and test evidence to `build/evaluation/report.json`. Use `--local-model` to include installed Apple-model inference checks, or `--desktop` to request the existing disposable foreground-fixture checks. Reports explicitly distinguish regression coverage from unrun real background tasks; counts do not establish a real-world task-success rate.
+`./scripts/evaluate-agent.sh --regression` writes a source/dependency fingerprint and test evidence to `build/evaluation/report.json`. Use `--local-model` to include installed Apple-model inference checks, or `--desktop` to request the existing disposable foreground-fixture checks. Reports explicitly distinguish regression coverage from unrun real background tasks; counts do not establish a real-world task-success rate.
 
 The report lists every Swift Testing run with its test target, count, wall seconds, skipped names and failed names, plus `xctest_tests`, the combined `tests_reported`, and `failed_tests`. Counts come from the `swift test` output of that run, so a report older than the sources (compare `source_sha256`) is stale rather than wrong. `--repeat N` runs the suite N times (for example `./scripts/evaluate-agent.sh --regression --repeat 5`) and fills `repeat` with passing iterations, per-iteration counts, and each test name that failed in at least one iteration, which is how a flake gets named. Per-iteration logs are `build/evaluation/tests-<i>.log`; `tests.log` is the last. `--local-model` runs `swift test --no-parallel` because the Apple model is a shared OS service, and reports `real_local_inference` as `requested`.
 

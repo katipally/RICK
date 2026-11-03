@@ -28,24 +28,6 @@ targets:
           copyFiles:
             destination: wrapper
             subpath: Contents/Library/LaunchAgents
-    postBuildScripts:
-      - name: Embed reviewed computer driver
-        script: '"$SRCROOT/scripts/embed-cua-driver.sh"'
-        basedOnDependencyAnalysis: true
-        inputFiles:
-          - $(SRCROOT)/scripts/embed-cua-driver.sh
-          - $(SRCROOT)/Vendor/CUADriver/cua-driver
-          - $(SRCROOT)/Vendor/CUADriver/LICENSE.md
-          - $(SRCROOT)/Vendor/CUADriver/THIRD_PARTY_NOTICES.md
-          - $(SRCROOT)/Vendor/CUADriver/source-lock.sha256
-          - $(SRCROOT)/Config/Build.xcconfig
-          - $(TARGET_BUILD_DIR)/$(EXECUTABLE_PATH)
-        outputFiles:
-          - $(TARGET_BUILD_DIR)/$(CONTENTS_FOLDER_PATH)/Helpers/cua-driver
-          - $(TARGET_BUILD_DIR)/$(UNLOCALIZED_RESOURCES_FOLDER_PATH)/ComputerDriver/LICENSE.md
-          - $(TARGET_BUILD_DIR)/$(UNLOCALIZED_RESOURCES_FOLDER_PATH)/ComputerDriver/THIRD_PARTY_NOTICES.md
-          - $(TARGET_BUILD_DIR)/$(UNLOCALIZED_RESOURCES_FOLDER_PATH)/ComputerDriver/source-lock.sha256
-          - $(TARGET_BUILD_DIR)/$(UNLOCALIZED_RESOURCES_FOLDER_PATH)/ComputerDriver/manifest.json
     dependencies:
       - package: RickKit
         products: [RChat, RCore, REngine, RHome, RModels, RStore, RTools]

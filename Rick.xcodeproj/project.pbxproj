@@ -641,7 +641,6 @@
 				84DECF42F1E141550539D9E2 /* CopyFiles */,
 				45544CD6557435AA7748208B /* Frameworks */,
 				B450AA2ACEDD10FF547EC239 /* Embed Dependencies */,
-				F8D9498D5C3DAC3AD7136D01 /* Embed reviewed computer driver */,
 			);
 			buildRules = (
 			);
@@ -739,39 +738,6 @@
 			runOnlyForDeploymentPostprocessing = 0;
 		};
 /* End PBXResourcesBuildPhase section */
-
-/* Begin PBXShellScriptBuildPhase section */
-		F8D9498D5C3DAC3AD7136D01 /* Embed reviewed computer driver */ = {
-			isa = PBXShellScriptBuildPhase;
-			buildActionMask = 2147483647;
-			files = (
-			);
-			inputFileListPaths = (
-			);
-			inputPaths = (
-				"$(SRCROOT)/scripts/embed-cua-driver.sh",
-				"$(SRCROOT)/Vendor/CUADriver/cua-driver",
-				"$(SRCROOT)/Vendor/CUADriver/LICENSE.md",
-				"$(SRCROOT)/Vendor/CUADriver/THIRD_PARTY_NOTICES.md",
-				"$(SRCROOT)/Vendor/CUADriver/source-lock.sha256",
-				"$(SRCROOT)/Config/Build.xcconfig",
-				"$(TARGET_BUILD_DIR)/$(EXECUTABLE_PATH)",
-			);
-			name = "Embed reviewed computer driver";
-			outputFileListPaths = (
-			);
-			outputPaths = (
-				"$(TARGET_BUILD_DIR)/$(CONTENTS_FOLDER_PATH)/Helpers/cua-driver",
-				"$(TARGET_BUILD_DIR)/$(UNLOCALIZED_RESOURCES_FOLDER_PATH)/ComputerDriver/LICENSE.md",
-				"$(TARGET_BUILD_DIR)/$(UNLOCALIZED_RESOURCES_FOLDER_PATH)/ComputerDriver/THIRD_PARTY_NOTICES.md",
-				"$(TARGET_BUILD_DIR)/$(UNLOCALIZED_RESOURCES_FOLDER_PATH)/ComputerDriver/source-lock.sha256",
-				"$(TARGET_BUILD_DIR)/$(UNLOCALIZED_RESOURCES_FOLDER_PATH)/ComputerDriver/manifest.json",
-			);
-			runOnlyForDeploymentPostprocessing = 0;
-			shellPath = /bin/sh;
-			shellScript = "\"$SRCROOT/scripts/embed-cua-driver.sh\"";
-		};
-/* End PBXShellScriptBuildPhase section */
 
 /* Begin PBXSourcesBuildPhase section */
 		17AB3047E9C401BDDBAC69AB /* Sources */ = {

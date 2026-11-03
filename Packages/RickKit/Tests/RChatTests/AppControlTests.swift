@@ -119,75 +119,6 @@ private func result(_ data: [String: JSONValue], error: Bool = false, text: Stri
     #expect(prompts.app.count == 3 && prompts.action.count == 1)
 }
 
-// MARK: Connections
-
-private actor FakeConnection: CUAConnection {
-    private(set) var calls: [String] = []
-    private(set) var closed = false
-    private let fail: Bool
-    private let delay: Duration
-    init(fail: Bool = false, delay: Duration = .zero) { self.fail = fail; self.delay = delay }
-    func callTool(name: String, arguments: JSONValue) async throws -> JSONValue {
-        calls.append(name)
-        try await Task.sleep(for: delay)
-        if fail { throw SoftFailure("timed out") }
-        return .object(["name": .string(name)])
-    }
-    func close() async { closed = true }
-}
-
-private actor Activity {
-    var active = 0, peak = 0
-    func enter() { active += 1; peak = max(peak, active) }
-    func leave() { active -= 1 }
-}
-
-private struct TimedConnection: CUAConnection {
-    let activity: Activity
-    func callTool(name: String, arguments: JSONValue) async throws -> JSONValue {
-        await activity.enter()
-        try await Task.sleep(for: .milliseconds(60))
-        await activity.leave()
-        return .null
-    }
-    func close() async {}
-}
-
-@Test func callsOnDifferentSessionsOverlapAndCallsOnOneSessionWait() async throws {
-    let activity = Activity()
-    let table = ConnectionTable { TimedConnection(activity: activity) }
-    async let a = table.call("rick-a-1", "click", .object([:]))
-    async let b = table.call("rick-b-2", "click", .object([:]))
-    _ = try await (a, b)
-    #expect(await activity.peak == 2)
-    let again = Activity()
-    let one = ConnectionTable { TimedConnection(activity: again) }
-    async let c = one.call("rick-a-1", "click", .object([:]))
-    async let d = one.call("rick-a-1", "type_text", .object([:]))
-    _ = try await (c, d)
-    #expect(await again.peak == 1)
-}
-
-@Test func aFailedCallDropsOnlyItsOwnConnection() async throws {
-    let broken = FakeConnection(fail: true), healthy = FakeConnection()
-    let table = ConnectionTable { [broken, healthy] in ConnectionKeys.next(broken, healthy) }
-    ConnectionKeys.reset()
-    _ = try await table.call("healthy", "list_windows", .object([:]))
-    do { _ = try await table.call("broken", "click", .object([:])); Issue.record("The failure must reach the caller") } catch { #expect(error.localizedDescription.contains("timed out")) }
-    let brokenClosed = await broken.closed, healthyClosed = await healthy.closed
-    #expect(brokenClosed && !healthyClosed)
-    _ = try await table.call("healthy", "list_windows", .object([:]))
-    let reused = await healthy.calls
-    #expect(reused == ["list_windows", "list_windows"], "the surviving connection is reused")
-}
-
-/// Hands out the broken fake for the second connection made and the healthy one otherwise.
-private enum ConnectionKeys {
-    nonisolated(unsafe) static var made = 0
-    static func reset() { made = 0 }
-    static func next(_ broken: FakeConnection, _ healthy: FakeConnection) -> any CUAConnection { made += 1; return made == 2 ? broken : healthy }
-}
-
 // MARK: One driver, several apps
 
 private actor World: CUACalling {
@@ -735,24 +666,4 @@ private struct Dying: CUACalling {
     try await waiter.value
     #expect(consent.isAllowed("com.t.alpha"))
     #expect(asked.next() == 3, "the waiter asked again instead of inheriting the cancelled answer")
-}
-
-@Test func orphanedDriverFoldersAreSweptOnlyWhenTheirOwnerIsGone() throws {
-    let root = FileManager.default.temporaryDirectory.appendingPathComponent("sweep-" + UUID().uuidString, isDirectory: true)
-    defer { try? FileManager.default.removeItem(at: root) }
-    func folder(_ name: String, pid: String? = nil) throws {
-        let url = root.appendingPathComponent(name, isDirectory: true)
-        try FileManager.default.createDirectory(at: url, withIntermediateDirectories: true)
-        if let pid { try pid.write(to: url.appendingPathComponent("driver.pid"), atomically: true, encoding: .utf8) }
-    }
-    let id = { UUID().uuidString }
-    let dead = "rick-cua-100-" + id(), alive = "rick-cua-200-" + id(), reused = "rick-cua-300-" + id()
-    let copy = "rick-cua-bin-100-" + id(), older = "rick-cua-" + id(), legacy = "rk-abcd1234"
-    try folder(dead, pid: "4242\n"); try folder(alive, pid: "4343"); try folder(reused, pid: "5555"); try folder(copy); try folder(older); try folder(legacy, pid: "6666")
-    var ended: [Int32] = []
-    EmbeddedCUADriver.sweepOrphans(in: root, ownerAlive: { $0 == 200 }, isDriver: { $0 == 4242 }, terminate: { ended.append($0) })
-    #expect(ended == [4242], "only a pid that still runs a driver is ended")
-    let left = Set(try FileManager.default.contentsOfDirectory(atPath: root.path))
-    #expect(left == [alive, copy, older, legacy])
-    #expect(EmbeddedCUADriver.owner(ofFolder: dead) == 100 && EmbeddedCUADriver.owner(ofFolder: copy) == nil && EmbeddedCUADriver.owner(ofFolder: older) == nil)
 }

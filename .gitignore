@@ -7,5 +7,4 @@ xcuserdata/
 *.xcuserstate
 
 dist/
-Vendor/CUADriver/
 Config/Signing.local.xcconfig

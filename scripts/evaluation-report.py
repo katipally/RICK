@@ -37,7 +37,6 @@ sources = sorted(p for folder in ["App", "AppTests", "Packages/RickKit/Sources",
 sources += [root / "Packages/RickKit/Package.swift", root / "project.yml",
             root / "Packages/RickKit/Package.resolved",
             root / "Rick.xcodeproj/project.xcworkspace/xcshareddata/swiftpm/Package.resolved"]
-sources += [p for p in [root / "Vendor/CUADriver/source-lock.sha256", root / "Vendor/CUADriver/cua-driver"] if p.is_file()]
 digest = hashlib.sha256()
 for source in sources:
     digest.update(str(source.relative_to(root)).encode() + b"\0" + source.read_bytes() + b"\0")
@@ -52,7 +51,7 @@ report = {
     "live_foreground_fixture": "requested; inspect test log for permission failures" if mode == "--desktop" else "not_run",
     "real_local_inference": "requested; inspect test log for availability" if mode == "--local-model" else "not_run",
     "limitations": ["Regression counts are not a real-world task-completion rate.",
-                    "The desktop mode exercises disposable foreground fixtures, not CUA background certification.",
+                    "The desktop mode exercises disposable foreground fixtures, not background certification.",
                     "Skipped opt-in tests are not evidence that their capabilities work."],
 }
 target = root / "build/evaluation/report.json"
