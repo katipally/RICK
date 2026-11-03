@@ -9,7 +9,12 @@ import Testing
     var stops = 0
     var holdOpen = false
     var canSpeak = true
+    let level: Float = 0
     private var open: CheckedContinuation<Bool, Never>?
+    private var queued = 0
+    private var waiting: CheckedContinuation<Bool, Never>?
+
+    var isSpeaking: Bool { queued > 0 }
 
     func speak(_ text: String) async -> Bool {
         said.append(text)
@@ -18,8 +23,22 @@ import Testing
         guard holdOpen else { return true }
         return await withCheckedContinuation { open = $0 }
     }
-    func stop() { stops += 1; open?.resume(returning: false); open = nil }
-    func finish() { open?.resume(returning: true); open = nil }
+    func enqueue(_ text: String) { said.append(text); queued += 1 }
+    func drained() async -> Bool {
+        guard queued > 0 else { return true }
+        guard holdOpen else { queued = 0; return canSpeak }
+        return await withCheckedContinuation { waiting = $0 }
+    }
+    func stop() {
+        stops += 1; queued = 0
+        open?.resume(returning: false); open = nil
+        waiting?.resume(returning: false); waiting = nil
+    }
+    func finish() {
+        queued = 0
+        open?.resume(returning: true); open = nil
+        waiting?.resume(returning: true); waiting = nil
+    }
 }
 
 private struct Desk {
@@ -374,16 +393,16 @@ struct StreamedReplyTests {
 
     private func spoken(_ speech: FakeSpeech) -> String { speech.said.joined(separator: " ") }
 
-    @Test func sentencesArePlayedInOrderAsTheyCompleteAndABurstIsJoinedIntoOneCall() async throws {
+    @Test func sentencesAreQueuedInOrderAsTheyComplete() async throws {
         let speech = FakeSpeech()
         let replies = SpokenReplies(speech: speech, enabled: { true })
         replies.sentByVoice(during: 1)
         replies.feed(run: 1, event: snapshot("First. Second. Thi"))
-        await until { speech.said.count == 1 }
+        await until { speech.said.count == 2 }
         replies.feed(run: 1, event: snapshot("First. Second. Third. Fourth. Fi"))
         replies.feed(run: 1, event: snapshot("First. Second. Third. Fourth. Fifth. "))
-        await until { speech.said.count == 2 }
-        #expect(speech.said == ["First. Second.", "Third. Fourth. Fifth."])
+        await until { speech.said.count == 5 }
+        #expect(speech.said == ["First.", "Second.", "Third.", "Fourth.", "Fifth."])
     }
 
     @Test func aSteeredRunSpeaksItsFinalSentenceEvenWithoutATerminator() async throws {
@@ -395,7 +414,7 @@ struct StreamedReplyTests {
         replies.feed(run: 1, event: .toolStarted(name: "files", id: "1", argument: "read x"))
         replies.feed(run: 1, event: snapshot("Checking now. Two files differ. Beta is clean"))
         replies.settled(run: 1, reply: "Beta is clean")
-        await until { speech.said.count == 2 }
+        await until { speech.said.count == 3 }
         #expect(speech.said.last == "Beta is clean")
     }
 
@@ -418,11 +437,11 @@ struct StreamedReplyTests {
         replies.feed(run: 1, event: snapshot("One. Two. Three. "))
         await until { !speech.said.isEmpty }
         replies.settled(run: 1, reply: "One. Two. Three. Four.")
-        await until { speech.said.count == 2 }
-        #expect(speech.said == ["One. Two. Three.", "Four."])
+        await until { speech.said.count == 4 }
+        #expect(speech.said == ["One.", "Two.", "Three.", "Four."])
         replies.settled(run: 1, reply: "One. Two. Three. Four.")
         try await Task.sleep(for: .milliseconds(30))
-        #expect(speech.said.count == 2)
+        #expect(speech.said.count == 4)
     }
 
     @Test func aRunNoSpokenMessageStartedStaysSilentWhileStreamingAndAtTheEnd() async throws {
@@ -442,7 +461,7 @@ struct StreamedReplyTests {
         replies.feed(run: 1, event: .toolStarted(name: "web", id: "1", argument: "search x"))
         replies.feed(run: 1, event: snapshot("Let me check. Found it. It is ready. "))
         await until { !speech.said.isEmpty }
-        #expect(speech.said == ["Found it. It is ready."])
+        #expect(speech.said == ["Found it.", "It is ready."])
     }
 
     @Test func aLoneFirstSentenceIsSpokenOnceTheHoldPassesWithNoTool() async throws {
@@ -464,15 +483,14 @@ struct StreamedReplyTests {
         let replies = SpokenReplies(speech: speech, enabled: { true })
         replies.sentByVoice(during: 1)
         replies.feed(run: 1, event: snapshot("One. Two. "))
-        await until { speech.said.count == 1 }
-        replies.feed(run: 1, event: snapshot("One. Two. Three. Four. "))
+        await until { speech.said.count == 2 }
         #expect(replies.isSpeaking)
         replies.cutOff()
         #expect(speech.stops == 1 && !replies.isSpeaking)
         replies.feed(run: 1, event: snapshot("One. Two. Three. Four. Five. Six. "))
         replies.settled(run: 1, reply: "One. Two. Three. Four. Five. Six.")
         try await Task.sleep(for: .milliseconds(30))
-        #expect(speech.said == ["One. Two."], "the queued and later sentences never play")
+        #expect(speech.said == ["One.", "Two."], "later sentences are never queued")
     }
 
     @Test func joiningARunPartWayReadsOnlyWhatComesAfter() async throws {
@@ -482,7 +500,7 @@ struct StreamedReplyTests {
         replies.sentByVoice(during: 3)
         replies.feed(run: 3, event: snapshot("Old text. More of it. New one. Newer. "))
         await until { !speech.said.isEmpty }
-        #expect(speech.said == ["New one. Newer."])
+        #expect(speech.said == ["New one.", "Newer."])
     }
 
     @Test func itReportsSpeakingAndIdleAndAnnouncementsQueueBehindReplies() async throws {
@@ -493,12 +511,10 @@ struct StreamedReplyTests {
         replies.onIdle = { idles += 1 }
         replies.sentByVoice(during: 1)
         replies.feed(run: 1, event: snapshot("One. Two. "))
-        await until { speech.said.count == 1 }
-        replies.announce("Your task finished.")
-        #expect(replies.isSpeaking && idles == 0 && speech.said.count == 1, "an announcement waits for the reply")
-        speech.finish()
         await until { speech.said.count == 2 }
-        #expect(speech.said.last == "Your task finished.")
+        replies.announce("Your task finished.")
+        #expect(replies.isSpeaking && idles == 0)
+        #expect(speech.said == ["One.", "Two.", "Your task finished."], "an announcement queues behind the reply")
         speech.finish()
         await until { idles == 1 }
         #expect(!replies.isSpeaking && replies.replied)
@@ -536,6 +552,6 @@ struct StreamedReplyTests {
         await until { !speech.said.isEmpty }
         clock.offset = .seconds(90)
         try await Task.sleep(for: .milliseconds(30))
-        #expect(speech.said == ["An answer. Another."])
+        #expect(speech.said == ["An answer.", "Another."])
     }
 }

@@ -5,7 +5,11 @@ import XCTest
 @MainActor private final class FakeSpeech: SpeechOutput {
     var said: [String] = []
     var stops = 0
+    var isSpeaking = false
+    let level: Float = 0
     func speak(_ text: String) async -> Bool { said.append(text); return true }
+    func enqueue(_ text: String) { said.append(text) }
+    func drained() async -> Bool { true }
     func stop() { stops += 1 }
 }
 

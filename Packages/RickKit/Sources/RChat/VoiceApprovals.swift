@@ -3,11 +3,20 @@ import Observation
 import RCore
 
 /// Speaks text. A new `speak` replaces whatever is being said, so a reply never talks over a read-back.
+/// `enqueue` is the other way in: it adds a line behind the ones already queued, and the output makes it while the line before is still playing, so a streamed reply has no gaps.
+/// Implementations are observable, so `isSpeaking` and `level` can drive a view.
 @MainActor
 public protocol SpeechOutput: AnyObject {
     /// True when the text was said to its end. False when it was cut off or this Mac could not speak it.
     func speak(_ text: String) async -> Bool
+    func enqueue(_ text: String)
+    /// Returns once everything queued was said to its end, or at once when nothing is queued. False when it was cut off or this Mac could not speak it.
+    func drained() async -> Bool
     func stop()
+    /// True from the moment a line is queued until the last one was said or cut off.
+    var isSpeaking: Bool { get }
+    /// How loud Rick is right now, smoothed, from 0 to 1.
+    var level: Float { get }
 }
 
 /// Reads each approval back and takes a spoken answer through the same approver as the notch and the command line.
@@ -129,7 +138,7 @@ public final class VoiceApprovals {
 }
 
 /// Speaks a reply as it is written, when the message that caused it was spoken. A new message, the hold key, or turning voice off cuts it off.
-/// Sentences go through one serial consumer, because a new `speak` replaces whatever is playing.
+/// Each piece goes straight to the speech output's queue, which makes the next while the last plays; one consumer waits for that queue to run dry.
 @MainActor
 public final class SpokenReplies {
     private let speech: any SpeechOutput
@@ -143,7 +152,6 @@ public final class SpokenReplies {
     private var started = ContinuousClock.Instant.now
     private var tool = ""
     private var latest: (run: Int, text: String)?
-    private var pending: [String] = []
     private var consumer: Task<Void, Never>?
     private var ticker: Task<Void, Never>?
 
@@ -217,7 +225,6 @@ public final class SpokenReplies {
     public func cutOff() {
         voiceRun = nil
         ticker?.cancel()
-        pending = []
         consumeFollowUp()
         guard let consumer else { return }
         consumer.cancel()
@@ -236,20 +243,16 @@ public final class SpokenReplies {
         guard !lines.isEmpty, enabled() else { return }
         replied = replied || reply
         asked = asked || asking
-        pending += lines
+        for line in lines { speech.enqueue(line) }
         if consumer == nil { consumer = Task { [weak self] in await self?.drain() } }
     }
 
-    /// Everything queued while one line plays is said as one, so a burst of sentences is not chopped up.
+    /// Waits until the output has said everything queued. A line queued while it was finishing keeps the wait going.
     private func drain() async {
-        while !pending.isEmpty {
-            let text = pending.joined(separator: " ")
-            pending = []
-            let said = await speech.speak(text)
-            guard !Task.isCancelled else { return }
-            guard said else { pending = []; consumer = nil; return }
-        }
+        var said = true
+        repeat { said = await speech.drained() } while said && speech.isSpeaking && !Task.isCancelled
+        guard !Task.isCancelled else { return }
         consumer = nil
-        onIdle?()
+        if said { onIdle?() }
     }
 }

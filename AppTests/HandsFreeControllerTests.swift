@@ -9,15 +9,25 @@ final class RecordingSpeech: SpeechOutput {
     var said: [String] = []
     var stops = 0
     var holdOpen = false
+    let level: Float = 0
     private var open: CheckedContinuation<Bool, Never>?
+    private var queued = 0
+
+    var isSpeaking: Bool { queued > 0 }
 
     func speak(_ text: String) async -> Bool {
         said.append(text)
         guard holdOpen else { return true }
         return await withCheckedContinuation { open = $0 }
     }
-    func stop() { stops += 1; open?.resume(returning: false); open = nil }
-    func finish() { open?.resume(returning: true); open = nil }
+    func enqueue(_ text: String) { said.append(text); queued += 1 }
+    func drained() async -> Bool {
+        guard queued > 0 else { return true }
+        guard holdOpen else { queued = 0; return true }
+        return await withCheckedContinuation { open = $0 }
+    }
+    func stop() { stops += 1; queued = 0; open?.resume(returning: false); open = nil }
+    func finish() { queued = 0; open?.resume(returning: true); open = nil }
 }
 
 @MainActor
