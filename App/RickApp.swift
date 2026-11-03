@@ -38,6 +38,8 @@ final class AppDelegate: NSObject, NSApplicationDelegate, ObservableObject {
     private var engine: AppEngine?
     /// True once the engine, Keychain, probes, voice and file index have been started. XCTest hosts this app and must never start them.
     private(set) static var startedServices = false
+    /// The mark's share of the menu bar's height: the dots span most of their square, so it matches the system icons beside it.
+    private static let menuBarMarkShare: CGFloat = 0.8
 
     func applicationDidFinishLaunching(_ notification: Notification) {
         guard !TestRun.isActive else { return }
@@ -45,7 +47,8 @@ final class AppDelegate: NSObject, NSApplicationDelegate, ObservableObject {
         ScreenContextMonitor.shared.start()
         NSApp.setActivationPolicy(.accessory)
         let status = NSStatusBar.system.statusItem(withLength: NSStatusItem.variableLength)
-        status.button?.title = "Rick"
+        status.button?.image = .rickMark(side: NSStatusBar.system.thickness * Self.menuBarMarkShare)
+        status.button?.setAccessibilityLabel("Rick")
         let menu = NSMenu()
         menu.addItem(withTitle: "Open Rick", action: #selector(openRick), keyEquivalent: "")
         menu.addItem(withTitle: "Settings…", action: #selector(openSettings), keyEquivalent: ",")
