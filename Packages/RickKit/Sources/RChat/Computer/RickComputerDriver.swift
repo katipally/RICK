@@ -32,10 +32,10 @@ actor RickComputerDriver: CUACalling {
         "get_browser_state", "browser_prepare", "browser_click", "browser_navigate"]
 
     let ax: any ComputerAX
-    let input: any RickComputerInput
-    let dom: any RickWindowDOM
+    nonisolated let input: any RickComputerInput
+    nonisolated let dom: any RickWindowDOM
     let host: ComputerHost
-    let keyFocus: any KeyFocusGuarding
+    nonisolated let keyFocus: any KeyFocusGuarding
     var store = ComputerSessionStore()
     private var closed = false
 
