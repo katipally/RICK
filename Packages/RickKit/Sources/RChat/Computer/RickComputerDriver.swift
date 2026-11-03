@@ -9,6 +9,15 @@ struct ComputerRefusal: Error, Sendable {
     init(reply: JSONValue) { self.reply = reply }
 }
 
+/// The parts of the machine a read goes through, so a test can stand in for WindowServer and ScreenCaptureKit.
+struct ComputerHost: Sendable {
+    var windows: @Sendable () -> [WindowRecord] = { WindowCatalog.all() }
+    /// A screenshot of a window, given its id and the longest side wanted (nil for the default, 0 for native).
+    var capture: @Sendable (Int, Int?) async throws -> WindowShot = { try await WindowCapture.capture(windowID: $0, maxEdge: $1) }
+
+    static let live = ComputerHost()
+}
+
 /// Computer use inside Rick's own process, speaking the call names and reply shapes of the helper it replaces.
 /// Reads and accessibility actions live here; synthetic input and browser access go through `input` and `dom`.
 ///
@@ -22,11 +31,13 @@ actor RickComputerDriver: CUACalling {
     let ax: any ComputerAX
     let input: any RickComputerInput
     let dom: any RickWindowDOM
+    let host: ComputerHost
     var store = ComputerSessionStore()
     private var closed = false
 
-    init(ax: any ComputerAX = SystemComputerAX(), input: any RickComputerInput = UnavailableComputerInput(), dom: any RickWindowDOM = UnavailableWindowDOM()) {
-        self.ax = ax; self.input = input; self.dom = dom
+    init(ax: any ComputerAX = SystemComputerAX(), input: any RickComputerInput = UnavailableComputerInput(), dom: any RickWindowDOM = UnavailableWindowDOM(),
+         host: ComputerHost = .live) {
+        self.ax = ax; self.input = input; self.dom = dom; self.host = host
     }
 
     func call(_ name: String, _ arguments: [String: JSONValue]) async throws -> JSONValue {
@@ -47,6 +58,8 @@ actor RickComputerDriver: CUACalling {
         case "end_session":
             store.end(args.session)
             return ComputerReply.success("Session \(args.session) ended.", ["session": .string(args.session), "active": .bool(false)])
+        case "list_windows": return try await listWindows(args)
+        case "get_window_state": return try await windowState(args)
         case "press_key": return try await input.pressKey(try request(name, args))
         case "hotkey": return try await input.hotkey(try request(name, args))
         case "scroll": return try await input.scroll(try request(name, args))

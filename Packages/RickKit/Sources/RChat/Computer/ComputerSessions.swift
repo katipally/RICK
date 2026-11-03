@@ -15,10 +15,15 @@ enum ElementToken {
 
     static func parse(_ token: String) -> (snapshot: UInt32, row: Int)? {
         let parts = token.split(separator: ":", omittingEmptySubsequences: false)
-        guard parts.count == 2, parts[0].count == 9, parts[0].first == "s", parts[0].dropFirst().allSatisfy(\.isHexDigit),
-              !parts[1].isEmpty, parts[1].allSatisfy({ $0.isASCII && $0.isNumber }),
-              let snapshot = UInt32(parts[0].dropFirst(), radix: 16), let row = Int(parts[1]) else { return nil }
+        guard parts.count == 2, let snapshot = snapshot(fromLabel: String(parts[0])),
+              !parts[1].isEmpty, parts[1].allSatisfy({ $0.isASCII && $0.isNumber }), let row = Int(parts[1]) else { return nil }
         return (snapshot, row)
+    }
+
+    /// The snapshot id in `s0000002a`.
+    static func snapshot(fromLabel label: String) -> UInt32? {
+        guard label.count == 9, label.first == "s", label.dropFirst().allSatisfy(\.isHexDigit) else { return nil }
+        return UInt32(label.dropFirst(), radix: 16)
     }
 }
 
