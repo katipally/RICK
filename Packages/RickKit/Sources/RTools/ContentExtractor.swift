@@ -63,7 +63,7 @@ public enum ContentExtractor {
     private static let credentialSuffixes = [".pem", ".key", ".p12", ".pfx", ".kdbx", ".secret", ".mobileprovision", ".ovpn"]
 
     /// What a file shows beyond `SecretGuard`'s key shapes: a bare Slack or GitHub token prefix, or a service account's `private_key` field. Compiled once.
-    private static let secretShapes = try! NSRegularExpression(pattern: #"\bxox[baprs]-|github_pat_|"private_key"\s*:"#)
+    private static let secretShapes = NSRegularExpression.constant(#"\bxox[baprs]-|github_pat_|"private_key"\s*:"#)
 
     /// Credentials, lockfiles and minified bundles, by name alone; O(1).
     public static func skipReason(forName name: String) -> String? {
@@ -80,7 +80,7 @@ public enum ContentExtractor {
     public static func containsSecret(_ text: String) -> Bool {
         if text.contains("PRIVATE KEY-----") { return true }
         let head = String(decoding: text.utf8.prefix(8192), as: UTF8.self)
-        return SecretGuard.containsKeyShape(head) || secretShapes.firstMatch(in: head, range: NSRange(head.startIndex..., in: head)) != nil
+        return SecretGuard.containsKeyShape(head) || secretShapes.hasMatch(in: head)
     }
 
     /// The bundled `rick`, or nil outside the app (a test run, a command line build).
@@ -198,11 +198,12 @@ public enum ContentExtractor {
             .replacingOccurrences(of: #"\s*\n\s*"#, with: "\n", options: .regularExpression).trimmingCharacters(in: .whitespacesAndNewlines)
     }
 
+    private static let numericEntity = NSRegularExpression.constant("&#(x[0-9a-fA-F]+|[0-9]+);")
+
     private static func decodeNumericEntities(_ text: String) -> String {
         guard text.contains("&#") else { return text }
-        let pattern = try! NSRegularExpression(pattern: "&#(x[0-9a-fA-F]+|[0-9]+);")
         var result = "", last = text.startIndex
-        for match in pattern.matches(in: text, range: NSRange(text.startIndex..., in: text)) {
+        for match in numericEntity.matches(in: text, range: NSRange(text.startIndex..., in: text)) {
             guard let range = Range(match.range, in: text), let codeRange = Range(match.range(at: 1), in: text) else { continue }
             let code = text[codeRange]
             let value = code.hasPrefix("x") ? UInt32(code.dropFirst(), radix: 16) : UInt32(code)

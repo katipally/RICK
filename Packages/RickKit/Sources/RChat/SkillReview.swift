@@ -91,7 +91,7 @@ extension SkillLibrary {
     static let maxLearned = 30
     static let maxLearnedCharacters = 2_500
     private static let learnedMarker = "LEARNED"
-    private static let privateData = try! NSRegularExpression(pattern: #"[\w.+-]+@[\w-]+\.[\w.-]+|\+?\d[\d ()-]{8,}\d|/Users/[^\s/]+|~/[^\s]+"#)
+    private static let privateData = NSRegularExpression.constant(#"[\w.+-]+@[\w-]+\.[\w.-]+|\+?\d[\d ()-]{8,}\d|/Users/[^\s/]+|~/[^\s]+"#)
 
     /// Saves a skill the model wrote about a finished task. It must be new, short, and free of secrets and personal data (the memory
     /// store's guard, plus emails, phone numbers and paths under a home folder). Learned skills are capped; undo is `remove(name:)`.
@@ -100,7 +100,7 @@ extension SkillLibrary {
         let skill = try RickSkill.parse(source)
         guard source.count <= Self.maxLearnedCharacters else { throw ChatError.invalidRequest("A learned skill is limited to \(Self.maxLearnedCharacters) characters.") }
         guard !SecretGuard.looksSecret(source),
-              Self.privateData.firstMatch(in: source, range: NSRange(source.startIndex..., in: source)) == nil else {
+              !Self.privateData.hasMatch(in: source) else {
             throw ChatError.invalidRequest("The skill held something private, so it was not saved.")
         }
         guard try !list().contains(where: { $0.name == skill.name }) else { throw ChatError.invalidRequest("A skill named \(skill.name) already exists.") }

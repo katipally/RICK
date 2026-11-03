@@ -15,14 +15,14 @@ public enum SecretGuard {
         #"\b(?:AKIA[0-9A-Z]{16}|AIza[0-9A-Za-z_\-]{30,})"#,
         #"-----BEGIN [A-Z ]*PRIVATE KEY-----"#,
         #"\beyJ[A-Za-z0-9_\-]{8,}\.[A-Za-z0-9_\-]{8,}\.[A-Za-z0-9_\-]{8,}"#
-    ].map { try! NSRegularExpression(pattern: $0) }
+    ].map { NSRegularExpression.constant($0) }
 
     /// Shapes that are secret only by what surrounds them: an auth header, a password in a web address, a credential said as `name: value`.
     private static let contextShapes = [
         #"(?i)\b(?:bearer|basic)\s+[A-Za-z0-9._~+/\-]{16,}"#,
         #"://[^/\s:@]+:[^/\s@]+@"#,
         #"(?i)\b(?:\#(credentialCue))\b\s*(?:is|are|was|=|:|->)\s*\S+"#
-    ].map { try! NSRegularExpression(pattern: $0) }
+    ].map { NSRegularExpression.constant($0) }
 
     /// A word of at least this many letters and digits, mixed, is taken for a key.
     static let opaqueTokenLength = 24
@@ -38,8 +38,7 @@ public enum SecretGuard {
     public static func containsKeyShape(_ text: String) -> Bool { matches(keyShapes, text) }
 
     private static func matches(_ shapes: [NSRegularExpression], _ text: String) -> Bool {
-        let whole = NSRange(text.startIndex..., in: text)
-        return shapes.contains { $0.firstMatch(in: text, range: whole) != nil }
+        shapes.contains { $0.hasMatch(in: text) }
     }
 
     /// A long unbroken run of letters and digits, which in prose is almost always a key.

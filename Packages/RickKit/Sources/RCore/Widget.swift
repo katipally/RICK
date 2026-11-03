@@ -195,8 +195,7 @@ public struct WidgetTree: Codable, Sendable, Equatable {
         }
     }
 
-    private static let name = try! NSRegularExpression(pattern: #"^[A-Za-z0-9_.\-]{1,40}$"#)
-    static func valid(_ name: String) -> Bool { Self.name.firstMatch(in: name, range: NSRange(name.startIndex..., in: name)) != nil }
+    static func valid(_ name: String) -> Bool { name.wholeMatch(of: /[A-Za-z0-9_.\-]{1,40}/) != nil }
 
     /// Walks the tree once, O(n) in its parts. Everything it refuses names what is wrong and the limit, so the model can correct it.
     private static func check(_ root: WidgetNode) throws {

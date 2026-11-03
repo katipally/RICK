@@ -1,4 +1,5 @@
 import Foundation
+import RHome
 
 /// Commands no approval can unlock. They are checked before any policy or prompt.
 enum Hardline {
@@ -13,12 +14,11 @@ enum Hardline {
         ("changing system integrity protection", #"\bcsrutil\b"#),
         ("reading keychain secrets", #"\bsecurity\s+(?:dump-keychain|find-(?:generic|internet)-password\b[^\n]*\s-[a-z]*[wg])"#),
         ("recursively opening up permissions on the root", #"\bch(?:mod|own)\s+-R\s+[^\n]*\s/(?:\s|$)"#)
-    ].map { ($0.0, try! NSRegularExpression(pattern: $0.1, options: [.caseInsensitive])) }
+    ].map { ($0.0, NSRegularExpression.constant($0.1, options: [.caseInsensitive])) }
 
     /// Why this request is out of bounds, or nil. Only tools that run arbitrary commands are scanned.
     static func violation(tool: String, text: String) -> String? {
         guard tools.contains(tool) else { return nil }
-        let whole = NSRange(text.startIndex..., in: text)
-        return patterns.first { $0.regex.firstMatch(in: text, range: whole) != nil }?.reason
+        return patterns.first { $0.regex.hasMatch(in: text) }?.reason
     }
 }

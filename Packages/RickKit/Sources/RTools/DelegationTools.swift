@@ -139,14 +139,14 @@ public struct AskUserTool: Tool {
     }
 
     /// Matched on text with case, accents, width, zero-width characters, hyphens and underscores flattened, so spacing tricks do not slip past.
-    private static let personOnly = try! NSRegularExpression(pattern: #"\b(?:\#(SecretGuard.credentialNouns)|passwd|pass ?(?:word|code|phrase)|seed phrase|recovery (?:code|phrase)s?|credit card|debit card|card number|cvc|iban|sort code|routing number|account number|social security|2fa|otp|payment|(?:one time|verification|security|login|sign in|authentication) codes?|(?:access|auth) key)\b"#)
+    private static let personOnly = NSRegularExpression.constant(#"\b(?:\#(SecretGuard.credentialNouns)|passwd|pass ?(?:word|code|phrase)|seed phrase|recovery (?:code|phrase)s?|credit card|debit card|card number|cvc|iban|sort code|routing number|account number|social security|2fa|otp|payment|(?:one time|verification|security|login|sign in|authentication) codes?|(?:access|auth) key)\b"#)
     private static let invisible = CharacterSet(charactersIn: "\u{200B}\u{200C}\u{200D}\u{2060}\u{FEFF}\u{00AD}")
 
     private static func asksForSecret(_ text: String) -> Bool {
         let flat = String(String.UnicodeScalarView(text.unicodeScalars.filter { !invisible.contains($0) }))
             .folding(options: [.caseInsensitive, .diacriticInsensitive, .widthInsensitive], locale: nil)
             .replacingOccurrences(of: "-", with: " ").replacingOccurrences(of: "_", with: " ")
-        return personOnly.firstMatch(in: flat, range: NSRange(flat.startIndex..., in: flat)) != nil
+        return personOnly.hasMatch(in: flat)
     }
 
     public func call(arguments a: AskUserArguments) async throws -> String {

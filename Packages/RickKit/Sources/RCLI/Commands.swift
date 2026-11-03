@@ -8,7 +8,7 @@ import RTools
 
 struct Commands {
     let env: CLIEnvironment
-    private var args = try! Args([])
+    private var args = Args()
 
     init(env: CLIEnvironment) { self.env = env }
 

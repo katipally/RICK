@@ -40,14 +40,14 @@ public enum SpokenText {
         public var complete: Bool
     }
 
-    private static let url = try! NSRegularExpression(pattern: #"https?://[^\s'"<>)\]]+"#)
-    private static let path = try! NSRegularExpression(pattern: #"(?<![\w.])(?:~|\.{1,2})?(?:/[^/\s'"`,;)\]]+)+/?"#)
-    private static let relativePath = try! NSRegularExpression(pattern: #"(?<![\w.~/])(?:[\w.-]+/)+[\w.-]*\w\.[A-Za-z]\w{0,7}\b"#)
-    private static let link = try! NSRegularExpression(pattern: #"\[([^\]]*)\]\([^)]*\)"#)
-    private static let fence = try! NSRegularExpression(pattern: #"```.*?(?:```|\z)"#, options: [.dotMatchesLineSeparators])
-    private static let inlineCode = try! NSRegularExpression(pattern: #"`[^`\n]*`"#)
-    private static let secretCue = try! NSRegularExpression(pattern: #"(?i)\b(?:\#(SecretGuard.credentialCue))\b[*_`]*\s*(?:(?:is|are|was)\s*)?[*_`]*:[*_`\s]*$"#)
-    private static let marks = try! NSRegularExpression(pattern: #"(?m)^\s*(?:[-*+>]|#{1,6}|\d+\.)\s+|[`*_]{1,3}"#)
+    private static let url = NSRegularExpression.constant(#"https?://[^\s'"<>)\]]+"#)
+    private static let path = NSRegularExpression.constant(#"(?<![\w.])(?:~|\.{1,2})?(?:/[^/\s'"`,;)\]]+)+/?"#)
+    private static let relativePath = NSRegularExpression.constant(#"(?<![\w.~/])(?:[\w.-]+/)+[\w.-]*\w\.[A-Za-z]\w{0,7}\b"#)
+    private static let link = NSRegularExpression.constant(#"\[([^\]]*)\]\([^)]*\)"#)
+    private static let fence = NSRegularExpression.constant(#"```.*?(?:```|\z)"#, options: [.dotMatchesLineSeparators])
+    private static let inlineCode = NSRegularExpression.constant(#"`[^`\n]*`"#)
+    private static let secretCue = NSRegularExpression.constant(#"(?i)\b(?:\#(SecretGuard.credentialCue))\b[*_`]*\s*(?:(?:is|are|was)\s*)?[*_`]*:[*_`\s]*$"#)
+    private static let marks = NSRegularExpression.constant(#"(?m)^\s*(?:[-*+>]|#{1,6}|\d+\.)\s+|[`*_]{1,3}"#)
 
     /// Replaces each match with `with(whole match, group 1)`. Back to front, so earlier ranges stay valid. O(n).
     private static func replace(_ expression: NSRegularExpression, in text: String, _ with: (String, String) -> String) -> String {
@@ -114,7 +114,7 @@ public enum SpokenText {
 
     /// True when `line` ends by announcing a secret ("Your password is:"), so the value on the next line must not be said.
     static func endsWithSecretCue(_ line: String) -> Bool {
-        secretCue.firstMatch(in: line, range: NSRange(line.startIndex..., in: line)) != nil
+        secretCue.hasMatch(in: line)
     }
 
     /// One piece of markdown as it is said: links reduced to their label, inline code dropped, markup dropped, secrets and paths removed. Nil when nothing worth saying is left.

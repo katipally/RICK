@@ -14,6 +14,8 @@ struct Args {
 
     struct Invalid: Error { let message: String }
 
+    init() {}
+
     init(_ arguments: [String]) throws {
         var rest = arguments[...]
         while let word = rest.popFirst() {

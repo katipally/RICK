@@ -1,4 +1,5 @@
 import Foundation
+import RHome
 import Darwin
 
 private final class MCPRedirectPolicy: NSObject, URLSessionTaskDelegate, @unchecked Sendable {
@@ -283,7 +284,7 @@ public actor MCPConnection {
         return result
     }
 
-    private static let reference = try! NSRegularExpression(pattern: #"\$\{([A-Za-z_][A-Za-z0-9_]*)\}"#)
+    private static let reference = NSRegularExpression.constant(#"\$\{([A-Za-z_][A-Za-z0-9_]*)\}"#)
 
     static func expand(_ value: String) throws -> String {
         var output = value
