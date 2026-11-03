@@ -93,7 +93,6 @@ final class AppEngine {
         let model = core.modelStatus
         let permissions = ComputerPermissions.current
         let identity = ComputerAppIdentity.current
-        let driverBundled = ComputerDriverDiagnostics.isBundled
         let snapshot = await core.probes.refresh()
         let findings = ProbeSnapshot.findings(snapshot)
         let probes = ProbeFinding.Group.allCases.map { group -> DoctorCheck in
@@ -106,15 +105,13 @@ final class AppEngine {
         let tools = RickTools.make(core.toolSystem, approver: core.approver, trace: ToolTrace())
         let blocked = CapabilityCatalog(tools: tools, skills: core.enabledSkills, servers: states, snapshot: snapshot).entries
             .filter { !$0.status.isReady && [.tool, .skill, .mcp].contains($0.kind) }
-        let driverProbe = driverBundled ? await ComputerDriverDiagnostics.check() : "skipped: the driver is not bundled"
-        let driverReady = driverBundled && !driverProbe.contains("failed") && !driverProbe.contains("disagree")
+        let driverProbe = await ComputerDriverDiagnostics.check()
         return [
             DoctorCheck("model", core.canChat ? .ok : .fail, core.canChat ? core.modelName : model.detail),
             DoctorCheck("accessibility", permissions.accessibility ? .ok : .warn, permissions.accessibility ? "granted to Rick" : "not granted: computer control is off"),
             DoctorCheck("screen", permissions.screenRecording ? .ok : .warn, permissions.screenRecording ? "granted to Rick" : "not granted: screen reading is off"),
             DoctorCheck("signing", identity.adHoc == false ? .ok : .warn, "\(identity.signingSummary) Running copy: \(identity.path)"),
-            DoctorCheck("computer driver", driverBundled ? .ok : .warn, driverBundled ? "bundled" : "not bundled: background computer control is off. Rebuild Rick with prepare-cua-driver.sh"),
-            DoctorCheck("driver probe", driverReady ? .ok : .warn, driverProbe.replacingOccurrences(of: "\n", with: " ")),
+            DoctorCheck("driver probe", driverProbe.contains("failed") ? .warn : .ok, driverProbe.replacingOccurrences(of: "\n", with: " ")),
             DoctorCheck("capabilities", blocked.isEmpty ? .ok : .warn, blocked.isEmpty ? "nothing is known to be blocked" : blocked.map { "\($0.name): \($0.status.reason ?? "unavailable")" }.joined(separator: "; ")),
             DoctorCheck("login", .ok, await LoginItem.perform(.status))
         ] + probes

@@ -19,20 +19,25 @@ public final class ComputerTurn {
     private let skills: [RickSkill]
     private let readOnly: Bool
     private var worker: DesktopWorkerSession?
-    private var cua: EmbeddedCUADriver?
+    private var cua: RickComputerDriver?
+    private var overlay: DesktopOverlay?
     private var appControl: AppControl?
     private var windowDOM: WindowDOMSession?
     private var emergencyStop: ComputerEmergencyStop?
     private var ended = false
     private let ownership = ComputerOwnership()
 
-    private func driverClient() throws -> EmbeddedCUADriver {
+    private func sharedOverlay() -> DesktopOverlay {
+        if let overlay { return overlay }
+        let created = DesktopOverlay(stop: stop)
+        overlay = created
+        return created
+    }
+
+    private func driverClient() throws -> RickComputerDriver {
         guard !ended else { throw CancellationError() }
         if let cua { return cua }
-        guard let package = CUADriverPackage.bundled() else {
-            throw SoftFailure("The reviewed background driver is not bundled. Run prepare-cua-driver.sh and rebuild Rick; no foreground fallback was started.")
-        }
-        let client = EmbeddedCUADriver(package: package)
+        let client = RickComputerDriver.native(cursor: OverlayComputerCursor(sharedOverlay()))
         cua = client
         emergencyStop = ComputerEmergencyStop(stop: stop)
         return client
@@ -41,7 +46,7 @@ public final class ComputerTurn {
     private func control() throws -> AppControl {
         if let appControl { return appControl }
         let created = AppControl(client: try driverClient(), consent: consent, budget: budget, trace: trace, results: ResultBudget(contextTokens: backend.contextSize),
-                                 overlay: DesktopOverlay(stop: stop))
+                                 overlay: sharedOverlay())
         appControl = created
         return created
     }
@@ -74,13 +79,11 @@ public final class ComputerTurn {
                 // shell execution through a workflow. Calls share the worker ceiling.
                 tools.append(WorkerTool(base: SkillReadTool(library: skillLibrary, enabled: Set(skills.map(\.name)), trace: trace), budget: meter))
             }
-            if CUADriverPackage.bundled() != nil {
-                let client = try driverClient()
-                let session = windowDOM ?? WindowDOMSession(client: client, consent: consent, budget: budget, trace: trace)
-                windowDOM = session
-                tools.append(WorkerTool(base: WindowDOMTool(session: session), budget: meter))
-                tools.append(WorkerTool(base: WindowDOMVerificationTool(session: session), budget: meter))
-            }
+            let client = try driverClient()
+            let session = windowDOM ?? WindowDOMSession(client: client, consent: consent, budget: budget, trace: trace)
+            windowDOM = session
+            tools.append(WorkerTool(base: WindowDOMTool(session: session), budget: meter))
+            tools.append(WorkerTool(base: WindowDOMVerificationTool(session: session), budget: meter))
             return FoundationChatModel(backend: await backend(), tools: tools, trace: trace)
         }
         worker = session
@@ -137,6 +140,7 @@ public final class ComputerTurn {
         consent.releaseClaims()
         ended = true; worker?.finish(); access.finish(); screen.finish(); windowDOM?.finish()
         emergencyStop?.finish(); emergencyStop = nil
+        overlay?.hide()
         // The control ends its driver sessions first, then closes the driver.
         if let appControl { appControl.finish() } else if let cua { Task { await cua.close() } }
     }
