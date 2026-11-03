@@ -68,7 +68,7 @@ Everything Rick keeps on disk lives in `~/.rick`. Set `RICK_HOME` to use another
   mcp.json             {"mcpServers": {...}}, same shape as Claude Desktop and Claude Code
   skills/<name>/SKILL.md
   memory/              one markdown file per remembered fact; .journal/ keeps undo copies
-  models/              empty; older versions downloaded models here, so it is safe to delete
+  models/phonon/       the natural voice, downloaded only after you agree in Settings; delete it to remove the voice
   logs/                rick.log (rotates to rick.log.1 past about 5 MB)
   data/rick.sqlite     conversations
   data/attachments/    images from chats, named by SHA-256
