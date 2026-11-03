@@ -479,7 +479,7 @@ public actor Engine: EngineBackend {
         if routine { prompt = Self.routineNotice + "\n\n" + prompt }
         let resumed: TaskRecord
         do { resumed = try await journal.start(goal: "", resuming: id) } catch { throw EngineError(.usage, error.localizedDescription) }
-        return try await launch(TurnRecorder.attach(to: id, store: host.store), prompt: prompt, userWords: routine || record.origin == TaskRecord.backgroundOrigin ? "" : record.goal, history: [], unattended: unattended || routine, record: resumed, storedPrompt: routine)
+        return try await launch(TurnRecorder.attach(to: id, store: host.store), prompt: prompt, userWords: routine || record.origin == TaskRecord.backgroundOrigin ? "" : record.goal, history: [], unattended: unattended, record: resumed, storedPrompt: routine)
     }
 
     /// The task's own goal, then what already ran, so the model verifies instead of repeating an action that happened.
@@ -505,6 +505,7 @@ public actor Engine: EngineBackend {
         let id = recorder.taskID
         let stored = try await host.store.task(id)
         guard let record = known ?? stored else { throw EngineError(.internalError, "The task disappeared.") }
+        let unattended = unattended || TurnSource(origin: record.origin).unattended
         let denier = unattended ? denyApprovals(of: id, since: record.lastSeq) : nil
         if unattended { await host.approver.setUnattended(id, true) }
         let steer = SteerQueue()
