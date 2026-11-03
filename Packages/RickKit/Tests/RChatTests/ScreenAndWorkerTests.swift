@@ -71,7 +71,7 @@ private struct WorkerModel: ChatModel {
 
 @Test @MainActor func workersHaveSeparateBoundedRunsAndStopWithTheirTurn() async throws {
     var factories = 0
-    let session = OnDemandAgentSession(trace: ToolTrace(), stopComputer: {}) { _ in
+    let session = DesktopWorkerSession(trace: ToolTrace(), stopComputer: {}) { _ in
         factories += 1
         return WorkerModel()
     }
@@ -86,7 +86,7 @@ private struct WorkerModel: ChatModel {
 
 @Test @MainActor func timedOutWorkerEndsComputerControlAndCannotBeRestarted() async throws {
     var stopped = false
-    let session = OnDemandAgentSession(trace: ToolTrace(), timeout: .milliseconds(30), stopComputer: { stopped = true }) { _ in WorkerModel(hangs: true) }
+    let session = DesktopWorkerSession(trace: ToolTrace(), timeout: .milliseconds(30), stopComputer: { stopped = true }) { _ in WorkerModel(hangs: true) }
     let began = ContinuousClock.now
     do { _ = try await session.run("Wait forever"); Issue.record("Expected worker timeout") }
     catch { #expect(error.localizedDescription.contains("time limit")) }
@@ -97,11 +97,11 @@ private struct WorkerModel: ChatModel {
 }
 
 @MainActor
-private func cancelledWorker(steered: Bool, stopped: @escaping () -> Void) async throws -> (session: OnDemandAgentSession, outcome: Result<String, Error>, journal: AgentTaskJournal) {
+private func cancelledWorker(steered: Bool, stopped: @escaping () -> Void) async throws -> (session: DesktopWorkerSession, outcome: Result<String, Error>, journal: AgentTaskJournal) {
     let directory = FileManager.default.temporaryDirectory.appendingPathComponent(UUID().uuidString)
     let journal = try openJournal(in: directory)
     var factories = 0
-    let session = OnDemandAgentSession(trace: ToolTrace(), journal: journal, stopComputer: stopped) { _ in
+    let session = DesktopWorkerSession(trace: ToolTrace(), journal: journal, stopComputer: stopped) { _ in
         factories += 1
         return WorkerModel(hangs: factories == 1)
     }
@@ -158,7 +158,7 @@ private func cancelledWorker(steered: Bool, stopped: @escaping () -> Void) async
 }
 
 @Test @MainActor func overlappingWorkersAreRefusedAndFinishCancelsTheActiveWorker() async throws {
-    let session = OnDemandAgentSession(trace: ToolTrace(), stopComputer: {}) { _ in WorkerModel(hangs: true) }
+    let session = DesktopWorkerSession(trace: ToolTrace(), stopComputer: {}) { _ in WorkerModel(hangs: true) }
     let run = Task { try await session.run("Inspect fixture") }
     for _ in 0..<100 {
         if session.isRunning { break }

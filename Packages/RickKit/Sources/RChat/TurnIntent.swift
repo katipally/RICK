@@ -6,7 +6,7 @@ public enum TurnIntent: Sendable, Equatable {
     case smallTalk, task, desktop
 
     /// The tools that read or act on the Mac's apps and screen.
-    public static let desktopTools: Set<String> = ["computer", "screen_context", "delegate"]
+    public static let desktopTools: Set<String> = ["computer", "screen_context", "desktop_worker"]
 
     /// Greetings, thanks and checks that Rick is there. A message is small talk only when every word is one of these, so any other word makes it a task.
     private static let chatter: Set<String> = [

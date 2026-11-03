@@ -64,7 +64,7 @@ private struct ReportOnlyWorker: ChatModel {
     defer { try? FileManager.default.removeItem(at: directory) }
     let journal = try openJournal(in: directory)
     var reviews = 0
-    let worker = OnDemandAgentSession(trace: ToolTrace(), journal: journal, stopComputer: {}, completionCheck: { _, _, _ in
+    let worker = DesktopWorkerSession(trace: ToolTrace(), journal: journal, stopComputer: {}, completionCheck: { _, _, _ in
         reviews += 1
         return CompletionVerdict(satisfied: true, evidence: "Unsupported model claim")
     }) { _ in ReportOnlyWorker() }
@@ -83,7 +83,7 @@ private struct ReportOnlyWorker: ChatModel {
     let journal = try openJournal(in: directory)
     for accepted in [false, true] {
         var reviewed = false
-        let worker = OnDemandAgentSession(trace: ToolTrace(), journal: journal, stopComputer: {}, completionCheck: { goal, _, receipts in
+        let worker = DesktopWorkerSession(trace: ToolTrace(), journal: journal, stopComputer: {}, completionCheck: { goal, _, receipts in
             reviewed = true
             #expect(goal == "Set status to Ready")
             #expect(receipts.count == 1 && receipts[0].actual == "Ready")
@@ -171,7 +171,7 @@ private struct UnavailableScreenTool: Tool {
 
 @Test @MainActor func completionReviewIsInsideTheWorkerDeadline() async throws {
     var stopped = false
-    let worker = OnDemandAgentSession(trace: ToolTrace(), timeout: .milliseconds(30), stopComputer: { stopped = true }, completionCheck: { _, _, _ in
+    let worker = DesktopWorkerSession(trace: ToolTrace(), timeout: .milliseconds(30), stopComputer: { stopped = true }, completionCheck: { _, _, _ in
         try await Task.sleep(for: .seconds(60))
         return CompletionVerdict(satisfied: true, evidence: "Too late")
     }) { meter in

@@ -18,7 +18,7 @@ public final class ComputerTurn {
     private let skillLibrary: SkillLibrary?
     private let skills: [RickSkill]
     private let readOnly: Bool
-    private var worker: OnDemandAgentSession?
+    private var worker: DesktopWorkerSession?
     private var cua: EmbeddedCUADriver?
     private var appControl: AppControl?
     private var windowDOM: WindowDOMSession?
@@ -53,10 +53,10 @@ public final class ComputerTurn {
         }
     }
 
-    private func workerSession() -> OnDemandAgentSession {
+    private func workerSession() -> DesktopWorkerSession {
         if let worker { return worker }
         let catalog = skills.prefix(12).map { "\($0.name): \(String($0.description.prefix(140)))" }.joined(separator: "\n")
-        let session = OnDemandAgentSession(trace: trace, journal: journal, workflowInstructions: DesktopWorkflows.guidance + (catalog.isEmpty ? "" : "\nAvailable skills; read with read_skill when relevant:\n" + catalog), stopComputer: { [weak self] in self?.finish() }, completionCheck: { [backend] goal, report, receipts in
+        let session = DesktopWorkerSession(trace: trace, journal: journal, workflowInstructions: DesktopWorkflows.guidance + (catalog.isEmpty ? "" : "\nAvailable skills; read with read_skill when relevant:\n" + catalog), stopComputer: { [weak self] in self?.finish() }, completionCheck: { [backend] goal, report, receipts in
             try await TaskCompletionChecker(backend: await backend()).check(goal: goal, report: report, receipts: receipts)
         }, admit: { [ownership] in
             let id = try ownership.acquire(.worker)
@@ -121,7 +121,7 @@ public final class ComputerTurn {
         }
         return [TurnComputerTool(base: ComputerTool(control: controlProvider), validate: validate, ownership: ownership, shared: true),
          TurnComputerTool(base: ScreenContextTool(session: screen), validate: validate, ownership: ownership, shared: true),
-         AgentTaskTool(session: workerSession())]
+         DesktopWorkerTool(session: workerSession())]
     }
 
     public func modelForResumingTask(_ checkpointID: String) -> any ChatModel {

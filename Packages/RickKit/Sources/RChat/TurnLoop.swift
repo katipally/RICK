@@ -75,7 +75,7 @@ struct TurnLoop: Sendable {
     /// The same tool with the same arguments this many times in a row is a loop, not progress.
     static let repeatLimit = 3
     /// Tools that run a loop of their own. They stop at once for a new message and keep the work they finished.
-    static let nestedLoops: Set<String> = ["delegate"]
+    static let nestedLoops: Set<String> = ["desktop_worker"]
     /// The model reads this after the words of a reply a new message cut short. The person never sees it.
     static let interruptedMark = "\n[Interrupted by the user's new message.]"
     static let lowMemory = "Your Mac is critically low on memory, so the on-device model can't run right now. Close some apps, then ask again."

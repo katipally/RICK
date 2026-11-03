@@ -40,7 +40,7 @@ private func step(_ name: String, _ status: ToolStep.Status = .done, _ argument:
 
 @Test func aTurnThatReadOutsideContentNeverQualifiesAndAnUnknownToolCountsAsOutside() {
     let clean = (0..<4).map { _ in step("files", .done, "write ~/Rick/notes.txt") }
-    let outside = ["browse", "web", "mail", "messages", "call_mcp_tool", "shell", "clipboard", "screen_context", "delegate", "brand_new_tool"]
+    let outside = ["browse", "web", "mail", "messages", "call_mcp_tool", "shell", "clipboard", "screen_context", "desktop_worker", "brand_new_tool"]
     for name in outside { #expect(!SkillReview.qualifies(steps: clean + [step(name)], end: .complete), "\(name)") }
     for argument in ["read ~/Documents/a.txt", "read /etc/hosts", "list ~", "search resume pdf", "read ~/Rick/../.ssh/id", "read " + NSHomeDirectory() + "/Desktop/a", "read ~/Rick/" + String(repeating: "a", count: 200) + "…", "read Rickety/a"] {
         #expect(!SkillReview.qualifies(steps: clean + [step("files", .done, argument)], end: .complete), "\(argument)")

@@ -47,7 +47,7 @@ If a declared server is not in mcp.json, is disabled, or does not connect within
 
 ## Computer use is built in
 
-Computer use is not a skill and has no switch. The `computer` tool, `screen_context` and `delegate` are built in; Rick uses them only when a request needs an app or the screen. Settings → Privacy shows the Accessibility and Screen Recording grants. See the README for operations, approvals and limits.
+Computer use is not a skill and has no switch. The `computer` tool, `screen_context` and `desktop_worker` are built in; Rick uses them only when a request needs an app or the screen. Settings → Privacy shows the Accessibility and Screen Recording grants. See the README for operations, approvals and limits.
 
 Packaged Rick uses the signed CUA driver with background-only window input. Unsupported background routes refuse. The explicit native fixture driver remains a foreground test path. Stop and mandatory screenshot boundaries remain in effect.
 

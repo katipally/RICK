@@ -916,14 +916,14 @@ private func message(_ text: String, into steer: SteerQueue, during request: Int
 
 @Test func aToolThatRunsALoopOfItsOwnIsCancelledAtOnceNotAfterTheGrace() async throws {
     let steer = SteerQueue()
-    let tool = ProbeTool(name: "delegate") { _ in
+    let tool = ProbeTool(name: "desktop_worker") { _ in
         steer.push("wrong window")
         try await Task.sleep(for: .seconds(30))
         return "late"
     }
-    let model = ToolScriptModel(rounds: [[call("c1", "open", tool: "delegate")], [.say("Retrying.")]], byRequest: true)
+    let model = ToolScriptModel(rounds: [[call("c1", "open", tool: "desktop_worker")], [.say("Retrying.")]], byRequest: true)
     let outcome = try await run(steering(model, [tool], steer, budget: TurnBudget(steerGrace: .seconds(60))))
-    #expect(shape(outcome.added).contains { $0.hasPrefix("O:c1=Interrupted: the user sent a new message while delegate was running") })
+    #expect(shape(outcome.added).contains { $0.hasPrefix("O:c1=Interrupted: the user sent a new message while desktop_worker was running") })
 }
 
 @Test func theSteeredFlagHoldsWhileTheInterruptedStepUnwindsAndIsGoneForTheNextStep() async throws {

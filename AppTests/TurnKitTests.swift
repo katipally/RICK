@@ -156,7 +156,7 @@ final class TurnKitTests: XCTestCase {
         let scenarios: [(words: String, window: Int, expected: String)] = [
             ("hey", 4_096, "false files,web,find_tools,use_tool f587ffb80313"),
             ("what's on my calendar tomorrow", 4_096, "true files,web,find_tools,use_tool f587ffb80313"),
-            ("what's on my screen?", 16_384, "true files,web,calendar,reminders,remember,shell,apps,browse,forget,contacts,clipboard,computer,screen_context,delegate,find_tools,use_tool 8184598d210c"),
+            ("what's on my screen?", 16_384, "true files,web,calendar,reminders,remember,shell,apps,browse,forget,contacts,clipboard,computer,screen_context,desktop_worker,find_tools,use_tool 8184598d210c"),
             ("what's on my calendar tomorrow", 8_192, "true files,web,calendar,reminders,remember,find_tools,use_tool d4e8e96a83b1"),
             ("open Safari", 8_192, "true files,web,calendar,reminders,remember,find_tools,use_tool 9f5f4710c4d9"),
             ("hey", 16_384, "false files,web,calendar,reminders,remember,shell,apps,browse,forget,contacts,clipboard,find_tools,use_tool d0e0452a37d5")

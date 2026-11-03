@@ -746,7 +746,7 @@
     ],
     "timeout_seconds": 240,
     "requires": [
-      "tool:delegate",
+      "tool:desktop_worker",
       "tool:browse"
     ]
   },
@@ -796,7 +796,7 @@
     ],
     "timeout_seconds": 240,
     "requires": [
-      "tool:delegate",
+      "tool:desktop_worker",
       "tool:browse"
     ]
   },
@@ -850,7 +850,7 @@
     ],
     "timeout_seconds": 240,
     "requires": [
-      "tool:delegate",
+      "tool:desktop_worker",
       "tool:browse"
     ]
   },

@@ -22,7 +22,7 @@ final class WorkingStatusTests: XCTestCase {
     func testEveryToolRickRegistersHasAFriendlyLabel() {
         let titles: [String: String] = [
             "shell": "Running a command", "files": "Working with files", "computer": "Using your Mac",
-            "screen_context": "Reviewing your screen", "delegate": "Delegating",
+            "screen_context": "Reviewing your screen", "desktop_worker": "Delegating",
             "read_skill": "Reading a skill", "find_mcp_tools": "Calling a tool", "call_mcp_tool": "Calling a tool",
             "mcp_github_search": "Calling a tool", "calendar": "Checking your calendar", "mail": "Working with mail",
             "window_dom": "Using the browser", "something_new": "Working"

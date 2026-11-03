@@ -23,7 +23,7 @@ private struct OwnershipWorker: ChatModel {
     let gate = ComputerOwnership()
     let parent = try gate.acquire(.parent)
     var factories = 0
-    let worker = OnDemandAgentSession(trace: ToolTrace(), stopComputer: {}, admit: {
+    let worker = DesktopWorkerSession(trace: ToolTrace(), stopComputer: {}, admit: {
         let id = try gate.acquire(.worker)
         return { gate.release(id) }
     }) { _ in factories += 1; return OwnershipWorker(hangs: true) }
@@ -128,7 +128,7 @@ private struct FailedOwnershipWorker: ChatModel {
 @Test @MainActor func terminalWorkerFailureSealsComputerControlBeforeOwnershipRelease() async throws {
     let gate = ComputerOwnership()
     var sealed = false
-    let worker = OnDemandAgentSession(trace: ToolTrace(), stopComputer: { sealed = true; gate.finish() }, admit: {
+    let worker = DesktopWorkerSession(trace: ToolTrace(), stopComputer: { sealed = true; gate.finish() }, admit: {
         let id = try gate.acquire(.worker)
         return { gate.release(id) }
     }) { _ in FailedOwnershipWorker() }

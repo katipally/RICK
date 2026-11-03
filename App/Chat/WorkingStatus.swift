@@ -43,7 +43,7 @@ struct WorkingStatus: Equatable {
         case "observe", "screen_context": ("Reviewing your screen", "eye", .whole)
         case "window_dom": ("Using the browser", "safari", .none)
         case "verify", "verify_task", "verify_window_dom": ("Checking the result", "checkmark.circle", .none)
-        case "delegate": ("Delegating", "person.2", .whole)
+        case "desktop_worker": ("Delegating", "person.2", .whole)
         case "read_skill": ("Reading a skill", "book", .whole)
         case "find_mcp_tools", "call_mcp_tool": ("Calling a tool", "puzzlepiece.extension", .whole)
         case _ where name.hasPrefix("mcp_"): ("Calling a tool", "puzzlepiece.extension", .whole)

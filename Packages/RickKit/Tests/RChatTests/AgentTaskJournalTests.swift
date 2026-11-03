@@ -98,7 +98,7 @@ private struct ClaimingWorker: ChatModel {
     let journal = try openJournal(in: root)
     let record = try await journal.start(goal: "Original task")
     try await journal.finish(id: record.id, outcome: .cancelled, report: "Some input may have landed.")
-    let session = OnDemandAgentSession(trace: ToolTrace(), journal: journal, stopComputer: {}) { _ in ClaimingWorker() }
+    let session = DesktopWorkerSession(trace: ToolTrace(), journal: journal, stopComputer: {}) { _ in ClaimingWorker() }
     do { _ = try await session.run("", resuming: record.id); Issue.record("Completion without a new observation must fail") }
     catch { #expect(error.localizedDescription.contains("without a fresh observation")) }
     let after = try await journal.read(record.id)
@@ -137,7 +137,7 @@ private actor Events {
     let trace = ToolTrace()
     let seen = Events()
     trace.attach { if case .child(let event) = $0 { Task { await seen.add(event) } } }
-    let session = OnDemandAgentSession(trace: trace, journal: journal, stopComputer: {}, parentTaskID: parent.id) { _ in ClaimingWorker() }
+    let session = DesktopWorkerSession(trace: trace, journal: journal, stopComputer: {}, parentTaskID: parent.id) { _ in ClaimingWorker() }
     _ = try? await session.run("Do the thing")
     let child = try #require(try await journal.list().first { $0.id != parent.id })
     #expect(child.parentID == parent.id && child.rootID == parent.id && child.origin == "subagent")
@@ -169,7 +169,7 @@ private actor Events {
     let trace = ToolTrace()
     let seen = Events()
     trace.attach { if case .child(let event) = $0 { Task { await seen.add(event) } } }
-    let session = OnDemandAgentSession(trace: trace, journal: journal, stopComputer: {}, parentTaskID: parent.id) { _ in HangingWorker() }
+    let session = DesktopWorkerSession(trace: trace, journal: journal, stopComputer: {}, parentTaskID: parent.id) { _ in HangingWorker() }
     let run = Task { try await session.run("Long job") }
     for _ in 0..<200 where (try? await journal.list().isEmpty) != false { try await Task.sleep(for: .milliseconds(5)) }
     run.cancel()
