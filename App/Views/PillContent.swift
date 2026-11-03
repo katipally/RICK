@@ -24,6 +24,8 @@ struct PillContent: View {
     /// The last label seen, so a pill fading out never shows an empty or stale one.
     @State private var status = WorkingStatus.thinking
     @State private var notice = ""
+    @ScaledMetric(relativeTo: .caption) private var markSide = RickSize.pillMark
+    @ScaledMetric(relativeTo: .caption) private var voiceMarkSide = RickSize.voiceMark
     @Environment(\.accessibilityReduceMotion) private var reduceMotion
 
     var body: some View {
@@ -37,7 +39,7 @@ struct PillContent: View {
         case .hidden, .composer:
             EmptyView()
         case .listening(let stop):
-            row(stop: stop ? PillStop(help: "Stop and send") { voice?.finish() } : nil) { waves }
+            row(stop: stop ? PillStop(help: "Stop and send") { voice?.finish() } : nil) { heard }
         case .preparing:
             row(stop: PillStop(help: "Cancel dictation") { voice?.cancel() }) {
                 shimmer(spoken, font: Font.rickCaptionMedium.monospacedDigit())
@@ -45,21 +47,19 @@ struct PillContent: View {
         case .notice:
             row { stateLabel("exclamationmark.circle", tint: .rickWarning) }
         case .thinking:
-            row(stop: stop) { statusLabel(.thinking) }
+            row(stop: stop) { statusLabel(WorkingStatus.thinking.title) }
         case .working:
-            row(stop: stop) { statusLabel(working) }
+            row(stop: stop) { statusLabel(working.title) }
         case .writing:
-            row(stop: stop) { statusLabel(.writing) }
+            row(stop: stop) { statusLabel(WorkingStatus.writing.title) }
         case .latest(let responding):
             button("Latest", symbol: "arrow.down", stop: responding ? stop : nil, action: onBackToLatest)
         case .continueChat:
             button("Continue", symbol: "arrow.uturn.left", action: onContinue)
         case .failure:
             failure
-        case .done:
-            row { stateLabel("checkmark.circle.fill", tint: .rickSuccess) }
-        case .taskDone:
-            row { stateLabel("checkmark.circle.fill", tint: .rickSuccess) }
+        case .done, .taskDone:
+            row { markLabel(RickMark(state: .success)) }
         case .question:
             if let question = chat.core.backgroundTasks.activeQuestion {
                 PillQuestion(question: question, tasks: chat.core.backgroundTasks, sizing: sizing)
@@ -157,8 +157,7 @@ struct PillContent: View {
     private var failure: some View {
         HStack(spacing: 0) {
             statusTap {
-                stateLabel("exclamationmark.triangle.fill", tint: .rickError)
-                    .symbolRenderingMode(.hierarchical)
+                markLabel(RickMark(state: .failure))
                     .lineLimit(1)
                     .padding(.leading, RickSpacing.lg).padding(.trailing, RickSpacing.xs).padding(.vertical, RickSpacing.sm)
                     .contentShape(Rectangle())
@@ -188,11 +187,20 @@ struct PillContent: View {
         }
     }
 
-    @ViewBuilder private var waves: some View {
-        if sizing || voice == nil {
-            Color.clear.frame(width: VoiceWaveform.idealWidth, height: VoiceWaveform.maxHeight)
-        } else if let voice {
-            VoiceWaveform(voice: voice).accessibilityHidden(true)
+    @ViewBuilder private var heard: some View {
+        if let voice { markSlot(VoiceMark(voice: voice), side: voiceMarkSide) } else { Color.clear.frame(width: voiceMarkSide, height: voiceMarkSide) }
+    }
+
+    /// Rick's mark in a square of `side`. Decorative: the label beside it says the state. The measuring copy only reserves the room, so it never ticks.
+    @ViewBuilder private func markSlot<Mark: View>(_ mark: @autoclosure () -> Mark, side: CGFloat) -> some View {
+        Group { if sizing { Color.clear } else { mark().accessibilityHidden(true) } }
+            .frame(width: side, height: side)
+    }
+
+    private func markLabel(_ mark: RickMark) -> some View {
+        HStack(spacing: RickSpacing.xs) {
+            markSlot(mark, side: markSide)
+            Text(spoken).font(.rickCaptionMedium).foregroundStyle(Color.rickTextPrimary)
         }
     }
 
@@ -202,10 +210,10 @@ struct PillContent: View {
             .font(.rickCaptionMedium)
     }
 
-    private func statusLabel(_ status: WorkingStatus) -> some View {
+    private func statusLabel(_ title: String) -> some View {
         HStack(spacing: RickSpacing.xs) {
-            Image(systemName: status.symbol).font(.rickFootnote).foregroundStyle(Color.rickTextPrimary)
-            shimmer(status.title)
+            markSlot(RickMark(state: .thinking), side: markSide)
+            shimmer(title)
         }
     }
 

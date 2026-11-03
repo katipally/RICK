@@ -226,6 +226,9 @@ enum RickSize {
     static let iconAction: CGFloat = 24
     /// The icon column of a list row.
     static let rowIcon: CGFloat = 16
+    /// Rick's mark beside a pill's label, and alone as the listening indicator, before they scale with text size.
+    static let pillMark: CGFloat = 18
+    static let voiceMark: CGFloat = 26
     /// The compact notch's handle bar.
     static let handle = CGSize(width: 28, height: 2)
     /// The smallest comfortable pointer target.

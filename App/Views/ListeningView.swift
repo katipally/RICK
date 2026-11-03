@@ -38,6 +38,22 @@ struct VoiceWaveform: View {
     }
 }
 
+/// The listening indicator as Rick's mark: each dot swells with the speech bands, which it averages down to its six dots and smooths itself.
+/// A leaf like `VoiceWaveform`, so it alone pulls band values from `voice`; `BarSmoother` only holds the latest here.
+struct VoiceMark: View {
+    let voice: VoiceController
+    @State private var bars = BarSmoother()
+
+    var body: some View {
+        let listening = voice.phase == .listening
+        RickMark(live: {
+            guard listening else { _ = bars.rest(); return .idle }
+            let levels = bars.advance(to: VoiceController.now, target: voice.dueBands(), smooth: false)
+            return .listening(bands: levels.indices.map { levels[$0] })
+        })
+    }
+}
+
 /// Each bar rises fast and falls slowly toward the latest band values (coefficients are per 60 Hz frame, so a frame-rate change
 /// does not change how it feels). Advanced from the waveform's timeline, so nothing runs while it is paused.
 final class BarSmoother {
