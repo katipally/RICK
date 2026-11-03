@@ -1,10 +1,12 @@
 import Foundation
 import Observation
 import RChat
+import REngine
 import RHome
 import RStore
 
-/// Follows the tasks the chat handed off, from the same event stream every client reads, and turns what happens to them into notices, a question to answer and a count of what finished unseen.
+/// Follows the work nobody waits for, the tasks the chat handed off and routine runs, from the same event stream every client reads, and turns what happens to them into notices, a question to answer and a count of what finished unseen.
+/// What a command line chat answers is not followed: the terminal shows it.
 @MainActor @Observable
 final class BackgroundTasks {
     struct Question: Equatable, Identifiable {
@@ -48,6 +50,9 @@ final class BackgroundTasks {
     /// Tasks stopped because nobody answered, so their ending is told as that.
     @ObservationIgnored private var expired: Set<TaskID> = []
 
+    /// Whether a task of this origin reports back when it ends.
+    static func reports(_ origin: String) -> Bool { TurnSource(origin: origin).reportsBack }
+
     init(store: TaskStore, questionLifetime: Duration = .seconds(24 * 3600)) { self.store = store; self.questionLifetime = questionLifetime }
 
     func start() {
@@ -69,7 +74,7 @@ final class BackgroundTasks {
     }
 
     private func seed() async {
-        let records = ((try? await store.recent(limit: Self.limit, excluding: TaskRecord.chatOrigin)) ?? []).filter { $0.origin == TaskRecord.backgroundOrigin }
+        let records = ((try? await store.recent(limit: Self.limit, excluding: TaskRecord.chatOrigin)) ?? []).filter { Self.reports($0.origin) }
         for record in records { seen[record.id] = max(seen[record.id] ?? 0, record.lastSeq); told[record.id] = record.status }
         items = records.map(BackgroundSummary.init)
         for item in items where item.status == .needsInput && item.question != nil { expire(item.id, after: questionLifetime - .seconds(Date.now.timeIntervalSince(item.updatedAt))) }
@@ -78,7 +83,7 @@ final class BackgroundTasks {
     func apply(_ envelope: EventEnvelope) async {
         let id = envelope.taskID
         if case .taskCreated(let goal, let origin) = envelope.event {
-            guard origin == TaskRecord.backgroundOrigin else { return }
+            guard Self.reports(origin) else { return }
             seen[id] = envelope.seq
             upsert(BackgroundSummary(id: id, title: BackgroundSummary.title(of: goal), status: .running, progress: "Starting", updatedAt: envelope.at))
             return
@@ -122,7 +127,7 @@ final class BackgroundTasks {
     }
 
     private func refresh(_ id: TaskID) async {
-        if let record = try? await store.task(id), record.origin == TaskRecord.backgroundOrigin { upsert(BackgroundSummary(record)) }
+        if let record = try? await store.task(id), Self.reports(record.origin) { upsert(BackgroundSummary(record)) }
     }
 
     private func upsert(_ summary: BackgroundSummary) {

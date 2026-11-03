@@ -117,6 +117,18 @@ final class BackgroundTasksTests: XCTestCase {
         XCTAssertEqual(heard.notices.count, 1)
     }
 
+    func testARoutineRunReportsBackLikeABackgroundTaskAndACommandLineRunDoesNot() async throws {
+        try await begin("r1", goal: "Check the build. Then tell me.", origin: Routine.origin)
+        try await begin("cli1", goal: "Tidy Downloads", origin: "cli:ttys001")
+        XCTAssertEqual(tasks.items.map(\.id), ["r1"])
+        try await end("r1", .completed, outcome: .completed, report: "Build is green.")
+        await tasks.apply(envelope("r1", .turnEnded(status: .completed, outcome: .completed)))
+        await tasks.apply(envelope("cli1", .turnEnded(status: .completed, outcome: .completed)))
+        XCTAssertEqual(heard.notices.map(\.kind), [.finished(ok: true, summary: "Build is green.")])
+        XCTAssertEqual(heard.notices.first?.title, "Check the build")
+        XCTAssertTrue(tasks.takeReportLine().contains("r1"))
+    }
+
     func testCheckpointsUpdateProgressWithoutTouchingTheStore() async throws {
         try await begin("bg1")
         await tasks.apply(envelope("bg1", .checkpoint(progress: "files finished.")))

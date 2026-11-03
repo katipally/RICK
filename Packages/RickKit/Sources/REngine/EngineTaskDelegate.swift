@@ -2,7 +2,7 @@ import Foundation
 import RChat
 import RStore
 
-/// The chat's way to hand work to the engine and follow it. The tools in RTools see only `TaskDelegating`.
+/// The chat's way to hand work to the engine and follow it, and to read what a routine run left. The tools in RTools see only `TaskDelegating`.
 public final class EngineTaskDelegate: TaskDelegating {
     private let engine: Engine
     private let store: any TaskStoring
@@ -16,11 +16,11 @@ public final class EngineTaskDelegate: TaskDelegating {
     }
 
     public func list() async -> [BackgroundSummary] {
-        ((try? await store.recent(limit: 50, excluding: TaskRecord.chatOrigin)) ?? []).filter { $0.origin == TaskRecord.backgroundOrigin }.map(BackgroundSummary.init)
+        ((try? await store.recent(limit: 50, excluding: TaskRecord.chatOrigin)) ?? []).filter { TurnSource(origin: $0.origin).reportsBack }.map(BackgroundSummary.init)
     }
 
     public func summary(_ id: TaskID) async -> BackgroundSummary? {
-        guard let record = try? await store.task(id), record.origin == TaskRecord.backgroundOrigin else { return nil }
+        guard let record = try? await store.task(id), TurnSource(origin: record.origin).reportsBack else { return nil }
         return BackgroundSummary(record)
     }
 
