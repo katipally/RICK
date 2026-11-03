@@ -122,9 +122,17 @@ final class AppDelegate: NSObject, NSApplicationDelegate, ObservableObject {
                 watchSpeaking(of: speech) { manager.isSpeaking = $0 }
                 let engine = try AppEngine(core: core)
                 self.engine = engine
-                do { try await engine.start() }
-                catch let error as EngineError where error.message == EngineServer.alreadyRunning { NSApp.terminate(nil) }
-                catch { RickLog.error("The engine socket did not start: \(error.localizedDescription)") }
+                do {
+                    try await engine.start()
+                    Task.detached(priority: .utility) {
+                        CommandLineTool.installAndExposeOnPath()
+                        await LoginItem.ensureRegistered()
+                    }
+                } catch let error as EngineError where error.message == EngineServer.alreadyRunning {
+                    NSApp.terminate(nil)
+                } catch {
+                    RickLog.error("The engine socket did not start: \(error.localizedDescription)")
+                }
             } catch {
                 let alert = NSAlert()
                 alert.messageText = "Rick couldn’t start"

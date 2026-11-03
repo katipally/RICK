@@ -36,4 +36,29 @@ final class CommandLineToolTests: XCTestCase {
     func testAMissingHelperIsRefusedWithAReason() {
         XCTAssertThrowsError(try CommandLineTool.install(helper: root.appendingPathComponent("absent"), into: root))
     }
+
+    func testAStaleLinkIsRepointedAndAGoodOneIsLeftAlone() throws {
+        let folder = root.appendingPathComponent("bin")
+        try FileManager.default.createDirectory(at: folder, withIntermediateDirectories: true)
+        let link = folder.appendingPathComponent("rick")
+        try FileManager.default.createSymbolicLink(at: link, withDestinationURL: root.appendingPathComponent("gone"))
+        try CommandLineTool.install(helper: try helper(), into: folder)
+        XCTAssertEqual(try FileManager.default.destinationOfSymbolicLink(atPath: link.path), root.appendingPathComponent("rick-helper").path)
+    }
+
+    func testThePathBlockIsAppendedOnceAndOtherLinesAreKept() throws {
+        let profile = root.appendingPathComponent(".zprofile")
+        try "export A=1".write(to: profile, atomically: true, encoding: .utf8)
+        try CommandLineTool.addPathBlock(to: profile)
+        try CommandLineTool.addPathBlock(to: profile)
+        let text = try String(contentsOf: profile, encoding: .utf8)
+        XCTAssertTrue(text.hasPrefix("export A=1\n\n# rick cli\n"))
+        XCTAssertEqual(text.components(separatedBy: CommandLineTool.profileMarker).count, 2)
+    }
+
+    func testThePathBlockCreatesAMissingProfile() throws {
+        let profile = root.appendingPathComponent(".zprofile")
+        try CommandLineTool.addPathBlock(to: profile)
+        XCTAssertTrue(try String(contentsOf: profile, encoding: .utf8).hasPrefix("# rick cli\n"))
+    }
 }

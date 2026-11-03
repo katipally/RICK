@@ -1,5 +1,6 @@
 import Foundation
 import REngine
+import RHome
 import ServiceManagement
 
 /// Start at login, as a launch agent that runs this same executable, so there is one app identity for permissions.
@@ -7,6 +8,27 @@ import ServiceManagement
 enum LoginItem {
     static let label = "com.rick.app.engine"
     private static var service: SMAppService { .agent(plistName: label + ".plist") }
+
+    /// Which copy of the app last registered, kept per install so a login turned off stays off and a moved copy is registered again.
+    private static let registeredPathKey = "loginItemBundlePath"
+
+    /// Registers on the first launch of an install, and afterwards only follows the app when its bundle moves.
+    /// An enabled item with no recorded path predates this key and is adopted, since unregistering it could stop the job that is running this process.
+    static func ensureRegistered() async {
+        let seen = UserDefaults.standard.string(forKey: registeredPathKey), here = Bundle.main.bundleURL.path
+        switch service.status {
+        case .notRegistered where seen == nil: break
+        case .enabled where seen == nil: UserDefaults.standard.set(here, forKey: registeredPathKey); return
+        case .enabled where seen != here: try? await service.unregister()
+        default: return
+        }
+        do { try register() } catch { RickLog.error("Could not register the login item: \(error.localizedDescription)") }
+    }
+
+    private static func register() throws {
+        try service.register()
+        UserDefaults.standard.set(Bundle.main.bundleURL.path, forKey: registeredPathKey)
+    }
 
     /// Registered and the job is alive or ran cleanly, as launchd reports it.
     static var isRunning: Bool { service.status == .enabled && job().isHealthy }
@@ -18,7 +40,7 @@ enum LoginItem {
             do { try await service.unregister() } catch { return "Could not turn off start at login: \(error.localizedDescription)" }
             return "Start at login is off."
         case .enable:
-            do { try service.register() } catch { return "Could not register the login item: \(error.localizedDescription)" }
+            do { try register() } catch { return "Could not register the login item: \(error.localizedDescription)" }
             guard service.status == .enabled else { return await describe() }
             for _ in 0..<25 {
                 if job().isHealthy { break }
