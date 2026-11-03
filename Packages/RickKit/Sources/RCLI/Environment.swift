@@ -32,7 +32,8 @@ public struct CLIEnvironment: Sendable {
     public var interrupts: AsyncStream<Void>
     /// Fixed socket path for tests; otherwise read from the home's endpoint file.
     public var socketPath: String?
-    public var launchWait: Duration = .seconds(5)
+    /// A cold start loads the database and model state before the socket opens.
+    public var launchWait: Duration = .seconds(20)
     /// The process environment, read only for the few `RICK_*` values that `rick mcp serve` is launched with.
     public var variables: [String: String] = [:]
 
@@ -44,7 +45,7 @@ public struct CLIEnvironment: Sendable {
         self.surface = surface; self.launchApp = launchApp; self.appRunning = appRunning; self.interrupts = interrupts; self.socketPath = socketPath; self.variables = variables
     }
 
-    /// The real process: stdout, stderr, stdin, Ctrl-C and `open -gb com.rick.app`.
+    /// The real process: stdout, stderr, stdin, Ctrl-C and `open -g` on the app that contains this command (`open -gb com.rick.app` when run from elsewhere).
     public static func live(environment: [String: String] = ProcessInfo.processInfo.environment) -> CLIEnvironment {
         let tty = isatty(1) == 1
         var size = winsize()
@@ -92,11 +93,18 @@ public struct CLIEnvironment: Sendable {
         }
     }
 
+    /// The Rick.app this command is embedded in (`Contents/Helpers/rick`), so another copy on disk is never the one launched.
+    private static var embeddingApp: URL? {
+        guard let helper = Bundle.main.executableURL?.resolvingSymlinksInPath() else { return nil }
+        let folder = helper.deletingLastPathComponent(), app = folder.deletingLastPathComponent().deletingLastPathComponent()
+        return folder.lastPathComponent == "Helpers" && app.pathExtension == "app" ? app : nil
+    }
+
     private static func openApp() async -> Bool {
         await withCheckedContinuation { continuation in
             let process = Process()
             process.executableURL = URL(fileURLWithPath: "/usr/bin/open")
-            process.arguments = ["-gb", "com.rick.app"]
+            process.arguments = embeddingApp.map { ["-g", $0.path] } ?? ["-gb", "com.rick.app"]
             process.terminationHandler = { continuation.resume(returning: $0.terminationStatus == 0) }
             do { try process.run() } catch { continuation.resume(returning: false) }
         }

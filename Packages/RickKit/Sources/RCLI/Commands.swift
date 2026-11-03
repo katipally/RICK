@@ -537,9 +537,9 @@ struct Commands {
 
     /// An MCP server on stdin and stdout. Stdout carries nothing but MCP messages, so notices go to stderr.
     private func mcpServe() async -> Exit {
-        let socket = env.socketPath ?? SocketLocation.discover(home: env.home)
         let server = MCPServer(env: env, approveOnly: args.flags.contains("approve-only"), agentTask: env.variables["RICK_AGENT_TASK"].flatMap { $0.isEmpty ? nil : $0 }) {
-            try await EngineClient.connect(path: socket, name: "rick")
+            // A host cannot show a Failure, so its message becomes the tool result.
+            do { return try await connect() } catch let failure as Failure { throw EngineError(.unavailable, failure.message) }
         }
         return await server.run()
     }
