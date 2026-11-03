@@ -248,7 +248,7 @@ actor EmbeddedCUADriver: CUACalling {
             try process.run()
             daemon = process
             Self.live.withLock { $0[process.processIdentifier] = folder }
-            RickLog.info("Computer driver launched as a direct child (pid \(process.processIdentifier)).")
+            RickLog.debug("Computer driver launched as a direct child (pid \(process.processIdentifier)).")
             let deadline = ContinuousClock.now + .seconds(10)
             while !FileManager.default.fileExists(atPath: socket.path) {
                 try Task.checkCancellation()
@@ -261,10 +261,10 @@ actor EmbeddedCUADriver: CUACalling {
             let config = settings
             let connections = ConnectionTable { MCPConnection(config: config, timeout: .seconds(20), launchEnvironment: environment, responseLimit: 8_388_608) }
             table = connections
-            RickLog.info("Computer driver socket is ready; checking host identity.")
+            RickLog.debug("Computer driver socket is ready; checking host identity.")
             let health = try await connections.call("", "health_report", .object(["include": .array([.string("bundle_identity")])]))
             try Self.validateIdentity(health, bundleID: package.bundleID, hostPID: ProcessInfo.processInfo.processIdentifier)
-            RickLog.info("Computer driver host identity verified.")
+            RickLog.debug("Computer driver host identity verified.")
             let permissions = try await connections.call("", "check_permissions", .object([:]))
             guard permissions["isError"] != .bool(true), permissions["structuredContent"]?["source"]?["attribution"] == .string("host") else {
                 throw SoftFailure("The computer driver could not verify Rick as its permission owner.")
@@ -327,14 +327,14 @@ public enum ComputerDriverDiagnostics {
     public static var isBundled: Bool { CUADriverPackage.bundled() != nil }
 
     public static func check() async -> String {
-        RickLog.info("Starting read-only background driver diagnostics.")
+        RickLog.debug("Starting read-only background driver diagnostics.")
         guard let package = CUADriverPackage.bundled() else { return "Background driver is not bundled. Prepare it and rebuild Rick." }
         let client = EmbeddedCUADriver(package: package)
         do {
             let result = try await client.call("check_permissions", [:])
             let message = permissionReport(result, host: .current, identity: .current)
             await client.close()
-            RickLog.info("Read-only background driver diagnostics completed.")
+            RickLog.debug("Read-only background driver diagnostics completed.")
             return message
         } catch {
             await client.close()

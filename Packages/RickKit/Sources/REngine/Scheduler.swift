@@ -16,7 +16,7 @@ actor Scheduler {
     static let maxConcurrent = 3
     static let retryNap: TimeInterval = 5
     static let longestNap: TimeInterval = 60
-    private static let signposter = OSSignposter(subsystem: "com.rick.app", category: "perf")
+    private static let signposter = OSSignposter(subsystem: RickLog.subsystem, category: "perf")
     private let host: EngineHost
     private let launch: @Sendable (Routine) async throws -> TaskID
     private let resume: @Sendable (TaskID, String) async -> Void

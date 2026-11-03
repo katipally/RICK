@@ -201,7 +201,7 @@ public final class Approver {
         var row = Self.row(authorization.request, .allowed, by: .policy)
         row.phase = .finished; row.ref = authorization.ref; row.undo = undo
         row.result = error.map { "error: " + String($0.prefix(200)) } ?? "ok"
-        do { try await audit.append(row) } catch { RickLog.error("Audit could not record the result of \(authorization.request.key): \(error.localizedDescription)") }
+        do { try await audit.append(row) } catch { RickLog.fault("Audit could not record the result of \(authorization.request.key): \(error.localizedDescription)") }
     }
 
     /// Adapts a tool that still asks with a plain summary and a yes/no answer.

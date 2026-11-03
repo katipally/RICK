@@ -2,17 +2,50 @@ import Foundation
 import os
 
 /// `os.Logger` plus an append-only file at `logs/rick.log`, rotated to `rick.log.1` past 5 MB.
+/// Each message is filed under the module that logged it (`RChat`, `REngine`, ...) as its os category.
 public enum RickLog {
-    private static let logger = Logger(subsystem: "com.rick.app", category: "app")
+    /// The one subsystem for every logger and signposter in the app.
+    public static let subsystem = "com.rick.app"
+
+    private enum Level: String {
+        case debug = "DEBUG", info = "INFO", notice = "NOTICE", error = "ERROR", fault = "FAULT"
+        var type: OSLogType {
+            switch self {
+            case .debug: .debug
+            case .info: .info
+            case .notice: .default
+            case .error: .error
+            case .fault: .fault
+            }
+        }
+    }
+
+    private static let loggers = OSAllocatedUnfairLock<[String: Logger]>(initialState: [:])
     private static let file = OSAllocatedUnfairLock<URL?>(initialState: nil)
     static let rotationLimit = 5_000_000
 
     public static func use(file url: URL) { file.withLock { $0 = url } }
-    public static func info(_ message: String) { write("INFO", message); logger.info("\(message, privacy: .public)") }
-    public static func error(_ message: String) { write("ERROR", message); logger.error("\(message, privacy: .public)") }
+    /// Detail for tracing a problem; kept out of the way of the levels below.
+    public static func debug(_ message: @autoclosure () -> String, from source: StaticString = #fileID) { write(.debug, message(), source) }
+    /// What happened in the normal course of things.
+    public static func info(_ message: String, from source: StaticString = #fileID) { write(.info, message, source) }
+    /// A change worth finding later, such as data moved or a setting applied, but not a problem.
+    public static func notice(_ message: String, from source: StaticString = #fileID) { write(.notice, message, source) }
+    /// Something failed and Rick carried on.
+    public static func error(_ message: String, from source: StaticString = #fileID) { write(.error, message, source) }
+    /// Something failed that Rick relies on to be safe or whole, such as the audit trail.
+    public static func fault(_ message: String, from source: StaticString = #fileID) { write(.fault, message, source) }
 
-    private static func write(_ level: String, _ message: String) {
-        let line = "\(Date.now.formatted(.iso8601)) \(level) \(message)\n"
+    private static func write(_ level: Level, _ message: String, _ source: StaticString) {
+        let category = String(source.description.prefix { $0 != "/" })
+        let logger = loggers.withLock { cache -> Logger in
+            if let known = cache[category] { return known }
+            let made = Logger(subsystem: subsystem, category: category)
+            cache[category] = made
+            return made
+        }
+        logger.log(level: level.type, "\(message, privacy: .public)")
+        let line = "\(Date.now.formatted(.iso8601)) \(level.rawValue) \(message)\n"
         file.withLock { if let url = $0 { append(line, to: url, limit: rotationLimit) } }
     }
 

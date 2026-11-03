@@ -98,7 +98,7 @@ final class RickCore {
     func load() async throws {
         do {
             let imported = try await taskJournal.importLegacy(from: home.data.appendingPathComponent("tasks", isDirectory: true))
-            if imported > 0 { RickLog.info("Imported \(imported) saved tasks") }
+            if imported > 0 { RickLog.notice("Imported \(imported) saved tasks") }
         } catch { RickLog.error("Could not import saved tasks: \(error.localizedDescription)") }
         try await taskJournal.recoverInterrupted()
         do { _ = try await taskStore.enforceRetention() } catch { RickLog.error("Could not prune old tasks: \(error.localizedDescription)") }
@@ -113,7 +113,7 @@ final class RickCore {
         onSessionGapChange?(sessionGapMinutes)
         refreshModelStatus()
     }
-    private static let signposter = OSSignposter(subsystem: "com.rick.app", category: "perf")
+    private static let signposter = OSSignposter(subsystem: RickLog.subsystem, category: "perf")
     func refreshModelStatus() {
         let interval = Self.signposter.beginInterval("refreshModelStatus")
         defer { Self.signposter.endInterval("refreshModelStatus", interval) }

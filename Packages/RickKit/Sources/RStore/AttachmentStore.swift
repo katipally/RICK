@@ -74,7 +74,7 @@ public struct AttachmentStore: Sendable {
         }
         // No VACUUM: it holds the only writer for the whole rebuild, so the first send would wait behind it on a large
         // database. The freed pages are reused by later writes instead of returned to the disk.
-        if moved > 0 { RickLog.info("Moved images of \(moved) messages to \(directory.path)") }
+        if moved > 0 { RickLog.notice("Moved images of \(moved) messages to \(directory.path)") }
         if moved == ids.count {
             try await database.writer.write { try $0.execute(sql: "INSERT OR IGNORE INTO maintenance (name) VALUES (?)", arguments: [Self.movedMarker]) }
         }

@@ -135,6 +135,6 @@ public actor AgentRun {
         let entry = AuditEntry(at: .now, phase: .decided, taskID: taskID, caller: "external:\(kind.rawValue)", tool: kind.rawValue, action: step.name, risk: step.risk,
                                summary: String(shown.prefix { !$0.isNewline }.prefix(200)), argsDigest: Redaction.digest("\(kind.rawValue)\n\(shown)"), decision: .allowed, decidedBy: "agent-policy",
                                result: ok ? "ok" : "error: " + String(result.prefix(200)), outward: step.risk.isOutward, ref: nil, undo: nil)
-        do { try await audit.append(entry) } catch { RickLog.error("Audit could not record \(kind.rawValue) \(step.name): \(error.localizedDescription)") }
+        do { try await audit.append(entry) } catch { RickLog.fault("Audit could not record \(kind.rawValue) \(step.name): \(error.localizedDescription)") }
     }
 }

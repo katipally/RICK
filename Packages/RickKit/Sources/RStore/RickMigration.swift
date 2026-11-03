@@ -14,7 +14,7 @@ public enum RickMigration {
         if !FileManager.default.fileExists(atPath: home.database.path), FileManager.default.fileExists(atPath: source.path) {
             do {
                 try copyDatabase(from: source, to: home.database)
-                RickLog.info("Copied chats from \(source.path) to \(home.database.path)")
+                RickLog.notice("Copied chats from \(source.path) to \(home.database.path)")
                 copySkills(from: legacy.appendingPathComponent("Skills", isDirectory: true), to: home.skills)
             } catch {
                 RickLog.error("Could not copy chats to \(home.database.path), continuing with \(source.path): \(error.localizedDescription)")
@@ -70,7 +70,7 @@ public enum RickMigration {
                     }
                     let settings = try RickSettings.decode(JSONSerialization.data(withJSONObject: Dictionary(uniqueKeysWithValues: values)))
                     try settings.encoded().write(to: home.settings, options: .atomic)
-                    RickLog.info("Moved settings to \(home.settings.path)")
+                    RickLog.notice("Moved settings to \(home.settings.path)")
                 } catch { RickLog.error("Could not move settings to \(home.settings.path): \(error.localizedDescription)") }
             }
             if needsMCP, let row = rows.first(where: { $0.key == "mcp_servers" }) {
@@ -85,7 +85,7 @@ public enum RickMigration {
                     }
                     try JSONSerialization.data(withJSONObject: ["mcpServers": servers], options: [.prettyPrinted, .sortedKeys, .withoutEscapingSlashes])
                         .write(to: home.mcp, options: .atomic)
-                    RickLog.info("Moved \(servers.count) MCP servers to \(home.mcp.path)")
+                    RickLog.notice("Moved \(servers.count) MCP servers to \(home.mcp.path)")
                 } catch { RickLog.error("Could not move MCP servers to \(home.mcp.path): \(error.localizedDescription)") }
             }
         } catch { RickLog.error("Could not read old settings: \(error.localizedDescription)") }

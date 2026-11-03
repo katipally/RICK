@@ -113,7 +113,7 @@ public struct ModelRouter: Sendable {
         self.hasKey = hasKey ?? { (try? keychain.read($0.rawValue)) != nil }
     }
 
-    private static let signposter = OSSignposter(subsystem: "com.rick.app", category: "perf")
+    private static let signposter = OSSignposter(subsystem: RickLog.subsystem, category: "perf")
 
     /// Whether this build carries Apple's Private Cloud Compute entitlement. Without it every model created here prewarms a session that Apple refuses, so nothing may touch `pcc` until this says yes.
     static let pccEntitled = SecTaskCreateFromSelf(nil).flatMap { SecTaskCopyValueForEntitlement($0, "com.apple.developer.private-cloud-compute" as CFString, nil) } as? Bool == true
