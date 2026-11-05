@@ -1,4 +1,4 @@
-@testable import RChat
+@testable import RComputer
 import AppKit
 import XCTest
 

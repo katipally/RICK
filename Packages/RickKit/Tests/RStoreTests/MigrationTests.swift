@@ -2,6 +2,7 @@ import Foundation
 import GRDB
 import RChat
 import RHome
+import RMCP
 import Testing
 @testable import RStore
 

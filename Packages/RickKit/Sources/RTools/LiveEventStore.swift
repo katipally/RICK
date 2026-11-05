@@ -102,7 +102,7 @@ public actor LiveEventStore: EventStoring {
         let predicate = store.predicateForReminders(in: nil)
         let calendar = calendar
         return await withCheckedContinuation { continuation in
-            store.fetchReminders(matching: predicate) { found in
+            store.fetchReminders(matching: predicate) { @Sendable found in
                 continuation.resume(returning: (found ?? []).filter { includeDone || !$0.isCompleted }.map { Self.item($0, calendar) })
             }
         }

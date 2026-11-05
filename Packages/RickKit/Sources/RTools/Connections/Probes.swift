@@ -2,6 +2,7 @@ import Contacts
 import EventKit
 import Foundation
 import RChat
+import RComputer
 
 public enum Access: String, Sendable, CaseIterable { case calendar, reminders, contacts, accessibility, screenRecording }
 public enum Grant: Sendable, Equatable { case granted, denied, notAsked }

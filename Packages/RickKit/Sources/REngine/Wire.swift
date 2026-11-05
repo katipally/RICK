@@ -1,5 +1,6 @@
 import Foundation
 import RChat
+import RMCP
 import RStore
 
 /// What the engine and its clients say to each other: one JSON `Frame` per line. A client starts with `hello` and waits for `helloAck`.

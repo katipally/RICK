@@ -88,6 +88,28 @@
             parallelizable = "NO">
             <BuildableReference
                BuildableIdentifier = "primary"
+               BlueprintIdentifier = "RComputerTests"
+               BuildableName = "RComputerTests"
+               BlueprintName = "RComputerTests"
+               ReferencedContainer = "container:Packages/RickKit">
+            </BuildableReference>
+         </TestableReference>
+         <TestableReference
+            skipped = "NO"
+            parallelizable = "NO">
+            <BuildableReference
+               BuildableIdentifier = "primary"
+               BlueprintIdentifier = "RMCPTests"
+               BuildableName = "RMCPTests"
+               BlueprintName = "RMCPTests"
+               ReferencedContainer = "container:Packages/RickKit">
+            </BuildableReference>
+         </TestableReference>
+         <TestableReference
+            skipped = "NO"
+            parallelizable = "NO">
+            <BuildableReference
+               BuildableIdentifier = "primary"
                BlueprintIdentifier = "RToolsTests"
                BuildableName = "RToolsTests"
                BlueprintName = "RToolsTests"

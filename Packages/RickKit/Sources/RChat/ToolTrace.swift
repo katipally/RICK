@@ -16,12 +16,12 @@ public final class ToolTrace: Sendable {
     func attach(_ sink: (@Sendable (ToolStepEvent) -> Void)?) { state.withLock { $0.sink = sink } }
 
     /// Nested agent runs observe the same execution evidence without replacing the parent's stream.
-    func subscribe(_ sink: @escaping @Sendable (ToolStepEvent) -> Void) -> UUID {
+    package func subscribe(_ sink: @escaping @Sendable (ToolStepEvent) -> Void) -> UUID {
         let id = UUID()
         state.withLock { $0.subscribers[id] = sink }
         return id
     }
-    func unsubscribe(_ id: UUID) { state.withLock { $0.subscribers[id] = nil } }
+    package func unsubscribe(_ id: UUID) { state.withLock { $0.subscribers[id] = nil } }
 
     @discardableResult
     public func begin(_ name: String, _ argument: String = "") -> String {
@@ -62,7 +62,7 @@ public final class ToolTrace: Sendable {
             return value
         } catch {
             if case ChatError.declined = error { end(id, .denied, error.localizedDescription) }
-            else { end(id, .failed, error is CancellationError ? "Stopped" : error.localizedDescription) }
+            else { end(id, .failed, error is CancellationError ? String(localized: "Stopped", bundle: .module, comment: "Result of a tool step the person stopped") : error.localizedDescription) }
             throw error
         }
     }

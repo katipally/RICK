@@ -1,8 +1,10 @@
 import Foundation
 import Observation
 import RChat
+import RComputer
 import REngine
 import RHome
+import RMCP
 import RModels
 import RStore
 import RTools
@@ -26,17 +28,21 @@ final class RickCore {
     /// Set by the engine once it exists. Chat turns read it when they start, so a turn before then simply has no `start_task`.
     var delegate: (any TaskDelegating)? { didSet { backgroundTasks.delegate = delegate } }
     let backgroundTasks: BackgroundTasks
+    /// The memory block each turn read, until the chat takes it to show which memories shaped the reply.
+    let turnMemory = TurnMemoryLog()
     /// The app the person used before Rick, for a turn about the desktop. A test replaces it, since the front app of the machine running it is no part of what a turn builds.
     @ObservationIgnored var screenHint: @MainActor () -> String = { ScreenContextMonitor.shared.targetHint }
     /// Set once the app has built it, so the approval card can show the spoken exchange.
     var voiceApprovals: VoiceApprovals?
+    /// Set once the app has built it, so Settings can say what the wake word and speaking over Rick are doing.
+    var ambient: AmbientListener?
     let audit: AuditStore
     let voiceModel: NeuralVoiceModel
     private(set) var skillCatalog: [RickSkill] = []
     /// Runs a turn for every surface, so a conversation continued from the Notch or the command line sees the other's messages.
     @ObservationIgnored private(set) lazy var runner = TurnRunner(store: taskStore, waits: waitStore) { [unowned self] job in try await self.prepareTurn(job) }
     @ObservationIgnored private(set) lazy var skillReviewer = SkillReviewer(library: skillLibrary) { [unowned self] in await refreshSkills() }
-    private(set) var mcpStatus: [String: String] = [:]
+    private(set) var mcpStatus: [String: MCPTestStatus] = [:]
     private(set) var dependencyStatus: [String: MCPDependencyStatus] = [:]
     var extensionError: String?
     let consent = ConsentLedger()
@@ -46,6 +52,7 @@ final class RickCore {
     private(set) var keyedProviders: Set<CloudProvider> = []
     private(set) var modelStatus = AppleSystemModel.status
     private var sessionWarmTask: Task<Void, Never>?
+    @ObservationIgnored private var networkWatch: Task<Void, Never>?
     private(set) var modelName = "Apple on-device model"
     private(set) var supportsImages = false
     private(set) var contextSize: Int?
@@ -56,12 +63,17 @@ final class RickCore {
     var mcpServers: [MCPServerConfig] { mcpFile.value }
     var configError: String? { settingsFile.error ?? mcpFile.error }
     var onSessionGapChange: ((Int) -> Void)?
+    /// Work that has to finish before the data folder is erased, registered by whatever else writes into it: the engine, the chat.
+    @ObservationIgnored private(set) var quiescers: [@MainActor () async -> Void] = []
+    func onQuiesce(_ work: @escaping @MainActor () async -> Void) { quiescers.append(work) }
     var onVoiceChange: (() -> Void)?
     var voiceEnabled: Bool { settingsFile.value.voiceEnabled }
     var naturalVoiceEnabled: Bool { settingsFile.value.naturalVoice }
     var autoOpenOnAnswer: Bool { settingsFile.value.autoOpenOnAnswer }
+    var notifyTaskUpdates: Bool { settingsFile.value.notifyTaskUpdates }
     var voiceKey: PushToTalkKey { PushToTalkKey(rawValue: settingsFile.value.voiceKey) ?? .option }
     var canChat: Bool { modelStatus.isAvailable }
+    var onboardingCompleted: Bool { settingsFile.value.onboardingCompleted }
 
     init(database: RickDatabase, home: RickHome) {
         self.database = database
@@ -76,7 +88,7 @@ final class RickCore {
         let settings = ConfigFile(url: home.settings, fallback: RickSettings(), decode: RickSettings.decode, encode: { try $0.encoded() })
         settingsFile = settings
         approver = Approver(settings: settings, presenter: approvals, audit: audit, tasks: tasks)
-        let system = ToolSystem.live(rickHome: home, searchInsideFiles: { await MainActor.run { settings.value.searchInsideFiles } }, useRealProfile: { await MainActor.run { settings.value.browserUseRealProfile } },
+        let system = ToolSystem.live(rickHome: home, searchInsideFiles: { await MainActor.run { settings.value.searchInsideFiles } }, shellSandbox: { await MainActor.run { settings.value.shellSandbox } }, useRealProfile: { await MainActor.run { settings.value.browserUseRealProfile } },
                             allowedBrowsers: { await MainActor.run { settings.value.browserConsent.map(Set.init) } },
                             agreeToDownload: { [approver] card in try await approver.authorize(ApprovalRequest(tool: "browse", action: "download", summary: card, risk: .system, caller: "browser")) })
         toolSystem = system
@@ -91,6 +103,7 @@ final class RickCore {
             onVoiceChange?()
             if !settings.browserUseRealProfile { Task { do { try await toolSystem.browser?.revokeRealProfile() } catch { RickLog.error("Browser login copy: \(error.localizedDescription)") } } }
             keepParkedSession(settings)
+            applyRetention(settings)
         }
         mcpFile.onChange = { [unowned self] _ in Task { await mcp.configure(mcpServers); await refreshDependencyStatus() } }
     }
@@ -108,6 +121,8 @@ final class RickCore {
         try await taskJournal.recoverInterrupted()
         do { _ = try await taskStore.enforceRetention() } catch { RickLog.error("Could not prune old tasks: \(error.localizedDescription)") }
         settingsFile.start()
+        applyRetention(settingsFile.value)
+        pruneUnusedAttachments()
         FileSearch.apply(settingsFile.value)
         keepParkedSession(settingsFile.value)
         keyedProviders = Set(CloudProvider.allCases.filter { (try? CloudProvider.keychain.read($0.rawValue)) != nil })
@@ -157,7 +172,10 @@ final class RickCore {
     }
 
     var routePreference: RoutePreference { RoutePreference(setting: settingsFile.value.route) }
-    func setRoute(_ preference: RoutePreference) throws { try settingsFile.update { $0.route = preference.setting } }
+    func setRoute(_ preference: RoutePreference) throws {
+        try settingsFile.update { $0.route = preference.setting }
+        Task { await prefetchModels() }
+    }
     func cloudModel(for provider: CloudProvider) -> String { settingsFile.value.cloudModels[provider.rawValue] ?? provider.defaultModel }
     func setCloudModel(_ id: String, for provider: CloudProvider) throws { try settingsFile.update { $0.cloudModels[provider.rawValue] = id } }
     var fallbackToLocal: Bool { settingsFile.value.fallbackToLocal }
@@ -186,6 +204,7 @@ final class RickCore {
         }
         if moved { try setConsent(provider, granted: false) }
         routeHealth.reset(.cloud(provider))
+        Task { await prefetchModels() }
     }
     private static func origin(_ url: URL?) -> String? {
         guard let url, let scheme = url.scheme?.lowercased(), let host = url.host()?.lowercased() else { return nil }
@@ -198,6 +217,19 @@ final class RickCore {
     /// What the provider serves, for the model picker; its built-in names when the list cannot be read.
     func listedModels(_ provider: CloudProvider, refresh: Bool = false) async -> [ListedModel] {
         await router(choice: nil).listedModels(provider, refresh: refresh)
+    }
+    /// Reads the model lists a turn could need ahead of time, so the first message does not wait on them.
+    func prefetchModels(retryingFailures: Bool = false) async { await router(choice: nil).prefetchModels(retryingFailures: retryingFailures) }
+    /// Reads the lists again each time the network comes back, including those that could not be read while it was down.
+    func watchNetwork() {
+        guard networkWatch == nil else { return }
+        networkWatch = Task { [weak self] in
+            for await _ in ModelRouter.networkReturns() { await self?.prefetchModels(retryingFailures: true) }
+        }
+    }
+    /// What the provider listed, and whether the provider gave it or these are built-in names.
+    func listing(_ provider: CloudProvider, refresh: Bool = false) async -> ModelListing {
+        await router(choice: nil).listing(provider, refresh: refresh)
     }
     /// Whether the provider's chosen model reads images, which is what lets it take the image input.
     func seesImages(_ provider: CloudProvider) -> Bool { router(choice: nil).seesImages(provider) }
@@ -218,6 +250,7 @@ final class RickCore {
         try provider.connect(key: key) { try setConsent(provider, granted: $0) }
         if !key.allSatisfy(\.isWhitespace) { keyedProviders.insert(provider) }
         routeHealth.reset(.cloud(provider))
+        Task { await prefetchModels() }
     }
     func disconnect(_ provider: CloudProvider) throws {
         try provider.disconnect { try setConsent(provider, granted: $0) }
@@ -284,9 +317,19 @@ final class RickCore {
     func routeWindows(_ request: ModelRequest, local: DeferredBackend, localSeesImages: Bool, choice: ModelArgument? = nil) async -> [Int] {
         let router = router(choice: choice)
         let plan = router.plan(.init(request), localWindow: local.contextSize, localSeesImages: localSeesImages)
-        var windows: [Int] = []
-        for target in plan.targets { windows.append(await router.window(of: target, local: local.contextSize)) }
-        return windows
+        // Each cloud target may read its provider's model list, so they are read together and returned in the plan's order.
+        return await withTaskGroup(of: (Int, Int).self) { group in
+            for (index, target) in plan.targets.enumerated() { group.addTask { (index, await router.window(of: target, local: local.contextSize)) } }
+            var windows = [Int](repeating: 0, count: plan.targets.count)
+            for await (index, window) in group { windows[index] = window }
+            return windows
+        }
+    }
+
+    /// Reads the model list of the provider the route is set to, so `routeWindows` finds it remembered instead of waiting on the network after the prompt is built.
+    func warmWindow(choice: ModelArgument?, local: DeferredBackend) async {
+        let router = router(choice: choice)
+        if case .cloud(let provider) = router.preference { _ = await router.window(of: .cloud(provider), local: local.contextSize) }
     }
 
     /// What answered a turn: the routed model's current target, or the local model once it has been used. Nil while nothing has started.
@@ -305,7 +348,10 @@ final class RickCore {
 
     func setNaturalVoice(_ enabled: Bool) throws { try settingsFile.update { $0.naturalVoice = enabled } }
     func setAutoOpenOnAnswer(_ enabled: Bool) throws { try settingsFile.update { $0.autoOpenOnAnswer = enabled } }
+    func setNotifyTaskUpdates(_ enabled: Bool) throws { try settingsFile.update { $0.notifyTaskUpdates = enabled } }
+    func completeOnboarding() throws { try settingsFile.update { $0.onboardingCompleted = true } }
     func setApprovalMode(_ mode: ApprovalMode) throws { try settingsFile.update { $0.approvalMode = mode } }
+    func setShellSandbox(_ enabled: Bool) throws { try settingsFile.update { $0.shellSandbox = enabled } }
     func forgetPermission(_ key: String) throws { try settingsFile.update { $0.alwaysAllow.removeAll { $0 == key } } }
     func forgetAllPermissions() throws { try settingsFile.update { $0.alwaysAllow = [] } }
     func setSearchInsideFiles(_ enabled: Bool) throws { try settingsFile.update { $0.searchInsideFiles = enabled }; FileSearch.apply(settingsFile.value) }
@@ -333,6 +379,35 @@ final class RickCore {
     }
     func setReplyTokens(_ tokens: Int) async throws { try settingsFile.update { $0.localReplyTokens = min(max(tokens, 128), 2048) } }
     func setModelIdleMinutes(_ minutes: Int) async throws { try settingsFile.update { $0.modelIdleMinutes = min(max(minutes, 1), 10_080) } }
+    func setAuditRetentionDays(_ days: Int) async throws {
+        try settingsFile.update { $0.auditRetentionDays = min(max(days, 1), 3650) }
+        applyRetention(settingsFile.value)
+    }
+    func setUndoRetentionDays(_ days: Int) async throws {
+        try settingsFile.update { $0.undoRetentionDays = min(max(days, 1), 3650) }
+        applyRetention(settingsFile.value)
+    }
+    @ObservationIgnored private var appliedRetention: [Int] = []
+    /// Hands the audit log and the undo journal their age limits and prunes at once, when either limit differs from the last ones applied. Row and entry count limits stay as built.
+    private func applyRetention(_ settings: RickSettings) {
+        let days = [settings.auditRetentionDays, settings.undoRetentionDays]
+        guard days != appliedRetention else { return }
+        appliedRetention = days
+        Task {
+            var rules = AuditRetention()
+            rules.maxAge = TimeInterval(settings.auditRetentionDays) * 86_400
+            await audit.setRetention(rules)
+            do { _ = try await audit.enforceRetention() } catch { RickLog.error("Could not prune old audit rows: \(error.localizedDescription)") }
+            await toolSystem.undo?.setMaxAge(TimeInterval(settings.undoRetentionDays) * 86_400)
+        }
+    }
+    /// Saved images that nothing refers to any more, such as those of a turn that never saved. A file still named by a message or task stays.
+    private func pruneUnusedAttachments() {
+        let store = AttachmentStore(directory: home.attachments)
+        Task.detached(priority: .utility) { [database] in
+            do { try await store.removeOrphans(from: database) } catch { RickLog.error("Could not remove unused attachments: \(error.localizedDescription)") }
+        }
+    }
     func setInstructions(_ text: String) async throws { try settingsFile.update { $0.customInstructions = text } }
     var enabledSkills: [RickSkill] { skillCatalog.filter { !disabledSkills.contains($0.name) } }
     func refreshSkills() async {
@@ -388,10 +463,10 @@ final class RickCore {
         await refreshDependencyStatus()
     }
     func testMCP(_ name: String) async {
-        mcpStatus[name] = "Connecting…"
+        mcpStatus[name] = .connecting
         await mcp.disconnect(name)
-        do { mcpStatus[name] = "Connected · \(try await mcp.tools(server: name).count) tools" }
-        catch { mcpStatus[name] = error.localizedDescription }
+        do { mcpStatus[name] = .connected(tools: try await mcp.tools(server: name).count) }
+        catch { mcpStatus[name] = .failed(error.localizedDescription) }
         await refreshDependencyStatus()
     }
 }

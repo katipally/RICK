@@ -1,7 +1,7 @@
 import Foundation
 
-struct SoftFailure: LocalizedError, Sendable {
+package struct SoftFailure: LocalizedError, Sendable {
     let message: String
-    init(_ message: String) { self.message = message }
-    var errorDescription: String? { message }
+    package init(_ message: String) { self.message = message }
+    package var errorDescription: String? { message }
 }

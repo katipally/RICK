@@ -3,6 +3,7 @@ import FoundationModels
 import RAgents
 import RChat
 import RHome
+import RMCP
 import RStore
 import RTools
 import os

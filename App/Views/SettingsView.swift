@@ -1,8 +1,11 @@
 import AppKit
 import AVFoundation
 import RChat
+import RComputer
 import RHome
+import RMCP
 import RModels
+import RTools
 import SwiftUI
 
 /// Unsaved edits and the open subtab, held by whoever shows Settings so a tab switch does not discard them.
@@ -73,6 +76,7 @@ private struct GeneralSettingsView: View {
     @Bindable var draft: SettingsDraft
     @AppStorage(TurnDetail.key) private var showDetails = false
     @Environment(\.settingsReport) private var report
+    private let updater = Updater.shared
 
     var body: some View {
         VStack(alignment: .leading, spacing: RickSpacing.lg) {
@@ -80,6 +84,9 @@ private struct GeneralSettingsView: View {
                 SettingsToggle("Open the notch when Rick answers",
                                footnote: "A closed notch opens by itself, without taking the keyboard, when an answer starts, a reply fails or an approval needs you. It closes again after the reply if you leave it alone.",
                                isOn: Binding(get: { core.autoOpenOnAnswer }, set: { value in report.attempt { try core.setAutoOpenOnAnswer(value) } }))
+                SettingsToggle("Notify me about background tasks",
+                               footnote: "A banner when a task finishes, fails, stops at its limit or needs you, while the notch is closed. An approval banner can allow a low-risk action once; anything risky only opens Rick. Turn Rick on in System Settings > Notifications if macOS blocks it.",
+                               isOn: Binding(get: { core.notifyTaskUpdates }, set: { value in report.attempt { try core.setNotifyTaskUpdates(value) } }))
                 SettingsRow("New conversation after", footnote: "Of inactivity. Earlier chats stay in History.") {
                     SettingsMenu(selection: Binding(get: { core.sessionGapMinutes }, set: { value in report.perform { try await core.setSessionGap(value) } }),
                                  options: [5, 15, 30, 60, 240], title: Self.duration)
@@ -88,6 +95,14 @@ private struct GeneralSettingsView: View {
             }
             SettingsSection("Custom instructions") { instructions }
             SettingsSection("File search") { FileSearchSettingsView(core: core) }
+            if updater.isEnabled {
+                SettingsSection("Updates") {
+                    SettingsToggle("Check for updates automatically", isOn: Binding(get: { updater.automaticChecks }, set: { updater.automaticChecks = $0 }))
+                    SettingsRow("Check for updates now") {
+                        Button("Check…") { updater.check() }.disabled(!updater.canCheck)
+                    }
+                }
+            }
             SettingsDisclosure("Advanced") { advanced }
         }
     }
@@ -112,7 +127,7 @@ private struct GeneralSettingsView: View {
         SettingsSection("On-device model") {
             SettingsRow("Reply token budget", footnote: "The most the on-device model writes in one reply, capped to fit its context window. Long chats use recent turns; the full conversation remains in History.") {
                 SettingsMenu(selection: Binding(get: { core.maxReplyTokens }, set: { value in report.perform { try await core.setReplyTokens(value) } }),
-                             options: [128, 256, 512, 1024, 2048], title: { "\($0) tokens" })
+                             options: [128, 256, 512, 1024, 2048], title: { String(localized: "\($0) tokens", comment: "Reply token budget option, e.g. 512 tokens") })
             }
             SettingsRow("Unload on-device model after", footnote: "Rick keeps the last conversation warm while idle and lets it go sooner when memory runs low.") {
                 SettingsMenu(selection: Binding(get: { core.settingsFile.value.modelIdleMinutes }, set: { value in report.perform { try await core.setModelIdleMinutes(value) } }),
@@ -120,38 +135,37 @@ private struct GeneralSettingsView: View {
             }
         }
         SettingsSection("Tools") {
-            SettingsRow("Open ~/.rick in Finder", footnote: "settings.json and mcp.json can be edited by hand; changes apply while Rick is running.") {
+            SettingsRow("Open ~/.rick in Finder", footnote: "Your settings and tool connections are plain files in this folder. You can edit them by hand, and changes apply while Rick is running.") {
                 Button("Open") { NSWorkspace.shared.open(core.home.root) }
+            }
+            SettingsRow("Set up Rick", footnote: "Walks through the model, permissions and a first message again.") {
+                Button("Open") { OnboardingWindow.shared.show() }
             }
         }
         Text(Self.versionLine).settingsFootnote()
     }
 
-    private static let versionLine = ["Rick", (Bundle.main.object(forInfoDictionaryKey: "CFBundleShortVersionString") as? String).map { "Version \($0)" }, "macOS 27+"]
+    private static let versionLine = ["Rick", (Bundle.main.object(forInfoDictionaryKey: "CFBundleShortVersionString") as? String).map { String(localized: "Version \($0)") }, "macOS 27+"]
         .compactMap { $0 }.joined(separator: " · ")
 
     private static func duration(_ minutes: Int) -> String {
-        minutes % 60 == 0 ? "\(minutes / 60) hour\(minutes == 60 ? "" : "s")" : "\(minutes) minutes"
+        Duration.seconds(minutes * 60).formatted(.units(allowed: [.hours, .minutes], width: .wide))
     }
 }
 
 private struct PrivacySettingsView: View {
     @Bindable var core: RickCore
-    @State private var status = ComputerPermissions.current
-    @State private var microphone = AVCaptureDevice.authorizationStatus(for: .audio)
-    @Environment(\.rickContentHidden) private var hidden
     @Environment(\.settingsReport) private var report
 
     var body: some View {
         VStack(alignment: .leading, spacing: RickSpacing.lg) {
             approvals
+            if ShellSandbox.isAvailable { shellSandbox }
             RememberedPermissionsView(core: core)
-            SettingsSection("System access") {
-                access("Accessibility", granted: status.accessibility, detail: "Lets Rick read and operate other apps without moving your pointer.",
-                       request: ComputerPermissions.requestAccessibility, pane: ComputerPermissions.accessibilitySettings)
-                access("Screen Recording", granted: status.screenRecording, detail: "Lets Rick look at an app's window when accessibility is not enough. macOS may ask you to restart Rick after you allow it.",
-                       request: ComputerPermissions.requestScreenRecording, pane: ComputerPermissions.screenRecordingSettings)
-                microphoneRow
+            VStack(alignment: .leading, spacing: RickSpacing.xs) {
+                SystemAccessSection(title: "System access")
+                Text("Computer use is always available. Rick never types into password fields. In Ask once mode it asks before the first action in each app and before anything that looks destructive; in Auto mode it does not ask. Stop or Control–Option–Escape ends a task.")
+                    .settingsFootnote()
             }
             SettingsSection("Browser") {
                 SettingsToggle("Use a copy of my browser logins",
@@ -159,59 +173,28 @@ private struct PrivacySettingsView: View {
                                isOn: Binding(get: { core.settingsFile.value.browserUseRealProfile }, set: { value in report.perform { try await core.setBrowserUseRealProfile(value) } }))
                 if core.settingsFile.value.browserUseRealProfile { BrowserConsentView(core: core) }
             }
-            Text("Computer use is always available. Rick never types into password fields. In Ask once mode it asks before the first action in each app and before anything that looks destructive; in Auto mode it does not ask. Stop or Control–Option–Escape ends a task.")
-                .settingsFootnote()
-        }
-        .task(id: hidden) {
-            while !hidden, !Task.isCancelled {
-                status = .current
-                microphone = AVCaptureDevice.authorizationStatus(for: .audio)
-                do { try await Task.sleep(for: .seconds(2)) } catch { return }
-            }
+            DataSettingsView(core: core)
+            DiagnosticsSettingsView(core: core)
         }
     }
 
     private var approvals: some View {
         let mode = core.settingsFile.value.approvalMode
         return SettingsSection("Approvals") {
-            RickSegmented(options: [ApprovalMode.askOnce, .auto], selection: Binding(get: { mode }, set: { value in report.attempt { try core.setApprovalMode(value) } }),
-                          title: { $0 == .askOnce ? "Ask once" : "Auto" })
-            Text(mode == .askOnce
-                 ? "Rick asks the first time. Choose Always allow on a card and it does not ask for that same action again. Routines that run while you are away still decline anything that needs an answer."
-                 : "Rick never asks, even for shell commands, sends, deletes, computer use and routines that run while you are away. Only the hard blocks, such as sudo or erasing a disk, still stop it. Every action is still logged.")
+            RickSegmented(label: "Approvals", options: [ApprovalMode.askOnce, .auto], selection: Binding(get: { mode }, set: { value in report.attempt { try core.setApprovalMode(value) } }),
+                          title: { $0 == .askOnce ? String(localized: "Ask once") : String(localized: "Auto") })
+            (mode == .askOnce
+                 ? Text("Rick asks the first time. Choose Always allow on a card and it does not ask for that same action again. Routines that run while you are away still decline anything that needs an answer.")
+                 : Text("Rick never asks, even for shell commands, sends, deletes, computer use and routines that run while you are away. Only the hard blocks, such as sudo or erasing a disk, still stop it. Every action is still logged."))
                 .settingsFootnote(mode == .auto ? .rickWarning : .rickTextTertiary)
         }
     }
 
-    private func access(_ title: String, granted: Bool, detail: String, request: @escaping () -> Void, pane: URL) -> some View {
-        SettingsRow(title, footnote: detail) {
-            VStack(alignment: .trailing, spacing: RickSpacing.xs) {
-                StatusLabel(text: granted ? "Allowed" : "Not allowed", tone: granted ? .success : .warning)
-                    .contentTransition(.symbolEffect(.replace)).rickAnimation(RickMotion.micro, value: granted)
-                HStack(spacing: RickSpacing.xs) {
-                    if !granted { Button("Allow…", action: request) }
-                    Button("Open Settings") { NSWorkspace.shared.open(pane) }
-                }
-            }
-        }
-    }
-
-    @ViewBuilder private var microphoneRow: some View {
-        let pane = URL(string: "x-apple.systempreferences:com.apple.preference.security?Privacy_Microphone")!
-        switch microphone {
-        case .authorized:
-            SettingsRow("Microphone", footnote: "Lets Rick hear you when you talk. Dictation runs on this Mac.") { StatusLabel(text: "Allowed", tone: .success) }
-        case .denied:
-            SettingsRow("Microphone", footnote: "Lets Rick hear you when you talk. Dictation runs on this Mac.") {
-                VStack(alignment: .trailing, spacing: RickSpacing.xs) {
-                    StatusLabel(text: "Not allowed", tone: .warning)
-                    Button("Open Settings") { NSWorkspace.shared.open(pane) }
-                }
-            }
-        case .restricted:
-            SettingsRow("Microphone", footnote: "A policy on this Mac blocks microphone access for Rick.") { StatusLabel(text: "Restricted", tone: .warning) }
-        default:
-            SettingsRow("Microphone", footnote: "Rick asks for the microphone the first time you dictate.") { StatusLabel(text: "Not asked yet") }
+    private var shellSandbox: some View {
+        SettingsSection("Shell") {
+            SettingsToggle("Run shell commands in a sandbox",
+                           footnote: "After you approve a command, macOS confines it: it can write only in its working folder and the temp folders, never in credential folders, and it has no network unless the command needs one. Reading is not restricted. This relies on a macOS tool Apple has deprecated, and a command can still act through another app, so it narrows mistakes but is not a guarantee. The approval card is still your main protection.",
+                           isOn: Binding(get: { core.settingsFile.value.shellSandbox }, set: { value in report.attempt { try core.setShellSandbox(value) } }))
         }
     }
 }
@@ -254,10 +237,10 @@ private struct VoiceSettingsView: View {
     @Environment(\.settingsReport) private var report
 
     private var missingPermission: String? {
-        if core.voiceEnabled, !accessibility { return "Accessibility is off, so hold to talk works only while Rick is in front." }
+        if core.voiceEnabled, !accessibility { return String(localized: "Accessibility is off, so hold to talk works only while Rick is in front.") }
         switch microphone {
-        case .denied: return "Microphone access is off for Rick."
-        case .restricted: return "Microphone access is restricted on this Mac."
+        case .denied: return String(localized: "Microphone access is off for Rick.")
+        case .restricted: return String(localized: "Microphone access is restricted on this Mac.")
         default: return nil
         }
     }
@@ -266,14 +249,14 @@ private struct VoiceSettingsView: View {
         VStack(alignment: .leading, spacing: RickSpacing.lg) {
             if let missingPermission {
                 HStack(spacing: RickSpacing.sm) {
-                    StatusLabel(text: missingPermission, tone: .warning)
+                    StatusLabel(text: "\(missingPermission)", tone: .warning)
                     Spacer(minLength: 0)
                     Button("Privacy", action: showPrivacy)
                 }.font(.rickCaption)
             }
             SettingsSection("Talk") {
-                SettingsToggle("Hold a key to talk",
-                               footnote: "Hold \(core.voiceKey.label) alone for a moment, speak, then let go to send. Esc cancels, and pressing any other key during the hold abandons it. Dictation runs on this Mac.",
+                SettingsToggle("Voice",
+                               footnote: "Turns on talking to Rick and hearing it back, including tap to talk, hands free and spoken replies. To talk, hold \(core.voiceKey.label) alone for a moment, speak, then let go to send. Esc cancels, and pressing any other key during the hold abandons it. Dictation runs on this Mac.",
                                isOn: Binding(get: { core.voiceEnabled }, set: { save(enabled: $0, key: core.voiceKey) }))
                 SettingsRow("Key") {
                     SettingsMenu(selection: Binding(get: { core.voiceKey }, set: { save(enabled: core.voiceEnabled, key: $0) }),
@@ -286,6 +269,26 @@ private struct VoiceSettingsView: View {
                     SettingsToggle("Keep the conversation going", footnote: "After Rick speaks a reply, it listens once more and closes quietly when you say nothing.", isOn: option(\.conversationMode))
                 }.disabled(!core.voiceEnabled)
             }
+            SettingsSection("Hands free") {
+                if !core.voiceEnabled { Text("Turn on Voice above to use hands free.").settingsFootnote() }
+                Group {
+                    SettingsToggle("Say \"Hey Rick\"",
+                                   footnote: "Rick listens for its name while you are not talking, and starts listening when it hears it. macOS shows its microphone dot the whole time. Nothing is transcribed until someone speaks, the audio stays on this Mac, and none of it is saved or sent. Rick pauses while it speaks, while you talk, and while the Mac sleeps or the screen is locked.",
+                                   isOn: ambientOption(\.wakeWordEnabled))
+                    if core.settingsFile.value.wakeWordEnabled, let ambient = core.ambient {
+                        SettingsRow("Wake word activity", footnote: ambient.falseTriggers == 0 ? nil : "Speech without the phrase: \(ambient.falseTriggers)") {
+                            Text("Woke \(ambient.wokeToday) times today").font(.rickCaption)
+                        }
+                    }
+                    SettingsToggle("Speak over Rick",
+                                   footnote: core.settingsFile.value.conversationMode
+                                       ? "Start talking while Rick speaks and it stops and listens. Rick's own voice is cancelled out of the microphone where this Mac supports it. Otherwise a loud room or loud speakers can fool it, so keep the volume moderate."
+                                       : "Turn on Keep the conversation going to use this.",
+                                   isOn: ambientOption(\.bargeInEnabled))
+                        .disabled(!core.settingsFile.value.conversationMode)
+                    if let line = listenerStatus { StatusLabel(text: "\(line.text)", tone: line.tone, symbol: line.symbol).accessibilityElement(children: .combine) }
+                }.disabled(!core.voiceEnabled)
+            }
             SettingsSection("Speaking") {
                 naturalVoice
                 Group {
@@ -296,10 +299,10 @@ private struct VoiceSettingsView: View {
             SettingsDisclosure("Advanced") {
                 SettingsSection {
                     SettingsRow("Pause before sending", footnote: "How long you stay silent before Rick sends what you said.") {
-                        RickStepper(value: option(\.endpointMs), range: 500...2000, step: 50, format: { "\($0) ms" })
+                        RickStepper(label: "Pause before sending", value: option(\.endpointMs), range: 500...2000, step: 50, format: { String(localized: "\($0) ms", comment: "Milliseconds") })
                     }
                     SettingsRow("Listen for", footnote: "How long a follow-up may take to start.") {
-                        RickStepper(value: option(\.conversationWindowSeconds), range: 3...15, format: { "\($0) s" })
+                        RickStepper(label: "Listen for", value: option(\.conversationWindowSeconds), range: 3...15, format: { String(localized: "\($0) s", comment: "Seconds, abbreviated") })
                     }.disabled(!core.settingsFile.value.conversationMode)
                 }.disabled(!core.voiceEnabled)
             }
@@ -317,7 +320,7 @@ private struct VoiceSettingsView: View {
         let model = core.voiceModel
         Group {
             SettingsToggle("Natural voice",
-                           footnote: "Rick speaks with Phonon 31M, a voice that runs on this Mac. Without it, or if it fails, the system voice speaks.",
+                           footnote: "A more natural voice that runs on this Mac. Without it, or if it fails, the system voice speaks.",
                            isOn: Binding(get: { core.naturalVoiceEnabled || offeringNaturalVoice }, set: setNaturalVoice))
             switch model.state {
             case .downloading(let fraction):
@@ -329,11 +332,11 @@ private struct VoiceSettingsView: View {
                 Button("Remove voice") { model.remove(); offeringNaturalVoice = false; save(naturalVoice: false) }
             case .missing, .failed:
                 if offeringNaturalVoice {
-                    Text("Download \(ByteCountFormatter.string(fromByteCount: NeuralVoiceModel.downloadBytes, countStyle: .file)) from huggingface.co to ~/.rick/models/phonon? Nothing downloads until you press Download.")
+                    Text("Download \(NeuralVoiceModel.downloadBytes.formatted(.byteCount(style: .file))) from huggingface.co and keep it on this Mac? Nothing downloads until you press Download.")
                         .settingsFootnote(.rickTextSecondary)
                     Button("Download") { model.download() }
                 }
-                if case .failed(let message) = model.state { StatusLabel(text: message, tone: .error) }
+                if case .failed(let message) = model.state { StatusLabel(text: "\(message)", tone: .error) }
             }
         }
         .onChange(of: model.state) {
@@ -347,6 +350,33 @@ private struct VoiceSettingsView: View {
         Binding(get: { core.settingsFile.value[keyPath: path] }, set: { value in
             report.attempt { try core.setVoiceOption { $0[keyPath: path] = value } }
         })
+    }
+
+    /// A switch for the wake word or for speaking over Rick. Turning one on asks for the microphone when it has not been asked about yet.
+    private func ambientOption(_ path: WritableKeyPath<RickSettings, Bool>) -> Binding<Bool> {
+        Binding(get: { core.settingsFile.value[keyPath: path] }, set: { on in
+            report.attempt { try core.setVoiceOption { $0[keyPath: path] = on } }
+            guard on, microphone == .notDetermined else { return }
+            Task {
+                _ = await AVCaptureDevice.requestAccess(for: .audio)
+                microphone = AVCaptureDevice.authorizationStatus(for: .audio)
+            }
+        })
+    }
+
+    /// What the always-on microphone is doing, or nil when neither switch is on.
+    private var listenerStatus: (text: String, tone: SettingsTone, symbol: String?)? {
+        let settings = core.settingsFile.value
+        guard settings.wakeWordEnabled || settings.bargeInEnabled, let ambient = core.ambient else { return nil }
+        switch ambient.status {
+        case .off: return nil
+        case .listening:
+            let line = settings.wakeWordEnabled ? String(localized: "Listening for Hey Rick.") : String(localized: "Listening for you while Rick speaks.")
+            let mode = core.handsFree.bargeInActive ? ambient.bargeInMode.map { $0 == .cancelling ? String(localized: "Echo cancellation on.") : String(localized: "Basic barge-in.") } : nil
+            return ([line, mode].compactMap { $0 }.joined(separator: " "), .success, "mic.fill")
+        case .paused(let reason): return (reason, .neutral, "pause.circle")
+        case .unavailable(let reason): return (reason, .warning, nil)
+        }
     }
 
     private func setNaturalVoice(_ on: Bool) {
@@ -372,9 +402,9 @@ enum ModelsPane {
 
         var title: String {
             switch self {
-            case .thisMac: "This Mac"
-            case .appleCloud: "Apple Cloud"
-            case .yourKey: "Your key"
+            case .thisMac: String(localized: "This Mac")
+            case .appleCloud: String(localized: "Apple Cloud")
+            case .yourKey: String(localized: "Your key")
             }
         }
 
@@ -394,7 +424,7 @@ enum ModelsPane {
 
     static func title(output: String) -> String {
         switch output {
-        case "off": "Off"
+        case "off": String(localized: "Off")
         case "apple": "Apple Image Playground"
         default: CloudProvider(rawValue: output).map(title) ?? output
         }
@@ -402,13 +432,21 @@ enum ModelsPane {
 
     static func title(inputRoute: String) -> String {
         switch inputRoute {
-        case "same": "Same as chat"
+        case "same": String(localized: "Same as chat")
         case "apple": "Apple Intelligence"
         default: CloudProvider(rawValue: inputRoute).map(title) ?? inputRoute
         }
     }
 
-    static func title(_ effort: Effort) -> String { effort.rawValue.capitalized }
+    static func title(_ effort: Effort) -> String {
+        switch effort {
+        case .default: String(localized: "Fast", comment: "Reasoning level: the quickest")
+        case .off: String(localized: "Off", comment: "Reasoning level")
+        case .low: String(localized: "Low", comment: "Reasoning level")
+        case .medium: String(localized: "Medium", comment: "Reasoning level")
+        case .high: String(localized: "High", comment: "Reasoning level")
+        }
+    }
 
     static func route(_ source: Source, provider: CloudProvider) -> RoutePreference {
         switch source {
@@ -451,13 +489,20 @@ enum ModelsPane {
         return all.contains(current) ? all : all + [current]
     }
 
-    /// A stored level the model no longer offers shows as Default.
+    /// Fast is the quickest level, so that level is not listed a second time beside it.
+    static func choices(_ levels: [Effort]) -> [Effort] {
+        guard levels.contains(.default) else { return levels }
+        let quickest = Effort.quickest(of: levels)
+        return levels.filter { $0 == .default || $0 != quickest }
+    }
+
+    /// A stored level the model no longer offers shows as Fast, the default level.
     static func shown(_ stored: Effort, levels: [Effort]) -> Effort { levels.contains(stored) ? stored : .default }
 
     /// Why the chosen image output cannot draw yet, or nil. Apple's runs on this Mac.
     static func imageOutputNote(_ output: String, connected: Bool) -> String? {
         guard let provider = CloudProvider(rawValue: output), !connected else { return nil }
-        return "Connect \(title(provider)) to draw with it."
+        return String(localized: "Connect \(title(provider)) to draw with it.")
     }
 
     /// The saved choice first, then the provider's list without a repeat. O(M).
@@ -480,9 +525,9 @@ private struct ModelsSettingsView: View {
     var body: some View {
         VStack(alignment: .leading, spacing: RickSpacing.lg) {
             SettingsSection("Where Rick thinks") {
-                RickSegmented(options: ModelsPane.Source.allCases, selection: Binding(get: { source }, set: choose), title: \.title)
+                RickSegmented(label: "Model source", options: ModelsPane.Source.allCases, selection: Binding(get: { source }, set: choose), title: \.title)
                 switch source {
-                case .thisMac: thisMac
+                case .thisMac: OnDeviceModelStatus(core: core)
                 case .appleCloud: appleCloud
                 case .yourKey: yourKey
                 }
@@ -514,30 +559,11 @@ private struct ModelsSettingsView: View {
         report.attempt { try core.setRoute(target) }
     }
 
-    private var thisMac: some View {
-        let status = core.modelStatus
-        let facts = [core.supportsImages ? "Reads images" : "Text only", core.contextSize.map { "\($0.formatted()) token window" }].compactMap { $0 }.joined(separator: " · ")
-        return VStack(alignment: .leading, spacing: RickSpacing.sm) {
-            HStack(alignment: .top, spacing: RickSpacing.md) {
-                Image(systemName: "apple.intelligence").font(.rickIcon).foregroundStyle(Color.rickAccent).accessibilityHidden(true)
-                VStack(alignment: .leading, spacing: RickSpacing.xxs) {
-                    Text(core.modelName).font(.rickRow)
-                    StatusLabel(text: status.title, tone: status.isAvailable ? .success : .warning)
-                    Text(status.isAvailable ? facts : status.detail).settingsFootnote()
-                }
-                Spacer(minLength: RickSpacing.sm)
-                Button("Check again") { core.refreshModelStatus() }
-            }
-            if !status.isAvailable { Button("Open Apple Intelligence Settings") { openAppleIntelligenceSettings() } }
-            if core.routePreference == .auto { Text("Automatic (set from the command line)").settingsFootnote(.rickTextSecondary) }
-        }
-    }
-
     private var appleCloud: some View {
         VStack(alignment: .leading, spacing: RickSpacing.sm) {
             Text("Apple's own servers answer when you pick this, and also step in when a request is too large for this Mac or your provider fails.")
                 .settingsFootnote(.rickTextSecondary)
-            SettingsToggle("Use Apple Private Cloud", footnote: ModelRouter.pccNote,
+            SettingsToggle("Use Apple Private Cloud", footnote: "\(ModelRouter.pccNote)",
                            isOn: Binding(get: { core.allowsPrivateCloud }, set: { value in
                                report.attempt {
                                    try core.setPrivateCloud(allowed: value)
@@ -557,7 +583,31 @@ private struct ModelsSettingsView: View {
     }
 }
 
-private struct KeySetupView: View {
+/// What Apple's on-device model is and whether this Mac can run it, with a way to check again or turn Apple Intelligence on.
+struct OnDeviceModelStatus: View {
+    @Bindable var core: RickCore
+
+    var body: some View {
+        let status = core.modelStatus
+        let facts = [core.supportsImages ? String(localized: "Reads images") : String(localized: "Text only"), core.contextSize.map { String(localized: "\($0.formatted()) token window") }].compactMap { $0 }.joined(separator: " · ")
+        VStack(alignment: .leading, spacing: RickSpacing.sm) {
+            HStack(alignment: .top, spacing: RickSpacing.md) {
+                Image(systemName: "apple.intelligence").font(.rickIcon).foregroundStyle(Color.rickAccent).accessibilityHidden(true)
+                VStack(alignment: .leading, spacing: RickSpacing.xxs) {
+                    Text(core.modelName).font(.rickRow)
+                    StatusLabel(text: "\(status.title)", tone: status.isAvailable ? .success : .warning)
+                    Text(status.isAvailable ? facts : status.detail).settingsFootnote()
+                }
+                Spacer(minLength: RickSpacing.sm)
+                Button("Check again") { core.refreshModelStatus() }
+            }
+            if !status.isAvailable { Button("Open Apple Intelligence Settings") { openAppleIntelligenceSettings() } }
+            if core.routePreference == .auto { Text("Automatic (set from the command line)").settingsFootnote(.rickTextSecondary) }
+        }
+    }
+}
+
+struct KeySetupView: View {
     @Bindable var core: RickCore
     let provider: CloudProvider
     @Environment(\.settingsReport) private var report
@@ -588,10 +638,13 @@ private struct KeySetupView: View {
             VStack(alignment: .leading, spacing: RickSpacing.sm) {
                 if provider == .custom { addressField }
                 HStack(spacing: RickSpacing.sm) {
-                    SecureField(provider.keyRequired ? "API key" : "API key (optional)", text: $key).rickField().onSubmit(connect)
+                    SecureField(provider.keyRequired ? String(localized: "API key") : String(localized: "API key (optional)"), text: $key).rickField().onSubmit(connect)
                     Button("Connect", action: connect).disabled(!canConnect)
                 }
-                Text("Connecting sends your messages, and anything Rick reads for a task, to \(provider == .custom ? provider.host(entered: addressText.wrappedValue) : provider.company).\(provider.keyRequired ? " Your key stays in your Keychain." : "")")
+                let destination = provider == .custom ? provider.host(entered: addressText.wrappedValue) : provider.company
+                (provider.keyRequired
+                    ? Text("Connecting sends your messages, and anything Rick reads for a task, to \(destination). Your key stays in your Keychain.")
+                    : Text("Connecting sends your messages, and anything Rick reads for a task, to \(destination)."))
                     .settingsFootnote()
             }
         }
@@ -604,7 +657,7 @@ private struct KeySetupView: View {
                 Button("Ollama") { address = "http://localhost:11434/v1" }
                 Button("LM Studio") { address = "http://localhost:1234/v1" }
             }.font(.rickCaption)
-            if let problem = provider.addressProblem(entered: addressText.wrappedValue) { StatusLabel(text: problem, tone: .error) }
+            if let problem = provider.addressProblem(entered: addressText.wrappedValue) { StatusLabel(text: "\(problem)", tone: .error) }
         }
     }
 
@@ -652,6 +705,8 @@ private struct ModelChoiceView: View {
     @State private var listingIdentity: String?
     @State private var loading = false
     @State private var loadTicket: UUID?
+    @State private var listWasRead = true
+    @State private var refreshed = false
     @State private var search = ""
     @State private var viewport: CGFloat?
 
@@ -661,7 +716,7 @@ private struct ModelChoiceView: View {
         let current = core.cloudModel(for: provider)
         let found = CloudModelPicker.sections(provider, listed: listing, current: current, matching: search)
         let typed = search.trimmingCharacters(in: .whitespacesAndNewlines)
-        let levels = Effort.levels(provider: provider.rawValue, modelID: current)
+        let levels = ModelsPane.choices(Effort.levels(provider: provider.rawValue, modelID: current))
         SettingsSection("Model", actionTitle: loading ? "Loading…" : "Refresh") { if !loading { Task { await load(refresh: true) } } }
         content: {
             TextField("Search, or type a model id", text: $search).rickField().autocorrectionDisabled()
@@ -669,10 +724,16 @@ private struct ModelChoiceView: View {
             if !typed.isEmpty, !(found.recommended + found.others).contains(where: { $0.id == typed }) {
                 Button { choose(typed) } label: { Text("Use “\(typed)”").lineLimit(1).truncationMode(.middle) }.font(.rickCaption)
             }
+            if !loading, !listWasRead {
+                StatusLabel(text: provider == .custom ? "Couldn’t read the model list. Check the address and your connection, then Refresh, or type the model id."
+                                                      : "Couldn’t read this provider’s model list, so these are its built-in models. Check your connection, then Refresh.", tone: .warning)
+            } else if !loading, refreshed {
+                StatusLabel(text: "Model list updated.", tone: .success)
+            }
             ScrollView {
                 LazyVStack(alignment: .leading, spacing: RickSpacing.xxs) {
                     if found.recommended.isEmpty && found.others.isEmpty && typed.isEmpty {
-                        Text(loading ? "Loading models…" : provider == .custom ? "No models listed. Check the address, or type the model id." : "No models listed. Type the model id.").settingsFootnote()
+                        (loading ? Text("Loading models…") : Text("No models listed. Type the model id.")).settingsFootnote()
                     }
                     group(found.recommended, title: "Recommended", current: current)
                     group(found.others, title: found.recommended.isEmpty ? nil : "All models", current: current)
@@ -686,16 +747,17 @@ private struct ModelChoiceView: View {
             if !levels.isEmpty {
                 VStack(alignment: .leading, spacing: RickSpacing.xs) {
                     Text("Thinking")
-                    RickSegmented(options: levels, selection: Binding(get: { ModelsPane.shown(core.reasoningEffort(for: provider.rawValue), levels: levels) },
+                    RickSegmented(label: "Thinking", options: levels, selection: Binding(get: { ModelsPane.shown(core.reasoningEffort(for: provider.rawValue), levels: levels) },
                                                                       set: { value in report.attempt { try core.setReasoningEffort(value, for: provider.rawValue) } }),
                                   title: { ModelsPane.title($0) })
+                    Text("Fast answers quickest. Higher levels think longer before answering.").settingsFootnote()
                 }
             }
         }
         .task(id: identity) { await load() }
     }
 
-    @ViewBuilder private func group(_ models: [ListedModel], title: String?, current: String) -> some View {
+    @ViewBuilder private func group(_ models: [ListedModel], title: LocalizedStringKey?, current: String) -> some View {
         if !models.isEmpty {
             if let title { Text(title).font(.rickCaptionMedium).foregroundStyle(Color.rickTextSecondary).padding(.top, RickSpacing.xs) }
             ForEach(models) { model in ModelRow(model: model, selected: model.id == current) { choose(model.id) } }
@@ -707,12 +769,15 @@ private struct ModelChoiceView: View {
         let now = identity, ticket = UUID()
         loadTicket = ticket
         if listingIdentity != now { listing = [] }
-        loading = true
+        loading = true; refreshed = false
         defer { if loadTicket == ticket { loading = false } }
-        let found = await core.listedModels(provider, refresh: refresh)
+        let found = await core.listing(provider, refresh: refresh)
         guard !Task.isCancelled, loadTicket == ticket, identity == now else { return }
-        listing = found
+        listing = found.models
         listingIdentity = now
+        listWasRead = found.read
+        refreshed = refresh && listWasRead
+        if refresh { AccessibilityNotification.Announcement(listWasRead ? String(localized: "Model list updated.") : String(localized: "Couldn’t read the model list.")).post() }
     }
 
     private func choose(_ id: String) {
@@ -774,10 +839,10 @@ private struct ImageSettingsView: View {
                         if loading { ProgressView().controlSize(.small) }
                         SettingsMenu(selection: Binding(get: { core.imageOutputModel(for: output) }, set: { value in report.attempt { try core.setImageOutputModel(value, for: output) } }),
                                      options: [""] + ModelsPane.imageModelChoices(listed, current: core.imageOutputModel(for: output)),
-                                     title: { $0.isEmpty ? "Default" : ModelName($0).title })
+                                     title: { $0.isEmpty ? String(localized: "Default") : ModelName($0).title })
                     }
                 }
-                if let note = ModelsPane.imageOutputNote(output, connected: connected) { StatusLabel(text: note, tone: .warning) }
+                if let note = ModelsPane.imageOutputNote(output, connected: connected) { StatusLabel(text: "\(note)", tone: .warning) }
             }
         }
         .task(id: "\(output) \(connected)") {
@@ -806,7 +871,7 @@ private struct ExtensionsSettingsView: View {
                 ForEach(core.skillCatalog) { skill in
                     VStack(alignment: .leading, spacing: RickSpacing.xs) {
                         HStack(alignment: .top, spacing: RickSpacing.sm) {
-                            SettingsToggle(skill.name, footnote: skill.description, footnoteColor: .rickTextSecondary,
+                            SettingsToggle("\(skill.name)", footnote: "\(skill.description)", footnoteColor: .rickTextSecondary,
                                            isOn: Binding(get: { core.enabledSkills.contains(where: { $0.name == skill.name }) },
                                                          set: { enabled in report.perform { try await core.setSkillEnabled(skill.name, enabled) } }))
                             if skill.directory != nil {
@@ -834,16 +899,16 @@ private struct ExtensionsSettingsView: View {
                 ForEach(core.mcpServers) { server in
                     VStack(alignment: .leading, spacing: RickSpacing.xs) {
                         HStack(spacing: RickSpacing.sm) {
-                            SettingsToggle(server.name, footnote: "\(server.transport.rawValue) · MCP \(server.protocolVersion)",
+                            SettingsToggle("\(server.name)", footnote: "\(server.transport.rawValue) · MCP \(server.protocolVersion)",
                                            isOn: Binding(get: { server.enabled }, set: { value in report.perform { try await core.setMCPEnabled(server.name, value) } }))
-                            Button(testing.contains(server.name) ? "Testing…" : "Test") {
+                            Button(testing.contains(server.name) ? LocalizedStringKey("Testing…") : "Test") {
                                 testing.insert(server.name)
                                 Task { await core.testMCP(server.name); testing.remove(server.name) }
                             }.disabled(!server.enabled || testing.contains(server.name))
                             Button { report.perform { try await core.removeMCP(server.name) } } label: { Image(systemName: "trash") }
                                 .buttonStyle(.rick(.ghost, size: .bare)).help("Remove connection")
                         }
-                        if let status = core.mcpStatus[server.name] { StatusLabel(text: status, tone: Self.tone(of: status)) }
+                        if let status = core.mcpStatus[server.name] { StatusLabel(text: "\(status.text)", tone: Self.tone(of: status)) }
                     }
                 }
                 if draft.showMCPImport {
@@ -867,14 +932,18 @@ private struct ExtensionsSettingsView: View {
             Button("Cancel", role: .cancel) { pendingRemoval = nil }
         }
     }
-    private static func tone(of status: String) -> SettingsTone {
-        status.hasPrefix("Connected") ? .success : status.hasPrefix("Connecting") ? .neutral : .error
+    private static func tone(of status: MCPTestStatus) -> SettingsTone {
+        switch status {
+        case .connected: .success
+        case .connecting: .neutral
+        case .failed: .error
+        }
     }
 
     private func chooseSkill() {
         let panel = NSOpenPanel()
         panel.canChooseDirectories = true; panel.canChooseFiles = true; panel.allowsMultipleSelection = false
-        panel.message = "Choose a skill folder or its SKILL.md file."
+        panel.message = String(localized: "Choose a skill folder or its SKILL.md file.")
         panel.begin { response in
             guard response == .OK, let url = panel.url else { return }
             Task { @MainActor in
@@ -892,11 +961,11 @@ private struct SkillMCPRow: View {
 
     private var label: String {
         switch status {
-        case .configured: "configured"
-        case .connected: "connected"
-        case .missing: "missing from mcp.json"
-        case .disabled: "disabled"
-        case .error(let reason): "error: \(reason)"
+        case .configured: String(localized: "configured", comment: "MCP dependency status")
+        case .connected: String(localized: "connected", comment: "MCP dependency status")
+        case .missing: String(localized: "missing from mcp.json", comment: "MCP dependency status")
+        case .disabled: String(localized: "disabled", comment: "MCP dependency status")
+        case .error(let reason): String(localized: "error: \(reason)", comment: "MCP dependency status")
         }
     }
     private var tone: SettingsTone {

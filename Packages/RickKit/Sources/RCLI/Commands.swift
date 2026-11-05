@@ -3,6 +3,7 @@ import Foundation
 import RChat
 import REngine
 import RHome
+import RMCP
 import RStore
 import RTools
 

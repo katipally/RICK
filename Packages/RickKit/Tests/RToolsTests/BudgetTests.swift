@@ -1,5 +1,7 @@
 import Foundation
 import FoundationModels
+import RComputer
+import RMCP
 import Testing
 @testable import RChat
 @testable import RTools

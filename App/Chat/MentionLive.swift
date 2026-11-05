@@ -3,6 +3,7 @@ import Contacts
 import CoreGraphics
 import Photos
 import RChat
+import RComputer
 import RHome
 import RStore
 import RTools

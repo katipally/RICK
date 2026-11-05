@@ -3,6 +3,7 @@ import Foundation
 import os
 import RChat
 import RHome
+import RMCP
 import RStore
 import Testing
 @testable import REngine

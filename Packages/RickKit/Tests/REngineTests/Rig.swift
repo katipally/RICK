@@ -4,6 +4,7 @@ import FoundationModels
 import os
 import RChat
 import RHome
+import RMCP
 import RStore
 import RTools
 @testable import REngine

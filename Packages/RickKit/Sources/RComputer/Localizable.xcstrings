@@ -1,0 +1,33 @@
+{
+  "sourceLanguage" : "en",
+  "strings" : {
+    "Allow Rick to control %@ for this task?\n\nFirst action: %@.%@\n\nRick may click, type and use shortcuts in this app until the task ends. Use Stop to cancel." : {
+      "comment" : "Approval prompt shown before Rick acts in an app; the third argument is optional detail"
+    },
+    "Bring %@ to the front?\n\nRick wants to %@. The background route did not work or was not enough. The app will come forward for this one action and your front app returns after." : {
+      "comment" : "Approval prompt shown before Rick acts in an app"
+    },
+    "Move mouse to take over · ⌃⌥Esc to stop" : {
+      "comment" : "Floating control shown while Rick works in an app"
+    },
+    "Rick is using this app" : {
+      "comment" : "Floating control shown while Rick works in an app"
+    },
+    "Rick wants to %@ in %@.\n\nTarget: %@\n\nThis looks destructive or irreversible, or can run commands." : {
+      "comment" : "Approval prompt shown before Rick acts in an app"
+    },
+    "Rick · %@" : {
+      "comment" : "Floating control shown while Rick works in an app; the argument is the app name"
+    },
+    "Sensitive app: %@\n\nRick wants to %@.%@\n\nThis can expose passwords, move money or change what Rick may control, so Rick asks every time. Use Stop to cancel." : {
+      "comment" : "Approval prompt shown before Rick acts in an app; the third argument is optional detail"
+    },
+    "Stop" : {
+      "comment" : "Button on the control shown while Rick works in an app"
+    },
+    "Use %@?\n\nFirst action: %@.\n\nRick works in the background, without taking your mouse, keyboard or front app, until the task ends. Use Stop to cancel." : {
+      "comment" : "Approval prompt shown before Rick acts in an app"
+    }
+  },
+  "version" : "1.0"
+}

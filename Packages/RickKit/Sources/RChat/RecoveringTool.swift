@@ -56,3 +56,7 @@ public enum RecoveringTools {
     }
     private static func wrap<T: Tool>(_ tool: T, _ ledger: ToolFailureLedger) -> any Tool { RecoveringTool(base: tool, ledger: ledger) }
 }
+
+extension String {
+    package func brief(_ limit: Int) -> String { count > limit ? String(prefix(limit)) + "…" : self }
+}
