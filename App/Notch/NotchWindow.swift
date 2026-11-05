@@ -29,7 +29,7 @@ final class NotchWindow: NSPanel {
         ]
     }
 
-    /// Above the menu bar — the notch must cover the menu-bar strip.
+    /// Above the menu bar: the notch must cover the menu-bar strip.
     static let normalLevel: NSWindow.Level = .mainMenu + 3
 
     /// While a system permission/auth dialog is up, drop below it so the user

@@ -27,7 +27,7 @@ struct HistoryView: View {
     let sessions: SessionManager
     @Bindable var ui: HistoryUIState
     var onDelete: (String) -> Void = { _ in }
-    /// "Continue this conversation" — reopens the segment in Home.
+    /// "Continue this conversation": reopens the segment in Home.
     var onContinue: ((String) -> Void)? = nil
     var onNewChat: () -> Void = {}
     @State private var detailKeeper = PrependKeeper()

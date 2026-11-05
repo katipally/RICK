@@ -112,7 +112,7 @@ public struct NeutralMessage: Sendable, Codable, Equatable {
         NeutralMessage(role: .assistant, content: [.text(text)])
     }
 
-    /// Plain concatenated text (thinking excluded) — for previews and history rows.
+    /// Plain concatenated text (thinking excluded), for previews and history rows.
     public var plainText: String {
         content.compactMap {
             if case .text(let t) = $0 { return t }

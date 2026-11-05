@@ -361,7 +361,7 @@ private struct GreetingView: View {
 
 struct MessageRow: View, @preconcurrency Equatable {
     let message: DisplayMessage
-    /// "Try again" — re-sends the exchange; only set on Home's last assistant row.
+    /// "Try again": re-sends the exchange; only set on Home's last assistant row.
     var onRetry: (() -> Void)? = nil
     /// Sends a card's button press as a message. Nil where the chat is only being read, which leaves the buttons off.
     var onWidgetPress: ((String) -> Bool)? = nil

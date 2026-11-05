@@ -30,7 +30,7 @@ public actor SessionManager {
     public struct TurnContext: Sendable {
         public let segmentID: String
         /// True when this turn opened a fresh segment (the previous conversation
-        /// closed) — the caller should reset its in-memory transcript.
+        /// closed), the caller should reset its in-memory transcript.
         public let startedNewSegment: Bool
     }
 
@@ -614,7 +614,7 @@ public func transcriptMessage(role: MessageRole, content: [ContentBlock], status
     return message.plainText.isEmpty ? nil : message
 }
 
-// Content (de)serialization — kept free-standing so both actor and helpers share it.
+// Content (de)serialization: kept free-standing so both actor and helpers share it.
 
 func encodeContent(_ content: [ContentBlock]) -> String {
     encodeContentStatic(content)
@@ -636,7 +636,7 @@ func previewText(_ json: String) -> String {
 }
 
 /// All prose in a stored message's content JSON, flattened. The one place
-/// that decides which block kinds count as text — previews, extraction, and
+/// that decides which block kinds count as text: previews, extraction, and
 /// bootstrap must all see the same words.
 func plainText(_ json: String) -> String {
     decodeContent(json)

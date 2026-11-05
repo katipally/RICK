@@ -4,7 +4,7 @@ import SwiftUI
 
 /// Single source of truth for the notch's fixed geometry constants. Every
 /// camera-reserve gap, size delta, and corner radius routes through here so the
-/// closed "bars" and the open header stay pixel-aligned — a hard requirement for
+/// closed "bars" and the open header stay pixel-aligned, a hard requirement for
 /// the matched-geometry morph, where a mismatched reserve makes content jump.
 enum NotchMetrics {
     /// Notch size on displays without a physical notch.

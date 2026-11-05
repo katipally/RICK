@@ -88,7 +88,7 @@ public struct MessageRecord: Codable, Sendable, Identifiable, FetchableRecord, P
     public var inputTokens: Int?
     public var outputTokens: Int?
     public var createdAt: Date
-    /// False for rows replaced by a compaction summary — kept, never deleted.
+    /// False for rows replaced by a compaction summary: kept, never deleted.
     public var active: Bool
     public var kind: String
 

@@ -115,7 +115,7 @@ final class NotchScreenManager {
         // has its own geometry check. Compact handles use their actual tiny window bounds.
     }
 
-    /// The pointer monitors drive ONE thing — auto-close — which only matters
+    /// The pointer monitors drive ONE thing, auto-close, which only matters
     /// while a panel is open. Hover-to-open is handled by SwiftUI, so closed =
     /// no mouse tracking. Installed on the first open, removed
     /// when the last panel closes (via each view-model's onStateChange).
@@ -123,7 +123,7 @@ final class NotchScreenManager {
         guard mouseMonitors.isEmpty else { return }
         // SwiftUI onHover can miss exit events during animated resizes, so the
         // real pointer position is the authoritative close signal. Throttle
-        // before the actor hop — this fires for every pointer move on screen.
+        // before the actor hop: this fires for every pointer move on screen.
         let throttle = PointerThrottle()
         if let global = NSEvent.addGlobalMonitorForEvents(matching: .mouseMoved, handler: { @Sendable [weak self] _ in
             guard throttle.shouldFire() else { return }
@@ -142,7 +142,7 @@ final class NotchScreenManager {
         }
         // Click-away dismiss: a click landing in another app / the desktop
         // arrives as a GLOBAL mouseDown (clicks inside the panel are local and
-        // never reach this). Closes the panel immediately — the deliberate
+        // never reach this). Closes the panel immediately, the deliberate
         // counterpart to the long mouse-leave grace.
         if let clicks = NSEvent.addGlobalMonitorForEvents(matching: [.leftMouseDown, .rightMouseDown], handler: { @Sendable [weak self] _ in
             Task { @MainActor in self?.pointerClickedOutside() }
@@ -171,7 +171,7 @@ final class NotchScreenManager {
     }
 
     /// A click outside every open panel's zone dismisses it now (respecting the
-    /// same guards as the hover close — never mid-response or mid-approval).
+    /// same guards as the hover close, never mid-response or mid-approval).
     private func pointerClickedOutside() {
         let pointer = NSEvent.mouseLocation
         for (id, panel) in panels where panel.vm.state == .open {
@@ -195,7 +195,7 @@ final class NotchScreenManager {
     }
 
     /// Keep the monitors installed exactly while at least one panel is open, and
-    /// hand the keyboard to whichever panel is open (composer typing) — releasing
+    /// hand the keyboard to whichever panel is open (composer typing), releasing
     /// it back to the user's app when all panels close.
     private func updateMouseMonitors() {
         if panels.values.contains(where: { $0.vm.state == .open }) {
@@ -384,7 +384,7 @@ final class NotchScreenManager {
 
     /// The single auto-close authority. The close zone is the SOLID region from
     /// the notch body's top down to the floating tray's bottom (body ∪ tray,
-    /// generously inset) — so moving onto the composer / Stop pill never reads as
+    /// generously inset), so moving onto the composer / Stop pill never reads as
     /// "left the panel".
     /// While the pointer is aiming toward that zone (intent), the grace dwell is
     /// held; only a clear move away arms the ~0.45s close.
@@ -486,7 +486,7 @@ final class NotchScreenManager {
                                         hasDraft: chat?.hasDraft == true) else { return false }
         // The pressed-button guard protects the HOVER path from closing mid-drag
         // or mid-text-selection. A deliberate click-away is itself a press, so
-        // that path opts out — else it could never close (the bug: only the
+        // that path opts out, else it could never close (the bug: only the
         // grace timer fired, the click did nothing).
         if !allowPressedButton, NSEvent.pressedMouseButtons != 0 { return false }
         return true
