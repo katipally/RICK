@@ -37,20 +37,7 @@ extension MarkdownUI.Theme {
                     .markdownMargin(top: 4, bottom: 4)
                     .markdownTextStyle { FontSize(.em(1.08)); FontWeight(.semibold) }
             }
-            .codeBlock { config in
-                // Hugs its longest line up to the offered width, then scrolls.
-                let code = config.label
-                    .markdownTextStyle { FontFamilyVariant(.monospaced); FontSize(.em(0.92)) }
-                    .fixedSize(horizontal: true, vertical: false)
-                    .padding(RickSpacing.sm)
-                ViewThatFits(in: .horizontal) {
-                    code
-                    ScrollView(.horizontal, showsIndicators: false) { code }
-                }
-                .background(Color.rickSurface)
-                .clipShape(RoundedRectangle(cornerRadius: RickRadius.control, style: .continuous))
-                .markdownMargin(top: 6, bottom: 6)
-            }
+            .codeBlock { RickCodeBlock(code: $0.content, label: $0.label) }
             .paragraph { config in
                 config.label
                     .fixedSize(horizontal: false, vertical: true)
@@ -89,5 +76,71 @@ extension MarkdownUI.Theme {
                         Rectangle().fill(Color.rickSurfaceActive).frame(width: 2)
                     }
             }
+    }
+}
+
+/// Hugs its longest line up to the offered width, then scrolls with a fade at the edge that still has more. Copy shows on hover or keyboard focus.
+private struct RickCodeBlock: View {
+    let code: String
+    let label: MarkdownUI.CodeBlockConfiguration.Label
+    @State private var hovering = false
+    @State private var copied = false
+    @State private var moreToRight = false
+    @FocusState private var focused: Bool
+
+    var body: some View {
+        let text = label
+            .markdownTextStyle { FontFamilyVariant(.monospaced); FontSize(.em(0.92)) }
+            .fixedSize(horizontal: true, vertical: false)
+            .padding(RickSpacing.sm)
+        ViewThatFits(in: .horizontal) {
+            text
+            ScrollView(.horizontal, showsIndicators: false) { text }
+                .onScrollGeometryChange(for: Bool.self) { $0.contentSize.width - $0.contentOffset.x - $0.containerSize.width > 1 } action: { _, more in
+                    moreToRight = more
+                }
+                .overlay(alignment: .trailing) {
+                    LinearGradient(colors: [.rickSurface.opacity(0), .rickSurface], startPoint: .leading, endPoint: .trailing)
+                        .frame(width: RickSpacing.xl)
+                        .opacity(moreToRight ? 1 : 0)
+                        .rickAnimation(.snap, value: moreToRight)
+                        .allowsHitTesting(false)
+                }
+        }
+        .background(Color.rickSurface)
+        .clipShape(RoundedRectangle(cornerRadius: RickRadius.control, style: .continuous))
+        .overlay(alignment: .topTrailing) { copyButton }
+        .onHover { hovering = $0 }
+        .markdownMargin(top: 6, bottom: 6)
+    }
+
+    private var copyButton: some View {
+        let shown = hovering || focused || copied
+        let symbol = copied ? "checkmark" : "doc.on.doc"
+        return Button {
+            NSPasteboard.general.clearContents()
+            NSPasteboard.general.setString(code, forType: .string)
+            copied = true
+        } label: {
+            Image(systemName: symbol)
+                .font(.rickFootnote.weight(.semibold))
+                .contentTransition(.symbolEffect(.replace))
+                .foregroundStyle(Color.rickTextSecondary)
+                .padding(RickSpacing.xs)
+                .background(Color.rickSurfaceActive, in: RoundedRectangle(cornerRadius: RickRadius.chip, style: .continuous))
+        }
+        .buttonStyle(.plain)
+        .focused($focused)
+        .padding(RickSpacing.xs)
+        .opacity(shown ? 1 : 0)
+        .allowsHitTesting(shown)
+        .rickAnimation(.snap, value: shown)
+        .rickAnimation(.snap, value: symbol)
+        .help("Copy code")
+        .accessibilityLabel("Copy code")
+        .task(id: copied) {
+            guard copied, (try? await Task.sleep(for: .seconds(1.5))) != nil else { return }
+            copied = false
+        }
     }
 }

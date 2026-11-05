@@ -245,7 +245,7 @@ struct HomeView: View {
                     .font(.rickFootnote).foregroundStyle(Color.rickTextSecondary)
                     .frame(maxWidth: .infinity, alignment: .leading)
             }
-            if chat.phase == .responding { SteerRow(chat: chat) }
+            if chat.phase == .responding { SteerRow(chat: chat, vm: vm) }
             if let error = chat.errorText {
                 ErrorBanner(error: error, chat: chat)
                     .transition(.opacity.combined(with: .move(edge: .bottom)))
@@ -927,7 +927,10 @@ private struct BubbleWidth: Layout {
 /// While a reply runs, a message typed here joins it at the next safe step. Until then it waits as a line the person can take back.
 private struct SteerRow: View {
     let chat: ChatStore
+    let vm: NotchViewModel
     @State private var draft = ""
+    @State private var keyMonitor: Any?
+    @FocusState private var focused: Bool
     @ScaledMetric(relativeTo: .footnote) private var markSide = RickSize.rowMark
 
     var body: some View {
@@ -946,11 +949,29 @@ private struct SteerRow: View {
                 PillState.resolve(.init(status: chat.foregroundStatus, responding: true)).mark()
                     .frame(width: markSide, height: markSide)
                     .accessibilityHidden(true)
-                TextField("", text: $draft, prompt: chat.queued.isEmpty ? Text("") : Text("Queued. Add another…"))
+                TextField("Add to this reply", text: $draft, prompt: Text(chat.queued.isEmpty ? "Add to this reply…" : "Queued. Add another…"))
                     .textFieldStyle(.plain)
+                    .focused($focused)
+                    .accessibilityLabel("Add to this reply")
                     .onSubmit { if chat.queue(draft) { draft = "" } }
             }
         }
         .font(.rickFootnote).foregroundStyle(Color.rickTextSecondary)
+        .onAppear { keyMonitor = NSEvent.addLocalMonitorForEvents(matching: .keyDown) { catchTyping($0) } }
+        .onDisappear { keyMonitor.map(NSEvent.removeMonitor); keyMonitor = nil }
+    }
+
+    /// While a reply runs the composer is hidden, so typing in the open panel would go nowhere. The first characters land here and the field takes over from there.
+    private func catchTyping(_ event: NSEvent) -> NSEvent? {
+        guard let window = event.window, vm.owns(window), window.isKeyWindow, !(window.firstResponder is NSText),
+              event.modifierFlags.isDisjoint(with: [.command, .control, .option]),
+              let typed = event.characters, !typed.isEmpty,
+              typed.unicodeScalars.allSatisfy({ $0.properties.generalCategory != .control && !(0xF700...0xF8FF).contains($0.value) })
+        else { return event }
+        MainActor.assumeIsolated {
+            draft += typed
+            focused = true
+        }
+        return nil
     }
 }

@@ -147,6 +147,7 @@ final class NotchViewModel {
                                  width: canvas.width - 2 * NotchMetrics.shadowPadding, height: tray.minY - bottom))
     }
     func attach(window: NSWindow) { self.window = window; attachCard.host = window; positionWindow() }
+    func owns(_ other: NSWindow?) -> Bool { other != nil && other === window }
     func refresh(for screen: NSScreen) {
         isExternalDisplay = CGDisplayIsBuiltin(screen.rickDisplayID) == 0
         hasPhysicalNotch = screen.safeAreaInsets.top > 0
