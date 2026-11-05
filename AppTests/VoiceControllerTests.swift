@@ -299,7 +299,7 @@ final class VoiceControllerTests: XCTestCase {
 
     func testTheRealEngineStopsPromptlyWhenReleasedTheMomentItIsListening() async throws {
         try XCTSkipUnless(AVCaptureDevice.authorizationStatus(for: .audio) == .authorized, "Needs a microphone grant; never prompts.")
-        let engine = SpeechAnalyzerEngine()
+        let engine = SpeechAnalyzerEngine(audio: VoiceAudioEngine())
         var events = engine.start(locale: .current).makeAsyncIterator()
         while let event = await events.next() {
             if case .listening = event { break }

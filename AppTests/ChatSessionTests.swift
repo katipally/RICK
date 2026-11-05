@@ -220,4 +220,15 @@ final class ChatSessionTests: XCTestCase {
         let rest = [await background.value, await child.value]
         XCTAssertEqual(rest, [.deny, .deny], "app quit denies everything")
     }
+
+    func testInterruptCallsOnInterruptBeforeItReturnsSoSpeechStopsAtOnce() throws {
+        let (chat, root) = try makeChat()
+        defer { try? FileManager.default.removeItem(at: root) }
+        var calls = 0
+        chat.onInterrupt = { calls += 1 }
+        chat.interrupt()
+        XCTAssertEqual(calls, 1)
+        chat.interrupt()
+        XCTAssertEqual(calls, 2, "every stop, even with nothing running")
+    }
 }

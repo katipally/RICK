@@ -1,20 +1,23 @@
 @preconcurrency import AVFoundation
 import Foundation
+import os
 import Speech
 
 /// On-device dictation with `SpeechAnalyzer` and `SpeechTranscriber`.
-/// The tap runs on a realtime thread, so it captures locals only. Shared state sits behind `lock`.
+/// The microphone is the shared engine's tap, which runs on an audio thread, so its handler captures locals only. Shared state sits behind `lock`.
 final class SpeechAnalyzerEngine: TranscriberEngine, @unchecked Sendable {
-    private let engine = AVAudioEngine()
+    private let audio: VoiceAudioEngine
     private let lock = NSLock()
     private var task: Task<Void, Never>?
     private var analyzer: SpeechAnalyzer?
     private var input: AsyncStream<AnalyzerInput>.Continuation?
-    private var observer: NSObjectProtocol?
+    private var lease: AudioLease?
     private var stopped = false
     private var finalized = ""
     private var volatile = ""
     private static let stopGrace = Duration.seconds(1)
+
+    init(audio: VoiceAudioEngine) { self.audio = audio }
 
     func start(locale: Locale) -> AsyncStream<TranscriptEvent> {
         let (events, out) = AsyncStream<TranscriptEvent>.makeStream()
@@ -63,25 +66,19 @@ final class SpeechAnalyzerEngine: TranscriberEngine, @unchecked Sendable {
         lock.withLock { self.analyzer = analyzer; input = builder }
         try await analyzer.start(inputSequence: inputs)
 
-        let node = engine.inputNode
-        let format = node.outputFormat(forBus: 0)
-        guard format.sampleRate > 0, format.channelCount > 0 else { throw VoiceError.noInput }
-        let bands = BandAnalyzer(sampleRate: format.sampleRate)
-        // The mic delivers about 100 ms per call whatever size is asked for, so `bands` windows each call finer.
-        // The SDK ships the throwing tap only as a refined `__installTap`, whose `error` argument is the placeholder `()`.
-        do {
-            try node.__installTap(onBus: 0, bufferSize: 4096, format: format, error: ()) { buffer, time in
+        // The handler is made again if the input format changes, which the converter cannot follow.
+        let formats = OSAllocatedUnfairLock(initialState: 0)
+        let capture = try await audio.listen { format in
+            let bands = BandAnalyzer(sampleRate: format.sampleRate)
+            if formats.withLock({ $0 += 1; return $0 > 1 }) { out.yield(.failed(VoiceError.deviceChanged.localizedDescription)) }
+            // The mic delivers about 100 ms per call whatever size is asked for, so `bands` windows each call finer.
+            return { buffer, time in
                 for item in (try? converter.convert(buffer, at: time)) ?? [] { builder.yield(item) }
                 if let samples = buffer.floatChannelData?[0] { bands.process(samples, count: Int(buffer.frameLength)) { out.yield(.bands($0)) } }
             }
-        } catch { throw VoiceError.captureFailed(error.localizedDescription) }
-        let changed = NotificationCenter.default.addObserver(forName: .AVAudioEngineConfigurationChange, object: engine, queue: nil) { _ in
-            out.yield(.failed(VoiceError.deviceChanged.localizedDescription))
         }
-        lock.withLock { observer = changed }
-        engine.prepare()
-        try engine.start()
-        // stop() may have run while setup was still awaiting; it could not remove a tap that did not exist yet.
+        lock.withLock { lease = capture }
+        // stop() may have run while setup was still awaiting; it could not release a lease that did not exist yet.
         if lock.withLock({ stopped }) { teardownCapture(); throw CancellationError() }
         out.yield(.listening)
 
@@ -98,10 +95,8 @@ final class SpeechAnalyzerEngine: TranscriberEngine, @unchecked Sendable {
     }
 
     private func teardownCapture() {
-        let observer = lock.withLock { let current = self.observer; self.observer = nil; return current }
-        if let observer { NotificationCenter.default.removeObserver(observer) }
-        engine.inputNode.removeTap(onBus: 0)
-        engine.stop()
+        let capture = lock.withLock { let current = lease; lease = nil; return current }
+        capture?.release()
     }
 
     private static func authorize() async throws {

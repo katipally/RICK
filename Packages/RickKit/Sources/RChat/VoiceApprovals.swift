@@ -1,6 +1,8 @@
 import Foundation
 import Observation
+import os
 import RCore
+import RHome
 
 /// Speaks text. A new `speak` replaces whatever is being said, so a reply never talks over a read-back.
 /// `enqueue` is the other way in: it adds a line behind the ones already queued, and the output makes it while the line before is still playing, so a streamed reply has no gaps.
@@ -13,10 +15,43 @@ public protocol SpeechOutput: AnyObject, Sendable {
     /// Returns once everything queued was said to its end, or at once when nothing is queued. False when it was cut off or this Mac could not speak it.
     func drained() async -> Bool
     func stop()
+    /// Makes what is playing quiet, or silent, while someone may be speaking over it, and brings it back at its level. The queue keeps its place.
+    func duck(_ on: Bool)
+    /// Gets the audio ready for speech that is about to be queued, so the first words do not wait for it. Costs nothing if speech does not follow.
+    func prewarm()
     /// True from the moment a line is queued until the last one was said or cut off.
     var isSpeaking: Bool { get }
     /// How loud Rick is right now, smoothed, from 0 to 1.
     var level: Float { get }
+    /// True when `level` follows the loudness of what the speakers play, so it can be compared with the microphone. False when it only marks words as they are spoken.
+    var levelIsLoudness: Bool { get }
+    /// How many words a second Rick says, so text can be shown as fast as it is heard.
+    var wordsPerSecond: Double { get }
+}
+
+public extension SpeechOutput {
+    var wordsPerSecond: Double { SpeechPace.typical }
+    var levelIsLoudness: Bool { false }
+    func duck(_ on: Bool) {}
+    func prewarm() {}
+}
+
+/// How fast Rick talks, learned from what was said so far and kept between replies so the next one starts from it.
+public struct SpeechPace: Sendable {
+    /// Average English speech, about 160 words a minute, until something has been said.
+    public static let typical = 2.7
+    private static let smoothing = 0.3
+
+    public private(set) var wordsPerSecond = typical
+
+    public init() {}
+
+    /// Speech outside half to double `typical` is a measuring glitch, such as callbacks that arrive together, and is clamped.
+    public mutating func observe(words: Int, over seconds: Double) {
+        guard words > 0, seconds > 0 else { return }
+        let sample = min(max(Double(words) / seconds, Self.typical / 2), Self.typical * 2)
+        wordsPerSecond += (sample - wordsPerSecond) * Self.smoothing
+    }
 }
 
 /// Reads each approval back and takes a spoken answer through the same approver as the notch and the command line.
@@ -141,9 +176,12 @@ public final class VoiceApprovals {
 /// Each piece goes straight to the speech output's queue, which makes the next while the last plays; one consumer waits for that queue to run dry.
 @MainActor
 public final class SpokenReplies {
+    private static let signposter = OSSignposter(subsystem: RickLog.subsystem, category: "perf")
+
     private let speech: any SpeechOutput
     private let enabled: () -> Bool
     private let progressEnabled: () -> Bool
+    private let turn: () -> String?
     private let now: () -> ContinuousClock.Instant
     private let tick: Duration
     private var voiceRun: Int?
@@ -152,6 +190,8 @@ public final class SpokenReplies {
     private var started = ContinuousClock.Instant.now
     private var tool = ""
     private var latest: (run: Int, text: String)?
+    /// When the reply's first text arrived, until its first sentence was queued to be said.
+    private var firstToken: (at: ContinuousClock.Instant, interval: OSSignpostIntervalState)?
     private var consumer: Task<Void, Never>?
     private var ticker: Task<Void, Never>?
 
@@ -164,15 +204,23 @@ public final class SpokenReplies {
     /// Everything queued was said to its end.
     public var onIdle: (() -> Void)?
 
-    /// `tick` is how often a held first sentence and a progress note are checked for.
-    public init(speech: any SpeechOutput, enabled: @escaping () -> Bool, progress: @escaping () -> Bool = { false },
-                now: @escaping () -> ContinuousClock.Instant = { .now }, tick: Duration = .milliseconds(250)) {
-        self.speech = speech; self.enabled = enabled; progressEnabled = progress; self.now = now; self.tick = tick
+    /// Words a second to show the reply at while it is being said, or while its first sentence is about to be. Nil when nothing is spoken, so the text keeps its own pace.
+    public var pace: Double? {
+        let aboutToSpeak = voiceRun != nil && !stream.hasSpoken
+        guard enabled(), consumer != nil && replied || aboutToSpeak else { return nil }
+        return speech.wordsPerSecond
+    }
+
+    /// `tick` is how often a held first sentence and a progress note are checked for. `turn` names the task the run being spoken belongs to, for the log lines a latency report joins.
+    public init(speech: any SpeechOutput, enabled: @escaping () -> Bool, progress: @escaping () -> Bool = { false }, turn: @escaping () -> String? = { nil },
+                now: @escaping () -> ContinuousClock.Instant = { .now }, tick: Duration = .milliseconds(100)) {
+        self.speech = speech; self.enabled = enabled; progressEnabled = progress; self.turn = turn; self.now = now; self.tick = tick
     }
 
     /// A spoken message started run `run` or joined it while it ran; that run's reply is the one to say. Text already written is not read.
     public func sentByVoice(during run: Int) {
         guard voiceRun != run else { return }
+        endFirstSentenceTiming(queued: false)
         voiceRun = run
         stream = SpokenStream()
         progress = SpokenProgress()
@@ -180,6 +228,7 @@ public final class SpokenReplies {
         tool = ""
         consumeFollowUp()
         if let latest, latest.run == run { stream.skip(latest.text) }
+        if enabled() { speech.prewarm() }
         ticker?.cancel()
         ticker = Task { [weak self, tick] in
             while !Task.isCancelled {
@@ -195,7 +244,12 @@ public final class SpokenReplies {
         switch event {
         case .textSnapshot(let text):
             latest = (run, text)
-            if voiceRun == run { enqueue(stream.accept(snapshot: text, at: now())) }
+            guard voiceRun == run else { return }
+            if firstToken == nil, !stream.hasSpoken, !text.isEmpty {
+                firstToken = (now(), Self.signposter.beginInterval("firstSentence"))
+                if enabled() { speech.prewarm() }
+            }
+            enqueue(stream.accept(snapshot: text, at: now()))
         case .toolStarted(let name, _, _, _):
             guard voiceRun == run else { return }
             tool = name
@@ -213,6 +267,7 @@ public final class SpokenReplies {
         ticker?.cancel()
         guard let reply else { return cutOff() }
         enqueue(stream.settle(with: reply, at: now()))
+        endFirstSentenceTiming(queued: false)
     }
 
     /// Says a line that is not a reply, in turn with the replies, never over them. `asking` marks a question that waits for an answer.
@@ -225,6 +280,7 @@ public final class SpokenReplies {
     public func cutOff() {
         voiceRun = nil
         ticker?.cancel()
+        endFirstSentenceTiming(queued: false)
         consumeFollowUp()
         guard let consumer else { return }
         consumer.cancel()
@@ -243,8 +299,17 @@ public final class SpokenReplies {
         guard !lines.isEmpty, enabled() else { return }
         replied = replied || reply
         asked = asked || asking
-        for line in lines { speech.enqueue(line) }
+        if reply { endFirstSentenceTiming(queued: true) }
+        TurnTag.$current.withValue(TurnTag(turn: turn())) { for line in lines { speech.enqueue(line) } }
         if consumer == nil { consumer = Task { [weak self] in await self?.drain() } }
+    }
+
+    /// The speech output logs the rest of the way to the first sound, so the two lines add up to the time from the first token to first audio.
+    private func endFirstSentenceTiming(queued: Bool) {
+        guard let firstToken else { return }
+        self.firstToken = nil
+        Self.signposter.endInterval("firstSentence", firstToken.interval)
+        if queued { RickLog.info("Spoken reply: first sentence queued \(Int((now() - firstToken.at) / .milliseconds(1))) ms after the first token\(TurnTag(turn: turn()).suffix)") }
     }
 
     /// Waits until the output has said everything queued. A line queued while it was finishing keeps the wait going.

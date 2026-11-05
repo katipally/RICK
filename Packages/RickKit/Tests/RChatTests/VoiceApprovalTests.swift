@@ -9,6 +9,9 @@ import Testing
     var stops = 0
     var holdOpen = false
     var canSpeak = true
+    var prewarms = 0
+    /// The turn each queued line was labeled with.
+    var turns: [String?] = []
     let level: Float = 0
     private var open: CheckedContinuation<Bool, Never>?
     private var queued = 0
@@ -23,7 +26,8 @@ import Testing
         guard holdOpen else { return true }
         return await withCheckedContinuation { open = $0 }
     }
-    func enqueue(_ text: String) { said.append(text); queued += 1 }
+    func enqueue(_ text: String) { said.append(text); queued += 1; turns.append(TurnTag.current?.turn) }
+    func prewarm() { prewarms += 1 }
     func drained() async -> Bool {
         guard queued > 0 else { return true }
         guard holdOpen else { queued = 0; return canSpeak }
@@ -81,6 +85,10 @@ private func ask(_ desk: Desk, _ summary: String = "Send the Q3 budget to alex@e
 
 @MainActor
 struct VoiceApprovalTests {
+    @Test func anOutputWhoseLevelIsNotMeasuredSaysSoByDefault() {
+        #expect(FakeSpeech().levelIsLoudness == false)
+    }
+
     @Test func aClearYesAfterTheReadBackApprovesOnceAndTheAuditSaysVoice() async throws {
         let d = try desk()
         let run = ask(d)
@@ -368,6 +376,36 @@ struct SpokenReplyTests {
         #expect(speech.said == ["a code block"])
     }
 
+    @Test func theTurnTheRunBelongsToLabelsEveryLineQueuedForIt() async throws {
+        let speech = FakeSpeech()
+        var turn: String? = "task-9"
+        let replies = SpokenReplies(speech: speech, enabled: { true }, turn: { turn })
+        replies.sentByVoice(during: 1); replies.settled(run: 1, reply: "One. Two.")
+        await until { !speech.said.isEmpty }
+        #expect(speech.turns.allSatisfy { $0 == "task-9" } && !speech.turns.isEmpty)
+        turn = nil
+        replies.announce("Later")
+        await until { speech.said.last == "Later" }
+        #expect(speech.turns.last == .some(nil))
+    }
+
+    @Test func theAudioIsWarmedWhenAVoiceTurnStartsAndWhenItsFirstTextArrivesAndNotForTypedRuns() async throws {
+        let speech = FakeSpeech()
+        var on = true
+        let replies = SpokenReplies(speech: speech, enabled: { on })
+        replies.feed(run: 1, event: .textSnapshot(text: "typed"))
+        #expect(speech.prewarms == 0, "a typed run never warms the audio")
+        replies.sentByVoice(during: 2)
+        #expect(speech.prewarms == 1)
+        replies.feed(run: 2, event: .textSnapshot(text: "Hi"))
+        replies.feed(run: 2, event: .textSnapshot(text: "Hi there"))
+        #expect(speech.prewarms == 2, "only the first text of the run warms it again")
+        on = false
+        replies.sentByVoice(during: 3)
+        #expect(speech.prewarms == 2, "nothing is warmed while spoken replies are off")
+        replies.cutOff()
+    }
+
     @Test func theUserOrANewMessageCutsASpokenReplyOffAndASecondReplaysNothing() async throws {
         let speech = FakeSpeech()
         speech.holdOpen = true
@@ -491,6 +529,20 @@ struct StreamedReplyTests {
         replies.settled(run: 1, reply: "One. Two. Three. Four. Five. Six.")
         try await Task.sleep(for: .milliseconds(30))
         #expect(speech.said == ["One.", "Two."], "later sentences are never queued")
+    }
+
+    @Test func aRevisedReplyIsNeverReSpokenAndContinuesAfterTheRevision() async throws {
+        let speech = FakeSpeech()
+        let replies = SpokenReplies(speech: speech, enabled: { true })
+        replies.sentByVoice(during: 1)
+        replies.feed(run: 1, event: snapshot("One. Two. Three. "))
+        await until { speech.said.count == 3 }
+        replies.feed(run: 1, event: snapshot("Uno. Dos. "))
+        try await Task.sleep(for: .milliseconds(30))
+        #expect(speech.said == ["One.", "Two.", "Three."], "the revision says nothing until it grows")
+        replies.feed(run: 1, event: snapshot("Uno. Dos. Tres. "))
+        await until { speech.said.count == 4 }
+        #expect(speech.said.last == "Tres.")
     }
 
     @Test func joiningARunPartWayReadsOnlyWhatComesAfter() async throws {

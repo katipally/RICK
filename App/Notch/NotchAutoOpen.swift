@@ -13,9 +13,9 @@ struct NotchAutoOpen {
     /// A close during a run is the user's choice for that run, unless the run's own send closed it.
     mutating func noteClosed(run: Int, bySend: Bool = false) { if !bySend { expandedRun = run } }
 
-    static func mayCollapse(isAutoOpened: Bool, isResponding: Bool, approvalPending: Bool,
+    static func mayCollapse(isAutoOpened: Bool, isResponding: Bool, isSpeaking: Bool, approvalPending: Bool,
                             pointerInside: Bool, hasDraft: Bool) -> Bool {
         guard !isResponding, !approvalPending else { return false }
-        return !isAutoOpened || (!pointerInside && !hasDraft)
+        return !isAutoOpened || (!pointerInside && !hasDraft && !isSpeaking)
     }
 }

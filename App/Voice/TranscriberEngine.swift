@@ -33,17 +33,18 @@ func bounded<T: Sendable>(by limit: Duration, fallback: T, _ work: @escaping @Se
 }
 
 enum VoiceError: LocalizedError {
-    case micDenied, micRestricted, noInput, deviceChanged, unsupportedLocale
+    case micDenied, micRestricted, noInput, deviceChanged, unsupportedLocale, modelMissing
     case captureFailed(String)
 
     var errorDescription: String? {
         switch self {
-        case .micDenied: "Microphone access is off for Rick. Allow it in System Settings > Privacy & Security > Microphone."
-        case .micRestricted: "Microphone access is restricted on this Mac."
-        case .noInput: "No microphone is available."
-        case .deviceChanged: "The microphone changed. Try again."
-        case .unsupportedLocale: "This language is not supported for on-device dictation."
-        case .captureFailed(let reason): "Rick could not start the microphone: \(reason)"
+        case .micDenied: String(localized: "Microphone access is off for Rick. Allow it in System Settings > Privacy & Security > Microphone.")
+        case .micRestricted: String(localized: "Microphone access is restricted on this Mac.")
+        case .noInput: String(localized: "No microphone is available.")
+        case .deviceChanged: String(localized: "The microphone changed. Try again.")
+        case .unsupportedLocale: String(localized: "This language is not supported for on-device dictation.")
+        case .modelMissing: String(localized: "The speech model is not on this Mac yet. Hold the talk key once to download it.")
+        case .captureFailed(let reason): String(localized: "Rick could not start the microphone: \(reason)")
         }
     }
 }

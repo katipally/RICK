@@ -27,6 +27,8 @@ final class VoiceController {
     private(set) var displayID = CGMainDisplayID()
     private var finalized = ""
     private var partial = ""
+    /// Words already heard when the session began, such as what followed "Hey Rick". They lead the transcript and what is sent.
+    private var prefix = ""
     @ObservationIgnored private var queued: [(due: Double, bands: Bands)] = []
     @ObservationIgnored private var session: Task<Void, Never>?
     @ObservationIgnored private var noticeTask: Task<Void, Never>?
@@ -41,14 +43,14 @@ final class VoiceController {
     @ObservationIgnored private let stopLimit: Duration
 
     /// `stopLimit` is how long finishing waits on the engine; the words streamed so far are sent when it runs out.
-    init(makeEngine: @escaping () -> any TranscriberEngine = { SpeechAnalyzerEngine() },
+    init(makeEngine: @escaping () -> any TranscriberEngine,
          send: @escaping (String) -> Bool, capture: @escaping () -> Capture? = { nil }, noticeDuration: Duration = .seconds(3), stopLimit: Duration = .seconds(2)) {
         self.makeEngine = makeEngine; self.send = send; makeCapture = capture
         self.noticeDuration = noticeDuration; self.stopLimit = stopLimit
     }
 
     var isActive: Bool { phase != .idle }
-    var transcript: String { finalized + partial }
+    var transcript: String { spoken(finalized + partial) }
 
     /// The loudest per band among the band values due by `now`, or nil when none is. A tap buffer brings several at once; they are
     /// spaced out so the waveform plays them as they were heard. Not observed, so reading it never invalidates a view.
@@ -61,7 +63,8 @@ final class VoiceController {
     }
 
     /// With `endpointing` the session ends by itself: it sends when the transcript has stayed quiet long enough, and closes silently when nothing is said.
-    func begin(source: Source = .click, endpointing: Endpointer? = nil) {
+    /// `seed` is words the person already said, which start the request.
+    func begin(source: Source = .click, endpointing: Endpointer? = nil, seed: String = "") {
         guard phase == .idle || phase == .notice else { return }
         noticeTask?.cancel()
         self.source = source
@@ -69,6 +72,7 @@ final class VoiceController {
         displayID = Self.displayUnderMouse()
         capture = makeCapture()
         (finalized, partial, modelProgress, notice) = ("", "", nil, nil)
+        prefix = seed.trimmingCharacters(in: .whitespacesAndNewlines)
         queued.removeAll()
         phase = .preparing
         let engine = makeEngine()
@@ -78,7 +82,7 @@ final class VoiceController {
                 guard let self, !Task.isCancelled else { return }
                 apply(event)
             }
-            if let self, !Task.isCancelled, phase == .preparing || phase == .listening { fail("Voice input stopped unexpectedly.") }
+            if let self, !Task.isCancelled, phase == .preparing || phase == .listening { fail(String(localized: "Voice input stopped unexpectedly.")) }
         }
         if endpointing != nil {
             endpointTask = Task { [weak self] in
@@ -117,12 +121,12 @@ final class VoiceController {
             let heard = await bounded(by: stopLimit, fallback: "") { await engine?.stop() ?? "" }
             guard let self, !Task.isCancelled else { return }
             let final = heard.trimmingCharacters(in: .whitespacesAndNewlines)
-            let text = final.isEmpty ? transcript.trimmingCharacters(in: .whitespacesAndNewlines) : final
+            let text = (final.isEmpty ? transcript : spoken(final)).trimmingCharacters(in: .whitespacesAndNewlines)
             // A transcript that never finalized may end mid-word ("yes..."), so it is good enough to send but never to answer a question.
-            if text.isEmpty { show("Didn't catch that.") }
-            else if let capture = takeCapture() { if let line = capture.heard(final) { show(line) } else { reset() } }
+            if text.isEmpty { show(String(localized: "Didn't catch that.")) }
+            else if let capture = takeCapture() { if let line = capture.heard(spoken(final)) { show(line) } else { reset() } }
             else if send(text) { reset() }
-            else { show("Couldn't send. Your words are in the composer.") }
+            else { show(String(localized: "Couldn't send. Your words are in the composer.")) }
         }
     }
 
@@ -136,7 +140,7 @@ final class VoiceController {
         guard phase == .preparing || phase == .listening else { return }
         switch event {
         case .preparing(let fraction): modelProgress = fraction
-        case .listening: modelProgress = nil; phase = .listening; endpointer?.feed("")
+        case .listening: modelProgress = nil; phase = .listening; endpointer?.feed(transcript)
         case .partial(let text): partial = text; endpointer?.feed(transcript)
         case .final(let text): finalized = text; partial = ""; endpointer?.feed(transcript)
         case .bands(let value):
@@ -150,6 +154,8 @@ final class VoiceController {
         stopEngine()
         show(message)
     }
+
+    private func spoken(_ words: String) -> String { prefix.isEmpty ? words : words.isEmpty ? prefix : prefix + " " + words }
 
     private func takeCapture() -> Capture? {
         defer { capture = nil }
@@ -166,7 +172,7 @@ final class VoiceController {
     }
 
     private func show(_ message: String) {
-        (finalized, partial, modelProgress) = ("", "", nil)
+        (finalized, partial, prefix, modelProgress) = ("", "", "", nil)
         queued.removeAll()
         notice = message
         phase = .notice
@@ -181,7 +187,7 @@ final class VoiceController {
     private func reset() {
         endpointTask?.cancel()
         noticeTask?.cancel()
-        (finalized, partial, modelProgress, notice) = ("", "", nil, nil)
+        (finalized, partial, prefix, modelProgress, notice) = ("", "", "", nil, nil)
         queued.removeAll()
         phase = .idle
     }
@@ -203,8 +209,8 @@ extension VoiceController.Capture {
         if let id = approvals.waitingID { return .init(heard: { approvals.heard($0, for: id) }, abandoned: { approvals.abandon(id) }) }
         guard let question = tasks.activeQuestion else { return nil }
         return .init(heard: { text in
-            guard tasks.activeQuestion?.id == question.id else { return "That was already answered." }
-            guard !text.isEmpty else { return "Didn't catch that." }
+            guard tasks.activeQuestion?.id == question.id else { return String(localized: "That was already answered.") }
+            guard !text.isEmpty else { return String(localized: "Didn't catch that.") }
             tasks.answer(question.id, text: text)
             return nil
         }, abandoned: {})

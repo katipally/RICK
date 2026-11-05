@@ -1,7 +1,7 @@
 import RChat
 
 /// Starts and ends listening without a held key. A tap of the push-to-talk key toggles it: while Rick speaks it cuts the speech and listens,
-/// while it listens it sends early. The microphone is half duplex: it never opens while Rick speaks, so Rick does not hear itself.
+/// while it listens it sends early. The microphone does not open while Rick speaks, so Rick does not hear itself, unless Speak over Rick is on: then `AmbientListener` watches for the person talking over Rick and calls `bargedIn`.
 /// With conversation mode on, it also reopens once after a spoken reply, so a back and forth needs no key at all.
 /// A task's spoken question reopens it once too when tap to talk is on, so the answer can be spoken.
 @MainActor
@@ -34,6 +34,22 @@ final class HandsFreeController {
         let current = settings()
         guard current.enabled, current.trigger == "tap" else { return }
         toggle()
+    }
+
+    /// Someone spoke over Rick. The speech is cut and the microphone opens at once, with no settle: the voice heard is theirs, not the tail of the reply.
+    func bargedIn() {
+        guard settings().bargeInActive, replies.isSpeaking else { return }
+        replies.cutOff()
+        spokeAt = nil
+        open(noSpeech: settings().conversationWindow, allowed: { [weak self] in self?.settings().bargeInActive == true })
+    }
+
+    /// "Hey Rick" was heard. `saying` is whatever followed it, which starts the request.
+    func woke(saying seed: String) {
+        guard settings().wakeWord else { return }
+        if replies.isSpeaking { replies.cutOff() }
+        spokeAt = nil
+        open(noSpeech: settings().conversationWindow, seed: seed, allowed: { [weak self] in self?.settings().wakeWord == true })
     }
 
     /// A message was sent, so a reply to it is not a conversation turn yet.
@@ -75,15 +91,16 @@ final class HandsFreeController {
     }
 
     /// Opens the microphone once it is allowed; a window passed in closes quietly when nothing is said in it.
-    private func open(noSpeech: Duration?) {
+    /// `allowed` replaces the check that a tap or a conversation turn makes, for a caller with its own setting.
+    private func open(noSpeech: Duration?, seed: String = "", allowed: (() -> Bool)? = nil) {
         opening?.cancel()
         let wait = spokeAt.map { Self.settle - (now() - $0) } ?? .zero
         opening = Task { [weak self] in
             if wait > .zero { try? await Task.sleep(for: wait) }
             guard let self, !Task.isCancelled, canOpenMic, canHear(), voice.phase == .idle || voice.phase == .notice,
-                  noSpeech == nil ? settings().enabled : reopenWanted() && chatIdle() else { return }
+                  allowed?() ?? (noSpeech == nil ? settings().enabled : reopenWanted() && chatIdle()) else { return }
             let endpoint = settings().endpoint
-            voice.begin(source: .click, endpointing: noSpeech.map { Endpointer(quiet: endpoint, noSpeech: $0) } ?? Endpointer(quiet: endpoint))
+            voice.begin(source: .click, endpointing: noSpeech.map { Endpointer(quiet: endpoint, noSpeech: $0) } ?? Endpointer(quiet: endpoint), seed: seed)
         }
     }
 }

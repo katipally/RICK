@@ -304,6 +304,13 @@ struct SpokenStreamTests {
         #expect(spoken.accept(snapshot: "\(lead) \(rest) Two. Three. ", at: t0) + spoken.finish() == [lead, rest, "Two.", "The rest is on screen."])
     }
 
+    @Test func aLongFirstSentenceIsSpokenFromItsCommaOnceTheHoldPassesWithoutItsFullStop() {
+        var spoken = SpokenStream()
+        let lead = String(repeating: "word ", count: 17) + "here,"
+        #expect(spoken.accept(snapshot: lead + " and the rest of it keeps going", at: t0).isEmpty)
+        #expect(spoken.release(at: t0 + SpokenStream.holdFor) == [lead])
+    }
+
     @Test func aRewrittenSnapshotSaysNothingUntilItGrows() {
         var spoken = SpokenStream()
         _ = spoken.accept(snapshot: "First part. Second part. ", at: t0)

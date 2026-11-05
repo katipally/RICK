@@ -1,6 +1,5 @@
-import Accelerate
-import AVFoundation
 import FluidAudio
+import Foundation
 import Observation
 import RChat
 import RHome
@@ -45,31 +44,36 @@ actor PhononEngine: NeuralVoiceEngine {
     }
 }
 
-/// One run of speech on its own audio engine, so a late finish of a cut-off one cannot touch the next.
-/// Lines are scheduled back to back on one player node, so they play without a gap, and a line is made while the ones before it play.
-@MainActor @Observable
+/// One run of speech on the shared audio engine, which a stopped run lets go of so a late finish of a cut-off one cannot touch the next.
+/// Lines are scheduled back to back on the engine's player node, so they play without a gap, and a line is made while the ones before it play.
+@MainActor
 private final class Playback {
     struct Unplayable: Error {}
-    private static let format = AVAudioFormat(commonFormat: .pcmFormatFloat32, sampleRate: Double(PocketTtsConstants.audioSampleRate), channels: 1, interleaved: false)!
     /// Audio held back before the first sound so a slow step between pieces does not leave a gap.
     private static let lead = PocketTtsConstants.audioSampleRate / 4
     /// How much audio may wait unplayed before the next line is made, which bounds the memory a long reply holds.
     private static let ahead = PocketTtsConstants.audioSampleRate * 4
-    /// The meter reads this many decibels below full scale as 0 and the top of this range as 1, which is where speech sits.
-    private static let floorDecibels: Float = -50
-    private static let rangeDecibels: Float = 40
 
     /// How loud the speakers are, smoothed, from 0 to 1.
-    private(set) var level: Float = 0
+    var level: Float { stopped ? 0 : audio.level }
     /// Samples handed over so far, so a line that gave none can be told from one that did.
-    @ObservationIgnored private(set) var fed = 0
-    private let audio = AVAudioEngine()
-    private let node = AVAudioPlayerNode()
-    @ObservationIgnored private var pending: [Float] = []
-    @ObservationIgnored private var queued = 0
-    @ObservationIgnored private var started = false
-    @ObservationIgnored private var stopped = false
-    @ObservationIgnored private var tail: CheckedContinuation<Void, Never>?
+    private(set) var fed = 0
+    /// True while audio that was handed over has not finished playing.
+    var isPlaying: Bool { queued > 0 }
+    private let created = ContinuousClock.now
+    private let tag = TurnTag.current
+    private let audio: VoiceAudioEngine
+    private let lease: AudioLease
+    private var pending: [Float] = []
+    private var queued = 0
+    private var started = false
+    private var stopped = false
+    private var tail: CheckedContinuation<Void, Never>?
+
+    init(audio: VoiceAudioEngine) {
+        self.audio = audio
+        lease = audio.acquireSpeaking()
+    }
 
     func push(_ samples: [Float]) throws {
         try Task.checkCancellation()
@@ -87,22 +91,20 @@ private final class Playback {
     func finish() async throws {
         try Task.checkCancellation()
         try flush()
-        guard started, !stopped, let end = buffer(of: [0]) else { return }
-        // The async overload of scheduleBuffer returns at once on macOS 27, so the handler form is used.
+        guard started, !stopped, let end = audio.buffer(of: [0]) else { return }
         await withCheckedContinuation { (done: CheckedContinuation<Void, Never>) in
             tail = done
-            node.scheduleBuffer(end, completionCallbackType: .dataPlayedBack) { [weak self] _ in Task { @MainActor in self?.release() } }
+            audio.play(end) { [weak self] in self?.release() }
         }
+        if audio.failure != nil, !stopped { throw Unplayable() }
     }
 
     func stop() {
+        guard !stopped else { return }
         stopped = true
-        if started {
-            audio.mainMixerNode.removeTap(onBus: 0)
-            node.stop()
-            audio.stop()
-        }
-        level = 0
+        if queued > 0 { audio.cancelPlayback() }
+        queued = 0
+        lease.release()
         release()
     }
 
@@ -114,44 +116,18 @@ private final class Playback {
 
     private func flush() throws {
         guard !pending.isEmpty, !stopped else { return }
-        guard let chunk = buffer(of: pending) else { throw Unplayable() }
+        guard let chunk = audio.buffer(of: pending) else { throw Unplayable() }
         pending.removeAll(keepingCapacity: true)
         if !started {
-            audio.attach(node)
-            try audio.connectNode(node, to: audio.mainMixerNode, format: Self.format)
-            // A meter that cannot be installed must not silence the voice.
-            _ = try? audio.mainMixerNode.__installTap(onBus: 0, bufferSize: 1024, format: nil, error: ()) { [weak self] buffer, _ in
-                let rms = Self.rms(buffer)
-                Task { @MainActor in self?.measure(rms) }
-            }
-            try audio.start()
-            try node.playAudio()
             started = true
+            Task { [audio, created, tag] in
+                await audio.settled()
+                RickLog.info("Natural voice: first audio \(Int((ContinuousClock.now - created) / .milliseconds(1))) ms after the first line was queued\(tag?.suffix ?? "")")
+            }
         }
         let frames = Int(chunk.frameLength)
         queued += frames
-        node.scheduleBuffer(chunk, completionCallbackType: .dataPlayedBack) { [weak self] _ in Task { @MainActor in self?.queued -= frames } }
-    }
-
-    private func measure(_ rms: Float) {
-        guard !stopped else { return }
-        let heard = rms > 0 ? min(max((20 * log10(rms) - Self.floorDecibels) / Self.rangeDecibels, 0), 1) : 0
-        level += (heard - level) * (heard > level ? 0.6 : 0.25)
-        if level < 0.01 { level = 0 }
-    }
-
-    private nonisolated static func rms(_ buffer: AVAudioPCMBuffer) -> Float {
-        guard let samples = buffer.floatChannelData?[0], buffer.frameLength > 0 else { return 0 }
-        var result: Float = 0
-        vDSP_rmsqv(samples, 1, &result, vDSP_Length(buffer.frameLength))
-        return result
-    }
-
-    private func buffer(of samples: [Float]) -> AVAudioPCMBuffer? {
-        guard let buffer = AVAudioPCMBuffer(pcmFormat: Self.format, frameCapacity: AVAudioFrameCount(samples.count)), let channel = buffer.floatChannelData?[0] else { return nil }
-        buffer.frameLength = AVAudioFrameCount(samples.count)
-        samples.withUnsafeBufferPointer { channel.update(from: $0.baseAddress!, count: samples.count) }
-        return buffer
+        audio.play(chunk) { [weak self] in self?.queued -= frames }
     }
 }
 
@@ -161,6 +137,7 @@ private final class Playback {
 final class NeuralSpeechOutput: SpeechOutput {
     private let fallback: any SpeechOutput
     private let engine: any NeuralVoiceEngine
+    private let audio: VoiceAudioEngine
     private let ready: () -> Bool
     private let idleLimit: Duration
     /// Lines waiting to be made, in order.
@@ -170,19 +147,24 @@ final class NeuralSpeechOutput: SpeechOutput {
     @ObservationIgnored private var idle: Task<Void, Never>?
     private var run: Task<Bool, Never>?
     private var playback: Playback?
+    @ObservationIgnored private var pace = SpeechPace()
+    @ObservationIgnored private var picker = VoicePicker()
 
     var isSpeaking: Bool { run != nil || fallback.isSpeaking }
     var level: Float { max(playback?.level ?? 0, fallback.level) }
+    var levelIsLoudness: Bool { playback != nil && !fellBack || fallback.levelIsLoudness }
+    var wordsPerSecond: Double { fellBack || !ready() ? fallback.wordsPerSecond : pace.wordsPerSecond }
 
-    init(fallback: any SpeechOutput, engine: any NeuralVoiceEngine, idleLimit: Duration = .seconds(60), ready: @escaping () -> Bool) {
+    init(fallback: any SpeechOutput, engine: any NeuralVoiceEngine, audio: VoiceAudioEngine, idleLimit: Duration = .seconds(60), ready: @escaping () -> Bool) {
         self.fallback = fallback
         self.engine = engine
+        self.audio = audio
         self.idleLimit = idleLimit
         self.ready = ready
     }
 
-    convenience init(model: NeuralVoiceModel, enabled: @escaping () -> Bool) {
-        self.init(fallback: SpeechSynthesizerOutput(), engine: PhononEngine(pack: model.pack), ready: { enabled() && model.isInstalled })
+    convenience init(model: NeuralVoiceModel, audio: VoiceAudioEngine, enabled: @escaping () -> Bool) {
+        self.init(fallback: SpeechSynthesizerOutput(audio: audio), engine: PhononEngine(pack: model.pack), audio: audio, ready: { enabled() && model.isInstalled })
         model.onRemove = { [weak self] in self?.unload() }
     }
 
@@ -194,7 +176,7 @@ final class NeuralSpeechOutput: SpeechOutput {
 
     /// A run that has begun keeps every later line, and so does the system voice while it is still talking, so the two voices never overlap.
     func enqueue(_ text: String) {
-        if fellBack || run == nil && (!ready() || fallback.isSpeaking) { return fallback.enqueue(text) }
+        if fellBack || run == nil && (!ready() || fallback.isSpeaking || !speaks(text)) { return fallback.enqueue(text) }
         lines.append(text)
         if run == nil { start() }
     }
@@ -202,6 +184,13 @@ final class NeuralSpeechOutput: SpeechOutput {
     func drained() async -> Bool {
         guard let run else { return await fallback.drained() }
         return await run.value
+    }
+
+    func prewarm() { audio.prewarm() }
+
+    func duck(_ on: Bool) {
+        audio.duck(on)
+        fallback.duck(on)
     }
 
     func stop() {
@@ -212,6 +201,7 @@ final class NeuralSpeechOutput: SpeechOutput {
         playback?.stop()
         playback = nil
         fallback.stop()
+        duck(false)
     }
 
     /// Cuts off any speech and frees the model now.
@@ -224,7 +214,7 @@ final class NeuralSpeechOutput: SpeechOutput {
 
     private func start() {
         idle?.cancel()
-        let mine = Playback()
+        let mine = Playback(audio: audio)
         playback = mine
         run = Task { await play(mine) }
     }
@@ -245,16 +235,22 @@ final class NeuralSpeechOutput: SpeechOutput {
             while unmade.isEmpty, !lines.isEmpty {
                 let text = lines.removeFirst()
                 let before = mine.fed
+                guard speaks(text) else { unmade = [text] + lines; lines = []; break }
                 do {
                     try await mine.room()
                     try await engine.speak(text) { try mine.push($0) }
+                    pace.observe(words: WordPacer.wordCount(text), over: Double(mine.fed - before) / Double(PocketTtsConstants.audioSampleRate))
                 } catch {
                     guard !Task.isCancelled else { return false }
                     RickLog.error("The natural voice could not speak: \(error.localizedDescription)")
                 }
                 if mine.fed == before { unmade = [text] + lines; lines = [] }
             }
-            do { try await mine.finish() } catch {
+            do {
+                // Lines that arrive while the audio plays are made at once, so the next one is ready before the last ends.
+                while mine.isPlaying, lines.isEmpty { try await Task.sleep(for: .milliseconds(40)) }
+                if lines.isEmpty { try await mine.finish() }
+            } catch {
                 guard !Task.isCancelled else { return false }
                 RickLog.error("The natural voice could not play: \(error.localizedDescription)")
             }
@@ -266,6 +262,11 @@ final class NeuralSpeechOutput: SpeechOutput {
         var said = true
         repeat { said = await fallback.drained() } while said && fallback.isSpeaking && !Task.isCancelled
         return said && !Task.isCancelled
+    }
+
+    /// True when the natural voice speaks the language `text` is written in. A line in another language goes to the system voice, which has voices for it.
+    private func speaks(_ text: String) -> Bool {
+        picker.target(for: text).map { NeuralVoiceModel.languages.contains(VoicePicker.code($0)) } ?? true
     }
 
     private func releaseWhenIdle() {
