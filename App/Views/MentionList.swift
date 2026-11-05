@@ -27,7 +27,7 @@ struct MentionList: View {
                     }
                     ForEach(Array(rows.enumerated()), id: \.element.id) { index, row in
                         if index == 0 || rows[index - 1].item.group != row.item.group {
-                            Text(row.item.group.rawValue.uppercased())
+                            Text(row.item.group.title.localizedUppercase)
                                 .font(.rickFootnote.weight(.semibold))
                                 .tracking(0.5)
                                 .foregroundStyle(Color.rickTextTertiary)

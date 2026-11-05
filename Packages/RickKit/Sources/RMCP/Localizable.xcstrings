@@ -1,0 +1,116 @@
+{
+  "sourceLanguage" : "en",
+  "strings" : {
+    "%@ must contain string values." : {
+      "comment" : "Error shown when an MCP server configuration is invalid"
+    },
+    "A skill can declare at most 16 MCP servers." : {
+      "comment" : "Error shown in Settings when a skill cannot be imported"
+    },
+    "A skill named %@ is already installed. Remove it before importing a replacement." : {
+      "comment" : "Error shown in Settings when a skill cannot be imported"
+    },
+    "A stdio MCP needs a command and at most 100 arguments." : {
+      "comment" : "Error shown when an MCP server configuration is invalid"
+    },
+    "Connected · %lld tools" : {
+      "comment" : "MCP server status after a successful test; the argument is the number of tools the server offers",
+      "localizations" : {
+        "en" : {
+          "variations" : {
+            "plural" : {
+              "one" : {
+                "stringUnit" : {
+                  "state" : "translated",
+                  "value" : "Connected · %lld tool"
+                }
+              },
+              "other" : {
+                "stringUnit" : {
+                  "state" : "translated",
+                  "value" : "Connected · %lld tools"
+                }
+              }
+            }
+          }
+        }
+      }
+    },
+    "Connecting…" : {
+      "comment" : "MCP server status while a test connection is running"
+    },
+    "Could not read the skill folder." : {
+      "comment" : "Error shown in Settings when a skill cannot be imported"
+    },
+    "Each MCP needs exactly one command or URL." : {
+      "comment" : "Error shown when an MCP server configuration is invalid"
+    },
+    "Invalid mcp entry ‘%@’. Use a server name from mcp.json, or server/tool." : {
+      "comment" : "Error shown in Settings when a skill cannot be imported"
+    },
+    "MCP args must be an array of strings." : {
+      "comment" : "Error shown when an MCP server configuration is invalid"
+    },
+    "MCP arguments must be strings." : {
+      "comment" : "Error shown when an MCP server configuration is invalid"
+    },
+    "MCP environment variable names are invalid." : {
+      "comment" : "Error shown when an MCP server configuration is invalid"
+    },
+    "MCP headers contain an invalid or reserved field or newline." : {
+      "comment" : "Error shown when an MCP server configuration is invalid"
+    },
+    "MCP names use 1–64 letters, numbers, underscores, or hyphens." : {
+      "comment" : "Error shown when an MCP server configuration is invalid"
+    },
+    "Paste a JSON object containing 1–30 mcpServers entries." : {
+      "comment" : "Error shown when an MCP server configuration is invalid"
+    },
+    "SKILL.md exceeds 32 KB." : {
+      "comment" : "Error shown in Settings when a skill cannot be imported"
+    },
+    "SKILL.md needs YAML frontmatter with name and description." : {
+      "comment" : "Error shown in Settings when a skill cannot be imported"
+    },
+    "Skill file escaped its folder." : {
+      "comment" : "Error shown in Settings when a skill cannot be imported"
+    },
+    "Skill folders are limited to 100 files and 2 MB." : {
+      "comment" : "Error shown in Settings when a skill cannot be imported"
+    },
+    "Skill imports cannot contain symbolic links." : {
+      "comment" : "Error shown in Settings when a skill cannot be imported"
+    },
+    "Skill reference escaped its folder." : {
+      "comment" : "Error shown in Settings when a skill cannot be imported"
+    },
+    "Skill references must be UTF-8 text files up to 32 KB." : {
+      "comment" : "Error shown in Settings when a skill cannot be imported"
+    },
+    "The mcp list needs both brackets: [server, server/tool]." : {
+      "comment" : "Error shown in Settings when a skill cannot be imported"
+    },
+    "The skill file or folder could not be resolved." : {
+      "comment" : "Error shown in Settings when a skill cannot be imported"
+    },
+    "The skill needs instructions below its frontmatter." : {
+      "comment" : "Error shown in Settings when a skill cannot be imported"
+    },
+    "This name belongs to a built-in skill. Choose another name for the import." : {
+      "comment" : "Error shown in Settings when a skill cannot be imported"
+    },
+    "Unsupported MCP protocol version." : {
+      "comment" : "Error shown when an MCP server configuration is invalid"
+    },
+    "Use a lowercase hyphenated skill name (up to 64 characters) and a description (up to 1,024 characters)." : {
+      "comment" : "Error shown in Settings when a skill cannot be imported"
+    },
+    "Use an HTTPS MCP URL, or HTTP on localhost. Put authentication in headers rather than the URL." : {
+      "comment" : "Error shown when an MCP server configuration is invalid"
+    },
+    "Write the mcp list on one line: mcp: [server, server/tool]." : {
+      "comment" : "Error shown in Settings when a skill cannot be imported"
+    }
+  },
+  "version" : "1.0"
+}

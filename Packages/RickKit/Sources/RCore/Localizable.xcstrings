@@ -1,0 +1,39 @@
+{
+  "sourceLanguage" : "en",
+  "strings" : {
+    "Did not finish" : {
+      "comment" : "Why a reply or a tool step ended without finishing"
+    },
+    "Interrupted" : {
+      "comment" : "Result of a tool step that was still running when the reply was interrupted"
+    },
+    "On device" : {
+      "comment" : "Where a reply was answered, shown under it"
+    },
+    "Private Cloud" : {
+      "comment" : "Where a reply was answered, shown under it"
+    },
+    "Stopped" : {
+      "comment" : "Result of a tool step that was still running when the person stopped the reply"
+    },
+    "Your key, Claude" : {
+      "comment" : "Where a reply was answered, shown under it"
+    },
+    "Your key, Gemini" : {
+      "comment" : "Where a reply was answered, shown under it"
+    },
+    "Your key, MiniMax" : {
+      "comment" : "Where a reply was answered, shown under it"
+    },
+    "Your key, OpenAI" : {
+      "comment" : "Where a reply was answered, shown under it"
+    },
+    "Your key, OpenRouter" : {
+      "comment" : "Where a reply was answered, shown under it"
+    },
+    "Your server" : {
+      "comment" : "Where a reply was answered, shown under it"
+    }
+  },
+  "version" : "1.0"
+}

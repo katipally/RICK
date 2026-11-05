@@ -113,7 +113,7 @@ struct MemorySettingsView: View {
         panel.begin { response in
             guard response == .OK, let url = panel.url else { return }
             do { try MemoryPaneModel.exported(model.facts).write(to: url, atomically: true, encoding: .utf8); model.error = nil }
-            catch { model.error = "Could not save the export: " + error.localizedDescription }
+            catch { model.error = String(localized: "Could not save the export: \(error.localizedDescription)") }
         }
     }
 
@@ -122,12 +122,12 @@ struct MemorySettingsView: View {
             VStack(alignment: .leading, spacing: RickSpacing.xxs) {
                 Text(fact.text).font(.rickRow).fixedSize(horizontal: false, vertical: true).textSelection(.enabled)
                 if !fact.source.isEmpty {
-                    Text("You said: \"\(fact.source)\"").font(.rickFootnote).foregroundStyle(Color.rickTextSecondary).fixedSize(horizontal: false, vertical: true)
+                    Text("You said: “\(fact.source)”").font(.rickFootnote).foregroundStyle(Color.rickTextSecondary).fixedSize(horizontal: false, vertical: true)
                 }
                 Text(fact.created.formatted(date: .abbreviated, time: .shortened)).font(.rickFootnote).foregroundStyle(Color.rickTextTertiary)
             }
             Spacer(minLength: 0)
-            Button("Forget") { Task { await model.forget(fact) } }
+            Button("Forget") { Task { await model.forget(fact) } }.accessibilityLabel("Forget \(fact.text)")
         }.rickCard(padding: RickSpacing.sm, radius: RickRadius.inset)
     }
 }
@@ -154,7 +154,7 @@ struct BrowserConsentView: View {
                     })) {
                         VStack(alignment: .leading, spacing: RickSpacing.xxs) {
                             Text(name).font(.rickCaption.weight(.semibold))
-                            Text("Copy \(name)'s cookies and saved logins from its last-used profile.").font(.rickFootnote).foregroundStyle(Color.rickTextSecondary)
+                            Text("Copy \(name)’s cookies and saved logins from its last-used profile.").font(.rickFootnote).foregroundStyle(Color.rickTextSecondary)
                                 .fixedSize(horizontal: false, vertical: true)
                         }
                     }

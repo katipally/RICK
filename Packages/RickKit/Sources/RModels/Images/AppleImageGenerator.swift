@@ -16,7 +16,7 @@ struct AppleImageGenerator: ImageGenerating {
         do {
             let creator = try await ImageCreator()
             guard let chosen = creator.availableStyles.first(where: { $0.id == style }) ?? creator.availableStyles.first else {
-                throw ChatError.unavailable("Image Playground offers no styles on this Mac right now.")
+                throw ChatError.unavailable(String(localized: "Image Playground offers no styles on this Mac right now.", bundle: .module, comment: "Chat error banner"))
             }
             var options = ImagePlaygroundOptions()
             options.sizeSpecification = .closest(to: Self.size(aspect))
@@ -24,7 +24,7 @@ struct AppleImageGenerator: ImageGenerating {
                 guard let data = Self.png(created.cgImage) else { break }
                 return GeneratedImage(data: data, mediaType: "image/png")
             }
-            throw ChatError.unavailable("Image Playground made no picture. Try a different description.")
+            throw ChatError.unavailable(String(localized: "Image Playground made no picture. Try a different description.", bundle: .module, comment: "Chat error banner"))
         } catch let error as ImageCreator.Error {
             throw Self.chatError(error)
         }

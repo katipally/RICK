@@ -5,14 +5,33 @@ public struct SpokenProgress: Sendable {
     public static let gap = Duration.seconds(30)
     public static let limit = 3
 
-    private static let phrases = [
-        "shell": "running a command", "files": "working with files", "web": "searching the web", "calendar": "checking your calendar",
-        "reminders": "checking your reminders", "apps": "checking your apps", "shortcuts": "running a shortcut", "mail": "working with your mail",
-        "messages": "working with your messages", "contacts": "looking up contacts", "clipboard": "using the clipboard", "computer": "using your Mac",
-        "act": "using your Mac", "decide": "using your Mac", "observe": "looking at your screen", "screen_context": "looking at your screen",
-        "window_dom": "using the browser", "verify": "checking the result", "verify_task": "checking the result", "verify_window_dom": "checking the result",
-        "desktop_worker": "delegating", "read_skill": "reading a skill", "find_mcp_tools": "calling a tool", "call_mcp_tool": "calling a tool"
-    ]
+    /// A whole sentence per case, because a translated phrase cannot be dropped into an English frame.
+    private static func sentence(for label: String) -> String {
+        let comment: StaticString = "Spoken aloud while a long task is still running"
+        switch label {
+        case "shell": return String(localized: "Still running a command.", bundle: .module, comment: comment)
+        case "files": return String(localized: "Still working with files.", bundle: .module, comment: comment)
+        case "web": return String(localized: "Still searching the web.", bundle: .module, comment: comment)
+        case "calendar": return String(localized: "Still checking your calendar.", bundle: .module, comment: comment)
+        case "reminders": return String(localized: "Still checking your reminders.", bundle: .module, comment: comment)
+        case "apps": return String(localized: "Still checking your apps.", bundle: .module, comment: comment)
+        case "shortcuts": return String(localized: "Still running a shortcut.", bundle: .module, comment: comment)
+        case "mail": return String(localized: "Still working with your mail.", bundle: .module, comment: comment)
+        case "messages": return String(localized: "Still working with your messages.", bundle: .module, comment: comment)
+        case "contacts": return String(localized: "Still looking up contacts.", bundle: .module, comment: comment)
+        case "clipboard": return String(localized: "Still using the clipboard.", bundle: .module, comment: comment)
+        case "computer", "act", "decide": return String(localized: "Still using your Mac.", bundle: .module, comment: comment)
+        case "observe", "screen_context": return String(localized: "Still looking at your screen.", bundle: .module, comment: comment)
+        case "window_dom": return String(localized: "Still using the browser.", bundle: .module, comment: comment)
+        case "board_draw": return String(localized: "Still marking your screen.", bundle: .module, comment: comment)
+        case "board_clear": return String(localized: "Still clearing your screen.", bundle: .module, comment: comment)
+        case "verify", "verify_task", "verify_window_dom": return String(localized: "Still checking the result.", bundle: .module, comment: comment)
+        case "desktop_worker": return String(localized: "Still delegating.", bundle: .module, comment: comment)
+        case "read_skill": return String(localized: "Still reading a skill.", bundle: .module, comment: comment)
+        case "find_mcp_tools", "call_mcp_tool": return String(localized: "Still calling a tool.", bundle: .module, comment: comment)
+        default: return label.hasPrefix("mcp_") ? String(localized: "Still calling a tool.", bundle: .module, comment: comment) : String(localized: "Still working on it.", bundle: .module, comment: comment)
+        }
+    }
 
     private var count = 0
     private var last: ContinuousClock.Instant?
@@ -25,7 +44,6 @@ public struct SpokenProgress: Sendable {
         guard !spokenSoFar, count < Self.limit, elapsed >= Self.first, last.map({ now - $0 >= Self.gap }) ?? true else { return nil }
         count += 1
         last = now
-        let phrase = Self.phrases[label] ?? (label.hasPrefix("mcp_") ? "calling a tool" : nil)
-        return phrase.map { "Still \($0)." } ?? "Still working on it."
+        return Self.sentence(for: label)
     }
 }

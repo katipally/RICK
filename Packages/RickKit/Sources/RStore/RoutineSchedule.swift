@@ -18,9 +18,9 @@ public enum RoutineSchedule: Codable, Sendable, Equatable {
 
     public func validate() throws {
         switch self {
-        case .every(let seconds): guard (Self.minimumInterval...Self.maximumInterval).contains(seconds) else { throw RoutineError("An interval takes 1 minute to 366 days.") }
+        case .every(let seconds): guard (Self.minimumInterval...Self.maximumInterval).contains(seconds) else { throw RoutineError(String(localized: "An interval takes 1 minute to 366 days.", bundle: .module, comment: "Routine schedule error shown in Settings")) }
         case .daily(let hour, let minute, let weekdays):
-            guard (0..<24).contains(hour), (0..<60).contains(minute), weekdays.allSatisfy({ (1...7).contains($0) }) else { throw RoutineError("A daily time takes hour 0-23, minute 0-59 and days from Sunday to Saturday.") }
+            guard (0..<24).contains(hour), (0..<60).contains(minute), weekdays.allSatisfy({ (1...7).contains($0) }) else { throw RoutineError(String(localized: "A daily time takes hour 0-23, minute 0-59 and days from Sunday to Saturday.", bundle: .module, comment: "Routine schedule error shown in Settings")) }
         case .once: break
         }
     }
@@ -49,21 +49,31 @@ public enum RoutineSchedule: Codable, Sendable, Equatable {
     public func summary(in zone: TimeZone, locale: Locale = .current) -> String {
         switch self {
         case .every(let seconds):
-            for (unit, size) in [("day", 86400), ("hour", 3600), ("minute", 60)] where seconds % size == 0 {
-                let count = seconds / size
-                return count == 1 ? "Every \(unit)" : "Every \(count) \(unit)s"
+            if seconds % 86400 == 0 {
+                return seconds == 86400 ? String(localized: "Every day", bundle: .module, comment: "Routine schedule label before the time") : String(localized: "Every \(seconds / 86400) days", bundle: .module, comment: "Routine schedule summary")
             }
-            return "Every \(seconds) seconds"
+            if seconds % 3600 == 0 {
+                return seconds == 3600 ? String(localized: "Every hour", bundle: .module, comment: "Routine schedule summary") : String(localized: "Every \(seconds / 3600) hours", bundle: .module, comment: "Routine schedule summary")
+            }
+            if seconds % 60 == 0 {
+                return seconds == 60 ? String(localized: "Every minute", bundle: .module, comment: "Routine schedule summary") : String(localized: "Every \(seconds / 60) minutes", bundle: .module, comment: "Routine schedule summary")
+            }
+            return String(localized: "Every \(seconds) seconds", bundle: .module, comment: "Routine schedule summary")
         case .daily(let hour, let minute, let weekdays):
             var calendar = Calendar(identifier: .gregorian)
             calendar.timeZone = zone
             let clock = (calendar.date(bySettingHour: hour, minute: minute, second: 0, of: .now) ?? .now).formatted(Date.FormatStyle(date: .omitted, time: .shortened, locale: locale, calendar: calendar, timeZone: zone))
             let names = locale.calendar.weekdaySymbols, short = locale.calendar.shortWeekdaySymbols
             let days = Set(weekdays)
-            let label = days.isEmpty || days.count == 7 ? "Every day" : days == [2, 3, 4, 5, 6] ? "Weekdays" : days == [1, 7] ? "Weekends"
-                : days.count == 1 ? names[days.first! - 1] + "s" : days.sorted().map { short[$0 - 1] }.joined(separator: ", ")
-            return "\(label) at \(clock)"
-        case .once(let date): return "Once, " + date.formatted(Date.FormatStyle(date: .abbreviated, time: .shortened, locale: locale, timeZone: zone))
+            let label = days.isEmpty || days.count == 7 ? String(localized: "Every day", bundle: .module, comment: "Routine schedule label before the time")
+                : days == [2, 3, 4, 5, 6] ? String(localized: "Weekdays", bundle: .module, comment: "Routine schedule label before the time")
+                : days == [1, 7] ? String(localized: "Weekends", bundle: .module, comment: "Routine schedule label before the time")
+                : days.count == 1 ? String(localized: "\(names[days.first! - 1])s", bundle: .module, comment: "Routine schedule label before the time: the plural of one weekday name, such as Mondays")
+                : days.sorted().map { short[$0 - 1] }.joined(separator: ", ")
+            return String(localized: "\(label) at \(clock)", bundle: .module, comment: "Routine schedule summary; the first argument is a day label, the second a time of day")
+        case .once(let date):
+            let when = date.formatted(Date.FormatStyle(date: .abbreviated, time: .shortened, locale: locale, timeZone: zone))
+            return String(localized: "Once, \(when)", bundle: .module, comment: "Routine schedule summary; the argument is a date and time")
         }
     }
 

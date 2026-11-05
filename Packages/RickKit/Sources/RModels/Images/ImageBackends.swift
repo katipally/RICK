@@ -36,13 +36,14 @@ struct GeminiImageGenerator: ImageGenerating {
         let reply = try await ImageHTTP.send(CloudProvider.google.defaultBaseURL!.appending(components: "v1beta", "models", "\(modelID):generateContent"), body: body,
                                              timeout: ImageHTTP.generationTimeout, provider: .google, transport: transport)
         if let block = (reply["promptFeedback"] as? [String: Any])?["blockReason"] as? String {
-            throw ChatError.modelDeclined("Gemini declined this picture (\(block)). Rephrase the description, or switch models.")
+            throw ChatError.modelDeclined(String(localized: "Gemini declined this picture (\(block)). Rephrase the description, or switch models.", bundle: .module, comment: "Chat error banner"))
         }
         let candidate = (reply["candidates"] as? [[String: Any]])?.first
         let parts = (candidate?["content"] as? [String: Any])?["parts"] as? [[String: Any]] ?? []
         if let data = parts.lazy.compactMap({ ($0["inlineData"] ?? $0["inline_data"]) as? [String: Any] }).first?["data"] as? String { return try ImageHTTP.image(base64: data) }
         let said = parts.compactMap { $0["text"] as? String }.joined(separator: " ")
-        throw ChatError.modelDeclined("Gemini made no picture (\(candidate?["finishReason"] as? String ?? "no reason given")). \(said)".trimmingCharacters(in: .whitespaces))
+        let finish = candidate?["finishReason"] as? String ?? "no reason given"
+        throw ChatError.modelDeclined(String(localized: "Gemini made no picture (\(finish)). \(said)", bundle: .module, comment: "Chat error banner").trimmingCharacters(in: .whitespaces))
     }
 }
 
@@ -67,7 +68,8 @@ struct OpenRouterImageGenerator: ImageGenerating {
         let message = (reply["choices"] as? [[String: Any]])?.first?["message"] as? [String: Any]
         let url = ((message?["images"] as? [[String: Any]])?.first?["image_url"] as? [String: Any])?["url"] as? String
         guard let url, url.hasPrefix("data:"), let comma = url.firstIndex(of: ",") else {
-            throw ChatError.modelDeclined("\(modelID) made no picture. \((message?["content"] as? String) ?? "")".trimmingCharacters(in: .whitespaces))
+            let said = (message?["content"] as? String) ?? ""
+            throw ChatError.modelDeclined(String(localized: "\(modelID) made no picture. \(said)", bundle: .module, comment: "Chat error banner").trimmingCharacters(in: .whitespaces))
         }
         return try ImageHTTP.image(base64: String(url[url.index(after: comma)...]))
     }

@@ -1,5 +1,6 @@
 import Foundation
 import RChat
+import RHome
 import os
 
 /// Runs a turn on the first target of a plan and, when that target fails before the turn has done anything outside the chat,
@@ -71,7 +72,8 @@ public struct RoutedChatModel: ChatModel {
                         if kind == .cancelled && !Task.isCancelled { kind = .retryable }
                         guard !committed, !attempt.failures.toolsMayHaveRun, position + 1 < attempts.count, RouteHealth.fallsBack.contains(kind) else { return continuation.finish(throwing: error) }
                         health.fail(attempt.target, after: kind)
-                        continuation.yield(.notice("\(attempt.target.name.prefix(1).uppercased() + attempt.target.name.dropFirst()) could not answer: \(Self.reason(kind, real, target: attempt.target)) Answering with \(attempts[position + 1].target.name) instead."))
+                        let failed = attempt.target.name, reason = Self.reason(kind, real, target: attempt.target), next = attempts[position + 1].target.name
+                        continuation.yield(.notice(String(localized: "\(failed.prefix(1).uppercased() + failed.dropFirst()) could not answer: \(reason) Answering with \(next) instead.", bundle: .module, comment: "Notice shown above a reply after a fallback; the arguments are a model name, a reason sentence, and the model that answered instead")))
                     }
                 }
             }
@@ -82,12 +84,13 @@ public struct RoutedChatModel: ChatModel {
     public func finished() async { for model in started.withLock({ $0 }) { await model.finished() } }
 
     private static func reason(_ kind: ErrorClass, _ error: Error, target: RouteTarget) -> String {
-        switch kind {
-        case .fatal where target == .pcc: "Apple declined the request. Private Cloud Compute needs an entitlement that Apple grants on request."
-        case .auth: "its key was rejected."
-        case .rateLimited: "it is limiting requests."
-        case .retryable: "it could not be reached."
-        default: error.localizedDescription.hasSuffix(".") ? error.localizedDescription : error.localizedDescription + "."
+        RickLog.error("\(target.name) failed: \(error.localizedDescription)")
+        return switch kind {
+        case .fatal where target == .pcc: String(localized: "Apple declined the request. Private Cloud Compute needs an entitlement that Apple grants on request.", bundle: .module, comment: "Why a model could not answer, ends the sentence: X could not answer: <reason> Answering with Y instead.")
+        case .auth: String(localized: "its key was rejected.", bundle: .module, comment: "Why a model could not answer, ends the sentence: X could not answer: <reason> Answering with Y instead.")
+        case .rateLimited: String(localized: "it is limiting requests.", bundle: .module, comment: "Why a model could not answer, ends the sentence: X could not answer: <reason> Answering with Y instead.")
+        case .retryable: String(localized: "it could not be reached.", bundle: .module, comment: "Why a model could not answer, ends the sentence: X could not answer: <reason> Answering with Y instead.")
+        default: String(localized: "it returned an error.", bundle: .module, comment: "Why a model could not answer, ends the sentence: X could not answer: <reason> Answering with Y instead.")
         }
     }
 }

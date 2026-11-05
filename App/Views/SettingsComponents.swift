@@ -1,3 +1,4 @@
+import RChat
 import SwiftUI
 
 /// What a message or status means, so the same meaning always gets the same color and glyph.
@@ -41,7 +42,7 @@ extension View {
 
 /// A glyph and a sentence in a tone's color.
 struct StatusLabel: View {
-    let text: String
+    let text: LocalizedStringKey
     var tone = SettingsTone.neutral
     var symbol: String?
 
@@ -71,12 +72,12 @@ struct SettingsPage<Content: View>: View {
 
 /// An optional uppercase title over a card that holds a group of rows.
 struct SettingsSection<Content: View>: View {
-    let title: String?
-    var actionTitle: String?
+    let title: LocalizedStringKey?
+    var actionTitle: LocalizedStringKey?
     var action: (() -> Void)?
     let content: Content
 
-    init(_ title: String? = nil, actionTitle: String? = nil, action: (() -> Void)? = nil, @ViewBuilder content: () -> Content) {
+    init(_ title: LocalizedStringKey? = nil, actionTitle: LocalizedStringKey? = nil, action: (() -> Void)? = nil, @ViewBuilder content: () -> Content) {
         self.title = title; self.actionTitle = actionTitle; self.action = action; self.content = content()
     }
 
@@ -90,8 +91,8 @@ struct SettingsSection<Content: View>: View {
 }
 
 private struct SettingsLabel: View {
-    let title: String
-    let footnote: String?
+    let title: LocalizedStringKey
+    let footnote: LocalizedStringKey?
     let footnoteColor: Color
 
     var body: some View {
@@ -104,11 +105,11 @@ private struct SettingsLabel: View {
 
 /// A label with an optional footnote and a control at its trailing end.
 struct SettingsRow<Trailing: View>: View {
-    let title: String
-    var footnote: String?
+    let title: LocalizedStringKey
+    var footnote: LocalizedStringKey?
     let trailing: Trailing
 
-    init(_ title: String, footnote: String? = nil, @ViewBuilder trailing: () -> Trailing) {
+    init(_ title: LocalizedStringKey, footnote: LocalizedStringKey? = nil, @ViewBuilder trailing: () -> Trailing) {
         self.title = title; self.footnote = footnote; self.trailing = trailing()
     }
 
@@ -122,12 +123,12 @@ struct SettingsRow<Trailing: View>: View {
 
 /// A row whose trailing control is the house switch.
 struct SettingsToggle: View {
-    let title: String
-    var footnote: String?
+    let title: LocalizedStringKey
+    var footnote: LocalizedStringKey?
     var footnoteColor = Color.rickTextTertiary
     @Binding var isOn: Bool
 
-    init(_ title: String, footnote: String? = nil, footnoteColor: Color = .rickTextTertiary, isOn: Binding<Bool>) {
+    init(_ title: LocalizedStringKey, footnote: LocalizedStringKey? = nil, footnoteColor: Color = .rickTextTertiary, isOn: Binding<Bool>) {
         self.title = title; self.footnote = footnote; self.footnoteColor = footnoteColor; _isOn = isOn
     }
 
@@ -138,11 +139,11 @@ struct SettingsToggle: View {
 
 /// A collapsed-by-default group. Its content is not built until it opens.
 struct SettingsDisclosure<Content: View>: View {
-    let title: String
+    let title: LocalizedStringKey
     let content: () -> Content
     @State private var open = false
 
-    init(_ title: String, @ViewBuilder content: @escaping () -> Content) {
+    init(_ title: LocalizedStringKey, @ViewBuilder content: @escaping () -> Content) {
         self.title = title; self.content = content
     }
 
@@ -157,7 +158,7 @@ struct SettingsDisclosure<Content: View>: View {
                 .foregroundStyle(Color.rickTextSecondary).contentShape(Rectangle())
             }
             .buttonStyle(.plain)
-            .accessibilityValue(open ? "Expanded" : "Collapsed")
+            .accessibilityValue(open ? Text("Expanded") : Text("Collapsed"))
             if open { content().transition(.opacity) }
         }
         .rickAnimation(.reveal, value: open)
@@ -168,6 +169,8 @@ struct SettingsDisclosure<Content: View>: View {
 
 /// A pill track with one pill under the chosen option.
 struct RickSegmented<Value: Hashable>: View {
+    /// What the group chooses, read by VoiceOver before the options.
+    let label: LocalizedStringKey
     let options: [Value]
     @Binding var selection: Value
     let title: (Value) -> String
@@ -192,6 +195,8 @@ struct RickSegmented<Value: Hashable>: View {
         .padding(RickSize.tabGap)
         .background(Capsule().fill(Color.rickSurface).overlay(Capsule().strokeBorder(Color.rickStroke)))
         .rickAnimation(.morph, value: selection)
+        .accessibilityElement(children: .contain)
+        .accessibilityLabel(label)
     }
 }
 
@@ -221,6 +226,8 @@ struct SettingsMenu<Value: Hashable>: View {
 
 /// The value and a minus and a plus button, clamped to `range`.
 struct RickStepper: View {
+    /// The setting's name, which VoiceOver says with the value.
+    let label: LocalizedStringKey
     @Binding var value: Int
     let range: ClosedRange<Int>
     var step = 1
@@ -232,9 +239,19 @@ struct RickStepper: View {
             button("minus", label: "Decrease", delta: -step)
             button("plus", label: "Increase", delta: step)
         }
+        .accessibilityElement(children: .ignore)
+        .accessibilityLabel(label)
+        .accessibilityValue(format(value))
+        .accessibilityAdjustableAction { direction in
+            switch direction {
+            case .increment: value = min(value + step, range.upperBound)
+            case .decrement: value = max(value - step, range.lowerBound)
+            @unknown default: break
+            }
+        }
     }
 
-    private func button(_ symbol: String, label: String, delta: Int) -> some View {
+    private func button(_ symbol: String, label: LocalizedStringKey, delta: Int) -> some View {
         let target = min(max(value + delta, range.lowerBound), range.upperBound)
         return Button { value = target } label: {
             Image(systemName: symbol).font(.rickGlyph).foregroundStyle(Color.rickTextPrimary)
@@ -270,7 +287,7 @@ final class SettingsReport {
     }
 
     func fail(_ text: String) { message = Message(text: text, tone: .error) }
-    func fail(_ error: any Error) { fail(error.localizedDescription) }
+    func fail(_ error: any Error) { fail((error as? ChatError)?.userMessage ?? error.localizedDescription) }
     func dismiss() { message = nil }
 }
 
@@ -287,12 +304,12 @@ struct SettingsBanner: View {
         Group {
             if let message = report.message {
                 HStack(alignment: .top, spacing: RickSpacing.sm) {
-                    StatusLabel(text: message.text, tone: message.tone)
+                    StatusLabel(text: "\(message.text)", tone: message.tone)
                     Spacer(minLength: 0)
                     Button("Dismiss") { report.dismiss() }.font(.rickCaption)
                 }
             } else if let standing {
-                StatusLabel(text: standing, tone: .error)
+                StatusLabel(text: "\(standing)", tone: .error)
             }
         }
         .frame(maxWidth: .infinity, alignment: .leading)

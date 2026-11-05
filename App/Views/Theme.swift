@@ -20,7 +20,7 @@ enum NotchMetrics {
     static let trayGap: CGFloat = 10
     /// Hit-region + reserve height for the tray. The composer's row is one
     /// button tall; a taller capsule grows downward and reports its height.
-    static let trayHeight: CGFloat = 84
+    static let trayHeight: CGFloat = 92
     /// Tallest the attach sheet grows, from the [+] button's top edge, before its content scrolls. The window reserves it, down to the display's visible bottom.
     static let attachSheetMaxHeight: CGFloat = 360
     /// Tallest the `@` list grows under the composer before it scrolls; the canvas caps it lower when the display is short.
@@ -32,15 +32,17 @@ enum NotchMetrics {
     /// Corner radii: (top, bottom) for the closed notch and the open panel.
     static let cornerClosed: (top: CGFloat, bottom: CGFloat) = (6, 14)
     static let cornerOpen: (top: CGFloat, bottom: CGFloat) = (20, 26)
-    /// The composer's circular buttons, and the text pill width it keeps when the panel has room.
-    static let composerButton: CGFloat = 36
-    static let composerPillWidth: CGFloat = 420
+    /// The composer's circular buttons, which are also the least height of the pill, and the width of the whole composer when the panel has room.
+    static let composerButton: CGFloat = 44
+    /// The pill's corner radius: a capsule at its least height, a rounded rectangle once a draft grows it taller.
+    static let composerRadius = composerButton / 2
+    static let composerWidth: CGFloat = 504
     /// Between the pill and each button.
     static let composerGap = RickSpacing.xs
     /// The composer's glass container spacing at rest. Glass fuses gaps up to about half of it, so the `composerGap` (6) stays apart.
     static let composerRestSpacing: CGFloat = 8
-    /// Whole composer: the pill between two buttons, one `composerGap` from each.
-    static let composerWidth = composerPillWidth + 2 * (composerButton + composerGap)
+    /// The text pill between the two buttons, one `composerGap` from each.
+    static let composerPillWidth = composerWidth - 2 * (composerButton + composerGap)
     /// How far below the closed notch the detached composer rests.
     static let dropGap: CGFloat = 28
     /// Body text wraps at 36 em of the body size, a comfortable line length however wide the panel grows.
@@ -223,9 +225,12 @@ enum RickSize {
     static let iconAction: CGFloat = 24
     /// The icon column of a list row.
     static let rowIcon: CGFloat = 16
-    /// Rick's mark beside a pill's label, and alone as the listening indicator, before they scale with text size.
-    static let pillMark: CGFloat = 18
-    static let voiceMark: CGFloat = 20
+    /// Rick's mark beside a pill's label, before it scales with text size. Alone as the listening indicator it is the same size, so the pill never changes height.
+    static let pillMark: CGFloat = 28
+    static let voiceMark = pillMark
+    /// Rick's mark in the composer's field, and in a steer or background task row.
+    static let fieldMark: CGFloat = 24
+    static let rowMark: CGFloat = 20
     /// The compact notch's handle bar.
     static let handle = CGSize(width: 28, height: 2)
     /// The smallest comfortable pointer target.
@@ -244,6 +249,10 @@ enum RickSize {
     static let editorTall: CGFloat = 135
     /// The share of a Settings page's visible height a scrolling list may fill before it scrolls on its own.
     static let listShare: CGFloat = 0.6
+    /// A confirmation sheet's width: it takes its ideal unless the window is narrower or the text needs more.
+    static let sheetMin: CGFloat = 320
+    static let sheetIdeal: CGFloat = 420
+    static let sheetMax: CGFloat = 520
 }
 
 /// The notch's glass: its drop shadow, the lit rim drawn on an unfocused pill, and how the black body fades into glass.
@@ -296,9 +305,9 @@ extension View {
 /// action so "empty" can explain how content appears instead of shrugging.
 struct RickEmptyState: View {
     let symbol: String
-    let title: String
-    var message: String? = nil
-    var actionTitle: String? = nil
+    let title: LocalizedStringKey
+    var message: LocalizedStringKey? = nil
+    var actionTitle: LocalizedStringKey? = nil
     var action: (() -> Void)? = nil
 
     var body: some View {
@@ -332,13 +341,14 @@ struct RickEmptyState: View {
 
 /// The single uppercased section header used across Settings and panes.
 struct RickSectionHeader: View {
-    let title: String
-    var actionTitle: String? = nil
+    let title: LocalizedStringKey
+    var actionTitle: LocalizedStringKey? = nil
     var action: (() -> Void)? = nil
 
     var body: some View {
         HStack {
-            Text(title.uppercased())
+            Text(title)
+                .textCase(.uppercase)
                 .font(.rickCaption.weight(.semibold))
                 .foregroundStyle(Color.rickTextTertiary)
                 .tracking(0.5)

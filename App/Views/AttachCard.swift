@@ -57,7 +57,7 @@ final class AttachCard {
             guard isOpen else { return }
             if let attachment { picks.append(attachment) } else { failed.append(url.lastPathComponent) }
         }
-        error = failed.isEmpty ? nil : "Couldn’t read \(failed.formatted()). Attach an image, a document or a text file."
+        error = failed.isEmpty ? nil : String(localized: "Couldn’t read \(failed.formatted()). Attach an image, a document or a text file.")
     }
 
     func choose() {

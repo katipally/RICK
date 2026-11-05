@@ -12,10 +12,10 @@ public struct ModelRequest: Sendable {
     public var budget: TurnBudget?
     /// Where a local turn keeps the summary it wrote for the start of this conversation, so the next turn reuses it.
     public var folds: FoldMemory?
-    /// False for a turn of small talk: the model keeps its tool list, so the cached prompt prefix holds, but may not call any of them.
-    public var toolsAllowed = true
-    public init(system: String = "", messages: [NeutralMessage], maxTokens: Int = 512, turnContext: String = "", folds: FoldMemory? = nil) {
-        self.system = system; self.messages = messages; self.maxTokens = maxTokens; self.turnContext = turnContext; self.folds = folds
+    /// The task this turn runs for, named in the log lines of its model rounds and its spoken reply.
+    public var turnID: String?
+    public init(system: String = "", messages: [NeutralMessage], maxTokens: Int = 512, turnContext: String = "", folds: FoldMemory? = nil, turnID: String? = nil) {
+        self.system = system; self.messages = messages; self.maxTokens = maxTokens; self.turnContext = turnContext; self.folds = folds; self.turnID = turnID
     }
 }
 
@@ -65,6 +65,8 @@ public enum ModelStreamEvent: Sendable, Equatable {
     case textSnapshot(String)
     case thinkingSnapshot(String)
     case toolStep(ToolStepEvent)
+    /// One model-called tool's full arguments and result for the turn's record. It changes nothing the person sees.
+    case toolDetail(id: String, name: String, arguments: String, result: String)
     case contextTrimmed
     /// Messages the person sent during the turn, now part of the conversation. The reply continues after them.
     case steered(String)
@@ -88,10 +90,10 @@ public extension ChatModel {
 }
 public enum ChatError: Error, LocalizedError, Equatable {
     case unavailable(String)
-    case invalidRequest(String)
+    /// The `String` is English for the model; `user` is the localized twin for Settings, where one exists.
+    case invalidRequest(String, user: String? = nil)
     case contextTooLarge
     case contextExhaustedMidTask
-    case systemFailure(stage: String, detail: String)
     case toolFailed(tool: String, detail: String)
     case imagesUnavailable
     case invalidImage
@@ -99,13 +101,17 @@ public enum ChatError: Error, LocalizedError, Equatable {
     case modelDeclined(String)
     public var errorDescription: String? {
         switch self {
-        case .unavailable(let reason), .invalidRequest(let reason), .declined(let reason), .modelDeclined(let reason): return reason
-        case .contextTooLarge: return "This message, its attachments, or your custom instructions exceed the local model’s context window. Shorten them and try again."
-        case .contextExhaustedMidTask: return "This task used up the model’s context after some steps had already run, so Rick stopped instead of repeating them. Try a shorter task, start a new chat, or switch to a model with a larger context."
-        case .systemFailure(let stage, let detail): return "The local model couldn’t \(stage). \(detail) Try again or start a new conversation."
-        case .toolFailed(let tool, let detail): return "The \(tool) tool failed. \(detail)"
-        case .imagesUnavailable: return "The selected model does not support image input. You can still chat and attach text files."
-        case .invalidImage: return "Rick couldn’t decode an attached image. Remove it and attach it again."
+        case .unavailable(let reason), .invalidRequest(let reason, _), .declined(let reason), .modelDeclined(let reason): return reason
+        case .contextTooLarge: return String(localized: "This message, its attachments, or your custom instructions exceed the local model’s context window. Shorten them and try again.", bundle: .module, comment: "Chat error banner")
+        case .contextExhaustedMidTask: return String(localized: "This task used up the model’s context after some steps had already run, so Rick stopped instead of repeating them. Try a shorter task, start a new chat, or switch to a model with a larger context.", bundle: .module, comment: "Chat error banner")
+        case .toolFailed(let tool, let detail): return String(localized: "The \(tool) tool failed. \(detail)", bundle: .module, comment: "Chat error banner")
+        case .imagesUnavailable: return String(localized: "The selected model does not support image input. You can still chat and attach text files.", bundle: .module, comment: "Chat error banner")
+        case .invalidImage: return String(localized: "Rick couldn’t decode an attached image. Remove it and attach it again.", bundle: .module, comment: "Chat error banner")
         }
+    }
+    /// What a person reads. It equals `errorDescription` except where the model's English text has a localized twin.
+    public var userMessage: String {
+        if case .invalidRequest(_, let user?) = self { return user }
+        return errorDescription ?? ""
     }
 }

@@ -16,7 +16,7 @@ extension ModelRouter {
             return backend
         }
         guard !fallbackToLocal else { return nil }
-        let reason = plan.refusal.isEmpty ? "The chosen model could not start. \(Self.fallbackOffNote)" : plan.refusal
+        let reason = plan.refusal.isEmpty ? String(localized: "The chosen model could not start. \(Self.fallbackOffNote)", bundle: .module, comment: "Error shown when a sub-agent has nowhere allowed to run; the argument is a sentence") : plan.refusal
         return LocalBackend(model: RefusingModel(reason: reason), contextSize: Self.cloudContextTokens) { _, _ in 0 }
     }
 }

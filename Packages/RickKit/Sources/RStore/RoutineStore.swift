@@ -27,9 +27,9 @@ public enum RoutineCheck: Codable, Sendable, Equatable {
 
     public var summary: String {
         switch self {
-        case .fileChanged(let path): "when \((path as NSString).abbreviatingWithTildeInPath) changes"
-        case .calendarChanged(let hours): "when the next \(hours) hours of calendar change"
-        case .taskFinished: "when one of Rick's tasks finishes"
+        case .fileChanged(let path): String(localized: "when \((path as NSString).abbreviatingWithTildeInPath) changes", bundle: .module, comment: "Quiet check summary after: runs only; the argument is a file path")
+        case .calendarChanged(let hours): String(localized: "when the next \(hours) hours of calendar change", bundle: .module, comment: "Quiet check summary after: runs only")
+        case .taskFinished: String(localized: "when one of Rick's tasks finishes", bundle: .module, comment: "Quiet check summary after: runs only")
         }
     }
 }
@@ -139,14 +139,14 @@ public actor RoutineStore {
     /// Throws what `add` would throw about the draft itself, so a person is never asked to approve one that cannot be stored.
     public static func validate(_ draft: RoutineDraft, now: Date = .now) throws {
         let name = draft.name.trimmingCharacters(in: .whitespacesAndNewlines), prompt = draft.prompt.trimmingCharacters(in: .whitespacesAndNewlines)
-        guard (1...80).contains(name.count), !name.contains(where: \.isNewline) else { throw RoutineError("A routine name takes 1 to 80 characters on one line.") }
-        guard (1...6000).contains(prompt.count) else { throw RoutineError("A routine prompt takes 1 to 6,000 characters.") }
+        guard (1...80).contains(name.count), !name.contains(where: \.isNewline) else { throw RoutineError(String(localized: "A routine name takes 1 to 80 characters on one line.", bundle: .module, comment: "Routine editor error shown in Settings")) }
+        guard (1...6000).contains(prompt.count) else { throw RoutineError(String(localized: "A routine prompt takes 1 to 6,000 characters.", bundle: .module, comment: "Routine editor error shown in Settings")) }
         try draft.schedule.validate()
-        if let zone = draft.zone, TimeZone(identifier: zone) == nil { throw RoutineError("\(zone) is not a time zone name such as Europe/Berlin.") }
-        if case .once(let date) = draft.schedule, date <= now { throw RoutineError("That time has already passed.") }
+        if let zone = draft.zone, TimeZone(identifier: zone) == nil { throw RoutineError(String(localized: "\(zone) is not a time zone name such as Europe/Berlin.", bundle: .module, comment: "Routine editor error shown in Settings")) }
+        if case .once(let date) = draft.schedule, date <= now { throw RoutineError(String(localized: "That time has already passed.", bundle: .module, comment: "Routine editor error shown in Settings")) }
         switch draft.check {
-        case .fileChanged(let path)?: if !path.hasPrefix("/") || path.count > 1024 { throw RoutineError("A watched file needs an absolute path.") }
-        case .calendarChanged(let hours)?: if !(1...RoutineCheck.maxLookAhead).contains(hours) { throw RoutineError("A calendar look-ahead takes 1 to \(RoutineCheck.maxLookAhead) hours.") }
+        case .fileChanged(let path)?: if !path.hasPrefix("/") || path.count > 1024 { throw RoutineError(String(localized: "A watched file needs an absolute path.", bundle: .module, comment: "Routine editor error shown in Settings")) }
+        case .calendarChanged(let hours)?: if !(1...RoutineCheck.maxLookAhead).contains(hours) { throw RoutineError(String(localized: "A calendar look-ahead takes 1 to \(RoutineCheck.maxLookAhead) hours.", bundle: .module, comment: "Routine editor error shown in Settings")) }
         case .taskFinished?, nil: break
         }
     }
@@ -175,7 +175,7 @@ public actor RoutineStore {
         try await writer.shieldedWrite { db in
             guard let routine = try Self.fetch(db, id: id) else { throw RoutineError("No routine \(id).") }
             let next = enabled ? routine.schedule.next(after: now, in: routine.timeZone(system: system)) : nil
-            if enabled, next == nil { throw RoutineError("That time has passed. Remove the routine and add a new one.") }
+            if enabled, next == nil { throw RoutineError(String(localized: "That time has passed. Remove the routine and add a new one.", bundle: .module, comment: "Routine editor error shown in Settings")) }
             try db.execute(sql: "UPDATE routines SET enabled = ?, next_at = ?, computed_zone = ?, updated_at = ? WHERE id = ?",
                            arguments: [enabled, next, routine.zone == nil ? system.identifier : nil, now, id])
         }

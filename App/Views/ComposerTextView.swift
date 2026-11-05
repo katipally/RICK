@@ -60,7 +60,7 @@ enum ComposerStorage {
 final class ComposerNSTextView: NSTextView {
     var onPaste: ((NSPasteboard) -> Bool)?
     var onFocusChange: (() -> Void)?
-    private let placeholder = NSAttributedString(string: "Ask Rick…", attributes: [.font: NSFont.rickBody, .foregroundColor: NSColor.secondaryLabelColor])
+    private let placeholder = NSAttributedString(string: String(localized: "Ask Rick…"), attributes: [.font: NSFont.rickBody, .foregroundColor: NSColor.secondaryLabelColor])
 
     static let font = NSFont.rickBody
     static let attributes: [NSAttributedString.Key: Any] = [.font: font, .foregroundColor: NSColor.labelColor]
@@ -220,13 +220,13 @@ struct ComposerTextView: NSViewRepresentable {
         textView.isAutomaticDataDetectionEnabled = false
         textView.isAutomaticTextCompletionEnabled = false
         textView.typingAttributes = ComposerNSTextView.attributes
-        textView.textContainerInset = NSSize(width: RickSpacing.lg, height: RickSpacing.sm)
+        textView.textContainerInset = NSSize(width: RickSpacing.lg, height: RickSpacing.md)
         textView.textContainer?.lineFragmentPadding = 0
         textView.textContainer?.widthTracksTextView = true
         textView.isVerticallyResizable = true
         textView.isHorizontallyResizable = false
         textView.autoresizingMask = [.width]
-        textView.setAccessibilityLabel("Message to Rick")
+        textView.setAccessibilityLabel(String(localized: "Message to Rick"))
         textView.onPaste = { [weak coordinator = context.coordinator] in coordinator?.paste($0) ?? false }
         textView.onFocusChange = { [weak coordinator = context.coordinator] in coordinator?.focusChanged() }
         editor.view = textView
@@ -356,7 +356,7 @@ struct ComposerTextView: NSViewRepresentable {
             // A copied spreadsheet range has a picture and its text; the text is what was meant.
             guard board.string(forType: .string) == nil, let image = NSImage(pasteboard: board) else { return false }
             let (anchor, draft, attach) = beginInsert()
-            if attach, let attachment = AttachmentLoader.loadImage(image, filename: "Pasted image") {
+            if attach, let attachment = AttachmentLoader.loadImage(image, filename: String(localized: "Pasted image")) {
                 finishInsert([.attachment(attachment), .text(" ")], at: anchor, draft: draft)
             }
             return true

@@ -1,0 +1,178 @@
+{
+  "sourceLanguage" : "en",
+  "strings" : {
+    "%@ at %@" : {
+      "comment" : "Routine schedule summary; the first argument is a day label, the second a time of day"
+    },
+    "%@ is not a time zone name such as Europe/Berlin." : {
+      "comment" : "Routine editor error shown in Settings"
+    },
+    "%@s" : {
+      "comment" : "Routine schedule label before the time: the plural of one weekday name, such as Mondays"
+    },
+    "A calendar look-ahead takes 1 to %lld hours." : {
+      "comment" : "Routine editor error shown in Settings"
+    },
+    "A daily time takes hour 0-23, minute 0-59 and days from Sunday to Saturday." : {
+      "comment" : "Routine schedule error shown in Settings"
+    },
+    "A routine name takes 1 to 80 characters on one line." : {
+      "comment" : "Routine editor error shown in Settings"
+    },
+    "A routine prompt takes 1 to 6,000 characters." : {
+      "comment" : "Routine editor error shown in Settings"
+    },
+    "A watched file needs an absolute path." : {
+      "comment" : "Routine editor error shown in Settings"
+    },
+    "An interval takes 1 minute to 366 days." : {
+      "comment" : "Routine schedule error shown in Settings"
+    },
+    "Every %lld days" : {
+      "comment" : "Routine schedule summary",
+      "localizations" : {
+        "en" : {
+          "variations" : {
+            "plural" : {
+              "one" : {
+                "stringUnit" : {
+                  "state" : "translated",
+                  "value" : "Every day"
+                }
+              },
+              "other" : {
+                "stringUnit" : {
+                  "state" : "translated",
+                  "value" : "Every %lld days"
+                }
+              }
+            }
+          }
+        }
+      }
+    },
+    "Every %lld hours" : {
+      "comment" : "Routine schedule summary",
+      "localizations" : {
+        "en" : {
+          "variations" : {
+            "plural" : {
+              "one" : {
+                "stringUnit" : {
+                  "state" : "translated",
+                  "value" : "Every hour"
+                }
+              },
+              "other" : {
+                "stringUnit" : {
+                  "state" : "translated",
+                  "value" : "Every %lld hours"
+                }
+              }
+            }
+          }
+        }
+      }
+    },
+    "Every %lld minutes" : {
+      "comment" : "Routine schedule summary",
+      "localizations" : {
+        "en" : {
+          "variations" : {
+            "plural" : {
+              "one" : {
+                "stringUnit" : {
+                  "state" : "translated",
+                  "value" : "Every minute"
+                }
+              },
+              "other" : {
+                "stringUnit" : {
+                  "state" : "translated",
+                  "value" : "Every %lld minutes"
+                }
+              }
+            }
+          }
+        }
+      }
+    },
+    "Every %lld seconds" : {
+      "comment" : "Routine schedule summary",
+      "localizations" : {
+        "en" : {
+          "variations" : {
+            "plural" : {
+              "one" : {
+                "stringUnit" : {
+                  "state" : "translated",
+                  "value" : "Every second"
+                }
+              },
+              "other" : {
+                "stringUnit" : {
+                  "state" : "translated",
+                  "value" : "Every %lld seconds"
+                }
+              }
+            }
+          }
+        }
+      }
+    },
+    "Every day" : {
+      "comment" : "Routine schedule label before the time"
+    },
+    "Every hour" : {
+      "comment" : "Routine schedule summary"
+    },
+    "Every minute" : {
+      "comment" : "Routine schedule summary"
+    },
+    "Once, %@" : {
+      "comment" : "Routine schedule summary; the argument is a date and time"
+    },
+    "That time has already passed." : {
+      "comment" : "Routine editor error shown in Settings"
+    },
+    "That time has passed. Remove the routine and add a new one." : {
+      "comment" : "Routine editor error shown in Settings"
+    },
+    "Weekdays" : {
+      "comment" : "Routine schedule label before the time"
+    },
+    "Weekends" : {
+      "comment" : "Routine schedule label before the time"
+    },
+    "when %@ changes" : {
+      "comment" : "Quiet check summary after: runs only; the argument is a file path"
+    },
+    "when one of Rick's tasks finishes" : {
+      "comment" : "Quiet check summary after: runs only"
+    },
+    "when the next %lld hours of calendar change" : {
+      "comment" : "Quiet check summary after: runs only",
+      "localizations" : {
+        "en" : {
+          "variations" : {
+            "plural" : {
+              "one" : {
+                "stringUnit" : {
+                  "state" : "translated",
+                  "value" : "when the next %lld hours of calendar change"
+                }
+              },
+              "other" : {
+                "stringUnit" : {
+                  "state" : "translated",
+                  "value" : "when the next %lld hours of calendar change"
+                }
+              }
+            }
+          }
+        }
+      }
+    }
+  },
+  "version" : "1.0"
+}

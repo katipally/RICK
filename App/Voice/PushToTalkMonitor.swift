@@ -7,7 +7,7 @@ enum PushToTalkKey: String, CaseIterable, Identifiable {
     var id: String { rawValue }
 
     var label: String {
-        switch self { case .option: "Option"; case .rightOption: "Right Option"; case .control: "Control"; case .fn: "Fn" }
+        switch self { case .option: String(localized: "Option", comment: "Keyboard key name"); case .rightOption: String(localized: "Right Option", comment: "Keyboard key name"); case .control: String(localized: "Control", comment: "Keyboard key name"); case .fn: String(localized: "Fn", comment: "Keyboard key name") }
     }
     var keyCodes: Set<UInt16> {
         switch self { case .option: [58, 61]; case .rightOption: [61]; case .control: [59, 62]; case .fn: [63] }

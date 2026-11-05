@@ -1,6 +1,8 @@
 import FoundationModels
 import RChat
+import RComputer
 import REngine
+import RMCP
 import RStore
 import RTools
 
@@ -8,7 +10,7 @@ extension RickCore {
     /// The skill a message picked, or nil when it picked none. A skill that is off or gone is an error the person reads, not a message sent without it.
     func pickedSkill(named name: String?) throws -> RickSkill? {
         guard let name else { return nil }
-        guard let skill = enabledSkills.first(where: { $0.name == name }) else { throw ChatError.invalidRequest("Skill ‘\(name)’ is disabled or unavailable. Enable it in Settings.") }
+        guard let skill = enabledSkills.first(where: { $0.name == name }) else { throw ChatError.invalidRequest(String(localized: "Skill ‘\(name)’ is disabled or unavailable. Enable it in Settings.")) }
         return skill
     }
 
@@ -26,6 +28,7 @@ extension RickCore {
         let context = [RickTools.nowLine(now: .now, calendar: toolSystem.calendar), job.source == .task ? Self.backgroundNote : "", job.report ?? ""].filter { !$0.isEmpty }.joined(separator: "\n")
         let kit = await turnKit(source: job.source, local: local.backend, localSeesImages: local.seesImages, model: job.model, messages: job.history + [NeutralMessage(role: .user, content: job.content)], turnContext: context,
                                 userWords: job.userWords, intentWords: job.intentWords, taskID: job.taskID, readOnly: readOnly, waits: waitStore, skill: skill, plan: plan, memory: job.memory, stop: job.stop)
+        turnMemory.note(kit.memory, for: job.taskID)
         var request = kit.request
         request.budget = job.budget ?? request.budget
         let review: @Sendable (SkillReview.Turn) async -> Void = { [self, remote = kit.remote] turn in

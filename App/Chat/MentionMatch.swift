@@ -2,7 +2,20 @@ import Foundation
 
 /// One thing the `@` list can offer.
 struct MentionItem: Identifiable, Equatable {
-    enum Group: String, CaseIterable { case files = "Files", skills = "Skills", attachments = "Attachments", apps = "Apps", people = "People", photos = "Photos", windows = "Windows" }
+    enum Group: String, CaseIterable {
+        case files = "Files", skills = "Skills", attachments = "Attachments", apps = "Apps", people = "People", photos = "Photos", windows = "Windows"
+        var title: String {
+            switch self {
+            case .files: String(localized: "Files", comment: "Mention list group")
+            case .skills: String(localized: "Skills", comment: "Mention list group")
+            case .attachments: String(localized: "Attachments", comment: "Mention list group")
+            case .apps: String(localized: "Apps", comment: "Mention list group")
+            case .people: String(localized: "People", comment: "Mention list group")
+            case .photos: String(localized: "Photos", comment: "Mention list group")
+            case .windows: String(localized: "Windows", comment: "Mention list group")
+            }
+        }
+    }
     /// A category that needs the user's permission shows a row that asks for it, or says it was refused, in place of results.
     enum Access: Equatable { case ready, needsAccess, denied }
     let group: Group

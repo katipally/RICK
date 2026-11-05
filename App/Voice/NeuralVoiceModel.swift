@@ -10,6 +10,8 @@ final class NeuralVoiceModel {
 
     nonisolated static let variant = PocketTtsSmallModel.phonon31m
     nonisolated static let voice = "en_us_Zoey"
+    /// The languages `voice` speaks, as ISO 639 codes.
+    nonisolated static let languages: Set<String> = ["en"]
     /// Size of the files Rick keeps, as listed on Hugging Face.
     nonisolated static let downloadBytes: Int64 = 175_000_000
 
@@ -41,7 +43,7 @@ final class NeuralVoiceModel {
         let parent = folder.deletingLastPathComponent()
         let free = try? parent.resourceValues(forKeys: [.volumeAvailableCapacityForImportantUsageKey]).volumeAvailableCapacityForImportantUsage
         guard free.map({ $0 > Self.downloadBytes * 2 }) ?? true else {
-            state = .failed("There is not enough free disk space for the voice. Free some space, then try again.")
+            state = .failed(String(localized: "There is not enough free disk space for the voice. Free some space, then try again."))
             return
         }
         state = .downloading(0)
@@ -52,9 +54,9 @@ final class NeuralVoiceModel {
                     let fraction = progress.fractionCompleted
                     Task { @MainActor in self?.advance(fraction) }
                 }
-                if let self { state = isInstalled ? .installed : .failed("The voice download did not finish. Try again.") }
+                if let self { state = isInstalled ? .installed : .failed(String(localized: "The voice download did not finish. Try again.")) }
             } catch {
-                self?.state = Task.isCancelled ? .missing : .failed("The voice download failed (\(error.localizedDescription)). Nothing was installed. Try again.")
+                self?.state = Task.isCancelled ? .missing : .failed(String(localized: "The voice download failed (\(error.localizedDescription)). Nothing was installed. Try again."))
             }
         }
     }

@@ -19,7 +19,10 @@ public enum ErrorClass: Hashable, Sendable {
     case contextOverflow, rateLimited, auth, retryable, guardrail, toolBadArgs, toolPermanent, userDenied, cancelled, fatal
 
     /// Why a retry happens, for the line the person sees.
-    var retryReason: String { self == .rateLimited ? "the model is rate limited" : "the model did not answer" }
+    var retryReason: String {
+        self == .rateLimited ? String(localized: "the model is rate limited", bundle: .module, comment: "Why a retry is happening, in the line 'Retrying in 5 s, attempt 1: <reason>.'")
+            : String(localized: "the model did not answer", bundle: .module, comment: "Why a retry is happening, in the line 'Retrying in 5 s, attempt 1: <reason>.'")
+    }
 }
 
 /// What the loop does about a failure. Only model rounds are ever retried: a tool call runs once, so no retry
@@ -49,7 +52,7 @@ public enum ErrorClassifier {
             case .contextTooLarge, .contextExhaustedMidTask: return .contextOverflow
             case .toolFailed: return .toolPermanent
             case .modelDeclined: return .guardrail
-            case .unavailable, .systemFailure, .imagesUnavailable, .invalidImage: return .fatal
+            case .unavailable, .imagesUnavailable, .invalidImage: return .fatal
             }
         case let model as LanguageModelError:
             switch model {

@@ -64,14 +64,14 @@ enum MentionCategories {
     private static func attachmentItems(_ seams: MentionSeams) async -> [MentionItem] {
         await seams.recentAttachments().map { saved in
             let when = saved.date.formatted(date: .abbreviated, time: .shortened)
-            return MentionItem(group: .attachments, title: saved.name ?? "Image from \(when)", detail: "Attached \(when)", ref: saved.id)
+            return MentionItem(group: .attachments, title: saved.name ?? String(localized: "Image from \(when)"), detail: String(localized: "Attached \(when)"), ref: saved.id)
         }
     }
 
     private static func peopleItems(_ query: String, _ seams: MentionSeams) async -> [MentionItem] {
         switch seams.contactsAccess() {
-        case .notDetermined: return [notice(.people, "Allow Rick to look in Contacts", .needsAccess)]
-        case .denied: return [notice(.people, "Contacts is off for Rick. Open Settings to turn it on.", .denied)]
+        case .notDetermined: return [notice(.people, String(localized: "Allow Rick to look in Contacts"), .needsAccess)]
+        case .denied: return [notice(.people, String(localized: "Contacts is off for Rick. Open Settings to turn it on."), .denied)]
         case .granted:
             guard !query.isEmpty else { return [] }
             let found = (try? await seams.contacts.search(query, limit: contactLimit)) ?? []
@@ -81,12 +81,12 @@ enum MentionCategories {
 
     private static func photoItems(_ query: String, _ seams: MentionSeams) async -> [MentionItem] {
         switch seams.photosAccess() {
-        case .notDetermined: return [notice(.photos, "Allow Rick to look in Photos", .needsAccess)]
-        case .denied: return [notice(.photos, "Photos is off for Rick. Open Settings to turn it on.", .denied)]
+        case .notDetermined: return [notice(.photos, String(localized: "Allow Rick to look in Photos"), .needsAccess)]
+        case .denied: return [notice(.photos, String(localized: "Photos is off for Rick. Open Settings to turn it on."), .denied)]
         case .granted:
             guard !query.isEmpty else { return [] }
             return await seams.searchPhotos(query).map { hit in
-                let detail = hit.ref.hasPrefix("album:") ? "Album, \(hit.count) photos" : hit.date.map { $0.formatted(date: .abbreviated, time: .omitted) } ?? ""
+                let detail = hit.ref.hasPrefix("album:") ? String(localized: "Album, \(hit.count) photos") : hit.date.map { $0.formatted(date: .abbreviated, time: .omitted) } ?? ""
                 return MentionItem(group: .photos, title: hit.title, detail: detail, ref: hit.ref)
             }
         }
@@ -94,10 +94,10 @@ enum MentionCategories {
 
     private static func windowItems(_ seams: MentionSeams) -> [MentionItem] {
         switch seams.screenAccess() {
-        case .notDetermined: return [notice(.windows, "Allow Screen Recording to list windows", .needsAccess)]
-        case .denied: return [notice(.windows, "Screen Recording is off for Rick. Open Settings to turn it on.", .denied)]
+        case .notDetermined: return [notice(.windows, String(localized: "Allow Screen Recording to list windows"), .needsAccess)]
+        case .denied: return [notice(.windows, String(localized: "Screen Recording is off for Rick. Open Settings to turn it on."), .denied)]
         case .granted:
-            return seams.windows().map { MentionItem(group: .windows, title: $0.title.isEmpty ? $0.owner : "\($0.owner): \($0.title)", detail: "Open now", ref: String($0.id)) }
+            return seams.windows().map { MentionItem(group: .windows, title: $0.title.isEmpty ? $0.owner : "\($0.owner): \($0.title)", detail: String(localized: "Open now"), ref: String($0.id)) }
         }
     }
 

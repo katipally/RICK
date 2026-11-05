@@ -66,7 +66,7 @@ enum AttachmentLoader {
 
     /// What to tell the user when `url` could not become an attachment because it is still in iCloud and its path was kept instead; nil for any other file.
     static func cloudNotice(for url: URL) -> String? {
-        isDataless(url) ? "\(url.lastPathComponent) is still in iCloud. Rick got its path instead." : nil
+        isDataless(url) ? String(localized: "\(url.lastPathComponent) is still in iCloud. Rick got its path instead.") : nil
     }
 
     /// Makes a placeholder local and waits for it up to `timeout`, since the user asked for this file. Background indexing never does this; it leaves placeholders alone.

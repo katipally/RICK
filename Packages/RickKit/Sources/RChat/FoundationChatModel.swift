@@ -2,6 +2,7 @@ import CryptoKit
 import Foundation
 import FoundationModels
 import ImageIO
+import RHome
 import os
 
 public enum LocalModelStatus: Sendable, Equatable {
@@ -13,20 +14,20 @@ public enum LocalModelStatus: Sendable, Equatable {
     public var isAvailable: Bool { self == .available }
     public var title: String {
         switch self {
-        case .available: "Ready on this Mac"
-        case .deviceNotEligible: "Apple Intelligence isn’t supported on this Mac"
-        case .appleIntelligenceNotEnabled: "Turn on Apple Intelligence"
-        case .modelNotReady: "Apple’s local model isn’t ready"
-        case .unavailable: "Apple’s local model is unavailable"
+        case .available: String(localized: "Ready on this Mac", bundle: .module, comment: "Apple Intelligence status title in Settings")
+        case .deviceNotEligible: String(localized: "Apple Intelligence isn’t supported on this Mac", bundle: .module, comment: "Apple Intelligence status title in Settings")
+        case .appleIntelligenceNotEnabled: String(localized: "Turn on Apple Intelligence", bundle: .module, comment: "Apple Intelligence status title in Settings")
+        case .modelNotReady: String(localized: "Apple’s local model isn’t ready", bundle: .module, comment: "Apple Intelligence status title in Settings")
+        case .unavailable: String(localized: "Apple’s local model is unavailable", bundle: .module, comment: "Apple Intelligence status title in Settings")
         }
     }
     public var detail: String {
         switch self {
-        case .available: "Rick uses Apple’s on-device model. No API key or cloud provider is needed."
-        case .deviceNotEligible: "Rick requires an Apple Intelligence compatible Mac. macOS 27 alone does not make a Mac eligible."
-        case .appleIntelligenceNotEnabled: "Enable Apple Intelligence in System Settings → Apple Intelligence & Siri, then check again."
-        case .modelNotReady: "Apple may still be downloading or preparing the model. Check Apple Intelligence in System Settings, then try again."
-        case .unavailable: "Check Apple Intelligence in System Settings and try again."
+        case .available: String(localized: "Rick uses Apple’s on-device model. No API key or cloud provider is needed.", bundle: .module, comment: "Apple Intelligence status detail in Settings")
+        case .deviceNotEligible: String(localized: "Rick requires an Apple Intelligence compatible Mac. macOS 27 alone does not make a Mac eligible.", bundle: .module, comment: "Apple Intelligence status detail in Settings")
+        case .appleIntelligenceNotEnabled: String(localized: "Enable Apple Intelligence in System Settings → Apple Intelligence & Siri, then check again.", bundle: .module, comment: "Apple Intelligence status detail in Settings")
+        case .modelNotReady: String(localized: "Apple may still be downloading or preparing the model. Check Apple Intelligence in System Settings, then try again.", bundle: .module, comment: "Apple Intelligence status detail in Settings")
+        case .unavailable: String(localized: "Check Apple Intelligence in System Settings and try again.", bundle: .module, comment: "Apple Intelligence status detail in Settings")
         }
     }
 }
@@ -49,6 +50,8 @@ public struct LocalBackend: Sendable {
     public var replyCeiling = Int.max
     /// False when the person turned thinking off, so the reply budget holds no room for it.
     public var reasoningAllowed = true
+    /// Who answers, for the words of a failure. Nil for the model on this Mac.
+    public var provider: String?
 
     public init(model: any LanguageModel, contextSize: Int, unavailableReason: String? = nil,
                 generationOptions: GenerationOptions = GenerationOptions(),
@@ -131,7 +134,7 @@ public struct FoundationChatModel: ChatModel {
                     let hasImages = request.messages.contains { $0.content.contains { if case .image = $0 { true } else { false } } }
                     if hasImages && !backend.supportsImages { throw ChatError.imagesUnavailable }
                     guard backend.contextSize > 128 else {
-                        throw ChatError.unavailable("The local model couldn’t report its context size. Check Apple Intelligence in System Settings and try again.")
+                        throw ChatError.unavailable(String(localized: "The local model couldn’t report its context size. Check Apple Intelligence in System Settings and try again.", bundle: .module, comment: "Chat error banner"))
                     }
                     let replyBudget = Self.replyBudget(requested: request.maxTokens, contextSize: backend.contextSize, reasoning: backend.reasons)
                     let limit = backend.contextSize - replyBudget - 64
@@ -147,9 +150,8 @@ public struct FoundationChatModel: ChatModel {
                             return 0
                         }
                     }, summarize: { try await Self.summary(of: $0, using: backend.model) }, memory: request.folds, summarizedTurns: prepared.foldedTurns)
-                    var options = backend.options(maximumResponseTokens: replyBudget)
-                    if !request.toolsAllowed { options.toolCallingMode = .disallowed }
-                    let loop = TurnLoop(model: backend.model, tools: tools, options: options, reasons: backend.reasons, budget: { var budget = request.budget ?? TurnBudget(); budget.modelStall = backend.modelStall; return budget }(), context: compactor, steer: steer, sessions: backend.keeper ?? SessionKeeper()) { event in
+                    let options = backend.options(maximumResponseTokens: replyBudget)
+                    let loop = TurnLoop(model: backend.model, tools: tools, options: options, reasons: backend.reasons, budget: { var budget = request.budget ?? TurnBudget(); budget.modelStall = backend.modelStall; return budget }(), context: compactor, steer: steer, sessions: backend.keeper ?? SessionKeeper(), turn: request.turnID) { event in
                         continuation.yield(event)
                     }
                     stage = "generate a response"
@@ -160,7 +162,7 @@ public struct FoundationChatModel: ChatModel {
                     continuation.finish()
                 } catch is CancellationError { continuation.finish(throwing: CancellationError()) }
                 catch let error as ChatError { continuation.finish(throwing: error) }
-                catch { continuation.finish(throwing: ChatError.explaining(error, stage: stage)) }
+                catch { continuation.finish(throwing: ChatError.explaining(error, stage: stage, provider: backend.provider)) }
             }
             generation.withLock { $0 = task }
             continuation.onTermination = { _ in task.cancel() }
@@ -201,39 +203,48 @@ public struct FoundationChatModel: ChatModel {
 }
 
 extension ChatError {
-    /// Apple's typed failures as a next step the person can take. A tool's error arrives wrapped, so it is unwrapped first.
-    static func explaining(_ error: Error, stage: String) -> ChatError {
+    /// A failure as one plain sentence with a next step. Everything raw goes to the log, never to the banner. A tool's error arrives wrapped, so it is unwrapped first.
+    /// `provider` names the service that answered, or is nil for the model on this Mac.
+    static func explaining(_ error: Error, stage: String, provider: String? = nil) -> ChatError {
         let call = error as? LanguageModelSession.ToolCallError
         let cause = call?.underlyingError ?? error
         if let chat = cause as? ChatError { return chat }
-        if cause is ModelStall { return .modelDeclined("The model stopped responding, so Rick gave up after several tries. Retry, or switch models.") }
-        let source = call.map { "while using \($0.tool.name)" } ?? "for this request"
+        RickLog.error("The model could not \(stage): \(cause.localizedDescription)")
+        let name = provider ?? String(localized: "The on-device model", bundle: .module, comment: "Subject of an error sentence when the model runs on this Mac")
+        if cause is ModelStall { return tookTooLong(name) }
+        let source = call.map { String(localized: "while using \($0.tool.name)", bundle: .module, comment: "Ends an error sentence, naming the tool in use") } ?? String(localized: "for this request", bundle: .module, comment: "Ends an error sentence")
         if !(cause is LanguageModelError) {
             switch ErrorClassifier.classify(cause) {
-            case .auth: return .modelDeclined("The model provider rejected Rick’s credentials. Check the key in Settings, then retry.")
-            case .rateLimited: return .modelDeclined("The model provider is limiting requests right now. Wait a moment, then retry.")
-            case .retryable: return .modelDeclined("The model could not be reached after several tries. Check the connection, then retry.")
+            case .auth: return .modelDeclined(provider.map { String(localized: "Your \($0) key was rejected. Check it in Settings > Models.", bundle: .module, comment: "Chat error banner; the argument is a provider name") } ?? String(localized: "Your model key was rejected. Check it in Settings > Models.", bundle: .module, comment: "Chat error banner"))
+            case .rateLimited: return rateLimited(name)
+            case .contextOverflow: return .modelDeclined(String(localized: "This conversation got too long. Start a new chat to continue.", bundle: .module, comment: "Chat error banner"))
+            case .retryable:
+                guard let url = cause as? URLError else { return .modelDeclined(String(localized: "\(name) is having trouble right now. Try again shortly.", bundle: .module, comment: "Chat error banner")) }
+                return url.code == .timedOut ? tookTooLong(name) : .modelDeclined(String(localized: "Rick can’t reach the internet. Check your connection; on-device answers still work.", bundle: .module, comment: "Chat error banner"))
             default: break
             }
         }
         switch cause as? LanguageModelError {
         case .guardrailViolation?:
-            return .modelDeclined("Apple’s on-device safety system blocked the content \(source). Rephrase the request, or try a different window or topic.")
+            return .modelDeclined(String(localized: "Apple’s on-device safety system blocked the content \(source). Rephrase the request, or try a different window or topic.", bundle: .module, comment: "Chat error banner; the argument is a short phrase such as \"for this request\""))
         case .refusal?:
-            return .modelDeclined("The local model declined to answer \(source). Rephrase the request or try a different topic.")
+            return .modelDeclined(String(localized: "The local model declined to answer \(source). Rephrase the request or try a different topic.", bundle: .module, comment: "Chat error banner; the argument is a short phrase such as \"for this request\""))
         case .rateLimited?:
-            return .modelDeclined("The local model is rate limited right now. Wait a moment, then retry.")
+            return rateLimited(name)
         case .timeout?:
-            return .modelDeclined("The local model took too long to respond. Retry, or shorten the request.")
+            return tookTooLong(name)
         case .unsupportedLanguageOrLocale?:
-            return .modelDeclined("The local model doesn’t support this language. Write in a supported language or change the language in System Settings → Apple Intelligence & Siri.")
+            return .modelDeclined(String(localized: "The local model doesn’t support this language. Write in a supported language or change the language in System Settings → Apple Intelligence & Siri.", bundle: .module, comment: "Chat error banner"))
         case .contextSizeExceeded?:
             return .contextTooLarge
         default:
             if let call { return .toolFailed(tool: call.tool.name, detail: cause.localizedDescription) }
-            return .systemFailure(stage: stage, detail: cause.localizedDescription)
+            return .modelDeclined(String(localized: "Something went wrong. Try again, or start a new chat.", bundle: .module, comment: "Chat error banner"))
         }
     }
+
+    private static func rateLimited(_ name: String) -> ChatError { .modelDeclined(String(localized: "\(name) is rate limiting Rick. Try again in a minute, or switch model in Settings.", bundle: .module, comment: "Chat error banner")) }
+    private static func tookTooLong(_ name: String) -> ChatError { .modelDeclined(String(localized: "\(name) took too long to answer. Try again.", bundle: .module, comment: "Chat error banner")) }
 }
 
 /// Rebuild typed roles and multimodal prompts when continuing or retrying history.
@@ -432,7 +443,7 @@ struct LocalTranscript {
             default: return nil
             }
         }
-        guard !parts.isEmpty else { throw ChatError.invalidRequest("Enter a message or attach a file.") }
+        guard !parts.isEmpty else { throw ChatError.invalidRequest(String(localized: "Enter a message or attach a file.", bundle: .module, comment: "Chat error banner")) }
         return Prompt(parts)
     }
 }

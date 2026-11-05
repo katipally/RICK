@@ -80,6 +80,9 @@ final class RoutinesPaneTests: XCTestCase {
         _ = try await tasks.update(task.id) { $0.status = .failed; $0.outcome = .interrupted; return [] }
         latest = try await store.routine(plain.id)!
         XCTAssertTrue(RoutinesModel.lastLine(latest).hasPrefix("Interrupted"))
+        _ = try await tasks.update(task.id) { $0.status = .failed; $0.outcome = .limitReached; return [] }
+        latest = try await store.routine(plain.id)!
+        XCTAssertTrue(RoutinesModel.lastLine(latest).hasPrefix("Stopped at its limit"))
         try await store.setEnabled(plain.id, false)
         latest = try await store.routine(plain.id)!
         XCTAssertEqual(RoutinesModel.nextLine(latest), "Off")

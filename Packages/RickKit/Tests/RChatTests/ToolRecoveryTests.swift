@@ -62,7 +62,7 @@ private let arguments = ProbeArguments(text: "x")
     let text = ChatError.explaining(error, stage: "generate a response").errorDescription ?? ""
     #expect(text.contains("probe tool failed") && text.contains("No window.") && !text.contains("local model"))
     let model = ChatError.explaining(LanguageModelError.rateLimited(.init(resetDate: nil, debugDescription: "x")), stage: "generate a response")
-    #expect(model.errorDescription?.contains("rate limited") == true)
+    #expect(model.errorDescription?.contains("rate limiting") == true)
 }
 
 private final class Counter: @unchecked Sendable {

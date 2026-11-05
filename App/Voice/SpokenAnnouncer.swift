@@ -64,9 +64,10 @@ final class SpokenAnnouncer {
 
     private static func line(for notice: BackgroundNotice) -> String? {
         switch notice.kind {
-        case .finished(let ok, let summary): SpokenText.reply("Your task \(notice.title) \(ok ? "finished" : "did not finish"). \(summary)")
-        case .question(let question, _): SpokenText.reply("Task \(notice.title) asks: \(question)")
-        case .progress(let text): SpokenText.reply("Task \(notice.title): \(text)")
+        case .finished(let ok, let summary):
+            SpokenText.reply(ok ? String(localized: "Your task \(notice.title) finished. \(summary)") : String(localized: "Your task \(notice.title) did not finish. \(summary)"))
+        case .question(let question, _): SpokenText.reply(String(localized: "Task \(notice.title) asks: \(question)"))
+        case .progress(let text): SpokenText.reply(String(localized: "Task \(notice.title): \(text)"))
         }
     }
 }

@@ -35,41 +35,77 @@ final class RoutinesModel {
 
     /// What the last run did, in the words of the mockup: a quiet check says nothing changed, and a run says how it ended.
     static func lastLine(_ routine: Routine) -> String {
-        guard let run = routine.lastRun else { return "Has not run yet" }
+        guard let run = routine.lastRun else { return String(localized: "Has not run yet") }
         let when = run.startedAt.formatted(date: .abbreviated, time: .shortened)
         switch run.kind {
-        case .quiet: return "Quiet check, no change" + (run.note == RoutineRun.nothingChanged || run.note.isEmpty ? "" : ": " + run.note) + " · \(when)"
-        case .skipped: return "\(run.note.isEmpty ? "Skipped" : run.note) · \(when)"
+        case .quiet:
+            return run.note == RoutineRun.nothingChanged || run.note.isEmpty
+                ? String(localized: "Quiet check, no change · \(when)")
+                : String(localized: "Quiet check, no change: \(run.note) · \(when)")
+        case .skipped:
+            let reason = run.note.isEmpty ? String(localized: "Skipped") : run.note
+            return String(localized: "\(reason) · \(when)", comment: "A routine's last run: what happened, then when")
         case .ran:
             let how: String = switch run.taskStatus {
-            case .queued, .running: "Running now"
-            case .waiting: "Waiting for something to happen"
-            case .needsInput, .needsApproval, .paused: "Needs a look"
-            case .completed: routine.check == nil ? "Ran" : "Quiet check, changed"
-            case .failed: run.taskOutcome == .interrupted ? "Interrupted" : "Failed"
-            case .cancelled: "Stopped"
-            case nil: "Ran"
+            case .queued, .running: String(localized: "Running now")
+            case .waiting: String(localized: "Waiting for something to happen")
+            case .needsInput, .needsApproval, .paused: String(localized: "Needs a look")
+            case .completed: routine.check == nil ? String(localized: "Ran") : String(localized: "Quiet check, changed")
+            case .failed: run.taskOutcome == .interrupted ? String(localized: "Interrupted") : run.taskOutcome == .limitReached ? String(localized: "Stopped at its limit") : String(localized: "Failed")
+            case .cancelled: String(localized: "Stopped")
+            case nil: String(localized: "Ran")
             }
-            return "\(how) · \(when)"
+            return String(localized: "\(how) · \(when)", comment: "A routine's last run: what happened, then when")
         }
     }
 
     static func nextLine(_ routine: Routine, system: TimeZone = .autoupdatingCurrent) -> String {
-        guard routine.enabled else { return "Off" }
-        guard let next = routine.nextAt else { return "Done" }
-        return "Next run " + next.formatted(Date.FormatStyle(date: .abbreviated, time: .shortened, timeZone: routine.timeZone(system: system)))
+        guard routine.enabled else { return String(localized: "Off") }
+        guard let next = routine.nextAt else { return String(localized: "Done") }
+        return String(localized: "Next run \(next.formatted(Date.FormatStyle(date: .abbreviated, time: .shortened, timeZone: routine.timeZone(system: system))))")
     }
 
     static func modeLine(_ routine: Routine) -> String {
-        routine.check.map { "Quiet check: runs only \($0.summary)" } ?? "Runs every time"
+        routine.check.map { String(localized: "Quiet check: runs only \($0.summary)") } ?? String(localized: "Runs every time")
     }
 }
 
 /// What the Add form holds. Kept apart from the view so the draft it makes can be checked without one.
 struct RoutineForm: Equatable {
-    enum Kind: String, CaseIterable, Identifiable { case every = "Every", daily = "Daily", once = "Once"; var id: String { rawValue } }
-    enum Watch: String, CaseIterable, Identifiable { case file = "A file changes", calendar = "My calendar changes", tasks = "A task of Rick's finishes"; var id: String { rawValue } }
-    enum Unit: String, CaseIterable, Identifiable { case minutes, hours, days; var id: String { rawValue }; var seconds: Int { self == .minutes ? 60 : self == .hours ? 3600 : 86400 } }
+    enum Kind: String, CaseIterable, Identifiable {
+        case every = "Every", daily = "Daily", once = "Once"
+        var id: String { rawValue }
+        var title: String {
+            switch self {
+            case .every: String(localized: "Every", comment: "Routine schedule: repeats at an interval")
+            case .daily: String(localized: "Daily", comment: "Routine schedule: at a time of day")
+            case .once: String(localized: "Once", comment: "Routine schedule: one time")
+            }
+        }
+    }
+    enum Watch: String, CaseIterable, Identifiable {
+        case file = "A file changes", calendar = "My calendar changes", tasks = "A task of Rick's finishes"
+        var id: String { rawValue }
+        var title: String {
+            switch self {
+            case .file: String(localized: "A file changes")
+            case .calendar: String(localized: "My calendar changes")
+            case .tasks: String(localized: "A task of Rick's finishes")
+            }
+        }
+    }
+    enum Unit: String, CaseIterable, Identifiable {
+        case minutes, hours, days
+        var id: String { rawValue }
+        var seconds: Int { self == .minutes ? 60 : self == .hours ? 3600 : 86400 }
+        var title: String {
+            switch self {
+            case .minutes: String(localized: "minutes", comment: "Unit of a routine interval")
+            case .hours: String(localized: "hours", comment: "Unit of a routine interval")
+            case .days: String(localized: "days", comment: "Unit of a routine interval")
+            }
+        }
+    }
     var name = ""
     var prompt = ""
     var kind = Kind.daily
@@ -166,12 +202,12 @@ struct RoutinesSettingsView: View {
         VStack(alignment: .leading, spacing: RickSpacing.sm) {
             TextField("Name", text: $form.name).rickField()
             TextField("What should Rick do?", text: $form.prompt, axis: .vertical).lineLimit(2...6).rickField()
-            RickSegmented(options: RoutineForm.Kind.allCases, selection: $form.kind, title: \.rawValue)
+            RickSegmented(label: "Schedule", options: RoutineForm.Kind.allCases, selection: $form.kind, title: \.title)
             switch form.kind {
             case .every:
                 HStack(spacing: RickSpacing.md) {
-                    RickStepper(value: $form.amount, range: 1...999)
-                    SettingsMenu(selection: $form.unit, options: RoutineForm.Unit.allCases, title: \.rawValue)
+                    RickStepper(label: "Repeat every", value: $form.amount, range: 1...999)
+                    SettingsMenu(selection: $form.unit, options: RoutineForm.Unit.allCases, title: \.title)
                 }
             case .daily:
                 DatePicker("At", selection: $form.time, displayedComponents: .hourAndMinute)
@@ -187,7 +223,7 @@ struct RoutinesSettingsView: View {
                         }.buttonStyle(.plain).accessibilityAddTraits(chosen ? .isSelected : [])
                     }
                 }
-                Text(form.days.isEmpty ? "Every day" : "Only the days chosen").font(.rickFootnote).foregroundStyle(Color.rickTextTertiary)
+                (form.days.isEmpty ? Text("Every day") : Text("Only the days chosen")).font(.rickFootnote).foregroundStyle(Color.rickTextTertiary)
             case .once:
                 DatePicker("At", selection: $form.moment, in: Date.now..., displayedComponents: [.date, .hourAndMinute])
             }
@@ -195,7 +231,7 @@ struct RoutinesSettingsView: View {
             Toggle("If Rick was off at that time, run once when it is back", isOn: $form.runWhenMissed)
             Toggle("Quiet check: only run when something changes", isOn: $form.watching)
             if form.watching {
-                SettingsRow("Run when") { SettingsMenu(selection: $form.watch, options: RoutineForm.Watch.allCases, title: \.rawValue) }
+                SettingsRow("Run when") { SettingsMenu(selection: $form.watch, options: RoutineForm.Watch.allCases, title: \.title) }
                 switch form.watch {
                 case .file:
                     HStack {
@@ -207,7 +243,7 @@ struct RoutinesSettingsView: View {
                         }
                     }
                 case .calendar:
-                    SettingsRow("Look ahead") { RickStepper(value: $form.lookAheadHours, range: 1...RoutineCheck.maxLookAhead, format: { "\($0) hours" }) }
+                    SettingsRow("Look ahead") { RickStepper(label: "Look ahead", value: $form.lookAheadHours, range: 1...RoutineCheck.maxLookAhead, format: { String(localized: "\($0) hours", comment: "Look-ahead window of a calendar check") }) }
                     Text("Uses the Calendar access Rick already has. Without it the check stays quiet.").font(.rickFootnote).foregroundStyle(Color.rickTextTertiary)
                 case .tasks:
                     Text("Routine runs do not count, so a routine cannot start itself.").font(.rickFootnote).foregroundStyle(Color.rickTextTertiary)

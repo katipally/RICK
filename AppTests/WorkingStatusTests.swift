@@ -25,7 +25,8 @@ final class WorkingStatusTests: XCTestCase {
             "screen_context": "Reviewing your screen", "desktop_worker": "Delegating",
             "read_skill": "Reading a skill", "find_mcp_tools": "Calling a tool", "call_mcp_tool": "Calling a tool",
             "mcp_github_search": "Calling a tool", "calendar": "Checking your calendar", "mail": "Working with mail",
-            "window_dom": "Using the browser", "something_new": "Working"
+            "window_dom": "Using the browser", "update_plan": "Planning", "board_draw": "Marking your screen", "board_clear": "Clearing your screen", "something_new": "Working",
+            "remember": "Remembering", "recall": "Recalling", "forget": "Forgetting", "find_tools": "Looking for a tool", "use_tool": "Working"
         ]
         for (name, title) in titles { XCTAssertEqual(WorkingStatus.tool(name, argument: "").title, title, name) }
     }
@@ -55,6 +56,12 @@ final class WorkingStatusTests: XCTestCase {
         XCTAssertEqual(WorkingStatus.tool("act", argument: "Type into textfield “a · secret").title, "Typing")
         XCTAssertEqual(WorkingStatus.tool("act", argument: "Type into textfield “a · b” · Notes").title, "Typing in Notes")
         XCTAssertEqual(WorkingStatus.tool("act", argument: "Press button · x · y").title, "Pressing a control")
+    }
+
+    func testMemoryAndToolSearchLabelsNeverShowTheirArgument() {
+        XCTAssertEqual(WorkingStatus.tool("remember", argument: "my passport number is 123").title, "Remembering")
+        XCTAssertEqual(WorkingStatus.tool("recall", argument: "passport").title, "Recalling")
+        XCTAssertEqual(WorkingStatus.tool("use_tool", argument: "github_search").title, "Working")
     }
 
     func testPrivateArgumentsAreNeverShown() {

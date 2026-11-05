@@ -1,0 +1,117 @@
+{
+  "sourceLanguage" : "en",
+  "strings" : {
+    "\"If unavailable, use This Mac\" is off, so Rick did not switch." : {
+      "comment" : "Refers to a Settings toggle by its label"
+    },
+    "%@ could not answer: %@ Answering with %@ instead." : {
+      "comment" : "Notice shown above a reply after a fallback; the arguments are a model name, a reason sentence, and the model that answered instead"
+    },
+    "%@ made no picture. %@" : {
+      "comment" : "Chat error banner"
+    },
+    "%@ needs OpenAI's Responses API, which Rick does not support yet. Pick another model." : {
+      "comment" : "Chat error banner"
+    },
+    "%@’s model" : {
+      "comment" : "Names a model in a sentence about where a reply ran"
+    },
+    "Apple declined the request. Private Cloud Compute needs an entitlement that Apple grants on request." : {
+      "comment" : "Why a model could not answer, ends the sentence: X could not answer: <reason> Answering with Y instead."
+    },
+    "Apple reports Private Cloud Compute as available. It needs an entitlement that Apple grants on request, so a build without it is refused when a reply is sent. Rick then answers on this Mac and says so." : {
+      "comment" : "Settings note about Apple Private Cloud Compute"
+    },
+    "Claude declined this request. Rephrase it, or switch models." : {
+      "comment" : "Chat error banner"
+    },
+    "Gemini declined this picture (%@). Rephrase the description, or switch models." : {
+      "comment" : "Chat error banner"
+    },
+    "Gemini declined this request (%@). Rephrase it, or switch models." : {
+      "comment" : "Chat error banner"
+    },
+    "Gemini made no picture (%@). %@" : {
+      "comment" : "Chat error banner"
+    },
+    "Gemini stopped this reply (%@). Rephrase the request, or switch models." : {
+      "comment" : "Chat error banner"
+    },
+    "Image Playground made no picture. Try a different description." : {
+      "comment" : "Chat error banner"
+    },
+    "Image Playground offers no styles on this Mac right now." : {
+      "comment" : "Chat error banner"
+    },
+    "it cannot read images here" : {
+      "comment" : "Why a model was skipped, in the parentheses of a notice such as: Not using X (offline)"
+    },
+    "it could not be reached." : {
+      "comment" : "Why a model could not answer, ends the sentence: X could not answer: <reason> Answering with Y instead."
+    },
+    "it failed earlier" : {
+      "comment" : "Why a model was skipped, in the parentheses of a notice such as: Not using X (offline)"
+    },
+    "it is limiting requests." : {
+      "comment" : "Why a model could not answer, ends the sentence: X could not answer: <reason> Answering with Y instead."
+    },
+    "it returned an error." : {
+      "comment" : "Why a model could not answer, ends the sentence: X could not answer: <reason> Answering with Y instead."
+    },
+    "it was rejecting or limiting requests" : {
+      "comment" : "Why a model was skipped, in the parentheses of a notice such as: Not using X (offline)"
+    },
+    "its key was rejected." : {
+      "comment" : "Why a model could not answer, ends the sentence: X could not answer: <reason> Answering with Y instead."
+    },
+    "no API key" : {
+      "comment" : "Why a model was skipped, in the parentheses of a notice such as: Not using X (offline)"
+    },
+    "no model chosen" : {
+      "comment" : "Why a model was skipped, in the parentheses of a notice such as: Not using X (offline)"
+    },
+    "no server address" : {
+      "comment" : "Why a model was skipped, in the parentheses of a notice such as: Not using X (offline)"
+    },
+    "not available on this Mac" : {
+      "comment" : "Why a model was skipped, in the parentheses of a notice such as: Not using X (offline)"
+    },
+    "Not using %@. %@" : {
+      "comment" : "Chat error banner; the first argument lists skipped models, the second is the reason"
+    },
+    "Not using %@. Answering with %@ instead." : {
+      "comment" : "Notice shown above a reply; the first argument lists skipped models, the second names the model that answered"
+    },
+    "Nothing available can read the attached picture, because the model on this Mac cannot see images." : {
+      "comment" : "Chat error banner"
+    },
+    "offline" : {
+      "comment" : "Why a model was skipped, in the parentheses of a notice such as: Not using X (offline)"
+    },
+    "Private Cloud Compute is not ready yet. Check Apple Intelligence in System Settings." : {
+      "comment" : "Settings note about Apple Private Cloud Compute"
+    },
+    "Private Cloud Compute is unavailable because this build of Rick does not have Apple's Private Cloud Compute entitlement, which Apple grants on request. Rick answers on this Mac." : {
+      "comment" : "Settings note about Apple Private Cloud Compute"
+    },
+    "Private Cloud Compute is unavailable." : {
+      "comment" : "Settings note about Apple Private Cloud Compute"
+    },
+    "The chosen model could not start. %@" : {
+      "comment" : "Error shown when a sub-agent has nowhere allowed to run; the argument is a sentence"
+    },
+    "the on-device model" : {
+      "comment" : "Names a model in a sentence about where a reply ran"
+    },
+    "The provider's content filter stopped this reply. Rephrase the request, or switch models." : {
+      "comment" : "Chat error banner"
+    },
+    "This Mac does not support Apple Intelligence, so Private Cloud Compute is off." : {
+      "comment" : "Settings note about Apple Private Cloud Compute"
+    },
+    "waiting for your OK" : {
+      "comment" : "Why a model was skipped, in the parentheses of a notice such as: Not using X (offline)"
+    }
+  },
+  "version" : "1.0"
+}

@@ -8,11 +8,11 @@ enum SettingsTab: String, CaseIterable, Identifiable {
 
     var label: String {
         switch self {
-        case .general: "General"
-        case .models: "Models"
-        case .voice: "Voice"
-        case .privacy: "Privacy"
-        case .extensions: "Extensions"
+        case .general: String(localized: "General", comment: "Settings tab")
+        case .models: String(localized: "Models", comment: "Settings tab")
+        case .voice: String(localized: "Voice", comment: "Settings tab")
+        case .privacy: String(localized: "Privacy", comment: "Settings tab")
+        case .extensions: String(localized: "Extensions", comment: "Settings tab")
         }
     }
 

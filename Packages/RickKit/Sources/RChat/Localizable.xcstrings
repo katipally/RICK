@@ -1,0 +1,171 @@
+{
+  "sourceLanguage" : "en",
+  "strings" : {
+    "%@ is having trouble right now. Try again shortly." : {
+      "comment" : "Chat error banner"
+    },
+    "%@ is rate limiting Rick. Try again in a minute, or switch model in Settings." : {
+      "comment" : "Chat error banner"
+    },
+    "%@ took too long to answer. Try again." : {
+      "comment" : "Chat error banner"
+    },
+    "Apple Intelligence isn’t supported on this Mac" : {
+      "comment" : "Apple Intelligence status title in Settings"
+    },
+    "Apple may still be downloading or preparing the model. Check Apple Intelligence in System Settings, then try again." : {
+      "comment" : "Apple Intelligence status detail in Settings"
+    },
+    "Apple’s local model is unavailable" : {
+      "comment" : "Apple Intelligence status title in Settings"
+    },
+    "Apple’s local model isn’t ready" : {
+      "comment" : "Apple Intelligence status title in Settings"
+    },
+    "Apple’s on-device safety system blocked the content %@. Rephrase the request, or try a different window or topic." : {
+      "comment" : "Chat error banner; the argument is a short phrase such as \"for this request\""
+    },
+    "Check Apple Intelligence in System Settings and try again." : {
+      "comment" : "Apple Intelligence status detail in Settings"
+    },
+    "Enable Apple Intelligence in System Settings → Apple Intelligence & Siri, then check again." : {
+      "comment" : "Apple Intelligence status detail in Settings"
+    },
+    "Enter a message or attach a file." : {
+      "comment" : "Chat error banner"
+    },
+    "Ready on this Mac" : {
+      "comment" : "Apple Intelligence status title in Settings"
+    },
+    "Rick can’t reach the internet. Check your connection; on-device answers still work." : {
+      "comment" : "Chat error banner"
+    },
+    "Rick couldn’t decode an attached image. Remove it and attach it again." : {
+      "comment" : "Chat error banner"
+    },
+    "Rick requires an Apple Intelligence compatible Mac. macOS 27 alone does not make a Mac eligible." : {
+      "comment" : "Apple Intelligence status detail in Settings"
+    },
+    "Rick uses Apple’s on-device model. No API key or cloud provider is needed." : {
+      "comment" : "Apple Intelligence status detail in Settings"
+    },
+    "Something went wrong. Try again, or start a new chat." : {
+      "comment" : "Chat error banner"
+    },
+    "Still calling a tool." : {
+      "comment" : "Spoken aloud while a long task is still running"
+    },
+    "Still checking the result." : {
+      "comment" : "Spoken aloud while a long task is still running"
+    },
+    "Still checking your apps." : {
+      "comment" : "Spoken aloud while a long task is still running"
+    },
+    "Still checking your calendar." : {
+      "comment" : "Spoken aloud while a long task is still running"
+    },
+    "Still checking your reminders." : {
+      "comment" : "Spoken aloud while a long task is still running"
+    },
+    "Still clearing your screen." : {
+      "comment" : "Spoken aloud while a long task is still running"
+    },
+    "Still delegating." : {
+      "comment" : "Spoken aloud while a long task is still running"
+    },
+    "Still looking at your screen." : {
+      "comment" : "Spoken aloud while a long task is still running"
+    },
+    "Still looking up contacts." : {
+      "comment" : "Spoken aloud while a long task is still running"
+    },
+    "Still marking your screen." : {
+      "comment" : "Spoken aloud while a long task is still running"
+    },
+    "Still reading a skill." : {
+      "comment" : "Spoken aloud while a long task is still running"
+    },
+    "Still running a command." : {
+      "comment" : "Spoken aloud while a long task is still running"
+    },
+    "Still running a shortcut." : {
+      "comment" : "Spoken aloud while a long task is still running"
+    },
+    "Still searching the web." : {
+      "comment" : "Spoken aloud while a long task is still running"
+    },
+    "Still using the browser." : {
+      "comment" : "Spoken aloud while a long task is still running"
+    },
+    "Still using the clipboard." : {
+      "comment" : "Spoken aloud while a long task is still running"
+    },
+    "Still using your Mac." : {
+      "comment" : "Spoken aloud while a long task is still running"
+    },
+    "Still working on it." : {
+      "comment" : "Spoken aloud while a long task is still running"
+    },
+    "Still working with files." : {
+      "comment" : "Spoken aloud while a long task is still running"
+    },
+    "Still working with your mail." : {
+      "comment" : "Spoken aloud while a long task is still running"
+    },
+    "Still working with your messages." : {
+      "comment" : "Spoken aloud while a long task is still running"
+    },
+    "Stopped" : {
+      "comment" : "Result of a tool step the person stopped"
+    },
+    "The %@ tool failed. %@" : {
+      "comment" : "Chat error banner"
+    },
+    "The local model couldn’t report its context size. Check Apple Intelligence in System Settings and try again." : {
+      "comment" : "Chat error banner"
+    },
+    "The local model declined to answer %@. Rephrase the request or try a different topic." : {
+      "comment" : "Chat error banner; the argument is a short phrase such as \"for this request\""
+    },
+    "The local model doesn’t support this language. Write in a supported language or change the language in System Settings → Apple Intelligence & Siri." : {
+      "comment" : "Chat error banner"
+    },
+    "The on-device model" : {
+      "comment" : "Subject of an error sentence when the model runs on this Mac"
+    },
+    "The selected model does not support image input. You can still chat and attach text files." : {
+      "comment" : "Chat error banner"
+    },
+    "This conversation got too long. Start a new chat to continue." : {
+      "comment" : "Chat error banner"
+    },
+    "This message, its attachments, or your custom instructions exceed the local model’s context window. Shorten them and try again." : {
+      "comment" : "Chat error banner"
+    },
+    "This task used up the model’s context after some steps had already run, so Rick stopped instead of repeating them. Try a shorter task, start a new chat, or switch to a model with a larger context." : {
+      "comment" : "Chat error banner"
+    },
+    "Turn on Apple Intelligence" : {
+      "comment" : "Apple Intelligence status title in Settings"
+    },
+    "Your %@ key was rejected. Check it in Settings > Models." : {
+      "comment" : "Chat error banner; the argument is a provider name"
+    },
+    "Your model key was rejected. Check it in Settings > Models." : {
+      "comment" : "Chat error banner"
+    },
+    "for this request" : {
+      "comment" : "Ends an error sentence"
+    },
+    "the model did not answer" : {
+      "comment" : "Why a retry is happening, in the line 'Retrying in 5 s, attempt 1: <reason>.'"
+    },
+    "the model is rate limited" : {
+      "comment" : "Why a retry is happening, in the line 'Retrying in 5 s, attempt 1: <reason>.'"
+    },
+    "while using %@" : {
+      "comment" : "Ends an error sentence, naming the tool in use"
+    }
+  },
+  "version" : "1.0"
+}
