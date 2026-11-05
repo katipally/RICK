@@ -1,5 +1,6 @@
 import Foundation
 import RChat
+import os
 
 /// The turn's clock as it was when the session was built, since the session runs the executor outside the turn's task-local scope.
 final class TurnClockRef: Hashable, Sendable {
@@ -11,21 +12,68 @@ final class TurnClockRef: Hashable, Sendable {
 
 /// One provider's connection: the session that carries requests and the only place its key is read.
 final class CloudTransport: Hashable, Sendable {
+    /// How long a request may stay silent before its first line. Once lines flow, only the turn's stall limit applies.
+    static let firstLineTimeout = Duration.seconds(25)
+    /// For a wire that sends nothing before its first chunk, at its quickest setting: a long prefill can outlast `firstLineTimeout` without the request being stuck.
+    static let silentFirstLineTimeout = Duration.seconds(60)
+    static let retryDelay = Duration.milliseconds(400)
+    /// A provider asking for longer than this is left to the turn's own retry and fallback.
+    static let longestRetryWait = Duration.seconds(5)
+
     let session: URLSession
+    /// Nil for a server that may need longer to load a model before it answers.
+    let firstLineTimeout: Duration?
     /// Checks consent and reads the Keychain at the moment of the request, so a withdrawn consent or a replaced key applies at once.
     let apiKey: @Sendable () throws -> String
 
-    init(session: URLSession = .shared, apiKey: @escaping @Sendable () throws -> String) { self.session = session; self.apiKey = apiKey }
+    init(session: URLSession = .shared, firstLineTimeout: Duration? = CloudTransport.firstLineTimeout, apiKey: @escaping @Sendable () throws -> String) { self.session = session; self.firstLineTimeout = firstLineTimeout; self.apiKey = apiKey }
     static func == (a: CloudTransport, b: CloudTransport) -> Bool { a === b }
     func hash(into hasher: inout Hasher) { hasher.combine(ObjectIdentifier(self)) }
 
     /// Posts `request` and calls `handle` with the JSON of every `data:` line of the reply, a keep-alive ping included, so the caller
     /// each line is progress for `clock`, which the turn's stall watchdog reads. Memory is one line at a time, so a reply of any length streams.
+    /// A request that fails before `handle` has seen anything but an error event (no connection, no first line in time, 429 or a 5xx) is sent once more, so nothing is shown twice.
     func stream(_ request: URLRequest, key: String, clock: TurnClockRef = TurnClockRef(nil), handle: ([String: Any]) async throws -> Void) async throws {
         // The default 60 seconds would fail a slow model load or a long prefill before the turn's own stall watchdog gives up.
         var request = request
         request.timeoutInterval = TimeInterval(ModelRouter.cloudModelStall.components.seconds)
-        let (bytes, response) = try await session.bytes(for: request)
+        var delivered = false
+        do { try await once(request, key: key, clock: clock) { event in if event["error"] == nil && event["type"] as? String != "error" { delivered = true }; try await handle(event) } }
+        catch where !delivered && !Task.isCancelled {
+            guard let wait = Self.retryWait(after: error) else { throw error }
+            try await Task.sleep(for: wait)
+            try await once(request, key: key, clock: clock, handle: handle)
+        }
+    }
+
+    private static func retryWait(after error: Error) -> Duration? {
+        switch error {
+        case let http as HTTPFailure where http.status == 429 || (500...599).contains(http.status):
+            let wait = http.retryAfter ?? retryDelay
+            return wait <= longestRetryWait ? wait : nil
+        case let url as URLError where [.timedOut, .networkConnectionLost, .cannotConnectToHost, .dnsLookupFailed].contains(url.code): return retryDelay
+        default: return nil
+        }
+    }
+
+    /// Cancels the request's URLSession task when the first line is late, which `URLSession` cannot do by itself without also cutting off later gaps.
+    private final class LateStart: NSObject, URLSessionTaskDelegate, Sendable {
+        private let state = OSAllocatedUnfairLock<(task: URLSessionTask?, late: Bool)>(initialState: (nil, false))
+        var late: Bool { state.withLock { $0.late } }
+        func urlSession(_ session: URLSession, didCreateTask task: URLSessionTask) { state.withLock { $0.task = task } }
+        func expire() { state.withLock { $0.late = true; return $0.task }?.cancel() }
+    }
+
+    private func once(_ request: URLRequest, key: String, clock: TurnClockRef, handle: ([String: Any]) async throws -> Void) async throws {
+        let start = LateStart()
+        let timer = firstLineTimeout.map { limit in Task { if (try? await Task.sleep(for: limit)) != nil { start.expire() } } }
+        defer { timer?.cancel() }
+        do { try await read(request, key: key, clock: clock, delegate: start, firstLine: { timer?.cancel() }, handle: handle) }
+        catch where start.late { throw URLError(.timedOut) }
+    }
+
+    private func read(_ request: URLRequest, key: String, clock: TurnClockRef, delegate: LateStart, firstLine: () -> Void, handle: ([String: Any]) async throws -> Void) async throws {
+        let (bytes, response) = try await session.bytes(for: request, delegate: delegate)
         guard let http = response as? HTTPURLResponse else { throw HTTPFailure(status: 502, message: "The provider sent no HTTP answer.") }
         guard (200..<300).contains(http.statusCode) else {
             var body = Data()
@@ -34,6 +82,7 @@ final class CloudTransport: Hashable, Sendable {
             throw HTTPFailure(status: http.statusCode, retryAfter: retry, message: Self.scrub(Self.message(in: body) ?? "", key: key))
         }
         for try await line in bytes.lines {
+            firstLine()
             clock.clock?.touch()
             guard line.hasPrefix("data:"), let payload = try? JSONSerialization.jsonObject(with: Data(line.dropFirst(5).utf8)) as? [String: Any] else { continue }
             try await handle(payload)

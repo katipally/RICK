@@ -130,6 +130,7 @@ private let picture = ModelRouter.Need(tokens: 200, images: true)
 }
 
 @Test func miniMaxTakesOnlyOnOff() async throws {
+    #expect(try await anthropicBody("MiniMax-M3", dialect: .minimax, .default)["thinking"] == nil)
     #expect(type(try await anthropicBody("MiniMax-M3", dialect: .minimax, .off)) == "disabled")
     let high = try await anthropicBody("MiniMax-M3", dialect: .minimax, .high)
     #expect(type(high) == "adaptive" && high["output_config"] == nil)
@@ -171,7 +172,7 @@ private let picture = ModelRouter.Need(tokens: 200, images: true)
     #expect(levels("anthropic", "claude-opus-5-5") == [.default, .low, .medium, .high])
     #expect(levels("anthropic", "claude-sonnet-5-5") == Effort.allCases)
     #expect(levels("anthropic", "claude-haiku-4-5").isEmpty)
-    #expect(levels("minimax", "MiniMax-M3") == [.default, .off] && levels("minimax", "MiniMax-M2.5").isEmpty)
+    #expect(levels("minimax", "MiniMax-M3") == [.default, .high] && levels("minimax", "MiniMax-M3.1-Flash").isEmpty && levels("minimax", "MiniMax-M2.5").isEmpty)
     #expect(levels("openai", "gpt-5.2") == Effort.allCases && levels("openai", "gpt-4o").isEmpty)
     #expect(levels("google", "gemini-2.5-pro") == [.default, .low, .medium, .high] && levels("google", "gemini-2.5-flash") == Effort.allCases)
     #expect(levels("google", "gemini-2.0-flash").isEmpty)
@@ -182,9 +183,74 @@ private let picture = ModelRouter.Need(tokens: 200, images: true)
 @Test func theRouterSendsOnlyALevelTheChosenModelHas() {
     var r = router(.cloud(.anthropic), models: ["anthropic": "claude-haiku-4-5"])
     r.efforts = ["anthropic": "high", "google": "bogus"]
-    #expect(r.effort(.anthropic) == .default && r.effort(.google) == .default)
+    #expect(r.effort(.anthropic) == .default && r.effort(.google) == .low, "an unknown or missing level means the quickest the model takes")
     r.models["anthropic"] = "claude-opus-5-5"
     #expect(r.effort(.anthropic) == .high)
+}
+
+@Test func defaultMeansTheQuickestLevelEachModelTakesOnEveryProvider() {
+    func sent(_ provider: CloudProvider, _ id: String, stored: String? = nil) -> Effort {
+        var r = router(.cloud(provider), models: [provider.rawValue: id])
+        r.efforts = stored.map { [provider.rawValue: $0] } ?? [:]
+        return r.effort(provider)
+    }
+    #expect(sent(.anthropic, "claude-haiku-5-5") == .off && sent(.anthropic, "claude-sonnet-5-5") == .off, "Sonnet 5.5 maps off to between_tools")
+    #expect(sent(.anthropic, "claude-opus-5-5") == .low && sent(.anthropic, "claude-fable-5-1") == .low, "models that always think get the lowest effort")
+    #expect(sent(.anthropic, "claude-haiku-4-5") == .default)
+    #expect(sent(.minimax, "MiniMax-M3") == .default && sent(.minimax, "MiniMax-M2.7") == .default, "M3 is off when thinking is omitted")
+    #expect(sent(.openai, "gpt-5.6-sol") == .off && sent(.openai, "o4-mini") == .low && sent(.openai, "gpt-6-sol") == .default)
+    #expect(sent(.google, "gemini-3.6-flash") == .off && sent(.google, "gemini-2.5-flash") == .off)
+    #expect(sent(.google, "gemini-4-argon") == .low && sent(.google, "gemini-2.5-pro") == .low)
+    #expect(sent(.openrouter, "any/model") == .off && sent(.custom, "llama3") == .off)
+    #expect(sent(.anthropic, "claude-opus-5-5", stored: "high") == .high && sent(.google, "gemini-4-argon", stored: "medium") == .medium, "a higher level stays selectable")
+    #expect(sent(.minimax, "MiniMax-M3", stored: "high") == .high && sent(.openai, "gpt-5.6-sol", stored: "default") == .off)
+    #expect(sent(.minimax, "MiniMax-M3", stored: "off") == .default, "a level the model no longer lists falls back")
+}
+
+@Test func theQuickestLevelReachesEachWireInItsOwnShape() async throws {
+    #expect(type(try await anthropicBody("claude-haiku-5-5", .off)) == "disabled")
+    let always = try await anthropicBody("claude-fable-5-1", .low)
+    #expect(type(always) == "adaptive" && (always["output_config"] as? [String: Any])?["effort"] as? String == "low")
+    #expect(try await chatBody("gpt-5.6-sol", .off)["reasoning_effort"] as? String == "none")
+    #expect(try await chatBody("o4-mini", .low)["reasoning_effort"] as? String == "low")
+    #expect(thinkingConfig(try await geminiBody("gemini-4-argon", .low))?["thinkingLevel"] as? String == "low")
+    #expect(thinkingConfig(try await geminiBody("gemini-2.5-pro", .low))?["thinkingBudget"] as? Int == 1_024)
+}
+
+@Test func aQuickestLevelTheServerRefusesIsDroppedAndRememberedLikeAnyOther() async throws {
+    let key = freshKey(), seen = Seen()
+    let refusal = String(data: try JSONSerialization.data(withJSONObject: ["error": ["message": "Reasoning is mandatory for this endpoint and cannot be disabled", "type": "invalid_request_error"]]), encoding: .utf8)!
+    let session = StubCloud.session(key: key) { request, body in
+        seen.add(request, body)
+        return ((try? JSONSerialization.jsonObject(with: body) as? [String: Any])?["reasoning"]) != nil ? StubCloud.Reply(status: 400, chunks: [refusal]) : StubCloud.Reply(chunks: openAIText("ok"))
+    }
+    let model = OpenAIChatModel(transport: CloudTransport(session: session) { key }, modelID: "vendor/thinker", baseURL: URL(string: "https://llm.example.test/v1")!, quirks: OpenAIQuirks(effortObject: true), learned: LearnedQuirks(), effort: .off)
+    _ = try await runCloud(cloudLoop(model, tools: []))
+    #expect(seen.requests.map { $0.body["reasoning"] != nil } == [true, false])
+}
+
+@Test func quickestPicksOffThenLowThenNothing() {
+    #expect(Effort.quickest(of: [.default, .off, .low]) == .off)
+    #expect(Effort.quickest(of: [.default, .low]) == .low)
+    #expect(Effort.quickest(of: [.default, .high]) == .default)
+    #expect(Effort.quickest(of: []) == .default)
+}
+
+@Test func geminiThatRefusesThinkingIsAskedAgainWithoutItAndRemembersTheRefusal() async throws {
+    let key = freshKey("AIzaTest"), seen = Seen(), learned = LearnedQuirks()
+    let refusal = String(data: try JSONSerialization.data(withJSONObject: ["error": ["code": 400, "message": "Unable to submit request because thinkingConfig is not supported by this model."]]), encoding: .utf8)!
+    let session = StubCloud.session(key: key) { request, body in
+        seen.add(request, body)
+        let config = ((try? JSONSerialization.jsonObject(with: body) as? [String: Any])?["generationConfig"] as? [String: Any])?["thinkingConfig"]
+        return config != nil ? StubCloud.Reply(status: 400, chunks: [refusal]) : StubCloud.Reply(chunks: geminiText("ok"))
+    }
+    let model = GoogleModel(transport: CloudTransport(session: session) { key }, modelID: "gemini-4-argon", effort: .low, learned: learned)
+    let emitted = CloudEmitted()
+    _ = try await runCloud(cloudLoop(model, tools: [], emitted))
+    #expect(seen.requests.map { thinkingConfig($0.body) != nil } == [true, false] && emitted.texts.last == "ok")
+    #expect(learned.quirks(CloudProvider.google.defaultBaseURL!, "gemini-4-argon", default: OpenAIQuirks()).refusedEfforts == [.low])
+    _ = try await runCloud(cloudLoop(model, tools: []))
+    #expect(seen.count == 3 && thinkingConfig(seen.requests[2].body) == nil, "later rounds do not pay for the same 400")
 }
 
 private func toolModel(_ session: URLSession, _ key: String, _ id: String) -> OpenAIChatModel {

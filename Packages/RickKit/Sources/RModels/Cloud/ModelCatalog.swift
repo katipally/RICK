@@ -69,8 +69,9 @@ enum ModelCatalog {
         Row(.anthropic, containing("sonnet-5-5"), Traits(efforts: all, cannotDisableThinking: true)),
         Row(.anthropic, Traits(efforts: all)),
 
-        // Only M3 reads images and takes the `adaptive` or `disabled` thinking switch; M3.1-Flash and the M2 ones always think.
-        Row(.minimax, starting("minimax-m3"), Traits(efforts: [.default, .off])),
+        // M3 and M3.1-Flash read images; the M2 ones do not. Only M3 takes the `adaptive` or `disabled` thinking switch, and it thinks only when `adaptive` is sent: M3.1-Flash always thinks and answers `disabled` with 400, and the M2 ones always think.
+        Row(.minimax, starting("minimax-m3.1"), Traits(efforts: [])),
+        Row(.minimax, starting("minimax-m3"), Traits(efforts: [.default, .high])),
         Row(.minimax, Traits(efforts: [], images: false)),
 
         // Chat Completions takes tools on GPT-6 only with reasoning_effort none, which the request always sends. GPT-6.1 and Astra are Responses API only with tools.

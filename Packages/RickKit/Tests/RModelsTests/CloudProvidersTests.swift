@@ -183,11 +183,12 @@ private func stubKey() -> String { "stub-" + UUID().uuidString }
 
 // MARK: MiniMax
 
-private func minimaxBody(_ model: String) async throws -> (request: URLRequest, body: [String: Any]) {
+private func minimaxBody(_ model: String, effort: String? = nil) async throws -> (request: URLRequest, body: [String: Any]) {
     let key = stubKey(), seen = Seen()
     let session = StubCloud.session(key: key) { request, body in seen.add(request, body); return StubCloud.Reply(chunks: claudeText("Hi")) }
-    let (router, keychain) = try makeRouter(.minimax, session: session, key: key, model: model)
+    var (router, keychain) = try makeRouter(.minimax, session: session, key: key, model: model)
     defer { try? keychain.delete("minimax") }
+    router.efforts = effort.map { ["minimax": $0] } ?? [:]
     try await send(through: router, .minimax)
     return try #require(seen.requests.first)
 }
@@ -200,14 +201,15 @@ private func minimaxBody(_ model: String) async throws -> (request: URLRequest, 
     #expect(sent.body["model"] as? String == "MiniMax-M3" && sent.body["stream"] as? Bool == true)
 }
 
-@Test func miniMaxThinksAdaptivelyOnM3AndIsLeftAloneOnTheModelsThatAlwaysThink() async throws {
-    let m3 = try await minimaxBody("MiniMax-M3").body["thinking"] as? [String: Any]
+@Test func miniMaxM3StaysOffUnlessAskedToThinkAndTheModelsThatAlwaysThinkAreLeftAlone() async throws {
+    #expect(try await minimaxBody("MiniMax-M3").body["thinking"] == nil, "M3 is off when thinking is omitted")
+    let m3 = try await minimaxBody("MiniMax-M3", effort: "high").body["thinking"] as? [String: Any]
     #expect(m3?["type"] as? String == "adaptive" && m3?["display"] == nil && m3?["block_binding"] == nil)
-    #expect(try await minimaxBody("MiniMax-M3.1-Flash").body["thinking"] as? [String: String] == ["type": "adaptive"])
+    #expect(try await minimaxBody("MiniMax-M3.1-Flash").body["thinking"] == nil)
     #expect(try await minimaxBody("MiniMax-M2.7").body["thinking"] == nil)
 }
 
-@Test func onlyMiniMaxM3ReadsImages() throws {
+@Test func miniMaxM3AndM31FlashReadImagesAndTheM2ModelsDoNot() throws {
     func model(_ dialect: AnthropicDialect, _ id: String) -> AnthropicModel { AnthropicModel(transport: CloudTransport { "k" }, modelID: id, dialect: dialect) }
     #expect(model(.minimax, "MiniMax-M3").capabilities.contains(.vision) && model(.minimax, "MiniMax-M3.1-Flash").capabilities.contains(.vision))
     #expect(!model(.minimax, "MiniMax-M2.7").capabilities.contains(.vision) && model(.minimax, "MiniMax-M2.7").capabilities.contains(.toolCalling))
@@ -330,20 +332,89 @@ private func minimaxBody(_ model: String) async throws -> (request: URLRequest, 
     #expect(first.request.url?.path == "/anthropic/v1/models" && first.request.value(forHTTPHeaderField: "Authorization") == "Bearer \(key)")
 }
 
-@Test func aFailedListFallsBackToTheBuiltInNamesAndIsAskedAgainNextTime() async throws {
+@Test func aFailedListFallsBackToTheBuiltInNamesAndIsNotAskedAgainUntilItsMemoryEnds() async throws {
     let key = stubKey(), seen = Seen(lists: true)
     let session = StubCloud.session(key: key) { request, body in
         seen.add(request, body)
         return seen.count == 1 ? StubCloud.Reply(status: 500, chunks: ["boom"]) : seen.count == 2 ? json(["unexpected": true]) : json(["data": [["id": "live-1"]]])
     }
-    let (router, keychain) = try makeRouter(.openrouter, session: session, key: key)
+    let (router, keychain) = try makeRouter(.openrouter, session: session, key: key, catalog: CloudModelList(failureMemory: .milliseconds(300)))
     defer { try? keychain.delete("openrouter") }
     let builtIn = CloudProvider.openrouter.models.map { ListedModel(id: $0) }
-    #expect(await router.listedModels(.openrouter) == builtIn)
-    #expect(await router.listedModels(.openrouter) == builtIn)
-    #expect(await router.listedModels(.openrouter).map(\.id) == ["live-1"])
+    #expect(await router.listedModels(.openrouter) == builtIn && seen.count == 1)
+    #expect(await router.listedModels(.openrouter) == builtIn && seen.count == 1, "a failure is remembered, so a turn does not wait on it again")
+    #expect(await router.contextTokens(.openrouter) == CloudProvider.openrouter.defaultContextTokens && seen.count == 1)
+    try await Task.sleep(for: .milliseconds(400))
+    #expect(await router.listedModels(.openrouter) == builtIn && seen.count == 2, "asked again once the memory ends, and a bad answer counts as a failure")
+    #expect(await router.listedModels(.openrouter, refresh: true).map(\.id) == ["live-1"] && seen.count == 3, "refresh ignores the memory")
     #expect(await router.listedModels(.openrouter).map(\.id) == ["live-1"] && seen.count == 3, "a good list is remembered")
     #expect(await router.listedModels(.openrouter, refresh: true).map(\.id) == ["live-1"] && seen.count == 4)
+}
+
+@Test func aMissingKeyIsNotRememberedAsAFailure() async throws {
+    let key = stubKey(), seen = Seen(lists: true)
+    let session = StubCloud.session(key: key) { request, body in seen.add(request, body); return json(["data": [["id": "live"]]]) }
+    let (router, keychain) = try makeRouter(.openrouter, session: session, key: nil)
+    defer { try? keychain.delete("openrouter") }
+    #expect(await router.listedModels(.openrouter).map(\.id) == CloudProvider.openrouter.models)
+    try keychain.save(key, for: "openrouter")
+    #expect(await router.listedModels(.openrouter).map(\.id) == ["live"] && seen.count == 1)
+}
+
+@Test func prefetchingReadsTheListOfEachProviderATurnCouldUseOnce() async throws {
+    let key = stubKey(), seen = Seen(lists: true)
+    let session = StubCloud.session(key: key) { request, body in seen.add(request, body); return json(["data": [["id": "m", "context_length": 4_096]]]) }
+    var (router, keychain) = try makeRouter(.openrouter, session: session, key: key, model: "m")
+    defer { try? keychain.delete("openrouter") }
+    await router.prefetchModels()
+    #expect(seen.count == 1)
+    #expect(await router.window(of: .cloud(.openrouter), local: 1_000) == 4_096 && seen.count == 1, "the first turn finds it ready")
+    router.preference = .local
+    router.catalog = CloudModelList()
+    await router.prefetchModels()
+    #expect(seen.count == 1, "nothing is read when no cloud model can be chosen")
+    router.preference = .auto
+    await router.prefetchModels()
+    #expect(seen.count == 2, "auto reads only the providers that have consent and a key")
+}
+
+@Test func readersOfOneListAtTheSameTimeShareASingleRequestAndARefreshAfterwardsAsksAgain() async throws {
+    let key = stubKey(), seen = Seen(lists: true)
+    let session = StubCloud.session(key: key) { request, body in
+        seen.add(request, body)
+        var reply = json(["data": [["id": "live-1"]]])
+        reply.gap = .milliseconds(200)
+        return reply
+    }
+    let (router, keychain) = try makeRouter(.openrouter, session: session, key: key)
+    defer { try? keychain.delete("openrouter") }
+    async let first = router.listedModels(.openrouter)
+    async let second = router.listedModels(.openrouter)
+    let (a, b) = await (first, second)
+    #expect(a.map(\.id) == ["live-1"] && a == b && seen.count == 1)
+    #expect(await router.listedModels(.openrouter, refresh: true).map(\.id) == ["live-1"] && seen.count == 2)
+}
+
+@Test func theFirstLineTimeoutFollowsWhetherAWireSpeaksFirst() async throws {
+    func limit(_ provider: CloudProvider, _ model: String, effort: String? = nil, entered: String? = nil) async throws -> Duration? {
+        let key = stubKey()
+        let session = StubCloud.session(key: key) { _, _ in StubCloud.Reply(status: 500) }
+        var (router, keychain) = try makeRouter(provider, session: session, key: key, entered: entered, model: model)
+        defer { try? keychain.delete(provider.rawValue) }
+        router.efforts = effort.map { [provider.rawValue: $0] } ?? [:]
+        let made = try await router.remote(.cloud(provider), box: FailureBox()).model
+        let transport = (made as? RecordedModel<AnthropicModel>)?.base.transport ?? (made as? RecordedModel<GoogleModel>)?.base.transport ?? (made as? RecordedModel<OpenAIChatModel>)?.base.transport
+        return try #require(transport).firstLineTimeout
+    }
+    #expect(try await limit(.anthropic, "claude-sonnet-5-5") == CloudTransport.firstLineTimeout)
+    #expect(try await limit(.openrouter, "vendor/model") == CloudTransport.firstLineTimeout)
+    #expect(try await limit(.custom, "m", entered: "http://localhost:8000/v1") == nil, "a local server may need long to load a model")
+    #expect(try await limit(.openai, "gpt-5.6-sol") == CloudTransport.silentFirstLineTimeout)
+    #expect(try await limit(.openai, "gpt-5.6-sol", effort: "high") == nil, "a level above the quickest has no limit")
+    #expect(try await limit(.google, "gemini-4-argon") == CloudTransport.silentFirstLineTimeout)
+    #expect(try await limit(.google, "gemini-4-argon", effort: "high") == nil, "a level above the quickest has no limit")
+    #expect(try await limit(.minimax, "MiniMax-M3") == CloudTransport.silentFirstLineTimeout)
+    #expect(try await limit(.minimax, "MiniMax-M3", effort: "high") == nil, "a level above the quickest has no limit")
 }
 
 @Test func anUnreachableServerFallsBackToTheBuiltInNames() async throws {
@@ -381,6 +452,16 @@ private func minimaxBody(_ model: String) async throws -> (request: URLRequest, 
     #expect(await router.listedModels(.openrouter).map(\.id) == ["live"])
     consent.replace(with: [])
     #expect(await router.listedModels(.openrouter).map(\.id) == CloudProvider.openrouter.models)
+}
+
+@Test func forgettingAllKeysClearsEveryProviderAndNothingElse() throws {
+    let keychain = Keychain(service: "com.rick.tests.\(UUID().uuidString)")
+    for provider in CloudProvider.allCases { try keychain.save("key-\(provider.rawValue)", for: provider.rawValue) }
+    try keychain.save("kept", for: "not-a-provider")
+    try CloudProvider.forgetAllKeys(keychain: keychain)
+    #expect(try CloudProvider.allCases.allSatisfy { try keychain.read($0.rawValue) == nil })
+    #expect(try keychain.read("not-a-provider") == "kept")
+    try CloudProvider.forgetAllKeys(keychain: keychain)
 }
 
 // MARK: Context size
@@ -435,4 +516,39 @@ private func minimaxBody(_ model: String) async throws -> (request: URLRequest, 
     #expect(await hosted.window(of: .cloud(.openai), local: 4_096) == 200_000)
     let (custom, _) = try makeRouter(.custom, entered: "http://localhost:8000/v1", model: "m")
     #expect(await custom.window(of: .cloud(.custom), local: 4_096) == 8_192)
+}
+
+@Test func aListingSaysWhetherTheProviderGaveTheListAndAFailedRefreshDoesNotClaimIt() async throws {
+    let key = stubKey(), seen = Seen(lists: true)
+    let session = StubCloud.session(key: key) { request, body in
+        seen.add(request, body)
+        return seen.count == 2 ? StubCloud.Reply(status: 500, chunks: ["boom"]) : json(["data": [["id": "live-1"]]])
+    }
+    let (router, keychain) = try makeRouter(.openrouter, session: session, key: key)
+    defer { try? keychain.delete("openrouter") }
+    let first = await router.listing(.openrouter)
+    #expect(first.read && first.models.map(\.id) == ["live-1"])
+    let failed = await router.listing(.openrouter, refresh: true)
+    #expect(!failed.read && failed.models.map(\.id) == CloudProvider.openrouter.models)
+    #expect(await router.listing(.openrouter).read, "the last good list is still remembered")
+    var offline = router
+    offline.online = { false }
+    let withheld = await offline.listing(.openrouter)
+    #expect(!withheld.read && withheld.models.map(\.id) == CloudProvider.openrouter.models)
+}
+
+@Test func prefetchingAfterTheNetworkReturnsAsksAgainForListsThatFailed() async throws {
+    let key = stubKey(), seen = Seen(lists: true)
+    let session = StubCloud.session(key: key) { request, body in
+        seen.add(request, body)
+        return seen.count == 1 ? StubCloud.Reply(status: 500, chunks: ["boom"]) : json(["data": [["id": "live-1"]]])
+    }
+    let (router, keychain) = try makeRouter(.openrouter, session: session, key: key)
+    defer { try? keychain.delete("openrouter") }
+    await router.prefetchModels()
+    await router.prefetchModels()
+    #expect(seen.count == 1, "a failed list is not asked for again right away")
+    await router.prefetchModels(retryingFailures: true)
+    let after = await router.listing(.openrouter)
+    #expect(seen.count == 2 && after.read)
 }

@@ -15,6 +15,8 @@ struct OpenAIQuirks: Hashable, Sendable {
     var refusedEfforts: Set<Effort> = []
     /// OpenRouter takes `reasoning: {effort}` or `{enabled: false}`; every other server takes `reasoning_effort`.
     var effortObject = false
+    /// Sends `tool_choice: "none"` on a round that may not call tools. A server that refuses `tool_choice` is asked again without it.
+    var sendsToolChoice = true
 
     static let openAI = OpenAIQuirks(usesMaxCompletionTokens: true)
 }
@@ -50,12 +52,12 @@ struct OpenAIChatModel: LanguageModel {
         let configuration: Configuration
         init(configuration: Configuration) throws { self.configuration = configuration }
 
-        /// A 400 that names `stream_options`, `reasoning_content` or the thinking level is answered once by changing exactly that and asking again. Each fix only
-        /// ever grows what is remembered, so there are at most three more rounds, and a 400 arrives before any of the reply.
+        /// A 400 that names `stream_options`, `reasoning_content`, `tool_choice` or the thinking level is answered once by changing exactly that and asking again. Each fix only
+        /// ever grows what is remembered, so there are at most four more rounds, and a 400 arrives before any of the reply.
         func respond(to request: LanguageModelExecutorGenerationRequest, model: OpenAIChatModel, streamingInto channel: LanguageModelExecutorGenerationChannel) async throws {
             let learned = configuration.learned, base = configuration.baseURL, id = configuration.modelID
             if configuration.quirks.usesMaxCompletionTokens && CloudModelList.responsesOnly(id, tools: !request.enabledToolDefinitions.isEmpty) {
-                throw ChatError.unavailable("\(id) needs OpenAI's Responses API, which Rick does not support yet. Pick another model.")
+                throw ChatError.unavailable(String(localized: "\(id) needs OpenAI's Responses API, which Rick does not support yet. Pick another model.", bundle: .module, comment: "Chat error banner"))
             }
             var quirks = learned.quirks(base, id, default: configuration.quirks)
             while true {
@@ -63,11 +65,20 @@ struct OpenAIChatModel: LanguageModel {
                 catch let failure as HTTPFailure where failure.status == 400 {
                     if quirks.sendsStreamUsage && failure.message.localizedCaseInsensitiveContains("stream_options") { quirks.sendsStreamUsage = false }
                     else if !quirks.echoesReasoning && failure.message.localizedCaseInsensitiveContains("reasoning_content") { quirks.echoesReasoning = true }
-                    else if configuration.effort != .default && !quirks.refusedEfforts.contains(configuration.effort) && failure.message.localizedCaseInsensitiveContains("reasoning") && !failure.message.localizedCaseInsensitiveContains("reasoning_content") { quirks.refusedEfforts.insert(configuration.effort) }
+                    else if quirks.sendsToolChoice && failure.message.localizedCaseInsensitiveContains("tool_choice") { quirks.sendsToolChoice = false }
+                    else if configuration.effort != .default && !quirks.refusedEfforts.contains(configuration.effort) && refusesEffort(failure.message) { quirks.refusedEfforts.insert(configuration.effort) }
                     else { throw failure }
                     learned.remember(quirks, base, id)
                 }
             }
+        }
+
+        /// Whether a 400 is about the thinking level sent: it names reasoning or effort, or calls the very value sent unsupported.
+        private func refusesEffort(_ message: String) -> Bool {
+            let text = message.lowercased()
+            if text.contains("effort") || text.contains("reasoning") && !text.contains("reasoning_content") { return true }
+            let sent = configuration.effort.chatValue(model: configuration.modelID) ?? configuration.effort.rawValue
+            return (text.contains("unsupported value") || text.contains("invalid value")) && ["'", "\""].contains { text.contains("\($0)\(sent)\($0)") }
         }
 
         private func send(_ request: LanguageModelExecutorGenerationRequest, quirks: OpenAIQuirks, streamingInto channel: LanguageModelExecutorGenerationChannel) async throws {
@@ -118,7 +129,7 @@ struct OpenAIChatModel: LanguageModel {
                     await channel.send(.toolCalls(entryID: callsID, action: .toolCall(id: calls[call].id, name: calls[call].name, action: .appendArguments(piece, tokenCount: 0))))
                 }
                 guard let reason = (choice["finish_reason"] as? String)?.lowercased(), !reason.isEmpty else { return }
-                if reason == "content_filter" { throw ChatError.modelDeclined("The provider's content filter stopped this reply. Rephrase the request, or switch models.") }
+                if reason == "content_filter" { throw ChatError.modelDeclined(String(localized: "The provider's content filter stopped this reply. Rephrase the request, or switch models.", bundle: .module, comment: "Chat error banner")) }
                 for call in calls.indices where calls[call].sent == 0 {
                     calls[call].sent = 2
                     await channel.send(.toolCalls(entryID: callsID, action: .toolCall(id: calls[call].id, name: calls[call].name, action: .appendArguments("{}", tokenCount: 0))))
@@ -195,6 +206,7 @@ struct OpenAIChatModel: LanguageModel {
             if !request.enabledToolDefinitions.isEmpty {
                 if quirks.usesMaxCompletionTokens, let forced = ModelCatalog.traits(.openai, model).toolsEffort { body["reasoning_effort"] = forced }
                 body["tools"] = request.enabledToolDefinitions.map { ["type": "function", "function": ["name": $0.name, "description": $0.description, "parameters": Wire.schema($0)]] }
+                if quirks.sendsToolChoice && request.generationOptions.toolCallingMode == .disallowed { body["tool_choice"] = "none" }
             }
             return body
         }

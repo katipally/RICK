@@ -246,6 +246,15 @@ final class SettingsPanesTests: XCTestCase {
         XCTAssertEqual(ModelsPane.shown(.high, levels: [.default, .off]), .default)
         XCTAssertEqual(ModelsPane.shown(.off, levels: [.default, .off]), .off)
         XCTAssertEqual(ModelsPane.title(.medium), "Medium")
+        XCTAssertEqual(ModelsPane.title(.default), "Fast")
+    }
+
+    func testFastIsNotListedAgainAsTheLevelItStandsFor() {
+        XCTAssertEqual(ModelsPane.choices([.default, .off, .low, .medium, .high]), [.default, .low, .medium, .high], "Fast is off here")
+        XCTAssertEqual(ModelsPane.choices([.default, .low, .medium, .high]), [.default, .medium, .high], "Fast is low here")
+        XCTAssertEqual(ModelsPane.choices([.default, .high]), [.default, .high], "Fast sends nothing here, so it stands for no listed level")
+        XCTAssertEqual(ModelsPane.choices([.low, .high]), [.low, .high], "without Fast nothing is hidden")
+        XCTAssertTrue(ModelsPane.choices([]).isEmpty)
     }
 
     func testImageInputOffersConfiguredProvidersAndKeepsAStoredChoice() {

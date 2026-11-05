@@ -11,30 +11,65 @@ public struct ListedModel: Hashable, Sendable, Identifiable {
     public init(id: String, contextTokens: Int? = nil, acceptsImages: Bool? = nil) { self.id = id; self.contextTokens = contextTokens; self.acceptsImages = acceptsImages }
 }
 
+/// A provider's model list, and whether the provider itself gave it. `read` is false for the built-in names that stand in when the provider could not be asked or did not answer.
+public struct ModelListing: Sendable, Equatable {
+    public var models: [ListedModel]
+    public var read: Bool
+    public init(models: [ListedModel], read: Bool) { self.models = models; self.read = read }
+}
+
 /// What providers say they serve, read once per provider and address and kept for the life of the process.
 public final class CloudModelList: Sendable {
     public static let shared = CloudModelList()
     private let lists = OSAllocatedUnfairLock(initialState: [String: [ListedModel]]())
+    private let failures = OSAllocatedUnfairLock(initialState: [String: ContinuousClock.Instant]())
+    private let reading = OSAllocatedUnfairLock(initialState: [String: Task<ModelListing, Never>]())
     /// A provider that keeps answering `has_more` is not followed past this many pages.
     private static let pageLimit = 10
-    public init() {}
+    /// How long a list that could not be read is not asked for again, so a provider that is down costs one wait instead of one per turn.
+    public static let failureMemory = Duration.seconds(180)
+    private let failureMemory: Duration
+    public init(failureMemory: Duration = CloudModelList.failureMemory) { self.failureMemory = failureMemory }
 
     private static func slot(_ provider: CloudProvider, _ base: URL) -> String { "\(provider.rawValue) \(base.absoluteString)" }
+
+    /// Lets lists that could not be read be asked for again at once, such as when the network comes back.
+    func forgetFailures() { failures.withLock { $0.removeAll() } }
 
     /// The models a provider listed earlier, or nil before any listing. Never touches the network.
     func remembered(_ provider: CloudProvider, _ base: URL) -> [ListedModel]? { lists.withLock { $0[Self.slot(provider, base)] } }
 
-    /// The provider's own list, sorted and without repeats, or its built-in names when the list cannot be read.
-    /// A failure is not remembered, so the next call asks again. The key comes from `transport`, which also withholds it without consent.
+    /// The provider's own list, sorted and without repeats, or its built-in names when the list cannot be read, and which of the two it is.
+    /// A failed read is remembered for `failureMemory`; `refresh` asks again at once. The key comes from `transport`, which also withholds it without consent,
+    /// and a missing key is not remembered as a failure, so adding one applies at once. Callers that overlap on one list share a single request, a `refresh` included.
     /// O(n log n) in the number of models; a page is parsed as it arrives and nothing else is kept.
-    func models(of provider: CloudProvider, at base: URL, transport: CloudTransport, refresh: Bool) async -> [ListedModel] {
+    /// A refresh that fails keeps the last good list in memory but reports `read` false and returns the built-in names.
+    func listing(of provider: CloudProvider, at base: URL, transport: CloudTransport, refresh: Bool) async -> ModelListing {
         let slot = Self.slot(provider, base)
-        if !refresh, let known = lists.withLock({ $0[slot] }) { return known }
-        guard let key = try? transport.apiKey(), let found = try? await fetch(provider, base, key: key, session: transport.session), !found.isEmpty else {
-            return provider.models.map { ListedModel(id: $0) }
+        let builtIn = ModelListing(models: provider.models.map { ListedModel(id: $0) }, read: false)
+        if !refresh {
+            if let known = lists.withLock({ $0[slot] }) { return ModelListing(models: known, read: true) }
+            if failures.withLock({ $0[slot] }).map({ $0 > .now }) == true { return builtIn }
         }
-        lists.withLock { $0[slot] = found }
-        return found
+        guard let key = try? transport.apiKey() else { return builtIn }
+        let read = reading.withLock { (running) -> Task<ModelListing, Never> in
+            if let shared = running[slot] { return shared }
+            let task = Task<ModelListing, Never> { [self] in
+                defer { reading.withLock { $0[slot] = nil } }
+                guard let found = try? await fetch(provider, base, key: key, session: transport.session), !found.isEmpty else {
+                    failures.withLock { $0[slot] = .now + failureMemory }
+                    return builtIn
+                }
+                lists.withLock { $0[slot] = found }
+                return ModelListing(models: found, read: true)
+            }
+            running[slot] = task
+            return task
+        }
+        let (arrivals, arrive) = AsyncStream.makeStream(of: ModelListing.self)
+        Task { arrive.yield(await read.value); arrive.finish() }
+        for await found in arrivals { return found }
+        return builtIn
     }
 
     private func fetch(_ provider: CloudProvider, _ base: URL, key: String, session: URLSession) async throws -> [ListedModel] {

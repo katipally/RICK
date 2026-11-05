@@ -6,7 +6,7 @@ import os
 /// What differs between Anthropic's Messages API and a server that copies it.
 enum AnthropicDialect: Hashable, Sendable {
     case anthropic
-    /// MiniMax's copy: a bearer key, no API version or beta headers, and `adaptive` thinking on the M3 models, which think only when asked (M3.1-Flash and the M2 ones always think). Only M3 reads images. Source: platform.minimax.io Messages API, 2026-11-02.
+    /// MiniMax's copy: a bearer key, no API version or beta headers, and `adaptive` thinking on M3, which stays off unless asked (M3.1-Flash and the M2 ones always think). M3 and M3.1-Flash read images. Source: platform.minimax.io Messages API, 2026-11-02.
     case minimax
 
     var provider: CloudProvider { self == .minimax ? .minimax : .anthropic }
@@ -27,7 +27,7 @@ enum AnthropicDialect: Hashable, Sendable {
             var thinking: [String: Any] = ["type": "adaptive", "display": "summarized"]
             if dropMismatched { thinking["block_binding"] = ["prefix_mismatch_behavior": "drop_block"] }
             return thinking
-        case .minimax: return ModelCatalog.traits(.minimax, model).efforts.isEmpty ? nil : ["type": effort == .off ? "disabled" : "adaptive"]
+        case .minimax: return ModelCatalog.traits(.minimax, model).efforts.isEmpty || effort == .default ? nil : ["type": effort == .off ? "disabled" : "adaptive"]
         }
     }
 }
@@ -54,39 +54,45 @@ struct AnthropicModel: LanguageModel {
         init(configuration: Configuration) throws { self.configuration = configuration }
 
         /// A refusal over a thinking block bound to another conversation arrives before any event, so the round is sent again once with the
-        /// API's own remedy, and every later round of the turn asks for it up front.
+        /// API's own remedy, and every later round of the turn asks for it up front. A server that refuses `tool_choice` is asked once more without it.
         func respond(to request: LanguageModelExecutorGenerationRequest, model: AnthropicModel, streamingInto channel: LanguageModelExecutorGenerationChannel) async throws {
-            do { try await send(request, streamingInto: channel) }
-            catch let failure as HTTPFailure where !configuration.binding.dropsMismatched && failure.isBoundThinking {
-                configuration.binding.dropMismatched()
-                try await send(request, streamingInto: channel)
+            var sendsToolChoice = true
+            while true {
+                do { return try await send(request, sendsToolChoice: sendsToolChoice, streamingInto: channel) }
+                catch let failure as HTTPFailure where sendsToolChoice && failure.isRefusedToolChoice { sendsToolChoice = false }
+                catch let failure as HTTPFailure where !configuration.binding.dropsMismatched && failure.isBoundThinking { configuration.binding.dropMismatched() }
             }
         }
 
-        private func send(_ request: LanguageModelExecutorGenerationRequest, streamingInto channel: LanguageModelExecutorGenerationChannel) async throws {
+        /// The request's token counts, or nil when `usage` carries none. Some providers report them only in `message_delta`, so a later nil never wipes an earlier count.
+        private static func input(from usage: [String: Any]?) -> LanguageModelExecutorGenerationChannel.Usage.Input? {
+            guard let fresh = usage?["input_tokens"] as? Int else { return nil }
+            let cached = usage?["cache_read_input_tokens"] as? Int ?? 0
+            return .init(totalTokenCount: fresh + cached + (usage?["cache_creation_input_tokens"] as? Int ?? 0), cachedTokenCount: cached)
+        }
+
+        private func send(_ request: LanguageModelExecutorGenerationRequest, sendsToolChoice: Bool, streamingInto channel: LanguageModelExecutorGenerationChannel) async throws {
             let key = try configuration.transport.apiKey()
             let drops = configuration.binding.dropsMismatched
             var http = URLRequest(url: configuration.baseURL.appending(components: "v1", "messages"))
             http.httpMethod = "POST"
-            http.httpBody = try JSONSerialization.data(withJSONObject: Self.body(request, model: configuration.modelID, dialect: configuration.dialect, dropMismatched: drops, effort: configuration.effort))
+            http.httpBody = try JSONSerialization.data(withJSONObject: Self.body(request, model: configuration.modelID, dialect: configuration.dialect, dropMismatched: drops, effort: configuration.effort, sendsToolChoice: sendsToolChoice))
             http.setValue("application/json", forHTTPHeaderField: "content-type")
             configuration.dialect.authenticate(&http, key: key)
             if drops { http.setValue(AnthropicModel.bindingBeta, forHTTPHeaderField: "anthropic-beta") }
 
             enum Block { case text(String), thinking(String), tool(id: String, name: String, sent: Int) }
             var blocks: [Int: Block] = [:]
-            var input = LanguageModelExecutorGenerationChannel.Usage.Input(totalTokenCount: 0, cachedTokenCount: 0), output = 0
+            var input = LanguageModelExecutorGenerationChannel.Usage.Input(totalTokenCount: 0, cachedTokenCount: 0), output = 0, reasoning = 0
             let callsID = UUID().uuidString
             func usage() -> LanguageModelExecutorGenerationChannel.Response.Action {
-                .updateUsage(input: input, output: .init(totalTokenCount: output, reasoningTokenCount: 0))
+                .updateUsage(input: input, output: .init(totalTokenCount: output, reasoningTokenCount: reasoning))
             }
             try await configuration.transport.stream(http, key: key, clock: configuration.clock) { event in
                 let index = event["index"] as? Int ?? 0
                 switch event["type"] as? String {
                 case "message_start":
-                    let used = (event["message"] as? [String: Any])?["usage"] as? [String: Any]
-                    let cached = used?["cache_read_input_tokens"] as? Int ?? 0
-                    input = .init(totalTokenCount: (used?["input_tokens"] as? Int ?? 0) + cached + (used?["cache_creation_input_tokens"] as? Int ?? 0), cachedTokenCount: cached)
+                    input = Self.input(from: (event["message"] as? [String: Any])?["usage"] as? [String: Any]) ?? input
                     await channel.send(.response(action: usage()))
                 case "content_block_start":
                     let block = event["content_block"] as? [String: Any] ?? [:]
@@ -117,9 +123,13 @@ struct AnthropicModel: LanguageModel {
                 case "content_block_stop":
                     if case .tool(let id, let name, 0)? = blocks[index] { await channel.send(.toolCalls(entryID: callsID, action: .toolCall(id: id, name: name, action: .appendArguments("{}", tokenCount: 0)))) }
                 case "message_delta":
-                    output = (event["usage"] as? [String: Any])?["output_tokens"] as? Int ?? output
+                    let used = event["usage"] as? [String: Any]
+                    output = used?["output_tokens"] as? Int ?? output
+                    // Only the last message_delta carries the breakdown.
+                    reasoning = (used?["output_tokens_details"] as? [String: Any])?["thinking_tokens"] as? Int ?? reasoning
+                    input = Self.input(from: used) ?? input
                     await channel.send(.response(action: usage()))
-                    if (event["delta"] as? [String: Any])?["stop_reason"] as? String == "refusal" { throw ChatError.modelDeclined("Claude declined this request. Rephrase it, or switch models.") }
+                    if (event["delta"] as? [String: Any])?["stop_reason"] as? String == "refusal" { throw ChatError.modelDeclined(String(localized: "Claude declined this request. Rephrase it, or switch models.", bundle: .module, comment: "Chat error banner")) }
                 case "error":
                     throw CloudTransport.failure(inStream: event["error"] as? [String: Any] ?? [:], key: key)
                 default: break
@@ -133,7 +143,7 @@ struct AnthropicModel: LanguageModel {
 
         /// The Messages request for one model round. Only the latest tool-using turn replays its thinking, which the API requires there
         /// and ignores elsewhere, so a compacted history never carries a block the provider has not seen in that position.
-        static func body(_ request: LanguageModelExecutorGenerationRequest, model: String, dialect: AnthropicDialect = .anthropic, dropMismatched: Bool = false, effort: Effort = .default) -> [String: Any] {
+        static func body(_ request: LanguageModelExecutorGenerationRequest, model: String, dialect: AnthropicDialect = .anthropic, dropMismatched: Bool = false, effort: Effort = .default, sendsToolChoice: Bool = true) -> [String: Any] {
             var system: [String] = [], messages: [(role: String, content: [[String: Any]])] = []
             func add(_ role: String, _ blocks: [[String: Any]]) {
                 guard !blocks.isEmpty else { return }
@@ -184,6 +194,8 @@ struct AnthropicModel: LanguageModel {
                 var tools: [[String: Any]] = request.enabledToolDefinitions.map { ["name": $0.name, "description": $0.description, "input_schema": Wire.schema($0)] }
                 tools[tools.count - 1]["cache_control"] = breakpoint
                 body["tools"] = tools
+                // The history keeps its tool_use blocks, which the API accepts only beside tool definitions, so a round that may not call tools says so here instead.
+                if sendsToolChoice && request.generationOptions.toolCallingMode == .disallowed { body["tool_choice"] = ["type": "none"] }
             }
             return body
         }
@@ -204,4 +216,5 @@ final class ThinkingBinding: Hashable, Sendable {
 
 extension HTTPFailure {
     var isBoundThinking: Bool { status == 400 && message.localizedCaseInsensitiveContains("bound to a different conversation") }
+    var isRefusedToolChoice: Bool { status == 400 && message.localizedCaseInsensitiveContains("tool_choice") }
 }

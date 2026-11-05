@@ -10,10 +10,10 @@ public enum RouteTarget: Hashable, Sendable {
     case local, pcc, apple, cloud(CloudProvider)
     public var name: String {
         switch self {
-        case .local: "the on-device model"
+        case .local: String(localized: "the on-device model", bundle: .module, comment: "Names a model in a sentence about where a reply ran")
         case .apple: "Apple Intelligence"
         case .pcc: "Apple Private Cloud Compute"
-        case .cloud(let provider): "\(provider.company)’s model"
+        case .cloud(let provider): String(localized: "\(provider.company)’s model", bundle: .module, comment: "Names a model in a sentence about where a reply ran")
         }
     }
 }
@@ -70,13 +70,61 @@ public final class RouteHealth: Sendable {
 
 final class Reachability: Sendable {
     static let shared = Reachability()
-    private let online = OSAllocatedUnfairLock(initialState: true)
+    private struct State {
+        var online = true
+        var watchers: [UUID: AsyncStream<Bool>.Continuation] = [:]
+    }
+    private let state = OSAllocatedUnfairLock(initialState: State())
     private init() {
         let monitor = NWPathMonitor()
-        monitor.pathUpdateHandler = { [online] path in online.withLock { $0 = path.status == .satisfied } }
+        monitor.pathUpdateHandler = { [state] path in
+            let online = path.status == .satisfied
+            let watchers = state.withLock { state -> [AsyncStream<Bool>.Continuation] in
+                guard state.online != online else { return [] }
+                state.online = online
+                return Array(state.watchers.values)
+            }
+            for watcher in watchers { watcher.yield(online) }
+        }
         monitor.start(queue: .global(qos: .utility))
     }
-    var isOnline: Bool { online.withLock { $0 } }
+    var isOnline: Bool { state.withLock { $0.online } }
+
+    /// The current state, then each change. Ends when the caller stops listening.
+    func changes() -> AsyncStream<Bool> {
+        AsyncStream { continuation in
+            let id = UUID()
+            state.withLock { state in
+                state.watchers[id] = continuation
+                continuation.yield(state.online)
+            }
+            continuation.onTermination = { [state] _ in state.withLock { _ = $0.watchers.removeValue(forKey: id) } }
+        }
+    }
+
+    /// One value each time `changes` goes from offline to online, once it has stayed online for `settle`, so a connection that flaps prompts one reaction.
+    /// A first value of online is not a return. O(changes).
+    static func returns<Changes: AsyncSequence & Sendable>(_ changes: Changes, settle: Duration) -> AsyncStream<Void> where Changes.Element == Bool, Changes.Failure == Never {
+        AsyncStream { continuation in
+            let watch = Task {
+                var before: Bool?
+                var pending: Task<Void, Never>?
+                for await online in changes {
+                    defer { before = online }
+                    if !online { pending?.cancel(); pending = nil }
+                    guard online, before == false else { continue }
+                    pending?.cancel()
+                    pending = Task {
+                        try? await Task.sleep(for: settle)
+                        if !Task.isCancelled { continuation.yield() }
+                    }
+                }
+                await pending?.value
+                continuation.finish()
+            }
+            continuation.onTermination = { _ in watch.cancel() }
+        }
+    }
 }
 
 /// Picks where a reply is generated. Local always stays last, so Rick keeps working offline, without keys, and with a bad key.
@@ -115,6 +163,9 @@ public struct ModelRouter: Sendable {
 
     private static let signposter = OSSignposter(subsystem: RickLog.subsystem, category: "perf")
 
+    /// Yields each time the network comes back after being down and has stayed up for `settle`. Starts with the network as it is now.
+    public static func networkReturns(settle: Duration = .seconds(3)) -> AsyncStream<Void> { Reachability.returns(Reachability.shared.changes(), settle: settle) }
+
     /// Whether this build carries Apple's Private Cloud Compute entitlement. Without it every model created here prewarms a session that Apple refuses, so nothing may touch `pcc` until this says yes.
     static let pccEntitled = SecTaskCreateFromSelf(nil).flatMap { SecTaskCopyValueForEntitlement($0, "com.apple.developer.private-cloud-compute" as CFString, nil) } as? Bool == true
     /// One model for the process, because each one creates sessions of its own.
@@ -122,12 +173,12 @@ public struct ModelRouter: Sendable {
 
     /// What Settings tells the user about Apple's cloud model, including why it can still be refused. Read once, since Settings asks on every render.
     public static let pccNote: String = {
-        guard pccEntitled else { return "Private Cloud Compute is unavailable because this build of Rick does not have Apple's Private Cloud Compute entitlement, which Apple grants on request. Rick answers on this Mac." }
+        guard pccEntitled else { return String(localized: "Private Cloud Compute is unavailable because this build of Rick does not have Apple's Private Cloud Compute entitlement, which Apple grants on request. Rick answers on this Mac.", bundle: .module, comment: "Settings note about Apple Private Cloud Compute") }
         return switch pcc.availability {
-        case .available: "Apple reports Private Cloud Compute as available. It needs an entitlement that Apple grants on request, so a build without it is refused when a reply is sent. Rick then answers on this Mac and says so."
-        case .unavailable(.deviceNotEligible): "This Mac does not support Apple Intelligence, so Private Cloud Compute is off."
-        case .unavailable(.systemNotReady): "Private Cloud Compute is not ready yet. Check Apple Intelligence in System Settings."
-        case .unavailable: "Private Cloud Compute is unavailable."
+        case .available: String(localized: "Apple reports Private Cloud Compute as available. It needs an entitlement that Apple grants on request, so a build without it is refused when a reply is sent. Rick then answers on this Mac and says so.", bundle: .module, comment: "Settings note about Apple Private Cloud Compute")
+        case .unavailable(.deviceNotEligible): String(localized: "This Mac does not support Apple Intelligence, so Private Cloud Compute is off.", bundle: .module, comment: "Settings note about Apple Private Cloud Compute")
+        case .unavailable(.systemNotReady): String(localized: "Private Cloud Compute is not ready yet. Check Apple Intelligence in System Settings.", bundle: .module, comment: "Settings note about Apple Private Cloud Compute")
+        case .unavailable: String(localized: "Private Cloud Compute is unavailable.", bundle: .module, comment: "Settings note about Apple Private Cloud Compute")
         }
     }()
 
@@ -149,7 +200,7 @@ public struct ModelRouter: Sendable {
         public var refusal = ""
     }
 
-    static let fallbackOffNote = "\"If unavailable, use This Mac\" is off, so Rick did not switch."
+    static let fallbackOffNote = String(localized: "\"If unavailable, use This Mac\" is off, so Rick did not switch.", bundle: .module, comment: "Refers to a Settings toggle by its label")
 
     /// The context window a target answers with. `local` stands in when Private Cloud Compute does not report one.
     public func window(of target: RouteTarget, local: Int) async -> Int {
@@ -180,12 +231,14 @@ public struct ModelRouter: Sendable {
             if let reason = unusable(target) { if targets.isEmpty { skipped.append("\(target.name) (\(reason))") } }
             else { targets.append(target) }
         }
+        let list = skipped.joined(separator: ", ")
         if targets.isEmpty && !skipped.isEmpty {
             // This Mac can answer unless a picture it cannot read is in the way, so the toggle is blamed only when it is what removed this Mac from the chain.
-            let cause = !fallbackToLocal && (!need.images || localSeesImages) ? Self.fallbackOffNote : "Nothing available can read the attached picture, because the model on this Mac cannot see images."
-            return Plan(targets: [], notice: "", refusal: "Not using \(skipped.joined(separator: ", ")). \(cause)")
+            let cause = !fallbackToLocal && (!need.images || localSeesImages) ? Self.fallbackOffNote : String(localized: "Nothing available can read the attached picture, because the model on this Mac cannot see images.", bundle: .module, comment: "Chat error banner")
+            return Plan(targets: [], notice: "", refusal: String(localized: "Not using \(list). \(cause)", bundle: .module, comment: "Chat error banner; the first argument lists skipped models, the second is the reason"))
         }
-        let notice = skipped.isEmpty ? "" : "Not using \(skipped.joined(separator: ", ")). Answering with \(targets.first?.name ?? RouteTarget.local.name) instead."
+        let answering = targets.first?.name ?? RouteTarget.local.name
+        let notice = skipped.isEmpty ? "" : String(localized: "Not using \(list). Answering with \(answering) instead.", bundle: .module, comment: "Notice shown above a reply; the first argument lists skipped models, the second names the model that answered")
         return Plan(targets: targets, notice: notice)
     }
 
@@ -216,20 +269,22 @@ public struct ModelRouter: Sendable {
             ?? (baseURL(provider).flatMap { catalog.remembered(provider, $0) }?.first { $0.id == modelID(provider) }?.acceptsImages == true)
     }
 
-    /// The level Settings holds for a provider, or `default` when none is set or the chosen model has no such level.
+    /// The level a request to a provider asks for: the one Settings holds if the chosen model has it, else the quickest the model takes.
+    /// That is `off`, else `low`, else `default` (nothing sent), so no provider thinks longer than the person asked.
     func effort(_ provider: CloudProvider) -> Effort {
-        guard let level = efforts[provider.rawValue].flatMap(Effort.init(rawValue:)), Effort.levels(provider: provider.rawValue, modelID: modelID(provider)).contains(level) else { return .default }
-        return level
+        let levels = Effort.levels(provider: provider.rawValue, modelID: modelID(provider))
+        if let level = efforts[provider.rawValue].flatMap(Effort.init(rawValue:)), level != .default, levels.contains(level) { return level }
+        return Effort.quickest(of: levels)
     }
 
     private func unusable(_ target: RouteTarget) -> String? {
         switch target {
         case .local: nil
-        case .apple: appleSeesImages() ? nil : "it cannot read images here"
+        case .apple: appleSeesImages() ? nil : String(localized: "it cannot read images here", bundle: .module, comment: "Why a model was skipped, in the parentheses of a notice such as: Not using X (offline)")
         case .pcc:
-            !online() ? "offline" : health.isDown(target) ? "it failed earlier" : !pccReady() ? "not available on this Mac" : preference == .pcc || consent.privateCloud ? nil : "waiting for your OK"
+            !online() ? String(localized: "offline", bundle: .module, comment: "Why a model was skipped, in the parentheses of a notice such as: Not using X (offline)") : health.isDown(target) ? String(localized: "it failed earlier", bundle: .module, comment: "Why a model was skipped, in the parentheses of a notice such as: Not using X (offline)") : !pccReady() ? String(localized: "not available on this Mac", bundle: .module, comment: "Why a model was skipped, in the parentheses of a notice such as: Not using X (offline)") : preference == .pcc || consent.privateCloud ? nil : String(localized: "waiting for your OK", bundle: .module, comment: "Why a model was skipped, in the parentheses of a notice such as: Not using X (offline)")
         case .cloud(let provider):
-            !online() ? "offline" : provider.keyRequired && !hasKey(provider) ? "no API key" : baseURL(provider) == nil ? "no server address" : modelID(provider).isEmpty ? "no model chosen" : !consent.granted(provider) ? "waiting for your OK" : health.isDown(target) ? "it was rejecting or limiting requests" : nil
+            !online() ? String(localized: "offline", bundle: .module, comment: "Why a model was skipped, in the parentheses of a notice such as: Not using X (offline)") : provider.keyRequired && !hasKey(provider) ? String(localized: "no API key", bundle: .module, comment: "Why a model was skipped, in the parentheses of a notice such as: Not using X (offline)") : baseURL(provider) == nil ? String(localized: "no server address", bundle: .module, comment: "Why a model was skipped, in the parentheses of a notice such as: Not using X (offline)") : modelID(provider).isEmpty ? String(localized: "no model chosen", bundle: .module, comment: "Why a model was skipped, in the parentheses of a notice such as: Not using X (offline)") : !consent.granted(provider) ? String(localized: "waiting for your OK", bundle: .module, comment: "Why a model was skipped, in the parentheses of a notice such as: Not using X (offline)") : health.isDown(target) ? String(localized: "it was rejecting or limiting requests", bundle: .module, comment: "Why a model was skipped, in the parentheses of a notice such as: Not using X (offline)") : nil
         }
     }
 
@@ -245,31 +300,45 @@ public struct ModelRouter: Sendable {
         case .apple: return LocalBackend.apple
         case .pcc:
             let model = Self.pcc
-            return Self.overNetwork(LocalBackend(model: Self.recording(model, box), contextSize: try await model.contextSize, generationOptions: GenerationOptions(), tokenCount: { Wire.estimate($0, $1) }))
+            var backend = Self.overNetwork(LocalBackend(model: Self.recording(model, box, "pcc"), contextSize: try await model.contextSize, generationOptions: GenerationOptions(), tokenCount: { Wire.estimate($0, $1) }))
+            backend.provider = "Apple"
+            return backend
         case .cloud(let provider):
             guard let base = baseURL(provider) else { throw CloudBlock.noAddress(provider) }
-            let id = modelID(provider), transport = transport(provider)
+            let id = modelID(provider), transport = transport(provider), label = "\(provider.rawValue) \(id)"
             guard !id.isEmpty else { throw CloudBlock.noModel(provider) }
             let model: any LanguageModel = switch provider {
-            case .anthropic, .minimax: Self.recording(AnthropicModel(transport: transport, modelID: id, baseURL: base, dialect: provider == .minimax ? .minimax : .anthropic, effort: effort(provider)), box)
-            case .google: Self.recording(GoogleModel(transport: transport, modelID: id, effort: effort(provider)), box)
-            case .openai: Self.recording(OpenAIChatModel(transport: transport, modelID: id, baseURL: base, quirks: .openAI, learned: learned, effort: effort(provider)), box)
-            case .openrouter: Self.recording(OpenAIChatModel(transport: transport, modelID: id, baseURL: base, quirks: OpenAIQuirks(effortObject: true), learned: learned, effort: effort(provider), vision: seesImages(provider)), box)
-            case .custom: Self.recording(OpenAIChatModel(transport: transport, modelID: id, baseURL: base, quirks: OpenAIQuirks(echoesReasoning: base.host()?.localizedCaseInsensitiveContains("deepseek") == true), learned: learned, effort: effort(provider), vision: seesImages(provider)), box)
+            case .anthropic, .minimax: Self.recording(AnthropicModel(transport: transport, modelID: id, baseURL: base, dialect: provider == .minimax ? .minimax : .anthropic, effort: effort(provider)), box, label)
+            case .google: Self.recording(GoogleModel(transport: transport, modelID: id, effort: effort(provider), learned: learned), box, label)
+            case .openai: Self.recording(OpenAIChatModel(transport: transport, modelID: id, baseURL: base, quirks: .openAI, learned: learned, effort: effort(provider)), box, label)
+            case .openrouter: Self.recording(OpenAIChatModel(transport: transport, modelID: id, baseURL: base, quirks: OpenAIQuirks(effortObject: true), learned: learned, effort: effort(provider), vision: seesImages(provider)), box, label)
+            case .custom: Self.recording(OpenAIChatModel(transport: transport, modelID: id, baseURL: base, quirks: OpenAIQuirks(echoesReasoning: base.host()?.localizedCaseInsensitiveContains("deepseek") == true), learned: learned, effort: effort(provider), vision: seesImages(provider)), box, label)
             }
             var backend = Self.overNetwork(LocalBackend(model: model, contextSize: await contextTokens(provider), generationOptions: GenerationOptions(), tokenCount: { Wire.estimate($0, $1) }))
             backend.replyCeiling = backend.contextSize / 4
+            backend.provider = provider.company
             return backend
         }
     }
 
     /// Consent and the key are checked each time the transport is used, so a withdrawn consent or a replaced key applies at once. A provider that needs no key sends none.
     private func transport(_ provider: CloudProvider) -> CloudTransport {
-        CloudTransport(session: session) { [consent, keychain] in
+        CloudTransport(session: session, firstLineTimeout: firstLineTimeout(provider)) { [consent, keychain] in
             guard consent.granted(provider) else { throw CloudBlock.noConsent(provider) }
             if let key = try keychain.read(provider.rawValue), !key.isEmpty { return key }
             guard !provider.keyRequired else { throw CloudBlock.noKey(provider) }
             return ""
+        }
+    }
+
+    /// Anthropic and OpenRouter send a ping or keep-alive at once, so a late first line is a stall. Chat Completions, Gemini and MiniMax (its pings are unverified)
+    /// send nothing before the first chunk, which reasoning or a long prefill can delay: only their quickest setting is cut off, and later than the others.
+    private func firstLineTimeout(_ provider: CloudProvider) -> Duration? {
+        switch provider {
+        case .custom: nil
+        case .anthropic, .openrouter: CloudTransport.firstLineTimeout
+        case .openai, .google, .minimax:
+            effort(provider) == Effort.quickest(of: Effort.levels(provider: provider.rawValue, modelID: modelID(provider))) ? CloudTransport.silentFirstLineTimeout : nil
         }
     }
 
@@ -286,8 +355,27 @@ public struct ModelRouter: Sendable {
     /// The models a provider serves, read from the provider when Rick is online and the person has agreed to send it data, else its built-in names.
     /// The read is remembered per provider and address; `refresh` asks again. A server with no address lists nothing.
     public func listedModels(_ provider: CloudProvider, refresh: Bool = false) async -> [ListedModel] {
-        guard online(), consent.granted(provider), let base = baseURL(provider) else { return provider.models.map { ListedModel(id: $0) } }
-        return await catalog.models(of: provider, at: base, transport: transport(provider), refresh: refresh)
+        await listing(provider, refresh: refresh).models
+    }
+
+    /// `listedModels`, with whether the provider gave the list or these are its built-in names.
+    public func listing(_ provider: CloudProvider, refresh: Bool = false) async -> ModelListing {
+        guard online(), consent.granted(provider), let base = baseURL(provider) else { return ModelListing(models: provider.models.map { ListedModel(id: $0) }, read: false) }
+        return await catalog.listing(of: provider, at: base, transport: transport(provider), refresh: refresh)
+    }
+
+    /// Reads the model list of every provider a turn could be sent to, so the first turn does not wait on it. Providers without consent or a key are skipped.
+    /// `retryingFailures` also asks again for lists that could not be read, which the router otherwise leaves alone for a few minutes.
+    public func prefetchModels(retryingFailures: Bool = false) async {
+        if retryingFailures { catalog.forgetFailures() }
+        let providers: [CloudProvider] = switch preference {
+        case .cloud(let provider): [provider]
+        case .auto: CloudProvider.allCases
+        case .local, .pcc: []
+        }
+        await withTaskGroup(of: Void.self) { group in
+            for provider in providers where consent.granted(provider) && (!provider.keyRequired || hasKey(provider)) { group.addTask { _ = await listedModels(provider) } }
+        }
     }
 
     func modelID(_ provider: CloudProvider) -> String { models[provider.rawValue] ?? provider.defaultModel }
@@ -308,7 +396,7 @@ public struct ModelRouter: Sendable {
         return backend
     }
 
-    private static func recording(_ model: some LanguageModel, _ box: FailureBox) -> any LanguageModel { RecordedModel(base: model, box: box) }
+    private static func recording(_ model: some LanguageModel, _ box: FailureBox, _ label: String) -> any LanguageModel { RecordedModel(base: model, box: box, label: label) }
 }
 
 /// The error a provider actually threw. The chat layer rewrites errors into sentences, and the router needs the class they had.
@@ -325,12 +413,13 @@ final class FailureBox: Hashable, Sendable {
 }
 
 struct RecordedModel<Base: LanguageModel>: LanguageModel {
-    struct Config: Hashable, Sendable { var base: Base.Executor.Configuration; var box: FailureBox }
+    struct Config: Hashable, Sendable { var base: Base.Executor.Configuration; var box: FailureBox; var label: String }
     typealias Executor = RecordedExecutor<Base>
     var base: Base
     var box: FailureBox
+    var label: String
     var capabilities: LanguageModelCapabilities { base.capabilities }
-    var executorConfiguration: Config { Config(base: base.executorConfiguration, box: box) }
+    var executorConfiguration: Config { Config(base: base.executorConfiguration, box: box, label: label) }
 }
 
 struct RecordedExecutor<Base: LanguageModel>: LanguageModelExecutor {
@@ -338,12 +427,14 @@ struct RecordedExecutor<Base: LanguageModel>: LanguageModelExecutor {
     typealias Model = RecordedModel<Base>
     let inner: Base.Executor
     let box: FailureBox
-    init(configuration: Configuration) throws { inner = try Base.Executor(configuration: configuration.base); box = configuration.box }
+    let label: String
+    init(configuration: Configuration) throws { inner = try Base.Executor(configuration: configuration.base); box = configuration.box; label = configuration.label }
 
     func prewarm(model: Model, transcript: Transcript) { inner.prewarm(model: model.base, transcript: transcript) }
 
     func respond(to request: LanguageModelExecutorGenerationRequest, model: Model, streamingInto channel: LanguageModelExecutorGenerationChannel) async throws {
-        do { try await inner.respond(to: request, model: model.base, streamingInto: channel); box.record(nil); box.finishedRound(offeringTools: !request.enabledToolDefinitions.isEmpty) }
+        RickLog.info("model round on \(label), tools \(request.enabledToolDefinitions.count), mode \(request.generationOptions.toolCallingMode.map { "\($0)" } ?? "default")\(TurnTag.logSuffix)")
+        do { try await inner.respond(to: request, model: model.base, streamingInto: channel); box.record(nil); box.finishedRound(offeringTools: !request.enabledToolDefinitions.isEmpty && request.generationOptions.toolCallingMode != .disallowed) }
         catch { box.record(error); throw error }
     }
 }

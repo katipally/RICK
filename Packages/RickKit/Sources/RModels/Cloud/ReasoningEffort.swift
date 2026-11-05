@@ -1,6 +1,6 @@
 import Foundation
 
-/// How hard a model thinks, as Settings stores it per provider. `default` sends nothing, so a request is exactly what it was before the setting existed.
+/// How hard a model thinks, as Settings stores it per provider. `default` is the quickest setting the model takes, which `ModelRouter.effort` works out: off where the model can be switched off, else `low`, else nothing is sent.
 public enum Effort: String, CaseIterable, Sendable {
     case `default`, off, low, medium, high
 
@@ -9,6 +9,9 @@ public enum Effort: String, CaseIterable, Sendable {
     public static func levels(provider: String, modelID model: String) -> [Effort] {
         CloudProvider(rawValue: provider).map { ModelCatalog.traits($0, model).efforts } ?? []
     }
+
+    /// What `default` stands for among `levels`: off where the model can be switched off, else `low`, else `default` itself, which sends nothing.
+    public static func quickest(of levels: [Effort]) -> Effort { levels.contains(.off) ? .off : levels.contains(.low) ? .low : .default }
 
     /// `output_config.effort` on Anthropic's Messages API; off is a `thinking` value instead.
     var anthropicEffort: String? { [.low, .medium, .high].contains(self) ? rawValue : nil }

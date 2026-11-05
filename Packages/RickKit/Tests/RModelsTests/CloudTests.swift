@@ -132,9 +132,10 @@ import Testing
 
 // MARK: Real failures reach the loop's recovery
 
-private func claudeFailing(_ first: StubCloud.Reply, then: [String] = claudeText("Recovered."), pauses: CloudPauses, context: ContextCompactor? = nil, history: [Transcript.Entry] = [], seen: Seen = Seen()) async throws -> TurnLoop.Outcome {
+/// `times` is how many requests fail before one succeeds; the transport's own retry takes the first of a 5xx or a drop.
+private func claudeFailing(_ first: StubCloud.Reply, times: Int = 1, then: [String] = claudeText("Recovered."), pauses: CloudPauses, context: ContextCompactor? = nil, history: [Transcript.Entry] = [], seen: Seen = Seen()) async throws -> TurnLoop.Outcome {
     let key = freshKey()
-    let session = StubCloud.session(key: key) { request, body in seen.add(request, body); return seen.count == 1 ? first : StubCloud.Reply(chunks: then) }
+    let session = StubCloud.session(key: key) { request, body in seen.add(request, body); return seen.count <= times ? first : StubCloud.Reply(chunks: then) }
     return try await runCloud(cloudLoop(claudeModel(session, key: key), tools: [CloudProbe()], pauses: pauses, context: context), history: history)
 }
 
@@ -146,8 +147,63 @@ private func claudeFailing(_ first: StubCloud.Reply, then: [String] = claudeText
 
 @Test func anOverloadedProviderIsRetriedWithBackoff() async throws {
     let pauses = CloudPauses()
-    _ = try await claudeFailing(claudeError(529, "overloaded_error", "Overloaded"), pauses: pauses)
+    _ = try await claudeFailing(claudeError(529, "overloaded_error", "Overloaded"), times: 2, pauses: pauses)
     #expect(pauses.delays == [.seconds(1)])
+}
+
+@Test func aFailureBeforeTheFirstByteIsSentOnceMoreWithoutTheTurnNoticing() async throws {
+    let replies: [(String, StubCloud.Reply, Int)] = [
+        ("5xx", claudeError(503, "api_error", "down"), 1),
+        ("overloaded", claudeError(529, "overloaded_error", "Overloaded"), 1),
+        ("rate limit", claudeError(429, "rate_limit_error", "slow down", headers: ["retry-after": "0"]), 1),
+        ("drop", StubCloud.Reply(failure: .networkConnectionLost), 1),
+        ("error event first", StubCloud.Reply(chunks: sse([["type": "error", "error": ["type": "overloaded_error", "message": "Overloaded"]]])), 1),
+    ]
+    for (name, reply, _) in replies {
+        let pauses = CloudPauses(), seen = Seen()
+        let outcome = try await claudeFailing(reply, pauses: pauses, seen: seen)
+        #expect(seen.count == 2 && pauses.delays.isEmpty && !outcome.added.isEmpty, "\(name)")
+    }
+}
+
+@Test func theSameRetryServesEveryWireFormat() async throws {
+    let key = freshKey(), seen = Seen()
+    let chat = StubCloud.session(key: key) { request, body in seen.add(request, body); return seen.count == 1 ? StubCloud.Reply(status: 502, chunks: ["bad gateway"]) : StubCloud.Reply(chunks: openAIText("ok")) }
+    _ = try await runCloud(cloudLoop(openAIModel(chat, key: key), tools: [], pauses: CloudPauses()))
+    #expect(seen.count == 2)
+    let gKey = freshKey("AIzaTest"), gSeen = Seen()
+    let google = StubCloud.session(key: gKey) { request, body in gSeen.add(request, body); return gSeen.count == 1 ? StubCloud.Reply(failure: .cannotConnectToHost) : StubCloud.Reply(chunks: geminiText("ok")) }
+    _ = try await runCloud(cloudLoop(geminiModel(google, key: gKey), tools: [], pauses: CloudPauses()))
+    #expect(gSeen.count == 2)
+}
+
+@Test func aFailureRetryingCannotFixOrALongRetryAfterIsLeftToTheTurn() async throws {
+    var seen = Seen(), pauses = CloudPauses()
+    _ = try await claudeFailing(claudeError(429, "rate_limit_error", "slow", headers: ["retry-after": "30"]), pauses: pauses, seen: seen)
+    #expect(seen.count == 2 && pauses.delays == [.seconds(30)], "the transport did not wait 30 seconds itself")
+    seen = Seen(); pauses = CloudPauses()
+    _ = try await claudeFailing(StubCloud.Reply(failure: .notConnectedToInternet), pauses: pauses, seen: seen)
+    #expect(seen.count == 2 && pauses.delays == [.seconds(1)], "offline is not retried at once")
+    seen = Seen(); pauses = CloudPauses()
+    _ = try? await claudeFailing(claudeError(400, "invalid_request_error", "bad parameter"), pauses: pauses, seen: seen)
+    #expect(seen.count == 1)
+}
+
+@Test func aSilentRequestIsCutOffAtTheFirstLineTimeoutAndSentOnceMoreButALaterGapIsNot() async throws {
+    let key = freshKey(), seen = Seen()
+    let session = StubCloud.session(key: key) { request, body in seen.add(request, body); return seen.count == 1 ? StubCloud.Reply(hang: true) : StubCloud.Reply(chunks: claudeText("Back.")) }
+    let quick = AnthropicModel(transport: CloudTransport(session: session, firstLineTimeout: .milliseconds(150)) { key }, modelID: "claude-sonnet-5-5")
+    let pauses = CloudPauses(), emitted = CloudEmitted()
+    _ = try await runCloud(cloudLoop(quick, tools: [], pauses: pauses, emitted))
+    #expect(seen.count == 2 && pauses.delays.isEmpty && emitted.texts.last == "Back.")
+
+    let slowKey = freshKey(), slowSeen = Seen()
+    let pings = Array(repeating: ": " + String(repeating: "p", count: 3_000) + "\nevent: ping\ndata: {\"type\": \"ping\"}\n\n", count: 8) + claudeText("Worth the wait.")
+    let slow = StubCloud.session(key: slowKey) { request, body in slowSeen.add(request, body); return StubCloud.Reply(chunks: pings, gap: .milliseconds(150)) }
+    let model = AnthropicModel(transport: CloudTransport(session: slow, firstLineTimeout: .milliseconds(1_000)) { slowKey }, modelID: "claude-sonnet-5-5")
+    let later = CloudEmitted()
+    _ = try await runCloud(cloudLoop(model, tools: [], later))
+    #expect(slowSeen.count == 1 && later.texts.last == "Worth the wait.", "the limit ends with the first line")
 }
 
 @Test func anOverloadErrorInsideAnOpenStreamIsRetriedToo() async throws {
@@ -168,7 +224,7 @@ private func claudeFailing(_ first: StubCloud.Reply, then: [String] = claudeText
 @Test func aNetworkDropIsRetriedAndAnOfflineMacIsToo() async throws {
     for code in [URLError.Code.networkConnectionLost, .notConnectedToInternet, .timedOut] {
         let pauses = CloudPauses()
-        _ = try await claudeFailing(StubCloud.Reply(failure: code), pauses: pauses)
+        _ = try await claudeFailing(StubCloud.Reply(failure: code), times: [.networkConnectionLost, .timedOut].contains(code) ? 2 : 1, pauses: pauses)
         #expect(pauses.delays == [.seconds(1)])
     }
 }
@@ -532,4 +588,12 @@ func realGeminiAnswers() async throws {
     for text in ["auto", "local", "pcc"] + CloudProvider.allCases.map(\.rawValue) {
         #expect(RoutePreference(setting: ModelArgument(text)!.route).setting == text)
     }
+}
+
+@Test func aGeminiRoundThatMayNotCallToolsSetsFunctionCallingToNoneBesideTheTools() async throws {
+    let make = { (session: URLSession, key: String) in geminiModel(session, key: key) }
+    let off = try await firstBody(geminiText("ok"), allowsTools: false, make)
+    let mode = ((off["toolConfig"] as? [String: Any])?["functionCallingConfig"] as? [String: String])?["mode"]
+    #expect(mode == "NONE" && off["tools"] != nil)
+    #expect(try await firstBody(geminiText("ok"), make)["toolConfig"] == nil)
 }

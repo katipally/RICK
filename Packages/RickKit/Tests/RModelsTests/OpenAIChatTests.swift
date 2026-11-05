@@ -206,6 +206,53 @@ private let pixel: CGImage = {
     #expect((failure as? HTTPFailure)?.status == 400 && seen.count == 1)
 }
 
+@Test func aServerThatCallsTheLevelSentUnsupportedIsAskedAgainWithoutIt() async throws {
+    let key = freshKey("sk-test-"), seen = Seen()
+    let session = StubCloud.session(key: key) { request, body in
+        seen.add(request, body)
+        return decoded(body)["reasoning_effort"] != nil ? error(400, "Unsupported value: 'none' is not supported with this model. Supported values are: 'low', 'medium' and 'high'.", code: "unsupported_value") : StubCloud.Reply(chunks: openAIText("ok"))
+    }
+    let model = OpenAIChatModel(transport: CloudTransport(session: session) { key }, modelID: "gpt-test", baseURL: URL(string: "https://llm.example.test/v1")!, learned: LearnedQuirks(), effort: .off)
+    _ = try await runCloud(cloudLoop(model, tools: []))
+    #expect(seen.requests.map { $0.body["reasoning_effort"] as? String } == ["none", nil])
+}
+
+@Test func aBadRequestAboutTheTokenLimitIsNotTakenForTheLevel() async throws {
+    let key = freshKey("sk-test-"), seen = Seen()
+    let session = StubCloud.session(key: key) { request, body in
+        seen.add(request, body)
+        return error(400, "Unsupported parameter: 'max_tokens' is not supported with this model. Use 'max_completion_tokens' instead.", code: "unsupported_parameter")
+    }
+    let model = OpenAIChatModel(transport: CloudTransport(session: session) { key }, modelID: "gpt-test", baseURL: URL(string: "https://llm.example.test/v1")!, learned: LearnedQuirks(), effort: .off)
+    do { _ = try await runCloud(cloudLoop(model, tools: [])); Issue.record("expected a failure") }
+    catch { #expect((error as? HTTPFailure)?.status == 400 && seen.count == 1) }
+}
+
+// MARK: Rounds that may not call tools
+
+@Test func aRoundThatMayNotCallToolsAsksForNoToolChoiceBesideTheTools() async throws {
+    let plain = { (session: URLSession, key: String) in openAIModel(session, key: key) }
+    let off = try await firstBody(openAIText("ok"), allowsTools: false, plain)
+    #expect(off["tool_choice"] as? String == "none" && off["tools"] != nil)
+    #expect(try await firstBody(openAIText("ok"), plain)["tool_choice"] == nil)
+    #expect(try await firstBody(openAIText("ok"), tools: [], allowsTools: false, plain)["tool_choice"] == nil)
+    let refused = try await firstBody(openAIText("ok"), allowsTools: false) { openAIModel($0, key: $1, quirks: OpenAIQuirks(sendsToolChoice: false)) }
+    #expect(refused["tool_choice"] == nil && refused["tools"] != nil)
+}
+
+@Test func aServerThatRefusesToolChoiceIsAskedAgainWithoutItAndRemembersIt() async throws {
+    let key = freshKey("sk-test-"), seen = Seen(), learned = LearnedQuirks(), base = URL(string: "https://llm.example.test/v1")!
+    let session = StubCloud.session(key: key) { request, body in
+        seen.add(request, body)
+        return decoded(body)["tool_choice"] != nil ? error(400, "Unknown parameter: 'tool_choice'.") : StubCloud.Reply(chunks: openAIText("ok"))
+    }
+    let model = OpenAIChatModel(transport: CloudTransport(session: session) { key }, modelID: "gpt-test", baseURL: base, learned: learned)
+    _ = try await runCloud(toollessLoop(model, tools: [CloudProbe()]))
+    #expect(seen.requests.map { $0.body["tool_choice"] != nil } == [true, false] && seen.requests[1].body["tools"] != nil)
+    _ = try await runCloud(toollessLoop(model, tools: [CloudProbe()]))
+    #expect(seen.count == 3 && !learned.quirks(base, "gpt-test", default: OpenAIQuirks()).sendsToolChoice, "later rounds do not pay for the same 400")
+}
+
 // MARK: Request shape
 
 @Test func noAuthorizationHeaderIsSentWhenTheKeyIsEmpty() async throws {

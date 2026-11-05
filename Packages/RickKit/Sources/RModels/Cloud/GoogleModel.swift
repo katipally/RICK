@@ -7,26 +7,41 @@ struct GoogleModel: LanguageModel {
     var transport: CloudTransport
     var modelID: String
     var effort = Effort.default
+    var learned = LearnedQuirks()
     var capabilities: LanguageModelCapabilities { LanguageModelCapabilities([.toolCalling, .vision]) }
-    var executorConfiguration: Executor.Configuration { .init(transport: transport, modelID: modelID, clock: TurnClockRef(), effort: effort) }
+    var executorConfiguration: Executor.Configuration { .init(transport: transport, modelID: modelID, clock: TurnClockRef(), effort: effort, learned: learned) }
 
     struct Executor: LanguageModelExecutor {
-        struct Configuration: Hashable, Sendable { var transport: CloudTransport; var modelID: String; var clock: TurnClockRef; var effort: Effort }
+        struct Configuration: Hashable, Sendable { var transport: CloudTransport; var modelID: String; var clock: TurnClockRef; var effort: Effort; var learned: LearnedQuirks }
         typealias Model = GoogleModel
         let configuration: Configuration
         init(configuration: Configuration) throws { self.configuration = configuration }
 
+        /// A 400 that names thinking is answered once by asking again without `thinkingConfig`, and the refusal is remembered for the model.
         func respond(to request: LanguageModelExecutorGenerationRequest, model: GoogleModel, streamingInto channel: LanguageModelExecutorGenerationChannel) async throws {
+            let learned = configuration.learned, base = CloudProvider.google.defaultBaseURL!, id = configuration.modelID
+            var quirks = learned.quirks(base, id, default: OpenAIQuirks())
+            while true {
+                let effort: Effort = quirks.refusedEfforts.contains(configuration.effort) ? .default : configuration.effort
+                do { return try await send(request, effort: effort, streamingInto: channel) }
+                catch let failure as HTTPFailure where failure.status == 400 && effort != .default && failure.message.localizedCaseInsensitiveContains("thinking") {
+                    quirks.refusedEfforts.insert(configuration.effort)
+                    learned.remember(quirks, base, id)
+                }
+            }
+        }
+
+        private func send(_ request: LanguageModelExecutorGenerationRequest, effort: Effort, streamingInto channel: LanguageModelExecutorGenerationChannel) async throws {
             let key = try configuration.transport.apiKey()
             var http = URLRequest(url: URL(string: "https://generativelanguage.googleapis.com/v1beta/models/\(configuration.modelID):streamGenerateContent?alt=sse")!)
             http.httpMethod = "POST"
-            http.httpBody = try JSONSerialization.data(withJSONObject: Self.body(request, model: configuration.modelID, effort: configuration.effort))
+            http.httpBody = try JSONSerialization.data(withJSONObject: Self.body(request, model: configuration.modelID, effort: effort))
             for (name, value) in ["x-goog-api-key": key, "content-type": "application/json"] { http.setValue(value, forHTTPHeaderField: name) }
 
             let textID = UUID().uuidString, thoughtID = UUID().uuidString, callsID = UUID().uuidString
             try await configuration.transport.stream(http, key: key, clock: configuration.clock) { event in
                 if let block = (event["promptFeedback"] as? [String: Any])?["blockReason"] as? String {
-                    throw ChatError.modelDeclined("Gemini declined this request (\(block)). Rephrase it, or switch models.")
+                    throw ChatError.modelDeclined(String(localized: "Gemini declined this request (\(block)). Rephrase it, or switch models.", bundle: .module, comment: "Chat error banner"))
                 }
                 if let used = event["usageMetadata"] as? [String: Any] {
                     let cached = used["cachedContentTokenCount"] as? Int ?? 0
@@ -55,7 +70,7 @@ struct GoogleModel: LanguageModel {
                 case "MISSING_THOUGHT_SIGNATURE":
                     throw HTTPFailure(status: 400, message: "Gemini rejected the tool history because a thought signature was missing.")
                 case let reason?:
-                    throw ChatError.modelDeclined("Gemini stopped this reply (\(reason)). Rephrase the request, or switch models.")
+                    throw ChatError.modelDeclined(String(localized: "Gemini stopped this reply (\(reason)). Rephrase the request, or switch models.", bundle: .module, comment: "Chat error banner"))
                 }
             }
         }
@@ -103,6 +118,7 @@ struct GoogleModel: LanguageModel {
             if !system.isEmpty { body["systemInstruction"] = ["parts": [["text": system.joined(separator: "\n\n")]]] }
             if !request.enabledToolDefinitions.isEmpty {
                 body["tools"] = [["functionDeclarations": request.enabledToolDefinitions.map { ["name": $0.name, "description": $0.description, "parametersJsonSchema": Wire.schema($0)] }]]
+                if request.generationOptions.toolCallingMode == .disallowed { body["toolConfig"] = ["functionCallingConfig": ["mode": "NONE"]] }
             }
             return body
         }

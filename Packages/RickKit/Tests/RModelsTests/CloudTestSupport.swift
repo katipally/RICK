@@ -1,6 +1,7 @@
 import Foundation
 import FoundationModels
 import os
+import Testing
 @testable import RChat
 @testable import RModels
 
@@ -179,6 +180,22 @@ func cloudLoop(_ model: some LanguageModel, tools: [any Tool], pauses: CloudPaus
 
 func runCloud(_ loop: TurnLoop, history: [Transcript.Entry] = []) async throws -> TurnLoop.Outcome {
     try await loop.run(history: history, prompt: Prompt("Find it"), promptEntry: cloudPromptEntry)
+}
+
+/// A loop whose rounds may not call tools, as the round that wraps up a spent budget is.
+func toollessLoop(_ model: some LanguageModel, tools: [any Tool]) -> TurnLoop {
+    var options = GenerationOptions()
+    options.toolCallingMode = .disallowed
+    return TurnLoop(model: model, tools: tools, options: options, reasons: true, pause: { _ in }) { _ in }
+}
+
+/// The first request one turn sends with `tools` on offer, where the loop may call them or not.
+func firstBody<M: LanguageModel>(_ reply: [String], tools: [any Tool] = [CloudProbe()], allowsTools: Bool = true, _ make: (URLSession, String) -> M) async throws -> [String: Any] {
+    let key = freshKey(), seen = Seen()
+    let session = StubCloud.session(key: key) { request, body in seen.add(request, body); return StubCloud.Reply(chunks: reply) }
+    let model = make(session, key)
+    _ = try await runCloud(allowsTools ? cloudLoop(model, tools: tools) : toollessLoop(model, tools: tools))
+    return try #require(seen.requests.first).body
 }
 
 func freshKey(_ prefix: String = "sk-ant-test-") -> String { prefix + UUID().uuidString }

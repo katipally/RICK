@@ -162,6 +162,37 @@ private let boundMessage = "messages.2.content.0: Invalid `signature` in `thinki
     #expect(seen.count == 1)
 }
 
+// MARK: Rounds that may not call tools
+
+private func claudeFactory(_ dialect: AnthropicDialect) -> (URLSession, String) -> AnthropicModel {
+    { session, key in AnthropicModel(transport: CloudTransport(session: session) { key }, modelID: dialect == .minimax ? "MiniMax-M3" : "claude-sonnet-5-5", dialect: dialect) }
+}
+
+@Test func aRoundThatMayNotCallToolsSaysSoBesideTheToolsTheHistoryStillNeeds() async throws {
+    for dialect in [AnthropicDialect.anthropic, .minimax] {
+        let off = try await firstBody(claudeText("ok"), allowsTools: false, claudeFactory(dialect))
+        #expect(off["tool_choice"] as? [String: String] == ["type": "none"] && (off["tools"] as? [Any])?.count == 1, "\(dialect)")
+        let on = try await firstBody(claudeText("ok"), claudeFactory(dialect))
+        #expect(on["tool_choice"] == nil && on["tools"] != nil, "\(dialect)")
+        let bare = try await firstBody(claudeText("ok"), tools: [], allowsTools: false, claudeFactory(dialect))
+        #expect(bare["tool_choice"] == nil && bare["tools"] == nil, "\(dialect)")
+    }
+}
+
+@Test func aServerThatRefusesToolChoiceIsAskedAgainWithoutItAndOtherBadRequestsAreNot() async throws {
+    let key = freshKey(), seen = Seen()
+    let session = StubCloud.session(key: key) { request, body in
+        seen.add(request, body)
+        return (try? JSONSerialization.jsonObject(with: body) as? [String: Any])?["tool_choice"] != nil ? claudeError(400, "invalid_request_error", "tool_choice: Extra inputs are not permitted") : StubCloud.Reply(chunks: claudeText("ok"))
+    }
+    _ = try await runCloud(toollessLoop(claudeModel(session, key: key), tools: [CloudProbe()]))
+    #expect(seen.requests.map { $0.body["tool_choice"] != nil } == [true, false] && seen.requests[1].body["tools"] != nil)
+    let badKey = freshKey(), badSeen = Seen()
+    let bad = StubCloud.session(key: badKey) { request, body in badSeen.add(request, body); return claudeError(400, "invalid_request_error", "bad field") }
+    do { _ = try await runCloud(toollessLoop(claudeModel(bad, key: badKey), tools: [CloudProbe()])); Issue.record("expected a failure") } catch {}
+    #expect(badSeen.count == 1)
+}
+
 // MARK: Images
 
 private func picture(_ width: Int, _ height: Int, noisy: Bool, alpha: Bool = false) -> CGImage {
