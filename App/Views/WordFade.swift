@@ -4,67 +4,91 @@ import SwiftUI
 
 /// Which glyphs of a growing reply are still fading in. Glyphs are counted across the whole message in reading
 /// order; everything below `settled` is fully visible and the chunks cover the rest, one per arrival.
+/// A few words come into focus one by one; an arrival too big for that is swept in top-down by lines behind a soft edge.
 struct GlyphReveal: Equatable, Sendable {
+    /// How a glyph draws at a moment: `progress` from hidden (0) to shown (1) in `steps`, so neighbouring glyphs share one draw, and `sharp` when it only fades, without the blur.
+    struct Look: Equatable {
+        let progress: Double
+        let sharp: Bool
+    }
+
+    /// The lines an edge sweeps down, counted across the whole reply, and how many it passes a second.
+    struct Sweep: Equatable, Sendable {
+        let lines: ClosedRange<Int>
+        let speed: Double
+    }
+
     struct Chunk: Equatable, Sendable {
         let start: Int
         let count: Int
         let born: Double
+        var sweep: Sweep?
 
         /// Neighbouring glyphs start `glyphDelay` apart (about 35 ms per word), squeezed so one arrival never staggers past `maxStagger`.
         var delay: Double { min(GlyphReveal.glyphDelay, GlyphReveal.maxStagger / Double(count)) }
-        var finish: Double { born + delay * Double(count - 1) + RickMotion.wordFadeDuration }
+        var finish: Double {
+            guard let sweep else { return born + delay * Double(count - 1) + RickMotion.wordFadeDuration }
+            return born + (Double(sweep.lines.count - 1) + GlyphReveal.feather) / sweep.speed
+        }
     }
 
     static let glyphDelay = 0.006
     static let maxStagger = 0.3
-    /// An arrival larger than this animates only its newest glyphs, so a stall or a reload never fades a whole page.
+    /// An arrival larger than this is swept in instead, so a stall, a reload or a flush never fades a page glyph by glyph.
     static let maxAnimated = 240
-    /// Every frame of a fade repaints the whole message, which measured too slow past about 900 words, so a longer reply stops fading.
+    /// Every frame of a fade repaints the whole message, which measured too slow past about 900 words, so a longer reply stops fading word by word. A sweep draws whole lines, so it still runs.
     static let maxFaded = 5000
+    /// The sweep of the reference recording: about 11 lines in 0.6 s behind an edge `feather` lines soft, sped up so it never takes longer than `maxSweep`.
+    static let sweepRate = 22.0
+    static let feather = 2.5
+    static let maxSweep = 1.0
+    /// The longest a glyph takes from arriving to fully shown.
+    static let span = max(maxStagger + RickMotion.wordFadeDuration, maxSweep)
+    /// Fine enough that no step shows, coarse enough that a word mid-fade draws in a few layers, not one per glyph.
+    private static let steps = 16.0
 
     private(set) var total = 0
     private(set) var chunks: [Chunk] = []
 
     var settled: Int { chunks.first?.start ?? total }
 
-    /// A first arrival over `maxAnimated` is text the view already held when it appeared mid-stream, so it shows at once.
-    mutating func grow(to count: Int, at time: Double) {
+    /// Something was counted and all of it has finished arriving.
+    func isDone(at time: Double) -> Bool { total > 0 && chunks.allSatisfy { $0.finish <= time } }
+
+    /// `lines` gives the lines an arrival starting at a glyph sweeps down: from its first line, or the first one in view, to the last one in view.
+    mutating func grow(to count: Int, at time: Double, lines: (_ start: Int) -> ClosedRange<Int> = { _ in 0...0 }) {
         if count < total { truncate(to: count) }
         guard count > total else { return }
-        if count > Self.maxFaded {
-            chunks = []
-            total = count
-            return
-        }
-        var start = total
         if count - total > Self.maxAnimated {
-            start = total == 0 ? count : count - Self.maxAnimated
-            trim(below: start)
+            let swept = lines(total)
+            let speed = max(Self.sweepRate, (Double(swept.count - 1) + Self.feather) / Self.maxSweep)
+            chunks.append(Chunk(start: total, count: count - total, born: time, sweep: Sweep(lines: swept, speed: speed)))
+        } else if count > Self.maxFaded {
+            chunks = []
+        } else {
+            chunks.append(Chunk(start: total, count: count - total, born: time))
         }
-        if start < count { chunks.append(Chunk(start: start, count: count - start, born: time)) }
         total = count
         while let first = chunks.first, first.finish <= time { chunks.removeFirst() }
     }
 
-    /// 0 until the glyph's turn, then eased up to 1. A glyph that has not been counted yet stays hidden.
-    func progress(of glyph: Int, at time: Double) -> Double {
-        if glyph < settled { return 1 }
-        guard glyph < total, let chunk = chunks.last(where: { $0.start <= glyph }) else { return 0 }
-        let linear = (time - chunk.born - chunk.delay * Double(glyph - chunk.start)) / RickMotion.wordFadeDuration
+    /// Hidden until the glyph's turn, then eased up to shown. A glyph that has not been counted yet stays hidden.
+    /// A swept glyph takes its turn from its line, so every line below the last in view lands with it.
+    func look(of glyph: Int, line: Int, at time: Double) -> Look {
+        if glyph < settled { return Look(progress: 1, sharp: true) }
+        guard glyph < total, let chunk = chunks.last(where: { $0.start <= glyph }) else { return Look(progress: 0, sharp: true) }
+        let linear = if let sweep = chunk.sweep {
+            ((time - chunk.born) * sweep.speed - Double(min(max(line, sweep.lines.lowerBound), sweep.lines.upperBound) - sweep.lines.lowerBound)) / Self.feather
+        } else {
+            (time - chunk.born - chunk.delay * Double(glyph - chunk.start)) / RickMotion.wordFadeDuration
+        }
         let clamped = min(max(linear, 0), 1)
-        return 1 - (1 - clamped) * (1 - clamped)
+        return Look(progress: ((1 - (1 - clamped) * (1 - clamped)) * Self.steps).rounded() / Self.steps, sharp: chunk.sweep != nil)
     }
 
     private mutating func truncate(to count: Int) {
-        chunks = chunks.compactMap { $0.start < count ? Chunk(start: $0.start, count: min($0.count, count - $0.start), born: $0.born) : nil }
+        chunks = chunks.compactMap { $0.start < count ? Chunk(start: $0.start, count: min($0.count, count - $0.start), born: $0.born, sweep: $0.sweep) : nil }
         total = count
-    }
-
-    private mutating func trim(below start: Int) {
-        chunks = chunks.compactMap { chunk in
-            let end = chunk.start + chunk.count
-            return end > start ? Chunk(start: max(chunk.start, start), count: end - max(chunk.start, start), born: chunk.born) : nil
-        }
     }
 }
 
@@ -99,21 +123,31 @@ private extension Text.Layout {
 
 /// Reveal state shared by the measuring pass and the renderer, which run at different moments of one frame.
 private final class RevealBox: Sendable {
+    /// Where a text starts among the reply's glyphs and lines.
+    struct Base { var glyph = 0, line = 0 }
+
     struct State {
         var reveal = GlyphReveal()
-        /// Every measured text with the number of glyphs before it.
-        var anchors: [TextKey: Int] = [:]
+        /// Every measured text with what comes before it.
+        var anchors: [TextKey: Base] = [:]
         /// The last text, the one that grows.
-        var tail: (key: TextKey, base: Int)?
+        var tail: (key: TextKey, base: Base)?
+        var lines = 0
+        /// The share of the reply's height in view, top to bottom.
+        var visible: ClosedRange<Double> = 0...1
+        /// The first glyphs counted were already shown by an earlier view, so they show at once.
+        var instant = false
 
-        /// Where an unmeasured text starts: after the tail it extends, else past every counted glyph so all of it starts hidden.
-        func fallbackBase(for key: TextKey) -> Int {
-            guard let tail, key.extends(tail.key) else { return reveal.total }
+        /// Where an unmeasured text starts: after the tail it extends, else past everything counted so all of it starts hidden.
+        func fallbackBase(for key: TextKey) -> Base {
+            guard let tail, key.extends(tail.key) else { return Base(glyph: reveal.total, line: lines) }
             return tail.base
         }
     }
 
-    let state = Mutex(State())
+    let state: Mutex<State>
+
+    init(instant: Bool = false) { state = Mutex(State(instant: instant)) }
 }
 
 /// Draws the glyphs of a reply as `box` says. Without a box it draws plain.
@@ -121,6 +155,8 @@ private struct WordFadeRenderer: TextRenderer {
     let box: RevealBox?
     /// Changes every frame so each tick redraws.
     let frame: Int
+    /// What a word blurs from as it comes into focus. 0 under Reduce Motion, which leaves the fade alone.
+    let blur: CGFloat
 
     func draw(layout: Text.Layout, in context: inout GraphicsContext) {
         guard let box, let origin = layout.firstCharacter else {
@@ -129,44 +165,58 @@ private struct WordFadeRenderer: TextRenderer {
         }
         let now = ProcessInfo.processInfo.systemUptime
         let key = TextKey(layout)
-        let (reveal, known, base) = box.state.withLock { ($0.reveal, $0.anchors[key], $0.anchors[key] ?? $0.fallbackBase(for: key)) }
-        if let known, known + key.count <= reveal.settled {
+        let (reveal, known, base, placed) = box.state.withLock { ($0.reveal, $0.anchors[key], $0.anchors[key] ?? $0.fallbackBase(for: key), $0.tail.map { key.extends($0.key) } ?? false) }
+        // A text not measured yet that is no growth of the tail is the same glyphs regrouped, such as the pieces merging: once every glyph has arrived it draws whole instead of hidden for a frame.
+        if known.map({ $0.glyph + key.count <= reveal.settled }) ?? (!placed && reveal.isDone(at: now)) {
             for line in layout { context.draw(line) }
             return
         }
-        for line in layout {
-            for run in line {
+        for (index, line) in layout.enumerated() {
+            for run in line where !run.isEmpty {
                 let characters = run.characterIndices
-                var i = 0
+                func look(_ i: Int) -> GlyphReveal.Look {
+                    reveal.look(of: base.glyph + origin.distance(to: characters[min(i, characters.count - 1)]), line: base.line + index, at: now)
+                }
+                var i = 0, current = look(0)
                 while i < run.count {
-                    let progress = reveal.progress(of: base + origin.distance(to: characters[min(i, characters.count - 1)]), at: now)
-                    if progress >= 1 {
-                        var end = i + 1
-                        while end < run.count, reveal.progress(of: base + origin.distance(to: characters[min(end, characters.count - 1)]), at: now) >= 1 { end += 1 }
-                        context.draw(run[i..<end])
-                        i = end
-                        continue
+                    var end = i + 1, next = current
+                    while end < run.count {
+                        next = look(end)
+                        if next != current { break }
+                        end += 1
                     }
-                    if progress > 0 {
-                        var glyph = context
-                        glyph.opacity = progress
-                        glyph.translateBy(x: 0, y: RickMotion.wordFadeRise * (1 - progress))
-                        glyph.draw(run[i..<i + 1])
-                    }
-                    i += 1
+                    draw(run[i..<end], current, in: &context)
+                    (i, current) = (end, next)
                 }
             }
         }
     }
+
+    private func draw(_ glyphs: Text.Layout.RunSlice, _ look: GlyphReveal.Look, in context: inout GraphicsContext) {
+        guard look.progress < 1 else { return context.draw(glyphs) }
+        guard look.progress > 0 else { return }
+        var faded = context
+        faded.opacity = look.progress
+        let radius = look.sharp ? 0 : blur * (1 - look.progress)
+        if radius > 0 {
+            // A filter draws through a layer as big as the clip, so the clip is kept to the glyphs and the spread of their blur.
+            faded.clip(to: Path(glyphs.typographicBounds.rect.insetBy(dx: -2 * radius, dy: -2 * radius)))
+            faded.addFilter(.blur(radius: radius))
+        }
+        faded.draw(glyphs)
+    }
 }
 
-/// One frame per display refresh until `until`, then nothing: the timeline stops with the last fade.
+/// One frame every 1/`rate` second until `until`, then nothing: the timeline stops with the last fade.
 private struct FadeSchedule: TimelineSchedule {
+    /// A swept line fades in about a tenth of a second, which takes 60 frames a second to draw without steps.
+    static let rate = 60.0
+
     let until: Date
 
     func entries(from start: Date, mode: Mode) -> some Sequence<Date> {
-        let frames = max(0, Int((until.timeIntervalSince(start) * 60).rounded(.up)))
-        return (0...frames).lazy.map { start.addingTimeInterval(Double($0) / 60) }
+        let frames = max(0, Int((until.timeIntervalSince(start) * Self.rate).rounded(.up)))
+        return (0...frames).lazy.map { start.addingTimeInterval(Double($0) / Self.rate) }
     }
 }
 
@@ -198,7 +248,7 @@ final class StreamFlow {
     /// Frame rate of the release clock.
     private static let tick = 1.0 / 60
     /// The longest a released word takes to finish fading.
-    private static let fadeSpan = GlyphReveal.maxStagger + RickMotion.wordFadeDuration
+    private static let fadeSpan = GlyphReveal.span
 
     private(set) var pieces: [Piece]
     /// When the newest released words finish fading.

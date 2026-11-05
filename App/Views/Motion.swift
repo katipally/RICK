@@ -17,9 +17,9 @@ enum RickMotion {
     static let reducedFade: TimeInterval = 0.15
     /// How far a pressed control shrinks.
     static let pressScale: CGFloat = 0.94
-    /// A streamed word fading in: same length as `content`, and how far it settles upward in points.
-    static let wordFadeDuration: TimeInterval = 0.22
-    static let wordFadeRise: CGFloat = 2
+    /// A streamed word coming into focus, like the status label: how long it fades in, and the blur in points it starts from.
+    static let wordFadeDuration: TimeInterval = 0.18
+    static let wordFadeBlur: CGFloat = 6
     /// How long a moving pill's trailing edge waits for its leading edge, so the pill stretches in transit.
     static let edgeLag: TimeInterval = 0.06
 

@@ -51,17 +51,49 @@ final class WordFadeTests: XCTestCase {
         XCTAssertEqual(reveal.chunks.count, 1)
     }
 
-    func testOversizedFirstArrivalIsNotReplayed() {
-        let reveal = streamed([(GlyphReveal.maxAnimated + 1, 0)])
-        XCTAssertEqual(reveal.settled, GlyphReveal.maxAnimated + 1)
+    private func swept(lines: ClosedRange<Int>) -> GlyphReveal {
+        var reveal = GlyphReveal()
+        reveal.grow(to: GlyphReveal.maxAnimated + 1, at: 0) { _ in lines }
+        return reveal
     }
 
-    func testOversizedLaterArrivalAnimatesOnlyItsNewestGlyphs() {
+    func testOversizedFirstArrivalSweepsDownByLine() {
+        let reveal = swept(lines: 0...10)
+        XCTAssertEqual(reveal.look(of: 0, line: 0, at: 0).progress, 0)
+        let top = reveal.look(of: 0, line: 0, at: 0.2), lower = reveal.look(of: 0, line: 5, at: 0.2)
+        XCTAssertGreaterThan(top.progress, lower.progress)
+        XCTAssertTrue(top.sharp)
+        XCTAssertEqual(reveal.look(of: 0, line: 10, at: 0.6).progress, 1)
+    }
+
+    func testSweepNeverOutlastsItsCap() {
+        let reveal = swept(lines: 0...200)
+        XCTAssertLessThanOrEqual(reveal.chunks[0].finish, GlyphReveal.maxSweep + 1e-9)
+        XCTAssertEqual(reveal.look(of: 0, line: 500, at: GlyphReveal.maxSweep).progress, 1)
+    }
+
+    func testLinesAboveTheSweptOnesComeInWithTheFirst() {
+        let reveal = swept(lines: 20...30)
+        XCTAssertEqual(reveal.look(of: 0, line: 0, at: 0.1), reveal.look(of: 0, line: 20, at: 0.1))
+    }
+
+    func testOneLineSweepIsAPlainFade() {
+        let reveal = swept(lines: 4...4)
+        XCTAssertEqual(reveal.look(of: 0, line: 0, at: 0.05), reveal.look(of: 0, line: 9, at: 0.05))
+        XCTAssertEqual(reveal.look(of: 0, line: 0, at: 0.2).progress, 1)
+    }
+
+    func testOversizedLaterArrivalSweepsOnlyTheNewGlyphs() {
         let count = 10 + GlyphReveal.maxAnimated + 100
-        let reveal = streamed([(10, 0), (count, 1)])
-        XCTAssertEqual(reveal.settled, count - GlyphReveal.maxAnimated)
-        XCTAssertEqual(reveal.progress(of: count - GlyphReveal.maxAnimated - 1, at: 1), 1)
-        XCTAssertEqual(reveal.progress(of: count - 1, at: 1), 0)
+        var reveal = streamed([(10, 0)])
+        reveal.grow(to: count, at: 1) { _ in 3...8 }
+        XCTAssertEqual(reveal.settled, 10)
+        XCTAssertEqual(reveal.look(of: count - 1, line: 3, at: 1).progress, 0)
+        XCTAssertNotNil(reveal.chunks.last?.sweep)
+    }
+
+    func testWordsBlurWhileSweptLinesOnlyFade() {
+        XCTAssertFalse(streamed([(10, 0)]).look(of: 5, line: 0, at: fade / 2).sharp)
     }
 
     func testShrinkingTextDropsTheGlyphsThatWentAway() {
@@ -82,4 +114,8 @@ final class WordFadeTests: XCTestCase {
         XCTAssertEqual(reveal.settled, GlyphReveal.maxFaded + 20)
         XCTAssertEqual(reveal.progress(of: GlyphReveal.maxFaded + 19, at: 1.05), 1)
     }
+}
+
+private extension GlyphReveal {
+    func progress(of glyph: Int, at time: Double) -> Double { look(of: glyph, line: 0, at: time).progress }
 }

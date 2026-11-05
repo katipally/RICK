@@ -13,8 +13,8 @@ final class SettledPrefix {
         var gap: CGFloat
     }
 
-    /// A glyph finishes fading `GlyphReveal.maxStagger + wordFadeDuration` after it arrives; the rest covers the layout before it is counted.
-    static let settleDelay = GlyphReveal.maxStagger + RickMotion.wordFadeDuration + 0.1
+    /// A glyph finishes fading `GlyphReveal.span` after it arrives; the rest covers the layout before it is counted.
+    static let settleDelay = GlyphReveal.span + 0.1
 
     private struct Margins { var top: CGFloat?; var bottom: CGFloat?; var isParagraph = false }
     private struct Candidate { var cut: Cut; var found: Double }
