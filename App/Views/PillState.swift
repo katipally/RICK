@@ -116,14 +116,14 @@ enum PillFit {
 
     /// `ideal` is the measured size of the state's content, `fieldHeight` the text field's, `maxHeight` what the canvas leaves for a card.
     static func size(_ state: PillState, ideal: CGSize, fieldHeight: CGFloat, maxWidth: CGFloat, maxHeight: CGFloat) -> CGSize {
-        let button = NotchMetrics.composerButton
+        let least = NotchMetrics.pillHeight
         switch state {
         case .composer:
-            return CGSize(width: NotchComposer.pillWidth(in: maxWidth), height: max(button, fieldHeight))
+            return CGSize(width: NotchComposer.pillWidth(in: maxWidth), height: max(NotchMetrics.composerButton, fieldHeight))
         case .approval, .question:
-            return CGSize(width: max(button, maxWidth), height: min(max(button, ideal.height), max(button, maxHeight)))
+            return CGSize(width: max(least, maxWidth), height: min(max(least, ideal.height), max(least, maxHeight)))
         default:
-            return CGSize(width: min(max(button, ideal.width), max(button, maxWidth)), height: max(button, ideal.height))
+            return CGSize(width: min(max(least, ideal.width), max(least, maxWidth)), height: max(least, ideal.height))
         }
     }
 }

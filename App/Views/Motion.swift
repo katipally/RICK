@@ -64,8 +64,12 @@ enum RickMotion {
 
         static let fadeOutAnimation = Animation.easeOut(duration: fadeOut)
         static let fadeInAnimation = Animation.easeOut(duration: fadeIn)
-        /// Soft spring for the shape and every button budding or merging with it.
-        static let spring = Animation.spring(duration: morph, bounce: 0.12)
+        /// How soft the content goes as it fades out and comes back.
+        static let blur: CGFloat = 6
+        /// The spring for the shape and every button budding or merging with it: it runs a touch past its new size and settles back.
+        static let spring = Animation.spring(duration: morph, bounce: 0.18)
+        /// A size change inside one state, like a new label widening the pill: longer and calmer than a change of state.
+        static let resize = Animation.spring(duration: 0.4, bounce: 0.1)
         /// The spring as it starts when a change begins at t=0 and nothing has waited yet.
         static let shape = spring.delay(fadeOut)
         /// Fade in, as it starts at t=0, for the last `fadeIn` of the clock.

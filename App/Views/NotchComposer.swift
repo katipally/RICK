@@ -59,6 +59,7 @@ struct NotchComposer: View {
     @State private var covered = false
     /// Buttons budding out of the pill or merging into it move through their reach, so the container fuses at its full distance until they settle.
     @State private var morphing = false
+    @State private var hovered = false
     @State private var change: Task<Void, Never>?
     @State private var resize: Task<Void, Never>?
     /// The index's or Spotlight's files for the current `@` query; apps and skills are matched live from their own lists.
@@ -122,6 +123,9 @@ struct NotchComposer: View {
                 .accessibilityHidden(detached)
             }
             .frame(width: width)
+            .onHover { hovered = $0 }
+            // Opening or closing the panel moves the row out from under a still pointer, which reports no exit.
+            .onChange(of: detached) { hovered = false }
             .onGeometryChange(for: CGFloat.self) { $0.size.height } action: { rowHeight = $0 }
             .modifier(DropFollow(part: .pill, progress: drop))
         }
@@ -149,7 +153,7 @@ struct NotchComposer: View {
             }
         }
         .background(alignment: .top) {
-            PillContent(state: state, chat: chat, voice: voice, speechLevel: speechLevel, width: width, sizing: true)
+            PillContent(state: state, chat: chat, voice: voice, speechLevel: speechLevel, width: width, sizing: true, pointerOver: hovered)
                 .fixedSize(horizontal: !state.isCard, vertical: true)
                 .hidden()
                 .allowsHitTesting(false)
@@ -224,7 +228,7 @@ struct NotchComposer: View {
             guard !Task.isCancelled else { return }
             shown = new
             morphing = true
-            withAnimation(RickMotion.Pill.spring) { layout = fit(new) }
+            withAnimation(reduceMotion ? RickMotion.Pill.reduced : RickMotion.Pill.spring) { layout = fit(new) }
             focus()
             try? await Task.sleep(for: .seconds(RickMotion.Pill.morph - RickMotion.Pill.fadeIn))
             guard !Task.isCancelled else { return }
@@ -241,7 +245,7 @@ struct NotchComposer: View {
     }
 
     private func refit() {
-        withAnimation(RickMotion.Pill.spring) { layout = fit(displayed) }
+        withAnimation(reduceMotion ? RickMotion.Pill.reduced : RickMotion.Pill.resize) { layout = fit(displayed) }
     }
 
     /// A new label inside the same state waits for a quiet moment before the pill follows it, so a quick run of tools does not make it jitter.
@@ -255,10 +259,14 @@ struct NotchComposer: View {
 
     // MARK: - Pill
 
+    /// SwiftUI content softens as it fades; the AppKit text field cannot take a blur, so it only fades.
+    private var contentBlur: CGFloat { contentOn || reduceMotion ? 0 : RickMotion.Pill.blur }
+
     private var pill: some View {
         ZStack {
             field
-            PillContent(state: displayed, chat: chat, voice: voice, speechLevel: speechLevel, width: width, onOpen: onOpen, onContinue: onContinue, onBackToLatest: onBackToLatest)
+            PillContent(state: displayed, chat: chat, voice: voice, speechLevel: speechLevel, width: width, escStops: !detached && canFocus, onOpen: onOpen, onContinue: onContinue, onBackToLatest: onBackToLatest)
+                .blur(radius: contentBlur)
         }
         .opacity(contentOn ? 1 : 0)
         .rickAnimation(contentOn ? RickMotion.Pill.fadeInAnimation : RickMotion.Pill.fadeOutAnimation, value: contentOn)
@@ -355,6 +363,7 @@ struct NotchComposer: View {
                 .rickAnimation(.snap, value: symbol)
                 .foregroundStyle(Color.rickTextPrimary.opacity(enabled ? 1 : RickOpacity.disabled))
                 .opacity(rest && contentOn ? 1 : 0)
+                .blur(radius: contentBlur)
                 .rickAnimation(contentOn ? RickMotion.Pill.fadeInAnimation : RickMotion.Pill.fadeOutAnimation, value: contentOn)
                 .frame(width: NotchMetrics.composerButton, height: NotchMetrics.composerButton)
                 .rickGlass(Circle(), tint: tint?.opacity(rest ? 1 : 0), interactive: true)

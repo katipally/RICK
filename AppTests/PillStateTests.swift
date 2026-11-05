@@ -184,17 +184,28 @@ final class PillStateTests: XCTestCase {
         let size = PillFit.size(.composer, ideal: .zero, fieldHeight: 32, maxWidth: 504, maxHeight: 400)
         XCTAssertEqual(size.width, NotchComposer.pillWidth(in: 504))
         XCTAssertEqual(size.height, NotchMetrics.composerButton, "never shorter than a button")
-        XCTAssertEqual(PillFit.size(.composer, ideal: .zero, fieldHeight: 70, maxWidth: 504, maxHeight: 400).height, 70, "a tall draft grows it")
+        XCTAssertEqual(PillFit.size(.composer, ideal: .zero, fieldHeight: 90, maxWidth: 504, maxHeight: 400).height, 90, "a tall draft grows it")
+    }
+
+    func testTheComposerRowIsAStepTallerThanTheStatusPill() {
+        XCTAssertEqual(NotchMetrics.pillHeight, 44)
+        XCTAssertEqual(NotchMetrics.composerButton, 48)
+        XCTAssertEqual(NotchMetrics.composerRadius, NotchMetrics.composerButton / 2, "a capsule at one line, keeping that radius as a draft grows")
+        XCTAssertEqual(NotchMetrics.cardRadius, 22, "a card keeps the status pill's corner, not the composer's")
+        XCTAssertEqual(NotchMetrics.composerGlyph, 17, "a composer button's glyph is a little over a third of its height")
+        XCTAssertEqual(ComposerNSTextView.firstLineHeight, NotchMetrics.composerButton, accuracy: 0.5, "one line fills the row exactly")
+        let working = PillFit.size(.working, ideal: CGSize(width: 180, height: 30), fieldHeight: 0, maxWidth: 504, maxHeight: 400)
+        XCTAssertLessThan(working.height, PillFit.size(.composer, ideal: .zero, fieldHeight: 0, maxWidth: 504, maxHeight: 400).height)
     }
 
     func testAStatusPillHugsItsContentAndNeverPassesTheComposer() {
         let hug = PillFit.size(.working, ideal: CGSize(width: 180, height: 30), fieldHeight: 0, maxWidth: 504, maxHeight: 400)
         XCTAssertEqual(hug.width, 180)
-        XCTAssertEqual(hug.height, NotchMetrics.composerButton)
+        XCTAssertEqual(hug.height, NotchMetrics.pillHeight)
         let long = PillFit.size(.working, ideal: CGSize(width: 900, height: 30), fieldHeight: 0, maxWidth: 504, maxHeight: 400)
         XCTAssertEqual(long.width, 504, "only at the maximum does text truncate")
         let tiny = PillFit.size(.thinking, ideal: CGSize(width: 4, height: 4), fieldHeight: 0, maxWidth: 504, maxHeight: 400)
-        XCTAssertEqual(tiny, CGSize(width: NotchMetrics.composerButton, height: NotchMetrics.composerButton))
+        XCTAssertEqual(tiny, CGSize(width: NotchMetrics.pillHeight, height: NotchMetrics.pillHeight))
     }
 
     func testAnApprovalCardSpansTheComposerAndStopsAtTheRoomTheCanvasLeaves() {
@@ -202,7 +213,7 @@ final class PillStateTests: XCTestCase {
         XCTAssertEqual(card, CGSize(width: 504, height: 150))
         XCTAssertEqual(PillFit.size(.approval, ideal: CGSize(width: 480, height: 5000), fieldHeight: 0, maxWidth: 504, maxHeight: 360).height, 360)
         XCTAssertEqual(PillFit.size(.approval, ideal: CGSize(width: 480, height: 5000), fieldHeight: 0, maxWidth: 504, maxHeight: 0).height,
-                       NotchMetrics.composerButton, "no room still leaves a card that can be read by scrolling")
+                       NotchMetrics.pillHeight, "no room still leaves a card that can be read by scrolling")
     }
 
     // MARK: - Measured text
@@ -215,13 +226,29 @@ final class PillStateTests: XCTestCase {
         return ChatStore(core: RickCore(database: database, home: home), sessions: SessionManager(database: database))
     }
 
-    private func fitted(_ state: PillState, _ chat: ChatStore) -> CGSize {
-        let host = NSHostingView(rootView: PillContent(state: state, chat: chat, voice: nil, width: 504, sizing: true).fixedSize())
+    private func fitted(_ state: PillState, _ chat: ChatStore, escStops: Bool = false, pointerOver: Bool = false) -> CGSize {
+        let host = NSHostingView(rootView: PillContent(state: state, chat: chat, voice: nil, width: 504, escStops: escStops, sizing: true, pointerOver: pointerOver).fixedSize())
         return host.fittingSize
     }
 
     private func textWidth(_ text: String) -> CGFloat {
         NSAttributedString(string: text, attributes: [.font: NSFont.systemFont(ofSize: 11, weight: .medium)]).size().width
+    }
+
+    func testANoticeWithAnActionWidensThePillForItsButtonAndKeepsTheShortLine() async throws {
+        let chat = try makeChat()
+        func width(after event: TranscriptEvent) async -> CGFloat {
+            let engine = FakeEngine()
+            let voice = VoiceController(makeEngine: { engine }, send: { _ in true }, noticeDuration: .seconds(30))
+            voice.begin()
+            engine.emit(event)
+            await eventually { voice.phase == .notice }
+            return NSHostingView(rootView: PillContent(state: .notice, chat: chat, voice: voice, width: 504, sizing: true).fixedSize()).fittingSize.width
+        }
+        let plain = await width(after: .failed("Mic access off"))
+        let withButton = await width(after: .failure(of: VoiceError.micDenied))
+        XCTAssertGreaterThan(withButton, plain, "the button is part of what the hidden copy measures")
+        XCTAssertLessThan(withButton, textWidth(VoiceError.micDenied.localizedDescription), "the short line, not the full sentence")
     }
 
     func testThinkingFitsInFullBesideStopWithItsPadding() throws {
@@ -233,10 +260,19 @@ final class PillStateTests: XCTestCase {
     func testThePillOffersNoStopWhileTheFinishedStatusIsHeld() throws {
         let chat = try makeChat()
         chat.beginWorking()
-        let running = fitted(.thinking, chat).width
+        let running = fitted(.thinking, chat, escStops: true).width
         chat.track(.turnEnded(status: .completed, outcome: .completed))
         XCTAssertNotNil(chat.foregroundStatus)
-        XCTAssertLessThan(fitted(.thinking, chat).width, running - textWidth("Stop"))
+        XCTAssertLessThan(fitted(.thinking, chat, escStops: true).width, running - textWidth("Stop"))
+    }
+
+    func testAClosedPillReservesNoStopUntilThePointerIsOverIt() throws {
+        let chat = try makeChat()
+        chat.beginWorking()
+        let rest = fitted(.thinking, chat).width
+        XCTAssertGreaterThan(fitted(.thinking, chat, pointerOver: true).width, rest + textWidth("esc"), "hover grows the pill for Stop")
+        XCTAssertEqual(fitted(.thinking, chat, escStops: true).width, fitted(.thinking, chat, pointerOver: true).width, accuracy: 0.5,
+                       "where Esc works its keycap fills the same slot at rest")
     }
 
     func testAToolLabelWidensThePillWithItsRealText() throws {
@@ -251,9 +287,15 @@ final class PillStateTests: XCTestCase {
 
     func testEveryStateHasAHeightThatFitsInsideTheFloor() throws {
         let chat = try makeChat()
-        for state in [PillState.thinking, .writing, .failure, .continueChat, .latest(stop: true), .listening(stop: true)] {
-            XCTAssertLessThanOrEqual(fitted(state, chat).height, NotchMetrics.composerButton, "\(state)")
+        for state in [PillState.continueChat, .latest(stop: true)] {
+            XCTAssertLessThanOrEqual(fitted(state, chat).height, NotchMetrics.pillHeight, "\(state)")
         }
+        for state in [PillState.thinking, .writing, .failure] {
+            XCTAssertEqual(fitted(state, chat).height, RickSize.pillMark + 2 * RickSpacing.sm, accuracy: 0.5, "Rick's mark sets the status pill's height: \(state)")
+        }
+        let listening = fitted(.listening(stop: true), chat).height
+        XCTAssertEqual(listening, RickSize.voiceMark + 2 * RickSpacing.sm, accuracy: 0.5, "the voice mark sets the listening pill's height, taller than the floor")
+        XCTAssertGreaterThan(listening, NotchMetrics.pillHeight)
     }
 
     func testAnApprovalCardKeepsItsButtonsOnScreenWhenTheRoomIsShort() async throws {
@@ -350,9 +392,9 @@ final class PillStateTests: XCTestCase {
         try await Task.sleep(for: .milliseconds(50))
         XCTAssertNotNil(chat.core.approvals.current)
         chat.beginWorking()
-        let (_, window) = hosted(PillContent(state: .thinking, chat: chat, voice: nil, width: 504), height: NotchMetrics.composerButton)
+        let (_, window) = hosted(PillContent(state: .thinking, chat: chat, voice: nil, width: 504, hovering: true), height: NotchMetrics.pillHeight)
         let stopped = try await clickAcross(window, fromRight: true) { chat.core.approvals.current == nil }
-        XCTAssertTrue(stopped, "Stop is ChatStore.interrupt, which denies what is waiting")
+        XCTAssertTrue(stopped, "Hovering swaps the esc keycap for Stop, which is ChatStore.interrupt, which denies what is waiting")
         waiting.cancel()
         let decision = await waiting.value
         XCTAssertEqual(decision, .deny)
@@ -367,7 +409,7 @@ final class PillStateTests: XCTestCase {
         chat.errorText = "Model failed"
         XCTAssertTrue(chat.showsFailure)
         let before = chat.runID
-        let (_, window) = hosted(PillContent(state: .failure, chat: chat, voice: nil, width: 504), height: NotchMetrics.composerButton)
+        let (_, window) = hosted(PillContent(state: .failure, chat: chat, voice: nil, width: 504), height: NotchMetrics.pillHeight)
         let retried = try await clickAcross(window) { chat.runID == before + 1 || chat.errorText != "Model failed" }
         XCTAssertTrue(retried, "retryLast ran, so a run started or the missing model was reported")
         chat.interrupt()

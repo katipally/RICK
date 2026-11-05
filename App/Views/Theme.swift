@@ -32,11 +32,18 @@ enum NotchMetrics {
     /// Corner radii: (top, bottom) for the closed notch and the open panel.
     static let cornerClosed: (top: CGFloat, bottom: CGFloat) = (6, 14)
     static let cornerOpen: (top: CGFloat, bottom: CGFloat) = (20, 26)
-    /// The composer's circular buttons, which are also the least height of the pill, and the width of the whole composer when the panel has room.
-    static let composerButton: CGFloat = 44
-    /// The pill's corner radius: a capsule at its least height, a rounded rectangle once a draft grows it taller.
+    /// The least height of a status pill.
+    static let pillHeight: CGFloat = 44
+    /// The composer's one-line height, which its circular buttons share, so the row reads a step taller than the pill it morphs into.
+    static let composerButton = (pillHeight * 1.1).rounded()
+    /// The pill's corner radius: a capsule at the composer's one-line height and any shorter pill, a rounded rectangle once a draft or card is taller.
     static let composerRadius = composerButton / 2
-    static let composerWidth: CGFloat = 504
+    /// The corner radius of a card pill, which stays a rounded rectangle at its taller height.
+    static let cardRadius = pillHeight / 2
+    /// The glyph in a composer button, a little over a third of its height.
+    static let composerGlyph = (composerButton * 0.36).rounded()
+    /// Between a leading mark and the text after it, as a share of the pill's height.
+    static let markGap: CGFloat = 0.3
     /// Between the pill and each button.
     static let composerGap = RickSpacing.xs
     /// The composer's glass container spacing at rest. Glass fuses gaps up to about half of it, so the `composerGap` (6) stays apart.
@@ -144,6 +151,10 @@ extension Font {
     static let rickTitle = Font.system(.title3, weight: .semibold)
     static let rickBody = Font.system(.body)
     static let rickRow = Font.system(.callout, weight: .medium)
+    /// A pill's status text, about a third of the pill's height.
+    static let rickStatus = Font.system(.title2)
+    /// What you type in the composer, about a third of its height.
+    static let rickInput = Font.system(.title3)
     static let rickCaption = Font.system(.subheadline)
     static let rickFootnote = Font.system(.footnote)
     static let rickGreeting = Font.system(.largeTitle, weight: .medium)

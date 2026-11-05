@@ -1,9 +1,10 @@
 import RChat
 import SwiftUI
 
-/// A Stop button beside a pill's label: what it says to assistive tech, and what it does.
+/// What stops a pill's state: what the button says to assistive tech, whether Esc does it too (so the pill hints at it), and what it does.
 private struct PillStop {
     let help: LocalizedStringKey
+    var esc = true
     let action: () -> Void
 }
 
@@ -30,6 +31,8 @@ struct PillContent: View {
     var speechLevel: () -> Float = { 0 }
     /// The composer's total width, which a card spans.
     let width: CGFloat
+    /// The panel has the keyboard, so Esc stops a run; a closed notch's does not, and the pill hints at nothing it cannot do.
+    var escStops = false
     var sizing = false
     /// A tap on the label rather than a button; set on a closed notch's pill, whose status opens the panel.
     var onOpen: (() -> Void)?
@@ -39,14 +42,23 @@ struct PillContent: View {
     /// The last label seen, so a pill fading out never shows an empty or stale one.
     @State private var status = WorkingStatus.thinking
     @State private var notice = ""
+    @State private var lastNoticeAction: NoticeAction?
+    /// Set by the pointer; a test starts it true, since SwiftUI's hover follows only the real mouse.
+    @State var hovering = false
+    /// The host's pointer is over the pill, for the measuring copy, which hears no hover of its own.
+    var pointerOver = false
     @ScaledMetric(relativeTo: .caption) private var markSide = RickSize.pillMark
     @ScaledMetric(relativeTo: .caption) private var voiceMarkSide = RickSize.voiceMark
     @Environment(\.accessibilityReduceMotion) private var reduceMotion
 
     var body: some View {
+        // On the whole content, not each row: a row swapped out under the pointer, as clicking Stop does, never hears the pointer leave.
         content
+            .onHover { hovering = $0 }
+            // The panel opening or closing moves the pill out from under a still pointer, which reports no exit either.
+            .onChange(of: escStops) { hovering = false }
             .onChange(of: tool, initial: true) { _, new in if let new { status = new } }
-            .onChange(of: voice?.notice, initial: true) { _, new in if let new { notice = new } }
+            .onChange(of: voice?.notice, initial: true) { _, new in if let new { (notice, lastNoticeAction) = (new, voice?.noticeAction) } }
     }
 
     @ViewBuilder private var content: some View {
@@ -57,18 +69,15 @@ struct PillContent: View {
             row(stop: stop ? PillStop(help: "Stop and send") { voice?.finish() } : nil) { heard }
         case .preparing:
             row(stop: PillStop(help: "Cancel dictation") { voice?.cancel() }) {
-                shimmer(spoken, font: Font.rickRow.monospacedDigit())
+                shimmer(spoken, font: Font.rickStatus.monospacedDigit())
             }
         case .notice:
-            row { stateLabel("exclamationmark.circle", tint: .rickWarning) }
-        case .thinking:
-            row(stop: stop) { statusLabel(WorkingStatus.thinking.title) }
-        case .working:
-            row(stop: stop) { statusLabel(working.title) }
-        case .writing:
-            row(stop: stop) { statusLabel(WorkingStatus.writing.title) }
+            row(action: noticeAction) { stateLabel("exclamationmark.circle", tint: .rickWarning) }
+        // One branch, so the mark keeps its identity between the three and only the label changes.
+        case .thinking, .working, .writing:
+            row(stop: stop, markLed: true) { statusLabel(spoken) }
         case .speaking:
-            row(stop: stop) { markLabel(state.mark(speechLevel: speechLevel)) }
+            row(stop: stop ?? PillStop(help: "Stop speaking", esc: escStops) { if chat.isRevealing { chat.interrupt() } else { chat.onInterrupt?() } }, markLed: true) { markLabel(state.mark(speechLevel: speechLevel)) }
         case .latest(let responding):
             button("Latest", symbol: "arrow.down", stop: responding ? stop : nil, action: onBackToLatest)
         case .continueChat:
@@ -76,7 +85,7 @@ struct PillContent: View {
         case .failure:
             failure
         case .done, .taskDone:
-            row { markLabel(state.mark()) }
+            row(markLed: true) { markLabel(state.mark()) }
         case .limited:
             row { stateLabel("exclamationmark.circle", tint: .rickTextSecondary) }
         case .question:
@@ -94,6 +103,9 @@ struct PillContent: View {
         }
     }
 
+    /// What the notice offers; once the notice is gone, what the last one did, so a pill fading out keeps its button.
+    private var noticeAction: NoticeAction? { voice?.notice == nil ? lastNoticeAction : voice?.noticeAction }
+
     /// The running tool's status, not Thinking or Writing, which have states of their own.
     private var tool: WorkingStatus? { chat.foregroundStatus.flatMap { $0 == .thinking || $0 == .writing ? nil : $0 } }
     private var working: WorkingStatus { tool ?? status }
@@ -110,29 +122,45 @@ struct PillContent: View {
         return state.spoken(detail: detail) ?? ""
     }
 
-    private var stop: PillStop? { chat.canStop ? PillStop(help: "Stop") { chat.interrupt() } : nil }
+    private var stop: PillStop? { chat.canStop ? PillStop(help: "Stop", esc: escStops) { chat.interrupt() } : nil }
 
     // MARK: - Pieces
 
-    private var edge: EdgeInsets { EdgeInsets(top: RickSpacing.sm, leading: RickSpacing.lg, bottom: RickSpacing.sm, trailing: RickSpacing.lg) }
+    /// The height of a pill led by Rick's mark: the mark and its vertical padding, never under the floor.
+    private var markedHeight: CGFloat { max(NotchMetrics.pillHeight, markSide + 2 * RickSpacing.sm) }
+    /// Rick's mark sits centred in the pill's left cap, and a label with nothing after it ends half a pill height from the right edge.
+    private var capInset: CGFloat { (markedHeight - markSide) / 2 }
+    private var capEnd: CGFloat { markedHeight / 2 }
+    private var markGap: CGFloat { NotchMetrics.markGap * markedHeight }
 
     /// A label and, when there is one, a Stop beside it. The label gives way to Stop, never the other way round.
-    private func row(stop: PillStop? = nil, @ViewBuilder label: () -> some View) -> some View {
-        HStack(spacing: 0) {
+    /// An `action` is a button after the label; its `help` is the label's full explanation, for the tooltip and for assistive tech.
+    /// `markLed` is a label that starts with Rick's mark, which then sits in the left cap.
+    private func row(stop: PillStop? = nil, action: NoticeAction? = nil, markLed: Bool = false, @ViewBuilder label: () -> some View) -> some View {
+        let slot = shown(stop)
+        return HStack(spacing: 0) {
             statusTap {
                 label()
                     .accessibilityElement(children: .combine)
-                    .accessibilityLabel(spoken)
+                    .accessibilityLabel(action?.help ?? spoken)
+                    .help(action?.help ?? "")
                     .lineLimit(1)
                     .truncationMode(.tail)
-                    .padding(.leading, RickSpacing.lg)
-                    .padding(.trailing, stop == nil ? RickSpacing.lg : RickSpacing.xs)
+                    .padding(.leading, markLed ? capInset : RickSpacing.lg)
+                    .padding(.trailing, slot != nil || action != nil ? RickSpacing.sm : markLed ? capEnd : RickSpacing.lg)
                     .padding(.vertical, RickSpacing.sm)
                     .contentShape(Rectangle())
             }
             .layoutPriority(1)
-            if let stop { stopButton(stop) }
+            if let action { actionButton(action) }
+            if let slot { stopKey(slot) }
         }
+        .hiddenStop(slot == nil ? stop : nil)
+    }
+
+    /// Where Esc stops, its keycap shows at rest so the slot is never empty; where it does not, Stop only takes room while the pointer is over the pill, which grows to fit it.
+    private func shown(_ stop: PillStop?) -> PillStop? {
+        stop.flatMap { $0.esc || hovering || pointerOver ? $0 : nil }
     }
 
     /// A plain button, since only buttons take a click on a panel that never becomes key.
@@ -140,20 +168,49 @@ struct PillContent: View {
         if let onOpen { Button(action: onOpen, label: content).buttonStyle(.plain).help("Open Rick").accessibilityHint("Opens Rick") } else { content() }
     }
 
-    private func stopButton(_ stop: PillStop) -> some View {
-        Button(action: stop.action) {
-            HStack(spacing: RickSpacing.xs) {
-                Image(systemName: "stop.fill").font(.rickRowEmphasis).symbolEffect(.pulse, isActive: !reduceMotion && !sizing)
-                Text("Stop").font(.rickRow)
-            }
-            .foregroundStyle(Color.rickTextPrimary)
-            .fixedSize()
-            .padding(.leading, RickSpacing.sm).padding(.trailing, RickSpacing.lg).padding(.vertical, RickSpacing.md)
-            .contentShape(Capsule())
+    private func actionButton(_ action: NoticeAction) -> some View {
+        Button(action.title) {
+            NSWorkspace.shared.open(action.url)
+            voice?.cancel()
         }
         .buttonStyle(.rick(.ghost, size: .bare))
-        .help(stop.help)
-        .accessibilityLabel(stop.help)
+        .font(.rickRow)
+        .foregroundStyle(Color.rickTextPrimary)
+        .fixedSize()
+        .padding(.leading, RickSpacing.sm).padding(.trailing, RickSpacing.lg).padding(.vertical, RickSpacing.md)
+        .contentShape(Capsule())
+        .pointerStyle(.link)
+        .help(action.help)
+    }
+
+    /// An Esc keycap at rest, swapped for a Stop button of the same size while the pointer is over the pill, so hovering never moves the label.
+    private func stopKey(_ stop: PillStop) -> some View {
+        let shape = RoundedRectangle(cornerRadius: RickRadius.chip, style: .continuous)
+        return Text(verbatim: "esc")
+            .font(.rickCaptionMedium)
+            .foregroundStyle(Color.rickTextSecondary)
+            .padding(.horizontal, RickSpacing.sm).padding(.vertical, RickSpacing.xxs)
+            .background(shape.fill(Color.rickSurface))
+            .overlay(shape.strokeBorder(Color.rickStroke))
+            .opacity(stop.esc && !hovering ? 1 : 0)
+            .accessibilityHidden(true)
+            .overlay {
+                Button(action: stop.action) {
+                    Image(systemName: "stop.fill")
+                        .font(.rickCaptionMedium)
+                        .symbolEffect(.pulse, isActive: !reduceMotion && !sizing && hovering)
+                        .foregroundStyle(Color.rickTextPrimary)
+                        .frame(maxWidth: .infinity, maxHeight: .infinity)
+                        .background(shape.fill(Color.rickSurfaceActive))
+                        .contentShape(Rectangle().inset(by: -RickSpacing.sm))
+                }
+                .buttonStyle(.plain)
+                .opacity(hovering ? 1 : 0)
+                .help(stop.help)
+                .accessibilityLabel(stop.help)
+            }
+            .rickAnimation(RickMotion.micro, value: hovering)
+            .padding(.trailing, RickSpacing.lg)
     }
 
     private func button(_ title: LocalizedStringKey, symbol: String, stop: PillStop? = nil, action: @escaping () -> Void) -> some View {
@@ -164,13 +221,14 @@ struct PillContent: View {
                     Text(title).font(.rickRow).lineLimit(1)
                 }
                 .foregroundStyle(Color.rickTextPrimary)
-                .padding(EdgeInsets(top: RickSpacing.md, leading: RickSpacing.lg, bottom: RickSpacing.md, trailing: stop == nil ? RickSpacing.lg : RickSpacing.xs))
+                .padding(EdgeInsets(top: RickSpacing.md, leading: RickSpacing.lg, bottom: RickSpacing.md, trailing: shown(stop) == nil ? RickSpacing.lg : RickSpacing.sm))
                 .contentShape(Capsule())
             }
             .buttonStyle(.rick(.ghost, size: .bare))
             .layoutPriority(1)
-            if let stop { stopButton(stop) }
+            if let slot = shown(stop) { stopKey(slot) }
         }
+        .hiddenStop(shown(stop) == nil ? stop : nil)
     }
 
     private var failure: some View {
@@ -178,7 +236,7 @@ struct PillContent: View {
             statusTap {
                 markLabel(state.mark())
                     .lineLimit(1)
-                    .padding(.leading, RickSpacing.lg).padding(.trailing, RickSpacing.xs).padding(.vertical, RickSpacing.sm)
+                    .padding(.leading, capInset).padding(.trailing, RickSpacing.xs).padding(.vertical, RickSpacing.sm)
                     .contentShape(Rectangle())
             }
             .layoutPriority(1)
@@ -218,28 +276,35 @@ struct PillContent: View {
     }
 
     private func markLabel(_ mark: RickMark) -> some View {
-        HStack(spacing: RickSpacing.xs) {
+        HStack(spacing: markGap) {
             markSlot(mark, side: markSide)
-            Text(spoken).font(.rickRow).foregroundStyle(Color.rickTextPrimary)
+            Text(spoken).font(.rickStatus).foregroundStyle(Color.rickTextPrimary)
         }
     }
 
     /// The icon carries the state's color; the text stays primary, since a tinted label cannot reach contrast over a bright backdrop.
     private func stateLabel(_ symbol: String, tint: Color) -> some View {
         Label { Text(spoken).foregroundStyle(Color.rickTextPrimary) } icon: { Image(systemName: symbol).foregroundStyle(tint) }
-            .font(.rickRow)
+            .font(.rickStatus)
     }
 
     private func statusLabel(_ title: String) -> some View {
-        HStack(spacing: RickSpacing.xs) {
+        HStack(spacing: markGap) {
             markSlot(state.mark(), side: markSide)
             shimmer(title)
         }
     }
 
     /// The measuring copy is hidden, so it holds still instead of ticking.
-    private func shimmer(_ text: String, font: Font = .rickRow) -> some View {
+    private func shimmer(_ text: String, font: Font = .rickStatus) -> some View {
         ShimmerText(text: text, font: font).environment(\.rickContentHidden, sizing)
+    }
+}
+
+private extension View {
+    /// Keeps a Stop that takes no room at rest reachable from assistive tech, without changing the content's identity as it comes and goes.
+    func hiddenStop(_ stop: PillStop?) -> some View {
+        accessibilityActions { if let stop { Button(stop.help, action: stop.action) } }
     }
 }
 
