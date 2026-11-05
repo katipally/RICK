@@ -26,18 +26,19 @@ enum LatestReply {
 struct HomeView: View {
     @Bindable var chat: ChatStore
     let ui: HomeUIState
-    /// Reports the size the transcript wants so the notch grows to fit it,
+    /// Told the size the transcript wants so the notch grows to fit it,
     /// capped by the view model. Only the current exchange determines its size;
     /// earlier exchanges remain above it in the scroll view.
-    var onBodySizeChange: (CGSize) -> Void = { _ in }
+    /// A reference, not closures, so a notch redraw that changes nothing here leaves Home alone.
+    let vm: NotchViewModel
     /// Bumped by the "Latest" pill to jump the transcript back to the newest row.
     var scrollToLatestTick: Int = 0
     /// True while the panel animates a resize. Growing the viewport can itself put the content at the bottom.
     var isResizing = false
-    /// Shows a background task where the person manages tasks.
-    var onOpenTask: () -> Void = {}
 
     @AppStorage(TurnDetail.key) private var showDetails = false
+    @Environment(\.displayScale) private var displayScale
+    @Environment(\.historyUI) private var historyUI
     @State private var isDropTargeted = false
     @State private var currentTurnHeight: CGFloat = 0
     @State private var currentTurnWidth: CGFloat = 0
@@ -59,7 +60,7 @@ struct HomeView: View {
             await Task.yield()
             guard !Task.isCancelled, currentTurnHeight > 0 || chat.messages.isEmpty else { return }
             let content = chat.messages.isEmpty ? greetingBaseHeight : currentTurnHeight
-            onBodySizeChange(CGSize(width: chat.messages.isEmpty ? 0 : currentTurnWidth, height: content + accessoriesHeight + 16))
+            vm.fitHomeBody(CGSize(width: chat.messages.isEmpty ? 0 : currentTurnWidth, height: content + accessoriesHeight + 16), scale: displayScale)
         }
     }
 
@@ -202,6 +203,7 @@ struct HomeView: View {
                            ? { chat.retryLast() } : nil,
                        onWidgetPress: { chat.sendWidgetPress($0) },
                        onPaste: { if let text = NSPasteboard.general.string(forType: .string) { chat.appendText(text) } })
+                .equatable()
                 .fixedSize(horizontal: false, vertical: true)
                 .id(message.id)
         }
@@ -237,7 +239,7 @@ struct HomeView: View {
         let background = chat.core.backgroundTasks
         let hasContent = chat.errorText != nil || notice != nil || chat.phase == .responding || !BackgroundTasksStrip(tasks: background).shown.isEmpty
         VStack(spacing: RickSpacing.sm) {
-            BackgroundTasksStrip(tasks: background, onOpen: onOpenTask)
+            BackgroundTasksStrip(tasks: background, onOpen: { historyUI?.section = .tasks; vm.select(.history) })
             if let notice {
                 Label(notice, systemImage: "info.circle")
                     .font(.rickFootnote).foregroundStyle(Color.rickTextSecondary)
@@ -357,7 +359,7 @@ private struct GreetingView: View {
     }
 }
 
-struct MessageRow: View {
+struct MessageRow: View, @preconcurrency Equatable {
     let message: DisplayMessage
     /// "Try again" — re-sends the exchange; only set on Home's last assistant row.
     var onRetry: (() -> Void)? = nil
@@ -365,6 +367,12 @@ struct MessageRow: View {
     var onWidgetPress: ((String) -> Bool)? = nil
     /// Puts the clipboard text in the composer. Nil where there is no composer, which leaves Paste off the menu.
     var onPaste: (() -> Void)? = nil
+
+    /// The closures act on the same chat every time, so only whether each is offered changes what is drawn.
+    static func == (lhs: MessageRow, rhs: MessageRow) -> Bool {
+        lhs.message == rhs.message && (lhs.onRetry == nil) == (rhs.onRetry == nil)
+            && (lhs.onWidgetPress == nil) == (rhs.onWidgetPress == nil) && (lhs.onPaste == nil) == (rhs.onPaste == nil)
+    }
 
     @AppStorage(TurnDetail.key) private var showDetails = false
     /// Reasoning timing, measured live from this row's stream (nil for restored
@@ -887,12 +895,12 @@ private extension View {
     }
 }
 
-/// Lays its content out at the width offered but reports the content's unwrapped width, so the panel can size to the reply
-/// without the reply wrapping to a width that is itself being measured.
+/// Lays its content out at the width offered but reports the content's width when wrapped at the reading width, so the panel can size to the reply
+/// without the reply wrapping to a width that is itself being measured. Measuring unwrapped would lay every long line out in full.
 private struct NaturalWidth: Layout {
     func sizeThatFits(proposal: ProposedViewSize, subviews: Subviews, cache: inout ()) -> CGSize {
         let content = subviews[0]
-        return CGSize(width: content.sizeThatFits(.unspecified).width,
+        return CGSize(width: content.sizeThatFits(ProposedViewSize(width: NotchMetrics.readingWidth, height: nil)).width,
                       height: content.sizeThatFits(ProposedViewSize(width: proposal.width, height: nil)).height)
     }
 

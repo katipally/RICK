@@ -14,6 +14,8 @@ final class HistoryUIState {
     var section = HistorySection.chats
     /// The task a notification opened, shown expanded in Tasks.
     var focusedTask: String?
+    /// Opens the Memory section of History. Set by the notch, which owns the tabs.
+    @ObservationIgnored var showMemory: () -> Void = {}
 
     func closeDetail() { selected = nil; detail = nil }
 }

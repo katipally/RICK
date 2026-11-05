@@ -176,6 +176,13 @@ final class NotchViewModel {
             }
         }
     }
+    /// Home's wanted body size, rounded up to four device pixels so per-token growth retargets one spring instead of one per frame.
+    func fitHomeBody(_ size: CGSize, scale: CGFloat) {
+        let step = 4 / scale
+        let height = (size.height / step).rounded(.up) * step, width = (size.width / step).rounded(.up) * step
+        guard height != homeBodyHeight || width != homeBodyWidth else { return }
+        withAnimation(RickMotion.panel) { homeBodyHeight = height; homeBodyWidth = width }
+    }
     func select(_ tab: Tab) {
         guard selectedTab != tab else { return }
         selectedTab = tab

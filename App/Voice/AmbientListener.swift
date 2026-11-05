@@ -278,6 +278,7 @@ final class AmbientListener {
 final class SystemPresence {
     private var asleep = false
     private var inactive = false
+    private var lockChecked: (at: ContinuousClock.Instant, locked: Bool)?
     private var observers: [NSObjectProtocol] = []
 
     init() {
@@ -289,11 +290,18 @@ final class SystemPresence {
         watch(NSWorkspace.sessionDidBecomeActiveNotification) { $0.inactive = false }
     }
 
-    /// Why the Mac is not in use, or nil. The lock screen is read from the session, since it posts no public notice.
+    /// Why the Mac is not in use, or nil. The lock screen is read from the session, since it posts no public notice; the read is repeated at most every few seconds because callers poll.
     var reason: String? {
         if asleep { return String(localized: "Paused while this Mac sleeps.") }
+        return screenIsLocked || inactive ? String(localized: "Paused while the screen is locked.") : nil
+    }
+
+    private var screenIsLocked: Bool {
+        let now = ContinuousClock.now
+        if let lockChecked, now - lockChecked.at < .seconds(5) { return lockChecked.locked }
         let locked = (CGSessionCopyCurrentDictionary() as? [String: Any])?["CGSSessionScreenIsLocked"] as? Bool == true
-        return locked || inactive ? String(localized: "Paused while the screen is locked.") : nil
+        lockChecked = (now, locked)
+        return locked
     }
 
     private func watch(_ name: Notification.Name, _ change: @escaping @MainActor (SystemPresence) -> Void) {

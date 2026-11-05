@@ -13,7 +13,6 @@ struct NotchView: View {
     @State private var dropper = ComposerDetach()
     @State private var closedPill = ClosedPill()
     @Environment(\.accessibilityReduceMotion) private var reduceMotion
-    @Environment(\.displayScale) private var displayScale
 
     private var workingStatus: WorkingStatus? { chat?.foregroundStatus }
     /// Dictation started on this display.
@@ -117,8 +116,8 @@ struct NotchView: View {
                             .environment(\.attachmentStore, chat?.sessions.attachments)
                             .environment(\.cardSources, core?.cardSources)
                             .environment(\.memoryStore, core?.toolSystem.memory)
-                            .environment(\.showMemory, { historyUI.section = .memory; vm.select(.history) })
-                            .environment(\.replyPace) { chat?.replyPace() }
+                            .environment(\.historyUI, historyUI)
+                            .environment(\.replyPaceSource, chat)
                             .buttonStyle(.rick())
                             .padding(.horizontal, NotchMetrics.bodyInset).padding(.top, RickSpacing.sm).padding(.bottom, RickSpacing.lg)
                             .frame(width: layoutSize.width,
@@ -168,7 +167,11 @@ struct NotchView: View {
             if vm.attachCard.isOpen { vm.attachCard.close() }
             else if voiceHere { voice?.cancel() }
             else if vm.selectedTab == .home, let approvals = core?.approvals, approvals.current != nil { approvals.decide(.deny) }
-            else if core?.approvals.current == nil, chat?.canStop == true { chat?.interrupt() } else { vm.close() }
+            else if core?.approvals.current == nil, stoppable { stop() } else { vm.close() }
+        }
+        .onAppear {
+            let ui = historyUI
+            ui.showMemory = { [weak ui, vm] in ui?.section = .memory; vm.select(.history) }
         }
         .onChange(of: floating, initial: true) { _, now in
             closedPill.follow(now, finishedCleanly: !isOpen && chat?.endedCleanly == true, atLimit: !isOpen && chat?.endedAtLimit == true)
@@ -330,13 +333,7 @@ struct NotchView: View {
                         actionTitle: "Apple Intelligence", action: { vm.select(.settings) })
                         .onAppear { vm.homeBodyHeight = 190; vm.homeBodyWidth = nil; homeUI.followLatest() }
                 } else {
-                    HomeView(chat: chat, ui: homeUI, onBodySizeChange: { size in
-                        // Four device pixels, rounded up, so per-token growth retargets one spring instead of one per frame.
-                        let step = 4 / displayScale
-                        let height = (size.height / step).rounded(.up) * step, width = (size.width / step).rounded(.up) * step
-                        guard height != vm.homeBodyHeight || width != vm.homeBodyWidth else { return }
-                        withAnimation(RickMotion.panel) { vm.homeBodyHeight = height; vm.homeBodyWidth = width }
-                    }, scrollToLatestTick: latestTick, isResizing: vm.isTransitioning, onOpenTask: { historyUI.section = .tasks; vm.select(.history) })
+                    HomeView(chat: chat, ui: homeUI, vm: vm, scrollToLatestTick: latestTick, isResizing: vm.isTransitioning)
                     .id(chat.activeSegmentID)
                 }
             case .history:

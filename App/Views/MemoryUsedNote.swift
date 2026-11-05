@@ -4,8 +4,8 @@ import SwiftUI
 extension EnvironmentValues {
     /// Where saved facts are read and forgotten from. Without it a reply's memory note stays closed.
     @Entry var memoryStore: MemoryStore?
-    /// Brings up the list of everything Rick remembers.
-    @Entry var showMemory: () -> Void = {}
+    /// Its `showMemory` brings up the list of everything Rick remembers. A reference, so passing it never invalidates a reply.
+    @Entry var historyUI: HistoryUIState?
 }
 
 /// Under a reply that drew on memory: says so, and opens to the facts it used, each with Forget.
@@ -42,7 +42,7 @@ private struct MemoryUsedList: View {
     @State private var model: MemoryPaneModel
     @State private var live: [String: MemoryFact] = [:]
     @State private var loaded = false
-    @Environment(\.showMemory) private var showMemory
+    @Environment(\.historyUI) private var historyUI
 
     /// Rows past this many are reached in the full list.
     private static let rowLimit = 8
@@ -76,7 +76,7 @@ private struct MemoryUsedList: View {
                 }
             }
             if let error = model.error { Text(error).font(.rickFootnote).foregroundStyle(Color.rickError) }
-            Button("Open Memory", action: showMemory).accessibilityHint("Shows everything Rick remembers")
+            Button("Open Memory") { historyUI?.showMemory() }.accessibilityHint("Shows everything Rick remembers")
         }
         .controlSize(.small)
         .padding(RickSpacing.sm)

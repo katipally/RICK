@@ -5,7 +5,10 @@ import SwiftUI
 extension MarkdownUI.Theme {
     /// Compact theme tuned for the notch's narrow width. Sizes are the body size and fixed ratios of it, so it follows the text size.
     @MainActor
-    static var rick: MarkdownUI.Theme {
+    static let rick = makeRick()
+
+    @MainActor
+    private static func makeRick() -> MarkdownUI.Theme {
         MarkdownUI.Theme()
             .text {
                 ForegroundColor(.rickTextPrimary)

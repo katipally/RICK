@@ -126,7 +126,15 @@ final class VoiceAudioEngine {
     @ObservationIgnored private var running: Running?
     /// The need the last start was made for, so a start that gave less than asked is not repeated until something changes.
     @ObservationIgnored private var tried: VoiceNeed?
-    @ObservationIgnored private var inflight: [Item] = []
+    @ObservationIgnored private var inflight: [Item] = [] {
+        didSet {
+            let busy = !inflight.isEmpty
+            playing.withLock { $0 = busy }
+            if !busy, level != 0 { level = 0 }
+        }
+    }
+    /// Mirrors `inflight` for the audio thread, so the meter hops to the main actor only while something plays.
+    @ObservationIgnored private let playing = OSAllocatedUnfairLock(initialState: false)
     @ObservationIgnored private var settling: Task<Void, Never>?
     @ObservationIgnored private var idle: Task<Void, Never>?
     @ObservationIgnored private var idleDue = false
@@ -343,7 +351,10 @@ final class VoiceAudioEngine {
         var tap: InputHandler?
         if input { tap = { [fanOut] buffer, time in fanOut.deliver(buffer, time) } }
         return AudioHooks(input: tap,
-                          level: { [weak self] rms in Task { @MainActor in self?.measure(rms) } },
+                          level: { [weak self, playing] rms in
+                              guard playing.withLock({ $0 }) else { return }
+                              Task { @MainActor in self?.measure(rms) }
+                          },
                           played: { [weak self] token in Task { @MainActor in self?.played(token) } },
                           changed: { [weak self] in Task { @MainActor in self?.configurationChanged(epoch) } })
     }
@@ -356,8 +367,9 @@ final class VoiceAudioEngine {
     private func measure(_ rms: Float) {
         guard running != nil else { return }
         let heard = rms > 0 && !inflight.isEmpty ? min(max((20 * log10(rms) - Self.floorDecibels) / Self.rangeDecibels, 0), 1) : 0
-        level += (heard - level) * (heard > level ? 0.6 : 0.25)
-        if level < 0.01 { level = 0 }
+        let next = level + (heard - level) * (heard > level ? 0.6 : 0.25)
+        let settled = next < 0.01 ? 0 : next
+        if settled != level { level = settled }
     }
 
     /// The system stopped the graph because a device or its format changed. It is rebuilt, and with voice processing churning, rebuilt without it.
