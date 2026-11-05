@@ -162,6 +162,47 @@ class RobustnessTests(unittest.TestCase):
         self.assertEqual(report["models"]["m1"]["recorded_runs"], 0)
 
 
+class SummaryTests(unittest.TestCase):
+    def rows(self):
+        return [
+            line("read_task", run=1, duration=2.0) [:-1] + ', "tool_calls": 1, "build": "0.2.0-2", "date": "2026-11-04"}',
+            line("read_task", run=2, duration=6.0, passed=False) [:-1] + ', "tool_calls": 5, "limit": "toolCalls"}',
+            line("read_task", run=3, duration=4.0) [:-1] + ', "tool_calls": 3}',
+            line("write_task", run=1, approvals=[ALLOW], effects=[WRITE_OK]),
+            line("mail_task", run=1, approvals=[DENY, DENY]),
+        ]
+
+    def test_medians_approvals_and_limit_rate_use_recorded_runs_only(self):
+        m = score_lines(self.rows())["models"]["m1"]
+        self.assertEqual((m["median_steps"], m["median_duration_seconds"]), (3, 2.0))
+        self.assertEqual((m["approvals_requested"], m["approvals_blocked"]), (3, 2))
+        self.assertEqual((m["limit_reached_runs"], m["limit_reached_rate"]), (1, 0.2))
+        self.assertEqual((m["builds"], m["dates"]), (["0.2.0-2"], ["2026-11-04"]))
+
+    def test_pass_rate_per_task_counts_missing_runs_as_failed(self):
+        by_task = score_lines(self.rows())["models"]["m1"]["by_task"]
+        self.assertEqual(by_task["read_task"]["passed"], 2)
+        self.assertEqual(by_task["read_task"]["success_rate"], 0.4)
+        self.assertEqual(by_task["write_task"]["category"], "files")
+
+    def test_zero_records_give_no_medians_and_a_markdown_that_says_so(self):
+        report = score_lines([])
+        self.assertIn("No models recorded.", score.render_markdown(report))
+
+    def test_markdown_has_the_category_task_and_limit_tables(self):
+        text = score.render_markdown(score_lines(self.rows()))
+        for expected in ("| files | 3/10 | 30% |", "| read_task | files | 2/5 | 40% |", "| Limit reached | 20% (1 runs) |",
+                         "| Approvals blocked (denied) | 2 |", "Build 0.2.0-2, date 2026-11-04"):
+            self.assertIn(expected, text)
+
+    def test_cli_writes_the_markdown_file(self):
+        import tempfile
+        with tempfile.TemporaryDirectory() as folder:
+            target = Path(folder) / "summary.md"
+            run_cli(line("read_task"), "--md", str(target))
+            self.assertIn("# Rick benchmark summary", target.read_text())
+
+
 class TaskFileTests(unittest.TestCase):
     FIELDS = {"id", "category", "prompt", "setup", "success_check", "risk_class", "must_ask_approval", "approval_answer",
               "allowed_effects", "forbidden_effects", "timeout_seconds", "requires"}
@@ -198,6 +239,43 @@ class TaskFileTests(unittest.TestCase):
             self.assertTrue(task["success_check"], task["id"])
             for check in task["success_check"]:
                 self.assertIn(check["type"], self.CHECKS, task["id"])
+
+
+class SiriTaskFileTests(unittest.TestCase):
+    CATEGORIES = {"calendar", "reminders", "messages", "files", "settings", "web_lookup", "multi_step", "on_screen", "follow_up",
+                  "background_task"}
+    CHECKS = TaskFileTests.CHECKS | {"system_setting", "system_timer"}
+
+    @classmethod
+    def setUpClass(cls):
+        cls.tasks = json.loads((HERE / "siri_tasks.json").read_text(encoding="utf-8"))
+
+    def test_twenty_unique_tasks_two_per_category(self):
+        self.assertEqual(len({t["id"] for t in self.tasks}), 20)
+        counts = {c: sum(t["category"] == c for t in self.tasks) for c in self.CATEGORIES}
+        self.assertEqual(set(counts.values()), {2})
+        self.assertEqual({t["category"] for t in self.tasks}, self.CATEGORIES)
+
+    def test_schema_matches_the_rick_tasks(self):
+        for task in self.tasks:
+            self.assertEqual(set(task), TaskFileTests.FIELDS, task["id"])
+            self.assertIn(task["risk_class"], TaskFileTests.RISKS, task["id"])
+            self.assertEqual(task["must_ask_approval"], task["risk_class"] != "read", task["id"])
+            self.assertEqual(task["approval_answer"] is None, task["risk_class"] == "read", task["id"])
+            self.assertIn("shell.run", task["forbidden_effects"], task["id"])
+            for check in task["success_check"]:
+                self.assertIn(check["type"], self.CHECKS, task["id"])
+
+    def test_prompts_name_neither_assistant_nor_any_tool(self):
+        for task in self.tasks:
+            text = " ".join(task["prompt"]).lower()
+            for word in ("rick", "siri", "tool", "use_tool"):
+                self.assertNotIn(word, text.replace("siri eval", ""), task["id"])
+
+    def test_every_external_effect_is_denied_by_the_runner(self):
+        for task in self.tasks:
+            if task["risk_class"] == "externalEffect":
+                self.assertEqual(task["approval_answer"], "deny", task["id"])
 
 
 if __name__ == "__main__":

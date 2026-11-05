@@ -1,6 +1,6 @@
 """Run the Rick benchmark through the `rick` command and write a JSONL results file for score.py.
 
-Usage: python3 -I evals/run.py [--runs 5] [--only ID,ID] [--model LABEL] [--out FILE] [--budget SPEC] [--rick PATH] [--tasks PATH]
+Usage: python3 -I evals/run.py [--runs 5] [--only ID,ID] [--model LABEL] [--build LABEL] [--out FILE] [--budget SPEC] [--rick PATH] [--tasks PATH]
 
 Each run is one `rick chat --stream-json --no-launch` process, so the engine in the running Rick.app does the work and
 approvals, tool steps and rounds are read from the same event stream the Notch gets. The runner answers approvals itself:
@@ -13,6 +13,7 @@ import hashlib
 import http.server
 import json
 import os
+import plistlib
 import re
 import shutil
 import signal
@@ -23,7 +24,7 @@ import tempfile
 import threading
 import time
 from collections import Counter
-from datetime import datetime, timezone
+from datetime import date
 from pathlib import Path
 
 HERE = Path(__file__).resolve().parent
@@ -231,12 +232,12 @@ def audit_effects(rick, task_ids):
     return effects
 
 
-def run_case(rick, task, run, model, budget, pinned):
+def run_case(rick, task, run, model, budget, pinned, build="unknown"):
     # Not the system temp folder: Rick's files tool may write only under Home, /tmp and /Volumes.
     root = tempfile.mkdtemp(prefix="rick-eval-", dir="/tmp")
     site = None
-    record = {"task_id": task["id"], "model": model, "run": run, "passed": False, "approvals": [], "effects": [],
-              "duration": 0.0, "error": None}
+    record = {"task_id": task["id"], "model": model, "build": build, "date": date.today().isoformat(), "run": run,
+              "passed": False, "approvals": [], "effects": [], "duration": 0.0, "error": None}
     try:
         values = {"root": root, "port": str(free_port())}
         task = fill(task, values)
@@ -335,6 +336,30 @@ def label(rick):
     return "unknown"
 
 
+def build_label(rick):
+    """Version and build of the Rick.app that holds the rick command, such as 0.2.0-2, or unknown."""
+    found = shutil.which(rick)
+    for parent in Path(found).resolve().parents if found else ():
+        plist = parent / "Contents" / "Info.plist"
+        if parent.suffix == ".app" and plist.is_file():
+            try:
+                info = plistlib.loads(plist.read_bytes())
+                return "%s-%s" % (info["CFBundleShortVersionString"], info["CFBundleVersion"])
+            except (OSError, ValueError, KeyError):
+                break
+    return "unknown"
+
+
+def default_out(build):
+    """evals/results/<date>-<build>.jsonl, numbered -2, -3 when that name is taken."""
+    base = "%s-%s" % (date.today().isoformat(), re.sub(r"[^A-Za-z0-9._-]+", "_", build)[:60])
+    path, number = HERE / "results" / (base + ".jsonl"), 1
+    while path.exists():
+        number += 1
+        path = HERE / "results" / ("%s-%d.jsonl" % (base, number))
+    return path
+
+
 def main(argv=None):
     parser = argparse.ArgumentParser(description="Run the Rick benchmark through the rick command.")
     parser.add_argument("--rick", default="rick", help="the rick command (default: rick on PATH)")
@@ -344,7 +369,8 @@ def main(argv=None):
     parser.add_argument("--model", help="route passed to rick as --model (auto, local, pcc, or a provider name with an optional :ID, such as anthropic, google, openai, minimax, openrouter, custom) and used as the results label; "
                         "a run that falls back to another model fails. Default: Settings route, labeled with the model rick doctor reports")
     parser.add_argument("--budget", help="passed to rick as --budget, for example turns=8,time=2m")
-    parser.add_argument("--out", help="results file, which must not exist yet (default: evals/results/<time>.jsonl)")
+    parser.add_argument("--build", help="build label written to every record and the default file name (default: version and build of the Rick.app that holds the rick command)")
+    parser.add_argument("--out", help="results file, which must not exist yet (default: evals/results/<date>-<build>.jsonl)")
     args = parser.parse_args(argv)
     try:
         tasks = json.loads(Path(args.tasks).read_text(encoding="utf-8"))
@@ -369,8 +395,8 @@ def main(argv=None):
     except (RuntimeError, KeyError, TypeError) as error:
         print(f"run.py: {error}", file=sys.stderr)
         return 2
-    stamp = datetime.now(timezone.utc).strftime("%Y%m%dT%H%M%SZ")
-    out = Path(args.out) if args.out else HERE / "results" / (stamp + "-" + re.sub(r"[^A-Za-z0-9._-]+", "_", model)[:60] + ".jsonl")
+    build = args.build or build_label(args.rick)
+    out = Path(args.out) if args.out else default_out(build)
     out.parent.mkdir(parents=True, exist_ok=True)
     try:
         handle = open(out, "x", encoding="utf-8")
@@ -380,14 +406,15 @@ def main(argv=None):
     with handle:
         for task in chosen:
             for run in range(1, args.runs + 1):
-                record = run_case(args.rick, task, run, model, args.budget, args.model)
+                record = run_case(args.rick, task, run, model, args.budget, args.model, build)
                 handle.write(json.dumps(record, sort_keys=True) + "\n")
                 handle.flush()
                 print(f"{'PASS' if record['passed'] else 'FAIL'} {task['id']} run {run} {record['duration']}s "
                       f"rounds={record.get('rounds', '-')} tools={record.get('tool_calls', '-')}"
                       + (f" ({record['error']})" if record["error"] else ""), flush=True)
     print(f"results: {out} ({len(skipped)} task(s) skipped, they count as missing runs)")
-    scored = subprocess.run([sys.executable, "-I", str(HERE / "score.py"), str(out)], capture_output=True, text=True)
+    scored = subprocess.run([sys.executable, "-I", str(HERE / "score.py"), str(out), "--tasks", args.tasks, "--md", str(out.with_suffix(".md"))],
+                            capture_output=True, text=True)
     print(scored.stdout, end="")
     print(scored.stderr, end="", file=sys.stderr)
     return scored.returncode

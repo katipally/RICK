@@ -197,6 +197,34 @@ class RunnerTests(unittest.TestCase):
         self.assertIn("SKIP cal", out)
         self.assertEqual([r["task_id"] for r in self.records()], ["fine"])
 
+    def test_records_carry_the_build_and_date_and_a_markdown_summary_sits_beside_the_results(self):
+        self.go([task("one", "hello")], "--build", "9.9-1", runs="1")
+        record = self.records()[0]
+        self.assertEqual(record["build"], "9.9-1")
+        self.assertRegex(record["date"], r"^\d{4}-\d{2}-\d{2}$")
+        self.assertIn("# Rick benchmark summary", self.out.with_suffix(".md").read_text())
+
+    def test_the_default_file_is_named_by_date_and_build_and_never_reused(self):
+        with tempfile.TemporaryDirectory() as folder:
+            old = run.HERE
+            run.HERE = Path(folder)
+            self.addCleanup(setattr, run, "HERE", old)
+            first = run.default_out("0.2.0-2")
+            self.assertRegex(first.name, r"^\d{4}-\d{2}-\d{2}-0\.2\.0-2\.jsonl$")
+            first.parent.mkdir()
+            first.write_text("x")
+            self.assertTrue(run.default_out("0.2.0-2").name.endswith("-2.jsonl"))
+
+    def test_the_build_comes_from_the_app_that_holds_the_rick_command(self):
+        import plistlib
+        helper = Path(self.dir.name) / "Rick.app" / "Contents" / "Helpers"
+        helper.mkdir(parents=True)
+        (helper.parent / "Info.plist").write_bytes(plistlib.dumps({"CFBundleShortVersionString": "1.2.3", "CFBundleVersion": "45"}))
+        (helper / "rick").write_text("")
+        (helper / "rick").chmod(0o755)
+        self.assertEqual(run.build_label(str(helper / "rick")), "1.2.3-45")
+        self.assertEqual(run.build_label(str(self.fake)), "unknown")
+
     def test_an_existing_results_file_is_never_overwritten(self):
         self.out.write_text("keep\n")
         code, _, err = self.go([task("one", "hello")])

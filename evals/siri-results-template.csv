@@ -1,0 +1,2 @@
+date,assistant,assistant_build,macos_version,mac_model,task_id,run,input_mode,outcome,time_to_first_audio_ms,time_to_done_s,confirmations,errors,notes
+2026-11-04,siri,macOS 27.0.1 (26A434),27.0.1,MacBook Pro,siri_calendar_create,1,voice,success,1800,9.5,1,,example row, delete before use
