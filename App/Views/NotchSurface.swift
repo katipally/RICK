@@ -11,7 +11,7 @@ extension View {
     /// Native glass on any shape, with the hit backing WindowServer needs. Reduce Transparency
     /// swaps the glass for a solid fill. `interactive` adds the press swell for buttons; `tint` is painted
     /// inside clear glass, since tinted glass in a group smears its colour through every neck.
-    /// Without a tint a dark scrim sits inside the glass: the system draws glass's lensing and highlights only for a key window,
+    /// Without a tint a dark scrim, near clear at the top so it reads as the notch's glass and deep at the bottom, sits inside the glass: the system draws glass's lensing and highlights only for a key window,
     /// and the panel is almost never key, so the scrim keeps white content legible over any wallpaper in both states,
     /// and a drawn rim and highlight give an unfocused pill the edge a focused one gets from the system.
     func rickGlass(_ shape: some Shape, tint: Color? = nil, interactive: Bool = false) -> some View {
@@ -54,7 +54,7 @@ private struct RickGlass<S: Shape>: ViewModifier {
         } else {
             content
                 .background(shape.hitSurface())
-                .background { shape.fill(tint ?? Color.rickScrim) }
+                .background { shape.fill(tint.map(AnyShapeStyle.init) ?? AnyShapeStyle(RickGlassLook.scrim)) }
                 .overlay { rim }
                 .opacity(hidden ? 0 : 1)
                 .rickAnimation(hidden ? RickMotion.Pill.fadeOutAnimation : RickMotion.Pill.fadeInAnimation, value: hidden)
@@ -66,7 +66,7 @@ private struct RickGlass<S: Shape>: ViewModifier {
 }
 
 private extension RickGlass {
-    /// The edge lit from above: a soft highlight over the top, and a thin inner stroke bright at the top edge and a little at the bottom.
+    /// The edge lit from above: a faint highlight over the top, and a thin inner stroke along the top edge that is gone by mid-height.
     var rim: some View {
         ZStack {
             shape.fill(LinearGradient(colors: [RickGlassLook.rimSheen, .clear], startPoint: .top, endPoint: UnitPoint(x: 0.5, y: 0.5)))

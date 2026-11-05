@@ -11,8 +11,8 @@ enum NotchMetrics {
     static let fallbackClosedSize = CGSize(width: 185, height: 32)
     /// Central void reserved for the camera in the open tab header.
     static let headerCameraReserve: CGFloat = 28
-    /// Slack around the content inside the fixed window.
-    static let shadowPadding: CGFloat = 22
+    /// Slack around the content inside the fixed window, enough for the glass shadow's radius plus its drop.
+    static let shadowPadding: CGFloat = 40
     /// The floating glass tray (composer / Back-to-latest / Stop / Continue)
     /// lives BELOW the black body: this is the gap between the notch's bottom
     /// edge and the tray, and the tray's own height. The window reserves both so
@@ -25,10 +25,8 @@ enum NotchMetrics {
     static let attachSheetMaxHeight: CGFloat = 360
     /// Tallest the `@` list grows under the composer before it scrolls; the canvas caps it lower when the display is short.
     static let mentionMaxHeight: CGFloat = 240
-    /// Notch drop shadow. Hover and open share one resting value so hover flows into expansion without a step.
-    static let shadowRadius: CGFloat = 8
     /// Total width the closed notch grows by while hovered, in points.
-    static let hoverLift: CGFloat = shadowRadius / 2
+    static let hoverLift: CGFloat = 4
     /// Corner radii: (top, bottom) for the closed notch and the open panel.
     static let cornerClosed: (top: CGFloat, bottom: CGFloat) = (6, 14)
     static let cornerOpen: (top: CGFloat, bottom: CGFloat) = (20, 26)
@@ -102,12 +100,12 @@ extension Color {
 
     // Overlays, the same in both appearances: the glass sits over arbitrary wallpaper, so it needs the same dimming either way.
     /// Dims the backdrop under glass so light content keeps 4.5:1 over a white wallpaper, where glass alone reads mid gray.
-    static let rickScrim = Color.black.opacity(0.5)
+    static let rickScrim = Color.black.opacity(0.55)
     /// The physical notch.
     static let rickNotch = Color.black
     /// Nearly clear but not zero: WindowServer only routes events to pixels with some alpha.
     static let rickHit = Color.black.opacity(0.02)
-    static let rickShadow = Color.black.opacity(0.18)
+    static let rickShadow = Color.black.opacity(0.4)
 
     // Text. Tertiary holds 4.5:1 on a raised surface over lit glass; the others clear it by more.
     /// Body text and titles.
@@ -270,14 +268,20 @@ enum RickSize {
 
 /// The notch's glass: its drop shadow, the lit rim drawn on an unfocused pill, and how the black body fades into glass.
 enum RickGlassLook {
-    static let shadowRadius = NotchMetrics.shadowRadius
-    static let shadowOffsetY: CGFloat = 3
+    /// Big, soft and mostly downward, so the glass floats off the desktop.
+    static let shadowRadius: CGFloat = 24
+    static let shadowOffsetY: CGFloat = 10
+    /// Clipped to the shape, so half of it shows: a 1pt inner line.
     static let rimWidth: CGFloat = 2
-    /// A soft highlight over the top half.
-    static let rimSheen = Color.white.opacity(0.14)
-    /// The inner stroke, bright at the top edge and a little at the bottom.
-    static let rimStops: [Gradient.Stop] = [.init(color: .white.opacity(0.55), location: 0), .init(color: .white.opacity(0.12), location: 0.2),
-                                            .init(color: .white.opacity(0.04), location: 0.6), .init(color: .white.opacity(0.3), location: 1)]
+    /// The scrim inside the glass: as thin at the top as the notch body's glassy bottom edge, so the same glass shows through,
+    /// passing `rickScrim` at mid-height where the label sits, and nearly opaque at the bottom.
+    static let scrim = LinearGradient(stops: [.init(color: Color.rickNotch.opacity(0.12), location: 0), .init(color: .rickScrim, location: 0.5),
+                                              .init(color: .black.opacity(0.88), location: 1)], startPoint: .top, endPoint: .bottom)
+    /// A faint highlight over the top half.
+    static let rimSheen = Color.white.opacity(0.05)
+    /// The inner stroke, lit along the top edge and gone by mid-height.
+    static let rimStops: [Gradient.Stop] = [.init(color: .white.opacity(0.24), location: 0), .init(color: .white.opacity(0.07), location: 0.2),
+                                            .init(color: .clear, location: 0.5)]
     /// Solid notch black at the camera, thinning to near clear at the bottom edge.
     static let bodyFade: [Gradient.Stop] = [.init(color: .rickNotch, location: 0), .init(color: Color.rickNotch.opacity(0.88), location: 0.2),
                                             .init(color: Color.rickNotch.opacity(0.52), location: 0.58), .init(color: Color.rickNotch.opacity(0.12), location: 1)]
