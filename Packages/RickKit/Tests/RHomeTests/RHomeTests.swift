@@ -69,6 +69,18 @@ private func settingsFile(_ home: RickHome) -> ConfigFile<RickSettings> {
     #expect(try RickSettings.decode(data) == chosen)
 }
 
+@Test func wakeWordAndBargeInDefaultOffAndRoundTripAsSnakeCase() throws {
+    let old = try RickSettings.decode(Data(#"{"voice_enabled": true}"#.utf8))
+    #expect(!old.wakeWordEnabled && !old.bargeInEnabled)
+    var chosen = RickSettings()
+    chosen.wakeWordEnabled = true
+    chosen.bargeInEnabled = true
+    let data = try chosen.encoded()
+    let text = String(decoding: data, as: UTF8.self)
+    #expect(text.contains("\"wake_word_enabled\" : true") && text.contains("\"barge_in_enabled\" : true"))
+    #expect(try RickSettings.decode(data) == chosen)
+}
+
 @Test func autoOpenOnAnswerDefaultsOnAndRoundTripsAsSnakeCase() throws {
     #expect(try RickSettings.decode(Data("{}".utf8)).autoOpenOnAnswer)
     var off = RickSettings()
@@ -84,6 +96,15 @@ private func settingsFile(_ home: RickHome) -> ConfigFile<RickSettings> {
     chosen.searchInsideFiles = false
     let text = String(decoding: try chosen.encoded(), as: UTF8.self)
     #expect(text.contains("\"search_inside_files\" : false"))
+    #expect(try RickSettings.decode(Data(text.utf8)) == chosen)
+}
+
+@Test func shellSandboxIsOffByDefaultAndRoundTripsAsSnakeCase() throws {
+    #expect(try !RickSettings.decode(Data("{}".utf8)).shellSandbox)
+    var chosen = RickSettings()
+    chosen.shellSandbox = true
+    let text = String(decoding: try chosen.encoded(), as: UTF8.self)
+    #expect(text.contains("\"shell_sandbox\" : true"))
     #expect(try RickSettings.decode(Data(text.utf8)) == chosen)
 }
 
@@ -267,4 +288,25 @@ private func settingsFile(_ home: RickHome) -> ConfigFile<RickSettings> {
     // The first spelling is the same setting as session_gap_minutes; the other two are different keys the app does not read.
     #expect(written["SESSION_GAP_MINUTES"] == nil && written["session_gap_minutes"] as? Int == 7)
     #expect(written["context_tokens_"] as? Bool == true && written["Model"] as? String == "x")
+}
+
+@Test func errorsLoggedAfterAMarkAreReadBackAndOtherLevelsAreNot() {
+    let mark = RickLog.errorCount
+    RickLog.error("marker failure one")
+    RickLog.info("marker info")
+    RickLog.fault("marker failure two")
+    let lines = RickLog.errors(since: mark)
+    #expect(lines.filter { $0.hasSuffix("marker failure one") }.count == 1)
+    #expect(lines.filter { $0.hasSuffix("marker failure two") }.count == 1)
+    #expect(!lines.contains { $0.contains("marker info") })
+}
+
+@Test func retentionSettingsDefaultClampAndRoundTrip() throws {
+    let defaults = RickSettings()
+    #expect(defaults.auditRetentionDays == 90 && defaults.undoRetentionDays == 30)
+    let odd = try RickSettings.decode(Data(#"{"audit_retention_days": 0, "undo_retention_days": 99999}"#.utf8))
+    #expect(odd.auditRetentionDays == 1 && odd.undoRetentionDays == 3650)
+    var changed = RickSettings()
+    changed.auditRetentionDays = 180
+    #expect(try RickSettings.decode(changed.encoded()).auditRetentionDays == 180)
 }

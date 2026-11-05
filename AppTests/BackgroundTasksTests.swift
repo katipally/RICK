@@ -104,6 +104,36 @@ final class BackgroundTasksTests: XCTestCase {
         XCTAssertEqual(heard.notices.count, 2, "a resumed task reports its ending")
     }
 
+    private func ask(_ id: TaskID, _ question: String) async throws {
+        try await end(id, .needsInput, progress: "Asked: " + question)
+        await tasks.apply(envelope(id, .question(id: "q", text: question, options: [])))
+    }
+
+    func testAReplyFromANotificationAnswersOnlyTheQuestionTheTaskStillWaitsOn() async throws {
+        try await begin("bg1")
+        try await ask("bg1", "Which folder?")
+        XCTAssertFalse(tasks.answer("bg1", to: BackgroundTasks.digest("Which folder?"), text: "  "), "an empty reply sends nothing")
+        XCTAssertFalse(tasks.answer("bg1", to: BackgroundTasks.digest("Which year?"), text: "Docs"), "the task asks something else now")
+        XCTAssertFalse(tasks.answer("other", to: BackgroundTasks.digest("Which folder?"), text: "Docs"))
+        XCTAssertTrue(tasks.answer("bg1", to: BackgroundTasks.digest("Which folder?"), text: " Docs "))
+        try await Task.sleep(for: .milliseconds(50))
+        XCTAssertEqual(heard.steered, ["bg1:Docs"])
+    }
+
+    func testAReplyToAQuestionThatWasAnsweredOrStoppedFallsBack() async throws {
+        try await begin("bg1")
+        try await ask("bg1", "Which folder?")
+        try await end("bg1", .running)
+        await tasks.apply(envelope("bg1", .taskStatus(status: .running, reason: "resumed")))
+        XCTAssertFalse(tasks.answer("bg1", to: BackgroundTasks.digest("Which folder?"), text: "Docs"))
+        try await ask("bg1", "Which folder?")
+        try await end("bg1", .cancelled, outcome: .cancelled)
+        await tasks.apply(envelope("bg1", .taskStatus(status: .cancelled, reason: "cancelled")))
+        XCTAssertFalse(tasks.answer("bg1", to: BackgroundTasks.digest("Which folder?"), text: "Docs"))
+        try await Task.sleep(for: .milliseconds(50))
+        XCTAssertTrue(heard.steered.isEmpty)
+    }
+
     func testOtherTasksAndReplayedEventsAreIgnored() async throws {
         try await begin("chat1", origin: TaskRecord.chatOrigin)
         try await begin("cli1", origin: "cli")
@@ -149,6 +179,8 @@ final class BackgroundTasksTests: XCTestCase {
         await tasks.apply(envelope("old", .turnEnded(status: .completed, outcome: .completed)))
         XCTAssertEqual(Set(BackgroundTasksStrip(tasks: tasks).shown.map(\.id)), ["live", "old"])
         XCTAssertEqual(BackgroundTasksStrip.status(.needsInput), "Asking you")
+        XCTAssertEqual(BackgroundTasksStrip.status(.failed, outcome: .limitReached), "Stopped at its limit")
+        XCTAssertEqual(BackgroundTasksStrip.status(.failed, outcome: .interrupted), "Failed")
     }
 
     private func ask(_ id: TaskID, _ tasks: BackgroundTasks) async throws {

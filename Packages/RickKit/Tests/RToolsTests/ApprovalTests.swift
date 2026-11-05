@@ -108,8 +108,8 @@ struct ApprovalTests {
         let h = Harness([.alwaysAllow, .alwaysAllow, .alwaysAllow, .alwaysAllow])
         defer { h.cleanUp() }
         h.process.reply { _ in ProcessResult(output: "ok") }
-        _ = try await h.shellTool.call(arguments: .init(command: "echo hi"))
-        _ = try await h.shellTool.call(arguments: .init(command: "echo hi"))
+        _ = try await h.shellTool.call(arguments: .init(command: "touch notes.txt"))
+        _ = try await h.shellTool.call(arguments: .init(command: "touch notes.txt"))
         let messages = MessagesTool(gate: h.gate, script: AppleScript(process: h.process))
         _ = try await messages.call(arguments: .init(to: "+15551234567", text: "hi"))
         let mail = MailTool(gate: h.gate, script: AppleScript(process: h.process))

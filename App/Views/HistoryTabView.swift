@@ -5,7 +5,7 @@ enum HistorySection: String, CaseIterable, Identifiable {
     var id: String { rawValue }
 
     var label: String {
-        switch self { case .chats: "Chats"; case .memory: "Memory"; case .tasks: "Tasks" }
+        switch self { case .chats: String(localized: "Chats"); case .memory: String(localized: "Memory"); case .tasks: String(localized: "Tasks") }
     }
 }
 
@@ -24,7 +24,7 @@ struct HistoryTabView: View {
     var body: some View {
         VStack(spacing: RickSpacing.md) {
             if ui.selected == nil {
-                RickSegmented(options: HistorySection.allCases, selection: $ui.section, title: \.label)
+                RickSegmented(label: "History section", options: HistorySection.allCases, selection: $ui.section, title: \.label)
             }
             SettingsBanner(report: report)
             switch ui.section {
@@ -35,7 +35,7 @@ struct HistoryTabView: View {
                 SettingsPage { MemorySettingsView(core: core) }
             case .tasks:
                 SettingsPage {
-                    AgentTasksView(journal: core.taskJournal, canResume: chat.canResumeTask) { record in
+                    AgentTasksView(journal: core.taskJournal, canResume: chat.canResumeTask, focus: ui.focusedTask) { record in
                         chat.resumeTask(record)
                         onTaskResume()
                     }

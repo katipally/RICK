@@ -3,8 +3,21 @@ import SwiftUI
 
 /// A Stop button beside a pill's label: what it says to assistive tech, and what it does.
 private struct PillStop {
-    let help: String
+    let help: LocalizedStringKey
     let action: () -> Void
+}
+
+extension PillState {
+    /// Rick's mark for a state, wherever his status is drawn. Listening is `VoiceMark`, and every state without a mark of its own rests.
+    @MainActor func mark(speechLevel: @escaping () -> Float = { 0 }) -> RickMark {
+        switch self {
+        case .thinking, .working, .writing: RickMark(state: .working)
+        case .speaking: RickMark(live: { .speaking(level: speechLevel()) })
+        case .done, .taskDone: RickMark(state: .complete)
+        case .failure: RickMark(state: .error)
+        default: RickMark()
+        }
+    }
 }
 
 /// What sits inside the pill for each state except the composer's own text field. The host draws one live copy and measures a
@@ -44,7 +57,7 @@ struct PillContent: View {
             row(stop: stop ? PillStop(help: "Stop and send") { voice?.finish() } : nil) { heard }
         case .preparing:
             row(stop: PillStop(help: "Cancel dictation") { voice?.cancel() }) {
-                shimmer(spoken, font: Font.rickCaptionMedium.monospacedDigit())
+                shimmer(spoken, font: Font.rickRow.monospacedDigit())
             }
         case .notice:
             row { stateLabel("exclamationmark.circle", tint: .rickWarning) }
@@ -55,7 +68,7 @@ struct PillContent: View {
         case .writing:
             row(stop: stop) { statusLabel(WorkingStatus.writing.title) }
         case .speaking:
-            row(stop: stop) { markLabel(RickMark(live: { .speaking(level: speechLevel()) })) }
+            row(stop: stop) { markLabel(state.mark(speechLevel: speechLevel)) }
         case .latest(let responding):
             button("Latest", symbol: "arrow.down", stop: responding ? stop : nil, action: onBackToLatest)
         case .continueChat:
@@ -63,7 +76,9 @@ struct PillContent: View {
         case .failure:
             failure
         case .done, .taskDone:
-            row { markLabel(RickMark(state: .success)) }
+            row { markLabel(state.mark()) }
+        case .limited:
+            row { stateLabel("exclamationmark.circle", tint: .rickTextSecondary) }
         case .question:
             if let question = chat.core.backgroundTasks.activeQuestion {
                 PillQuestion(question: question, tasks: chat.core.backgroundTasks, sizing: sizing)
@@ -86,10 +101,10 @@ struct PillContent: View {
     /// The live text of the states that carry one; see `PillState.spoken`.
     private var spoken: String {
         let detail = switch state {
-        case .preparing: voice?.modelProgress.map { "Preparing speech model \(Int($0 * 100))%" }
+        case .preparing: voice?.modelProgress.map { String(localized: "Preparing speech model \($0.formatted(.percent.precision(.fractionLength(0))))") }
         case .notice: voice?.notice ?? notice
         case .working: working.title
-        case .taskDone: chat.core.backgroundTasks.lastFinishedTitle.map { "Task done: " + $0 }
+        case .taskDone: chat.core.backgroundTasks.lastFinishedTitle.map { String(localized: "Task done: \($0)") }
         default: nil as String?
         }
         return state.spoken(detail: detail) ?? ""
@@ -128,12 +143,12 @@ struct PillContent: View {
     private func stopButton(_ stop: PillStop) -> some View {
         Button(action: stop.action) {
             HStack(spacing: RickSpacing.xs) {
-                Image(systemName: "stop.fill").font(.rickGlyph).symbolEffect(.pulse, isActive: !reduceMotion && !sizing)
-                Text("Stop").font(.rickCaptionMedium)
+                Image(systemName: "stop.fill").font(.rickRowEmphasis).symbolEffect(.pulse, isActive: !reduceMotion && !sizing)
+                Text("Stop").font(.rickRow)
             }
             .foregroundStyle(Color.rickTextPrimary)
             .fixedSize()
-            .padding(.leading, RickSpacing.sm).padding(.trailing, RickSpacing.md).padding(.vertical, RickSpacing.sm)
+            .padding(.leading, RickSpacing.sm).padding(.trailing, RickSpacing.lg).padding(.vertical, RickSpacing.md)
             .contentShape(Capsule())
         }
         .buttonStyle(.rick(.ghost, size: .bare))
@@ -141,15 +156,15 @@ struct PillContent: View {
         .accessibilityLabel(stop.help)
     }
 
-    private func button(_ title: String, symbol: String, stop: PillStop? = nil, action: @escaping () -> Void) -> some View {
+    private func button(_ title: LocalizedStringKey, symbol: String, stop: PillStop? = nil, action: @escaping () -> Void) -> some View {
         HStack(spacing: 0) {
             Button(action: action) {
                 HStack(spacing: RickSpacing.xs) {
-                    Image(systemName: symbol).font(.rickGlyph).accessibilityHidden(true)
-                    Text(title).font(.rickCaptionMedium).lineLimit(1)
+                    Image(systemName: symbol).font(.rickRowEmphasis).accessibilityHidden(true)
+                    Text(title).font(.rickRow).lineLimit(1)
                 }
                 .foregroundStyle(Color.rickTextPrimary)
-                .padding(EdgeInsets(top: RickSpacing.sm, leading: RickSpacing.lg, bottom: RickSpacing.sm, trailing: stop == nil ? RickSpacing.lg : RickSpacing.xs))
+                .padding(EdgeInsets(top: RickSpacing.md, leading: RickSpacing.lg, bottom: RickSpacing.md, trailing: stop == nil ? RickSpacing.lg : RickSpacing.xs))
                 .contentShape(Capsule())
             }
             .buttonStyle(.rick(.ghost, size: .bare))
@@ -161,7 +176,7 @@ struct PillContent: View {
     private var failure: some View {
         HStack(spacing: 0) {
             statusTap {
-                markLabel(RickMark(state: .failure))
+                markLabel(state.mark())
                     .lineLimit(1)
                     .padding(.leading, RickSpacing.lg).padding(.trailing, RickSpacing.xs).padding(.vertical, RickSpacing.sm)
                     .contentShape(Rectangle())
@@ -171,18 +186,18 @@ struct PillContent: View {
                 Button("Retry") { chat.retryLast() }
                     .accessibilityHint("Sends your last message again")
                     .buttonStyle(.rick(.ghost, size: .bare))
-                    .font(.rickCaptionMedium)
+                    .font(.rickRow)
                     .foregroundStyle(Color.rickTextPrimary)
                     .fixedSize()
-                    .padding(.horizontal, RickSpacing.sm).padding(.vertical, RickSpacing.sm)
+                    .padding(.horizontal, RickSpacing.sm).padding(.vertical, RickSpacing.md)
                     .contentShape(Capsule())
                     .pointerStyle(.link)
             }
             Button { chat.dismissFailure() } label: {
                 Image(systemName: "xmark")
-                    .font(.rickClose)
+                    .font(.rickRowEmphasis)
                     .foregroundStyle(Color.rickTextPrimary)
-                    .padding(.leading, RickSpacing.xs).padding(.trailing, RickSpacing.md).padding(.vertical, RickSpacing.sm)
+                    .padding(.leading, RickSpacing.xs).padding(.trailing, RickSpacing.lg).padding(.vertical, RickSpacing.md)
                     .contentShape(Capsule())
             }
             .buttonStyle(.rick(.ghost, size: .bare))
@@ -204,25 +219,25 @@ struct PillContent: View {
     private func markLabel(_ mark: RickMark) -> some View {
         HStack(spacing: RickSpacing.xs) {
             markSlot(mark, side: markSide)
-            Text(spoken).font(.rickCaptionMedium).foregroundStyle(Color.rickTextPrimary)
+            Text(spoken).font(.rickRow).foregroundStyle(Color.rickTextPrimary)
         }
     }
 
     /// The icon carries the state's color; the text stays primary, since a tinted label cannot reach contrast over a bright backdrop.
     private func stateLabel(_ symbol: String, tint: Color) -> some View {
         Label { Text(spoken).foregroundStyle(Color.rickTextPrimary) } icon: { Image(systemName: symbol).foregroundStyle(tint) }
-            .font(.rickCaptionMedium)
+            .font(.rickRow)
     }
 
     private func statusLabel(_ title: String) -> some View {
         HStack(spacing: RickSpacing.xs) {
-            markSlot(RickMark(state: .thinking), side: markSide)
+            markSlot(state.mark(), side: markSide)
             shimmer(title)
         }
     }
 
     /// The measuring copy is hidden, so it holds still instead of ticking.
-    private func shimmer(_ text: String, font: Font = .rickCaption.weight(.medium)) -> some View {
+    private func shimmer(_ text: String, font: Font = .rickRow) -> some View {
         ShimmerText(text: text, font: font).environment(\.rickContentHidden, sizing)
     }
 }
@@ -245,6 +260,14 @@ struct PillApproval: View {
     private var toolName: String { request.tool == "mcp" ? "MCP" : request.tool.capitalized }
     private var total: Int { approvals.queue.count }
 
+    private var spokenSummary: String {
+        var parts = [isHigh ? String(localized: "High risk approval needed.") : String(localized: "Approval needed.")]
+        if let task = request.taskLabel { parts.append(String(localized: "Task: \(task).")) }
+        parts.append("\(toolName) \(request.action).")
+        if total > 1 { parts.append(String(localized: "1 of \(total).")) }
+        return parts.joined(separator: " ")
+    }
+
     var body: some View {
         VStack(alignment: .leading, spacing: RickSpacing.sm) {
             if sizing {
@@ -261,21 +284,25 @@ struct PillApproval: View {
         .padding(RickSpacing.md)
         .contentShape(Rectangle())
         .accessibilityElement(children: .contain)
-        .accessibilityLabel("\(isHigh ? "High risk approval" : "Approval") needed.\(request.taskLabel.map { " Task: \($0)." } ?? "") \(toolName) \(request.action).\(total > 1 ? " 1 of \(total)." : "")")
+        .accessibilityLabel(spokenSummary)
         .accessibilityAction(named: "Deny") { approvals.decide(.deny, for: pending.id) }
         .accessibilityAction(named: "Allow once") { if approvals.isArmed { approvals.decide(.allowOnce, for: pending.id) } }
-        .accessibilityAction(named: "Always allow") { if approvals.isArmed { approvals.decide(.alwaysAllow, for: pending.id) } }
+        .accessibilityActions {
+            if !request.askEveryTime {
+                Button("Always allow") { if approvals.isArmed { approvals.decide(.alwaysAllow, for: pending.id) } }
+            }
+        }
         .onAppear {
             guard !sizing else { return }
             approvals.cardAppeared(pending.id)
-            AccessibilityNotification.Announcement("Approval needed: \(request.headline)").post()
+            AccessibilityNotification.Announcement(String(localized: "Approval needed: \(request.headline)")).post()
         }
     }
 
     private var approvalText: some View {
         VStack(alignment: .leading, spacing: RickSpacing.sm) {
             if let label = request.taskLabel {
-                Text("Task: " + label).font(.rickCaption).foregroundStyle(Color.rickTextSecondary).lineLimit(1)
+                Text("Task: \(label)").font(.rickCaption).foregroundStyle(Color.rickTextSecondary).lineLimit(1)
                     .frame(maxWidth: .infinity, alignment: .leading)
             }
             header
@@ -306,13 +333,13 @@ struct PillApproval: View {
 
     private var detail: some View {
         Text(request.detail)
-            .font(isHigh ? Font.rickCaption.monospaced() : .rickCaption)
+            .font(isHigh || request.tool == "shell" ? Font.rickCaption.monospaced() : .rickCaption)
             .foregroundStyle(Color.rickTextPrimary)
             .textSelection(.enabled)
             .frame(maxWidth: .infinity, alignment: .leading)
             .padding(RickSpacing.sm)
             .background(RoundedRectangle(cornerRadius: RickRadius.control, style: .continuous).fill(Color.rickWell))
-            .accessibilityLabel("Exact details")
+            .accessibilityLabel(request.tool == "shell" ? Text("Exact command") : Text("Exact details"))
             .accessibilityValue(request.detail)
     }
 
@@ -336,13 +363,15 @@ struct PillApproval: View {
 
     private var allow: some View {
         HStack(spacing: RickSpacing.sm) {
-            Button("Always allow") { approvals.decide(.alwaysAllow, for: pending.id) }
-                .buttonStyle(.rick())
-                .accessibilityHint("Allows now and skips asking for this action in future")
+            if !request.askEveryTime {
+                Button("Always allow") { approvals.decide(.alwaysAllow, for: pending.id) }
+                    .buttonStyle(.rick())
+                    .accessibilityHint("Allows now and skips asking for this action in future")
+            }
             Button("Allow") { if !Self.isHeldKey(NSApp.currentEvent) { approvals.decide(.allowOnce, for: pending.id) } }
                 .keyboardShortcut(sizing || isHigh ? nil : KeyboardShortcut.defaultAction)
                 .buttonStyle(.rick(isHigh ? .destructive : .primary))
-                .accessibilityHint(isHigh ? "Allows this action once. High risk, click only" : "Allows this action once. Shortcut: Return")
+                .accessibilityHint(isHigh ? Text("Allows this action once. High risk, click only") : Text("Allows this action once. Shortcut: Return"))
         }
         .disabled(!approvals.isArmed)
     }
@@ -382,7 +411,7 @@ struct PillQuestion: View {
         .accessibilityLabel("Question from the task \(question.title). \(question.text)")
         .onAppear {
             guard !sizing else { return }
-            AccessibilityNotification.Announcement("Question: \(question.text)").post()
+            AccessibilityNotification.Announcement(String(localized: "Question: \(question.text)")).post()
         }
     }
 
@@ -390,7 +419,7 @@ struct PillQuestion: View {
         VStack(alignment: .leading, spacing: RickSpacing.sm) {
             HStack(spacing: RickSpacing.xs) {
                 Image(systemName: "questionmark.bubble.fill").foregroundStyle(Color.rickAccent)
-                Text("Task: " + question.title).font(.rickRow).lineLimit(1)
+                Text("Task: \(question.title)").font(.rickRow).lineLimit(1)
             }
             Text(question.text).font(.rickBody).foregroundStyle(Color.rickTextPrimary)
                 .frame(maxWidth: .infinity, alignment: .leading)
@@ -443,8 +472,8 @@ struct PillVoiceLine: View {
     var body: some View {
         if let exchange = voice.exchange, exchange.request == request {
             VStack(alignment: .leading, spacing: RickSpacing.xxs) {
-                Text("Rick says: " + exchange.said)
-                if let heard = exchange.heard { Text("Heard: " + heard) }
+                Text("Rick says: \(exchange.said)")
+                if let heard = exchange.heard { Text("Heard: \(heard)") }
                 if case .waiting(_, let until) = voice.status { waiting(until: until) }
             }
             .font(.rickCaption)

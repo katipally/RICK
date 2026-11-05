@@ -1,3 +1,4 @@
+import CryptoKit
 import Foundation
 import Observation
 import RChat
@@ -85,7 +86,7 @@ final class BackgroundTasks {
         if case .taskCreated(let goal, let origin) = envelope.event {
             guard Self.reports(origin) else { return }
             seen[id] = envelope.seq
-            upsert(BackgroundSummary(id: id, title: BackgroundSummary.title(of: goal), status: .running, progress: "Starting", updatedAt: envelope.at))
+            upsert(BackgroundSummary(id: id, title: BackgroundSummary.title(of: goal), status: .running, progress: String(localized: "Starting"), updatedAt: envelope.at))
             return
         }
         guard let last = seen[id], envelope.seq > last else { return }
@@ -116,7 +117,7 @@ final class BackgroundTasks {
         case .completed, .failed, .cancelled, .needsInput:
             guard told[id] != status, let item = items.first(where: { $0.id == id }) else { return }
             told[id] = status
-            let summary = status == .cancelled ? (expired.remove(id) != nil ? "No answer came, so it was stopped" : "Stopped") : String((item.report.isEmpty ? item.progress : item.report).prefix(300))
+            let summary = status == .cancelled ? (expired.remove(id) != nil ? String(localized: "No answer came, so it was stopped") : String(localized: "Stopped")) : String((item.report.isEmpty ? item.progress : item.report).prefix(300))
             notify(id, .finished(ok: status == .completed, summary: summary))
             guard status != .cancelled, status != .needsInput else { return }
             unseenFinished += 1
@@ -157,6 +158,20 @@ final class BackgroundTasks {
         let reply = text.trimmingCharacters(in: .whitespacesAndNewlines)
         guard !reply.isEmpty, answering.insert(id).inserted else { return }
         send("answer", onFailure: { [weak self] in self?.answering.remove(id) }) { try await $0.steer(id, reply) }
+    }
+
+    /// A stable stand-in for a question, so a notification can name the question it asks without carrying its text.
+    nonisolated static func digest(_ question: String) -> String {
+        SHA256.hash(data: Data(question.utf8)).map { String(format: "%02x", $0) }.joined()
+    }
+
+    /// Answers the question whose digest is `asked` the way a tap in the notch does, but only while the task still waits on that very question. False means nothing was sent.
+    @discardableResult
+    func answer(_ id: TaskID, to asked: String, text: String) -> Bool {
+        guard !asked.isEmpty, items.first(where: { $0.id == id && $0.status == .needsInput })?.question.map(Self.digest) == asked,
+              !text.trimmingCharacters(in: .whitespacesAndNewlines).isEmpty else { return false }
+        answer(id, text: text)
+        return true
     }
 
     func dismiss(_ id: TaskID) { dismissed.insert(id) }

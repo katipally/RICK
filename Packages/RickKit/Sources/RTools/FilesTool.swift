@@ -45,8 +45,8 @@ struct FilePaths: Sendable {
         return path == base || path.hasPrefix(base.hasSuffix("/") ? base : base + "/")
     }
 
-    private func isSecret(_ url: URL) -> Bool { Self.secretFolders.contains { inside(url, home.appending(path: $0), ignoringCase: true) } }
-    private func isProtected(_ url: URL) -> Bool { protected.contains { inside(url, $0, ignoringCase: true) } }
+    func isSecret(_ url: URL) -> Bool { Self.secretFolders.contains { inside(url, home.appending(path: $0), ignoringCase: true) } }
+    func isProtected(_ url: URL) -> Bool { protected.contains { inside(url, $0, ignoringCase: true) } }
 
     func checkReadable(_ url: URL) throws {
         if isSecret(url) || isProtected(url) { throw ChatError.invalidRequest("Rick does not read credential folders or its own settings.") }

@@ -65,7 +65,7 @@ public struct LiveNotifier: Notifying {
 
     public func post(title: String, body: String) async throws {
         let center = UNUserNotificationCenter.current()
-        center.delegate = Self.presenter
+        if center.delegate == nil { center.delegate = Self.presenter }
         if await center.notificationSettings().authorizationStatus == .notDetermined { _ = try? await center.requestAuthorization(options: [.alert, .sound]) }
         switch await center.notificationSettings().authorizationStatus {
         case .authorized, .provisional: break

@@ -12,7 +12,7 @@ final class NotchViewModel {
             switch self { case .home: "message"; case .history: "clock.arrow.circlepath"; case .settings: "gearshape" }
         }
         var label: String {
-            switch self { case .home: "Chat"; case .history: "History"; case .settings: "Settings" }
+            switch self { case .home: String(localized: "Chat"); case .history: String(localized: "History"); case .settings: String(localized: "Settings") }
         }
     }
     private(set) var state: State = .closed
@@ -23,6 +23,8 @@ final class NotchViewModel {
     /// After a send closes the notch under the pointer, hover cannot reopen it until the pointer has left it once.
     private(set) var hoverSuppressed = false
     var selectedTab = Tab.home
+    /// A task a notification asked to see; the History tab takes it and clears it.
+    var taskFocus: String?
     private(set) var closedNotchSize: CGSize
     private(set) var screenFrame: CGRect
     private(set) var visibleFrame: CGRect

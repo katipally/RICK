@@ -10,6 +10,8 @@ public struct ApprovalRequest: Sendable, Equatable {
     public var inWorkspace: Bool
     /// Narrows a remembered answer, for example to one website. Nil remembers the action everywhere.
     public var scope: String?
+    /// Always asked and never auto-allowed or remembered: neither the approval mode nor an "Always allow" answer applies, so a surface should not offer one.
+    public var askEveryTime: Bool
     public var taskID: TaskID?
     /// The task a sub-agent's request belongs to, kept when `taskID` is rewritten to the sub-agent's own.
     public var parentTaskID: TaskID?
@@ -20,9 +22,9 @@ public struct ApprovalRequest: Sendable, Equatable {
     /// `tool.action`, then `#risk` unless it is a reversible write, then `@scope`. The risk keeps an answer about a harmless call from covering a dangerous one under the same name.
     public var key: String { "\(tool).\(action)" + (risk == .reversibleWrite ? "" : "#" + risk.rawValue) + (scope.map { "@" + $0 } ?? "") }
 
-    public init(tool: String, action: String, summary: String, risk: Risk = .system, inWorkspace: Bool = false, scope: String? = nil, taskID: TaskID? = nil, caller: String = "chat", taskLabel: String? = nil, parentTaskID: TaskID? = nil) {
+    public init(tool: String, action: String, summary: String, risk: Risk = .system, inWorkspace: Bool = false, scope: String? = nil, askEveryTime: Bool = false, taskID: TaskID? = nil, caller: String = "chat", taskLabel: String? = nil, parentTaskID: TaskID? = nil) {
         self.tool = tool; self.action = action; self.summary = summary; self.risk = risk; self.inWorkspace = inWorkspace
-        self.scope = scope; self.taskID = taskID; self.caller = caller; self.taskLabel = taskLabel; self.parentTaskID = parentTaskID
+        self.scope = scope; self.askEveryTime = askEveryTime; self.taskID = taskID; self.caller = caller; self.taskLabel = taskLabel; self.parentTaskID = parentTaskID
     }
 }
 
@@ -77,6 +79,9 @@ public struct Authorization: Sendable {
     let ref: Int64?
 }
 
+/// A plain yes/no question put to the user, answered on the main actor.
+public typealias ApprovalPrompt = @MainActor @Sendable (String) async -> Bool
+
 /// The single gate for every action that changes data or has side effects. Policy decides, surfaces answer, the first answer wins,
 /// and nothing runs unless the decision is on the audit log.
 @MainActor
@@ -107,6 +112,9 @@ public final class Approver {
     /// at once, and no standing "always allow" answers for it. In `auto` mode they are allowed like any other.
     public func setUnattended(_ id: TaskID, _ on: Bool) { if on { unattended.insert(id) } else { unattended.remove(id) } }
 
+    /// Bundle IDs the user added in Settings for computer use to ask about every time.
+    public var sensitiveApps: [String] { settings.value.sensitiveApps }
+
     /// Approvals nobody has answered yet, oldest first, for a surface that joins late.
     public var pending: [PendingApproval] {
         waiting.map { PendingApproval(id: $0.key, request: $0.value.request, expiresAt: $0.value.expiresAt) }.sorted { ($0.expiresAt, $0.id) < ($1.expiresAt, $1.id) }
@@ -120,7 +128,7 @@ public final class Approver {
     public func answer(_ id: String, _ decision: ApprovalDecision, by surface: Surface) -> AnswerResult {
         guard let entry = waiting.removeValue(forKey: id) else { return .staleApproval }
         entry.helpers.forEach { $0.cancel() }
-        entry.continuation.resume(returning: (decision == .alwaysAllow && surface == .voice ? .allowOnce : decision, surface))
+        entry.continuation.resume(returning: (decision == .alwaysAllow && (surface == .voice || entry.request.askEveryTime) ? .allowOnce : decision, surface))
         observers.forEach { $0(.resolved(id)) }
         return .accepted
     }
@@ -137,8 +145,8 @@ public final class Approver {
             await log(request, .refused, by: .policy)
             throw ChatError.declined("Blocked: Rick never does this (\(reason)). Nothing was changed.")
         }
-        let auto = settings.value.approvalMode == .auto
-        if (request.risk == .reversibleWrite && request.inWorkspace) || auto || (!nobodyHere && settings.value.alwaysAllow.contains(request.key)) {
+        let auto = settings.value.approvalMode == .auto && !request.askEveryTime
+        if (request.risk == .reversibleWrite && request.inWorkspace) || auto || (!nobodyHere && !request.askEveryTime && settings.value.alwaysAllow.contains(request.key)) {
             let ref = try await record(request, .allowed, by: auto ? .auto : .policy)
             try await markOutward(request)
             return Authorization(request: request, ref: ref)
@@ -205,9 +213,9 @@ public final class Approver {
     }
 
     /// Adapts a tool that still asks with a plain summary and a yes/no answer.
-    public func approval(tool: String, action: String, risk: Risk, taskID: TaskID? = nil, caller: String = "chat") -> ComputerUseSession.Approval {
+    public func approval(tool: String, action: String, risk: Risk, askEveryTime: Bool = false, taskID: TaskID? = nil, caller: String = "chat") -> ApprovalPrompt {
         { [self] summary in
-            (try? await authorize(ApprovalRequest(tool: tool, action: action, summary: summary, risk: risk, scope: ApprovalScope.current, taskID: taskID, caller: caller))) != nil
+            (try? await authorize(ApprovalRequest(tool: tool, action: action, summary: summary, risk: risk, scope: ApprovalScope.current, askEveryTime: askEveryTime, taskID: taskID, caller: caller))) != nil
         }
     }
 

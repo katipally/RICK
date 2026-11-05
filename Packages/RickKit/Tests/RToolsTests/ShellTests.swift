@@ -14,8 +14,40 @@ struct ShellToolTests {
         #expect(result == "exit 0\na.txt\nb.txt\n")
         let request = try #require(h.presenter.asked.first)
         #expect(request.key == "shell.run#system" && request.risk == .system && request.summary.hasSuffix("\nls ~/Desktop | head -5") && request.summary.contains(h.home.path))
+        #expect(request.headline == "Run in \(h.home.path). Risk: Only reads and prints." && request.detail == "ls ~/Desktop | head -5")
         let spec = try #require(h.process.specs.first)
         #expect(spec.executable == "/bin/zsh" && spec.arguments == ["-lc", "ls ~/Desktop | head -5"] && spec.directory == h.home && spec.timeout == .seconds(30))
+    }
+
+    @Test func theCardNamesTheRiskAndShowsTheWholeCommandWithHiddenCharactersMadeVisible() async throws {
+        let h = Harness([.allowOnce, .allowOnce])
+        defer { h.cleanUp() }
+        let long = "rm -rf build \\\n  --one-file-system && echo " + String(repeating: "x", count: 1500)
+        _ = try await h.shellTool.call(arguments: .init(command: long))
+        let rm = try #require(h.presenter.asked.first)
+        #expect(rm.risk == .destructive && rm.headline.contains("Risk: Can delete or overwrite files for good."))
+        #expect(rm.detail == long.nonEmpty && rm.summary.count > 1500)
+        _ = try await h.shellTool.call(arguments: .init(command: "echo safe\u{202E}evil\u{200B}"))
+        #expect(h.presenter.asked[1].detail == "echo safe\\u{202E}evil\\u{200B}")
+        #expect(h.process.specs[1].arguments == ["-lc", "echo safe\u{202E}evil\u{200B}"])
+    }
+
+    @Test func sandboxOnWrapsTheShellInSandboxExecAndOffRunsItPlain() async throws {
+        let h = Harness([.allowOnce, .allowOnce, .allowOnce])
+        defer { h.cleanUp() }
+        let on = ShellTool(gate: h.gate, paths: h.paths, process: h.process, sandbox: { true }, scratch: h.root)
+        _ = try await on.call(arguments: .init(command: "ls"))
+        _ = try await on.call(arguments: .init(command: "curl https://example.com"))
+        let offline = try #require(h.process.specs.first), online = h.process.specs[1]
+        #expect(offline.executable == ShellSandbox.executable && offline.directory == h.home)
+        #expect(Array(offline.arguments.suffix(3)) == ["/bin/zsh", "-lc", "ls"] && offline.arguments[0] == "-p")
+        #expect(offline.arguments[1].contains("(deny network*)") && offline.arguments[1].contains("(deny file-write*)"))
+        #expect(!online.arguments[1].contains("network") && Array(online.arguments.suffix(2)) == ["-lc", "curl https://example.com"])
+        #expect(h.presenter.asked[0].headline.hasSuffix("Sandbox on: writes only in this folder and temp folders, no network."))
+        #expect(h.presenter.asked[1].headline.hasSuffix("network allowed."))
+        let off = ShellTool(gate: h.gate, paths: h.paths, process: h.process, sandbox: { false }, scratch: h.root)
+        _ = try await off.call(arguments: .init(command: "ls"))
+        #expect(h.process.specs[2].executable == "/bin/zsh" && h.process.specs[2].arguments == ["-lc", "ls"] && !h.presenter.asked[2].headline.contains("Sandbox"))
     }
 
     @Test func clampsTimeoutAndValidatesFolder() async throws {
@@ -51,6 +83,35 @@ struct ShellToolTests {
         defer { h.cleanUp() }
         h.process.reply { _ in ProcessResult(status: 137, output: "partial", timedOut: true) }
         #expect(try await h.shellTool.call(arguments: .init(command: "sleep 99", timeout: 5)) == "Timed out after 5s and was killed.\npartial")
+    }
+}
+
+struct ShellSandboxTests {
+    let sandbox = ShellSandbox(writable: [URL(fileURLWithPath: "/nonexistent/work"), URL(fileURLWithPath: "/nonexistent/we\"ird")],
+                               denied: [URL(fileURLWithPath: "/nonexistent/work/.ssh")])
+
+    @Test func profileAllowsWritesOnlyWhereGivenAndDeniesTheNetworkUnlessNeeded() {
+        let closed = sandbox.profile(network: false)
+        #expect(closed.hasPrefix("(version 1)\n(allow default)\n(deny file-write*)\n(allow file-write* (subpath \"/nonexistent/work\") (subpath \"/nonexistent/we\\\"ird\") "))
+        #expect(closed.contains("(deny file-write* (subpath \"/nonexistent/work/.ssh\"))") && closed.hasSuffix("(deny network*)"))
+        #expect(!sandbox.profile(network: true).contains("network"))
+    }
+
+    @Test func wrapPutsTheShellAfterTheProfile() {
+        let wrapped = sandbox.wrap("/bin/zsh", ["-lc", "ls"], network: false)
+        #expect(wrapped.program == "/usr/bin/sandbox-exec" && wrapped.arguments == ["-p", sandbox.profile(network: false), "/bin/zsh", "-lc", "ls"])
+    }
+
+    @Test(.enabled(if: ShellSandbox.isAvailable)) func theProfileParsesAndConfinesWritesForReal() async throws {
+        let root = FileManager.default.temporaryDirectory.appending(path: "rick-sandbox-\(UUID().uuidString)")
+        let work = root.appending(path: "work"), secret = work.appending(path: ".ssh"), outside = root.appending(path: "outside")
+        for folder in [work, secret, outside] { try FileManager.default.createDirectory(at: folder, withIntermediateDirectories: true) }
+        defer { try? FileManager.default.removeItem(at: root) }
+        let confined = ShellSandbox(writable: [work], denied: [secret]).wrap("/bin/zsh", ["-c", "echo a > in.txt; echo b > .ssh/key; echo c > \(outside.path)/out.txt"], network: false)
+        let result = try await LiveProcessRunner().run(ProcessSpec(confined.program, confined.arguments, directory: work, timeout: .seconds(20)))
+        #expect(FileManager.default.fileExists(atPath: work.appending(path: "in.txt").path))
+        #expect(!FileManager.default.fileExists(atPath: secret.appending(path: "key").path) && !FileManager.default.fileExists(atPath: outside.appending(path: "out.txt").path))
+        #expect(result.output.contains("not permitted"))
     }
 }
 

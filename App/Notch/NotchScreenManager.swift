@@ -217,6 +217,14 @@ final class NotchScreenManager {
         preferredPanel?.vm.open(on: .settings)
     }
 
+    var isNotchOpen: Bool { panels.values.contains { $0.vm.state == .open } }
+
+    func openTask(_ id: String) {
+        guard let vm = preferredPanel?.vm else { return }
+        vm.open(on: .history)
+        vm.taskFocus = id
+    }
+
     /// Opens the notch under the pointer for an answer, without activating Rick or taking the keyboard.
     private func requestOpen(run: Int) {
         guard let panel = preferredPanel else { return }
@@ -472,7 +480,7 @@ final class NotchScreenManager {
     /// mouse button (drag / text selection in progress).
     private func canAutoClose(_ panel: Panel, allowPressedButton: Bool = false) -> Bool {
         guard panel.vm.canAutoClose else { return false }
-        guard NotchAutoOpen.mayCollapse(isAutoOpened: panel.vm.isAutoOpened, isResponding: chat?.phase == .responding,
+        guard NotchAutoOpen.mayCollapse(isAutoOpened: panel.vm.isAutoOpened, isResponding: chat?.phase == .responding, isSpeaking: isSpeaking,
                                         approvalPending: core?.approvals.current != nil || core?.backgroundTasks.activeQuestion != nil,
                                         pointerInside: closeZone(panel.vm).contains(NSEvent.mouseLocation),
                                         hasDraft: chat?.hasDraft == true) else { return false }
