@@ -173,10 +173,11 @@ final class PillStateTests: XCTestCase {
 
     // MARK: - Fit
 
-    func testTheLargestPillIsTheComposersWidth() {
-        XCTAssertEqual(PillFit.maxWidth(layoutWidth: 600), NotchMetrics.composerWidth, "a roomy panel caps at the composer")
-        XCTAssertEqual(PillFit.maxWidth(layoutWidth: 480), 480 - 64, "a narrow one is its width less the corner flare and margin")
-        XCTAssertEqual(NotchMetrics.composerWidth, 504)
+    func testTheLargestPillIsThePanelBodyWidth() {
+        let flare = 2 * NotchMetrics.cornerOpen.top
+        XCTAssertEqual(PillFit.maxWidth(layoutWidth: 600), 600 - flare, "the composer's outer edges are the body's, whatever the panel's width")
+        XCTAssertEqual(PillFit.maxWidth(layoutWidth: 480), 480 - flare)
+        XCTAssertEqual(PillFit.maxWidth(layoutWidth: 10), NotchMetrics.composerButton, "never narrower than a button")
     }
 
     func testTheComposerKeepsItsRestingPill() {

@@ -30,8 +30,8 @@ struct NotchView: View {
         reduceMotion || vm.state == .open || handleShown || !hovering ? 1 : 1 + NotchMetrics.hoverLift / size.width
     }
     /// Inside the open body, whose top corners flare out by `cornerOpen.top` on each side.
-    /// Sized from Home, the only tab with a composer, so the drop matches it whichever tab the panel last showed.
-    private var trayWidth: CGFloat { PillFit.maxWidth(layoutWidth: vm.openContentSize(for: .home).width) }
+    /// Open, it follows the tab on show; closed, the drop is sized from Home, the only tab with a composer, whichever tab the panel last showed.
+    private var trayWidth: CGFloat { PillFit.maxWidth(layoutWidth: vm.openContentSize(for: isOpen ? vm.selectedTab : .home).width) }
     private var awaitingApproval: Bool { core?.approvals.current != nil }
     private var awaitingAnswer: Bool { core?.backgroundTasks.activeQuestion != nil }
     /// A request or a task's question is waiting that no floating pill shows (a compact handle, or dictation holding the pill): the notch pulses and shows a badge.

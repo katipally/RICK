@@ -174,14 +174,15 @@ final class NotchComposerTests: XCTestCase {
     }
 
     func testPillKeepsItsWidthWhenThereIsRoomAndNeverGoesNegative() {
-        XCTAssertEqual(NotchComposer.pillWidth(in: NotchMetrics.composerWidth), NotchMetrics.composerPillWidth)
+        let composer = PillFit.maxWidth(layoutWidth: 544)
+        XCTAssertEqual(NotchComposer.pillWidth(in: composer), composer - 2 * (NotchMetrics.composerButton + NotchMetrics.composerGap))
         XCTAssertEqual(NotchComposer.pillWidth(in: 456), 456 - 2 * (NotchMetrics.composerButton + NotchMetrics.composerGap))
         XCTAssertEqual(NotchComposer.pillWidth(in: 10), NotchMetrics.composerButton)
     }
 
     func testButtonsSitCloseToThePillWithoutChangingTheComposerWidth() {
         XCTAssertEqual(NotchMetrics.composerGap, RickSpacing.xs)
-        XCTAssertEqual(NotchMetrics.composerWidth, 504)
+        XCTAssertEqual(PillFit.maxWidth(layoutWidth: 544), 504)
         XCTAssertLessThan(NotchMetrics.composerRestSpacing, 2 * NotchMetrics.composerGap)
     }
 
@@ -190,7 +191,7 @@ final class NotchComposerTests: XCTestCase {
         let vm = NotchViewModel(screen: screen)
         let reach = vm.restingSize.height + NotchMetrics.dropGap + NotchMetrics.trayHeight + NotchMetrics.shadowPadding
         XCTAssertGreaterThanOrEqual(vm.windowSize.height, reach)
-        XCTAssertGreaterThanOrEqual(vm.windowSize.width, NotchMetrics.composerWidth + 2 * NotchMetrics.shadowPadding)
+        XCTAssertGreaterThanOrEqual(vm.windowSize.width, PillFit.maxWidth(layoutWidth: 544) + 2 * NotchMetrics.shadowPadding)
     }
 }
 

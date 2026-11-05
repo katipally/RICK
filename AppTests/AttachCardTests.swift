@@ -143,7 +143,7 @@ final class AttachCardTests: XCTestCase {
         vm.homeBodyHeight = 100_000
         let composerTop = vm.currentOpenContentSize.height + NotchMetrics.trayGap
         for bubbleBelow in [false, true] {
-            let room = vm.attachRoom(composerTop: composerTop, composerWidth: NotchMetrics.composerWidth).below
+            let room = vm.attachRoom(composerTop: composerTop, composerWidth: PillFit.maxWidth(layoutWidth: 544)).below
             let height = AttachCardView.maxHeight(room: room, rowHeight: NotchMetrics.trayHeight, bubbleBelow: bubbleBelow)
             let bottom = composerTop + NotchMetrics.trayHeight - NotchMetrics.composerButton + height
                 + (bubbleBelow ? AttachCardView.bubbleHeight + RickLiquid.apartGap : 0)

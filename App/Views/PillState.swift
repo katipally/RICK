@@ -109,9 +109,9 @@ enum PillState: Equatable {
 
 /// How big the pill is for a state. The composer is the widest it can be; every other state hugs what it shows, up to the composer's width.
 enum PillFit {
-    /// The composer's total width inside the open panel, whose top corners flare out on each side.
+    /// The composer's total width: the open panel's body, whose top corners flare out by `cornerOpen.top` on each side, so its outer edges meet the body's.
     static func maxWidth(layoutWidth: CGFloat) -> CGFloat {
-        min(layoutWidth - 2 * NotchMetrics.cornerOpen.top - 24, NotchMetrics.composerWidth)
+        max(NotchMetrics.composerButton, layoutWidth - 2 * NotchMetrics.cornerOpen.top)
     }
 
     /// `ideal` is the measured size of the state's content, `fieldHeight` the text field's, `maxHeight` what the canvas leaves for a card.

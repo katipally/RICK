@@ -41,8 +41,6 @@ enum NotchMetrics {
     static let composerGap = RickSpacing.xs
     /// The composer's glass container spacing at rest. Glass fuses gaps up to about half of it, so the `composerGap` (6) stays apart.
     static let composerRestSpacing: CGFloat = 8
-    /// The text pill between the two buttons, one `composerGap` from each.
-    static let composerPillWidth = composerWidth - 2 * (composerButton + composerGap)
     /// How far below the closed notch the detached composer rests.
     static let dropGap: CGFloat = 28
     /// Body text wraps at 36 em of the body size, a comfortable line length however wide the panel grows.
