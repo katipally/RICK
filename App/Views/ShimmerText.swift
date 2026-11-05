@@ -5,44 +5,126 @@ extension EnvironmentValues {
     @Entry var rickContentHidden = false
 }
 
-/// A dark band sweeps across primary text on a clock shared by every instance, so they stay in phase.
-/// It stops ticking while hidden or scrolled out of view. Static under Reduce Motion. A changed `text` cross-fades.
+/// Primary text whose brightness breathes uniformly, with a faint white glow breathing along. A changed `text` blurs the old label out, then blurs the new one in word by word.
+/// The new text is laid out at once, so its width is final the moment it changes and only drawing is animated. It stops breathing while hidden or scrolled out of view. Static primary text under Reduce Motion, where a changed `text` cross-fades.
 struct ShimmerText: View {
     let text: String
     var font: Font = .rickCaption.weight(.medium)
     @Environment(\.accessibilityReduceMotion) private var reduceMotion
     @Environment(\.rickContentHidden) private var hidden
     @State private var scrolledAway = false
+    @State private var leaving: String?
 
     var body: some View {
-        ZStack {
-            label.id(text).transition(.opacity)
-        }
-        .onScrollVisibilityChange { scrolledAway = !$0 }
-        .rickAnimation(RickMotion.content, value: text)
+        content
+            .onScrollVisibilityChange { scrolledAway = !$0 }
+            .accessibilityLabel(text)
     }
 
-    @ViewBuilder private var label: some View {
-        let styled = Text(text).font(font)
+    @ViewBuilder private var content: some View {
         if reduceMotion {
-            styled.foregroundStyle(Color.rickTextPrimary)
+            ZStack {
+                Text(text).font(font).foregroundStyle(Color.rickTextPrimary).id(text).transition(.opacity)
+            }
+            .rickAnimation(RickMotion.content, value: text)
         } else {
-            styled
-                .foregroundStyle(Color.rickTextPrimary)
-                .overlay {
-                    TimelineView(.animation(minimumInterval: RickMotion.Shimmer.frameInterval, paused: hidden || scrolledAway)) { context in
-                        let period = RickMotion.Shimmer.period
-                        let progress = CGFloat(context.date.timeIntervalSinceReferenceDate.truncatingRemainder(dividingBy: period) / period)
-                        GeometryReader { geo in
-                            let width = geo.size.width
-                            LinearGradient(colors: [.clear, .black.opacity(RickMotion.Shimmer.dip), .clear], startPoint: .leading, endPoint: .trailing)
-                                .frame(width: max(RickMotion.Shimmer.bandMin, width * RickMotion.Shimmer.bandShare))
-                                .offset(x: -width * RickMotion.Shimmer.bandShare + width * 1.5 * progress)
-                        }
-                        .mask(styled.foregroundStyle(.white))
+            let running = !(hidden || scrolledAway)
+            WordReveal(text: text, font: font, animate: !hidden)
+                .id(text)
+                .overlay(alignment: .leading) {
+                    if let leaving {
+                        FadingOut(text: leaving, font: font).id(leaving).accessibilityHidden(true)
                     }
-                    .accessibilityHidden(true)
                 }
+                .modifier(Breathing(running: running))
+                .onChange(of: text) { old, _ in if running { leaving = old } }
+                .task(id: leaving) {
+                    guard leaving != nil else { return }
+                    do {
+                        try await Task.sleep(for: .seconds(RickMotion.StatusLabel.outDuration))
+                        leaving = nil
+                    } catch {}
+                }
+        }
+    }
+}
+
+/// One repeating animation drives the opacity, so nothing is rebuilt per frame. Stopped, it holds at rest.
+private struct Breathing: ViewModifier {
+    let running: Bool
+    @State private var high = false
+
+    func body(content: Content) -> some View {
+        content
+            .shadow(color: .white.opacity(RickMotion.StatusLabel.glowOpacity), radius: RickMotion.StatusLabel.glowRadius)
+            .opacity(running ? (high ? RickMotion.StatusLabel.breathHigh : RickMotion.StatusLabel.breathLow) : RickMotion.StatusLabel.rest)
+            // Implicit, since the transcript's transaction drops an inherited animation.
+            .animation(running ? .easeInOut(duration: RickMotion.StatusLabel.breathPeriod / 2).repeatForever(autoreverses: true) : nil, value: high)
+            .onChange(of: running, initial: true) { high = running }
+    }
+}
+
+private struct FadingOut: View {
+    let text: String
+    let font: Font
+    @State private var gone = false
+
+    var body: some View {
+        Text(text).font(font).foregroundStyle(Color.rickTextPrimary)
+            .blur(radius: gone ? RickMotion.StatusLabel.wordBlur : 0)
+            .opacity(gone ? 0 : 1)
+            .onAppear { withAnimation(.easeIn(duration: RickMotion.StatusLabel.outDuration)) { gone = true } }
+    }
+}
+
+private struct WordKey: TextAttribute { let index: Int }
+
+/// Each word is a run tagged with its index, so one Text keeps its natural layout and truncation while the renderer paints the words in turn.
+private struct WordReveal: View {
+    let text: String
+    let font: Font
+    let animate: Bool
+    @State private var elapsed = 0.0
+
+    var body: some View {
+        let words = text.split(separator: " ")
+        let tagged = words.enumerated().reduce(Text("")) { acc, word in
+            let next = Text(word.offset == words.count - 1 ? word.element : "\(word.element) ").customAttribute(WordKey(index: word.offset))
+            return Text("\(acc)\(next)")
+        }
+        tagged
+            .font(font)
+            .foregroundStyle(Color.rickTextPrimary)
+            .textRenderer(WordRenderer(words: words.count, elapsed: elapsed))
+            .onAppear {
+                if animate { withAnimation(.linear(duration: RickMotion.StatusLabel.maxTotal)) { elapsed = RickMotion.StatusLabel.maxTotal } }
+                else { elapsed = RickMotion.StatusLabel.maxTotal }
+            }
+    }
+}
+
+private struct WordRenderer: TextRenderer {
+    let words: Int
+    var elapsed: Double
+    var animatableData: Double {
+        get { elapsed }
+        set { elapsed = newValue }
+    }
+
+    func draw(layout: Text.Layout, in context: inout GraphicsContext) {
+        typealias M = RickMotion.StatusLabel
+        // The stagger shrinks for long labels so the last word lands by maxTotal.
+        let stagger = words > 1 ? min(M.wordStagger, (M.maxTotal - M.outDuration - M.wordDuration) / Double(words - 1)) : 0
+        for run in layout.flatMap({ $0 }) {
+            let index = run[WordKey.self]?.index ?? words - 1
+            let t = min(max((elapsed - M.outDuration - Double(index) * stagger) / M.wordDuration, 0), 1)
+            var word = context
+            if t < 1 {
+                let eased = 1 - (1 - t) * (1 - t)
+                word.opacity = eased
+                word.addFilter(.blur(radius: (1 - eased) * M.wordBlur))
+            }
+            word.draw(run)
         }
     }
 }

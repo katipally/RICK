@@ -74,15 +74,24 @@ enum RickMotion {
         static let reduced = Animation.easeInOut(duration: RickMotion.reducedFade)
     }
 
-    /// The sweep across working text: one clock for every instance so they stay in phase, drawn at a modest frame rate.
-    enum Shimmer {
-        static let period: TimeInterval = 1.6
-        static let frameInterval: TimeInterval = 1.0 / 30
-        /// The band's width as a share of the text, with a floor for short text.
-        static let bandShare: CGFloat = 0.5
-        static let bandMin: CGFloat = 44
-        /// How far the dark band dips the text, faint enough to keep 4.5:1 against the pill over a white backdrop.
-        static let dip = 0.14
+    /// A working label: its brightness breathes, and a changed label blurs out then in word by word.
+    enum StatusLabel {
+        /// One full breath, between these opacities, and the opacity it holds at when stopped.
+        static let breathPeriod: TimeInterval = 1.8
+        static let breathLow = 0.75
+        static let breathHigh = 0.95
+        static let rest = 0.9
+        /// The white glow that breathes with the text.
+        static let glowOpacity = 0.25
+        static let glowRadius: CGFloat = 5
+        /// The old label's blur-out, which the new words wait for.
+        static let outDuration: TimeInterval = 0.05
+        /// A word's blur-in, and the gap between one word starting and the next.
+        static let wordBlur: CGFloat = 6
+        static let wordDuration: TimeInterval = 0.15
+        static let wordStagger: TimeInterval = 0.1
+        /// The whole swap, so the stagger tightens for long labels to fit it.
+        static let maxTotal: TimeInterval = 0.6
     }
 
     /// Rick's mark: audio levels ease toward their targets with these time constants, so a bar jumps up with a syllable and falls back slower.
