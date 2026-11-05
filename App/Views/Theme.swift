@@ -20,7 +20,7 @@ enum NotchMetrics {
     static let trayGap: CGFloat = 10
     /// Hit-region + reserve height for the tray. The composer's row is one
     /// button tall; a taller capsule grows downward and reports its height.
-    static let trayHeight: CGFloat = 92
+    static let trayHeight: CGFloat = composerButton + 48
     /// Tallest the attach sheet grows, from the [+] button's top edge, before its content scrolls. The window reserves it, down to the display's visible bottom.
     static let attachSheetMaxHeight: CGFloat = 360
     /// Tallest the `@` list grows under the composer before it scrolls; the canvas caps it lower when the display is short.
@@ -178,6 +178,8 @@ extension Font {
 extension NSFont {
     /// `rickBody` for the AppKit text view that must match it, scaled with the same text size.
     static var rickBody: NSFont { .preferredFont(forTextStyle: .body) }
+    /// `rickInput` for the composer's text view.
+    static var rickInput: NSFont { .preferredFont(forTextStyle: .title3) }
 }
 
 /// Corner-radius scale. Three steps: controls (badges, pills, small buttons),

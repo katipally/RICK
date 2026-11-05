@@ -37,12 +37,14 @@ final class NotchComposerTests: XCTestCase {
     }
 
     func testTheNeckIsThickWhileTheDropHangsThenThinsAndLetsGoBeforeTheBlackFades() {
-        let height = NotchMetrics.composerButton
-        let necks = stride(from: 0.0, through: 1, by: 0.01).map { DropPose(progress: $0).neck(height: height) }
-        XCTAssertEqual(necks.first, 1)
-        XCTAssertEqual(necks.last, 0)
-        XCTAssertEqual(zip(necks, necks.dropFirst()).filter { $1 > $0 + 1e-9 }.count, 0, "it only ever thins")
-        XCTAssertLessThan(DropPose(progress: DropPose.snapped).neck(height: height), 0.35)
+        // What drops from a closed notch is a status pill; the taller composer only rides out of the open panel.
+        for height in [NotchMetrics.pillHeight, RickSize.pillMark + 2 * RickSpacing.sm] {
+            let necks = stride(from: 0.0, through: 1, by: 0.01).map { DropPose(progress: $0).neck(height: height) }
+            XCTAssertEqual(necks.first, 1)
+            XCTAssertEqual(necks.last, 0)
+            XCTAssertEqual(zip(necks, necks.dropFirst()).filter { $1 > $0 + 1e-9 }.count, 0, "it only ever thins")
+            XCTAssertLessThan(DropPose(progress: DropPose.snapped).neck(height: height), 0.35, "\(height)")
+        }
         XCTAssertEqual(DropPose(progress: DropPose.snapped).black, 1, "the pill is still black when the neck lets go")
     }
 

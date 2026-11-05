@@ -181,7 +181,7 @@ struct AttachCardView: View {
         .clipShape(shape)
         .overlay(alignment: .topLeading) {
             Image(systemName: "plus")
-                .font(.rickBody.weight(.semibold))
+                .font(.system(size: NotchMetrics.composerGlyph, weight: .medium))
                 .frame(width: NotchMetrics.composerButton, height: NotchMetrics.composerButton)
                 .opacity(full ? 0 : 1)
         }

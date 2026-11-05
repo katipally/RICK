@@ -25,6 +25,9 @@ struct NotchComposer: View {
     /// Keyboard capture is on, so focus may return to the field.
     var canFocus = false
     var card: AttachCard?
+    /// Something can be stopped (a run, or Rick speaking), and what stopping does.
+    var stoppable = false
+    var onStop: () -> Void = {}
     /// What the canvas leaves for the sheet and for an approval card under the pill.
     var attachRoom = AttachRoom()
     /// What a tap on the status does; nil leaves the status inert.
@@ -83,6 +86,7 @@ struct NotchComposer: View {
 
     private var displayed: PillState { shown ?? state }
     private var inComposer: Bool { displayed == .composer }
+    private var radius: CGFloat { displayed.isCard ? NotchMetrics.cardRadius : NotchMetrics.composerRadius }
     private var micMode: Bool { !chat.canSend && voice != nil }
     /// Reduce Motion fades the pill in place instead of dropping it.
     private var faded: Bool { detached && reduceMotion && drop < 1 }
@@ -130,7 +134,7 @@ struct NotchComposer: View {
             .modifier(DropFollow(part: .pill, progress: drop))
         }
         .overlay(alignment: .top) {
-            if gooey { DropGoo(progress: drop, notch: notch, pill: layout.size) }
+            if gooey { DropGoo(progress: drop, notch: notch, pill: layout.size, radius: radius) }
         }
         .overlay(alignment: .topLeading) {
             Group {
@@ -274,18 +278,19 @@ struct NotchComposer: View {
         .frame(width: layout.size.width, height: inComposer ? nil : layout.size.height)
         // A tall draft pushes the pill taller as you type; leaving the composer collapses the field and the pill follows `layout`.
         .frame(minHeight: layout.size.height)
-        .clipShape(RoundedRectangle(cornerRadius: NotchMetrics.composerRadius, style: .continuous))
+        .clipShape(RoundedRectangle(cornerRadius: radius, style: .continuous))
         .simultaneousGesture(TapGesture().onEnded { card?.close() })
-        .rickGlass(DropPillShape(progress: gooey ? drop : 1, notch: notch.width))
+        .rickGlass(DropPillShape(progress: gooey ? drop : 1, notch: notch.width, radius: radius))
     }
 
     /// Rick's mark centered on the field's first line, which a hidden line of body text sizes. Decorative: the field is labeled.
     private var fieldMark: some View {
-        Text(" ").font(.rickBody).hidden()
-            .padding(.vertical, RickSpacing.md)
+        Text(" ").font(.rickInput).hidden()
+            .padding(.vertical, ComposerNSTextView.verticalInset)
             .frame(width: markSide)
             .overlay { if inComposer { displayed.mark(speechLevel: speechLevel).frame(width: markSide, height: markSide) } }
-            .padding(.leading, RickSpacing.md)
+            // Centred in the capsule's left cap, where the status pill's mark sits too.
+            .padding(.leading, max(0, (NotchMetrics.composerButton - markSide) / 2))
             .accessibilityHidden(true)
     }
 
@@ -343,8 +348,12 @@ struct NotchComposer: View {
         }
     }
 
+    /// With nothing to send, hovering the row while Rick works or speaks turns the end button into Stop.
     private var trailing: some View {
         let dictate: LocalizedStringKey = chat.core.voiceEnabled ? "Click to dictate, or hold \(chat.core.voiceKey.label)" : "Click to dictate"
+        if stoppable, hovered, !chat.canSend {
+            return button(symbol: "stop.fill", label: "Stop", help: "Stop (Esc)", side: -1, action: onStop)
+        }
         return button(symbol: micMode ? "mic.fill" : "arrow.up", label: micMode ? "Dictate" : "Send message",
                       help: micMode ? dictate : nil, tint: micMode || !chat.canSend ? nil : .rickAccent, enabled: micMode || chat.canSend, side: -1) {
             if micMode { voice?.begin() } else { send() }
@@ -358,7 +367,7 @@ struct NotchComposer: View {
         let away = rest || reduceMotion
         return Button(action: action) {
             Image(systemName: symbol)
-                .font(.rickBody.weight(.semibold))
+                .font(.system(size: NotchMetrics.composerGlyph, weight: .medium))
                 .contentTransition(.symbolEffect(.replace))
                 .rickAnimation(.snap, value: symbol)
                 .foregroundStyle(Color.rickTextPrimary.opacity(enabled ? 1 : RickOpacity.disabled))
@@ -387,9 +396,16 @@ struct NotchComposer: View {
 
     private func moveHighlight(_ step: Int) -> Bool {
         let rows = mentionRows
-        guard !rows.isEmpty else { return false }
+        guard !rows.isEmpty else { return recallLastPrompt(step) }
         let index = rows.firstIndex { $0.id == highlighted } ?? 0
         highlighted = rows[min(max(index + step, 0), rows.count - 1)].id
+        return true
+    }
+
+    /// Up on an empty draft brings back the last message sent, chips included, with the caret at its end.
+    private func recallLastPrompt(_ step: Int) -> Bool {
+        guard step < 0, !chat.hasDraft, let last = chat.messages.last(where: { $0.role == .user }) else { return false }
+        chat.draft = last.segments
         return true
     }
 
@@ -462,7 +478,7 @@ nonisolated struct DropPose {
     /// The progress where the neck has thinned to nothing and the pill is on its own, and where the black has fully turned to glass.
     static let snapped = 0.72, landed = 0.95
     /// How far below the notch's bottom edge the pill's top edge is when the neck has let go.
-    static let reach: CGFloat = 21
+    static let reach: CGFloat = 18
 
     private func ramp(_ from: Double, _ to: Double) -> Double {
         let t = min(max((progress - from) / (to - from), 0), 1)
@@ -505,15 +521,16 @@ nonisolated struct DropPose {
 nonisolated struct DropPillShape: Shape {
     var progress: Double
     let notch: CGFloat
+    var radius = NotchMetrics.composerRadius
 
-    var animatableData: Double {
-        get { progress }
-        set { progress = newValue }
+    var animatableData: AnimatablePair<Double, CGFloat> {
+        get { AnimatablePair(progress, radius) }
+        set { (progress, radius) = (newValue.first, newValue.second) }
     }
 
     func path(in rect: CGRect) -> Path {
         let size = DropPose(progress: progress).size(rest: rect.size, notch: notch)
-        return RoundedRectangle(cornerRadius: NotchMetrics.composerRadius, style: .continuous)
+        return RoundedRectangle(cornerRadius: radius, style: .continuous)
             .path(in: CGRect(x: rect.midX - size.width / 2, y: rect.midY - size.height / 2, width: size.width, height: size.height))
     }
 }
@@ -553,6 +570,7 @@ nonisolated struct DropGoo: View, Animatable {
     var progress: Double
     let notch: CGSize
     let pill: CGSize
+    var radius = NotchMetrics.composerRadius
 
     /// How far the neck reaches before it breaks is a few of these; the margin holds the blur.
     private static let blur: CGFloat = 10
@@ -587,7 +605,7 @@ nonisolated struct DropGoo: View, Animatable {
                 let size = pose.size(rest: pill, notch: notch.width)
                 let centre = pill.height / 2 + pose.top(height: pill.height) - NotchMetrics.dropGap
                 let outline = { (width: CGFloat) in
-                    RoundedRectangle(cornerRadius: NotchMetrics.composerRadius, style: .continuous)
+                    RoundedRectangle(cornerRadius: radius, style: .continuous)
                         .path(in: CGRect(x: -width / 2, y: centre - size.height / 2, width: width, height: size.height))
                 }
                 let pillPath = outline(size.width)

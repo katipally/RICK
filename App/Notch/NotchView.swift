@@ -69,6 +69,7 @@ struct NotchView: View {
                 if let chat, composerShown {
                     NotchComposer(chat: chat, voice: voice, speechLevel: vm.speechLevel, state: isOpen ? pill : closedPill.shown, width: trayWidth,
                                   drop: isOpen ? 1 : dropper.progress, detached: !isOpen, notch: size, canFocus: !vm.isAutoOpened, card: vm.attachCard,
+                                  stoppable: stoppable, onStop: stop,
                                   attachRoom: vm.attachRoom(composerTop: size.height + composerGap, composerWidth: trayWidth),
                                   onOpen: tapOpens ? { vm.open() } : nil, onContinue: {
                         if let id = historyUI.selected?.id { continueConversation(id) }
@@ -221,6 +222,13 @@ struct NotchView: View {
         .onChange(of: vm.state == .open, initial: true) { _, open in
             if open { core?.refreshModelStatus() }
         }
+    }
+
+    private var stoppable: Bool { chat?.canStop == true || vm.isSpeaking }
+
+    /// A run, or a reply still coming onto the screen, is interrupted, which cuts speech off too; other speech is cut off without touching the chat.
+    private func stop() {
+        if chat?.canStop == true || chat?.isRevealing == true { chat?.interrupt() } else { chat?.onInterrupt?() }
     }
 
     /// Said once as a state begins. A new tool inside `working` keeps its name, so it stays silent, and an approval announces itself.

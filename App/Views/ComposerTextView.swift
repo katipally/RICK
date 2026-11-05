@@ -60,21 +60,25 @@ enum ComposerStorage {
 final class ComposerNSTextView: NSTextView {
     var onPaste: ((NSPasteboard) -> Bool)?
     var onFocusChange: (() -> Void)?
-    private let placeholder = NSAttributedString(string: String(localized: "Ask Rick…"), attributes: [.font: NSFont.rickBody, .foregroundColor: NSColor.secondaryLabelColor])
+    private let placeholder = NSAttributedString(string: String(localized: "Ask Rick…"), attributes: [.font: NSFont.rickInput, .foregroundColor: NSColor.white.withAlphaComponent(0.45)])
 
-    static let font = NSFont.rickBody
+    static let font = NSFont.rickInput
     static let attributes: [NSAttributedString.Key: Any] = [.font: font, .foregroundColor: NSColor.labelColor]
 
-    private var lineHeight: CGFloat { ceil(Self.font.ascender - Self.font.descender + Self.font.leading) }
+    private static let lineHeight = ceil(font.ascender - font.descender + font.leading)
+    /// Centres one line in the composer's height, so a one-line draft is exactly as tall as the row.
+    static let verticalInset = max(RickSpacing.md, (NotchMetrics.composerButton - lineHeight) / 2)
+    /// The height of a one-line draft, which the field's leading mark centres on.
+    static let firstLineHeight = lineHeight + 2 * verticalInset
     private var scale: CGFloat { window?.backingScaleFactor ?? NSScreen.main?.backingScaleFactor ?? 2 }
 
     /// The text's height at `width`, one line to three like the field it replaces; the text scrolls beyond that.
     func height(fitting width: CGFloat) -> CGFloat {
         let insets = 2 * textContainerInset.height
-        guard let layout = textLayoutManager, let container = textContainer else { return lineHeight + insets }
+        guard let layout = textLayoutManager, let container = textContainer else { return Self.lineHeight + insets }
         container.size = NSSize(width: max(width - 2 * textContainerInset.width, 0), height: .greatestFiniteMagnitude)
         layout.ensureLayout(for: layout.documentRange)
-        return min(max(layout.usageBoundsForTextContainer.height, lineHeight), 3 * lineHeight) + insets
+        return min(max(layout.usageBoundsForTextContainer.height, Self.lineHeight), 3 * Self.lineHeight) + insets
     }
 
     func rebuild(_ draft: [ComposerSegment]) {
@@ -220,7 +224,8 @@ struct ComposerTextView: NSViewRepresentable {
         textView.isAutomaticDataDetectionEnabled = false
         textView.isAutomaticTextCompletionEnabled = false
         textView.typingAttributes = ComposerNSTextView.attributes
-        textView.textContainerInset = NSSize(width: RickSpacing.lg, height: RickSpacing.md)
+        textView.textContainerInset = NSSize(width: NotchMetrics.markGap * NotchMetrics.composerButton, height: ComposerNSTextView.verticalInset)
+        textView.insertionPointColor = .white
         textView.textContainer?.lineFragmentPadding = 0
         textView.textContainer?.widthTracksTextView = true
         textView.isVerticallyResizable = true
