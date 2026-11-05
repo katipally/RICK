@@ -24,17 +24,19 @@ enum RickMarkState: Equatable {
         }
     }
 
-    fileprivate var glow: Color {
+    /// Nil lights the halos in the mark's own color.
+    fileprivate var glow: Color? {
         switch self {
         case .complete: .rickSuccess
         case .error: .rickError
+        case .working: nil
         default: .rickAccent
         }
     }
 }
 
 /// Rick's mark and his presence indicator: six dots that gather into a shape for each state, sized from whatever square the view is given.
-/// Idle breathes on a ring, listening stands the dots in a row of capsules that rise and fall with each band like an equalizer, working sends a pulse around the ring,
+/// Idle breathes on a ring, listening stands the dots in a row of capsules that rise and fall with each band like an equalizer, working blooms out of one dot and sends a swell clockwise around a slowly turning ring,
 /// speaking waves the row with the voice, complete draws a check and error a cross. A change of state morphs between the shapes.
 /// Under Reduce Motion nothing travels, breathes or morphs: audio still sets dot size (unsmoothed) and working fades the whole ring in and out.
 struct RickMark: View {
@@ -42,11 +44,14 @@ struct RickMark: View {
     private let isStill: Bool
     private let frameInterval: TimeInterval
     private let color: Color
+    /// Width over height of the view. Listening spreads its row across the extra width.
+    private let aspect: CGFloat
     @Environment(\.accessibilityReduceMotion) private var reduceMotion
+    @Environment(\.rickContentHidden) private var hidden
     @State private var pose = RickMarkPose()
 
     /// The part of the design square the canvas shows: the ring and every shape, with room for the glow.
-    private static let span = 80.0
+    fileprivate static let span = 80.0
     private static let glowStrength = 1.5
     /// Blur radius in design units and the opacity each halo adds at full glow: a broad faint one under a small bright one.
     private static let halos: [(blur: CGFloat, opacity: Double)] = [(6, 0.15), (2.3, 0.35)]
@@ -54,14 +59,16 @@ struct RickMark: View {
 
     init(state: RickMarkState = .idle, color: Color = .rickTextPrimary) {
         self.state = { state }
+        aspect = 1
         isStill = state.kind == .idle || state.kind == .complete || state.kind == .error
-        frameInterval = state.kind == .listening || state.kind == .speaking ? RickMotion.Mark.voiceFrameInterval : RickMotion.Mark.calmFrameInterval
+        frameInterval = state.kind == .listening || state.kind == .speaking || state.kind == .working ? RickMotion.Mark.voiceFrameInterval : RickMotion.Mark.calmFrameInterval
         self.color = color
     }
 
     /// For a state that changes every frame, like the voice's bands: `state` is read from the mark's own timeline, so the views around it never redraw for it.
-    init(live state: @escaping () -> RickMarkState, color: Color = .rickTextPrimary) {
+    init(live state: @escaping () -> RickMarkState, color: Color = .rickTextPrimary, aspect: CGFloat = 1) {
         self.state = state
+        self.aspect = aspect
         isStill = false
         frameInterval = RickMotion.Mark.voiceFrameInterval
         self.color = color
@@ -69,10 +76,10 @@ struct RickMark: View {
 
     var body: some View {
         let base = color
-        TimelineView(.animation(minimumInterval: reduceMotion ? RickMotion.Mark.calmFrameInterval : frameInterval, paused: reduceMotion && isStill)) { context in
+        TimelineView(.animation(minimumInterval: reduceMotion ? RickMotion.Mark.calmFrameInterval : frameInterval, paused: hidden || reduceMotion && isStill)) { context in
             let current = state()
-            let dots = pose.advance(to: context.date.timeIntervalSinceReferenceDate, state: current, reduceMotion: reduceMotion)
-            let tint = current.glow
+            let dots = pose.advance(to: context.date.timeIntervalSinceReferenceDate, state: current, reduceMotion: reduceMotion, aspect: aspect)
+            let tint = current.glow ?? base
             Canvas { canvas, size in
                 let unit = min(size.width, size.height) / Self.span
                 canvas.translateBy(x: size.width / 2, y: size.height / 2)
@@ -85,29 +92,38 @@ struct RickMark: View {
                     canvas.drawLayer { layer in
                         layer.addFilter(.blur(radius: halo.blur))
                         for (path, dot) in zip(paths, dots) {
-                            layer.fill(path, with: .color(tint.opacity(min(1, Self.glowStrength * halo.opacity) * dot.opacity)))
+                            layer.fill(path, with: .color(tint.opacity(min(1, Self.glowStrength * halo.opacity * dot.glow) * dot.opacity)))
                         }
                     }
                 }
                 for (path, dot) in zip(paths, dots) { canvas.fill(path, with: .color(base.opacity(dot.opacity))) }
             }
         }
-        .aspectRatio(1, contentMode: .fit)
+        .aspectRatio(aspect, contentMode: .fit)
     }
 }
 
-/// One dot of a shape, in the design square. `sx` and `sy` stretch its outline and `reach` pulls it into a capsule, in radii.
+/// One dot of a shape, in the design square. `sx`, `sy` and `sxy` are the symmetric matrix that stretches its outline, in any direction, and `reach` pulls it into a capsule, in radii.
+/// A matrix rather than an angle, so a blend between shapes never spins a dot.
 private struct MarkDot {
     var x: Double, y: Double, radius: Double
-    var sx = 1.0, sy = 1.0, reach = 0.0, opacity = 1.0
+    var sx = 1.0, sy = 1.0, sxy = 0.0, reach = 0.0, opacity = 1.0
+    /// How strongly its halos light, 1 for the common glow.
+    var glow = 1.0
 
-    var placement: CGAffineTransform { CGAffineTransform(a: radius * sx, b: 0, c: 0, d: radius * sy, tx: x, ty: y) }
+    var placement: CGAffineTransform { CGAffineTransform(a: radius * sx, b: radius * sxy, c: radius * sxy, d: radius * sy, tx: x, ty: y) }
 
     func blended(to other: Self, by amount: Double) -> Self {
         func mix(_ from: Double, _ to: Double) -> Double { from + (to - from) * amount }
-        return Self(x: mix(x, other.x), y: mix(y, other.y), radius: mix(radius, other.radius),
-                    sx: mix(sx, other.sx), sy: mix(sy, other.sy), reach: mix(reach, other.reach), opacity: mix(opacity, other.opacity))
+        return Self(x: mix(x, other.x), y: mix(y, other.y), radius: mix(radius, other.radius), sx: mix(sx, other.sx), sy: mix(sy, other.sy),
+                    sxy: mix(sxy, other.sxy), reach: mix(reach, other.reach), opacity: mix(opacity, other.opacity), glow: mix(glow, other.glow))
     }
+}
+
+/// No speed at either end.
+private func smoothstep(_ progress: Double) -> Double {
+    let clamped = min(max(progress, 0), 1)
+    return clamped * clamped * (3 - 2 * clamped)
 }
 
 /// The dots each frame: the state's shape at that moment, blended from wherever the dots were when the state changed so a change never jumps.
@@ -116,6 +132,8 @@ private final class RickMarkPose {
     private static let count = MarkGeometry.dots.count
     private static let check: [(Double, Double)] = [(18, 49), (29, 61), (40, 72), (51, 59), (64, 45), (77, 31)]
     private static let cross: [(Double, Double)] = [(35, 35), (48, 48), (65, 65), (65, 35), (35, 65), (52, 52)]
+    /// Where working blooms from: every dot gathered into one small dot at the top of the ring.
+    private static let seed = [MarkDot](repeating: MarkDot(x: 50, y: 50 - RickMotion.Mark.bloomFrom * MarkGeometry.ringRadius, radius: RickMotion.Mark.chaseDot), count: count)
 
     private var kind: RickMarkState.Kind?
     private var departed = [MarkDot]()
@@ -124,11 +142,14 @@ private final class RickMarkPose {
     private var clock: Double?
     private var levels = [Double](repeating: 0, count: RickMarkPose.count)
 
-    func advance(to now: Double, state: RickMarkState, reduceMotion: Bool) -> [MarkDot] {
+    func advance(to now: Double, state: RickMarkState, reduceMotion: Bool, aspect: CGFloat) -> [MarkDot] {
         let elapsed = min(now - (clock ?? now), 0.1)
         clock = now
 
-        if let kind, kind != state.kind { departed = shown; changed = now }
+        if kind != state.kind {
+            // Working blooms from its seed even when the mark first appears in it, since the pill puts up a new mark as it starts working.
+            if state.kind == .working { departed = Self.seed; changed = now } else if kind != nil { departed = shown; changed = now }
+        }
         kind = state.kind
 
         let aim = Self.audio(for: state)
@@ -137,10 +158,8 @@ private final class RickMarkPose {
             levels[dot] += (aim[dot] - levels[dot]) * (reduceMotion ? 1 : 1 - exp(-elapsed / seconds))
         }
 
-        let target = Self.dots(for: state, levels: levels, at: now, still: reduceMotion)
-        let progress = reduceMotion ? 1 : min(max((now - changed) / RickMotion.Mark.morph, 0), 1)
-        // Smoothstep: no speed at either end of a change.
-        let eased = progress * progress * (3 - 2 * progress)
+        let target = Self.dots(for: state, levels: levels, at: now, since: now - changed, still: reduceMotion, aspect: Double(aspect))
+        let eased = reduceMotion ? 1 : smoothstep((now - changed) / (state.kind == .working ? RickMotion.Mark.bloomOpen : RickMotion.Mark.morph))
         shown = departed.count == target.count && eased < 1 ? zip(departed, target).map { $0.blended(to: $1, by: eased) } : target
         return shown
     }
@@ -156,12 +175,20 @@ private final class RickMarkPose {
 
     private static let silence = [Double](repeating: 0, count: count)
 
-    private static func dots(for state: RickMarkState, levels: [Double], at time: Double, still: Bool) -> [MarkDot] {
+    /// `since` is the seconds since the state began, which only working's bloom and spin-up read.
+    private static func dots(for state: RickMarkState, levels: [Double], at time: Double, since: Double, still: Bool, aspect: Double) -> [MarkDot] {
         let wave = 2 * Double.pi * time / RickMotion.Mark.speakPeriod
+        // The ring's steady clockwise turn, plus a spin that starts fast on entering working and eases away: the integral of the burst's decaying speed.
+        let ease = RickMotion.Mark.spinUpSeconds
+        let turn = RickMotion.Mark.spin * time + RickMotion.Mark.spinUp * ease * (1 - exp(-since / ease))
+        let bloom = since / RickMotion.Mark.bloom, crest = RickMotion.Mark.bloomCrest
+        let opening = RickMotion.Mark.bloomFrom + (RickMotion.Mark.bloomPeak - RickMotion.Mark.bloomFrom) * smoothstep(bloom / crest)
+            - (RickMotion.Mark.bloomPeak - 1) * smoothstep((bloom - crest) / (1 - crest))
         return (0 ..< count).map { index in
-            let i = Double(index), angle = -Double.pi / 2 + i * Double.pi / 3
+            let i = Double(index)
+            var angle = -Double.pi / 2 + i * Double.pi / 3
             var ring = MarkGeometry.ringRadius, radius = MarkGeometry.dotRadius
-            var x = 0.0, y = 0.0, sx = 1.0, reach = 0.0, opacity = 1.0
+            var x = 0.0, y = 0.0, sx = 1.0, sy = 1.0, sxy = 0.0, reach = 0.0, opacity = 1.0, glow = 1.0
             var onRing = true
             switch state {
             case .idle:
@@ -174,16 +201,32 @@ private final class RickMarkPose {
                 if still {
                     opacity = RickMotion.Mark.dimmest + (1 - RickMotion.Mark.dimmest) * (0.5 + 0.5 * sin(2 * Double.pi * time / RickMotion.Mark.chasePeriod))
                 } else {
-                    let phase = (time / RickMotion.Mark.chasePeriod + i / 6).truncatingRemainder(dividingBy: 1)
-                    let pulse = exp(-pow((phase - 0.35) / 0.24, 2))
-                    ring += 1.1 * pulse
-                    radius = 5.2 + 3.3 * pulse
+                    angle += turn
+                    // Dots run clockwise on screen (y is down), so the swell reaches dot i + 1 a sixth of a lap after dot i.
+                    // A power of a raised cosine: a bell about as wide as a Gaussian of sigma 0.35 laps, that falls to zero opposite its crest and wraps without a seam.
+                    let pulse = pow(0.5 + 0.5 * cos(2 * Double.pi * (time / RickMotion.Mark.chasePeriod - i / 6)), RickMotion.Mark.chaseSharpness)
+                    ring = ring * opening + 1.1 * pulse
+                    radius = RickMotion.Mark.chaseDot + (RickMotion.Mark.chaseSwell - RickMotion.Mark.chaseDot) * pulse
+                    // Stretched along the ring and pinched across it, by the same factor so the swell keeps its area.
+                    let along = 1 + RickMotion.Mark.chaseStretch * pulse, across = 1 / along
+                    let (c, s) = (cos(angle), sin(angle))
+                    (sx, sy, sxy) = (along * s * s + across * c * c, along * c * c + across * s * s, (across - along) * s * c)
+                    glow = RickMotion.Mark.workingGlow + RickMotion.Mark.workingGlowPulse * pulse
                 }
+                if still { glow = RickMotion.Mark.workingGlow + RickMotion.Mark.workingGlowPulse / 2 }
             case .listening:
                 onRing = false
-                (x, y) = (20 + i * 12, 50)
-                sx = 0.66
-                reach = RickMotion.Mark.barRest + (RickMotion.Mark.barPeak - RickMotion.Mark.barRest) * pow(levels[index], RickMotion.Mark.audioCurve)
+                // The row spreads across the width the view has, to a widest pitch; each bar is a share of its pitch, and its peak fills the same height whatever its size.
+                let pitch = min(RickMotion.Mark.barPitch, (RickMark.span * aspect - 2 * RickMotion.Mark.barMargin) / Double(count - 1))
+                let level = levels[index]
+                radius = RickMotion.Mark.barWidthShare * pitch / (2 * RickMotion.Mark.barSqueeze)
+                (x, y) = (50 + (i - Double(count - 1) / 2) * pitch, 50)
+                sx = RickMotion.Mark.barSqueeze
+                // Quiet bars breathe in a travelling ripple that gives way to the voice as it rises, so the row is never dead.
+                let ripple = still ? 0 : RickMotion.Mark.rippleReach * (0.5 + 0.5 * sin(2 * Double.pi * time / RickMotion.Mark.ripplePeriod - i * 0.9)) * max(0, 1 - 3 * level)
+                let peak = RickMotion.Mark.barPeakHeight / (2 * radius) - 1
+                reach = RickMotion.Mark.barRest + ripple + (peak - RickMotion.Mark.barRest) * pow(level, RickMotion.Mark.audioCurve)
+                glow = RickMotion.Mark.listeningGlow + RickMotion.Mark.listeningGlowLevel * level
             case .speaking:
                 onRing = false
                 (x, y) = (20 + i * 12, 50)
@@ -205,7 +248,7 @@ private final class RickMarkPose {
                 if !still { radius *= 1 + 0.045 * sin(time * 2) }
             }
             if onRing { (x, y) = (50 + ring * cos(angle), 50 + ring * sin(angle)) }
-            return MarkDot(x: x, y: y, radius: radius, sx: sx, reach: reach, opacity: opacity)
+            return MarkDot(x: x, y: y, radius: radius, sx: sx, sy: sy, sxy: sxy, reach: reach, opacity: opacity, glow: glow)
         }
     }
 

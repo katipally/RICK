@@ -223,9 +223,11 @@ enum RickSize {
     static let iconAction: CGFloat = 24
     /// The icon column of a list row.
     static let rowIcon: CGFloat = 16
-    /// Rick's mark beside a pill's label, before it scales with text size. Alone as the listening indicator it is the same size, so the pill never changes height.
-    static let pillMark: CGFloat = 28
-    static let voiceMark = pillMark
+    /// Rick's mark beside a pill's label, before it scales with text size.
+    static let pillMark: CGFloat = 36
+    /// Rick's mark alone as the listening indicator: its height, and its width as a multiple of it, which the row of bars spreads across.
+    static let voiceMark: CGFloat = 36
+    static let voiceMarkAspect: CGFloat = 2
     /// Rick's mark in the composer's field, and in a steer or background task row.
     static let fieldMark: CGFloat = 24
     static let rowMark: CGFloat = 20

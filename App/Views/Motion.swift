@@ -87,23 +87,56 @@ enum RickMotion {
 
     /// Rick's mark: audio levels ease toward their targets with these time constants, so a bar jumps up with a syllable and falls back slower.
     enum Mark {
-        static let attackSeconds = 0.05
-        static let releaseSeconds = 0.2
+        static let attackSeconds = 0.025
+        static let releaseSeconds = 0.26
         /// Seconds for the dots to morph from one state's shape into the next.
         static let morph = 0.65
         /// Seconds for one idle breath, one working pulse lap around the ring, and one speaking wave.
         static let breathPeriod = 4.0
-        static let chasePeriod = 1.5
+        static let chasePeriod = 1.15
         static let speakPeriod = 1.4
-        /// How far a listening bar reaches above and below a dot's own height, in dot radii: at rest, and at full scale, where it spans 68 of the mark's 80.
+        /// Working's dots at rest and at the crest of the swell, in design units, how much wider the crest is drawn along the ring,
+        /// and the exponent that narrows the swell to about two dots wide.
+        static let chaseDot = 4.5
+        static let chaseSwell = 8.5
+        static let chaseStretch = 0.14
+        static let chaseSharpness = 0.83
+        /// Working's ring turns clockwise this many radians a second, plus as many again as `spinUp` on entering working, easing away over about `spinUpSeconds`.
+        static let spin = Double.pi / 6
+        static let spinUp = Double.pi / 2
+        static let spinUpSeconds = 0.35
+        /// Working's bloom out of its seed dot: the seconds the dots take to open from it, the seconds the ring takes to settle,
+        /// its size against the resting ring at the start and at its widest, and the share of the bloom spent growing to that widest.
+        static let bloomOpen = 0.18
+        static let bloom = 0.45
+        static let bloomFrom = 0.77
+        static let bloomPeak = 1.15
+        static let bloomCrest = 0.55
+        /// How far a listening bar reaches above and below a dot's own height at rest, in dot radii.
         static let barRest = 0.35
-        static let barPeak = 4.0
+        /// A listening bar's height at full scale, in the mark's design units out of 80.
+        static let barPeakHeight = 76.0
+        /// The widest gap between listening bars' centers, and the room kept from the view's edge to the outer bars' centers, in design units.
+        static let barPitch = 19.0
+        static let barMargin = 14.0
+        /// A bar's width as a share of the pitch, and how narrow its dot is drawn against its height.
+        static let barWidthShare = 0.6
+        static let barSqueeze = 0.7
+        /// The quiet ripple: how far it lifts a bar, in dot radii, and its period in seconds.
+        static let rippleReach = 0.6
+        static let ripplePeriod = 1.8
+        /// Listening halos: lit a little at rest and more as the bar rises.
+        static let listeningGlow = 0.7
+        static let listeningGlowLevel = 0.9
+        /// Working halos, lit at rest and more as the pulse passes.
+        static let workingGlow = 0.6
+        static let workingGlowPulse = 1.6
         /// Exponent on a band's level before it sets a bar's height. Below 1 it lifts quiet bands, so ordinary speech fills the upper half of the travel.
-        static let audioCurve = 0.7
+        static let audioCurve = 0.6
         static let breathGrowth = 0.05
         /// The dimmest a dot gets while another leads.
         static let dimmest = 0.35
-        /// Seconds between frames. A breath, a pulse or a check moves too slowly to show more than 30 a second; a voice shapes each bar and needs 60.
+        /// Seconds between frames. A breath or a check moves too slowly to show more than 30 a second; a voice shapes each bar and working's swell sweeps the ring, which need 60.
         static let calmFrameInterval = 1.0 / 30
         static let voiceFrameInterval = 1.0 / 60
     }

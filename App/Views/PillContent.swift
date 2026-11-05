@@ -207,13 +207,14 @@ struct PillContent: View {
     }
 
     @ViewBuilder private var heard: some View {
-        if let voice { markSlot(VoiceMark(voice: voice), side: voiceMarkSide) } else { Color.clear.frame(width: voiceMarkSide, height: voiceMarkSide) }
+        if let voice { markSlot(VoiceMark(voice: voice), side: voiceMarkSide, aspect: RickSize.voiceMarkAspect) }
+        else { Color.clear.frame(width: voiceMarkSide * RickSize.voiceMarkAspect, height: voiceMarkSide) }
     }
 
-    /// Rick's mark in a square of `side`. Decorative: the label beside it says the state. The measuring copy only reserves the room, so it never ticks.
-    @ViewBuilder private func markSlot<Mark: View>(_ mark: @autoclosure () -> Mark, side: CGFloat) -> some View {
+    /// Rick's mark in a box `side` tall and `aspect` times as wide. Decorative: the label beside it says the state. The measuring copy only reserves the room, so it never ticks.
+    @ViewBuilder private func markSlot<Mark: View>(_ mark: @autoclosure () -> Mark, side: CGFloat, aspect: CGFloat = 1) -> some View {
         Group { if sizing { Color.clear } else { mark().accessibilityHidden(true) } }
-            .frame(width: side, height: side)
+            .frame(width: side * aspect, height: side)
     }
 
     private func markLabel(_ mark: RickMark) -> some View {

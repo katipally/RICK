@@ -12,7 +12,7 @@ struct VoiceMark: View {
             guard listening else { _ = bars.rest(); return .idle }
             let levels = bars.update(voice.dueBands())
             return .listening(bands: levels.indices.map { levels[$0] })
-        })
+        }, aspect: RickSize.voiceMarkAspect)
     }
 }
 
