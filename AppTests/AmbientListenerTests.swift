@@ -174,20 +174,17 @@ final class AmbientListenerTests: XCTestCase {
         XCTAssertEqual(sources.count, 1, "the retry delay has not passed")
         listener.apply()
         XCTAssertEqual(sources.count, 1, "a settings write that changes no voice switch keeps the delay")
-        settings = HandsFreeSettings(conversationMode: true, wakeWord: true, bargeIn: true)
+        settings = HandsFreeSettings(wakeWord: true, bargeIn: true)
         listener.apply()
         XCTAssertEqual(sources.count, 2, "a changed switch tries at once")
     }
 
-    func testSpeakingOverRickNeedsTheSwitchAndConversationModeAndOnlyOpensWhileRickSpeaks() async {
-        settings = HandsFreeSettings(conversationMode: false, wakeWord: false, bargeIn: true)
+    func testSpeakingOverRickNeedsTheSwitchAndOnlyOpensWhileRickSpeaks() async {
+        settings = HandsFreeSettings(wakeWord: false, bargeIn: false)
         speaking = true
         listener.apply()
-        XCTAssertTrue(sources.isEmpty, "conversation mode is off")
-        settings = HandsFreeSettings(conversationMode: true, wakeWord: false, bargeIn: false)
-        listener.apply()
         XCTAssertTrue(sources.isEmpty, "the switch is off")
-        settings = HandsFreeSettings(conversationMode: true, wakeWord: false, bargeIn: true)
+        settings = HandsFreeSettings(wakeWord: false, bargeIn: true)
         speaking = false
         listener.apply()
         XCTAssertTrue(sources.isEmpty, "nothing is playing")
@@ -197,7 +194,7 @@ final class AmbientListenerTests: XCTestCase {
     }
 
     func testVoiceLouderThanRicksOwnEchoForAQuarterSecondDucksThenCutsItOff() async {
-        settings = HandsFreeSettings(conversationMode: true, wakeWord: false, bargeIn: true)
+        settings = HandsFreeSettings(wakeWord: false, bargeIn: true)
         speaking = true
         listener.apply()
         feed(sources[0], voice: true, for: 0.5, loudness: -30)
@@ -211,7 +208,7 @@ final class AmbientListenerTests: XCTestCase {
     }
 
     func testWithoutEchoCancellationAVoiceEightDecibelsAboveTheEchoIsStillTheEcho() async {
-        settings = HandsFreeSettings(conversationMode: true, wakeWord: false, bargeIn: true)
+        settings = HandsFreeSettings(wakeWord: false, bargeIn: true)
         speaking = true
         listener.apply()
         feed(sources[0], voice: true, for: 0.5, loudness: -30)
@@ -223,7 +220,7 @@ final class AmbientListenerTests: XCTestCase {
 
     func testWithEchoCancellationAVoiceEightDecibelsAboveWhatIsLeftOfTheEchoCutsRickOff() async {
         echoMode = .cancelling
-        settings = HandsFreeSettings(conversationMode: true, wakeWord: false, bargeIn: true)
+        settings = HandsFreeSettings(wakeWord: false, bargeIn: true)
         speaking = true
         listener.apply()
         feed(sources[0], voice: true, for: 0.5, loudness: -30)
@@ -233,7 +230,7 @@ final class AmbientListenerTests: XCTestCase {
     }
 
     func testOverTheSystemVoiceOnlyAVoiceAboveTheFixedFloorCutsItOffWhateverThePulseSays() async {
-        settings = HandsFreeSettings(conversationMode: true, wakeWord: false, bargeIn: true)
+        settings = HandsFreeSettings(wakeWord: false, bargeIn: true)
         measured = false
         level = 0
         speaking = true
@@ -247,7 +244,7 @@ final class AmbientListenerTests: XCTestCase {
     }
 
     func testABargeInLeavesTheOutputUnduckedEvenThoughNothingIsSpeakingAnymore() async {
-        settings = HandsFreeSettings(conversationMode: true, wakeWord: false, bargeIn: true)
+        settings = HandsFreeSettings(wakeWord: false, bargeIn: true)
         speaking = true
         listener.apply()
         feed(sources[0], voice: true, for: 0.4, loudness: -30)
@@ -257,7 +254,7 @@ final class AmbientListenerTests: XCTestCase {
     }
 
     func testAShortBurstOverRickDucksButDoesNotCutItOffAndTheVoiceComesBack() async {
-        settings = HandsFreeSettings(conversationMode: true, wakeWord: false, bargeIn: true)
+        settings = HandsFreeSettings(wakeWord: false, bargeIn: true)
         speaking = true
         listener.apply()
         feed(sources[0], voice: true, for: 0.4, loudness: -30)
@@ -268,7 +265,7 @@ final class AmbientListenerTests: XCTestCase {
     }
 
     func testTheWakeWordAndSpeakingOverRickShareOneMicrophoneAcrossModes() async {
-        settings = HandsFreeSettings(conversationMode: true, wakeWord: true, bargeIn: true)
+        settings = HandsFreeSettings(wakeWord: true, bargeIn: true)
         listener.apply()
         speaking = true
         listener.reconcile()

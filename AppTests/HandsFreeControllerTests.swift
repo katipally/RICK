@@ -34,7 +34,7 @@ final class RecordingSpeech: SpeechOutput {
 final class HandsFreeControllerTests: XCTestCase {
     private var engines: [FakeEngine] = []
     private var sent: [String] = []
-    private var settings = HandsFreeSettings(enabled: true, endpoint: .milliseconds(60), conversationMode: false, conversationWindow: .milliseconds(80))
+    private var settings = HandsFreeSettings(enabled: true, endpoint: .milliseconds(60), conversationWindow: .milliseconds(80))
     private var approvalsIdle = true
     private var chatIdle = true
     private var hearing = true
@@ -118,44 +118,19 @@ final class HandsFreeControllerTests: XCTestCase {
         XCTAssertTrue(handsFree.canOpenMic)
     }
 
-    func testConversationModeListensOnceAfterASpokenReplyAndClosesQuietlyWithoutLooping() async {
-        settings.conversationMode = true
+    func testASpokenReplyAndAnAnnouncementNeverOpenTheMicrophone() async {
         replies.sentByVoice(during: 1)
         replies.settled(run: 1, reply: "All done.")
-        await eventually(timeout: .seconds(3)) { voice.phase == .preparing }
-        XCTAssertEqual(voice.source, .click)
-        engines[0].emit(.listening)
-        await eventually { voice.phase == .idle }
-        XCTAssertTrue(sent.isEmpty)
-        XCTAssertNil(voice.notice, "nothing heard closes without a notice")
-        await settle()
-        XCTAssertEqual(engines.count, 1, "no second window without a new spoken reply")
-        handsFree.chatBecameIdle()
-        await settle()
-        XCTAssertEqual(engines.count, 1)
-    }
-
-    func testConversationModeDoesNotReopenAfterAnAnnouncementOrWithAnApprovalPending() async {
-        settings.conversationMode = true
         replies.announce("A task finished.")
         await settle()
-        XCTAssertTrue(engines.isEmpty, "an announcement is not a reply")
-
-        approvalsIdle = false
-        replies.sentByVoice(during: 2)
-        replies.settled(run: 2, reply: "Reply.")
-        await settle()
-        approvalsIdle = true
         handsFree.chatBecameIdle()
         await settle()
         XCTAssertTrue(engines.isEmpty)
     }
 
-    func testConversationModeWaitsForTheChatToGoIdle() async {
-        settings.conversationMode = true
+    func testASpokenQuestionWaitsForTheChatToGoIdle() async {
         chatIdle = false
-        replies.sentByVoice(during: 1)
-        replies.settled(run: 1, reply: "Partway.")
+        replies.announce("Task Sort asks: which folder?", asking: true)
         await settle()
         XCTAssertTrue(engines.isEmpty)
         chatIdle = true
@@ -164,10 +139,8 @@ final class HandsFreeControllerTests: XCTestCase {
     }
 
     func testSendingAMessageDisarmsTheFollowUp() async {
-        settings.conversationMode = true
         chatIdle = false
-        replies.sentByVoice(during: 1)
-        replies.settled(run: 1, reply: "Partway.")
+        replies.announce("Task Sort asks: which folder?", asking: true)
         await settle()
         handsFree.userSent()
         chatIdle = true
@@ -200,18 +173,6 @@ final class HandsFreeControllerTests: XCTestCase {
         }
     }
 
-    func testConversationModeOpensOnceAndAnAnnouncementAfterItNeverOpensItAgain() async {
-        settings.conversationMode = true
-        replies.sentByVoice(during: 1)
-        replies.settled(run: 1, reply: "All done.")
-        await eventually(timeout: .seconds(3)) { voice.phase == .preparing }
-        engines[0].emit(.listening)
-        await eventually { voice.phase == .idle }
-        replies.announce("A task finished.")
-        await settle()
-        XCTAssertEqual(engines.count, 1)
-    }
-
     func testASpokenTaskQuestionOpensTheMicrophoneOnceForTheAnswerWhenTapToTalkIsOn() async {
         replies.announce("Task Sort asks: which folder?", asking: true)
         await eventually(timeout: .seconds(3)) { voice.phase == .preparing }
@@ -224,20 +185,18 @@ final class HandsFreeControllerTests: XCTestCase {
         settings.enabled = false
         replies.announce("Task Sort asks: which file?", asking: true)
         await settle()
-        XCTAssertEqual(engines.count, 1, "no tap to talk, no conversation mode")
+        XCTAssertEqual(engines.count, 1, "no tap to talk, no listening")
     }
-    func testSpeakingOverRickCutsItAndListensAtOnceButOnlyWithTheSwitchAndConversationMode() async {
+    func testSpeakingOverRickCutsItAndListensAtOnceButOnlyWithTheSwitch() async {
         speech.holdOpen = true
         replies.announce("A long announcement.")
         await eventually { replies.isSpeaking }
         handsFree.bargedIn()
-        settings.bargeIn = true
-        handsFree.bargedIn()
         await settle()
-        XCTAssertEqual(speech.stops, 0, "the switch is on but conversation mode is not")
+        XCTAssertEqual(speech.stops, 0, "the switch is off")
         XCTAssertTrue(engines.isEmpty)
 
-        settings.conversationMode = true
+        settings.bargeIn = true
         handsFree.bargedIn()
         XCTAssertEqual(speech.stops, 1)
         await eventually(timeout: .milliseconds(200)) { voice.phase == .preparing }
@@ -246,7 +205,6 @@ final class HandsFreeControllerTests: XCTestCase {
 
     func testSpeakingOverRickDoesNothingWhenNothingIsSpoken() async {
         settings.bargeIn = true
-        settings.conversationMode = true
         handsFree.bargedIn()
         await settle()
         XCTAssertTrue(engines.isEmpty)

@@ -108,9 +108,9 @@ final class AmbientListener {
     /// Applies the settings now, and keeps checking while either feature is on, so a change in what is playing, who is talking, or whether the Mac is in use takes effect within `poll`.
     func apply() {
         let current = settings()
-        let wanted = (wakeWord: current.wakeWord, bargeIn: current.bargeInActive, usable: problem() == nil)
+        let wanted = (wakeWord: current.wakeWord, bargeIn: current.bargeIn, usable: problem() == nil)
         if wanted != applied { retryAt = nil; applied = wanted }
-        if current.wakeWord || current.bargeInActive {
+        if current.wakeWord || current.bargeIn {
             if ticker == nil {
                 ticker = Task { [weak self, poll] in
                     while !Task.isCancelled {
@@ -130,14 +130,14 @@ final class AmbientListener {
     /// Opens, switches or releases the microphone to match what is wanted and allowed right now.
     func reconcile() {
         let current = settings()
-        guard current.wakeWord || current.bargeInActive else { return hold(.off) }
+        guard current.wakeWord || current.bargeIn else { return hold(.off) }
         if let problem = problem() { return hold(.unavailable(problem)) }
         if let retryAt, ContinuousClock.now < retryAt { return hold(.unavailable(failure)) }
         if let reason = away() { return hold(.paused(reason)) }
         if !voiceIdle() { return hold(.paused(String(localized: "Paused while you talk."))) }
         let next: Mode
         if speaking() {
-            guard current.bargeInActive else { return hold(.paused(String(localized: "Paused while Rick speaks."))) }
+            guard current.bargeIn else { return hold(.paused(String(localized: "Paused while Rick speaks."))) }
             next = .bargeIn
         } else {
             guard current.wakeWord else { return hold(.paused(String(localized: "Listens while Rick speaks."))) }

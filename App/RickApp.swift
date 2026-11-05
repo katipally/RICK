@@ -93,7 +93,7 @@ final class AppDelegate: NSObject, NSApplicationDelegate, ObservableObject {
                 let chat = ChatStore(core: core, sessions: sessions)
                 self.chat = chat
                 await chat.watchForgetting()
-                let audio = VoiceAudioEngine(listensWhileSpeaking: { core.voiceEnabled && core.handsFree.bargeInActive })
+                let audio = VoiceAudioEngine(listensWhileSpeaking: { core.voiceEnabled && core.handsFree.bargeIn })
                 let speech = NeuralSpeechOutput(model: core.voiceModel, audio: audio, enabled: { core.naturalVoiceEnabled })
                 let canHear = { core.voiceEnabled && AVCaptureDevice.authorizationStatus(for: .audio) == .authorized && SpeechTranscriber.isAvailable }
                 let approvals = VoiceApprovals(approver: core.approver, speech: speech, canHear: canHear,

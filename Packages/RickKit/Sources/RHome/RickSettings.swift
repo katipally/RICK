@@ -59,9 +59,7 @@ public struct RickSettings: Codable, Sendable, Equatable {
     public var handsFreeTrigger = "tap"
     /// Silence that ends a spoken message, clamped to 500...2000.
     public var endpointMs = 850
-    /// After Rick answers aloud, listening stays open for a follow-up without a key press.
-    public var conversationMode = false
-    /// How long a follow-up may take to start in conversation mode, clamped to 3...15.
+    /// How long Rick waits for you to start talking once it opens the microphone itself, clamped to 3...15.
     public var conversationWindowSeconds = 6
     /// Rick says what a long task is doing while it works.
     public var spokenProgress = true
@@ -83,7 +81,7 @@ public struct RickSettings: Codable, Sendable, Equatable {
     private var unknown: [String: Data] = [:]
 
     private enum CodingKeys: String, CodingKey, CaseIterable {
-        case sessionGapMinutes, localReplyTokens, customInstructions, disabledSkills, alwaysAllow, sensitiveApps, approvalMode, modelIdleMinutes, voiceEnabled, voiceKey, naturalVoice, autoOpenOnAnswer, browserUseRealProfile, browserConsent, route, cloudConsent, cloudModels, fallbackToLocal, reasoningEffort, imageRoute, imageOutput, imageOutputModels, scriptsMayAnswerApprovals, shellSandbox, searchInsideFiles, handsFreeEnabled, handsFreeTrigger, endpointMs, conversationMode, conversationWindowSeconds, spokenProgress, speakTaskResults, notifyTaskUpdates, wakeWordEnabled, bargeInEnabled, onboardingCompleted, auditRetentionDays, undoRetentionDays
+        case sessionGapMinutes, localReplyTokens, customInstructions, disabledSkills, alwaysAllow, sensitiveApps, approvalMode, modelIdleMinutes, voiceEnabled, voiceKey, naturalVoice, autoOpenOnAnswer, browserUseRealProfile, browserConsent, route, cloudConsent, cloudModels, fallbackToLocal, reasoningEffort, imageRoute, imageOutput, imageOutputModels, scriptsMayAnswerApprovals, shellSandbox, searchInsideFiles, handsFreeEnabled, handsFreeTrigger, endpointMs, conversationWindowSeconds, spokenProgress, speakTaskResults, notifyTaskUpdates, wakeWordEnabled, bargeInEnabled, onboardingCompleted, auditRetentionDays, undoRetentionDays
         /// Spelled the way `convertFromSnakeCase` reads `cloud_base_urls`, which would not match `URLs`.
         case cloudBaseURLs = "cloudBaseUrls"
     }
@@ -125,7 +123,6 @@ public struct RickSettings: Codable, Sendable, Equatable {
         try c.fill(&handsFreeTrigger, .handsFreeTrigger)
         try c.fill(&endpointMs, .endpointMs)
         endpointMs = min(max(endpointMs, 500), 2000)
-        try c.fill(&conversationMode, .conversationMode)
         try c.fill(&conversationWindowSeconds, .conversationWindowSeconds)
         conversationWindowSeconds = min(max(conversationWindowSeconds, 3), 15)
         try c.fill(&spokenProgress, .spokenProgress)

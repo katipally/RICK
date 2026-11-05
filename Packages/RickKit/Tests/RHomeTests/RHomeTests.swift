@@ -49,7 +49,7 @@ private func settingsFile(_ home: RickHome) -> ConfigFile<RickSettings> {
 
 @Test func handsFreeVoiceSettingsDefaultClampAndRoundTripFromAnOldFile() throws {
     let old = try RickSettings.decode(Data(#"{"voice_enabled": true, "future_key": 1}"#.utf8))
-    #expect(!old.handsFreeEnabled && old.handsFreeTrigger == "tap" && old.endpointMs == 850 && !old.conversationMode)
+    #expect(!old.handsFreeEnabled && old.handsFreeTrigger == "tap" && old.endpointMs == 850)
     #expect(old.conversationWindowSeconds == 6 && old.spokenProgress && old.speakTaskResults)
     #expect(String(decoding: try old.encoded(), as: UTF8.self).contains("\"future_key\" : 1"))
     let extremes = try RickSettings.decode(Data(#"{"endpoint_ms": 5, "conversation_window_seconds": 99}"#.utf8))
@@ -60,7 +60,6 @@ private func settingsFile(_ home: RickHome) -> ConfigFile<RickSettings> {
     chosen.handsFreeEnabled = true
     chosen.handsFreeTrigger = "ctrl+opt+space"
     chosen.endpointMs = 1200
-    chosen.conversationMode = true
     chosen.conversationWindowSeconds = 10
     chosen.spokenProgress = false
     chosen.speakTaskResults = false

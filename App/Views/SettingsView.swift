@@ -266,7 +266,6 @@ private struct VoiceSettingsView: View {
                     SettingsToggle("Tap to talk",
                                    footnote: "Tap \(core.voiceKey.label) once to listen without holding it. Rick sends when you pause, and another tap sends early. Tapping while Rick speaks cuts it off. Esc cancels.",
                                    isOn: option(\.handsFreeEnabled))
-                    SettingsToggle("Keep the conversation going", footnote: "After Rick speaks a reply, it listens once more and closes quietly when you say nothing.", isOn: option(\.conversationMode))
                 }.disabled(!core.voiceEnabled)
             }
             SettingsSection("Hands free") {
@@ -281,11 +280,8 @@ private struct VoiceSettingsView: View {
                         }
                     }
                     SettingsToggle("Speak over Rick",
-                                   footnote: core.settingsFile.value.conversationMode
-                                       ? "Start talking while Rick speaks and it stops and listens. Rick's own voice is cancelled out of the microphone where this Mac supports it. Otherwise a loud room or loud speakers can fool it, so keep the volume moderate."
-                                       : "Turn on Keep the conversation going to use this.",
+                                   footnote: "Start talking while Rick speaks and it stops and listens. Rick's own voice is cancelled out of the microphone where this Mac supports it. Otherwise a loud room or loud speakers can fool it, so keep the volume moderate.",
                                    isOn: ambientOption(\.bargeInEnabled))
-                        .disabled(!core.settingsFile.value.conversationMode)
                     if let line = listenerStatus { StatusLabel(text: "\(line.text)", tone: line.tone, symbol: line.symbol).accessibilityElement(children: .combine) }
                 }.disabled(!core.voiceEnabled)
             }
@@ -303,7 +299,7 @@ private struct VoiceSettingsView: View {
                     }
                     SettingsRow("Listen for", footnote: "How long a follow-up may take to start.") {
                         RickStepper(label: "Listen for", value: option(\.conversationWindowSeconds), range: 3...15, format: { String(localized: "\($0) s", comment: "Seconds, abbreviated") })
-                    }.disabled(!core.settingsFile.value.conversationMode)
+                    }
                 }.disabled(!core.voiceEnabled)
             }
         }
@@ -372,7 +368,7 @@ private struct VoiceSettingsView: View {
         case .off: return nil
         case .listening:
             let line = settings.wakeWordEnabled ? String(localized: "Listening for Hey Rick.") : String(localized: "Listening for you while Rick speaks.")
-            let mode = core.handsFree.bargeInActive ? ambient.bargeInMode.map { $0 == .cancelling ? String(localized: "Echo cancellation on.") : String(localized: "Basic barge-in.") } : nil
+            let mode = core.handsFree.bargeIn ? ambient.bargeInMode.map { $0 == .cancelling ? String(localized: "Echo cancellation on.") : String(localized: "Basic barge-in.") } : nil
             return ([line, mode].compactMap { $0 }.joined(separator: " "), .success, "mic.fill")
         case .paused(let reason): return (reason, .neutral, "pause.circle")
         case .unavailable(let reason): return (reason, .warning, nil)
