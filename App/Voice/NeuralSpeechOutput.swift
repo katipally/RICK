@@ -58,6 +58,8 @@ private final class Playback {
     var level: Float { stopped ? 0 : audio.level }
     /// Samples handed over so far, so a line that gave none can be told from one that did.
     private(set) var fed = 0
+    /// Samples the speakers have finished playing.
+    var played: Int { fed - queued - pending.count }
     /// True while audio that was handed over has not finished playing.
     var isPlaying: Bool { queued > 0 }
     private let created = ContinuousClock.now
@@ -149,11 +151,35 @@ final class NeuralSpeechOutput: SpeechOutput {
     private var playback: Playback?
     @ObservationIgnored private var pace = SpeechPace()
     @ObservationIgnored private var picker = VoicePicker()
+    /// A line this voice made in the current playback: its words, and the samples it spans. `end` is nil while the line is being made.
+    private struct Span { let words: Int; let start: Int; var end: Int? }
+    @ObservationIgnored private var spans: [Span] = []
+    /// Words this voice was given, and how many of them were heard by the time a playback ended or was cut. Lines handed to `fallback` count there instead.
+    @ObservationIgnored private var queuedWords = 0
+    @ObservationIgnored private var heardWords = 0.0
 
     var isSpeaking: Bool { run != nil || fallback.isSpeaking }
     var level: Float { max(playback?.level ?? 0, fallback.level) }
     var levelIsLoudness: Bool { playback != nil && !fellBack || fallback.levelIsLoudness }
     var wordsPerSecond: Double { fellBack || !ready() ? fallback.wordsPerSecond : pace.wordsPerSecond }
+    var wordsSpoken: (queued: Int, heard: Double)? {
+        let other = fallback.wordsSpoken ?? (0, 0)
+        return (queuedWords + other.queued, heardWords + heardInPlayback + other.heard)
+    }
+
+    /// Words of the lines made so far that have played. A line still being made is taken to last as long as its words take at the pace of this voice. O(lines in the playback).
+    private var heardInPlayback: Double {
+        guard let playback else { return 0 }
+        let played = playback.played
+        var words = 0.0
+        for span in spans {
+            let length = span.end.map { $0 - span.start } ?? max(playback.fed - span.start, Int(Double(span.words) / pace.wordsPerSecond * Double(PocketTtsConstants.audioSampleRate)))
+            guard length > 0 else { continue }
+            words += Double(span.words) * min(1, Double(max(0, played - span.start)) / Double(length))
+            if played < span.start + length { break }
+        }
+        return words
+    }
 
     init(fallback: any SpeechOutput, engine: any NeuralVoiceEngine, audio: VoiceAudioEngine, idleLimit: Duration = .seconds(60), ready: @escaping () -> Bool) {
         self.fallback = fallback
@@ -178,6 +204,7 @@ final class NeuralSpeechOutput: SpeechOutput {
     func enqueue(_ text: String) {
         if fellBack || run == nil && (!ready() || fallback.isSpeaking || !speaks(text)) { return fallback.enqueue(text) }
         lines.append(text)
+        queuedWords += WordPacer.wordCount(text)
         if run == nil { start() }
     }
 
@@ -197,6 +224,8 @@ final class NeuralSpeechOutput: SpeechOutput {
         run?.cancel()
         run = nil
         lines = []
+        spans = []
+        heardWords = Double(queuedWords)
         fellBack = false
         playback?.stop()
         playback = nil
@@ -224,6 +253,8 @@ final class NeuralSpeechOutput: SpeechOutput {
         defer {
             mine.stop()
             if playback === mine {
+                spans = []
+                heardWords = Double(queuedWords)
                 playback = nil
                 run = nil
                 fellBack = false
@@ -238,12 +269,14 @@ final class NeuralSpeechOutput: SpeechOutput {
                 guard speaks(text) else { unmade = [text] + lines; lines = []; break }
                 do {
                     try await mine.room()
+                    spans.append(Span(words: WordPacer.wordCount(text), start: before, end: nil))
                     try await engine.speak(text) { try mine.push($0) }
                     pace.observe(words: WordPacer.wordCount(text), over: Double(mine.fed - before) / Double(PocketTtsConstants.audioSampleRate))
                 } catch {
                     guard !Task.isCancelled else { return false }
                     RickLog.error("The natural voice could not speak: \(error.localizedDescription)")
                 }
+                if playback === mine, !spans.isEmpty { spans[spans.count - 1].end = mine.fed }
                 if mine.fed == before { unmade = [text] + lines; lines = [] }
             }
             do {
@@ -258,6 +291,7 @@ final class NeuralSpeechOutput: SpeechOutput {
         guard !Task.isCancelled else { return false }
         guard !unmade.isEmpty else { return true }
         fellBack = true
+        queuedWords -= unmade.reduce(0) { $0 + WordPacer.wordCount($1) }
         for line in unmade { fallback.enqueue(line) }
         var said = true
         repeat { said = await fallback.drained() } while said && fallback.isSpeaking && !Task.isCancelled

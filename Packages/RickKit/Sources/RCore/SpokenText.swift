@@ -188,16 +188,21 @@ public struct SpokenStream: Sendable {
     private var partSentences = 0
     /// Pieces cut from a sentence that was still running; they do not use up `maxSentences`.
     private var continuations = 0
-    private var held: [String] = []
+    private var held: [(text: String, source: Range<Int>?)] = []
     private var heldAt: ContinuousClock.Instant?
     private var said = 0
     private var sentences = 0
     private var exhausted = false
 
+    /// The UTF-8 range of the snapshot each piece handed out so far was said from, in order, nil for a line of its own such as `tail`.
+    public private(set) var sources: [Range<Int>?] = []
+
     public init(budget: Int = 700, maxSentences: Int = 6) { self.budget = budget; self.maxSentences = maxSentences }
 
     /// True once anything of this reply was handed out to be said.
     public var hasSpoken: Bool { sentences > 0 }
+    /// UTF-8 bytes of the snapshot that will not be said from here on: said, skipped or dropped. What lies past them, a held piece among it, may still be said.
+    public var decided: Int { held.lazy.compactMap(\.source).first?.lowerBound ?? consumed }
 
     /// Marks text that was on screen before this reply was spoken, so joining a reply part way never re-reads it.
     public mutating func skip(_ snapshot: String) {
@@ -289,11 +294,11 @@ public struct SpokenStream: Sendable {
                 if !dropping, opening.hasPrefix("```") {
                     let opened = !inFence
                     inFence = opened && !opening.dropFirst(3).contains("```")
-                    if opened, !saidCodeBlock { saidCodeBlock = true; out += add("a code block", whole: true, at: now) }
+                    if opened, !saidCodeBlock { saidCodeBlock = true; out += add("a code block", from: nil, whole: true, at: now) }
                 }
             } else {
                 if cut.kind == .line { dropNextLine = dropNextLine || SpokenText.endsWithSecretCue(String(line)) }
-                out += add(String(line), whole: cut.kind != .fragment, at: now)
+                out += add(String(line), from: consumed..<cut.end, whole: cut.kind != .fragment, at: now)
             }
             consume(to: cut.next, atLineStart: cut.lineStart)
         }
@@ -376,25 +381,26 @@ public struct SpokenStream: Sendable {
     }
 
     /// The first piece of a part waits for a second; after that each one goes out as it completes.
-    private mutating func add(_ raw: String, whole: Bool, at now: ContinuousClock.Instant) -> [String] {
+    private mutating func add(_ raw: String, from source: Range<Int>?, whole: Bool, at now: ContinuousClock.Instant) -> [String] {
         guard let sentence = SpokenText.aloud(raw) else { return [] }
         if !whole { continuations += 1 }
         partSentences += 1
-        if partSentences == 1 { held = [sentence]; heldAt = now; return [] }
+        if partSentences == 1 { held = [(sentence, source)]; heldAt = now; return [] }
         defer { held = []; heldAt = nil }
-        return fit(held + [sentence])
+        return fit(held + [(sentence, source)])
     }
 
     /// Spends the budget. The first piece over it ends the reply with a pointer to the screen.
-    private mutating func fit(_ candidates: [String]) -> [String] {
+    private mutating func fit(_ candidates: [(text: String, source: Range<Int>?)]) -> [String] {
         var out: [String] = []
         for candidate in candidates where !exhausted {
-            let (text, cut) = said == 0 ? SpokenText.clip(candidate, to: budget) : (candidate, false)
-            guard said + text.count <= budget, sentences - continuations < maxSentences else { exhausted = true; out.append(Self.tail); break }
+            let (text, cut) = said == 0 ? SpokenText.clip(candidate.text, to: budget) : (candidate.text, false)
+            guard said + text.count <= budget, sentences - continuations < maxSentences else { exhausted = true; out.append(Self.tail); sources.append(nil); break }
             out.append(text)
+            sources.append(candidate.source)
             said += text.count
             sentences += 1
-            if cut { exhausted = true; out.append(Self.tail) }
+            if cut { exhausted = true; out.append(Self.tail); sources.append(nil) }
         }
         return out
     }

@@ -87,6 +87,7 @@ final class SpeechSynthesizerOutput: SpeechOutput {
     var level: Float { isSpeaking ? (direct ? Self.directLevel : audio.level) : 0 }
     var levelIsLoudness: Bool { !direct }
     var wordsPerSecond: Double { pace.wordsPerSecond }
+    var wordsSpoken: (queued: Int, heard: Double)? { direct ? nil : (queuedWords, heardWords) }
 
     private enum Event: @unchecked Sendable {
         case audio(AVAudioPCMBuffer)
@@ -113,8 +114,9 @@ final class SpeechSynthesizerOutput: SpeechOutput {
         /// Words the synthesizer marked, as bytes into the line's source audio. The first `clocked` are on the clock.
         var words: [(bytes: Int, range: NSRange)] = []
         var clocked = 0
+        let wordCount: Int
 
-        init(_ utterance: AVSpeechUtterance) { self.utterance = utterance }
+        init(_ utterance: AVSpeechUtterance) { self.utterance = utterance; wordCount = WordPacer.wordCount(utterance.speechString) }
     }
 
     private let audio: VoiceAudioEngine
@@ -130,6 +132,9 @@ final class SpeechSynthesizerOutput: SpeechOutput {
     @ObservationIgnored private var unspeakable = false
     @ObservationIgnored private var pace = SpeechPace()
     @ObservationIgnored private var lastWord: (at: ContinuousClock.Instant, words: Int)?
+    /// Words queued since this output was made, and how many were heard: each word counts when its sound begins, and a line that was cut off counts whole.
+    @ObservationIgnored private var queuedWords = 0
+    @ObservationIgnored private var heardWords = 0.0
     /// When the line that started this stretch of speech was queued, until its first word is heard.
     @ObservationIgnored private var queuedAt: ContinuousClock.Instant?
     /// The turn that line belonged to, for the log line its first word ends.
@@ -170,6 +175,7 @@ final class SpeechSynthesizerOutput: SpeechOutput {
             }
         }
         let line = Line(utterance(for: text))
+        queuedWords += line.wordCount
         lines.append(line)
         if direct { speakDirectly(line) } else { renderNext() }
     }
@@ -191,6 +197,7 @@ final class SpeechSynthesizerOutput: SpeechOutput {
         if direct { directSpeaker.stop() }
         direct = false
         lines = []
+        heardWords = Double(queuedWords)
         cues = []
         cueTask?.cancel()
         cueTask = nil
@@ -308,6 +315,7 @@ final class SpeechSynthesizerOutput: SpeechOutput {
     private func finishIfDone(_ line: Line) {
         guard line.rendered, line.played == line.scheduled, let index = lines.firstIndex(where: { $0 === line }) else { return }
         lines.remove(at: index)
+        heardWords = max(heardWords, Double(queuedWords - lines.reduce(0) { $0 + $1.wordCount }))
         guard lines.isEmpty else { return }
         lease?.release()
         lease = nil
@@ -323,6 +331,7 @@ final class SpeechSynthesizerOutput: SpeechOutput {
         }
         if let last = lastWord { pace.observe(words: last.words, over: (at - last.at) / .seconds(1)) }
         lastWord = (at, words)
+        heardWords += Double(words)
     }
 
     private var engineFailed: Bool { audio.failure != nil && !audio.isRunning }

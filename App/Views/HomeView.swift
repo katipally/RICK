@@ -450,7 +450,7 @@ struct MessageRow: View {
                 ForEach(Array(message.reply.parts.enumerated()), id: \.offset) { index, part in
                     switch part {
                     case .text(let text):
-                        FadingMarkdown(text: text, streaming: message.isStreaming && index == message.reply.parts.count - 1)
+                        FadingMarkdown(text: text, streaming: message.isStreaming && index == message.reply.parts.count - 1, message: message.id, part: index)
                             .textSelection(.enabled)
                     case .widget(let card): WidgetView(card: card, send: onWidgetPress)
                     case .image(let source): ReplyImage(source: source, cacheKey: "\(message.id)#\(index)")

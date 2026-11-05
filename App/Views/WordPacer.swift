@@ -1,18 +1,18 @@
 import Foundation
 
 /// Meters a streaming reply onto the screen. Words queue as snapshots arrive and a clock releases them at
-/// `wordsPerSecond`, faster as the backlog grows so a burst or a long reply never lags, and within `flushWindow` once the
-/// stream is final. A word is released only after the whitespace behind it arrived, and a bold, code or link span only
+/// `wordsPerSecond` plus the backlog over `drainTime`, final or not, so a burst or a long reply never lags and never lands at once:
+/// a backlog of b words clears in about ln(1 + b / wordsPerSecond) drain times. The rate eases toward that target, so catching up speeds in and out. A word is released only after the whitespace behind it arrived, and a bold, code or link span only
 /// whole, so what is on screen never reflows when the rest of a word or span arrives. Text is cut between characters,
 /// never inside one, and each Han or kana character counts as a word because that text has no spaces.
-/// While a voice speaks the reply, `advance` takes its pace instead, with no catch-up, so the text keeps step with what is heard.
+/// While a voice speaks the reply, `advance` takes its pace instead, or stops at the words it has said, so the text keeps step with what is heard.
 /// `update` costs O(new text) plus an O(n) memcmp append-only check; `advance` costs O(words released), whatever the total.
 struct WordPacer {
     static let wordsPerSecond = 30.0
-    /// Backlog the base rate absorbs. Every word beyond it adds `catchUp` words per second.
-    static let slack = 24
-    static let catchUp = 2.0
-    static let flushWindow = 0.3
+    /// Seconds over which the backlog adds to the rate.
+    static let drainTime = 1.0
+    /// Seconds the rate takes to follow most of a change in its target.
+    static let ease = 0.25
     /// A span still open after this many words is treated as stray markup instead of stalling the reply.
     static let maxSpan = 12
 
@@ -41,6 +41,8 @@ struct WordPacer {
     private(set) var shown = 0
     /// Words queued and not yet released.
     private(set) var backlog = 0
+    /// Words released so far.
+    private(set) var wordsShown = 0
     var isDrained: Bool { released == units.count }
     private(set) var isFinal = false
 
@@ -50,15 +52,7 @@ struct WordPacer {
     private var credit = 1.0
     private var scanned = 0
     private var open = Markup()
-
-    /// Time left to flush in, so a final stream empties its backlog at an even pace by the end of the window.
-    private var flushLeft = WordPacer.flushWindow
-
-    private func rate(over seconds: Double, pace: Double?) -> Double {
-        if let pace { return pace }
-        let paced = Self.wordsPerSecond + Double(max(0, backlog - Self.slack)) * Self.catchUp
-        return isFinal ? max(paced, Double(backlog) / max(flushLeft, seconds)) : paced
-    }
+    private var rate = WordPacer.wordsPerSecond
 
     /// Takes the newest cumulative text. Text that does not extend the last one is rescanned, keeping what is already shown.
     mutating func update(_ text: String, final: Bool) {
@@ -67,24 +61,33 @@ struct WordPacer {
         seen = text
         isFinal = final
         scan()
-        if let kept { while released < units.count, units[released].end <= kept { releaseNext() } }
+        if let kept { release(through: kept) }
     }
 
-    /// Lets `seconds` of the clock pass, releasing `pace` words a second when given. Returns whether anything was released.
+    /// Releases at once the text up to UTF-8 `offset`, such as what a reply showed before its view was made again.
+    mutating func release(through offset: Int) {
+        while released < units.count, units[released].end <= offset { releaseNext() }
+    }
+
+    /// Lets `seconds` of the clock pass, releasing `pace` words a second when given, and never past `limit` words released in all,
+    /// which a voice sets by how much of the reply it has said. Returns whether anything was released.
     @discardableResult
-    mutating func advance(by seconds: Double, pace: Double? = nil) -> Bool {
-        credit += rate(over: seconds, pace: pace) * seconds
-        if isFinal, pace == nil { flushLeft -= seconds }
+    mutating func advance(by seconds: Double, pace: Double? = nil, upTo limit: Double = .infinity) -> Bool {
+        let ready = min(Double(backlog), max(0, limit - Double(wordsShown)))
+        let target = Self.wordsPerSecond + ready / Self.drainTime
+        rate = pace ?? rate + (target - rate) * min(1, seconds / Self.ease)
+        credit += rate * seconds
         let before = released
-        while released < units.count, Double(units[released].words) <= credit {
+        while released < units.count, Double(units[released].words) <= credit, Double(wordsShown + units[released].words) <= limit {
             credit -= Double(units[released].words)
             releaseNext()
         }
-        if isDrained { credit = min(credit, 1) }
+        if isDrained || Double(wordsShown + units[released].words) > limit { credit = min(credit, 1) }
         return released > before
     }
 
     private mutating func releaseNext() {
+        wordsShown += units[released].words
         backlog -= units[released].words
         shown = units[released].end
         released += 1

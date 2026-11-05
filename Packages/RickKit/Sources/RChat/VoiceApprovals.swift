@@ -27,13 +27,29 @@ public protocol SpeechOutput: AnyObject, Sendable {
     var levelIsLoudness: Bool { get }
     /// How many words a second Rick says, so text can be shown as fast as it is heard.
     var wordsPerSecond: Double { get }
+    /// Words queued since the output was made, and how many of them were heard: a line counts as heard once it was cut off, and the line playing counts by how much of it has played.
+    /// Nil when the output cannot tell. Both only grow, so the difference between two readings is what was said in between.
+    var wordsSpoken: (queued: Int, heard: Double)? { get }
 }
 
 public extension SpeechOutput {
     var wordsPerSecond: Double { SpeechPace.typical }
+    var wordsSpoken: (queued: Int, heard: Double)? { nil }
     var levelIsLoudness: Bool { false }
     func duck(_ on: Bool) {}
     func prewarm() {}
+}
+
+/// How the text of a reply is shown while the reply is spoken.
+public struct ReplyVoice: Sendable {
+    /// Words a second the voice speaks at, for text that has nothing of the voice to follow.
+    public var rate: Double
+    /// Where the voice is in the run's text, or nil when it cannot tell: it is saying the UTF-8 `range` of the run's snapshot and has said `heard` of it, from 0 to 1.
+    /// Text before the range may show and text in it follows the voice word for word, so text the voice skips, such as a list, shows once the voice is past it.
+    /// Once everything queued was heard, the range is empty and starts where the text that may still be said begins.
+    public var at: (range: Range<Int>, heard: Double)?
+
+    public init(rate: Double, at: (range: Range<Int>, heard: Double)? = nil) { self.rate = rate; self.at = at }
 }
 
 /// How fast Rick talks, learned from what was said so far and kept between replies so the next one starts from it.
@@ -190,6 +206,10 @@ public final class SpokenReplies {
     private var started = ContinuousClock.Instant.now
     private var tool = ""
     private var latest: (run: Int, text: String)?
+    /// The pieces of the run's text queued to be said: the snapshot range each was said from, where its words start among the words the output was given, and how many it has.
+    private var said: [(source: Range<Int>, from: Int, words: Int)] = []
+    /// Pieces of `stream.sources` already queued or dropped.
+    private var placed = 0
     /// When the reply's first text arrived, until its first sentence was queued to be said.
     private var firstToken: (at: ContinuousClock.Instant, interval: OSSignpostIntervalState)?
     private var consumer: Task<Void, Never>?
@@ -204,11 +224,17 @@ public final class SpokenReplies {
     /// Everything queued was said to its end.
     public var onIdle: (() -> Void)?
 
-    /// Words a second to show the reply at while it is being said, or while its first sentence is about to be. Nil when nothing is spoken, so the text keeps its own pace.
-    public var pace: Double? {
-        let aboutToSpeak = voiceRun != nil && !stream.hasSpoken
-        guard enabled(), consumer != nil && replied || aboutToSpeak else { return nil }
-        return speech.wordsPerSecond
+    /// How to show the reply while its run is spoken or what was queued of it is still being said. Nil when nothing is spoken, so the text keeps its own pace.
+    public var voice: ReplyVoice? {
+        guard enabled(), voiceRun != nil || consumer != nil && replied else { return nil }
+        return ReplyVoice(rate: speech.wordsPerSecond, at: position)
+    }
+
+    /// The first piece not heard in full and how much of it was. O(pieces).
+    private var position: (range: Range<Int>, heard: Double)? {
+        guard let heard = speech.wordsSpoken?.heard else { return nil }
+        guard let piece = said.first(where: { Double($0.from + $0.words) > heard }) else { return (stream.decided..<stream.decided, 0) }
+        return (piece.source, max(0, heard - Double(piece.from)) / Double(max(1, piece.words)))
     }
 
     /// `tick` is how often a held first sentence and a progress note are checked for. `turn` names the task the run being spoken belongs to, for the log lines a latency report joins.
@@ -223,6 +249,7 @@ public final class SpokenReplies {
         endFirstSentenceTiming(queued: false)
         voiceRun = run
         stream = SpokenStream()
+        (said, placed) = ([], 0)
         progress = SpokenProgress()
         started = now()
         tool = ""
@@ -296,11 +323,20 @@ public final class SpokenReplies {
     }
 
     private func enqueue(_ lines: [String], reply: Bool = true, asking: Bool = false) {
+        let sources = reply ? Array(stream.sources[min(placed, stream.sources.count)...]) : []
+        if reply { placed = stream.sources.count }
         guard !lines.isEmpty, enabled() else { return }
         replied = replied || reply
         asked = asked || asking
         if reply { endFirstSentenceTiming(queued: true) }
-        TurnTag.$current.withValue(TurnTag(turn: turn())) { for line in lines { speech.enqueue(line) } }
+        TurnTag.$current.withValue(TurnTag(turn: turn())) {
+            for (index, line) in lines.enumerated() {
+                let from = speech.wordsSpoken?.queued
+                speech.enqueue(line)
+                guard let from, let to = speech.wordsSpoken?.queued, index < sources.count, let source = sources[index] else { continue }
+                said.append((source, from, to - from))
+            }
+        }
         if consumer == nil { consumer = Task { [weak self] in await self?.drain() } }
     }
 

@@ -165,6 +165,16 @@ struct SpokenStreamTests {
         #expect(spoken.accept(snapshot: second + " It is in Downloads. Third. ", at: t0 + .seconds(7)) == ["Third."])
     }
 
+    @Test func eachPieceNamesTheTextItWasSaidFromAndAHeldOneIsStillUndecided() {
+        var spoken = SpokenStream(budget: 1000, maxSentences: 2)
+        let text = "The build passed. Two tests were skipped. A third. "
+        #expect(spoken.accept(snapshot: "The build passed. ", at: t0).isEmpty)
+        #expect(spoken.decided == 0, "the held sentence may still be said")
+        #expect(spoken.accept(snapshot: text, at: t0) == ["The build passed.", "Two tests were skipped.", SpokenStream.tail])
+        #expect(spoken.sources == [0..<17, 18..<41, nil])
+        #expect(spoken.decided == text.utf8.count)
+    }
+
     @Test func anUnfinishedSentenceBeforeAToolIsDroppedToo() {
         var spoken = SpokenStream()
         #expect(spoken.accept(snapshot: "I will now search for", at: t0).isEmpty)
