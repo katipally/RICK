@@ -115,6 +115,9 @@ struct NotchView: View {
                         content
                             .environment(\.attachmentStore, chat?.sessions.attachments)
                             .environment(\.cardSources, core?.cardSources)
+                            .environment(\.memoryStore, core?.toolSystem.memory)
+                            .environment(\.showMemory, { historyUI.section = .memory; vm.select(.history) })
+                            .environment(\.replyPace) { chat?.replyPace() }
                             .buttonStyle(.rick())
                             .padding(.horizontal, NotchMetrics.bodyInset).padding(.top, RickSpacing.sm).padding(.bottom, RickSpacing.lg)
                             .frame(width: layoutSize.width,
@@ -148,7 +151,7 @@ struct NotchView: View {
                 Task {
                     for url in urls {
                         if let attachment = await AttachmentLoader.loadOffMain(url: url, characters: chat.attachCharacters) { chat.addAttachment(attachment) }
-                        else { chat.errorText = "Couldn’t read \(url.lastPathComponent). Use an image, a document or a text file." }
+                        else { chat.errorText = String(localized: "Couldn’t read \(url.lastPathComponent). Use an image, a document or a text file.") }
                     }
                 }
                 return !urls.isEmpty
@@ -167,7 +170,7 @@ struct NotchView: View {
             else if core?.approvals.current == nil, chat?.canStop == true { chat?.interrupt() } else { vm.close() }
         }
         .onChange(of: floating, initial: true) { _, now in
-            closedPill.follow(now, finishedCleanly: !isOpen && chat?.endedCleanly == true)
+            closedPill.follow(now, finishedCleanly: !isOpen && chat?.endedCleanly == true, atLimit: !isOpen && chat?.endedAtLimit == true)
         }
         .onChange(of: closedPill.target, initial: true) { _, target in
             if !isOpen { dropper.go(target != nil, reduceMotion: reduceMotion) }
@@ -182,6 +185,13 @@ struct NotchView: View {
             }
         }
         .onChange(of: chat?.runID) { if isOpen { closeForSend() } }
+        .onChange(of: vm.taskFocus) { _, id in
+            guard let id else { return }
+            historyUI.closeDetail()
+            historyUI.section = .tasks
+            historyUI.focusedTask = id
+            vm.taskFocus = nil
+        }
         .onChange(of: core?.approvals.current?.id) { _, id in
             if id != nil, vm.state == .open { vm.select(.home) }
         }
@@ -307,8 +317,8 @@ struct NotchView: View {
             switch vm.selectedTab {
             case .home:
                 if !core.canChat && chat.messages.isEmpty {
-                    RickEmptyState(symbol: "bubble.left.and.text.bubble.right", title: core.modelStatus.title,
-                        message: core.modelStatus.detail,
+                    RickEmptyState(symbol: "bubble.left.and.text.bubble.right", title: "\(core.modelStatus.title)",
+                        message: "\(core.modelStatus.detail)",
                         actionTitle: "Apple Intelligence", action: { vm.select(.settings) })
                         .onAppear { vm.homeBodyHeight = 190; vm.homeBodyWidth = nil; homeUI.followLatest() }
                 } else {

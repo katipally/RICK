@@ -8,7 +8,7 @@ func watchReplies(of chat: ChatStore, through replies: SpokenReplies, idle: @esc
     withObservationTracking { _ = chat.phase } onChange: {
         Task { @MainActor in
             if chat.phase == .idle {
-                replies.settled(run: chat.runID, reply: chat.endedCleanly ? chat.latestAssistant?.text : nil)
+                replies.settled(run: chat.runID, reply: chat.endedCleanly || chat.endedAtLimit ? chat.latestAssistant?.text : nil)
                 idle()
             }
             watchReplies(of: chat, through: replies, idle: idle)

@@ -1,6 +1,7 @@
 import Foundation
 import RChat
 import RHome
+import RMCP
 import RStore
 import RTools
 import os
@@ -222,7 +223,7 @@ public final class TurnRunner: Sendable {
         var reply = Reply()
         var live: String?
         var answered: (model: String, provider: String)?
-        var failure: String?, unavailable = false, cutOff = false
+        var failure: String?, unavailable = false, cutOff = false, limited = false
         var pendingSave: Task<Void, Never>?
         var lastCheckpoint = ContinuousClock.now
         var prepared: PreparedTurn?
@@ -254,6 +255,7 @@ public final class TurnRunner: Sendable {
             let ready = try await prepare(job)
             prepared = ready
             var request = ready.request
+            request.turnID = job.taskID
             if let segment {
                 request.folds = state.withLock { state in
                     if !ready.context.isEmpty, let latest = state.conversations[segment]?.transcript.lastIndex(where: { $0.role == .user }) { state.conversations[segment]?.transcript[latest].context = ready.context }
@@ -275,7 +277,10 @@ public final class TurnRunner: Sendable {
                     reply.apply(event); await recorder?.record(event)
                     answered = (model, provider)
                     if let sessions, let live { try await sessions.updateStatus(messageID: live, status: .streaming, model: model, provider: provider) }
-                case .turnStats, .notice, .childStarted, .childEnded:
+                case .turnStats(_, let limit):
+                    limited = limit != nil
+                    await recorder?.record(event); changed = false
+                case .notice, .childStarted, .childEnded, .toolDetail:
                     await recorder?.record(event); changed = false
                 case .steered(let text):
                     reply.finish(.complete)
@@ -326,7 +331,7 @@ public final class TurnRunner: Sendable {
         // Stop ends the stream with undelivered snapshots dropped; the engine still holds the newest.
         if stopped, let running { for event in [RickEvent.textSnapshot(text: running.latestText), .thinkingSnapshot(text: running.latestThinking)] { reply.apply(event); await recorder?.record(event) } }
         if !stopped, !parked, failure == nil, text.isEmpty { failure = Self.noAnswer }
-        let end: ReplyEnd = parked ? .complete : stopped ? .stopped : failure.map(unavailable ? ReplyEnd.unavailable : ReplyEnd.failed) ?? (cutOff ? .cutOff : .complete)
+        let end: ReplyEnd = parked ? .complete : stopped ? .stopped : failure.map(unavailable ? ReplyEnd.unavailable : ReplyEnd.failed) ?? (limited ? .limited : cutOff ? .cutOff : .complete)
         reply.finish(end)
         if !parked { await recorder?.finish(end) }
         if let live { await observe(.reply(id: live, reply)) }

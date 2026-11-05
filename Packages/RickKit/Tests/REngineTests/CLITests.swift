@@ -2,6 +2,7 @@ import Foundation
 import os
 import RChat
 import RHome
+import RMCP
 import RStore
 import Testing
 @testable import RCLI
@@ -422,7 +423,7 @@ private struct Offline: LocalizedError { var errorDescription: String? { "Model 
     #expect(steps.allSatisfy { $0["taskID"] is String && $0["seq"] is Int })
     #expect(payload(steps, "toolStarted")?["name"] as? String == "files")
     #expect(payload(steps, "turnStats")?["rounds"] as? Int == 2 && payload(steps, "turnStats")?["limit"] as? String == "toolCalls")
-    #expect(payload(steps, "turnEnded")?["status"] as? String == "completed" && payload(steps, "turnEnded")?["outcome"] as? String == "completed")
+    #expect(payload(steps, "turnEnded")?["status"] as? String == "failed" && payload(steps, "turnEnded")?["outcome"] as? String == "limitReached")
     #expect(payload(steps, "textSnapshot")?["text"] as? String == "Done." || payload(steps, "textDelta")?["text"] is String)
     let asked = try await events(["run", "move", "--stream-json", "--no-wait"])
     let request = try #require(payload(asked, "approvalRequested"))

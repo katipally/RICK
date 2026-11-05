@@ -89,7 +89,7 @@ struct Follower {
         summary.exit = switch summary.status {
         case .cancelled: .stopped
         case .waiting: .completed
-        case .failed: summary.outcome == .modelUnavailable ? .modelUnavailable : .failed
+        case .failed: summary.outcome == .modelUnavailable ? .modelUnavailable : summary.outcome == .limitReached ? (summary.limit == .wallClock ? .timeout : .budget) : .failed
         case .completed: summary.limit.map { $0 == .wallClock ? .timeout : .budget } ?? (summary.denied ? (unattended ? .needsApproval : .denied) : .completed)
         default: .failed
         }

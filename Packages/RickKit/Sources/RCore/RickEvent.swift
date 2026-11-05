@@ -14,12 +14,14 @@ public enum TaskOutcome: String, Codable, Sendable {
     case completed, needsReview, cancelled, failed, interrupted
     /// The model could not be reached or is not ready, as opposed to a task that ran and failed.
     case modelUnavailable
+    /// The turn used up its budget before it finished. What it did is kept, and a new message can continue it.
+    case limitReached
     public var status: TaskStatus {
         switch self {
         case .completed: .completed
         case .needsReview: .needsInput
         case .cancelled: .cancelled
-        case .failed, .interrupted, .modelUnavailable: .failed
+        case .failed, .interrupted, .modelUnavailable, .limitReached: .failed
         }
     }
 }
@@ -40,9 +42,11 @@ public enum RickEvent: Codable, Sendable, Equatable {
     /// `id`, `argument`, `status`, `result` and `ms` let a replay rebuild a tool step. `risk` is unknown until the gate classifies the call.
     case toolStarted(name: String, risk: Risk? = nil, id: String? = nil, argument: String? = nil)
     case toolFinished(name: String, id: String? = nil, status: ToolStep.Status? = nil, result: String? = nil, ms: Int? = nil)
+    /// What the model sent to one of its tool calls and what came back, each redacted and cut to a few KB, so a turn can be replayed. `id` is the model's call id.
+    case toolDetail(id: String, name: String, arguments: String, result: String)
     /// The model stopped at its token limit, so the reply ends mid-thought.
     case cutOff
-    /// How many model rounds the turn took, and which limit ended it, if one did. A turn that stopped at a limit still ends `completed`.
+    /// How many model rounds the turn took, and which limit ended it, if one did. A turn that stopped at a limit ends `failed` with the outcome `limitReached`.
     case turnStats(rounds: Int, limit: TurnLimit?)
     case checkpoint(progress: String)
     case approvalRequested(id: String, tool: String, action: String, summary: String, risk: Risk, expiresAt: Date)

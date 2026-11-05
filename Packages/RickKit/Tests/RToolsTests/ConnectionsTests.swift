@@ -3,6 +3,7 @@ import FoundationModels
 import os
 import Testing
 @testable import RChat
+@testable import RMCP
 @testable import RTools
 
 // MARK: Fakes. Nothing here reads the real disk, PATH, permissions or processes.
@@ -252,6 +253,18 @@ private func catalog(tools: [any Tool] = [], skills: [RickSkill] = [], servers: 
     #expect(Set(small.direct.map(\.name)).isDisjoint(with: small.deferred.map(\.name)))
     let none = ToolDeferral.split(all, budgetTokens: 0)
     #expect(none.direct.isEmpty && none.deferred.count == all.count && ToolDeferral.split([], budgetTokens: 10).direct.isEmpty)
+}
+
+@MainActor @Test func thePlanToolIsPinnedFromTheWindowThatCanSpareItAndFindableBelow() {
+    let h = Harness()
+    let all = tools(h) + [RickTools.plan(approver: h.approver, trace: h.trace)]
+    let none = ToolDeferral.split(all, budgetTokens: 0, contextTokens: SystemPrompt.planningFrom)
+    #expect(none.direct.map(\.name) == ["update_plan"] && none.deferred.count == all.count - 1)
+    let small = ToolDeferral.split(all, budgetTokens: 700, contextTokens: SystemPrompt.planningFrom)
+    #expect(small.direct.first?.name == "update_plan" && !small.deferred.map(\.name).contains("update_plan"))
+    let tiny = ToolDeferral.split(all, budgetTokens: 0, contextTokens: SystemPrompt.planningFrom - 1)
+    #expect(tiny.direct.isEmpty && tiny.deferred.map(\.name).contains("update_plan"))
+    #expect(ToolDeferral.split(all, budgetTokens: 0, contextTokens: 8_192).direct.isEmpty)
 }
 
 @MainActor @Test func findToolsShowsTheSchemaOfADeferredToolAndTheReasonAnUnusableOneIsBlocked() async throws {

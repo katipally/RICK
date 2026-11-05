@@ -34,6 +34,8 @@ public enum ReplyPart: Sendable, Equatable {
 /// How a reply ended. `nil` on a `Reply` means it is still streaming.
 public enum ReplyEnd: Sendable, Equatable {
     case complete, stopped, interrupted, cutOff
+    /// The turn used up its budget (rounds, tool calls, tokens or time) or stopped repeating itself, so the work may be unfinished.
+    case limited
     case failed(String)
     /// The model could not be reached or is not ready. The text is what the person reads.
     case unavailable(String)
@@ -86,14 +88,14 @@ public struct Reply: Sendable, Equatable {
     /// Where the reply ran, in the words the person reads, or nil when the provider is unknown.
     public var ranOn: String? {
         switch provider {
-        case "apple-local": "On device"
-        case "apple-pcc": "Private Cloud"
-        case "anthropic": "Your key, Claude"
-        case "google": "Your key, Gemini"
-        case "openai": "Your key, OpenAI"
-        case "minimax": "Your key, MiniMax"
-        case "openrouter": "Your key, OpenRouter"
-        case "custom": "Your server"
+        case "apple-local": String(localized: "On device", bundle: .module, comment: "Where a reply was answered, shown under it")
+        case "apple-pcc": String(localized: "Private Cloud", bundle: .module, comment: "Where a reply was answered, shown under it")
+        case "anthropic": String(localized: "Your key, Claude", bundle: .module, comment: "Where a reply was answered, shown under it")
+        case "google": String(localized: "Your key, Gemini", bundle: .module, comment: "Where a reply was answered, shown under it")
+        case "openai": String(localized: "Your key, OpenAI", bundle: .module, comment: "Where a reply was answered, shown under it")
+        case "minimax": String(localized: "Your key, MiniMax", bundle: .module, comment: "Where a reply was answered, shown under it")
+        case "openrouter": String(localized: "Your key, OpenRouter", bundle: .module, comment: "Where a reply was answered, shown under it")
+        case "custom": String(localized: "Your server", bundle: .module, comment: "Where a reply was answered, shown under it")
         default: nil
         }
     }
@@ -158,7 +160,8 @@ public struct Reply: Sendable, Equatable {
             let reason: ReplyEnd = switch outcome {
             case .cancelled?: .stopped
             case .interrupted?: .interrupted
-            case .failed?, .modelUnavailable?: .failed("Did not finish")
+            case .failed?, .modelUnavailable?: .failed(Self.didNotFinish)
+            case .limitReached?: .limited
             default: .complete
             }
             finish(reason)
@@ -180,12 +183,14 @@ public struct Reply: Sendable, Equatable {
         }
     }
 
+    private static var didNotFinish: String { String(localized: "Did not finish", bundle: .module, comment: "Why a reply or a tool step ended without finishing") }
+
     /// Closes the reply. A step still running can no longer finish, so it ends as failed.
     public mutating func finish(_ end: ReplyEnd) {
         let reason = switch end {
-        case .interrupted: "Interrupted"
-        case .stopped: "Stopped"
-        default: "Did not finish"
+        case .interrupted: String(localized: "Interrupted", bundle: .module, comment: "Result of a tool step that was still running when the reply was interrupted")
+        case .stopped: String(localized: "Stopped", bundle: .module, comment: "Result of a tool step that was still running when the person stopped the reply")
+        default: Self.didNotFinish
         }
         for index in parts.indices {
             guard case .tool(var step) = parts[index], step.status == .running else { continue }
@@ -202,6 +207,7 @@ extension ReplyEnd {
         case .complete, .cutOff: .completed
         case .stopped: .cancelled
         case .interrupted: .interrupted
+        case .limited: .limitReached
         case .failed: .failed
         case .unavailable: .modelUnavailable
         }

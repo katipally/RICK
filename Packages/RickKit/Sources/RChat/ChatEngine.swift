@@ -41,7 +41,7 @@ public struct ChatEngine: Sendable {
             let task = Task {
                 received.withLock { $0 = ("", "") }
                 continuation.yield(.turnStarted(attempt: 1))
-                var completed = false
+                var completed = false, limit: TurnLimit?
                 var names: [String: String] = [:]
                 do {
                     for try await event in model.stream(request) {
@@ -64,6 +64,8 @@ public struct ChatEngine: Sendable {
                                 mapped = .toolFinished(name: names.removeValue(forKey: id) ?? "", id: id, status: status, result: result, ms: Int((duration * 1000).rounded()))
                             }
                             coalescer.flush { continuation.yield(mapped) }
+                        case .toolDetail(let id, let name, let arguments, let result):
+                            coalescer.flush { continuation.yield(.toolDetail(id: id, name: name, arguments: arguments, result: result)) }
                         case .contextTrimmed:
                             coalescer.flush()
                             continuation.yield(.notice(text: Self.contextTrimmedNotice))
@@ -79,15 +81,17 @@ public struct ChatEngine: Sendable {
                         case .retrying(let attempt, let delay, let reason):
                             coalescer.flush()
                             continuation.yield(.retrying(attempt: attempt, delaySeconds: Int(delay.components.seconds), reason: reason))
-                        case .turnStats(let rounds, let limit):
+                        case .turnStats(let rounds, let reached):
+                            limit = reached
                             coalescer.flush()
-                            continuation.yield(.turnStats(rounds: rounds, limit: limit))
+                            continuation.yield(.turnStats(rounds: rounds, limit: reached))
                         case .stop(let reason):
                             completed = true
                             thinking.flush()
                             coalescer.flush()
                             if reason == .maxTokens { continuation.yield(.cutOff) }
-                            continuation.yield(.turnEnded(status: .completed, outcome: .completed))
+                            let outcome = limit == nil ? TaskOutcome.completed : .limitReached
+                            continuation.yield(.turnEnded(status: outcome.status, outcome: outcome))
                         }
                     }
                     try Task.checkCancellation()

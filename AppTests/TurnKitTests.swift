@@ -1,3 +1,4 @@
+import RComputer
 @testable import Rick
 import CryptoKit
 import Foundation
@@ -94,7 +95,6 @@ final class TurnKitTests: XCTestCase {
             XCTAssertEqual(voice.tools.map(\.name), notch.tools.map(\.name), words)
             XCTAssertEqual(cli.request.system, notch.request.system, words)
             XCTAssertEqual(cli.request.turnContext, notch.request.turnContext, words)
-            XCTAssertEqual(cli.request.toolsAllowed, notch.request.toolsAllowed, words)
             XCTAssertTrue(cli.tools.map(\.name).contains("start_task"), "the command line can hand work off like the Notch")
         }
     }
@@ -109,7 +109,7 @@ final class TurnKitTests: XCTestCase {
         }
         let notch = await names(.notch), task = await names(.task), routine = await names(.routine)
         XCTAssertEqual(task, notch.subtracting(["start_task", "tasks"]).union(["ask_user"]), "a background task asks the person but cannot start more tasks")
-        XCTAssertEqual(routine, notch.subtracting(["start_task", "tasks"]), "a routine has no one to ask and no one to report to")
+        XCTAssertEqual(routine, notch.subtracting(["start_task", "tasks", "board_draw", "board_clear"]), "a routine has no one to ask, no one to report to and no screen to mark")
     }
 
     func testARoutinesStoredPromptPicksItsIntentEvenThoughItIsNotTheUsersWords() async throws {
@@ -121,7 +121,7 @@ final class TurnKitTests: XCTestCase {
         }
         let bare = await kit(intentWords: nil), described = await kit(intentWords: "click the save button in Notes")
         XCTAssertNil(bare.request.budget)
-        XCTAssertEqual(described.request.budget, .desktop, "the routine's own words make it desktop work, so it gets the desktop budget and guidance")
+        XCTAssertNil(described.request.budget, "the standard budget is already sized for desktop work, so the routine's own words only add the desktop guidance")
         XCTAssertTrue(described.request.turnContext.contains(String(DesktopWorkflows.guidance.prefix(80))))
         XCTAssertFalse(bare.request.turnContext.contains(String(DesktopWorkflows.guidance.prefix(80))))
     }
@@ -153,7 +153,7 @@ final class TurnKitTests: XCTestCase {
         let turn = Set(await kit(core, window: 200_000).tools.map(\.name))
         XCTAssertEqual(external, turn.subtracting(TurnSource.hiddenFromExternal), "one tool kit, whatever asks")
         XCTAssertTrue(Set(["files", "web", "calendar", "reminders", "contacts", "shell", "clipboard", "notify", "apps", "shortcuts", "mail", "messages", "read_skill"]).isSubset(of: external))
-        XCTAssertTrue(external.isDisjoint(with: ["computer", "screen_context", "desktop_worker", "window_dom", "start_task", "tasks", "ask_user", "wait_until", "render_ui", "update_ui", "find_tools", "use_tool"]))
+        XCTAssertTrue(external.isDisjoint(with: ["computer", "screen_context", "desktop_worker", "window_dom", "start_task", "tasks", "ask_user", "wait_until", "render_ui", "update_ui", "update_plan", "board_draw", "board_clear", "find_tools", "use_tool"]))
         for skill in core.skillCatalog { try await core.setSkillEnabled(skill.name, false) }
         let withoutSkills = Set(await core.externalTools(taskID: nil, caller: "test").map(\.name))
         XCTAssertFalse(withoutSkills.contains("read_skill"), "a skill that is off is not readable from outside either")
@@ -233,30 +233,30 @@ final class TurnKitTests: XCTestCase {
         defer { try? FileManager.default.removeItem(at: root) }
         let hint = "App used before Rick, bundleID (JSON): \"com.apple.dt.Xcode\"\nThis is only the app's identity, not a screen observation or permission to act."
         let scenarios: [(words: String, window: Int, expected: String)] = [
-            ("hey", 4_096, "false files,web,find_tools,use_tool f587ffb80313"),
-            ("what's on my calendar tomorrow", 4_096, "true files,web,find_tools,use_tool f587ffb80313"),
-            ("what's on my screen?", 16_384, "true files,web,calendar,reminders,remember,shell,apps,browse,forget,contacts,clipboard,computer,screen_context,desktop_worker,find_tools,use_tool 8184598d210c"),
-            ("what's on my calendar tomorrow", 8_192, "true files,web,calendar,reminders,remember,find_tools,use_tool d4e8e96a83b1"),
-            ("open Safari", 8_192, "true files,web,calendar,reminders,remember,find_tools,use_tool 9f5f4710c4d9"),
-            ("hey", 16_384, "false files,web,calendar,reminders,remember,shell,apps,browse,forget,contacts,clipboard,find_tools,use_tool d0e0452a37d5")
+            ("hey", 4_096, "files,web,find_tools,use_tool bd7b55f42cf1"),
+            ("what's on my calendar tomorrow", 4_096, "files,web,find_tools,use_tool bd7b55f42cf1"),
+            ("what's on my screen?", 16_384, "update_plan,files,web,calendar,reminders,remember,recall,shell,apps,browse,forget,computer,screen_context,desktop_worker,board_draw,board_clear,find_tools,use_tool 8c457d52f0ef"),
+            ("what's on my calendar tomorrow", 8_192, "files,web,calendar,reminders,remember,find_tools,use_tool 82211cc2fc0a"),
+            ("open Safari", 8_192, "files,web,calendar,reminders,remember,find_tools,use_tool f0fbd7a1e38c"),
+            ("hey", 16_384, "update_plan,files,web,calendar,reminders,remember,recall,shell,apps,browse,forget,find_tools,use_tool b07ef614fbd9")
         ]
         for scenario in scenarios {
             let local = DeferredBackend(contextSize: scenario.window) { LocalBackend.apple }
             let context = "Now: Mon 2026-11-02 10:05 America/Los_Angeles." + (TurnIntent.classify(scenario.words) == .desktop ? "\n" + hint : "")
             let kit = await core.turnKit(source: .notch, local: local, localSeesImages: false, model: ModelArgument("local"), messages: [.user(scenario.words)], turnContext: context, userWords: scenario.words,
                                          taskID: nil, stop: {})
-            // What the probes find on this Mac can add a "Not working right now" line; the suite has no probes.
-            let system = kit.request.system.split(separator: "\n", omittingEmptySubsequences: false).filter { !$0.hasPrefix("Not working right now") }.joined(separator: "\n")
-            let digest = SHA256.hash(data: Data((system + "\u{0}" + kit.request.turnContext).utf8)).map { String(format: "%02x", $0) }.joined().prefix(12)
-            XCTAssertEqual("\(kit.request.toolsAllowed) \(kit.tools.map(\.name).joined(separator: ",")) \(digest)", scenario.expected, "\(scenario.words) @ \(scenario.window)")
+            // What the probes find on this Mac can add a "Not working right now" line to the context; the suite has no probes.
+            let sent = kit.request.turnContext.split(separator: "\n", omittingEmptySubsequences: false).filter { !$0.hasPrefix("Not working right now") }.joined(separator: "\n")
+            let digest = SHA256.hash(data: Data((kit.request.system + "\u{0}" + sent).utf8)).map { String(format: "%02x", $0) }.joined().prefix(12)
+            XCTAssertEqual("\(kit.tools.map(\.name).joined(separator: ",")) \(digest)", scenario.expected, "\(scenario.words) @ \(scenario.window)")
+            XCTAssertFalse(kit.request.system.contains("Not working right now"), "what probes find changes between turns, so it rides the context and the cached prompt holds")
         }
     }
 
-    func testSmallTalkGetsNoScreenNotesNoGuidanceAndMayNotCallTools() async throws {
+    func testSmallTalkGetsNoScreenNotesNoGuidanceAndKeepsItsTools() async throws {
         for words in ["hey", "thanks!", "Hey, can you hear?"] {
             let (kit, root) = try await turn(words)
             defer { try? FileManager.default.removeItem(at: root) }
-            XCTAssertFalse(kit.request.toolsAllowed, words)
             XCTAssertFalse(kit.request.system.contains("screen_context"), words)
             XCTAssertFalse(kit.request.system.contains(DesktopWorkflows.guidance), words)
             XCTAssertFalse(kit.request.system.contains("Available skills"), words)
@@ -268,11 +268,10 @@ final class TurnKitTests: XCTestCase {
     }
 
     func testThePromptIsTheSameForEveryKindOfTurnAndOnlyTheContextChanges() async throws {
-        let (hey, rootA) = try await turn("hey"), (calendar, rootB) = try await turn("what meetings do I have tomorrow?"), (screen, rootC) = try await turn("what's on my screen?")
+        let (hey, rootA) = try await turn("hey"), (calendar, rootB) = try await turn("what meetings do I have tomorrow?"), (_, rootC) = try await turn("what's on my screen?")
         defer { for root in [rootA, rootB, rootC] { try? FileManager.default.removeItem(at: root) } }
         XCTAssertEqual(hey.request.system, calendar.request.system)
         XCTAssertEqual(hey.tools.map(\.name), calendar.tools.map(\.name))
-        XCTAssertTrue(calendar.request.toolsAllowed && screen.request.toolsAllowed)
         XCTAssertFalse(calendar.request.turnContext.contains(String(DesktopWorkflows.guidance.prefix(80))))
         XCTAssertEqual(Set(hey.tools.map(\.name)).intersection(["files", "web", "calendar", "reminders"]), ["files", "web", "calendar", "reminders"], "the same core tools are direct every turn")
     }
@@ -281,13 +280,12 @@ final class TurnKitTests: XCTestCase {
         for words in ["what's on my screen?", "rewrite this paragraph", "click the blue button in Safari"] {
             let (kit, root) = try await turn(words)
             defer { try? FileManager.default.removeItem(at: root) }
-            XCTAssertTrue(kit.request.toolsAllowed, words)
             XCTAssertTrue(kit.request.turnContext.contains(String(DesktopWorkflows.guidance.prefix(80))), words)
             XCTAssertTrue(kit.request.turnContext.contains("screen_context"), words)
             XCTAssertTrue(kit.request.turnContext.contains("com.apple.dt.Xcode"), words)
             XCTAssertTrue(kit.tools.map(\.name).contains("screen_context"), words)
             XCTAssertFalse(kit.request.system.contains(DesktopWorkflows.guidance), words)
-            XCTAssertEqual(kit.request.budget, .desktop, "a desktop turn gets the larger budget: \(words)")
+            XCTAssertNil(kit.request.budget, "a desktop turn rides the standard budget: \(words)")
         }
         let (plain, plainRoot) = try await turn("what meetings do I have tomorrow?")
         defer { try? FileManager.default.removeItem(at: plainRoot) }

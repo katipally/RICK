@@ -53,7 +53,7 @@ public struct GenerateImageTool: Tool {
             let image = try await generator.generate(prompt: prompt, aspect: a.aspect ?? .square)
             let file = try save(image)
             gate.trace.report(child: .image(source: ImageSource(mediaType: image.mediaType, file: file.lastPathComponent, name: Page.clip(prompt, 120))))
-            return "Saved the picture to \(file.path) (\(image.mediaType), \(image.data.count / 1_024) KB). The chat already shows it; do not paste image data or repeat the path. To show it in a card use image mode gallery with url attachment:\(file.lastPathComponent)."
+            return "Saved the picture to \"\(file.path)\" (\(image.mediaType), \(image.data.count / 1_024) KB). The chat already shows it; do not paste image data or repeat the path. To show it in a card use image mode gallery with url attachment:\(file.lastPathComponent)."
         }
     }
 

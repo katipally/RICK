@@ -5,7 +5,6 @@ import Testing
 @Test(arguments: ["hey", "Hey", "thanks!", "Thank you so much", "Hey, can you hear?", "how are you", "good morning", "hi rick", "Hello there!"])
 func greetingsAndThanksAreSmallTalk(_ words: String) {
     #expect(TurnIntent.classify(words) == .smallTalk)
-    #expect(!TurnIntent.smallTalk.toolsAllowed)
 }
 
 @Test(arguments: ["what's on my screen?", "rewrite this paragraph", "click the blue button in Safari", "type hi in the prompt here", "what are you looking at", "Close the window"])
@@ -29,7 +28,6 @@ func realUIControlAfterALaunchVerbStaysDesktop(_ words: String) {
 @Test(arguments: ["what meetings do I have tomorrow?", "move report.pdf to Archive", "search the news about Swift", "what is on my calendar this week", "remind me to call Sam", "yes do it", "can you do it", "thanks, now delete the old logs", "ok"])
 func everythingElseIsATaskSoItKeepsItsTools(_ words: String) {
     #expect(TurnIntent.classify(words) == .task)
-    #expect(TurnIntent.task.toolsAllowed)
 }
 
 @Test func aFollowUpAfterRecentDesktopWorkStaysDesktopUnlessItIsSmallTalk() {

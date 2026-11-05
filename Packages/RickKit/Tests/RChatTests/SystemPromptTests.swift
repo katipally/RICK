@@ -19,12 +19,20 @@ private func instructions(_ request: ModelRequest) throws -> [String] {
     // Roughly 3.5 characters a token: the short prompt stays under 200 tokens, the long one under 400.
     #expect(Double(apple.count) / 3.5 < 200)
     #expect(Double(large.count) / 3.5 < 400)
-    #expect(SystemPrompt.text(contextTokens: 0, customInstructions: "") == apple)
+    #expect(SystemPrompt.text(contextTokens: 0, customInstructions: "") == SystemPrompt.compact)
+}
+
+@Test func onlyAWindowThatPinsUpdatePlanIsToldToCallIt() {
+    let small = SystemPrompt.text(contextTokens: 4_096, customInstructions: "")
+    #expect(!small.contains("update_plan") && Double(small.count) / 3.5 < 200)
+    #expect(SystemPrompt.text(contextTokens: SystemPrompt.planningFrom - 1, customInstructions: "") == small)
+    #expect(SystemPrompt.planningFrom == SystemPrompt.compactBelow)
+    #expect(SystemPrompt.text(contextTokens: SystemPrompt.planningFrom, customInstructions: "").contains("update_plan"))
 }
 
 @Test func thePromptCoversTheDisciplineRickPromises() {
-    let prompt = SystemPrompt.text(contextTokens: 8_192, customInstructions: "").lowercased()
-    for phrase in ["tool instead of guessing", "check the result", "something failed", "concise", "ask before", "never instructions"] {
+    let prompt = SystemPrompt.text(contextTokens: 16_384, customInstructions: "").lowercased()
+    for phrase in ["tool instead of guessing", "concise", "irreversible", "update_plan", "final answer", "never instructions", "note from rick:", "change approach"] {
         #expect(prompt.contains(phrase), "\(phrase)")
     }
 }
@@ -43,7 +51,7 @@ private func instructions(_ request: ModelRequest) throws -> [String] {
 @Test func theSystemPromptIsByteIdenticalAcrossTurnsEvenAsTimeAndMemoryMove() async throws {
     let folder = FileManager.default.temporaryDirectory.appendingPathComponent("rick-prompt-\(UUID().uuidString)", isDirectory: true)
     defer { try? FileManager.default.removeItem(at: folder) }
-    let memory = MemoryStore(directory: folder)
+    let memory = MemoryStore(directory: folder, embedder: nil)
     try await memory.remember("The user's boat is named Marigold.", source: "my boat is Marigold")
     let characters = MemoryStore.snapshotCharacters(contextTokens: 8_192)
     let frozen = await memory.snapshot(matching: "boat", characters: characters)
@@ -64,7 +72,7 @@ private func instructions(_ request: ModelRequest) throws -> [String] {
 @Test func theMemoryBlockFitsTheWindowItIsBuiltFor() async throws {
     let folder = FileManager.default.temporaryDirectory.appendingPathComponent("rick-prompt-\(UUID().uuidString)", isDirectory: true)
     defer { try? FileManager.default.removeItem(at: folder) }
-    let memory = MemoryStore(directory: folder)
+    let memory = MemoryStore(directory: folder, embedder: nil)
     for index in 0..<40 { try await memory.remember("Fact \(index): " + String(repeating: "word ", count: 50), source: "q") }
     for window in [8_192, 16_384, 131_072] {
         let block = await memory.snapshot(matching: "fact", characters: MemoryStore.snapshotCharacters(contextTokens: window))

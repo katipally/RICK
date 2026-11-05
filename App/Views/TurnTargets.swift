@@ -19,6 +19,7 @@ enum TurnDetail {
     static func showsEndNote(_ end: ReplyEnd?, shown: Int, details: Bool) -> Bool {
         switch end {
         case .failed, .unavailable: details || shown == 0
+        case .limited: true
         case .stopped, .interrupted, .cutOff: details
         case .complete, nil: false
         }

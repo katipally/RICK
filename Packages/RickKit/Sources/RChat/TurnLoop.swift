@@ -20,11 +20,20 @@ struct YieldShim: Tool {
 /// A session cannot continue without a prompt, so a round after a tool run carries `TurnLoop.continueMarker`.
 /// This strips it before the base model sees the transcript, which then ends on the tool output.
 struct ContinuingModel<Base: LanguageModel>: LanguageModel {
-    struct Config: Hashable, Sendable { var base: Base.Executor.Configuration }
+    struct Config: Hashable, Sendable { var base: Base.Executor.Configuration; var tools: ToolDefinitions }
     typealias Executor = ContinuingExecutor<Base>
     var base: Base
+    var tools: ToolDefinitions
     var capabilities: LanguageModelCapabilities { base.capabilities }
-    var executorConfiguration: Config { Config(base: base.executorConfiguration) }
+    var executorConfiguration: Config { Config(base: base.executorConfiguration, tools: tools) }
+}
+
+/// The definitions of the tools a session was built with. `Transcript.ToolDefinition` is not Hashable, so the executor's configuration holds them by identity.
+final class ToolDefinitions: Hashable, Sendable {
+    let all: [Transcript.ToolDefinition]
+    init(_ tools: [any Tool]) { all = tools.map { Transcript.ToolDefinition(tool: $0) } }
+    static func == (a: ToolDefinitions, b: ToolDefinitions) -> Bool { a === b }
+    func hash(into hasher: inout Hasher) { hasher.combine(ObjectIdentifier(self)) }
 }
 
 struct ContinuingExecutor<Base: LanguageModel>: LanguageModelExecutor {
@@ -37,6 +46,8 @@ struct ContinuingExecutor<Base: LanguageModel>: LanguageModelExecutor {
 
     func respond(to request: LanguageModelExecutorGenerationRequest, model: Model, streamingInto channel: LanguageModelExecutorGenerationChannel) async throws {
         var request = request
+        // A transcript that holds tool calls needs the definitions on the wire even for a round that may not call, and a provider rejects it without them.
+        if request.generationOptions.toolCallingMode == .disallowed, request.enabledToolDefinitions.isEmpty { request.enabledToolDefinitions = model.tools.all }
         if case .prompt(let prompt)? = request.transcript.last,
            prompt.segments.contains(where: { if case .text(let text) = $0 { text.content == TurnLoop.continueMarker } else { false } }) {
             request.transcript = Transcript(entries: request.transcript.dropLast())
@@ -48,11 +59,14 @@ struct ContinuingExecutor<Base: LanguageModel>: LanguageModelExecutor {
 /// What one turn may spend. It is checked between rounds and between calls, never inside one, so a call that started always finishes.
 public struct TurnBudget: Equatable, Codable, Sendable {
     /// Rounds bound a turn whose rounds make few calls, and tool calls bound a round that makes many. A tool gate counts against `toolCalls` too.
-    public var rounds = 16
-    public var toolCalls = 48
+    /// Desktop work is many small looks and acts, so the limits are sized for it, and `ComputerBudget` still caps the actions themselves.
+    public var rounds = 48
+    public var toolCalls = 120
     public var outputTokens = 64_000
     /// Working time, which does not include waiting for the person to answer an approval.
     public var wallClock = Duration.seconds(30 * 60)
+    /// Working time after which the model is told once to finish or say what blocks it. Unlike `wallClock`, it stops nothing.
+    public var checkpoint: Duration? = .seconds(3 * 60)
     /// Silence from the model after which its round is cancelled and retried. Nothing outward runs inside a round.
     var modelStall = Duration.seconds(90)
     /// Silence from one tool after which Rick stops waiting for it and tells the model it may have partly run.
@@ -64,8 +78,32 @@ public struct TurnBudget: Equatable, Codable, Sendable {
 extension TurnBudget {
     /// The limits of a turn nobody tightened. Clients start from this and lower what they need.
     public static let standard = TurnBudget()
-    /// Desktop work is many small looks and acts, so it gets more rounds and calls. `ComputerBudget` still caps the actions themselves.
-    public static let desktop: TurnBudget = { var budget = TurnBudget(); budget.rounds = 48; budget.toolCalls = 120; return budget }()
+}
+
+/// The last few tool names of a turn. It sees what the consecutive-identical check cannot: one tool used over and over with changing
+/// arguments, or a short sequence of tools repeating. O(window) per call.
+struct CallWindow {
+    static let size = 12
+    /// More than `sameTool` of the last `recent` calls on one tool is overuse.
+    static let recent = 8, sameTool = 4
+    /// A sequence of 2 to `longestCycle` tools that repeats `cycleRepeats` times is a cycle.
+    static let longestCycle = 4, cycleRepeats = 3
+    private var names: [String] = []
+
+    /// Records a call. When the window now shows overuse or a cycle, returns what it holds and starts a fresh window.
+    mutating func add(_ name: String) -> String? {
+        names.append(name)
+        if names.count > Self.size { names.removeFirst() }
+        let overused = !TurnLoop.multiAction.contains(name) && names.suffix(Self.recent).filter { $0 == name }.count > Self.sameTool
+        // One tool alone is overuse, which a multi-action tool is exempt from, so a cycle needs at least two tools.
+        let cycling = (2...Self.longestCycle).contains { period in
+            let span = period * Self.cycleRepeats, tail = names.suffix(span)
+            return names.count >= span && zip(tail, tail.dropFirst(period)).allSatisfy(==) && Set(tail.suffix(period)).count > 1
+        }
+        guard overused || cycling else { return nil }
+        defer { names.removeAll() }
+        return TurnLoop.tally(names)
+    }
 }
 
 /// Rick's own tool loop. Every round ends at the model's first tool call; Rick then runs the calls in the order the model
@@ -74,10 +112,15 @@ struct TurnLoop: Sendable {
     static let continueMarker = "\u{1}rick-continue"
     /// The same tool with the same arguments this many times in a row is a loop, not progress.
     static let repeatLimit = 3
+    /// Tools the model calls again on purpose to see something change, so identical calls are not a loop.
+    static let polling: Set<String> = ["wait_until", "tasks", "screen_context", "window_dom"]
+    /// Tools whose one name covers many distinct actions, so a long run of them is work and not overuse. Cycles and identical calls still count.
+    static let multiAction: Set<String> = ["computer", "browse", "board_draw", "files", "shell"]
     /// Tools that run a loop of their own. They stop at once for a new message and keep the work they finished.
     static let nestedLoops: Set<String> = ["desktop_worker"]
     /// The model reads this after the words of a reply a new message cut short. The person never sees it.
     static let interruptedMark = "\n[Interrupted by the user's new message.]"
+    static let finalAnswerNudge = "Note from Rick: Give your final answer to the user now."
     static let lowMemory = "Your Mac is critically low on memory, so the on-device model can't run right now. Close some apps, then ask again."
 
     let model: any LanguageModel
@@ -91,6 +134,8 @@ struct TurnLoop: Sendable {
     var steer: SteerQueue?
     /// Where the turn's session comes from and goes to. The default keeps nothing past the turn.
     var sessions = SessionKeeper()
+    /// The task the turn runs for, named in the log lines of its model rounds.
+    var turn: String?
     var pause: @Sendable (Duration) async throws -> Void = { try await Task.sleep(for: $0) }
     var now: @Sendable () -> ContinuousClock.Instant = { .now }
     /// Text and thinking snapshots, cumulative across rounds.
@@ -117,24 +162,32 @@ struct TurnLoop: Sendable {
         var turnStart = history.count
         var text = "", thinking = "", tokens = 0, spent = 0, rounds = 0
         var ran: [String] = []
-        var lastCall: (key: String, count: Int) = ("", 0), looping = false
+        var lastCall: (key: String, count: Int) = ("", 0), looping = false, repeatWarned = false
+        var window = CallWindow(), warned = false, cycling: String?, checkpointed = false
+        var unfinished: [PlanStep] = [], planNudged = false, pendingNudge: String?
+        var ending: (reason: TurnLimit, skipped: [String], cycling: String?)?
         var restarts = 0
         let clock = TurnClock(toolCalls: budget.toolCalls, now: now)
         let lease = sessions.lease(model: model, tools: tools)
         defer { lease.end() }
-        for index in 0..<budget.rounds {
+        // The round after `budget.rounds` exists only to wrap up an ending that no round of its own reached.
+        for index in 0...budget.rounds {
             try Task.checkCancellation()
-            if clock.elapsed >= budget.wallClock { return stopped(.wallClock, rounds: rounds, ran: ran, skipped: [], text: text, added: added, tokens: tokens) }
+            if ending == nil, index == budget.rounds || clock.elapsed >= budget.wallClock { ending = (index == budget.rounds ? TurnLimit.rounds : .wallClock, [], nil) }
             rounds += 1
             var next = index == 0 ? prompt : Prompt(Self.continueMarker)
             var carriesPrompt = index == 0
+            var toolsAllowed = ending == nil
+            func addPrompt(_ words: String) {
+                let entry = Transcript.Entry.prompt(.init(segments: [.text(.init(content: words))]))
+                entries.append(entry); added.append(entry)
+                next = Prompt(words); carriesPrompt = true
+            }
             func foldSteer() {
                 let steered = steer?.drain() ?? []
                 guard !steered.isEmpty else { return }
                 let words = SteerQueue.joined(steered)
-                let entry = Transcript.Entry.prompt(.init(segments: [.text(.init(content: words))]))
-                entries.append(entry); added.append(entry)
-                next = Prompt(words); carriesPrompt = true
+                addPrompt(words)
                 emit(.steered(words))
             }
             // A recoverable failure repeats this model round only. Tools run after a round ends, so nothing outward runs twice.
@@ -153,7 +206,7 @@ struct TurnLoop: Sendable {
                         }
                     }
                     let visible = VisibleText()
-                    do { return try await step(carriesPrompt ? Array(entries.dropLast()) : entries, prompt: next, text: text, thinking: thinking, clock: clock, lease: lease, visible: visible, steer: restarts < SteerQueue.maxItems ? steer : nil) }
+                    do { return try await TurnTag.$current.withValue(TurnTag(turn: turn, round: rounds)) { try await step(carriesPrompt ? Array(entries.dropLast()) : entries, prompt: next, text: text, thinking: thinking, clock: clock, lease: lease, visible: visible, steer: restarts < SteerQueue.maxItems ? steer : nil, allowsTools: toolsAllowed) } }
                     catch is StepInterrupt {
                         restarts += 1
                         if !visible.thinking.isEmpty { thinking = visible.thinking }
@@ -178,8 +231,22 @@ struct TurnLoop: Sendable {
                     }
                 }
             }
+            if let ending {
+                addPrompt(wrapUp(ending.reason))
+                // The wrap-up is a courtesy: if it fails or says nothing, the turn still ends with the plain account.
+                let plain = { stopped(ending.reason, rounds: rounds, ran: ran, skipped: ending.skipped, cycling: ending.cycling, text: text, added: added, tokens: tokens) }
+                let wrapped: (produced: [Transcript.Entry], outputTokens: Int)
+                do { wrapped = try await modelRound() } catch { try Task.checkCancellation(); return plain() }
+                let produced = wrapped.produced.filter { !Self.isCalls($0) }
+                return Self.isSilent(produced) ? plain() : Outcome(added: added + produced, outputTokens: wrapped.outputTokens, rounds: rounds, limit: ending.reason)
+            }
+            if let nudge = pendingNudge { addPrompt(nudge); pendingNudge = nil }
             var round = try await modelRound()
-            if Self.isSilent(round.produced), !sessions.isCritical { round = try await modelRound() }
+            if Self.isSilent(round.produced), !sessions.isCritical {
+                toolsAllowed = false
+                addPrompt(Self.finalAnswerNudge)
+                do { round = try await modelRound() } catch { try Task.checkCancellation(); round = (produced: [], outputTokens: round.outputTokens) }
+            }
             if Self.isSilent(round.produced) {
                 let notice = sessions.isCritical ? Self.lowMemory : "The model returned an empty reply. Ask again, or switch to another model."
                 emit(.textSnapshot(Self.join(text, notice)))
@@ -192,6 +259,12 @@ struct TurnLoop: Sendable {
             tokens = round.outputTokens; spent += round.outputTokens
             guard case .toolCalls(let calls)? = round.produced.last else {
                 if steer?.pending.isEmpty == false, index + 1 < budget.rounds { continue }
+                if !planNudged, !unfinished.isEmpty, index + 1 < budget.rounds {
+                    planNudged = true
+                    pendingNudge = Self.planNudge(unfinished)
+                    if !text.isEmpty { text += "\n\n" }
+                    continue
+                }
                 return Outcome(added: added, outputTokens: tokens, rounds: rounds)
             }
             var skipped: [String] = []
@@ -199,47 +272,107 @@ struct TurnLoop: Sendable {
             for call in calls {
                 try Task.checkCancellation()
                 let result: String
+                let inner = Self.effective(call)
+                let polling = Self.polling.contains(inner.name)
+                // A call held for a new message is not run, so it does not count toward a repeat or a cycle.
+                let held = steer?.pending.isEmpty == false
+                let pattern = polling || held ? nil : window.add(inner.name)
+                let repeated = !looping && !polling && !held && Self.repeats(call, after: &lastCall)
                 if ran.count >= budget.toolCalls {
                     result = "Not run: this turn used its limit of \(budget.toolCalls) tool calls."
                     skipped.append(call.toolName)
-                } else if looping || Self.repeats(call, after: &lastCall) {
+                } else if looping || (repeated && repeatWarned) {
                     looping = true; halted = .repeated
                     result = "Not run: the same \(call.toolName) call was made \(Self.repeatLimit) times in a row."
+                    skipped.append(call.toolName)
+                } else if repeated {
+                    repeatWarned = true
+                    result = "You called \(call.toolName) with the same arguments \(lastCall.count) times; the result will not change. Try a different approach or answer with what you have."
+                } else if cycling != nil || (pattern != nil && warned) {
+                    cycling = cycling ?? pattern; halted = .repeated
+                    result = "Not run: this turn kept cycling through the same tools after a warning."
                     skipped.append(call.toolName)
                 } else if clock.elapsed >= budget.wallClock {
                     halted = .wallClock
                     result = "Not run: this turn used its working time."
                     skipped.append(call.toolName)
-                } else if steer?.pending.isEmpty == false {
+                } else if held {
                     result = "Not run: the user sent a new message first. Reconsider in light of it."
                 } else {
-                    result = try await output(of: call, clock: clock)
+                    var notes = [try await output(of: call, clock: clock)]
+                    // A deferred tool's failure comes back as text, so through use_tool only the plan tool's own success text counts.
+                    let ranPlan = inner.name == UpdatePlanArguments.toolName && (inner.name == call.toolName || notes[0].hasPrefix(Self.planUpdated))
+                    if ranPlan, let update = try? UpdatePlanArguments(inner.arguments) { unfinished = update.plan.filter { $0.status != .completed } }
+                    if let pattern { warned = true; notes.append(Self.cycleNote(pattern)) }
+                    if !checkpointed, let at = budget.checkpoint, clock.elapsed >= at { checkpointed = true; notes.append(Self.checkpointNote) }
+                    result = notes.joined(separator: "\n\n")
                     ran.append(call.toolName)
                 }
+                emit(.toolDetail(id: call.id, name: call.toolName, arguments: Self.recorded(call.arguments.jsonString), result: Self.recorded(result)))
                 let entry = Transcript.Entry.toolOutput(.init(id: call.id, toolName: call.toolName, segments: [.text(.init(content: result))]))
                 entries.append(entry); added.append(entry)
             }
-            if !skipped.isEmpty { return stopped(halted, rounds: rounds, ran: ran, skipped: skipped, text: text, added: added, tokens: tokens) }
-            if spent >= budget.outputTokens { return stopped(.outputTokens, rounds: rounds, ran: ran, skipped: [], text: text, added: added, tokens: tokens) }
+            if !skipped.isEmpty { ending = (halted, skipped, cycling) } else if spent >= budget.outputTokens { ending = (TurnLimit.outputTokens, [], nil) }
         }
         return stopped(.rounds, rounds: rounds, ran: ran, skipped: [], text: text, added: added, tokens: tokens)
     }
 
-    /// Ends the turn at an exhausted budget with a plain account of what ran and what did not.
-    private func stopped(_ reason: TurnLimit, rounds: Int, ran: [String], skipped: [String], text: String, added: [Transcript.Entry], tokens: Int) -> Outcome {
-        let limit = switch reason {
+    /// What ran out, as a clause that follows "this turn". Nil for a loop, which is not a budget.
+    private func exhausted(_ reason: TurnLimit) -> String? {
+        switch reason {
         case .rounds: "used its limit of \(budget.rounds) model rounds"
         case .toolCalls: "used its limit of \(budget.toolCalls) tool calls"
         case .outputTokens: "used its limit of \(budget.outputTokens) output tokens"
         case .wallClock: "used its \(Self.spoken(budget.wallClock)) of working time"
-        case .repeated: "made the same \(skipped.first ?? "tool") call with the same arguments \(Self.repeatLimit) times in a row, which is a loop, not progress"
+        case .repeated: nil
         }
-        let counts = ran.reduce(into: (order: [String](), count: [String: Int]())) { if $0.count[$1, default: 0] == 0 { $0.order.append($1) }; $0.count[$1, default: 0] += 1 }
-        let done = ran.isEmpty ? "no tool calls ran" : "\(ran.count) tool call\(ran.count == 1 ? "" : "s") ran (" + counts.order.map { "\($0) x\(counts.count[$0]!)" }.joined(separator: ", ") + ")"
+    }
+
+    /// What the model reads for the one round that follows a stop. It may not call tools.
+    private func wrapUp(_ reason: TurnLimit) -> String {
+        "Note from Rick: this turn \(exhausted(reason) ?? "kept repeating the same steps"), so no more tools can run. In a short reply, say what you finished, what is left, and how the user can continue."
+    }
+
+    private static func planNudge(_ unfinished: [PlanStep]) -> String {
+        "These plan steps are not done: " + unfinished.prefix(UpdatePlanArguments.maxSteps).map { String($0.step.prefix(UpdatePlanArguments.maxStepCharacters)) }.joined(separator: "; ") + ". Finish them, or say why they can't be done."
+    }
+
+    /// Ends the turn at an exhausted budget with a plain account of what ran and what did not. A loop gets a short line, with the repeated calls counted once.
+    private func stopped(_ reason: TurnLimit, rounds: Int, ran: [String], skipped: [String], cycling: String? = nil, text: String, added: [Transcript.Entry], tokens: Int) -> Outcome {
+        let limit = exhausted(reason)
+        let done = ran.isEmpty ? "no tool calls ran" : "\(ran.count) tool call\(ran.count == 1 ? "" : "s") ran (" + Self.tally(ran) + ")"
         let notDone = (skipped.isEmpty ? "" : "these requested calls did not run: " + skipped.joined(separator: ", ") + "; ") + "the final answer and any later steps"
-        let notice = "\n\nI stopped before finishing: this turn \(limit). Done: \(done). Not done: \(notDone). Every call that started has finished, so nothing is half-run. Tell me to continue and I will pick up from there."
+        let repeating = cycling.map { "the same steps (\($0))" } ?? "the same \(skipped.first ?? "tool") call"
+        let notice = limit.map { "\n\nI stopped before finishing: this turn \($0). Done: \(done). Not done: \(notDone). Every call that started has finished, so nothing is half-run. Tell me to continue and I will pick up from there." }
+            ?? "\n\nI got stuck repeating \(repeating), so I stopped. Say \"continue\" to keep going or tell me more."
         emit(.textSnapshot(text + notice))
         return Outcome(added: added + [.response(.init(segments: [.text(.init(content: notice))]))], outputTokens: tokens, rounds: rounds, limit: reason)
+    }
+
+    /// Names in first-seen order with their counts, such as "computer x5, board_draw x3". O(n).
+    static func tally(_ names: [String]) -> String {
+        let counts = names.reduce(into: (order: [String](), count: [String: Int]())) { if $0.count[$1, default: 0] == 0 { $0.order.append($1) }; $0.count[$1, default: 0] += 1 }
+        return counts.order.map { "\($0) x\(counts.count[$0]!)" }.joined(separator: ", ")
+    }
+
+    /// What the turn's record keeps of a call's arguments or result. O(size of the text).
+    private static func recorded(_ text: String) -> String { String(Redaction.redact(text).prefix(4_096)) }
+
+    private static func cycleNote(_ pattern: String) -> String {
+        "Note: your recent calls were \(pattern), a cycle rather than progress. Do not repeat it. Try a different approach, or tell the user now what you did and what is blocking you."
+    }
+
+    private static let planUpdated = "Plan updated"
+
+    private static let checkpointNote = "Note: this is taking long. Finish, or tell the user what is blocking you."
+
+    /// The tool a call really runs: `use_tool` carries the deferred tool's name and arguments in its own.
+    private static func effective(_ call: Transcript.ToolCall) -> (name: String, arguments: GeneratedContent) {
+        guard call.toolName == "use_tool",
+              let name = try? call.arguments.value(String.self, forProperty: "tool"),
+              let json = try? call.arguments.value(String.self, forProperty: "argumentsJSON"),
+              let arguments = try? GeneratedContent(json: json.isEmpty ? "{}" : json) else { return (call.toolName, call.arguments) }
+        return (name, arguments)
     }
 
     /// True when `call` is the `repeatLimit`th identical call in a row. O(size of the arguments).
@@ -255,13 +388,15 @@ struct TurnLoop: Sendable {
     }
 
     /// One model round. `produced` ends at the first tool call: anything the model says after it never reaches the transcript.
-    private func step(_ entries: [Transcript.Entry], prompt: Prompt, text: String, thinking: String, clock: TurnClock, lease: SessionKeeper.Lease, visible: VisibleText, steer: SteerQueue?) async throws -> (produced: [Transcript.Entry], outputTokens: Int) {
+    private func step(_ entries: [Transcript.Entry], prompt: Prompt, text: String, thinking: String, clock: TurnClock, lease: SessionKeeper.Lease, visible: VisibleText, steer: SteerQueue?, allowsTools: Bool) async throws -> (produced: [Transcript.Entry], outputTokens: Int) {
         try await stallGuarded(clock, limit: budget.modelStall, onStall: ModelStall(limit: budget.modelStall), steer: steer) {
-            try await self.stream(entries, prompt: prompt, text: text, thinking: thinking, clock: clock, lease: lease, visible: visible)
+            try await self.stream(entries, prompt: prompt, text: text, thinking: thinking, clock: clock, lease: lease, visible: visible, allowsTools: allowsTools)
         }
     }
 
-    private func stream(_ entries: [Transcript.Entry], prompt: Prompt, text: String, thinking: String, clock: TurnClock, lease: SessionKeeper.Lease, visible: VisibleText) async throws -> (produced: [Transcript.Entry], outputTokens: Int) {
+    private func stream(_ entries: [Transcript.Entry], prompt: Prompt, text: String, thinking: String, clock: TurnClock, lease: SessionKeeper.Lease, visible: VisibleText, allowsTools: Bool) async throws -> (produced: [Transcript.Entry], outputTokens: Int) {
+        var generation = options
+        if !allowsTools { generation.toolCallingMode = .disallowed }
         let session = lease.take(entries) ?? Self.session(model, lease.tools, entries)
         var shown = text, shownThinking = thinking, tokens = 0, called = false
         let started = ContinuousClock.now
@@ -269,10 +404,10 @@ struct TurnLoop: Sendable {
         defer {
             let result = finished ? "finished" : Task.isCancelled ? "cancelled" : "failed"
             let usage = measured ? "\(input.total) input tokens, \(input.cached) cached, \(reasoned) reasoning tokens" : "usage not reported"
-            RickLog.info("model round \(result): \(usage), first token \(firstToken.map { $0.formatted(.units(allowed: [.milliseconds], width: .abbreviated)) } ?? "never")")
+            RickLog.info("model round \(result): \(usage), first token \(firstToken.map { $0.formatted(.units(allowed: [.milliseconds], width: .abbreviated)) } ?? "never")\(TurnTag.logSuffix)")
         }
         do {
-            for try await snapshot in session.streamResponse(to: prompt, options: options) {
+            for try await snapshot in session.streamResponse(to: prompt, options: generation) {
                 try Task.checkCancellation()
                 clock.touch()
                 firstToken = firstToken ?? ContinuousClock.now - started
@@ -332,8 +467,27 @@ struct TurnLoop: Sendable {
     private static func invoke<T: Tool>(_ tool: T, _ arguments: GeneratedContent) async throws -> String {
         let decoded: T.Arguments
         do { decoded = try T.Arguments(arguments) }
-        catch { throw ChatError.invalidRequest("The arguments did not match. \(expectation(of: tool))") }
+        catch {
+            guard let json = withEmptyFields(arguments, of: tool), let filled = try? T.Arguments(GeneratedContent(json: json)) else {
+                throw ChatError.invalidRequest("The arguments did not match. \(expectation(of: tool))")
+            }
+            decoded = filled
+        }
         return text(ofResult: try await tool.call(arguments: decoded))
+    }
+
+    /// The call's JSON with every required scalar field it left out set to empty, so one forgotten field does not cost a round.
+    /// Nil when nothing was missing or the schema cannot be read.
+    private static func withEmptyFields(_ arguments: GeneratedContent, of tool: some Tool) -> String? {
+        guard let data = try? JSONEncoder().encode(tool.parameters),
+              let schema = try? JSONSerialization.jsonObject(with: data) as? [String: Any],
+              let fields = schema["properties"] as? [String: [String: Any]],
+              var given = try? JSONSerialization.jsonObject(with: Data(arguments.jsonString.utf8)) as? [String: Any] else { return nil }
+        let empties: [String: Any] = ["string": "", "integer": 0, "number": 0, "boolean": false]
+        let missing = (schema["required"] as? [String] ?? []).filter { given[$0] == nil }
+        for name in missing { given[name] = (fields[name]?["type"] as? String).flatMap { empties[$0] } }
+        guard !missing.isEmpty, missing.allSatisfy({ given[$0] != nil }), let json = try? JSONSerialization.data(withJSONObject: given) else { return nil }
+        return String(decoding: json, as: UTF8.self)
     }
 
     /// Lets a model that left out a required field see which fields the tool takes.
@@ -347,7 +501,7 @@ struct TurnLoop: Sendable {
 
     /// Opens the `any LanguageModel` existential so the decorator can wrap it.
     static func session(_ model: some LanguageModel, _ tools: [any Tool], _ entries: [Transcript.Entry]) -> LanguageModelSession {
-        let session = LanguageModelSession(model: ContinuingModel(base: model), tools: tools, transcript: Transcript(entries: entries))
+        let session = LanguageModelSession(model: ContinuingModel(base: model, tools: ToolDefinitions(tools)), tools: tools, transcript: Transcript(entries: entries))
         session.transcriptErrorHandlingPolicy = .preserveTranscript
         return session
     }
@@ -374,9 +528,11 @@ struct TurnLoop: Sendable {
     private static func text(ofResult output: some PromptRepresentable) -> String {
         switch output {
         case let text as String: text
-        case let result as VerifiedWorkerResult: result.text
-        case let receipt as TaskVerificationReceipt: receipt.receiptText
+        case let result as any ToolResultText: result.resultText
         default: "The tool returned a result Rick cannot read."
         }
     }
 }
+
+/// A tool output the loop can read back as text when it records the step.
+package protocol ToolResultText { var resultText: String { get } }

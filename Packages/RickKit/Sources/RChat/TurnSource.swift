@@ -44,7 +44,7 @@ public enum TurnSource: String, Sendable, CaseIterable {
     /// Tools that make no sense outside a Rick conversation: they need the screen, a chat, a task or a model. Not listed over MCP.
     public static let hiddenFromExternal: Set<String> = [
         "computer", "screen_context", "desktop_worker", "window_dom",
-        "start_task", "tasks", "ask_user", "wait_until",
-        "render_ui", "update_ui", "find_tools", "use_tool", "find_mcp_tools", "call_mcp_tool"
+        "start_task", "tasks", "ask_user", "wait_until", "update_plan",
+        "render_ui", "update_ui", "board_draw", "board_clear", "find_tools", "use_tool", "find_mcp_tools", "call_mcp_tool"
     ]
 }

@@ -6,7 +6,10 @@ import RChat
 /// Keeps as many tools in the prompt as their schemas allow and leaves the rest to be found by `find_tools`, so a small window is not spent on tools the turn never uses.
 public enum ToolDeferral {
     /// Most used first. A tool not listed goes after these, in the order it was given.
-    public static let priority = ["files", "web", "calendar", "reminders", "remember", "shell", "apps", "browse", "forget", "contacts", "clipboard", "shortcuts", "mail", "messages", "notify"]
+    public static let priority = ["files", "web", "calendar", "reminders", "remember", "recall", "shell", "apps", "browse", "forget", "contacts", "clipboard", "shortcuts", "mail", "messages", "notify"]
+
+    /// Tools never deferred once the window reaches `SystemPrompt.planningFrom`: the model plans with them before it knows what else to look for. A smaller window cannot spare their tokens, so they wait behind `find_tools`.
+    static let pinned: Set<String> = [UpdatePlanArguments.toolName]
 
     /// Tokens a tool costs in the prompt: its name, description and argument schema at 3.5 characters a token, the estimate the rest of Rick uses.
     static func cost(_ tool: any Tool) -> Int {
@@ -15,16 +18,18 @@ public enum ToolDeferral {
     }
 
     /// Tools stay direct, in priority order, while their summed cost fits `budgetTokens`; the first that does not fit and all after it are deferred.
-    /// O(n log n) for n tools.
-    public static func split(_ tools: [any Tool], budgetTokens: Int) -> (direct: [any Tool], deferred: [any Tool]) {
+    /// Pinned tools come first and stay direct, and their cost counts against the budget; they are pinned only when `contextTokens` reaches `SystemPrompt.planningFrom`. O(n log n) for n tools.
+    public static func split(_ tools: [any Tool], budgetTokens: Int, contextTokens: Int = .max) -> (direct: [any Tool], deferred: [any Tool]) {
         let rank = Dictionary(priority.enumerated().map { ($1, $0) }, uniquingKeysWith: { first, _ in first })
-        let ordered = tools.enumerated().sorted { (rank[$0.element.name] ?? priority.count, $0.offset) < (rank[$1.element.name] ?? priority.count, $1.offset) }.map(\.element)
-        var spent = 0, cut = ordered.count
+        let pins = contextTokens >= SystemPrompt.planningFrom ? pinned : []
+        let always = tools.filter { pins.contains($0.name) }
+        let ordered = tools.enumerated().filter { !pins.contains($0.element.name) }.sorted { (rank[$0.element.name] ?? priority.count, $0.offset) < (rank[$1.element.name] ?? priority.count, $1.offset) }.map(\.element)
+        var spent = always.reduce(0) { $0 + cost($1) }, cut = ordered.count
         for (index, tool) in ordered.enumerated() {
             spent += cost(tool)
             if spent > budgetTokens { cut = index; break }
         }
-        return (Array(ordered[..<cut]), Array(ordered[cut...]))
+        return (always + Array(ordered[..<cut]), Array(ordered[cut...]))
     }
 }
 

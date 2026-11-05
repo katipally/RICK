@@ -194,6 +194,29 @@ struct SmallToolTests {
         #expect(try await tool.call(arguments: .init(action: .run, name: "--output-path=/tmp/x")).contains("name"))
         #expect(h.presenter.asked.isEmpty && h.process.specs.isEmpty)
     }
+
+    @Test func updatePlanShowsEachStepWithItsMarkAndNeverAsks() async throws {
+        let h = Harness()
+        defer { h.cleanUp() }
+        let tool = UpdatePlanTool(gate: h.gate)
+        let plan = UpdatePlanArguments(plan: [PlanStep(step: "Read the file", status: .completed), PlanStep(step: "Edit it", status: .in_progress), PlanStep(step: "Save", status: .pending)])
+        #expect(try await tool.call(arguments: plan) == "Plan updated:\n[x] Read the file\n[>] Edit it\n[ ] Save")
+        #expect(h.presenter.asked.isEmpty && h.log.statuses == [.done])
+    }
+
+    @Test func updatePlanClipsLongStepsAndRejectsNoStepsOrTooMany() async throws {
+        let h = Harness()
+        defer { h.cleanUp() }
+        let tool = UpdatePlanTool(gate: h.gate)
+        let long = try await tool.call(arguments: UpdatePlanArguments(plan: [PlanStep(step: String(repeating: "x", count: 500), status: .pending)]))
+        #expect(long == "Plan updated:\n[ ] " + String(repeating: "x", count: UpdatePlanArguments.maxStepCharacters) + "…")
+        let none = try await tool.call(arguments: UpdatePlanArguments(plan: []))
+        let tooMany = try await tool.call(arguments: UpdatePlanArguments(plan: (0...UpdatePlanArguments.maxSteps).map { PlanStep(step: "Step \($0)", status: .pending) }))
+        #expect(none.contains("Give 1 to 12 steps.") && tooMany.contains("Give 1 to 12 steps."))
+        let limit = try await tool.call(arguments: UpdatePlanArguments(plan: (1...UpdatePlanArguments.maxSteps).map { PlanStep(step: "Step \($0)", status: .pending) }))
+        #expect(limit.hasPrefix("Plan updated:") && limit.split(separator: "\n").count == 13)
+        #expect(h.log.statuses == [.done, .failed, .failed, .done])
+    }
 }
 
 @Test func capabilityLineIsStableAndTheClockIsSeparate() {

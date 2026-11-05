@@ -103,13 +103,24 @@ private func recorded(_ events: [RickEvent], end: ReplyEnd? = .complete, store: 
 }
 
 @Test func everyEndingFoldsBackToItself() {
-    for end in [ReplyEnd.complete, .cutOff, .stopped, .interrupted, .failed("boom")] {
+    for end in [ReplyEnd.complete, .cutOff, .stopped, .interrupted, .limited, .failed("boom")] {
         var folded = Reply()
         var direct = Reply()
         for event in end.closing { folded.apply(event) }
         direct.finish(end)
         #expect(folded.end == direct.end || end == .interrupted, "\(end)")
     }
+}
+
+@Test func aTurnThatHitItsLimitIsFailedWithTheLimitReachedOutcomeAndReplaysAsLimited() async throws {
+    let store = TaskStore(database: try .inMemory())
+    let events = conversation()
+    let recorder = try await recorded(events, end: .limited, store: store)
+    let record = try #require(await store.task(recorder.taskID))
+    #expect(record.status == .failed && record.outcome == .limitReached)
+    var live = fold(events)
+    live.finish(.limited)
+    #expect(fold(try await stored(store, recorder.taskID)) == live)
 }
 
 @Test func zeroOutputCompletesWithAnEmptyReport() async throws {

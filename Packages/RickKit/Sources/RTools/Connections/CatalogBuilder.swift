@@ -1,6 +1,7 @@
 import Foundation
 import FoundationModels
 import RChat
+import RMCP
 
 extension CapabilityCatalog {
     private enum Need { case access(Access), app(String), command(String) }
@@ -27,8 +28,11 @@ extension CapabilityCatalog {
         "apps": ["open", "launch", "quit", "application"],
         "notify": ["notification", "alert"],
         "remember": ["memory", "note", "save", "preference"],
+        "recall": ["memory", "remember what", "what do you know about me", "look up memory"],
         "computer": ["click", "type", "write", "enter", "field", "menu", "button", "window", "app"],
-        "screen_context": ["screen", "viewing", "looking", "visible", "window"]
+        "screen_context": ["screen", "viewing", "looking", "visible", "window"],
+        "board_draw": ["draw", "arrow", "highlight", "point", "annotate", "show", "guide", "overlay", "panel", "draft", "reply", "rewrite", "insert", "image"],
+        "board_clear": ["clear", "remove", "hide", "erase", "close", "dismiss"]
     ]
 
     /// The catalog for one turn. Without a `snapshot` nothing has been probed, so tools count as ready, as they did before probes existed;

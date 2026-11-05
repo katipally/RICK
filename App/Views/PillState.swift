@@ -18,6 +18,8 @@ enum PillState: Equatable {
     case done
     /// A background task finished while the notch stayed closed.
     case taskDone
+    /// The reply stopped at its limit while the notch stayed closed. Neutral: the answer is there, maybe unfinished.
+    case limited
 
     /// A card that spans the composer's width, not a label.
     var isCard: Bool { self == .approval || self == .question }
@@ -45,16 +47,17 @@ enum PillState: Equatable {
     func spoken(detail: String? = nil) -> String? {
         switch self {
         case .hidden, .composer, .approval, .question, .latest, .continueChat: nil
-        case .listening: "Listening"
-        case .preparing: detail ?? "Getting ready…"
-        case .notice: detail ?? "Notice"
+        case .listening: String(localized: "Listening", comment: "Pill: dictation is listening")
+        case .preparing: detail ?? String(localized: "Getting ready…")
+        case .notice: detail ?? String(localized: "Notice")
         case .thinking: WorkingStatus.thinking.title
-        case .working: detail ?? "Working"
+        case .working: detail ?? String(localized: "Working")
         case .writing: WorkingStatus.writing.title
-        case .speaking: "Speaking"
-        case .failure: "Couldn’t finish"
-        case .done: "Done"
-        case .taskDone: detail ?? "Task done"
+        case .speaking: String(localized: "Speaking", comment: "Pill: Rick is reading a reply aloud")
+        case .failure: String(localized: "Couldn’t finish")
+        case .done: String(localized: "Done", comment: "Pill: the reply finished")
+        case .taskDone: detail ?? String(localized: "Task done")
+        case .limited: String(localized: "Stopped at its limit", comment: "Pill: the reply used up its budget")
         }
     }
 

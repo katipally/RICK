@@ -113,6 +113,18 @@ final class PillStateTests: XCTestCase {
         XCTAssertEqual(pill.shown, .done, "the retract keeps showing Done")
     }
 
+    func testALimitEndBecomesNeutralLimitedNotDone() async {
+        let pill = closedPill()
+        pill.follow(.writing, finishedCleanly: false)
+        pill.follow(nil, finishedCleanly: false, atLimit: true)
+        XCTAssertEqual(pill.target, .limited)
+        XCTAssertEqual(PillState.limited.spoken(), "Stopped at its limit")
+        await eventually("limited holds then lets go") { pill.target == nil }
+        let idle = closedPill()
+        idle.follow(nil, finishedCleanly: false, atLimit: true)
+        XCTAssertNil(idle.target, "nothing was running, so there is nothing to end")
+    }
+
     func testStopFailureAndOtherExitsSkipDone() {
         for from in [PillState.thinking, .approval, .failure, .listening(stop: false)] {
             let pill = closedPill()

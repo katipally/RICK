@@ -73,6 +73,7 @@ struct NotchComposer: View {
     @State private var highlighted: String?
     /// Esc hides the list for the token being typed; the next token brings it back.
     @State private var mentionDismissed = false
+    @ScaledMetric(relativeTo: .body) private var markSide = RickSize.fieldMark
     @Environment(\.accessibilityReduceMotion) private var reduceMotion
 
     nonisolated static func pillWidth(in width: CGFloat) -> CGFloat {
@@ -265,17 +266,30 @@ struct NotchComposer: View {
         .frame(width: layout.size.width, height: inComposer ? nil : layout.size.height)
         // A tall draft pushes the pill taller as you type; leaving the composer collapses the field and the pill follows `layout`.
         .frame(minHeight: layout.size.height)
-        .clipShape(RoundedRectangle(cornerRadius: RickRadius.panel, style: .continuous))
+        .clipShape(RoundedRectangle(cornerRadius: NotchMetrics.composerRadius, style: .continuous))
         .simultaneousGesture(TapGesture().onEnded { card?.close() })
         .rickGlass(DropPillShape(progress: gooey ? drop : 1, notch: notch.width))
     }
 
+    /// Rick's mark centered on the field's first line, which a hidden line of body text sizes. Decorative: the field is labeled.
+    private var fieldMark: some View {
+        Text(" ").font(.rickBody).hidden()
+            .padding(.vertical, RickSpacing.md)
+            .frame(width: markSide)
+            .overlay { if inComposer { displayed.mark(speechLevel: speechLevel).frame(width: markSide, height: markSide) } }
+            .padding(.leading, RickSpacing.md)
+            .accessibilityHidden(true)
+    }
+
     private var field: some View {
-        ComposerTextView(draft: $chat.draft, focused: $inputFocused, isEditable: inComposer && !covered, editor: editor,
-                         draftID: chat.draftID, canAttach: chat.phase == .idle, attachCharacters: chat.attachCharacters,
-                         onCaret: { if mentionContext != $0 { mentionContext = $0 } }, onNotice: { chat.errorText = $0 },
-                         onReturn: submit, onTab: acceptActive, onMove: moveHighlight, onEscape: dismissMention)
-            .onGeometryChange(for: CGFloat.self) { $0.size.height } action: { fieldHeight = $0 }
+        HStack(alignment: .top, spacing: 0) {
+            fieldMark
+            ComposerTextView(draft: $chat.draft, focused: $inputFocused, isEditable: inComposer && !covered, editor: editor,
+                             draftID: chat.draftID, canAttach: chat.phase == .idle, attachCharacters: chat.attachCharacters,
+                             onCaret: { if mentionContext != $0 { mentionContext = $0 } }, onNotice: { chat.errorText = $0 },
+                             onReturn: submit, onTab: acceptActive, onMove: moveHighlight, onEscape: dismissMention)
+                .onGeometryChange(for: CGFloat.self) { $0.size.height } action: { fieldHeight = $0 }
+        }
             // Mounted in every state, so the draft survives; collapsed so a tall one does not keep the pill tall under Stop.
             .frame(height: inComposer ? nil : 0)
             .opacity(inComposer ? 1 : 0)
@@ -322,7 +336,7 @@ struct NotchComposer: View {
     }
 
     private var trailing: some View {
-        let dictate = chat.core.voiceEnabled ? "Click to dictate, or hold \(chat.core.voiceKey.label)" : "Click to dictate"
+        let dictate: LocalizedStringKey = chat.core.voiceEnabled ? "Click to dictate, or hold \(chat.core.voiceKey.label)" : "Click to dictate"
         return button(symbol: micMode ? "mic.fill" : "arrow.up", label: micMode ? "Dictate" : "Send message",
                       help: micMode ? dictate : nil, tint: micMode || !chat.canSend ? nil : .rickAccent, enabled: micMode || chat.canSend, side: -1) {
             if micMode { voice?.begin() } else { send() }
@@ -330,7 +344,7 @@ struct NotchComposer: View {
     }
 
     /// `side` is the pill's direction from the button. A button rests at the composer's end and buds out of the pill, merging into its middle.
-    private func button(symbol: String, label: String, help: String?, tint: Color? = nil, enabled: Bool = true,
+    private func button(symbol: String, label: LocalizedStringKey, help: LocalizedStringKey?, tint: Color? = nil, enabled: Bool = true,
                         side: CGFloat, action: @escaping () -> Void) -> some View {
         let rest = layout.buttons
         let away = rest || reduceMotion
@@ -439,7 +453,7 @@ nonisolated struct DropPose {
     /// The progress where the neck has thinned to nothing and the pill is on its own, and where the black has fully turned to glass.
     static let snapped = 0.72, landed = 0.95
     /// How far below the notch's bottom edge the pill's top edge is when the neck has let go.
-    static let reach: CGFloat = 24
+    static let reach: CGFloat = 21
 
     private func ramp(_ from: Double, _ to: Double) -> Double {
         let t = min(max((progress - from) / (to - from), 0), 1)
@@ -490,7 +504,7 @@ nonisolated struct DropPillShape: Shape {
 
     func path(in rect: CGRect) -> Path {
         let size = DropPose(progress: progress).size(rest: rect.size, notch: notch)
-        return RoundedRectangle(cornerRadius: RickRadius.panel, style: .continuous)
+        return RoundedRectangle(cornerRadius: NotchMetrics.composerRadius, style: .continuous)
             .path(in: CGRect(x: rect.midX - size.width / 2, y: rect.midY - size.height / 2, width: size.width, height: size.height))
     }
 }
@@ -564,7 +578,7 @@ nonisolated struct DropGoo: View, Animatable {
                 let size = pose.size(rest: pill, notch: notch.width)
                 let centre = pill.height / 2 + pose.top(height: pill.height) - NotchMetrics.dropGap
                 let outline = { (width: CGFloat) in
-                    RoundedRectangle(cornerRadius: RickRadius.panel, style: .continuous)
+                    RoundedRectangle(cornerRadius: NotchMetrics.composerRadius, style: .continuous)
                         .path(in: CGRect(x: -width / 2, y: centre - size.height / 2, width: width, height: size.height))
                 }
                 let pillPath = outline(size.width)
@@ -657,13 +671,13 @@ final class ClosedPill {
         closed && !handle && pill.floatsWhenClosed && (voiceHere || !otherOpen) ? pill : nil
     }
 
-    /// A reply that ends cleanly while its pill floats becomes Done for `doneHold`; anything else that takes the pill away lets it go at once, and anything new replaces a Done.
-    func follow(_ floating: PillState?, finishedCleanly: Bool) {
+    /// A reply that ends cleanly while its pill floats becomes Done for `doneHold`, and one that stopped at its limit becomes Stopped at its limit; anything else that takes the pill away lets it go at once, and anything new replaces either.
+    func follow(_ floating: PillState?, finishedCleanly: Bool, atLimit: Bool = false) {
         hold?.cancel()
-        let done = floating == nil && finishedCleanly && target?.isRunning == true
-        target = done ? .done : floating
+        let ended = floating == nil && (finishedCleanly || atLimit) && target?.isRunning == true
+        target = ended ? (atLimit ? .limited : .done) : floating
         if let target { shown = target }
-        guard done else { return }
+        guard ended else { return }
         hold = Task { [doneHold] in
             try? await Task.sleep(for: doneHold)
             if !Task.isCancelled { target = nil }

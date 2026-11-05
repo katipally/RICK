@@ -73,7 +73,7 @@ public struct MessageRecord: Codable, Sendable, Identifiable, FetchableRecord, P
     public static let databaseColumnDecodingStrategy = DatabaseColumnDecodingStrategy.convertFromSnakeCase
 
     public enum Role: String, Codable, Sendable { case user, assistant, system, tool }
-    public enum Status: String, Codable, Sendable { case streaming, complete, aborted, error, truncated, interrupted }
+    public enum Status: String, Codable, Sendable { case streaming, complete, aborted, error, truncated, interrupted, limited }
     public enum Kind: String, Codable, Sendable { case chat, summary }
 
     public var id: String

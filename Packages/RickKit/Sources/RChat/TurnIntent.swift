@@ -1,12 +1,12 @@
 import Foundation
 
 /// What one user message is for, decided once per turn from the words the person typed. Everything that exists only for
-/// desktop work (guidance, the screen hint, screen reads, computer tools) and every tool-free reply keys off this answer.
+/// desktop work (guidance, the screen hint, screen reads, computer tools) keys off this answer. It only chooses what to add to the turn; it never removes a tool from it.
 public enum TurnIntent: Sendable, Equatable {
     case smallTalk, task, desktop
 
     /// The tools that read or act on the Mac's apps and screen.
-    public static let desktopTools: Set<String> = ["computer", "screen_context", "desktop_worker"]
+    public static let desktopTools: Set<String> = ["computer", "screen_context", "desktop_worker", "board_draw", "board_clear"]
 
     /// Greetings, thanks and checks that Rick is there. A message is small talk only when every word is one of these, so any other word makes it a task.
     private static let chatter: Set<String> = [
@@ -26,8 +26,6 @@ public enum TurnIntent: Sendable, Equatable {
     private static let desktopPhrases = ["on screen", "looking at", "look at this", "can you see", "do you see", "see this"]
     /// "this week" points at a date, not at something on the screen.
     private static let timeWords: Set<String> = ["week", "weekend", "month", "year", "morning", "afternoon", "evening", "time", "quarter", "weeks", "months", "years"]
-
-    public var toolsAllowed: Bool { self != .smallTalk }
 
     /// `desktop` is for a caller that already knows the turn is desktop work, such as a picked skill. `history` is the conversation so far.
     /// Desktop words win, then small talk, then a conversation whose last two turns used a desktop tool; everything else is a task.

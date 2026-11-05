@@ -38,6 +38,21 @@ private func segmentID(_ database: RickDatabase) async throws -> String {
     try await database.reader.read { try String.fetchOne($0, sql: "SELECT id FROM segment") ?? "" }
 }
 
+@Test func aReplyThatHitItsTurnLimitPersistsAsLimitedAndStaysInTheTranscript() async throws {
+    let database = try RickDatabase.inMemory()
+    let sessions = SessionManager(database: database)
+    let id = try await assistantRow(sessions)
+    var limited = Reply(text: "Did two of three.")
+    limited.finish(.limited)
+    #expect(MessageRecord.Status(limited.end) == .limited)
+    try await sessions.updateStatus(messageID: id, status: MessageRecord.Status(limited.end), content: limited.blocks)
+
+    let rows = await sessions.messages(inSegment: try await segmentID(database))
+    #expect(rows[0].reply.end == .limited)
+    #expect(rows[0].reply.text == "Did two of three.")
+    #expect(rows[0].transcriptMessage?.plainText == "Did two of three.")
+}
+
 @Test func errorAndLengthLimitStatesPersistWithTheirPartialText() async throws {
     let database = try RickDatabase.inMemory()
     let sessions = SessionManager(database: database)

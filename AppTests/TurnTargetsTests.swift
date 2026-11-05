@@ -115,6 +115,7 @@ final class TurnTargetsTests: XCTestCase {
         XCTAssertTrue(TurnDetail.showsEndNote(.failed("x"), shown: 0, details: false))
         XCTAssertFalse(TurnDetail.showsEndNote(.failed("x"), shown: 1, details: false))
         XCTAssertTrue(TurnDetail.showsEndNote(.unavailable("x"), shown: 2, details: true))
+        XCTAssertTrue(TurnDetail.showsEndNote(.limited, shown: 3, details: false), "a turn that ran out of budget always says so")
         XCTAssertFalse(TurnDetail.showsEndNote(.complete, shown: 0, details: true))
         XCTAssertFalse(TurnDetail.showsEndNote(nil, shown: 0, details: true))
     }
