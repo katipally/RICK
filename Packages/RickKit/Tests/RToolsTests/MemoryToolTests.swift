@@ -7,7 +7,7 @@ import RHome
 
 @MainActor private func memoryHarness(_ decisions: [ApprovalDecision] = [], journal: Bool = false) -> (Harness, MemoryStore) {
     var h = Harness(decisions, journal: journal)
-    let store = MemoryStore(directory: h.root.appending(path: "memory"))
+    let store = MemoryStore(directory: h.root.appending(path: "memory"), embedder: nil)
     h.system.memory = store
     return (h, store)
 }
@@ -112,9 +112,28 @@ struct MemoryToolTests {
         func names(_ h: Harness, readOnly: Bool = false) -> Set<String> {
             Set(RickTools.make(h.system, approver: h.approver, trace: h.trace, readOnly: readOnly).map(\.name))
         }
-        #expect(names(h).isSuperset(of: ["remember", "forget"]))
-        #expect(names(plain).isDisjoint(with: ["remember", "forget"]))
+        #expect(names(h).isSuperset(of: ["remember", "recall", "forget"]))
+        #expect(names(plain).isDisjoint(with: ["remember", "recall", "forget"]))
         #expect(names(h, readOnly: true).isDisjoint(with: ["remember", "forget"]))
+        #expect(names(h, readOnly: true).contains("recall"))
+    }
+
+    @Test func recallFindsFactsByMeaningWithIdsAndNeverAsks() async throws {
+        let (h, _) = memoryHarness()
+        defer { h.cleanUp() }
+        let catWords: Set<String> = ["cat", "feline"]
+        let store = MemoryStore(directory: h.root.appending(path: "recall"), embedder: MemoryEmbedder(revision: "fake") { text in
+            let words = Set(text.lowercased().split(whereSeparator: { !$0.isLetter }).map(String.init))
+            return words.isDisjoint(with: catWords) ? nil : [1, 0]
+        })
+        let cat = try await store.remember("The user's cat is named Pixel.", source: "my cat is Pixel")
+        try await store.remember("The user drinks oat milk.", source: "i drink oat milk")
+        let tool = RecallTool(gate: h.gate, store: store)
+        let found = try await tool.call(arguments: .init(about: "my feline"))
+        #expect(found == "\(cat.id): The user's cat is named Pixel.")
+        #expect(try await tool.call(arguments: .init(about: cat.id)) == found)
+        #expect(try await tool.call(arguments: .init(about: "zebra")) == "Nothing saved matches.")
+        #expect(h.presenter.asked.isEmpty)
     }
 }
 

@@ -30,6 +30,26 @@ public struct RememberTool: Tool {
     }
 }
 
+@Generable public struct RecallArguments: Sendable {
+    @Guide(description: "What to look for, in your own words, or a saved fact's id") public var about: String
+}
+
+public struct RecallTool: Tool {
+    public let name = "recall"
+    public let description = "Look up what you remember about the user, by meaning as well as by words. Gives each fact's id."
+    let gate: ToolGate
+    let store: MemoryStore
+    static let limit = 5
+
+    public func call(arguments a: RecallArguments) async throws -> String {
+        try await gate.run(name, "search", Page.clip(a.about, 60), ask: { nil }) {
+            let found = await store.search(a.about, limit: Self.limit)
+            if let task = gate.taskID { await store.noteRecalled(found.map(\.id), task: task) }
+            return found.isEmpty ? "Nothing saved matches." : found.map { "\($0.id): \($0.text)" }.joined(separator: "\n")
+        }
+    }
+}
+
 @Generable public struct ForgetArguments: Sendable {
     @Guide(description: "Words from the saved fact, or its id") public var memory: String
 }

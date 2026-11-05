@@ -15,6 +15,8 @@ struct DisplayMessage: Identifiable, Equatable {
     /// A user message in the order it was written, with attachments and mentions as chips. Empty for a reply.
     let segments: [ComposerSegment]
     var reply: Reply { didSet { version &+= 1 } }
+    /// The saved facts that shaped this reply.
+    var memory: MemoryUse? { didSet { version &+= 1 } }
     private var version = 0
 
     init(id: String, role: MessageRole, images: [ImageSource] = [], segments: [ComposerSegment] = [], reply: Reply = Reply()) {
@@ -45,7 +47,9 @@ struct DisplayMessage: Identifiable, Equatable {
     static func rows(from stored: [SessionManager.StoredMessage]) -> [DisplayMessage] {
         stored.filter { $0.kind == "chat" && ($0.role == .user || $0.role == .assistant) }.map { item in
             guard item.role == .assistant else { return .user(id: item.id, content: item.content) }
-            return DisplayMessage(id: item.id, role: item.role, reply: item.reply)
+            var message = DisplayMessage(id: item.id, role: item.role, reply: item.reply)
+            message.memory = MemoryUse(stored: item.memory)
+            return message
         }
     }
 }
@@ -78,7 +82,18 @@ final class ChatStore {
     private(set) var draftID = 0
     /// How much of a document one attachment may carry: a quarter of the model's window.
     var attachCharacters: Int { MentionCategories.characters(contextTokens: core.contextSize) }
-    var errorText: String?
+    var errorText: String? {
+        didSet {
+            guard let errorText else { errorMark = RickLog.errorCount; errorDetails = nil; return }
+            let raw = RickLog.errors(since: errorMark)
+            errorDetails = ([Self.environmentLine, errorText] + raw).joined(separator: "\n")
+        }
+    }
+    /// The friendly error with the app version and system, and the system's own words from the log when it holds any, for the banner's "Copy details".
+    private(set) var errorDetails: String?
+    /// Errors logged before this belong to an earlier banner.
+    @ObservationIgnored private var errorMark = RickLog.errorCount
+    private static let environmentLine = "Rick \(Bundle.main.object(forInfoDictionaryKey: "CFBundleShortVersionString") as? String ?? "dev"), \(ProcessInfo.processInfo.operatingSystemVersionString)"
     var contextNotice: String?
     /// The notice is a retry line, which ends with the next sign of progress.
     @ObservationIgnored private var retryShown = false
@@ -97,6 +112,8 @@ final class ChatStore {
     static let minimumWorking = Duration.milliseconds(500)
     /// Counts runs so a late open request from an earlier run is dropped.
     private(set) var runID = 0
+    /// The task the current run records under, once it has one, so its log lines can be told from the next run's.
+    @ObservationIgnored private(set) var turnID: TaskID?
     /// Asks the notch to open for the first answer text; the run it belongs to comes with it.
     @ObservationIgnored var onOpenRequest: ((Int) -> Void)?
     @ObservationIgnored private var openTask: Task<Void, Never>?
@@ -111,14 +128,19 @@ final class ChatStore {
     @ObservationIgnored var onVoiceRun: ((Int) -> Void)?
     /// Sees every event of a run before the store handles it. The run comes with it.
     @ObservationIgnored var onReplyEvent: ((Int, RickEvent) -> Void)?
+    /// Words a second the reply should show at while it is spoken, or nil when nothing is being said.
+    @ObservationIgnored var replyPace: () -> Double? = { nil }
     /// Fires when a message from the person is accepted, whether it starts a reply or joins one.
     @ObservationIgnored var onUserSend: (() -> Void)?
+    /// Fires at the start of `interrupt`, before anything is cancelled, so speech stops at once rather than when the chat settles.
+    @ObservationIgnored var onInterrupt: (() -> Void)?
     private var lastPrompt: [ContentBlock]?
 
     init(core: RickCore, sessions: SessionManager) {
         self.core = core; self.sessions = sessions
         core.runner.attach(sessions)
         core.backgroundTasks.onAllSettled = { [weak self] in self?.closeBrowserWhenIdle() }
+        core.onQuiesce { [weak self] in await self?.quiesce() }
     }
     var canSend: Bool { phase == .idle && !draft.isBlank }
     var hasDraft: Bool { draft.hasContent }
@@ -134,6 +156,11 @@ final class ChatStore {
         default: false
         }
     }
+    /// The newest reply stopped at its budget after its wrap-up round, so it holds a usable answer that may be unfinished.
+    var endedAtLimit: Bool {
+        guard let last = messages.last, last.role == .assistant else { return false }
+        return last.reply.end == .limited
+    }
     /// The run ended without an answer: a reply that failed, or an error before one began. The pill offers Retry (unless the message was never saved) until it is dismissed or another run starts.
     var showsFailure: Bool {
         dismissedRun != runID && (unsentRun == runID || canRetry && (newestReplyFailed || (messages.last?.role == .user && errorText != nil)))
@@ -143,6 +170,18 @@ final class ChatStore {
     private var unsentRun: Int?
     func dismissFailure() { dismissedRun = runID; errorText = nil }
 
+    func copyErrorDetails() {
+        guard let errorDetails else { return }
+        NSPasteboard.general.clearContents()
+        NSPasteboard.general.setString(errorDetails, forType: .string)
+    }
+
+    /// What the person reads when the chat database fails. The system's own words go to the log.
+    static func storageFailure(_ error: Error) -> String {
+        RickLog.error("The chat database failed: \(error.localizedDescription)")
+        return String(localized: "Couldn’t reach your chat history. Try again, or restart Rick.")
+    }
+
     /// Sends a message to the running reply, which cuts its current step short and takes the message in. A lone "stop" stops the reply instead.
     /// False when nothing is running, the queue is full, or the message is longer than the queue keeps.
     @discardableResult
@@ -150,7 +189,7 @@ final class ChatStore {
         guard phase == .responding else { return false }
         if SpokenStop.matches(text) { interrupt(); return true }
         guard text.trimmingCharacters(in: .whitespacesAndNewlines).count <= SteerQueue.maxCharacters else {
-            errorText = "That message is too long to send while Rick is replying. Wait for the reply, or shorten it."
+            errorText = String(localized: "That message is too long to send while Rick is replying. Wait for the reply, or shorten it.")
             return false
         }
         guard let item = steer.push(text) else { return false }
@@ -163,7 +202,7 @@ final class ChatStore {
     /// Sends the composer's draft to the running reply, mentions as the text the model reads. The draft stays unless all of it was queued.
     func queueDraft() {
         if draft.contains(where: { if case .attachment = $0 { true } else { false } }) {
-            errorText = "Attachments can’t join a reply in progress. Remove them, or wait for the reply."
+            errorText = String(localized: "Attachments can’t join a reply in progress. Remove them, or wait for the reply.")
             return
         }
         let text = ComposerSegment.blocks(from: draft).compactMap { block -> String? in
@@ -253,6 +292,7 @@ final class ChatStore {
         phase = .responding
         core.skillReviewer.cancel()
         runID += 1
+        turnID = nil
         beginWorking()
         errorText = nil
         contextNotice = nil
@@ -279,8 +319,10 @@ final class ChatStore {
                 if !retry || lastReportLine.isEmpty { lastReportLine = core.backgroundTasks.takeReportLine() }
                 let recorder = resumeID == nil ? await TurnRecorder.begin(goal: content.compactMap { switch $0 { case .text(let text): text; case .mention(let mention): mention.text; default: nil } }.joined(separator: "\n\n"), conversation: opened.segmentID, store: core.taskStore) : nil
                 let words = content.typedWords
-                let job = TurnJob(taskID: recorder?.taskID, source: source, prompt: words, content: content, userWords: words, stop: { Task { @MainActor [weak self] in self?.interrupt() } }, steer: steer,
+                let job = TurnJob(taskID: recorder?.taskID, source: source, prompt: words, content: content, userWords: words, stop: { [weak self] in Task { @MainActor in self?.interrupt() } }, steer: steer,
                                   skill: skillName, resuming: resumeID, report: lastReportLine)
+                let firstNew = messages.count
+                turnID = job.taskID
                 let result = await runner.run(job, in: opened.segmentID, recorder: recorder) { update in
                     switch update {
                     case .event(let event): handle(event, run: run)
@@ -290,15 +332,44 @@ final class ChatStore {
                     }
                 }
                 settledFailed = result.failure != nil
+                await attachMemory(of: job.taskID, to: firstNew, in: opened.segmentID)
                 if let failure = result.failure, !result.replyStored { errorText = failure }
                 if let message = result.saveError { errorText = message }
             } catch is CancellationError {
             } catch {
                 settledFailed = true
-                errorText = error.localizedDescription
+                errorText = Self.storageFailure(error)
                 if !userPersisted { (draft, unsentRun) = (restore, runID) }
             }
         }
+    }
+
+    /// Marks the replies from index `start` on with the memories the turn used, and saves them with those replies.
+    private func attachMemory(of task: TaskID?, to start: Int, in segment: String) async {
+        guard let task, let store = core.toolSystem.memory else { return }
+        let replies = activeSegmentID == segment ? messages.dropFirst(start).filter { $0.role == .assistant }.map(\.id) : []
+        let block = core.turnMemory.take(task)
+        let recalled = await store.takeRecalled(task: task)
+        guard block != nil || !recalled.isEmpty, !replies.isEmpty else { return }
+        let facts = block == nil ? [] : await store.facts()
+        let snapshot = block.map { MemoryProvenance.ids(in: $0, facts: facts) } ?? []
+        let use = await MemoryUse.recording(snapshot: snapshot, recalled: recalled, in: store)
+        guard !use.isEmpty else { return }
+        do { try await sessions.recordMemory(use.stored, for: replies) } catch { RickLog.error("Could not save the memories a reply used: \(error.localizedDescription)") }
+        let marked = Set(replies)
+        for index in messages.indices where marked.contains(messages[index].id) { messages[index].memory = use }
+    }
+
+    /// From now on a fact the person forgets, in the Memory pane, a reply's note, or by the `forget` tool, loses its text in the notes of past replies, saved and on screen.
+    func watchForgetting() async {
+        await core.toolSystem.memory?.whenRemoved { [weak self, sessions] id in
+            do { try await sessions.scrubMemory(factID: id) } catch { RickLog.error("Could not scrub a forgotten memory from past replies: \(error.localizedDescription)") }
+            await self?.scrubMemory(of: id)
+        }
+    }
+
+    private func scrubMemory(of factID: String) {
+        for index in messages.indices where messages[index].memory?.texts[factID] != nil { messages[index].memory?.texts[factID] = "" }
     }
 
     /// What the Notch shows of one event of the model's turn, and what it tells the voice.
@@ -308,7 +379,7 @@ final class ChatStore {
         if retryShown, !isRetry(event) { contextNotice = nil; retryShown = false }
         switch event {
         case .notice(let text): contextNotice = text
-        case .retrying(let attempt, let seconds, let reason): contextNotice = "Retrying in \(seconds) s, attempt \(attempt): \(reason)."; retryShown = true
+        case .retrying(let attempt, let seconds, let reason): contextNotice = String(localized: "Retrying in \(seconds) s, attempt \(attempt): \(reason)."); retryShown = true
         case .steered: queued = steer.pending
         default: break
         }
@@ -357,7 +428,7 @@ final class ChatStore {
         }
     }
 
-    func interrupt() { openTask?.cancel(); task?.cancel(); core.approvals.cancelAll(keeping: core.keepsApproval); closeBrowser() }
+    func interrupt() { onInterrupt?(); openTask?.cancel(); task?.cancel(); core.approvals.cancelAll(keeping: core.keepsApproval); closeBrowser() }
     /// The last background task is done, and `closeBrowser` could not close the browser for it earlier.
     private func closeBrowserWhenIdle() {
         guard phase == .idle else { return }
@@ -369,6 +440,12 @@ final class ChatStore {
         Task { [browser = core.toolSystem.browser] in await browser?.close() }
     }
     func finishPendingResponse() async { await task?.value }
+    /// Ends the reply in progress and lets the history mirror finish, so nothing writes into the data folder once it is erased.
+    private func quiesce() async {
+        interrupt()
+        await finishPendingResponse()
+        await sessions.flushHistory()
+    }
     func retryLast() {
         guard canRetry, let content = lastPrompt else { return }
         onUserSend?()
@@ -399,7 +476,7 @@ final class ChatStore {
             do {
                 try await sessions.closeCurrentSegment()
                 resetConversation()
-            } catch { errorText = error.localizedDescription }
+            } catch { errorText = Self.storageFailure(error) }
         }
     }
     func continueConversation(segmentID: String) {
@@ -409,7 +486,7 @@ final class ChatStore {
             defer { phase = .idle; task = nil }
             let stored: [SessionManager.StoredMessage]
             do { stored = try await sessions.resumeConversation(segmentID) }
-            catch { errorText = error.localizedDescription; return }
+            catch { errorText = Self.storageFailure(error); return }
             resetConversation()
             runner.forget(segmentID)
             messages = DisplayMessage.rows(from: stored)

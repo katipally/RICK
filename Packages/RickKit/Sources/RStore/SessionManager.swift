@@ -102,10 +102,11 @@ public actor SessionManager {
             segment.endedAt = nil
             segment.closeReason = nil
             try segment.update(db)
-            return try MessageRecord.filter(Column("segment_id") == id)
+            let records = try MessageRecord.filter(Column("segment_id") == id)
                 .filter(Column("active") == true)
                 .order(Column("seq"))
-                .fetchAll(db).map(Self.stored)
+                .fetchAll(db)
+            return try Self.stored(records, in: db)
         }
         segmentID = id
         lastActivity = now
@@ -247,6 +248,26 @@ public actor SessionManager {
         if let owner { await history?.changed(owner) }
     }
 
+    /// Records the facts that shaped each of these replies, replacing what was recorded before, so an empty list clears them. Rows of a deleted message cascade away.
+    public func recordMemory(_ used: [MemoryUsed], for messageIDs: [String]) async throws {
+        guard !messageIDs.isEmpty else { return }
+        try await database.writer.write { db in
+            for id in messageIDs {
+                try db.execute(sql: "DELETE FROM message_memory WHERE message_id = ?", arguments: [id])
+                for item in used {
+                    try db.execute(sql: "INSERT OR REPLACE INTO message_memory (message_id, fact_id, text, recalled) VALUES (?, ?, ?, ?)", arguments: [id, item.factID, item.text, item.recalled])
+                }
+            }
+        }
+    }
+
+    /// Blanks this fact's text in the memory note of every reply that used it, since the person forgot it. The notes still say a memory was used. O(replies that used it).
+    public func scrubMemory(factID: String) async throws {
+        try await database.writer.write { db in
+            try db.execute(sql: "UPDATE message_memory SET text = '' WHERE fact_id = ? AND text != ''", arguments: [factID])
+        }
+    }
+
     /// Returns once the readable copies of all changes so far are on disk. Called before the app quits.
     public func flushHistory() async { await history?.flush() }
 
@@ -359,6 +380,14 @@ public actor SessionManager {
         try? await database.reader.read { try Date.fetchOne($0, sql: "SELECT started_at FROM segment WHERE id = ?", arguments: [id]) }
     }
 
+    /// One saved fact a reply drew on, with its text as it read then.
+    public struct MemoryUsed: Sendable, Equatable {
+        public let factID: String
+        public let text: String
+        public let recalled: Bool
+        public init(factID: String, text: String, recalled: Bool) { self.factID = factID; self.text = text; self.recalled = recalled }
+    }
+
     public struct StoredMessage: Sendable, Identifiable {
         public let id: String
         public let seq: Int
@@ -368,6 +397,8 @@ public actor SessionManager {
         public let createdAt: Date
         public let kind: String
         public let provider: String?
+        /// The facts this reply drew on, in the order they were recorded.
+        public var memory: [MemoryUsed] = []
 
         public var reply: Reply {
             let failure = content.compactMap { if case .failure(let message) = $0 { message } else { nil } }.first
@@ -389,7 +420,7 @@ public actor SessionManager {
                 .filter(Column("active") == true)
                 .order(Column("seq"))
                 .fetchAll(db)
-            return records.map(Self.stored)
+            return try Self.stored(records, in: db)
         }) ?? []
     }
 
@@ -445,8 +476,9 @@ public actor SessionManager {
         let records = try MessageRecord.filter(sql: "segment_id = ? AND seq < ? AND \(displayable)", arguments: [segment.id, seq])
             .order(Column("seq").desc).limit(want + 1).fetchAll(db)
         let isFirst = records.count <= want
-        let rows = records.prefix(want).reversed().enumerated().map { index, record in
-            HistoryRow(message: stored(record), segmentID: segment.id, segmentStartedAt: segment.startedAt, startsSegment: isFirst && index == 0)
+        let messages = try stored(Array(records.prefix(want).reversed()), in: db)
+        let rows = messages.enumerated().map { index, message in
+            HistoryRow(message: message, segmentID: segment.id, segmentStartedAt: segment.startedAt, startsSegment: isFirst && index == 0)
         }
         return (rows, isFirst)
     }
@@ -508,8 +540,21 @@ public actor SessionManager {
             guard let segment = try Self.header(db, id) else { return ([], false) }
             let records = try MessageRecord.filter(sql: "segment_id = ? AND seq > ? AND \(Self.displayable)", arguments: [id, seq])
                 .order(Column("seq")).limit(limit + 1).fetchAll(db)
-            return (records.prefix(limit).map { HistoryRow(message: Self.stored($0), segmentID: id, segmentStartedAt: segment.startedAt, startsSegment: false) }, records.count > limit)
+            let rows = try Self.stored(Array(records.prefix(limit)), in: db).map { HistoryRow(message: $0, segmentID: id, segmentStartedAt: segment.startedAt, startsSegment: false) }
+            return (rows, records.count > limit)
         }
+    }
+
+    /// Chunked below SQLite's variable limit. O(replies + facts they used).
+    private static func stored(_ records: [MessageRecord], in db: Database) throws -> [StoredMessage] {
+        let replies = records.filter { $0.role == MessageRecord.Role.assistant.rawValue }.map(\.id)
+        var used: [String: [MemoryUsed]] = [:]
+        for start in stride(from: 0, to: replies.count, by: 500) {
+            let ids = replies[start..<min(start + 500, replies.count)]
+            let rows = try Row.fetchAll(db, sql: "SELECT message_id, fact_id, text, recalled FROM message_memory WHERE message_id IN (\(databaseQuestionMarks(count: ids.count))) ORDER BY rowid", arguments: StatementArguments(ids))
+            for row in rows { used[row["message_id"], default: []].append(MemoryUsed(factID: row["fact_id"], text: row["text"], recalled: row["recalled"])) }
+        }
+        return records.map { var message = stored($0); message.memory = used[$0.id] ?? []; return message }
     }
 
     private static func stored(_ r: MessageRecord) -> StoredMessage {
@@ -535,6 +580,7 @@ public extension MessageRecord.Status {
         case .stopped: .aborted
         case .interrupted: .interrupted
         case .cutOff: .truncated
+        case .limited: .limited
         case .failed, .unavailable: .error
         }
     }
@@ -548,6 +594,7 @@ extension ReplyEnd {
         case .aborted: self = .stopped
         case .interrupted: self = .interrupted
         case .truncated: self = .cutOff
+        case .limited: self = .limited
         case .error: self = .failed(failure ?? "")
         }
     }

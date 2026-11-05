@@ -13,7 +13,7 @@ private func ticking() -> @Sendable () -> Date {
     return { Date(timeIntervalSince1970: 1_800_000_000 + Double(ticks.withLock { $0 += 1; return $0 }) * 60) }
 }
 
-private func store(_ directory: URL) -> MemoryStore { MemoryStore(directory: directory, now: ticking()) }
+private func store(_ directory: URL) -> MemoryStore { MemoryStore(directory: directory, now: ticking(), embedder: nil) }
 
 @Test func anEmptyOrMissingFolderYieldsNothingAndCreatesNothing() async throws {
     let folder = tempDirectory()
@@ -77,6 +77,23 @@ private func store(_ directory: URL) -> MemoryStore { MemoryStore(directory: dir
     #expect(undone.operation == "undo")
     try await memory.undo(undone.id)
     #expect(await memory.facts().count == 1)
+}
+
+@Test func removalIsReportedForForgettingAndForUndoingASaveButNotForRestoring() async throws {
+    let folder = tempDirectory()
+    defer { try? FileManager.default.removeItem(at: folder) }
+    let memory = store(folder)
+    let removed = OSAllocatedUnfairLock(initialState: [String]())
+    await memory.whenRemoved { id in removed.withLock { $0.append(id) } }
+    let fact = try await memory.remember("My cat is Pixel.", source: "my cat is Pixel")
+    #expect(removed.withLock { $0 }.isEmpty)
+    try await memory.forget(id: fact.id)
+    #expect(removed.withLock { $0 } == [fact.id])
+    try await memory.undo(try #require(await memory.journal().first).id)
+    #expect(removed.withLock { $0 } == [fact.id], "restoring a fact is not a removal")
+    let saved = try #require(await memory.journal().first { $0.operation == "remember" })
+    try await memory.undo(saved.id)
+    #expect(removed.withLock { $0 } == [fact.id, fact.id], "undoing the save removes it again")
 }
 
 @Test func unknownIDsAreReportedNotIgnored() async throws {
@@ -171,7 +188,7 @@ private func store(_ directory: URL) -> MemoryStore { MemoryStore(directory: dir
     }
     #expect(await memory.facts().count == 41)
     #expect(await memory.facts().filter { $0.text == "Same fact" }.count == 1)
-    let other = MemoryStore(directory: folder)
+    let other = MemoryStore(directory: folder, embedder: nil)
     let pair = await withTaskGroup(of: String?.self) { group in
         group.addTask { try? await memory.remember("From one store", source: "q").id }
         group.addTask { try? await other.remember("From another store", source: "q").id }
@@ -231,10 +248,174 @@ private func store(_ directory: URL) -> MemoryStore { MemoryStore(directory: dir
 @Test func changesInTheSameMillisecondStayInTheOrderTheyHappened() async throws {
     let folder = tempDirectory()
     defer { try? FileManager.default.removeItem(at: folder) }
-    let memory = MemoryStore(directory: folder, now: { Date(timeIntervalSince1970: 1_800_000_000) })
+    let memory = MemoryStore(directory: folder, now: { Date(timeIntervalSince1970: 1_800_000_000) }, embedder: nil)
     for number in 0..<20 {
         let fact = try await memory.remember("Fact \(number) about cats.", source: "fact \(number)")
         try await memory.forget(id: fact.id)
         #expect(try #require(await memory.journal().first).operation == "forget")
     }
+}
+
+/// Words that mean the same share a dimension, so a query with none of a fact's words still lands beside it. Text with none of them has no vector.
+private let concepts = [["cat", "feline", "kitten"], ["milk", "dairy"], ["dog", "canine", "puppy"], ["boat", "sailboat", "vessel"]]
+
+private func fakeEmbedder(_ revision: String = "fake-1", calls: OSAllocatedUnfairLock<Int> = OSAllocatedUnfairLock(initialState: 0)) -> MemoryEmbedder {
+    MemoryEmbedder(revision: revision) { text in
+        calls.withLock { $0 += 1 }
+        let words = Set(text.lowercased().split(whereSeparator: { !$0.isLetter }).map(String.init))
+        let vector = concepts.map { Float($0.filter(words.contains).count) }
+        return vector.contains { $0 > 0 } ? vector : nil
+    }
+}
+
+private func fact(_ id: String, _ text: String) -> MemoryFact { MemoryFact(id: id, text: text, source: "q", created: .distantPast) }
+
+@Test func rankFusionRewardsAgreementAndOnlyOrderMatters() {
+    let facts = [fact("a", "alpha one"), fact("b", "beta"), fact("c", "gamma"), fact("d", "delta")]
+    let similarity: [String: Float] = ["b": 0.9, "c": 0.8, "a": 0.5, "d": 0.4]
+    #expect(MemoryStore.fused(facts, against: "alpha", similarity: similarity).map(\.fact.id) == ["a", "b", "c", "d"])
+    #expect(MemoryStore.fused(facts, against: "zzz", similarity: similarity).map(\.fact.id) == ["b", "c", "a", "d"])
+    #expect(MemoryStore.fused(facts, against: "alpha", similarity: similarity.mapValues { $0 / 100 }).map(\.fact.id) == ["a", "b", "c", "d"])
+    #expect(MemoryStore.fused(facts, against: "zzz", similarity: ["b": 0.2, "c": 0.01]).allSatisfy { $0.score == 0 })
+    let neither = MemoryStore.fused(facts, against: "zzz", similarity: [:])
+    #expect(neither.map(\.fact.id) == ["a", "b", "c", "d"] && neither.allSatisfy { $0.score == 0 })
+}
+
+@Test func aSynonymQueryRanksTheRightFactFirstWhereSharedWordsMissIt() async throws {
+    let folder = tempDirectory()
+    defer { try? FileManager.default.removeItem(at: folder) }
+    let meaning = MemoryStore(directory: folder, now: ticking(), embedder: fakeEmbedder())
+    for text in ["The user's cat is named Pixel.", "The user drinks oat milk.", "The user's dog is named Rex."] { try await meaning.remember(text, source: "q") }
+    #expect(await meaning.search("what is my feline called", limit: 5).map(\.text) == ["The user's cat is named Pixel."])
+    #expect(await meaning.snapshot(matching: "my feline", characters: 1_000).hasPrefix(MemoryStore.header + "\n- The user's cat is named Pixel."))
+    #expect(await meaning.search("zzz", limit: 5).isEmpty)
+
+    let words = store(folder)
+    #expect(await words.search("what is my feline called", limit: 5).isEmpty)
+    #expect(await words.snapshot(matching: "my feline", characters: 1_000).hasPrefix(MemoryStore.header + "\n- The user's dog is named Rex."))
+}
+
+@Test func withoutAWorkingEmbedderSearchFallsBackToSharedWords() async throws {
+    let folder = tempDirectory()
+    defer { try? FileManager.default.removeItem(at: folder) }
+    let words = store(folder)
+    for text in ["The user's cat is named Pixel.", "The user drinks oat milk.", "The user's dog is named Rex."] { try await words.remember(text, source: "q") }
+    let broken = MemoryStore(directory: folder, now: ticking(), embedder: MemoryEmbedder(revision: "none") { _ in nil })
+    for query in ["which pets are named?", "my cat", "zzz"] {
+        #expect(await broken.snapshot(matching: query, characters: 1_000) == (await words.snapshot(matching: query, characters: 1_000)))
+        #expect(await broken.search(query, limit: 5) == (await words.search(query, limit: 5)))
+    }
+    try await broken.remember("Likes tea.", source: "q")
+    #expect(!FileManager.default.fileExists(atPath: folder.appendingPathComponent(".vectors").path))
+}
+
+@Test func aSlowEmbedderIsAbandonedAfterTheBudgetAndSharedWordsAnswer() async throws {
+    let folder = tempDirectory()
+    defer { try? FileManager.default.removeItem(at: folder) }
+    try await store(folder).remember("The user's cat is named Pixel.", source: "q")
+    let slow = MemoryStore(directory: folder, now: ticking(), embedder: MemoryEmbedder(revision: "slow") { _ in Thread.sleep(forTimeInterval: 2); return nil })
+    let started = ContinuousClock.now
+    #expect(await slow.search("what is my cat called", limit: 5).map(\.text) == ["The user's cat is named Pixel."])
+    #expect(ContinuousClock.now - started < .seconds(1.5))
+}
+
+@Test func eachFactIsEmbeddedOnceAndTheCacheFollowsEditsForgetUndoAndTheModel() async throws {
+    let folder = tempDirectory()
+    defer { try? FileManager.default.removeItem(at: folder) }
+    let calls = OSAllocatedUnfairLock(initialState: 0)
+    var embedded: Int { calls.withLock { $0 } }
+    func vectorFile(_ id: String) -> URL { folder.appendingPathComponent(".vectors/\(id).vec") }
+    func header(_ id: String) -> String? {
+        (try? Data(contentsOf: vectorFile(id))).map { data in String(decoding: data.prefix { $0 != 10 }, as: UTF8.self) }
+    }
+    let memory = MemoryStore(directory: folder, now: ticking(), embedder: fakeEmbedder(calls: calls))
+
+    let cat = try await memory.remember("My cat is Pixel.", source: "q")
+    #expect(embedded == 1)
+    #expect(header(cat.id)?.hasPrefix("fake-1\t") == true)
+    #expect(await memory.search("my feline", limit: 5).map(\.id) == [cat.id])
+    #expect(await memory.search("a kitten", limit: 5).map(\.id) == [cat.id])
+    #expect(embedded == 3)
+
+    let first = header(cat.id)
+    try await memory.remember("my cat is pixel", source: "q")
+    #expect(embedded == 4)
+    #expect(header(cat.id) != first)
+
+    try await memory.forget(id: cat.id)
+    #expect(!FileManager.default.fileExists(atPath: vectorFile(cat.id).path))
+    let forgotten = try #require(await memory.journal().first)
+    try await memory.undo(forgotten.id)
+    #expect(!FileManager.default.fileExists(atPath: vectorFile(cat.id).path))
+    #expect(await memory.search("my feline", limit: 5).map(\.id) == [cat.id])
+    #expect(embedded == 6 && FileManager.default.fileExists(atPath: vectorFile(cat.id).path))
+
+    try "My cat is Pixel the great.".write(to: folder.appendingPathComponent(cat.id + ".md"), atomically: true, encoding: .utf8)
+    #expect(await memory.search("my feline", limit: 5).map(\.id) == [cat.id])
+    #expect(embedded == 8)
+
+    let upgraded = MemoryStore(directory: folder, now: ticking(), embedder: fakeEmbedder("fake-2", calls: calls))
+    #expect(await upgraded.search("my feline", limit: 5).map(\.id) == [cat.id])
+    #expect(embedded == 10 && header(cat.id)?.hasPrefix("fake-2\t") == true)
+    _ = await upgraded.search("my feline", limit: 5)
+    #expect(embedded == 11)
+
+    let leftovers = try FileManager.default.contentsOfDirectory(atPath: folder.appendingPathComponent(".vectors").path)
+    #expect(leftovers == [cat.id + ".vec"])
+}
+
+@Test func vectorsOfFactsDeletedByHandAreSweptOnTheNextSave() async throws {
+    let folder = tempDirectory()
+    defer { try? FileManager.default.removeItem(at: folder) }
+    let memory = MemoryStore(directory: folder, now: ticking(), embedder: fakeEmbedder())
+    let gone = try await memory.remember("The user's cat is named Pixel.", source: "q")
+    let kept = try await memory.remember("The user's dog is named Rex.", source: "q")
+    try FileManager.default.removeItem(at: folder.appendingPathComponent(gone.id + ".md"))
+    let added = try await memory.remember("The user sails a boat.", source: "q")
+    let vectors = Set(try FileManager.default.contentsOfDirectory(atPath: folder.appendingPathComponent(".vectors").path))
+    #expect(vectors == [kept.id + ".vec", added.id + ".vec"])
+}
+
+@Test func aVectorWithNaNOrTheWrongDimensionIsReEmbeddedAndAWriteAfterForgetLeavesNoFile() async throws {
+    let folder = tempDirectory()
+    defer { try? FileManager.default.removeItem(at: folder) }
+    let calls = OSAllocatedUnfairLock(initialState: 0)
+    var embedded: Int { calls.withLock { $0 } }
+    let memory = MemoryStore(directory: folder, now: ticking(), embedder: fakeEmbedder(calls: calls))
+    let cat = try await memory.remember("My cat is Pixel.", source: "q")
+    let file = folder.appendingPathComponent(".vectors/\(cat.id).vec")
+    let good = try Data(contentsOf: file)
+    let end = try #require(good.firstIndex(of: 10))
+    let header = good[...end]
+
+    try (header + [UInt8](repeating: 0xFF, count: 16)).write(to: file)
+    #expect(await memory.search("my feline", limit: 5).map(\.id) == [cat.id])
+    #expect(try Data(contentsOf: file) == good)
+
+    try (header + [UInt8](repeating: 0, count: 8)).write(to: file)
+    let before = embedded
+    #expect(await memory.search("my feline", limit: 5).map(\.id) == [cat.id])
+    #expect(embedded == before + 2)
+    #expect(try Data(contentsOf: file) == good)
+
+    #expect(await memory.search("my feline", limit: -3).isEmpty)
+
+    let orphans = MemoryVectors(directory: folder.appendingPathComponent(".orphans"), embedder: fakeEmbedder(), isAlive: { _ in false })
+    #expect(orphans.vector(id: "gone", text: "My cat is Pixel.") != nil)
+    #expect(!FileManager.default.fileExists(atPath: folder.appendingPathComponent(".orphans/gone.vec").path))
+}
+
+@Test func warmingEmbedsEveryFactThatHasNoVector() async throws {
+    let folder = tempDirectory()
+    defer { try? FileManager.default.removeItem(at: folder) }
+    let calls = OSAllocatedUnfairLock(initialState: 0)
+    try await store(folder).remember("The user's cat is named Pixel.", source: "q")
+    try await store(folder).remember("The user's dog is named Rex.", source: "q")
+    let memory = MemoryStore(directory: folder, now: ticking(), embedder: fakeEmbedder(calls: calls))
+    await memory.warm()
+    let vectors = try FileManager.default.contentsOfDirectory(atPath: folder.appendingPathComponent(".vectors").path)
+    #expect(vectors.count == 2)
+    let embedded = calls.withLock { $0 }
+    await memory.warm()
+    #expect(calls.withLock { $0 } == embedded + 1)
 }

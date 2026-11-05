@@ -26,6 +26,8 @@ public final class RickDatabase: Sendable {
         return try RickDatabase(writer: DatabasePool(path: directory.appendingPathComponent(RickHome.databaseName).path, configuration: configuration), keepsSettingTable: keepsSettingTable)
     }
     public static func inMemory() throws -> RickDatabase { try RickDatabase(writer: DatabaseQueue(configuration: configuration)) }
+    /// After this every store call throws instead of writing, so nothing can recreate files once the data folder is erased.
+    public func close() throws { try writer.close() }
     static func migrator(keepsSettingTable: Bool) -> DatabaseMigrator {
         var migrator = DatabaseMigrator()
         migrator.registerMigration("v1_chat") { db in
@@ -199,6 +201,21 @@ public final class RickDatabase: Sendable {
         }
         migrator.registerMigration("v16_task_conversation") { db in
             try db.execute(sql: "ALTER TABLE tasks ADD COLUMN conversation TEXT")
+        }
+        migrator.registerMigration("v17_audit_retention") { db in try AuditStore.installRetention(in: db) }
+        migrator.registerMigration("v18_message_memory") { db in
+            try db.execute(sql: """
+                CREATE TABLE message_memory (
+                    message_id TEXT NOT NULL REFERENCES message(id) ON DELETE CASCADE,
+                    fact_id TEXT NOT NULL,
+                    text TEXT NOT NULL,
+                    recalled BOOLEAN NOT NULL,
+                    PRIMARY KEY (message_id, fact_id)
+                )
+                """)
+        }
+        migrator.registerMigration("v19_message_memory_fact") { db in
+            try db.execute(sql: "CREATE INDEX message_memory_fact ON message_memory(fact_id)")
         }
         return migrator
     }
