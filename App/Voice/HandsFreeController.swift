@@ -16,6 +16,8 @@ final class HandsFreeController {
     private let chatIdle: () -> Bool
     private let canHear: () -> Bool
     private let now: () -> ContinuousClock.Instant
+    /// Ends the reply being said along with its speech. Without it, only the speech is cut.
+    var interrupt: (() -> Void)?
     private var spokeAt: ContinuousClock.Instant?
     private var armed = false
     private var forQuestion = false
@@ -26,6 +28,8 @@ final class HandsFreeController {
         self.voice = voice; self.replies = replies; self.settings = settings; self.approvalsIdle = approvalsIdle
         self.chatIdle = chatIdle; self.canHear = canHear; self.now = now
     }
+
+    private func cut() { if let interrupt { interrupt() } else { replies.cutOff() } }
 
     var canOpenMic: Bool { !replies.isSpeaking && approvalsIdle() && voice.phase != .finishing }
 
@@ -47,7 +51,7 @@ final class HandsFreeController {
     /// "Hey Rick" was heard. `saying` is whatever followed it, which starts the request.
     func woke(saying seed: String) {
         guard settings().wakeWord else { return }
-        if replies.isSpeaking { replies.cutOff() }
+        if replies.isSpeaking { cut() }
         spokeAt = nil
         open(noSpeech: settings().conversationWindow, seed: seed, allowed: { [weak self] in self?.settings().wakeWord == true })
     }
@@ -71,7 +75,7 @@ final class HandsFreeController {
         case .preparing, .listening: voice.finish()
         case .finishing: return
         case .idle, .notice:
-            if replies.isSpeaking { replies.cutOff(); spokeAt = now() }
+            if replies.isSpeaking { cut(); spokeAt = now() }
             open(noSpeech: nil)
         }
     }

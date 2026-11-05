@@ -103,13 +103,14 @@ final class AppDelegate: NSObject, NSApplicationDelegate, ObservableObject {
                 core.voiceApprovals = approvals
                 chat.onVoiceRun = { replies.sentByVoice(during: $0) }
                 chat.onReplyEvent = { replies.feed(run: $0, event: $1) }
-                chat.replyPace = { replies.pace }
+                chat.replyPace = { replies.voice }
+                let interrupt = { if chat.phase == .responding || chat.isRevealing, approvals.status == .idle { chat.interrupt() } else { replies.cutOff() } }
                 let voice = VoiceController(makeEngine: { SpeechAnalyzerEngine(audio: audio) }, send: { text in
                     let sent = chat.sendDictation(text)
-                    if sent, chat.phase == .responding { replies.sentByVoice(during: chat.runID) }
+                    if sent, chat.phase == .responding, !chat.isInterruptedByVoice { replies.sentByVoice(during: chat.runID) }
                     return sent
                 }, capture: {
-                    replies.cutOff()
+                    interrupt()
                     approvals.interruptReading()
                     return .answering(approvals: approvals, tasks: core.backgroundTasks)
                 })
@@ -128,6 +129,7 @@ final class AppDelegate: NSObject, NSApplicationDelegate, ObservableObject {
                 let ambient = AmbientListener(makeSource: { AmbientMic(audio: audio) }, settings: { core.handsFree }, problem: { core.voiceEnabled ? AmbientListener.microphoneProblem : String(localized: "Turn on Voice first.") },
                                               voiceIdle: { voice.phase == .idle }, speaking: { replies.isSpeaking || speech.isSpeaking }, speakerLevel: { speech.level },
                                               duck: { speech.duck($0) }, speakerMeasured: { speech.levelIsLoudness }, echoMode: { audio.echo }, away: { presence.reason })
+                handsFree.interrupt = interrupt
                 ambient.onWake = { handsFree.woke(saying: $0) }
                 ambient.onBargeIn = { handsFree.bargedIn() }
                 core.ambient = ambient

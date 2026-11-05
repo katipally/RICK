@@ -15,12 +15,12 @@ enum TurnDetail {
         }
     }
 
-    /// A failure with nothing else to read stays visible so the turn is never blank. Other early endings are details.
+    /// A failure with nothing else to read stays visible so the turn is never blank, and so does a reply the person cut short. Other early endings are details.
     static func showsEndNote(_ end: ReplyEnd?, shown: Int, details: Bool) -> Bool {
         switch end {
         case .failed, .unavailable: details || shown == 0
-        case .limited: true
-        case .stopped, .interrupted, .cutOff: details
+        case .limited, .stopped, .interrupted: true
+        case .cutOff: details
         case .complete, nil: false
         }
     }

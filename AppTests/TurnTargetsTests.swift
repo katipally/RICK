@@ -108,8 +108,9 @@ final class TurnTargetsTests: XCTestCase {
         XCTAssertTrue(TurnPictures.files(in: parts, store: nil).isEmpty)
     }
 
-    func testEndNotesAreDetailsExceptAFailureWithNothingToRead() {
-        XCTAssertFalse(TurnDetail.showsEndNote(.stopped, shown: 0, details: false))
+    func testEndNotesAreDetailsExceptWhatTheReaderMustKnow() {
+        XCTAssertTrue(TurnDetail.showsEndNote(.stopped, shown: 0, details: false), "a reply the person cut short always says so")
+        XCTAssertTrue(TurnDetail.showsEndNote(.interrupted, shown: 1, details: false))
         XCTAssertFalse(TurnDetail.showsEndNote(.cutOff, shown: 1, details: false))
         XCTAssertTrue(TurnDetail.showsEndNote(.cutOff, shown: 1, details: true))
         XCTAssertTrue(TurnDetail.showsEndNote(.failed("x"), shown: 0, details: false))

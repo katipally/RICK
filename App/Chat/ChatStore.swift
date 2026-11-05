@@ -118,18 +118,29 @@ final class ChatStore {
     @ObservationIgnored var onOpenRequest: ((Int) -> Void)?
     @ObservationIgnored private var openTask: Task<Void, Never>?
     @ObservationIgnored private var task: Task<Void, Never>?
+    /// The newest streamed reply not drawn yet. Every event but a reply draws it first, so order holds and the final text is never stale.
+    @ObservationIgnored private var pendingReply: (id: String, reply: Reply)?
+    /// Alive for the `replyInterval` after a reply was drawn; replies arriving meanwhile wait in `pendingReply`.
+    @ObservationIgnored private var replyTimer: Task<Void, Never>?
+    private static let replyInterval = Duration.milliseconds(33)
     private(set) var activeSegmentID: String?
     /// Messages sent during a reply. They join it at the next safe step, or start the next turn if the reply ends first.
     @ObservationIgnored private let steer = SteerQueue()
     private(set) var queued: [SteerQueue.Item] = []
-    /// Queued messages that were spoken, so a reply to them is said aloud even when they start the next run.
-    @ObservationIgnored private var voiceQueued: Set<Int> = []
     /// Runs the queue started from spoken messages. The run comes with it.
     @ObservationIgnored var onVoiceRun: ((Int) -> Void)?
     /// Sees every event of a run before the store handles it. The run comes with it.
     @ObservationIgnored var onReplyEvent: ((Int, RickEvent) -> Void)?
-    /// Words a second the reply should show at while it is spoken, or nil when nothing is being said.
-    @ObservationIgnored var replyPace: () -> Double? = { nil }
+    /// How the reply should show while it is spoken, or nil when nothing is being said.
+    @ObservationIgnored var replyPace: () -> ReplyVoice? = { nil }
+    /// What the newest reply on screen has shown of each of its text parts, by the part's index, reported by the view as it shows words. Empty while nothing is showing.
+    @ObservationIgnored private var revealed: [Int: String] = [:]
+    /// The reply this run streamed, so its parts come in word by word even when one first shows already finished, and a view made again resumes where the last left off.
+    @ObservationIgnored private(set) var liveReplyID: String?
+    /// `revealed` as it was when the person interrupted. The reply keeps no more than this, and its text parts stop showing words at once.
+    @ObservationIgnored private var frozen: [Int: String]?
+    /// Spoken words that interrupted a reply. They go out as a new message once it has ended.
+    @ObservationIgnored private var interruptingDictation: String?
     /// Fires when a message from the person is accepted, whether it starts a reply or joins one.
     @ObservationIgnored var onUserSend: (() -> Void)?
     /// Fires at the start of `interrupt`, before anything is cancelled, so speech stops at once rather than when the chat settles.
@@ -185,15 +196,14 @@ final class ChatStore {
     /// Sends a message to the running reply, which cuts its current step short and takes the message in. A lone "stop" stops the reply instead.
     /// False when nothing is running, the queue is full, or the message is longer than the queue keeps.
     @discardableResult
-    func queue(_ text: String, byVoice: Bool = false) -> Bool {
+    func queue(_ text: String) -> Bool {
         guard phase == .responding else { return false }
         if SpokenStop.matches(text) { interrupt(); return true }
         guard text.trimmingCharacters(in: .whitespacesAndNewlines).count <= SteerQueue.maxCharacters else {
             errorText = String(localized: "That message is too long to send while Rick is replying. Wait for the reply, or shorten it.")
             return false
         }
-        guard let item = steer.push(text) else { return false }
-        if byVoice { voiceQueued.insert(item.id) }
+        guard steer.push(text) != nil else { return false }
         queued = steer.pending
         onUserSend?()
         return true
@@ -220,15 +230,12 @@ final class ChatStore {
     /// What was sent during the reply and never landed. It goes out as the next message; when the reply failed or was stopped it returns to the composer so nothing is lost or restarted.
     private func settleQueue(failed: Bool) {
         let items = steer.drain()
-        let spoken = items.contains { voiceQueued.contains($0.id) }
-        voiceQueued = []
         queued = []
         guard !items.isEmpty else { return }
         let text = SteerQueue.joined(items)
         let held = draft
         if !failed {
-            start(content: [.text(text)], source: spoken ? .voice : .notch, unsent: [.text(text)])
-            if spoken, phase == .responding { onVoiceRun?(runID) }
+            start(content: [.text(text)], source: .notch, unsent: [.text(text)])
         }
         draft = phase == .responding ? held : ([.text(held.text.isEmpty ? text : text + "\n\n")] + held).normalized
     }
@@ -254,15 +261,36 @@ final class ChatStore {
 
     /// Sends dictated text as its own message and leaves a typed draft and attachments alone.
     /// When it cannot be sent the text is kept in the composer instead.
+    /// While a reply runs, speaking interrupts it and the words follow as a new message; a lone "stop" only interrupts.
     func sendDictation(_ text: String) -> Bool {
+        if phase == .responding {
+            if !SpokenStop.matches(text) { interruptingDictation = [interruptingDictation, text].compactMap { $0 }.joined(separator: " ") }
+            interrupt()
+            return true
+        }
         if phase == .idle, SpokenStop.matches(text) { return true }
+        return sendSpoken(text)
+    }
+
+    /// True while spoken words wait for an interrupted reply to end.
+    var isInterruptedByVoice: Bool { interruptingDictation != nil }
+
+    private func sendSpoken(_ text: String) -> Bool {
         let held = draft
         var withWords = held
         withWords.appendText(held.text.isEmpty ? text : " " + text)
-        let sent: Bool
-        if phase == .responding { sent = queue(text, byVoice: true) } else { start(content: [.text(text)], source: .voice, unsent: withWords); sent = phase == .responding }
+        start(content: [.text(text)], source: .voice, unsent: withWords)
+        let sent = phase == .responding
         draft = sent ? held : withWords
         return sent
+    }
+
+    /// Sends the words that interrupted the reply that just ended, and tells the voice which run they started.
+    private func sendInterruptingDictation() {
+        guard let text = interruptingDictation else { return }
+        interruptingDictation = nil
+        onUserSend?()
+        if sendSpoken(text) { onVoiceRun?(runID) }
     }
 
     var canResumeTask: Bool { phase == .idle && draft.isBlank && core.canChat }
@@ -293,6 +321,7 @@ final class ChatStore {
         core.skillReviewer.cancel()
         runID += 1
         turnID = nil
+        (revealed, frozen, liveReplyID) = ([:], nil, nil)
         beginWorking()
         errorText = nil
         contextNotice = nil
@@ -303,7 +332,7 @@ final class ChatStore {
         task = Task { [weak self] in
             guard let self else { return }
             var settledFailed = false
-            defer { self.core.approvals.cancelAll(keeping: self.core.keepsApproval); self.phase = .idle; self.task = nil; self.endWorking(); self.settleQueue(failed: settledFailed || Task.isCancelled) }
+            defer { self.core.approvals.cancelAll(keeping: self.core.keepsApproval); self.phase = .idle; self.task = nil; self.endWorking(); self.settleQueue(failed: settledFailed || Task.isCancelled); self.sendInterruptingDictation() }
             var userPersisted = retry
             do {
                 let opened = try await runner.open(retry ? activeSegmentID.map(TurnRunner.Target.retry) ?? .live : .live, content: content, source: source)
@@ -319,18 +348,22 @@ final class ChatStore {
                 if !retry || lastReportLine.isEmpty { lastReportLine = core.backgroundTasks.takeReportLine() }
                 let recorder = resumeID == nil ? await TurnRecorder.begin(goal: content.compactMap { switch $0 { case .text(let text): text; case .mention(let mention): mention.text; default: nil } }.joined(separator: "\n\n"), conversation: opened.segmentID, store: core.taskStore) : nil
                 let words = content.typedWords
-                let job = TurnJob(taskID: recorder?.taskID, source: source, prompt: words, content: content, userWords: words, stop: { [weak self] in Task { @MainActor in self?.interrupt() } }, steer: steer,
+                let job = TurnJob(taskID: recorder?.taskID, source: source, prompt: words, content: content, userWords: words, stop: { [weak self] in Task { @MainActor in self?.interrupt() } },
+                                  revealed: { [weak self] in await self?.visibleReply }, steer: steer,
                                   skill: skillName, resuming: resumeID, report: lastReportLine)
                 let firstNew = messages.count
                 turnID = job.taskID
                 let result = await runner.run(job, in: opened.segmentID, recorder: recorder) { update in
                     switch update {
-                    case .event(let event): handle(event, run: run)
-                    case .userMessage(let id, let content): messages.append(.user(id: id, content: content))
-                    case .replyStarted(let id): messages.append(DisplayMessage(id: id, role: .assistant))
-                    case .reply(let id, let reply): if let index = messages.lastIndex(where: { $0.id == id }) { messages[index].reply = reply }
+                    case .event(let event): flushReply(); handle(event, run: run)
+                    case .userMessage(let id, let content): flushReply(); messages.append(.user(id: id, content: content))
+                    case .replyStarted(let id): flushReply(); (revealed, liveReplyID) = ([:], id); messages.append(DisplayMessage(id: id, role: .assistant))
+                    case .reply(let id, let reply): show(reply, id: id)
                     }
                 }
+                flushReply()
+                // An interrupt that landed after the runner read what was shown still cuts the reply.
+                if frozen != nil { cutFinishedReply() }
                 settledFailed = result.failure != nil
                 await attachMemory(of: job.taskID, to: firstNew, in: opened.segmentID)
                 if let failure = result.failure, !result.replyStored { errorText = failure }
@@ -342,6 +375,21 @@ final class ChatStore {
                 if !userPersisted { (draft, unsentRun) = (restore, runID) }
             }
         }
+    }
+
+    /// Streamed replies draw at most once per `replyInterval`: the first at once, the newest of the rest when it ends. A finished reply always draws at once.
+    private func show(_ reply: Reply, id: String) {
+        if reply.end != nil { flushReply() }
+        else if replyTimer != nil { pendingReply = (id, reply); return }
+        else { replyTimer = Task { [weak self] in try? await Task.sleep(for: Self.replyInterval); if !Task.isCancelled { self?.flushReply() } } }
+        if let index = messages.lastIndex(where: { $0.id == id }) { messages[index].reply = reply }
+    }
+
+    private func flushReply() {
+        replyTimer?.cancel(); replyTimer = nil
+        guard let (id, reply) = pendingReply else { return }
+        pendingReply = nil
+        if let index = messages.lastIndex(where: { $0.id == id }) { messages[index].reply = reply }
     }
 
     /// Marks the replies from index `start` on with the memories the turn used, and saves them with those replies.
@@ -428,7 +476,67 @@ final class ChatStore {
         }
     }
 
-    func interrupt() { onInterrupt?(); openTask?.cancel(); task?.cancel(); core.approvals.cancelAll(keeping: core.keepsApproval); closeBrowser() }
+    /// What the person has seen of each text part of the newest reply: where an interrupt froze it, or where it is now. Nil when no part was shown.
+    private var visibleReply: [Int: String]? { frozen ?? (revealed.isEmpty ? nil : revealed) }
+
+    /// The view shows `shown` of text part `index` of reply `message`. Only the newest reply's parts are kept.
+    func reveal(_ shown: String, part index: Int, of message: String) {
+        if latestAssistant?.id == message { revealed[index] = shown }
+    }
+
+    /// What text part `index` of reply `message` has shown so far, so a view made again starts from there.
+    func shown(part index: Int, of message: String) -> String? { latestAssistant?.id == message ? revealed[index] : nil }
+
+    /// How text part `index` of reply `message` shows its words: not at all past what is shown once the person interrupted it, not before the text parts above it are all shown,
+    /// and while the voice speaks, no further than it has said. O(text of the reply) for the part the voice is in, O(parts) otherwise.
+    func pace(part index: Int, of message: String) -> StreamFlow.Pace {
+        guard let reply = latestAssistant?.reply, latestAssistant?.id == message, index < reply.parts.count, case .text(let text) = reply.parts[index] else { return .own }
+        if frozen != nil { return .frozen }
+        var start = reply.origin
+        for earlier in 0..<index {
+            guard case .text(let above) = reply.parts[earlier] else { continue }
+            if let shown = revealed[earlier], !above.utf8.dropFirst(shown.utf8.count).allSatisfy({ $0 == 32 || $0 == 10 || $0 == 9 || $0 == 13 }) { return .waiting }
+            start += above.utf8.count
+        }
+        guard let voice = replyPace() else { return .own }
+        guard let at = voice.at else { return .voice(rate: voice.rate, limit: nil) }
+        let bytes = text.utf8.count
+        let (from, to) = (at.range.lowerBound - start, at.range.upperBound - start)
+        if from >= bytes { return .voice(rate: voice.rate, limit: .infinity) }
+        if to <= 0 { return .voice(rate: voice.rate, limit: 0) }
+        func words(_ range: Range<Int>) -> Double { Double(WordPacer.wordCount(String(decoding: text.utf8.dropFirst(range.lowerBound).prefix(range.count), as: UTF8.self))) }
+        let saying = max(0, from)..<min(bytes, to)
+        return .voice(rate: voice.rate, limit: words(0..<saying.lowerBound) + at.heard * words(saying))
+    }
+
+    /// The run has ended, but its reply is still coming onto the screen: the voice is saying it, or a text part is not all shown yet.
+    var isRevealing: Bool {
+        guard phase == .idle, frozen == nil else { return false }
+        if replyPace() != nil { return true }
+        guard let parts = latestAssistant?.reply.parts else { return false }
+        return revealed.contains { index, shown in index < parts.count && parts[index] != .text(shown) }
+    }
+
+    /// Stops the voice, freezes the reply at the words already shown, and ends the run. A reply that had finished but was still being shown is cut where it was.
+    func interrupt() {
+        let revealing = isRevealing
+        if frozen == nil, !revealed.isEmpty { frozen = revealed }
+        onInterrupt?(); openTask?.cancel(); task?.cancel(); core.approvals.cancelAll(keeping: core.keepsApproval); closeBrowser()
+        if revealing { cutFinishedReply() }
+    }
+
+    private func cutFinishedReply() {
+        guard let shown = frozen, let index = messages.lastIndex(where: { $0.role == .assistant }) else { return }
+        var reply = messages[index].reply
+        guard reply.cut(toShown: shown) else { return }
+        reply.finish(.stopped)
+        messages[index].reply = reply
+        let (id, status, blocks) = (messages[index].id, MessageRecord.Status(reply.end), reply.blocks)
+        if let segment = activeSegmentID { runner.amendLastReply(in: segment, content: blocks, status: status) }
+        Task { [sessions] in
+            do { try await sessions.updateStatus(messageID: id, status: status, content: blocks) } catch { RickLog.error("Could not save the reply as cut short: \(error.localizedDescription)") }
+        }
+    }
     /// The last background task is done, and `closeBrowser` could not close the browser for it earlier.
     private func closeBrowserWhenIdle() {
         guard phase == .idle else { return }
@@ -460,6 +568,7 @@ final class ChatStore {
     /// and drafts, so a new/deleted chat cannot inherit another chat's task.
     private func resetConversation() {
         if let activeSegmentID { runner.forget(activeSegmentID) }
+        pendingReply = nil; flushReply()
         messages = []; lastPrompt = nil; activeSegmentID = nil
         lastSkillName = nil; lastReportLine = ""; lastResumeCheckpointID = nil; unsentRun = nil
         _ = steer.drain(); queued = []

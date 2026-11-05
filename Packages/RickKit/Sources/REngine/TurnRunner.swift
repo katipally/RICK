@@ -25,6 +25,8 @@ public struct TurnJob: Sendable {
     public var model: ModelArgument?
     /// Ends this task from inside, for a tool that must stop the turn.
     public var stop: @Sendable () -> Void
+    /// What the person has seen so far of each text part of the reply, by the part's index, or nil when no one is watching it. A stopped or steered reply keeps no more than this.
+    public var revealed: @Sendable () async -> [Int: String]?
     /// Messages sent to this task while it runs. The turn loop drains it between rounds.
     public var steer: SteerQueue
     /// The prompt was written earlier by someone else, as a routine's is, so it cannot count as the user's words in this turn: it names no folder as theirs and asks for no memory.
@@ -39,9 +41,9 @@ public struct TurnJob: Sendable {
     public var memory: String?
 
     public init(taskID: TaskID?, source: TurnSource, prompt: String, content: [ContentBlock]? = nil, userWords: String, intentWords: String? = nil, history: [NeutralMessage] = [], budget: TurnBudget? = nil,
-                model: ModelArgument? = nil, stop: @escaping @Sendable () -> Void = {}, steer: SteerQueue = SteerQueue(), storedPrompt: Bool = false, skill: String? = nil, resuming: TaskID? = nil, report: String? = nil) {
+                model: ModelArgument? = nil, stop: @escaping @Sendable () -> Void = {}, revealed: @escaping @Sendable () async -> [Int: String]? = { nil }, steer: SteerQueue = SteerQueue(), storedPrompt: Bool = false, skill: String? = nil, resuming: TaskID? = nil, report: String? = nil) {
         self.taskID = taskID; self.source = source; self.prompt = prompt; self.content = content ?? [.text(prompt)]; self.userWords = userWords; self.intentWords = intentWords; self.history = history
-        self.budget = budget; self.model = model; self.stop = stop; self.steer = steer; self.storedPrompt = storedPrompt; self.skill = skill; self.resuming = resuming; self.report = report
+        self.budget = budget; self.model = model; self.stop = stop; self.revealed = revealed; self.steer = steer; self.storedPrompt = storedPrompt; self.skill = skill; self.resuming = resuming; self.report = report
     }
 }
 
@@ -201,6 +203,16 @@ public final class TurnRunner: Sendable {
     /// Lets go of a conversation `open` claimed, when its turn never reached `run`.
     public func release(_ segment: String) { state.withLock { $0.conversations[segment]?.busy = false } }
 
+    /// Puts `content` in place of the newest reply a conversation holds, for a reply the person cut short after it had ended, so the next turn reads what was kept.
+    public func amendLastReply(in segment: String, content: [ContentBlock], status: MessageRecord.Status) {
+        let message = transcriptMessage(role: .assistant, content: content, status: status)
+        state.withLock { state in
+            guard state.conversations[segment]?.transcript.last?.role == .assistant else { return }
+            state.conversations[segment]?.transcript.removeLast()
+            if let message { state.conversations[segment]?.transcript.append(message) }
+        }
+    }
+
     /// Drops what is held for a conversation, so the next message reads it again from the store.
     public func forget(_ segment: String) { state.withLock { $0.conversations[segment] = nil; $0.order.removeAll { $0 == segment } } }
 
@@ -228,6 +240,8 @@ public final class TurnRunner: Sendable {
         var lastCheckpoint = ContinuousClock.now
         var prepared: PreparedTurn?
         var running: ChatEngine?
+        /// The text of the replies a steer closed in this turn, as they were kept. Nil until a steer.
+        var earlier: String?
 
         /// Saves partial progress without waiting; saves run in order so the final one always lands last.
         func checkpoint() {
@@ -238,6 +252,10 @@ public final class TurnRunner: Sendable {
         func remember(_ message: NeutralMessage?) {
             guard let segment, let message else { return }
             state.withLock { $0.conversations[segment]?.transcript.append(message) }
+        }
+        /// The journal keeps the whole turn as the person saw it, while after a steer the reply holds only its own text and a cut one less than the model said.
+        func record(_ event: RickEvent) async {
+            if case .textSnapshot = event, let earlier { await recorder?.record(.textSnapshot(text: earlier + reply.text)) } else { await recorder?.record(event) }
         }
 
         do {
@@ -270,7 +288,7 @@ public final class TurnRunner: Sendable {
                 var boundary = false, changed = true
                 switch event {
                 case .textSnapshot, .thinkingSnapshot:
-                    reply.apply(event); await recorder?.record(event)
+                    reply.apply(event); await record(event)
                 case .toolStarted, .toolFinished, .widget, .widgetUpdate, .image:
                     reply.apply(event); await recorder?.record(event); boundary = true
                 case .answered(let model, let provider):
@@ -283,13 +301,15 @@ public final class TurnRunner: Sendable {
                 case .notice, .childStarted, .childEnded, .toolDetail:
                     await recorder?.record(event); changed = false
                 case .steered(let text):
-                    reply.finish(.complete)
+                    let unseen = await job.revealed().map { reply.cut(toShown: $0) } ?? false
+                    reply.finish(unseen ? .stopped : .complete)
                     if let live { await observe(.reply(id: live, reply)) }
-                    let blocks = reply.blocks
+                    let (status, blocks) = (MessageRecord.Status(reply.end), reply.blocks)
+                    earlier = (earlier ?? "") + reply.text
                     await pendingSave?.value
                     if let segment, let sessions, let id = live {
-                        try await sessions.updateStatus(messageID: id, status: .complete, content: blocks)
-                        remember(transcriptMessage(role: .assistant, content: blocks, status: .complete))
+                        try await sessions.updateStatus(messageID: id, status: status, content: blocks)
+                        remember(transcriptMessage(role: .assistant, content: blocks, status: status))
                         let userID = try await sessions.append(role: .user, content: [.text(text)], status: .complete, to: segment)
                         remember(NeutralMessage(role: .user, content: [.text(text)]))
                         await observe(.userMessage(id: userID, content: [.text(text)]))
@@ -329,7 +349,8 @@ public final class TurnRunner: Sendable {
         }
         if !parked, let id = recorder?.taskID { _ = try? await waits?.cancelAll(of: id, reason: "The task ended.") }
         // Stop ends the stream with undelivered snapshots dropped; the engine still holds the newest.
-        if stopped, let running { for event in [RickEvent.textSnapshot(text: running.latestText), .thinkingSnapshot(text: running.latestThinking)] { reply.apply(event); await recorder?.record(event) } }
+        if stopped, let running { for event in [RickEvent.textSnapshot(text: running.latestText), .thinkingSnapshot(text: running.latestThinking)] { reply.apply(event); await record(event) } }
+        if stopped, let shown = await job.revealed(), reply.cut(toShown: shown) { await recorder?.record(.textSnapshot(text: (earlier ?? "") + reply.text)) }
         if !stopped, !parked, failure == nil, text.isEmpty { failure = Self.noAnswer }
         let end: ReplyEnd = parked ? .complete : stopped ? .stopped : failure.map(unavailable ? ReplyEnd.unavailable : ReplyEnd.failed) ?? (limited ? .limited : cutOff ? .cutOff : .complete)
         reply.finish(end)

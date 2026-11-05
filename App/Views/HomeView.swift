@@ -399,8 +399,8 @@ struct MessageRow: View {
     @ViewBuilder private var footer: some View {
         if TurnDetail.showsEndNote(message.reply.end, shown: shownParts, details: showDetails) {
             switch message.reply.end {
-            case .stopped: ReplyNote("Stopped", symbol: "stop.circle")
-            case .interrupted: ReplyNote("Interrupted before the reply finished", symbol: "exclamationmark.circle")
+            case .stopped: ReplyNote("Interrupted", symbol: "stop.circle")
+            case .interrupted: ReplyNote("Interrupted before the reply finished", symbol: "stop.circle")
             case .cutOff: ReplyNote("Reply cut off at the length limit. Ask Rick to continue or raise the reply budget in Settings.", symbol: "scissors")
             case .limited: ReplyNote("Stopped at its limit before finishing. Say continue to pick up from there.", symbol: "exclamationmark.circle")
             case .failed(let error), .unavailable(let error): ReplyNote("\(error)", symbol: "exclamationmark.triangle.fill", isError: true, onRetry: onRetry)

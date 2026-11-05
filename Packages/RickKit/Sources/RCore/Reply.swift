@@ -51,6 +51,8 @@ public struct Reply: Sendable, Equatable {
     public private(set) var end: ReplyEnd?
     /// The provider a message row records for the model that answered, such as `apple-local` or `anthropic`. Nil until known, and on rows saved before it was recorded.
     public private(set) var provider: String?
+    /// Where this reply's text starts in the turn's snapshots: past the text of the replies it continues.
+    public private(set) var origin = 0
     /// UTF-8 length of the newest snapshot, and the prefix of it that closed segments already hold.
     private var seen = 0
     private var committed = 0
@@ -61,7 +63,7 @@ public struct Reply: Sendable, Equatable {
     /// A fresh reply for what the model says next in the same turn. Its snapshots are cumulative, so this one skips what this reply holds.
     public func continued() -> Reply {
         var next = Reply()
-        next.seen = seen; next.committed = seen; next.thinkingCommitted = thinkingCommitted + thinking.count; next.provider = provider
+        next.seen = seen; next.committed = seen; next.origin = seen; next.thinkingCommitted = thinkingCommitted + thinking.count; next.provider = provider
         return next
     }
 
@@ -122,7 +124,8 @@ public struct Reply: Sendable, Equatable {
         seen = snapshot.utf8.count
         let start = snapshot.utf8.index(snapshot.utf8.startIndex, offsetBy: min(committed, seen))
         let live = String(snapshot[start...])
-        guard !live.isEmpty else { return }
+        // A snapshot that ends before the open segment began is a reply cut short after it was shown: the segment goes.
+        guard !live.isEmpty else { if case .text = parts.last { parts.removeLast() }; return }
         if case .text = parts.last { parts[parts.count - 1] = .text(live) } else { parts.append(.text(live)) }
     }
 
@@ -184,6 +187,20 @@ public struct Reply: Sendable, Equatable {
     }
 
     private static var didNotFinish: String { String(localized: "Did not finish", bundle: .module, comment: "Why a reply or a tool step ended without finishing") }
+
+    /// Keeps of each text part only `shown[index]`, what the person saw of it. A text part missing from `shown`, or of which nothing was seen, goes away; tool steps, cards and pictures stay.
+    /// Returns whether anything was cut. O(parts + text).
+    @discardableResult
+    public mutating func cut(toShown shown: [Int: String]) -> Bool {
+        let kept = parts.enumerated().compactMap { index, part -> ReplyPart? in
+            guard case .text(let text) = part else { return part }
+            guard let seen = shown[index], !seen.isEmpty, text.utf8.starts(with: seen.utf8) else { return nil }
+            return .text(seen)
+        }
+        guard kept != parts else { return false }
+        parts = kept
+        return true
+    }
 
     /// Closes the reply. A step still running can no longer finish, so it ends as failed.
     public mutating func finish(_ end: ReplyEnd) {
