@@ -29,7 +29,7 @@ final class SpeechAnalyzerEngine: TranscriberEngine, @unchecked Sendable {
                 let (analyzer, input) = lock.withLock { (self.analyzer, self.input) }
                 input?.finish()
                 await analyzer?.cancelAndFinishNow()
-                out.yield(.failed(error.localizedDescription))
+                out.yield(.failure(of: error))
             }
             out.finish()
         }

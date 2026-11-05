@@ -23,6 +23,7 @@ final class VoiceController {
     private(set) var source = Source.click
     private(set) var modelProgress: Double?
     private(set) var notice: String?
+    private(set) var noticeAction: NoticeAction?
     /// The display the session started on, so only that notch shows it.
     private(set) var displayID = CGMainDisplayID()
     private var finalized = ""
@@ -71,7 +72,7 @@ final class VoiceController {
         endpointer = endpointing
         displayID = Self.displayUnderMouse()
         capture = makeCapture()
-        (finalized, partial, modelProgress, notice) = ("", "", nil, nil)
+        (finalized, partial, modelProgress, notice, noticeAction) = ("", "", nil, nil, nil)
         prefix = seed.trimmingCharacters(in: .whitespacesAndNewlines)
         queued.removeAll()
         phase = .preparing
@@ -146,13 +147,13 @@ final class VoiceController {
         case .bands(let value):
             queued.append((max(Self.now, (queued.last?.due ?? 0) + BandAnalyzer.playoutSpacing), value))
             if queued.count > Self.queueLimit { queued.removeFirst() }
-        case .failed(let message): fail(message)
+        case .failed(let message, let action): fail(message, action: action)
         }
     }
 
-    private func fail(_ message: String) {
+    private func fail(_ message: String, action: NoticeAction? = nil) {
         stopEngine()
-        show(message)
+        show(message, action: action)
     }
 
     private func spoken(_ words: String) -> String { prefix.isEmpty ? words : words.isEmpty ? prefix : prefix + " " + words }
@@ -171,14 +172,16 @@ final class VoiceController {
         Task { await engine?.stop() }
     }
 
-    private func show(_ message: String) {
+    /// A notice with an action stays four times as long, so there is time to reach its button.
+    private func show(_ message: String, action: NoticeAction? = nil) {
         (finalized, partial, prefix, modelProgress) = ("", "", "", nil)
         queued.removeAll()
         notice = message
+        noticeAction = action
         phase = .notice
         noticeTask?.cancel()
-        noticeTask = Task { [weak self, noticeDuration] in
-            try? await Task.sleep(for: noticeDuration)
+        noticeTask = Task { [weak self, duration = action == nil ? noticeDuration : noticeDuration * 4] in
+            try? await Task.sleep(for: duration)
             guard !Task.isCancelled else { return }
             self?.reset()
         }
@@ -187,7 +190,7 @@ final class VoiceController {
     private func reset() {
         endpointTask?.cancel()
         noticeTask?.cancel()
-        (finalized, partial, prefix, modelProgress, notice) = ("", "", "", nil, nil)
+        (finalized, partial, prefix, modelProgress, notice, noticeAction) = ("", "", "", nil, nil, nil)
         queued.removeAll()
         phase = .idle
     }

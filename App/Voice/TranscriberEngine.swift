@@ -11,8 +11,26 @@ enum TranscriptEvent: Sendable, Equatable {
     case final(String)
     /// How loud each speech band is, about 47 times a second, in bursts as the mic hands over its buffers.
     case bands(Bands)
-    /// The session cannot continue. The stream ends after this.
-    case failed(String)
+    /// The session cannot continue. The stream ends after this. `action` is what the person can do about it.
+    case failed(String, NoticeAction? = nil)
+
+    /// `error` as the pill says it: a refused microphone is a short line with the way to allow it, since its full explanation does not fit.
+    static func failure(of error: Error) -> TranscriptEvent {
+        guard case VoiceError.micDenied = error else { return .failed(error.localizedDescription) }
+        return .failed(String(localized: "Mic access off"), .microphoneSettings)
+    }
+}
+
+/// A button a notice offers, which opens `url` to fix what the notice names. `help` is the full explanation behind its short line.
+struct NoticeAction: Sendable, Equatable {
+    let title: String
+    let help: String
+    let url: URL
+
+    static var microphoneSettings: NoticeAction {
+        NoticeAction(title: String(localized: "Open Settings"), help: VoiceError.micDenied.localizedDescription,
+                     url: URL(string: "x-apple.systempreferences:com.apple.preference.security?Privacy_Microphone")!)
+    }
 }
 
 /// The seam that keeps speech recognition replaceable and fakeable.

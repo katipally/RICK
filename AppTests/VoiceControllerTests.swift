@@ -203,11 +203,25 @@ final class VoiceControllerTests: XCTestCase {
     func testMicrophoneDeniedIsExplainedAndNothingIsSent() async {
         let (voice, engine) = makeVoice()
         voice.begin()
-        engine.emit(.failed(VoiceError.micDenied.localizedDescription))
+        engine.emit(.failure(of: VoiceError.micDenied))
         await eventually { voice.phase == .notice }
-        XCTAssertTrue(voice.notice?.contains("Microphone access is off") == true)
+        XCTAssertEqual(voice.notice, "Mic access off")
+        XCTAssertEqual(voice.noticeAction, .microphoneSettings)
+        XCTAssertTrue(voice.noticeAction?.help.contains("Microphone access is off") == true)
         XCTAssertTrue(sent.isEmpty)
         await eventually { engine.stops == 1 }
+    }
+
+    func testANoticeWithAnActionOutlastsOneWithoutAndClearsItWhenItEnds() async {
+        let (voice, engine) = makeVoice()
+        voice.begin()
+        engine.emit(.failure(of: VoiceError.micDenied))
+        await eventually { voice.phase == .notice }
+        try? await Task.sleep(for: .milliseconds(100))
+        XCTAssertEqual(voice.phase, .notice, "longer than the plain 40 ms")
+        await eventually { voice.phase == .idle }
+        XCTAssertNil(voice.noticeAction)
+        XCTAssertEqual(TranscriptEvent.failure(of: VoiceError.micRestricted), .failed(VoiceError.micRestricted.localizedDescription), "Settings cannot lift a restriction")
     }
 
     func testBeginWorksWhileTheChatIsBusyAndTheWordsGoToSend() async {
