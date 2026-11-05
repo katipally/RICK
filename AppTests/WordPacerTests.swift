@@ -53,6 +53,19 @@ final class WordPacerTests: XCTestCase {
         }
     }
 
+    func testSpokenPaceHoldsTheRateWithoutCatchUpOrFlush() {
+        var pacer = pacer(words(200), final: true)
+        for _ in 0..<Int(2 / tick) { pacer.advance(by: tick, pace: 3) }
+        XCTAssertEqual(200 - pacer.backlog, 6, accuracy: 1)
+        pacer.advance(by: 0.3)
+        XCTAssertGreaterThan(200 - pacer.backlog, 20, "once speech ends the flush window applies")
+    }
+
+    func testWordCountMatchesTheUnitsReleased() {
+        XCTAssertEqual(WordPacer.wordCount("one two  three"), 3)
+        XCTAssertEqual(WordPacer.wordCount("日本語 ok"), 4)
+    }
+
     func testIdleTimeDoesNotBankWords() {
         var pacer = pacer(words(1))
         pacer.advance(by: 1)

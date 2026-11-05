@@ -85,23 +85,27 @@ enum RickMotion {
         static let dip = 0.14
     }
 
-    /// Rick's mark: dots ease toward their targets by these shares of the distance per 60 Hz frame.
+    /// Rick's mark: audio levels ease toward their targets with these time constants, so a bar jumps up with a syllable and falls back slower.
     enum Mark {
-        static let attack = 0.7
-        static let release = 0.2
-        /// Seconds for one idle breath, one chase lap around the ring, and one speaking pulse.
+        static let attackSeconds = 0.05
+        static let releaseSeconds = 0.2
+        /// Seconds for the dots to morph from one state's shape into the next.
+        static let morph = 0.65
+        /// Seconds for one idle breath, one working pulse lap around the ring, and one speaking wave.
         static let breathPeriod = 4.0
-        static let chasePeriod = 1.1
-        static let speakPeriod = 0.65
-        /// How long the success or failure tint takes to fade out.
-        static let flash = 0.9
-        /// Largest growth of a dot over its resting size: audio at full scale (the most the top dot can swell before it leaves the square), breathing, and the done or error swell.
-        static let audioGrowth = 0.4
+        static let chasePeriod = 1.5
+        static let speakPeriod = 1.4
+        /// How far a listening bar reaches above and below a dot's own height, in dot radii: at rest, and at full scale, where it spans 68 of the mark's 80.
+        static let barRest = 0.35
+        static let barPeak = 4.0
+        /// Exponent on a band's level before it sets a bar's height. Below 1 it lifts quiet bands, so ordinary speech fills the upper half of the travel.
+        static let audioCurve = 0.7
         static let breathGrowth = 0.05
-        static let flashGrowth = 0.2
-        /// Chase tail length in dots, and the dimmest a dot gets while another leads.
-        static let chaseTail = 1.1
+        /// The dimmest a dot gets while another leads.
         static let dimmest = 0.35
+        /// Seconds between frames. A breath, a pulse or a check moves too slowly to show more than 30 a second; a voice shapes each bar and needs 60.
+        static let calmFrameInterval = 1.0 / 30
+        static let voiceFrameInterval = 1.0 / 60
     }
 
     /// The pill's drop out of a closed notch runs on a linear clock; `DropCurve` carries the weight. The close is the same poses backwards, quicker.

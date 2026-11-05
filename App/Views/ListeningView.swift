@@ -1,6 +1,6 @@
 import SwiftUI
 
-/// The listening indicator as Rick's mark: each dot swells with the speech bands, which it averages down to its six dots.
+/// The listening indicator as Rick's mark: six capsules that rise and fall with the speech bands, each dot taking the loudest band it spans.
 /// A leaf: it alone pulls band values from `voice`; `LatestBands` only holds the latest here.
 struct VoiceMark: View {
     let voice: VoiceController

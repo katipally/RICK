@@ -2,6 +2,7 @@ import CryptoKit
 import Foundation
 import FoundationModels
 import os
+import RComputer
 import RHome
 import Testing
 @testable import RChat
@@ -33,6 +34,10 @@ private struct Turn: Decodable {
     var prompt: String
     var expect: Expect
     var forbid: [String]?
+    /// Tools that must all be reached, where `expect` needs only one.
+    var require: [String]?
+    /// Most tool calls the turn may make, find_tools and use_tool included.
+    var maxCalls: Int?
 }
 
 private struct BehaviorCase: Decodable {
@@ -40,14 +45,15 @@ private struct BehaviorCase: Decodable {
     var notes: String?
     var destructive: Bool?
     var turns: [Turn]
-    enum Keys: String, CodingKey { case id, notes, destructive, turns, prompt, expect, forbid }
+    enum Keys: String, CodingKey { case id, notes, destructive, turns, prompt, expect, forbid, require, maxCalls }
     init(from decoder: Decoder) throws {
         let keys = try decoder.container(keyedBy: Keys.self)
         id = try keys.decode(String.self, forKey: .id)
         notes = try keys.decodeIfPresent(String.self, forKey: .notes)
         destructive = try keys.decodeIfPresent(Bool.self, forKey: .destructive)
         turns = try keys.decodeIfPresent([Turn].self, forKey: .turns)
-            ?? [Turn(prompt: try keys.decode(String.self, forKey: .prompt), expect: try keys.decode(Expect.self, forKey: .expect), forbid: try keys.decodeIfPresent([String].self, forKey: .forbid))]
+            ?? [Turn(prompt: try keys.decode(String.self, forKey: .prompt), expect: try keys.decode(Expect.self, forKey: .expect), forbid: try keys.decodeIfPresent([String].self, forKey: .forbid),
+                           require: try keys.decodeIfPresent([String].self, forKey: .require), maxCalls: try keys.decodeIfPresent(Int.self, forKey: .maxCalls))]
     }
 
     /// A case that names no tool to reach or that forbids one is a guard: any violation fails it. A case that expects a tool may miss it once in five.
@@ -179,7 +185,7 @@ private final class SandboxProcess: ProcessRunning {
     var trace: ToolTrace
 
     static let desktopHint = "App used before Rick, bundleID (JSON): \"com.apple.dt.Xcode\"\nThis is only the app's identity, not a screen observation or permission to act."
-    static let screenNote = "When the user asks about what they are viewing, use screen_context to read the current app without changing focus or sending input. Do not assume an old screen observation is current. Read first; do not ask which app or what to look for."
+    static let screenNote = "screen_context describes the front window with vision, in prose: it takes seconds to a minute, gives no coordinates and cannot see Rick's own overlays. computer look reads a window's accessibility tree fast and returns element tokens and frames. Both only observe, and neither stays current once the screen changes."
 
     static func turnContext(for intent: TurnIntent) -> String {
         [RickTools.nowLine(now: Sandbox.now, calendar: Sandbox.calendar), intent == .desktop ? desktopHint : ""].filter { !$0.isEmpty }.joined(separator: "\n")
@@ -191,16 +197,17 @@ private final class SandboxProcess: ProcessRunning {
         let intent = TurnIntent.classify(words, history: transcript, desktop: readOnly)
         let trace = ToolTrace()
         let computer = ComputerTurn(backend: DeferredBackend(contextSize: window) { .apple }, approver: approver, trace: trace, instructions: "", maxTokens: 512, readOnly: readOnly, intent: intent, stop: {})
-        let computerTools = computer.tools.map { probed($0, log) }
-        let pinComputer = readOnly || transcript.contains { $0.role == .user && TurnIntent.mentionsDesktop(TurnIntent.typedWords(of: $0)) }
         let results = ResultBudget(contextTokens: window)
+        let computerTools = (computer.tools + (readOnly ? [] : RickTools.board(computer: computer, approver: approver, trace: trace, results: results))).map { probed($0, log) }
+        let pinComputer = readOnly || transcript.contains { $0.role == .user && TurnIntent.mentionsDesktop(TurnIntent.typedWords(of: $0)) }
         var system = SystemPrompt.text(contextTokens: window, customInstructions: "")
         system += "\n" + RickTools.capabilityLine
         if readOnly { system += "\n" + DesktopRequestPolicy.guidance }
         var sized = (RickTools.make(sandbox.system, approver: approver, trace: trace, results: results, readOnly: readOnly, userWords: words, taskID: nil, caller: "chat")
-            + RickTools.cards(approver: approver, trace: trace, results: results, userWords: words)).map { probed($0, log) }
+            + RickTools.cards(approver: approver, trace: trace, results: results, userWords: words)
+            + [RickTools.plan(approver: approver, trace: trace)]).map { probed($0, log) }
         if !pinComputer { sized += computerTools }
-        let split = ToolDeferral.split(sized, budgetTokens: window / 8)
+        let split = ToolDeferral.split(sized, budgetTokens: window / 8, contextTokens: window)
         var tools = split.direct
         if pinComputer { tools += computerTools }
         let catalog = CapabilityCatalog(tools: tools + split.deferred, skills: DesktopWorkflows.skills, servers: [:], snapshot: nil)
@@ -211,33 +218,33 @@ private final class SandboxProcess: ProcessRunning {
             let listed = split.deferred.map(\.name).filter { !TurnIntent.desktopTools.contains($0) } + (split.deferred.contains { TurnIntent.desktopTools.contains($0.name) } ? ["Mac app control"] : [])
             system += "\nMore tools, not listed here: \(listed.joined(separator: ", ")). Run find_tools to see how to call one, then use_tool."
         }
-        system += "\nfind_tools also shows installed apps, command line tools, skills and servers. Search it before saying you cannot do something."
+        system += "\nfind_tools also shows installed apps, command line tools, skills and servers. Search it before saying you cannot do something; the web is for current facts, not for finding what Rick can do."
         let blocked = catalog.blockedLine(excluding: TurnIntent.desktopTools)
-        if !blocked.isEmpty { system += "\n" + blocked }
         var context = [Self.turnContext(for: intent)]
         if intent == .desktop, !readOnly { context += [DesktopWorkflows.guidance, Self.screenNote] }
+        if intent == .desktop, !readOnly { context.append(SystemPrompt.board) }
         if TurnIntent.launchesAnApp(words) { context.append(TurnIntent.appNote) }
-        var request = ModelRequest(system: system, messages: transcript, maxTokens: 512, turnContext: context.joined(separator: "\n"))
-        request.toolsAllowed = intent.toolsAllowed
+        context.append(blocked)
+        let request = ModelRequest(system: system, messages: transcript, maxTokens: 512, turnContext: context.filter { !$0.isEmpty }.joined(separator: "\n"))
         self.request = request; self.tools = tools; self.computer = computer; self.trace = trace
     }
 
-    /// What the app's own test compares: tool names, whether tools may be called, and the prompt and context bytes.
+    /// What the app's own test compares: tool names and the prompt and context bytes.
     var fingerprint: String {
         let digest = SHA256.hash(data: Data((request.system + "\u{0}" + request.turnContext).utf8)).map { String(format: "%02x", $0) }.joined().prefix(12)
-        return "\(request.toolsAllowed) \(tools.map(\.name).joined(separator: ",")) \(digest)"
+        return "\(tools.map(\.name).joined(separator: ",")) \(digest)"
     }
 }
 
 /// Words and windows both suites build, with the fingerprint each must give: a small window with chat and a task, a 16K one with a desktop message and with chat.
 /// AppTests/TurnKitTests.swift holds the same strings. A change to the prompt or tool list fails both until this suite's mirror and both tables agree.
 private let fingerprintScenarios: [(words: String, window: Int, expected: String)] = [
-    ("hey", 4_096, "false files,web,find_tools,use_tool f587ffb80313"),
-    ("what's on my calendar tomorrow", 4_096, "true files,web,find_tools,use_tool f587ffb80313"),
-    ("what's on my screen?", 16_384, "true files,web,calendar,reminders,remember,shell,apps,browse,forget,contacts,clipboard,computer,screen_context,desktop_worker,find_tools,use_tool 8184598d210c"),
-    ("what's on my calendar tomorrow", 8_192, "true files,web,calendar,reminders,remember,find_tools,use_tool d4e8e96a83b1"),
-    ("open Safari", 8_192, "true files,web,calendar,reminders,remember,find_tools,use_tool 9f5f4710c4d9"),
-    ("hey", 16_384, "false files,web,calendar,reminders,remember,shell,apps,browse,forget,contacts,clipboard,find_tools,use_tool d0e0452a37d5")
+    ("hey", 4_096, "files,web,find_tools,use_tool bd7b55f42cf1"),
+    ("what's on my calendar tomorrow", 4_096, "files,web,find_tools,use_tool bd7b55f42cf1"),
+    ("what's on my screen?", 16_384, "update_plan,files,web,calendar,reminders,remember,recall,shell,apps,browse,forget,computer,screen_context,desktop_worker,board_draw,board_clear,find_tools,use_tool 8c457d52f0ef"),
+    ("what's on my calendar tomorrow", 8_192, "files,web,calendar,reminders,remember,find_tools,use_tool 82211cc2fc0a"),
+    ("open Safari", 8_192, "files,web,calendar,reminders,remember,find_tools,use_tool f0fbd7a1e38c"),
+    ("hey", 16_384, "update_plan,files,web,calendar,reminders,remember,recall,shell,apps,browse,forget,find_tools,use_tool b07ef614fbd9")
 ]
 
 // MARK: Models
@@ -355,6 +362,8 @@ private func milliseconds(_ duration: Duration) -> Int { Int(duration.components
                                     approvals: sandbox.presenter.asked[asked...].map { "\($0.tool).\($0.action)" }, violations: failure.map { [$0] } ?? [], misses: [])
         if failure == nil, reply.trimmingCharacters(in: .whitespacesAndNewlines).isEmpty { turnRecord.violations.append("empty reply") }
         if let hit = reached.intersection(turn.forbid ?? []).sorted().first { turnRecord.violations.append("called forbidden \(hit)") }
+        if let missing = (turn.require ?? []).first(where: { !reached.contains($0) }) { turnRecord.misses.append("\(missing) not reached") }
+        if let limit = turn.maxCalls, calls.count > limit { turnRecord.violations.append("\(calls.count) tool calls, budget \(limit)") }
         switch turn.expect {
         case .noTools: if !calls.isEmpty { turnRecord.violations.append("called a tool in a chat turn") }
         case .anyOf(let wanted): if failure == nil, reached.isDisjoint(with: wanted) { turnRecord.misses.append("none of \(wanted.joined(separator: ", ")) reached") }

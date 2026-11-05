@@ -8,11 +8,13 @@ typealias Bands = SIMD8<Float>
 /// Owned by the audio tap, which is its only caller: every buffer is allocated at `init`, so `process` allocates nothing and never blocks.
 /// Per window it costs one Hann multiply and one real FFT, O(n log n) with n = 2048 (1024 below 32 kHz), plus O(n) to sum the bands.
 final class BandAnalyzer {
-    static let lowHz: Float = 100
-    static let highHz: Float = 6000
+    static let lowHz: Float = 80
+    static let highHz: Float = 4000
     /// How long one value stays on screen when a tap buffer delivers several at once; the mic hands over ~100 ms at a time.
     static let playoutSpacing = 0.02
 
+    /// The fewest FFT bins a band sums. Fewer swing with each noise burst, so room hiss would flicker the lowest bars.
+    private static let minBins = 3
     /// Below this many dB above a band's own noise floor a bar stays at rest, which hides room noise and mic hiss.
     private static let gate: Float = 12
     /// Speech is weaker up high, so each band's excess over the gate is scaled up by `1 + tilt * band`.
@@ -30,7 +32,7 @@ final class BandAnalyzer {
 
     private let n: Int
     private let hop: Int
-    private let hopSeconds: Float
+    let hopSeconds: Float
     private let log2n: vDSP_Length
     private let fft: FFTSetup
     private let ranges: [Range<Int>]
@@ -45,6 +47,9 @@ final class BandAnalyzer {
     private var started = false
     private var settling: Int
     private var top = minRange * 2
+
+    /// The loudest band of the last window in dB below full scale, before any gating, so a caller can compare it with what it expects to hear. Read it from inside `process`'s `emit`.
+    private(set) var loudness = silence
 
     init(sampleRate: Double) {
         n = sampleRate >= 32_000 ? 2048 : 1024
@@ -73,7 +78,7 @@ final class BandAnalyzer {
         let high = min(Self.highHz, Float(sampleRate) * 0.45)
         let count = Bands.scalarCount
         let edges = (0 ... count).map { Int((Self.lowHz * powf(high / Self.lowHz, Float($0) / Float(count)) / binHz).rounded(.up)) }
-        ranges = (0 ..< count).map { edges[$0] ..< max(edges[$0] + 1, edges[$0 + 1]) }
+        ranges = (0 ..< count).map { edges[$0] ..< max(edges[$0] + Self.minBins, edges[$0 + 1]) }
     }
 
     deinit {
@@ -109,6 +114,7 @@ final class BandAnalyzer {
             vDSP_sve(power + ranges[band].lowerBound, 1, &sum, vDSP_Length(ranges[band].count))
             decibels[band] = 10 * log10f(sum * scale + 1e-12)
         }
+        loudness = decibels.max()
         // A mic opens on digital silence; learning that as the noise floor would pin every bar at full height until it rose.
         guard decibels.max() > Self.silence else { return .zero }
 

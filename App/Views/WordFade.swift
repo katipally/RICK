@@ -171,6 +171,11 @@ private struct FadeSchedule: TimelineSchedule {
 }
 
 
+extension EnvironmentValues {
+    /// Words a second a spoken reply is shown at, or nil when nothing is being said.
+    @Entry var replyPace: @MainActor () -> Double? = { nil }
+}
+
 /// Equatable so the per-frame redraws never rebuild the Markdown tree, only the renderer around it.
 struct ReplyMarkdown: View, Equatable {
     let text: String
@@ -208,14 +213,16 @@ final class StreamFlow {
     @ObservationIgnored private var lastTick = 0.0
     @ObservationIgnored private var fadeEndUptime = 0.0
     @ObservationIgnored private var merged = false
+    @ObservationIgnored private var pace: @MainActor () -> Double? = { nil }
 
     init(text: String, streaming: Bool) {
         self.text = text
         pieces = streaming ? [] : [Piece(text: text, gap: 0)]
     }
 
-    func update(_ text: String, streaming: Bool) {
+    func update(_ text: String, streaming: Bool, pace: @escaping @MainActor () -> Double? = { nil }) {
         self.text = text
+        self.pace = pace
         guard animated || streaming else {
             if pieces.first?.text != text { pieces = [Piece(text: text, gap: 0)] }
             return
@@ -232,7 +239,7 @@ final class StreamFlow {
     private func run() async {
         while !Task.isCancelled {
             let now = ProcessInfo.processInfo.systemUptime
-            let released = pacer.advance(by: min(0.1, now - lastTick))
+            let released = pacer.advance(by: min(0.1, now - lastTick), pace: pace())
             lastTick = now
             publish(at: now, released: released)
             guard let wait = nextWake(after: now) else { return }
@@ -281,6 +288,7 @@ struct FadingMarkdown: View {
     @State private var box = RevealBox()
     @State private var flow: StreamFlow
     @Environment(\.accessibilityReduceMotion) private var reduceMotion
+    @Environment(\.replyPace) private var replyPace
 
     init(text: String, streaming: Bool) {
         self.text = text
@@ -304,8 +312,8 @@ struct FadingMarkdown: View {
         .onPreferenceChange(Text.LayoutKey.self) { layouts in
             if fades { MainActor.assumeIsolated { measure(layouts) } }
         }
-        .onChange(of: text, initial: true) { flow.update(text, streaming: streaming) }
-        .onChange(of: streaming) { flow.update(text, streaming: streaming) }
+        .onChange(of: text, initial: true) { flow.update(text, streaming: streaming, pace: replyPace) }
+        .onChange(of: streaming) { flow.update(text, streaming: streaming, pace: replyPace) }
     }
 
     private func measure(_ layouts: [Text.LayoutKey.AnchoredLayout]) {

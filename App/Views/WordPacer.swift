@@ -5,6 +5,7 @@ import Foundation
 /// stream is final. A word is released only after the whitespace behind it arrived, and a bold, code or link span only
 /// whole, so what is on screen never reflows when the rest of a word or span arrives. Text is cut between characters,
 /// never inside one, and each Han or kana character counts as a word because that text has no spaces.
+/// While a voice speaks the reply, `advance` takes its pace instead, with no catch-up, so the text keeps step with what is heard.
 /// `update` costs O(new text) plus an O(n) memcmp append-only check; `advance` costs O(words released), whatever the total.
 struct WordPacer {
     static let wordsPerSecond = 30.0
@@ -53,7 +54,8 @@ struct WordPacer {
     /// Time left to flush in, so a final stream empties its backlog at an even pace by the end of the window.
     private var flushLeft = WordPacer.flushWindow
 
-    private func rate(over seconds: Double) -> Double {
+    private func rate(over seconds: Double, pace: Double?) -> Double {
+        if let pace { return pace }
         let paced = Self.wordsPerSecond + Double(max(0, backlog - Self.slack)) * Self.catchUp
         return isFinal ? max(paced, Double(backlog) / max(flushLeft, seconds)) : paced
     }
@@ -68,11 +70,11 @@ struct WordPacer {
         if let kept { while released < units.count, units[released].end <= kept { releaseNext() } }
     }
 
-    /// Lets `seconds` of the clock pass. Returns whether anything was released.
+    /// Lets `seconds` of the clock pass, releasing `pace` words a second when given. Returns whether anything was released.
     @discardableResult
-    mutating func advance(by seconds: Double) -> Bool {
-        credit += rate(over: seconds) * seconds
-        if isFinal { flushLeft -= seconds }
+    mutating func advance(by seconds: Double, pace: Double? = nil) -> Bool {
+        credit += rate(over: seconds, pace: pace) * seconds
+        if isFinal, pace == nil { flushLeft -= seconds }
         let before = released
         while released < units.count, Double(units[released].words) <= credit {
             credit -= Double(units[released].words)
@@ -93,6 +95,17 @@ struct WordPacer {
         return text.withUTF8 { new in
             earlier.withUTF8 { old in old.isEmpty || new.count >= old.count && memcmp(new.baseAddress, old.baseAddress, old.count) == 0 }
         }
+    }
+
+    /// Words as the pacer counts them, so a spoken rate and a released rate share one unit.
+    static func wordCount(_ text: String) -> Int {
+        var count = 0, inWord = false
+        for c in text {
+            if c.isWhitespace { inWord = false }
+            else if isLone(c) { count += 1; inWord = false }
+            else if !inWord { count += 1; inWord = true }
+        }
+        return count
     }
 
     private static func isLone(_ c: Character) -> Bool {
