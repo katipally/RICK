@@ -1,0 +1,80 @@
+name: CI
+
+on:
+  push:
+  pull_request:
+  workflow_dispatch:
+    inputs:
+      evals:
+        description: Also run the benchmark on the self-hosted Mac
+        type: boolean
+        default: false
+      model:
+        description: "Benchmark route passed to evals/run.py --model (auto, local, pcc, or a provider)"
+        type: string
+        default: ""
+  schedule:
+    - cron: "17 3 * * *"
+
+concurrency:
+  group: ${{ github.workflow }}-${{ github.ref }}
+  cancel-in-progress: true
+
+permissions:
+  contents: read
+
+jobs:
+  package-tests:
+    if: github.event_name != 'schedule'
+    # The app targets macOS 27, so it needs the Xcode 27 hosted image (macOS 27, Apple Silicon only), which GitHub names by Xcode major version.
+    # If your account cannot use it, switch to [self-hosted, macOS] and install Xcode 27 and XcodeGen there.
+    runs-on: xcode-27
+    timeout-minutes: 45
+    steps:
+      - uses: actions/checkout@v7
+      - uses: actions/cache@v6
+        with:
+          path: |
+            ~/Library/Caches/org.swift.swiftpm
+            Packages/RickKit/.build
+          key: swiftpm-package-${{ runner.os }}-${{ hashFiles('Packages/RickKit/Package.resolved') }}
+          restore-keys: swiftpm-package-${{ runner.os }}-
+      - run: swift test --package-path Packages/RickKit
+
+  app-tests:
+    if: github.event_name != 'schedule'
+    runs-on: xcode-27
+    timeout-minutes: 60
+    steps:
+      - uses: actions/checkout@v7
+      - uses: actions/cache@v6
+        with:
+          path: |
+            ~/Library/Caches/org.swift.swiftpm
+            build/SourcePackages
+          key: swiftpm-app-${{ runner.os }}-${{ hashFiles('project.yml', 'Packages/RickKit/Package.resolved') }}
+          restore-keys: swiftpm-app-${{ runner.os }}-
+      - run: brew install xcodegen
+      - run: xcodegen generate
+      - run: |
+          xcodebuild test -project Rick.xcodeproj -scheme Rick -destination 'platform=macOS' \
+            -derivedDataPath build/DerivedData -clonedSourcePackagesDirPath build/SourcePackages \
+            CODE_SIGNING_ALLOWED=NO
+
+  evals:
+    # The benchmark drives a running Rick with a ready model, so it only runs on a Mac you set up for it: Rick.app in /Applications and Settings > Allow scripts to answer approvals on.
+    if: github.event_name == 'schedule' || (github.event_name == 'workflow_dispatch' && inputs.evals)
+    runs-on: [self-hosted, macOS]
+    timeout-minutes: 240
+    steps:
+      - uses: actions/checkout@v7
+      - name: Run the benchmark
+        env:
+          MODEL: ${{ inputs.model }}
+        run: python3 -I evals/run.py --rick /Applications/Rick.app/Contents/Helpers/rick ${MODEL:+--model "$MODEL"}
+      - uses: actions/upload-artifact@v7
+        if: always()
+        with:
+          name: eval-results
+          path: evals/results/
+          if-no-files-found: warn

@@ -80,7 +80,7 @@ final class HistoryFeed {
             failure = nil
         } catch {
             guard mine == generation else { return }
-            failure = error.localizedDescription
+            failure = ChatStore.storageFailure(error)
             hasOlder = false
         }
         isReady = true
@@ -105,7 +105,7 @@ final class HistoryFeed {
                 hasOlder = page.next != nil
             } catch {
                 guard mine == generation else { return }
-                failure = error.localizedDescription
+                failure = ChatStore.storageFailure(error)
                 hasOlder = false
             }
         }
@@ -124,7 +124,7 @@ final class HistoryFeed {
                 hasNewer = page.hasMore
             } catch {
                 guard mine == generation else { return }
-                failure = error.localizedDescription
+                failure = ChatStore.storageFailure(error)
                 hasNewer = false
             }
         }

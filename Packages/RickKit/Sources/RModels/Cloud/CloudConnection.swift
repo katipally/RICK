@@ -25,4 +25,13 @@ extension CloudProvider {
         try setConsent(false)
         try keychain.delete(rawValue)
     }
+
+    /// Deletes every provider's key. A refusal on one provider does not stop the others; the first one is thrown at the end.
+    public static func forgetAllKeys(keychain: Keychain = CloudProvider.keychain) throws {
+        var first: (any Error)?
+        for provider in allCases {
+            do { try keychain.delete(provider.rawValue) } catch { first = first ?? error }
+        }
+        if let first { throw first }
+    }
 }

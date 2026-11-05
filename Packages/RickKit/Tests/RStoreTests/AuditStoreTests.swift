@@ -83,3 +83,126 @@ private func filled(_ count: Int) async throws -> (AuditStore, RickDatabase) {
     let result = try await store.verify()
     #expect(result.isIntact && result.rows == 40)
 }
+
+private func aged(_ n: Int, daysAgo: Double) -> AuditEntry {
+    var made = entry(n)
+    made.at = Date.now.addingTimeInterval(-daysAgo * 86_400)
+    return made
+}
+
+private func retention(days: Double = 90, rows: Int = 100_000) -> AuditRetention {
+    var policy = AuditRetention()
+    policy.maxAge = days * 86_400; policy.keepRows = rows
+    return policy
+}
+
+@Test func retentionDropsOldRowsAndTheChainStillVerifiesFromTheCheckpoint() async throws {
+    let db = try RickDatabase.inMemory()
+    let store = AuditStore(database: db, retention: retention(days: 90))
+    for (n, days) in [(1, 200.0), (2, 150), (3, 100), (4, 10), (5, 1)] { try await store.append(aged(n, daysAgo: days)) }
+    #expect(try await store.enforceRetention() == 3)
+    #expect(try await store.recent().map(\.entry.summary) == ["Send 5", "Send 4"])
+    let result = try await store.verify()
+    #expect(result.isIntact && result.rows == 2)
+    #expect(try await store.enforceRetention() == 0)
+    try await store.append(aged(6, daysAgo: 0))
+    #expect(try await store.verify().isIntact)
+}
+
+@Test func retentionCapsTheRowCountAndKeepsTheNewest() async throws {
+    let db = try RickDatabase.inMemory()
+    let store = AuditStore(database: db, retention: retention(rows: 3))
+    for n in 1...8 { try await store.append(aged(n, daysAgo: 0)) }
+    #expect(try await store.enforceRetention() == 5)
+    #expect(try await store.recent().map(\.entry.summary) == ["Send 8", "Send 7", "Send 6"])
+    #expect(try await store.verify().isIntact)
+}
+
+@Test func retentionNeverRemovesTheNewestRowEvenWhenEveryRowIsOld() async throws {
+    let db = try RickDatabase.inMemory()
+    let store = AuditStore(database: db, retention: retention(days: 1))
+    for n in 1...4 { try await store.append(aged(n, daysAgo: 30)) }
+    #expect(try await store.enforceRetention() == 3)
+    try await store.append(aged(5, daysAgo: 0))
+    let result = try await store.verify()
+    #expect(result.isIntact && result.rows == 2)
+}
+
+@Test func tamperingInTheRangeAboutToBePrunedBlocksThePrune() async throws {
+    let db = try RickDatabase.inMemory()
+    let store = AuditStore(database: db, retention: retention(rows: 3))
+    for n in 1...8 { try await store.append(aged(n, daysAgo: 0)) }
+    try await db.writer.write { db in
+        try db.execute(sql: "DROP TRIGGER audit_no_update")
+        try db.execute(sql: "UPDATE audit SET decision = 'denied' WHERE seq = 2")
+    }
+    #expect(try await store.enforceRetention() == 0)
+    #expect(try await store.recent(limit: 100).count == 8)
+    #expect(try await store.verify().brokenAt == 2)
+}
+
+@Test func afterRetentionOnlyRowsUpToTheCheckpointCanBeDeleted() async throws {
+    let db = try RickDatabase.inMemory()
+    let store = AuditStore(database: db, retention: retention(rows: 2))
+    for n in 1...5 { try await store.append(aged(n, daysAgo: 0)) }
+    try await store.enforceRetention()
+    #expect(throws: DatabaseError.self) { try db.writer.write { try $0.execute(sql: "DELETE FROM audit WHERE seq = 5") } }
+    #expect(throws: DatabaseError.self) { try db.writer.write { try $0.execute(sql: "DELETE FROM audit_checkpoint") } }
+    #expect(throws: DatabaseError.self) { try db.writer.write { try $0.execute(sql: "UPDATE audit_checkpoint SET through = 1") } }
+}
+
+@Test func aForgedCheckpointIsRefused() async throws {
+    let db = try RickDatabase.inMemory()
+    let store = AuditStore(database: db, retention: retention(rows: 2))
+    for n in 1...5 { try await store.append(aged(n, daysAgo: 0)) }
+    let newest = try await store.head() ?? ""
+    func forgery(_ sql: String) throws { try db.writer.write { try $0.execute(sql: sql) } }
+    #expect(throws: DatabaseError.self) { try forgery("INSERT INTO audit_checkpoint (id, through, hash) VALUES (1, 3, 'forged')") }
+    #expect(throws: DatabaseError.self) { try forgery("INSERT INTO audit_checkpoint (id, through, hash) VALUES (1, 5, '\(newest)')") }
+    try await store.enforceRetention()
+    #expect(throws: DatabaseError.self) { try forgery("UPDATE audit_checkpoint SET through = 4, hash = 'forged'") }
+    #expect(throws: DatabaseError.self) { try forgery("UPDATE audit_checkpoint SET through = 5, hash = '\(newest)'") }
+    #expect(try await store.verify().isIntact)
+}
+
+@Test func aRowBelowTheCheckpointIsABreak() async throws {
+    let db = try RickDatabase.inMemory()
+    let store = AuditStore(database: db, retention: retention(rows: 2))
+    for n in 1...5 { try await store.append(aged(n, daysAgo: 0)) }
+    try await store.enforceRetention()
+    try await db.writer.write { db in
+        try db.execute(sql: """
+            INSERT INTO audit (seq, ts, phase, caller, tool, action, risk, summary, args_digest, decision, decided_by, outward, prev_hash, hash)
+            VALUES (1, 0, 'decided', 'chat', 'mail', 'send', 'externalEffect', 's', 'd', 'allowed', 'notch', 0, 'x', 'y')
+            """)
+    }
+    #expect(try await store.verify().brokenAt == 1)
+}
+
+@Test func anEditedRowAfterTheCheckpointIsStillFound() async throws {
+    let db = try RickDatabase.inMemory()
+    let store = AuditStore(database: db, retention: retention(rows: 3))
+    for n in 1...6 { try await store.append(aged(n, daysAgo: 0)) }
+    try await store.enforceRetention()
+    try await db.writer.write { db in
+        try db.execute(sql: "DROP TRIGGER audit_no_update")
+        try db.execute(sql: "UPDATE audit SET decision = 'denied' WHERE seq = 5")
+    }
+    #expect(try await store.verify().brokenAt == 5)
+}
+
+@Test func appendingPrunesOnItsOwnEveryTwoHundredFiftySixthRow() async throws {
+    let db = try RickDatabase.inMemory()
+    let store = AuditStore(database: db, retention: retention(rows: 10))
+    for n in 1...256 { try await store.append(aged(n, daysAgo: 0)) }
+    #expect(try await store.recent(limit: 1000).count == 10)
+    #expect(try await store.verify().isIntact)
+}
+
+@Test func aClosedDatabaseRefusesFurtherAppends() async throws {
+    let db = try RickDatabase.inMemory()
+    let store = AuditStore(database: db)
+    try await store.append(entry(1))
+    try db.close()
+    await #expect(throws: (any Error).self) { try await store.append(entry(2)) }
+}

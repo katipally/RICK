@@ -23,8 +23,17 @@ public enum RickLog {
     private static let loggers = OSAllocatedUnfairLock<[String: Logger]>(initialState: [:])
     private static let file = OSAllocatedUnfairLock<URL?>(initialState: nil)
     static let rotationLimit = 5_000_000
+    private static let recentErrorLimit = 20
+    private static let recentErrors = OSAllocatedUnfairLock(initialState: (logged: 0, lines: [String]()))
 
     public static func use(file url: URL) { file.withLock { $0 = url } }
+
+    /// How many errors and faults have been logged so far. Take it before an operation, then pass it to `errors(since:)` to read what the operation logged.
+    public static var errorCount: Int { recentErrors.withLock { $0.logged } }
+    /// The error and fault lines logged after `count` was taken, oldest first. Only the newest 20 are kept, so a flood shows its tail.
+    public static func errors(since count: Int) -> [String] {
+        recentErrors.withLock { state in Array(state.lines.suffix(max(min(state.logged - count, state.lines.count), 0))) }
+    }
     /// Detail for tracing a problem; kept out of the way of the levels below.
     public static func debug(_ message: @autoclosure () -> String, from source: StaticString = #fileID) { write(.debug, message(), source) }
     /// What happened in the normal course of things.
@@ -47,6 +56,13 @@ public enum RickLog {
         logger.log(level: level.type, "\(message, privacy: .public)")
         let line = "\(Date.now.formatted(.iso8601)) \(level.rawValue) \(message)\n"
         file.withLock { if let url = $0 { append(line, to: url, limit: rotationLimit) } }
+        if level == .error || level == .fault {
+            recentErrors.withLock { state in
+                state.logged += 1
+                state.lines.append(line.trimmingCharacters(in: .newlines))
+                if state.lines.count > recentErrorLimit { state.lines.removeFirst() }
+            }
+        }
     }
 
     static func append(_ line: String, to url: URL, limit: Int) {

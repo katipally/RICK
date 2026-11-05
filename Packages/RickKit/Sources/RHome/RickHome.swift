@@ -34,6 +34,8 @@ public struct RickHome: Sendable, Equatable {
     public var undo: URL { root.appendingPathComponent("undo", isDirectory: true) }
     /// The engine socket and its endpoint file. Owner-only.
     public var run: URL { root.appendingPathComponent("run", isDirectory: true) }
+    /// Crash and hang reports MetricKit hands to Rick. They stay on this Mac.
+    public var diagnostics: URL { logs.appendingPathComponent("diagnostics", isDirectory: true) }
     public var logFile: URL { logs.appendingPathComponent("rick.log") }
     public var database: URL { data.appendingPathComponent(Self.databaseName) }
 

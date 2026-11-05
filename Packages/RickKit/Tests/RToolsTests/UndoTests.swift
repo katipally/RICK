@@ -95,6 +95,20 @@ struct UndoTests {
         #expect(await h.undo!.entries().isEmpty, "a send is not undoable, so the journal stays empty")
     }
 
+    @Test func anAgedEntryLeavesWithItsFileCopyAndARecentOneStays() async throws {
+        let (journal, root) = journal()
+        defer { try? FileManager.default.removeItem(at: root) }
+        let url = try file(root, "a.txt", "before")
+        let entry = try await journal.record(tool: "files", summary: "Overwrite", .restoreFile(path: url.path, backup: true), backup: url)
+        await journal.setMaxAge(3600)
+        #expect(await journal.entry(entry.id) != nil)
+        #expect(FileManager.default.fileExists(atPath: root.appendingPathComponent("undo/\(entry.id).bin").path))
+        await journal.setMaxAge(0)
+        #expect(await journal.entry(entry.id) == nil)
+        #expect(!FileManager.default.fileExists(atPath: root.appendingPathComponent("undo/\(entry.id).bin").path))
+        #expect(!FileManager.default.fileExists(atPath: root.appendingPathComponent("undo/\(entry.id).json").path))
+    }
+
     @Test func calendarChangesKeepPriorValues() async throws {
         let h = Harness([.allowOnce, .allowOnce], journal: true)
         defer { h.cleanUp() }

@@ -245,7 +245,7 @@ struct HomeView: View {
             }
             if chat.phase == .responding { SteerRow(chat: chat) }
             if let error = chat.errorText {
-                errorBanner(error)
+                ErrorBanner(error: error, chat: chat)
                     .transition(.opacity.combined(with: .move(edge: .bottom)))
             }
         }
@@ -256,16 +256,34 @@ struct HomeView: View {
             reportBodySize()
         }
     }
+}
 
-    /// The single error surface: message + dismiss, and Retry when the newest reply failed, above the composer.
-    private func errorBanner(_ error: String) -> some View {
+/// The single error surface: message + dismiss, Copy details, and Retry when the newest reply failed, above the composer.
+/// The message shows two lines; a click (or the tooltip) gives the rest.
+private struct ErrorBanner: View {
+    let error: String
+    let chat: ChatStore
+    @State private var expanded = false
+    @State private var copied = false
+
+    var body: some View {
         HStack(spacing: RickSpacing.sm) {
-            Label(error, systemImage: "exclamationmark.triangle.fill")
-                .symbolRenderingMode(.hierarchical)
-                .font(.rickCaption)
-                .foregroundStyle(Color.rickError)
-                .lineLimit(2)
-                .frame(maxWidth: .infinity, alignment: .leading)
+            HStack(alignment: .firstTextBaseline, spacing: RickSpacing.xs) {
+                Image(systemName: "exclamationmark.triangle.fill").symbolRenderingMode(.hierarchical).accessibilityHidden(true)
+                Text(error).lineLimit(expanded ? nil : 2).fixedSize(horizontal: false, vertical: expanded).textSelection(.enabled)
+            }
+            .font(.rickCaption)
+            .foregroundStyle(Color.rickError)
+            .frame(maxWidth: .infinity, alignment: .leading)
+            .contentShape(Rectangle())
+            .onTapGesture { expanded.toggle() }
+            .help(error)
+            Button(copied ? LocalizedStringKey("Copied") : "Copy details") { copy() }
+                .buttonStyle(.rick(.ghost, size: .bare))
+                .font(.rickCaption.weight(.semibold))
+                .foregroundStyle(Color.rickTextSecondary)
+                .lineLimit(1)
+                .accessibilityHint("Copies the error and its technical details to the clipboard")
             if chat.canRetry && chat.newestReplyFailed {
                 Button("Retry") { chat.retryLast() }
                     .buttonStyle(.rick(.ghost, size: .bare))
@@ -285,6 +303,18 @@ struct HomeView: View {
         .padding(.horizontal, RickSpacing.md)
         .padding(.vertical, RickSpacing.sm)
         .background(RoundedRectangle(cornerRadius: RickRadius.inset, style: .continuous).fill(Color.rickError.opacity(RickOpacity.wash)))
+        .rickAnimation(.reveal, value: expanded)
+        .onChange(of: error) { expanded = false }
+    }
+
+    private func copy() {
+        chat.copyErrorDetails()
+        copied = true
+        AccessibilityNotification.Announcement(String(localized: "Copied")).post()
+        Task {
+            try? await Task.sleep(for: .seconds(2))
+            copied = false
+        }
     }
 }
 
@@ -292,14 +322,17 @@ struct HomeView: View {
 private struct GreetingView: View {
     private var greeting: String {
         let hour = Calendar.current.component(.hour, from: .now)
-        let salute = switch hour {
-        case 0..<5: "Good night"
-        case 5..<12: "Good morning"
-        case 12..<17: "Good afternoon"
-        default: "Good evening"
-        }
         let name = NSFullUserName().components(separatedBy: " ").first ?? ""
-        return name.isEmpty ? "\(salute)." : "\(salute), \(name)."
+        return switch (hour, name.isEmpty) {
+        case (0..<5, true): String(localized: "Good night.")
+        case (0..<5, false): String(localized: "Good night, \(name).")
+        case (5..<12, true): String(localized: "Good morning.")
+        case (5..<12, false): String(localized: "Good morning, \(name).")
+        case (12..<17, true): String(localized: "Good afternoon.")
+        case (12..<17, false): String(localized: "Good afternoon, \(name).")
+        case (_, true): String(localized: "Good evening.")
+        case (_, false): String(localized: "Good evening, \(name).")
+        }
     }
 
     var body: some View {
@@ -369,7 +402,8 @@ struct MessageRow: View {
             case .stopped: ReplyNote("Stopped", symbol: "stop.circle")
             case .interrupted: ReplyNote("Interrupted before the reply finished", symbol: "exclamationmark.circle")
             case .cutOff: ReplyNote("Reply cut off at the length limit. Ask Rick to continue or raise the reply budget in Settings.", symbol: "scissors")
-            case .failed(let error), .unavailable(let error): ReplyNote(error, symbol: "exclamationmark.triangle.fill", isError: true, onRetry: onRetry)
+            case .limited: ReplyNote("Stopped at its limit before finishing. Say continue to pick up from there.", symbol: "exclamationmark.circle")
+            case .failed(let error), .unavailable(let error): ReplyNote("\(error)", symbol: "exclamationmark.triangle.fill", isError: true, onRetry: onRetry)
             case .complete, nil: EmptyView()
             }
         }
@@ -429,6 +463,7 @@ struct MessageRow: View {
                 if showDetails, !message.isStreaming, shownParts > 0, let ranOn = message.reply.ranOn {
                     Text(ranOn).font(.rickFootnote).foregroundStyle(Color.rickTextSecondary)
                 }
+                if let memory = message.memory, !message.isStreaming { MemoryUsedNote(use: memory) }
                 footer
             }
             .frame(maxWidth: .infinity, alignment: .leading)
@@ -483,14 +518,14 @@ private struct TurnMenu: View {
         if !targets.isEmpty || !pictures.isEmpty { Divider() }
         ForEach(Array(pictures.enumerated()), id: \.element) { index, picture in
             let which = pictures.count > 1 ? " \(index + 1)" : ""
-            Button("Copy Image" + which) { TurnPictures.copy(picture) }
-            Button("Open Image" + which) { NSWorkspace.shared.open(picture) }
+            Button("Copy Image\(which)") { TurnPictures.copy(picture) }
+            Button("Open Image\(which)") { NSWorkspace.shared.open(picture) }
             Button("Show Image\(which) in Finder") { NSWorkspace.shared.activateFileViewerSelecting([picture]) }
             Button("Save Image\(which) As…") { TurnPictures.save(picture) }
         }
         ForEach(links, id: \.url) { link in
-            Button(links.count > 1 ? "Open \(link.name)" : "Open Link") { NSWorkspace.shared.open(link.url) }
-            Button(links.count > 1 ? "Copy Link to \(link.name)" : "Copy Link") {
+            Button(links.count > 1 ? LocalizedStringKey("Open \(link.name)") : "Open Link") { NSWorkspace.shared.open(link.url) }
+            Button(links.count > 1 ? LocalizedStringKey("Copy Link to \(link.name)") : "Copy Link") {
                 NSPasteboard.general.clearContents()
                 NSPasteboard.general.setString(link.url.absoluteString, forType: .string)
             }
@@ -499,8 +534,8 @@ private struct TurnMenu: View {
             Button("Open \(app.name)") { NSWorkspace.shared.open(app.url) }
         }
         ForEach(files, id: \.url) { file in
-            Button(files.count > 1 ? "Open \(file.name)" : "Open") { NSWorkspace.shared.open(file.url) }
-            Button(files.count > 1 ? "Show \(file.name) in Finder" : "Show in Finder") { NSWorkspace.shared.activateFileViewerSelecting([file.url]) }
+            Button(files.count > 1 ? LocalizedStringKey("Open \(file.name)") : "Open") { NSWorkspace.shared.open(file.url) }
+            Button(files.count > 1 ? LocalizedStringKey("Show \(file.name) in Finder") : "Show in Finder") { NSWorkspace.shared.activateFileViewerSelecting([file.url]) }
         }
         if let onRetry { Button("Try again", action: onRetry) }
         Divider()
@@ -596,9 +631,9 @@ private struct ReplyImage: View {
                         .scaledToFit()
                         .clipShape(RoundedRectangle(cornerRadius: RickRadius.card, style: .continuous))
                 }
-                .accessibilityLabel(source.name ?? "Picture")
+                .accessibilityLabel(source.name ?? String(localized: "Picture"))
             } else {
-                Label(source.name ?? "Picture", systemImage: missing ? "photo.badge.exclamationmark" : "photo")
+                Label(source.name ?? String(localized: "Picture"), systemImage: missing ? "photo.badge.exclamationmark" : "photo")
                     .font(.rickFootnote)
                     .foregroundStyle(Color.rickTextTertiary)
                     .lineLimit(2)
@@ -668,7 +703,7 @@ private struct ToolStepRow: View {
                         .contentTransition(.symbolEffect(.replace))
                         .symbolEffect(.variableColor.iterative, isActive: step.status == .running && !reduceMotion && !hidden)
                         .rickAnimation(.snap, value: symbol)
-                    Text(step.name).font(.rickCaption.weight(.medium)).lineLimit(1)
+                    Text(step.name).font(.rickCaption.weight(.medium)).lineLimit(1).layoutPriority(1)
                     Text(step.argument)
                         .foregroundStyle(Color.rickTextTertiary)
                         .lineLimit(1).truncationMode(.middle)
@@ -677,6 +712,7 @@ private struct ToolStepRow: View {
                         Text(Duration.seconds(duration), format: .units(allowed: [.minutes, .seconds], width: .narrow, fractionalPart: .show(length: 1)))
                             .font(.rickFootnote).monospacedDigit()
                             .foregroundStyle(Color.rickTextTertiary)
+                            .layoutPriority(1)
                     }
                     Image(systemName: "chevron.right")
                         .font(.rickFootnote.weight(.semibold))
@@ -703,17 +739,18 @@ private struct ToolStepRow: View {
         }
         .rickAnimation(.morph, value: expanded)
         .transition(reduceMotion ? .opacity : .opacity.combined(with: .offset(y: -RickSpacing.xs)))
+        .frame(maxWidth: NotchMetrics.readingWidth, alignment: .leading)
     }
 }
 
 /// Compact line under a reply that ended early or badly, identical live and restored.
 private struct ReplyNote: View {
-    let text: String
+    let text: LocalizedStringKey
     let symbol: String
     var isError = false
     var onRetry: (() -> Void)?
 
-    init(_ text: String, symbol: String, isError: Bool = false, onRetry: (() -> Void)? = nil) {
+    init(_ text: LocalizedStringKey, symbol: String, isError: Bool = false, onRetry: (() -> Void)? = nil) {
         self.text = text; self.symbol = symbol; self.isError = isError; self.onRetry = onRetry
     }
 
@@ -781,11 +818,11 @@ private struct ThinkingDisclosure: View {
     @State private var expanded = false
 
     private var title: String {
-        if isStreaming { return "Thinking…" }
+        if isStreaming { return String(localized: "Thinking…") }
         if let duration, duration >= 0.5 {
-            return "Thought for \(Int(duration.rounded()))s"
+            return String(localized: "Thought for \(Int(duration.rounded()))s")
         }
-        return "Thought process"
+        return String(localized: "Thought process")
     }
 
     var body: some View {
@@ -883,6 +920,7 @@ private struct BubbleWidth: Layout {
 private struct SteerRow: View {
     let chat: ChatStore
     @State private var draft = ""
+    @ScaledMetric(relativeTo: .footnote) private var markSide = RickSize.rowMark
 
     var body: some View {
         VStack(spacing: RickSpacing.xs) {
@@ -896,9 +934,14 @@ private struct SteerRow: View {
                 .accessibilityElement(children: .combine)
                 .accessibilityLabel("Queued, sends after the current step: \(item.text)")
             }
-            TextField("", text: $draft, prompt: Text(chat.queued.isEmpty ? "Add to this task…" : "Queued. Add another…"))
-                .textFieldStyle(.plain)
-                .onSubmit { if chat.queue(draft) { draft = "" } }
+            HStack(spacing: RickSpacing.xs) {
+                PillState.resolve(.init(status: chat.foregroundStatus, responding: true)).mark()
+                    .frame(width: markSide, height: markSide)
+                    .accessibilityHidden(true)
+                TextField("", text: $draft, prompt: chat.queued.isEmpty ? Text("") : Text("Queued. Add another…"))
+                    .textFieldStyle(.plain)
+                    .onSubmit { if chat.queue(draft) { draft = "" } }
+            }
         }
         .font(.rickFootnote).foregroundStyle(Color.rickTextSecondary)
     }

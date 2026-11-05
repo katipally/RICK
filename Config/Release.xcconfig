@@ -1,0 +1,17 @@
+// Developer ID distribution settings. Only scripts/release.sh reads this file, through xcodebuild -xcconfig; Debug and the local Release build do not.
+// Put your values in the gitignored Config/Release.local.xcconfig, never here.
+
+// Ten-character ID of the team that owns the Developer ID Application certificate. The engine trusts only clients signed by its own team, so the app and the rick command must both come from it.
+DEVELOPMENT_TEAM =
+// "Developer ID Application: Name (TEAMID)" or that certificate's 40-character fingerprint.
+RICK_DISTRIBUTION_IDENTITY =
+// Where the appcast is hosted. An xcconfig treats // as a comment, so write https:/$()/example.com/appcast.xml.
+RICK_APPCAST_URL =
+// The public key printed by Sparkle's generate_keys. Write any // in it as /$()/.
+RICK_SPARKLE_PUBLIC_KEY =
+#include? "Release.local.xcconfig"
+
+CODE_SIGN_STYLE = Manual
+CODE_SIGN_IDENTITY = $(RICK_DISTRIBUTION_IDENTITY)
+ENABLE_HARDENED_RUNTIME = YES
+OTHER_CODE_SIGN_FLAGS = --timestamp

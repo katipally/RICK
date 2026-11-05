@@ -18,6 +18,8 @@ public struct AttachmentStore: Sendable {
         if !FileManager.default.fileExists(atPath: url.path) {
             try FileManager.default.createDirectory(at: directory, withIntermediateDirectories: true)
             try data.write(to: url, options: .atomic)
+        } else {
+            try? FileManager.default.setAttributes([.modificationDate: Date()], ofItemAtPath: url.path)
         }
         return ImageSource(mediaType: source.mediaType, file: name, name: source.name)
     }
@@ -35,6 +37,38 @@ public struct AttachmentStore: Sendable {
 
     func remove(_ names: [String]) {
         for name in names where Self.isStoredName(name) { try? FileManager.default.removeItem(at: directory.appendingPathComponent(name)) }
+    }
+
+    /// Deletes stored files that no message, task or reference row names and that are older than `grace`, so a file written just before the
+    /// message that will hold it is safe. A file still in use is never removed: a reference row, or its name inside any saved message or task,
+    /// keeps it. At most `limit` files get the full text search per call, so the write that holds the database stays short; the rest wait
+    /// for a later call. O(F) over the F files in the folder plus O(limit * saved rows). Does nothing on the legacy fallback database.
+    @discardableResult
+    public func removeOrphans(from database: RickDatabase, olderThan grace: TimeInterval = 7 * 24 * 3600, limit: Int = 100, now: Date = .now) async throws -> Int {
+        guard !database.isLegacyFallback else { return 0 }
+        let cutoff = now.addingTimeInterval(-grace)
+        let listed = (try? FileManager.default.contentsOfDirectory(at: directory, includingPropertiesForKeys: [.contentModificationDateKey])) ?? []
+        let old = listed.filter { Self.isStoredName($0.lastPathComponent) && ((try? $0.resourceValues(forKeys: [.contentModificationDateKey]))?.contentModificationDate ?? .distantFuture) < cutoff }
+        guard !old.isEmpty else { return 0 }
+        return try await database.writer.write { db in
+            var removed = 0, searched = 0
+            for url in old {
+                let name = url.lastPathComponent
+                if try Bool.fetchOne(db, sql: "SELECT EXISTS (SELECT 1 FROM attachment_ref WHERE file = ?)", arguments: [name]) == true { continue }
+                guard searched < limit else { break }
+                searched += 1
+                let named = try Bool.fetchOne(db, sql: """
+                    SELECT EXISTS (SELECT 1 FROM message WHERE instr(content_json, :name) > 0)
+                        OR EXISTS (SELECT 1 FROM task_events WHERE instr(event_json, :name) > 0)
+                        OR EXISTS (SELECT 1 FROM tasks WHERE instr(report, :name) > 0 OR instr(progress, :name) > 0)
+                    """, arguments: ["name": name]) == true
+                if named { continue }
+                do { try FileManager.default.removeItem(at: url); removed += 1 }
+                catch { RickLog.error("Could not remove unused attachment \(name): \(error.localizedDescription)") }
+            }
+            if removed > 0 { RickLog.notice("Removed \(removed) unused attachment files") }
+            return removed
+        }
     }
 
     private static let movedMarker = "inline_images_moved"

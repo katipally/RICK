@@ -39,7 +39,7 @@ final class HistoryBrowser {
             failure = nil
         } catch {
             guard mine == generation else { return }
-            failure = error.localizedDescription
+            failure = ChatStore.storageFailure(error)
             hasMore = false
         }
         isSearching = !query.isEmpty
@@ -60,7 +60,7 @@ final class HistoryBrowser {
                 hasMore = next != nil
             } catch {
                 guard mine == generation else { return }
-                failure = error.localizedDescription
+                failure = ChatStore.storageFailure(error)
                 hasMore = false
             }
         }

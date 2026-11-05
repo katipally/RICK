@@ -34,10 +34,10 @@ enum LoginItem {
         switch action {
         case .status: return await describe()
         case .disable:
-            do { try await service.unregister() } catch { return "Could not turn off start at login: \(error.localizedDescription)" }
+            do { try await service.unregister() } catch { return failed("turn off", error) }
             return "Start at login is off."
         case .enable:
-            do { try register() } catch { return "Could not register the login item: \(error.localizedDescription)" }
+            do { try register() } catch { return failed("turn on", error) }
             guard service.status == .enabled else { return await describe() }
             for _ in 0..<25 {
                 if job().isHealthy { break }
@@ -45,6 +45,11 @@ enum LoginItem {
             }
             return await describe()
         }
+    }
+
+    private static func failed(_ verb: String, _ error: Error) -> String {
+        RickLog.error("Could not \(verb) the login item: \(error.localizedDescription)")
+        return "Could not \(verb) start at login. Check System Settings > General > Login Items, then try again."
     }
 
     private static func describe() async -> String {

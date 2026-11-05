@@ -1,8 +1,10 @@
 import AppKit
 import FoundationModels
 import RChat
+import RComputer
 import RHome
 import REngine
+import RMCP
 import RStore
 import RTools
 
@@ -65,6 +67,7 @@ final class AppEngine {
         engine = Engine(host: host)
         core.delegate = EngineTaskDelegate(engine: engine, store: core.taskStore)
         server = EngineServer(location: try SocketLocation.resolve(home: core.home), policy: policy, backend: engine)
+        core.onQuiesce { [weak self] in await self?.stop() }
     }
 
     /// Starts accepting clients, then reruns tasks the restart policy queued. Throws when another Rick already serves.

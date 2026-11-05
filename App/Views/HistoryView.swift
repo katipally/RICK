@@ -12,6 +12,8 @@ final class HistoryUIState {
     var detail: HistoryFeed?
     var detailPosition = ScrollPosition(edge: .bottom)
     var section = HistorySection.chats
+    /// The task a notification opened, shown expanded in Tasks.
+    var focusedTask: String?
 
     func closeDetail() { selected = nil; detail = nil }
 }
@@ -84,7 +86,7 @@ struct HistoryView: View {
                             try await sessions.rename(segmentID: segment.id, title: title)
                             let trimmed = title.trimmingCharacters(in: .whitespacesAndNewlines)
                             ui.browser?.rename(segment.id, to: trimmed.isEmpty ? nil : trimmed)
-                        } catch { operationError = error.localizedDescription }
+                        } catch { operationError = ChatStore.storageFailure(error) }
                     }
                 }
                 renaming = nil
@@ -92,7 +94,7 @@ struct HistoryView: View {
             Button("Cancel", role: .cancel) { renaming = nil }
         }
         .confirmationDialog(
-            "Delete “\(pendingDelete.map(title(for:)) ?? "conversation")”?",
+            "Delete “\(pendingDelete.map(title(for:)) ?? String(localized: "conversation"))”?",
             isPresented: Binding(
                 get: { pendingDelete != nil },
                 set: { if !$0 { pendingDelete = nil } }
@@ -106,7 +108,7 @@ struct HistoryView: View {
                             try await sessions.deleteSegment(segment.id)
                             onDelete(segment.id)
                             ui.browser?.remove(segment.id)
-                        } catch { operationError = error.localizedDescription }
+                        } catch { operationError = ChatStore.storageFailure(error) }
                     }
                 }
                 pendingDelete = nil
@@ -116,7 +118,7 @@ struct HistoryView: View {
     }
 
     private func title(for segment: SessionManager.SegmentSummary) -> String {
-        segment.title ?? (segment.preview.isEmpty ? "Conversation" : segment.preview)
+        segment.title ?? (segment.preview.isEmpty ? String(localized: "Conversation") : segment.preview)
     }
 
     // MARK: - List
@@ -249,7 +251,7 @@ struct HistoryView: View {
                 .accessibilityLabel("Back to conversations")
 
                 VStack(alignment: .leading, spacing: 1) {
-                    Text(segment.title ?? (segment.preview.isEmpty ? "Conversation" : segment.preview))
+                    Text(segment.title ?? (segment.preview.isEmpty ? String(localized: "Conversation") : segment.preview))
                         .font(.rickBody.weight(.medium))
                         .foregroundStyle(Color.rickTextPrimary)
                         .lineLimit(1)
@@ -319,7 +321,7 @@ private struct ConversationCard: View {
         Button(action: open) {
             HStack(spacing: RickSpacing.md) {
                 VStack(alignment: .leading, spacing: RickSpacing.xxs) {
-                    Text(segment.title ?? (segment.preview.isEmpty ? "Conversation" : segment.preview))
+                    Text(segment.title ?? (segment.preview.isEmpty ? String(localized: "Conversation") : segment.preview))
                         .font(.rickBody.weight(.medium))
                         .foregroundStyle(Color.rickTextPrimary)
                         .lineLimit(1)

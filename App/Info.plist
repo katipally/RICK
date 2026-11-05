@@ -18,5 +18,9 @@
 	<string>1.0</string>
 	<key>CFBundleVersion</key>
 	<string>1</string>
+	<key>SUFeedURL</key>
+	<string>$(RICK_APPCAST_URL)</string>
+	<key>SUPublicEDKey</key>
+	<string>$(RICK_SPARKLE_PUBLIC_KEY)</string>
 </dict>
 </plist>

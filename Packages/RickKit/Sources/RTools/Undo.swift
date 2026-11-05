@@ -37,12 +37,14 @@ public enum UndoError: LocalizedError, Equatable {
 }
 
 /// Prior state under `~/.rick/undo`: one `<id>.json` per change and, for overwritten files, the old bytes in `<id>.bin`.
-/// Writes at most `maxEntries` entries and `maxBytes` of file copies; the oldest go first. Ids sort by time.
+/// Writes at most `maxEntries` entries and `maxBytes` of file copies; the oldest go first, and so does anything older than `maxAge` once one is set.
+/// An entry always leaves with its file copy. Ids sort by time.
 public actor UndoJournal {
     public static let defaultMaxFileBytes = 20 * 1024 * 1024
     private let directory: URL
     private let maxEntries: Int
     private let maxBytes: Int
+    private var maxAge: TimeInterval?
     /// Ids sort by time, so two entries in one millisecond must still order the way they were recorded.
     private var lastStamp = 0
     public nonisolated let maxFileBytes: Int
@@ -69,6 +71,12 @@ public actor UndoJournal {
         }
         evict(keeping: entry.id)
         return entry
+    }
+
+    /// Drops entries older than `age` now and after every later `record`. Nil keeps entries until the count or size limit pushes them out.
+    public func setMaxAge(_ age: TimeInterval?) {
+        maxAge = age.map { max($0, 0) }
+        evict(keeping: nil)
     }
 
     /// Newest first. Entries that no longer decode are skipped.
@@ -144,18 +152,25 @@ public actor UndoJournal {
         return "u_" + String(repeating: "0", count: max(9 - time.count, 0)) + time + String(Int.random(in: 36..<1296), radix: 36)
     }
 
+    /// The moment `newID` stamped; an id that does not parse reads as now, so it is never aged out by mistake.
+    private static func date(of id: String) -> Date {
+        let stamp = id.dropFirst(2).dropLast(2)
+        return Int(stamp, radix: 36).map { Date(timeIntervalSince1970: Double($0) / 1000) } ?? .now
+    }
+
     /// Ids oldest first, from the files present. O(E log E).
     private func ids() -> [String] {
         let names = (try? FileManager.default.contentsOfDirectory(atPath: directory.path)) ?? []
         return names.filter { $0.hasSuffix(".json") && $0.hasPrefix("u_") }.map { String($0.dropLast(5)) }.sorted()
     }
 
-    private func evict(keeping newest: String) {
+    private func evict(keeping newest: String?) {
         var ids = ids()
         var sizes = Dictionary(uniqueKeysWithValues: ids.map { ($0, ((try? FileManager.default.attributesOfItem(atPath: blob($0).path))?[.size] as? Int) ?? 0) })
         var total = sizes.values.reduce(0, +)
-        while ids.count > 1, ids[0] != newest, ids.count > maxEntries || total > maxBytes {
-            let oldest = ids.removeFirst()
+        let cutoff = maxAge.map { Date.now.addingTimeInterval(-$0) }
+        while let oldest = ids.first, oldest != newest, (ids.count > 1 && (ids.count > maxEntries || total > maxBytes)) || cutoff.map({ Self.date(of: oldest) < $0 }) == true {
+            ids.removeFirst()
             total -= sizes.removeValue(forKey: oldest) ?? 0
             try? FileManager.default.removeItem(at: json(oldest)); try? FileManager.default.removeItem(at: blob(oldest))
         }

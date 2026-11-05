@@ -8,3 +8,5 @@ xcuserdata/
 
 dist/
 Config/Signing.local.xcconfig
+Config/Release.local.xcconfig
+__pycache__/
