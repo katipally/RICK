@@ -98,7 +98,7 @@ public actor HistoryMirror {
             dirty.insert(id)
             return running
         }
-        let task = Task { await self.drain(id) }
+        let task = Task(priority: .userInitiated) { await self.drain(id) }
         inflight[id] = task
         return task
     }

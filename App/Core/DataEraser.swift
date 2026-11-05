@@ -13,7 +13,7 @@ extension RickCore {
         approvals.cancelAll()
         await mcp.closeAll()
         await toolSystem.browser?.close()
-        do { try database.close() } catch { RickLog.error("Could not close the database before deleting it: \(error.localizedDescription)") }
+        do { try await database.close() } catch { RickLog.error("Could not close the database before deleting it: \(error.localizedDescription)") }
         let folder = home, legacy = RickHome.legacyDirectory
         var problems = try await Task.detached(priority: .userInitiated) { try DataWipe.erase(folder, legacy: legacy).failures }.value
         if includingKeys {

@@ -111,7 +111,7 @@ private struct WorkerModel: ChatModel {
 @MainActor
 private func cancelledWorker(steered: Bool, stopped: @escaping () -> Void) async throws -> (session: DesktopWorkerSession, outcome: Result<String, Error>, journal: AgentTaskJournal) {
     let directory = FileManager.default.temporaryDirectory.appendingPathComponent(UUID().uuidString)
-    let journal = try openJournal(in: directory)
+    let journal = try await openJournal(in: directory)
     var factories = 0
     let session = DesktopWorkerSession(trace: ToolTrace(), journal: journal, stopComputer: stopped) { _ in
         factories += 1

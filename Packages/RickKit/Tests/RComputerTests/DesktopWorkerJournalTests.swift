@@ -28,7 +28,7 @@ private struct ClaimingWorker: ChatModel {
 @Test @MainActor func recoveredWorkerCannotClaimCompletionWithoutLookingAgain() async throws {
     let root = FileManager.default.temporaryDirectory.appendingPathComponent(UUID().uuidString)
     defer { try? FileManager.default.removeItem(at: root) }
-    let journal = try openJournal(in: root)
+    let journal = try await openJournal(in: root)
     let record = try await journal.start(goal: "Original task")
     try await journal.finish(id: record.id, outcome: .cancelled, report: "Some input may have landed.")
     let session = DesktopWorkerSession(trace: ToolTrace(), journal: journal, stopComputer: {}) { _ in ClaimingWorker() }
@@ -42,7 +42,7 @@ private struct ClaimingWorker: ChatModel {
 @Test @MainActor func workerToolCallsCheckpointAndMarkInputOutwardBeforeDispatch() async throws {
     let root = FileManager.default.temporaryDirectory.appendingPathComponent(UUID().uuidString)
     defer { try? FileManager.default.removeItem(at: root) }
-    let journal = try openJournal(in: root)
+    let journal = try await openJournal(in: root)
     let record = try await journal.start(goal: "Fixture")
     let budget = WorkerToolBudget()
     budget.journal = journal; budget.checkpointID = record.id
@@ -65,7 +65,7 @@ private actor Events {
 @Test @MainActor func aSubAgentIsAChildTaskUnderItsParentAndReportsChildEventsOnTheStream() async throws {
     let root = FileManager.default.temporaryDirectory.appendingPathComponent(UUID().uuidString)
     defer { try? FileManager.default.removeItem(at: root) }
-    let journal = try openJournal(in: root)
+    let journal = try await openJournal(in: root)
     let parent = try await journal.start(goal: "Chat turn")
     let trace = ToolTrace()
     let seen = Events()
@@ -84,7 +84,7 @@ private actor Events {
 @Test func aSubAgentCannotStartAnotherSubAgentAndACrashedChildIsNeverRerun() async throws {
     let root = FileManager.default.temporaryDirectory.appendingPathComponent(UUID().uuidString)
     defer { try? FileManager.default.removeItem(at: root) }
-    let journal = try openJournal(in: root)
+    let journal = try await openJournal(in: root)
     let parent = try await journal.start(goal: "Top")
     let child = try await journal.start(goal: "Child", parent: parent.id)
     await #expect(throws: SoftFailure.self) { _ = try await journal.start(goal: "Grandchild", parent: child.id) }
@@ -97,7 +97,7 @@ private actor Events {
 @Test @MainActor func cancellingTheParentCancelsTheRunningChildAndReportsItsEnd() async throws {
     let root = FileManager.default.temporaryDirectory.appendingPathComponent(UUID().uuidString)
     defer { try? FileManager.default.removeItem(at: root) }
-    let journal = try openJournal(in: root)
+    let journal = try await openJournal(in: root)
     let parent = try await journal.start(goal: "Top")
     let trace = ToolTrace()
     let seen = Events()

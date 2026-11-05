@@ -41,17 +41,19 @@ public struct AttachmentStore: Sendable {
 
     /// Deletes stored files that no message, task or reference row names and that are older than `grace`, so a file written just before the
     /// message that will hold it is safe. A file still in use is never removed: a reference row, or its name inside any saved message or task,
-    /// keeps it. At most `limit` files get the full text search per call, so the write that holds the database stays short; the rest wait
-    /// for a later call. O(F) over the F files in the folder plus O(limit * saved rows). Does nothing on the legacy fallback database.
+    /// keeps it. At most `limit` files get the full text search per call, and it runs on a reader so it never holds up writes; the rest wait
+    /// for a later call. The files are removed in a short write that re-checks each one's age and reference row, because saving an image
+    /// touches the file before the message that names it commits. O(F) over the F files in the folder plus O(limit * saved rows).
+    /// Does nothing on the legacy fallback database.
     @discardableResult
     public func removeOrphans(from database: RickDatabase, olderThan grace: TimeInterval = 7 * 24 * 3600, limit: Int = 100, now: Date = .now) async throws -> Int {
         guard !database.isLegacyFallback else { return 0 }
         let cutoff = now.addingTimeInterval(-grace)
         let listed = (try? FileManager.default.contentsOfDirectory(at: directory, includingPropertiesForKeys: [.contentModificationDateKey])) ?? []
-        let old = listed.filter { Self.isStoredName($0.lastPathComponent) && ((try? $0.resourceValues(forKeys: [.contentModificationDateKey]))?.contentModificationDate ?? .distantFuture) < cutoff }
+        let old = listed.filter { Self.isStoredName($0.lastPathComponent) && Self.modified($0) < cutoff }
         guard !old.isEmpty else { return 0 }
-        return try await database.writer.write { db in
-            var removed = 0, searched = 0
+        let unused = try await database.reader.read { db in
+            var unused: [URL] = [], searched = 0
             for url in old {
                 let name = url.lastPathComponent
                 if try Bool.fetchOne(db, sql: "SELECT EXISTS (SELECT 1 FROM attachment_ref WHERE file = ?)", arguments: [name]) == true { continue }
@@ -62,13 +64,27 @@ public struct AttachmentStore: Sendable {
                         OR EXISTS (SELECT 1 FROM task_events WHERE instr(event_json, :name) > 0)
                         OR EXISTS (SELECT 1 FROM tasks WHERE instr(report, :name) > 0 OR instr(progress, :name) > 0)
                     """, arguments: ["name": name]) == true
-                if named { continue }
+                if !named { unused.append(url) }
+            }
+            return unused
+        }
+        guard !unused.isEmpty else { return 0 }
+        return try await database.writer.write { db in
+            var removed = 0
+            for url in unused {
+                let name = url.lastPathComponent
+                if try Bool.fetchOne(db, sql: "SELECT EXISTS (SELECT 1 FROM attachment_ref WHERE file = ?)", arguments: [name]) == true { continue }
+                guard Self.modified(url) < cutoff else { continue }
                 do { try FileManager.default.removeItem(at: url); removed += 1 }
                 catch { RickLog.error("Could not remove unused attachment \(name): \(error.localizedDescription)") }
             }
             if removed > 0 { RickLog.notice("Removed \(removed) unused attachment files") }
             return removed
         }
+    }
+
+    private static func modified(_ url: URL) -> Date {
+        (try? url.resourceValues(forKeys: [.contentModificationDateKey]))?.contentModificationDate ?? .distantFuture
     }
 
     private static let movedMarker = "inline_images_moved"
@@ -115,23 +131,25 @@ public struct AttachmentStore: Sendable {
         return moved
     }
 
-    /// Stores, verifies and swaps one message's images in a single write, so a conversation deleted meanwhile cannot
-    /// collect a file between its being found and its being referenced.
+    /// Stores and verifies one message's images before the write, which swaps them in only if the message is unchanged. A message that
+    /// changed meanwhile stays inline and is retried on a later launch. The files are fresh, so orphan removal leaves them until referenced.
     private func moveInlineImages(in id: String, database: RickDatabase) async throws -> Bool {
-        try await database.writer.write { db in
-            guard let json = try String.fetchOne(db, sql: "SELECT content_json FROM message WHERE id = ?", arguments: [id]) else { return false }
-            var blocks = decodeContent(json)
-            var files: [String] = []
-            for index in blocks.indices {
-                guard case .image(let source) = blocks[index], source.file == nil else { continue }
-                let stored = try store(source)
-                guard let file = stored.file, data(for: stored) == Data(base64Encoded: source.base64Data) else { continue }
-                blocks[index] = .image(stored)
-                files.append(file)
-            }
-            guard !files.isEmpty else { return false }
-            try db.execute(sql: "UPDATE message SET content_json = ? WHERE id = ?", arguments: [encodeContent(blocks), id])
-            for file in files { try db.execute(sql: "INSERT OR IGNORE INTO attachment_ref (message_id, file) VALUES (?, ?)", arguments: [id, file]) }
+        guard let json = try await database.reader.read({ try String.fetchOne($0, sql: "SELECT content_json FROM message WHERE id = ?", arguments: [id]) }) else { return false }
+        var blocks = decodeContent(json)
+        var files: [String] = []
+        for index in blocks.indices {
+            guard case .image(let source) = blocks[index], source.file == nil else { continue }
+            let stored = try store(source)
+            guard let file = stored.file, data(for: stored) == Data(base64Encoded: source.base64Data) else { continue }
+            blocks[index] = .image(stored)
+            files.append(file)
+        }
+        guard !files.isEmpty else { return false }
+        let moved = encodeContent(blocks), attached = files
+        return try await database.writer.write { db in
+            guard try String.fetchOne(db, sql: "SELECT content_json FROM message WHERE id = ?", arguments: [id]) == json else { return false }
+            try db.execute(sql: "UPDATE message SET content_json = ? WHERE id = ?", arguments: [moved, id])
+            for file in attached { try db.execute(sql: "INSERT OR IGNORE INTO attachment_ref (message_id, file) VALUES (?, ?)", arguments: [id, file]) }
             return true
         }
     }

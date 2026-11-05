@@ -107,7 +107,7 @@ enum SystemAccess: CaseIterable, Identifiable {
         case .reminders:
             let store = EKEventStore()
             _ = try? await store.requestFullAccessToReminders()
-        case .contacts: await LiveContacts().requestAccess()
+        case .contacts: await LiveContacts.shared.requestAccess()
         case .automation: break
         }
     }

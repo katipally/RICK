@@ -404,7 +404,7 @@ final class RickCore {
     /// Saved images that nothing refers to any more, such as those of a turn that never saved. A file still named by a message or task stays.
     private func pruneUnusedAttachments() {
         let store = AttachmentStore(directory: home.attachments)
-        Task.detached(priority: .utility) { [database] in
+        Task.detached(priority: .userInitiated) { [database] in
             do { try await store.removeOrphans(from: database) } catch { RickLog.error("Could not remove unused attachments: \(error.localizedDescription)") }
         }
     }

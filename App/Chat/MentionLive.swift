@@ -11,7 +11,7 @@ import ScreenCaptureKit
 
 /// The system-facing side of `MentionSeams`. Each call is cheap or runs off the main thread, and none of them asks for a permission by itself.
 extension MentionSeams {
-    private static let contacts = LiveContacts()
+    private static let contacts = LiveContacts.shared
     private static let askedScreen = "mentionAskedScreenRecording"
 
     static func live(database: RickDatabase, store: AttachmentStore) -> MentionSeams {

@@ -14,7 +14,7 @@ private let legacyServers = [
 /// An old-layout database (with the `setting` table) whose chats and settings live only in the -wal file while its connection is open.
 private func makeLegacy(in root: URL) async throws -> (directory: URL, database: RickDatabase, segment: String) {
     let directory = root.appendingPathComponent("legacy", isDirectory: true)
-    let database = try RickDatabase.open(directory: directory)
+    let database = try await RickDatabase.open(directory: directory)
     let session = Session(), segment = Segment(sessionId: session.id)
     try await database.writer.write { db in
         try session.insert(db); try segment.insert(db)

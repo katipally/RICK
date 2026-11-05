@@ -165,12 +165,12 @@ private func counters(_ db: Database, _ id: String?) throws -> [Int64] {
     let directory = tempDirectory()
     defer { try? FileManager.default.removeItem(at: directory) }
     var ids: [String] = []
-    let first = TaskStore(database: try .open(directory: directory))
+    let first = TaskStore(database: try await .open(directory: directory))
     for status in TaskStatus.allCases {
         let task = try await first.create(TaskRecord(goal: status.rawValue, status: status), events: [.taskStatus(status: status, reason: nil)])
         ids.append(task.id)
     }
-    let second = TaskStore(database: try .open(directory: directory))
+    let second = TaskStore(database: try await .open(directory: directory))
     let listed = try await second.recent(limit: 50)
     #expect(Set(listed.map(\.status)) == Set(TaskStatus.allCases) && listed.count == 9)
     #expect(try await second.events(of: ids[0]).events.count == 1)
@@ -189,7 +189,7 @@ private func counters(_ db: Database, _ id: String?) throws -> [Int64] {
 @Test func corruptRowsAreSkippedAndCorruptRunningRowsFail() async throws {
     let directory = tempDirectory()
     defer { try? FileManager.default.removeItem(at: directory) }
-    let database = try RickDatabase.open(directory: directory)
+    let database = try await RickDatabase.open(directory: directory)
     let store = TaskStore(database: database)
     let good = try await started(store), bad = try await started(store, goal: "Bad"), junk = try await started(store, goal: "Junk")
     try await database.writer.write { db in

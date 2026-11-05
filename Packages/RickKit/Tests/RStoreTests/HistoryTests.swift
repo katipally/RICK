@@ -249,7 +249,7 @@ private func makeLegacyDatabase(in directory: URL, conversations: Int) throws ->
     defer { try? FileManager.default.removeItem(at: directory) }
     _ = try makeLegacyDatabase(in: directory, conversations: 60)
 
-    let database = try RickDatabase.open(directory: directory)
+    let database = try await RickDatabase.open(directory: directory)
     let sessions = SessionManager(database: database)
     let items = try await allPages(sessions, limit: 7)
     #expect(items.count == 60)
@@ -267,7 +267,7 @@ private func makeLegacyDatabase(in directory: URL, conversations: Int) throws ->
     let directory = tempDirectory()
     defer { try? FileManager.default.removeItem(at: directory) }
     let images = try makeLegacyDatabase(in: directory, conversations: 60)
-    let database = try RickDatabase.open(directory: directory)
+    let database = try await RickDatabase.open(directory: directory)
     let store = AttachmentStore(directory: directory.appendingPathComponent("attachments"))
     let sessions = SessionManager(database: database, attachments: store)
 
@@ -297,7 +297,7 @@ private func makeLegacyDatabase(in directory: URL, conversations: Int) throws ->
     let directory = tempDirectory()
     defer { try? FileManager.default.removeItem(at: directory) }
     _ = try makeLegacyDatabase(in: directory, conversations: 3)
-    let database = try RickDatabase.open(directory: directory)
+    let database = try await RickDatabase.open(directory: directory)
     let big = legacyContent("big", image: image(1, size: 300_000))
     try await database.writer.write { try $0.execute(sql: "UPDATE message SET content_json = ? WHERE id = 'm0-0'", arguments: [big]) }
     #expect(try await AttachmentStore(directory: directory.appendingPathComponent("attachments")).moveInlineImages(from: database) == 1)
@@ -309,7 +309,7 @@ private func makeLegacyDatabase(in directory: URL, conversations: Int) throws ->
     let directory = tempDirectory()
     defer { try? FileManager.default.removeItem(at: directory) }
     _ = try makeLegacyDatabase(in: directory, conversations: 6)
-    let database = try RickDatabase.open(directory: directory, keepsSettingTable: true)
+    let database = try await RickDatabase.open(directory: directory, keepsSettingTable: true)
     #expect(database.isLegacyFallback)
     let attachments = directory.appendingPathComponent("attachments")
     let store = AttachmentStore(directory: attachments)
@@ -317,14 +317,14 @@ private func makeLegacyDatabase(in directory: URL, conversations: Int) throws ->
     #expect(try await store.moveInlineImages(from: database) == 0)
     #expect(try await database.reader.read { try String.fetchAll($0, sql: "SELECT content_json FROM message ORDER BY id") } == before)
     #expect(!FileManager.default.fileExists(atPath: attachments.path))
-    #expect(try !RickDatabase.open(directory: tempDirectory()).isLegacyFallback)
+    #expect(try await RickDatabase.open(directory: tempDirectory()).isLegacyFallback == false)
 }
 
 @Test func interruptedOrFailingMovesLoseNothingAndFinishOnTheNextRun() async throws {
     let directory = tempDirectory()
     defer { try? FileManager.default.removeItem(at: directory) }
     let images = try makeLegacyDatabase(in: directory, conversations: 30)
-    let database = try RickDatabase.open(directory: directory)
+    let database = try await RickDatabase.open(directory: directory)
     try await database.writer.write {
         try $0.execute(sql: #"UPDATE message SET content_json = REPLACE(content_json, (SELECT substr(content_json, instr(content_json, '"base64Data":"') + 14, 20) FROM message WHERE id = 'm3-0'), '!!not base64!!') WHERE id = 'm3-0'"#)
     }
@@ -509,7 +509,7 @@ private func sessionsWithStore(_ database: RickDatabase) -> (SessionManager, Att
     let directory = tempDirectory()
     defer { try? FileManager.default.removeItem(at: directory) }
     let images = try makeLegacyDatabase(in: directory, conversations: 6)
-    let database = try RickDatabase.open(directory: directory)
+    let database = try await RickDatabase.open(directory: directory)
     let store = AttachmentStore(directory: directory.appendingPathComponent("attachments"))
     #expect(try await store.moveInlineImages(from: database) == images.count)
     #expect(try await database.reader.read { try Int.fetchOne($0, sql: "SELECT COUNT(*) FROM maintenance WHERE name = 'inline_images_moved'") } == 1)
@@ -524,6 +524,6 @@ private func sessionsWithStore(_ database: RickDatabase) -> (SessionManager, Att
     #expect(try await RickDatabase.inMemory().reader.read { try Int.fetchOne($0, sql: "PRAGMA synchronous") } == 1)
     let directory = tempDirectory()
     defer { try? FileManager.default.removeItem(at: directory) }
-    let file = try RickDatabase.open(directory: directory)
+    let file = try await RickDatabase.open(directory: directory)
     #expect(try await file.reader.read { try Int.fetchOne($0, sql: "PRAGMA synchronous") } == 1)
 }

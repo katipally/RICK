@@ -203,6 +203,6 @@ private func retention(days: Double = 90, rows: Int = 100_000) -> AuditRetention
     let db = try RickDatabase.inMemory()
     let store = AuditStore(database: db)
     try await store.append(entry(1))
-    try db.close()
+    try await db.close()
     await #expect(throws: (any Error).self) { try await store.append(entry(2)) }
 }

@@ -6,14 +6,14 @@ import Testing
 @Test func nothingOutwardRerunsOnceThenFailsAndOutwardNeverReruns() async throws {
     let root = FileManager.default.temporaryDirectory.appendingPathComponent(UUID().uuidString)
     defer { try? FileManager.default.removeItem(at: root) }
-    let journal = try openJournal(in: root)
+    let journal = try await openJournal(in: root)
     let quiet = try await journal.start(goal: "Read one document")
     try await journal.beginTool(id: quiet.id, name: "computer.inspect", risk: .read, progress: "Starting computer.inspect.")
     let acted = try await journal.start(goal: "Create one fixture document")
     try await journal.beginTool(id: acted.id, name: "computer.press", risk: .externalEffect, progress: "Starting computer.press; may have partially completed.")
     let idle = try await journal.start(goal: "Just started")
 
-    let reopened = try openJournal(in: root)
+    let reopened = try await openJournal(in: root)
     try await reopened.recoverInterrupted()
     let rerun = try await reopened.read(quiet.id)
     #expect(rerun.status == .queued && rerun.restarts == 1 && rerun.pendingTool == nil)
@@ -42,7 +42,7 @@ import Testing
     let root = FileManager.default.temporaryDirectory.appendingPathComponent(UUID().uuidString)
     defer { try? FileManager.default.removeItem(at: root) }
     let tasks = root.appendingPathComponent("tasks")
-    let journal = try openJournal(in: root)
+    let journal = try await openJournal(in: root)
     do { _ = try await journal.read("../outside"); Issue.record("Unknown IDs must fail") }
     catch { #expect(error.localizedDescription.contains("exact task checkpoint ID")) }
     #expect(try await journal.importLegacy(from: tasks) == 0)

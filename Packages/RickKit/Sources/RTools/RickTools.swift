@@ -12,7 +12,7 @@ public struct ToolSystem: Sendable {
     public var workspace: any Workspacing = LiveWorkspace()
     public var notifier: any Notifying = LiveNotifier()
     public var events: any EventStoring = LiveEventStore()
-    public var contacts: any ContactSearching = LiveContacts()
+    public var contacts: any ContactSearching = LiveContacts.shared
     public var calendar: Calendar = .autoupdatingCurrent
     public var now: @Sendable () -> Date = { Date() }
     public var home: URL = FileManager.default.homeDirectoryForCurrentUser

@@ -92,12 +92,12 @@ private func add(_ waits: WaitStore, _ task: TaskRecord, now: Date = noon, hours
     defer { try? FileManager.default.removeItem(at: directory) }
     var id = ""
     do {
-        let database = try RickDatabase.open(directory: directory)
+        let database = try await RickDatabase.open(directory: directory)
         let tasks = TaskStore(database: database)
         let task = try await parked(tasks)
         id = try await add(WaitStore(database: database), task).id
     }
-    let reopened = try RickDatabase.open(directory: directory)
+    let reopened = try await RickDatabase.open(directory: directory)
     #expect(try await WaitStore(database: reopened).due(now: noon.addingTimeInterval(10)).map(\.id) == [id])
 }
 

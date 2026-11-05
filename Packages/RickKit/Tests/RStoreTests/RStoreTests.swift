@@ -19,12 +19,12 @@ import Testing
     let segment = Segment(sessionId: session.id)
     let message = MessageRecord(segmentId: segment.id, seq: 0, role: .user, status: .complete, contentJson: "hello")
     do {
-        let store = try RickDatabase.open(directory: path)
+        let store = try await RickDatabase.open(directory: path)
         try await store.writer.write { db in
             try session.insert(db); try segment.insert(db); try message.insert(db)
         }
     }
-    let reopened = try RickDatabase.open(directory: path)
+    let reopened = try await RickDatabase.open(directory: path)
     let fetched = try await reopened.reader.read { try MessageRecord.fetchOne($0, key: message.id) }
     #expect(fetched?.contentJson == "hello")
     #expect(fetched?.active == true)
@@ -51,7 +51,7 @@ import Testing
     let session = Session()
     let segment = Segment(sessionId: session.id)
     do {
-        let store = try RickDatabase.open(directory: path)
+        let store = try await RickDatabase.open(directory: path)
         try await store.writer.write { db in
             try session.insert(db); try segment.insert(db)
             try MessageRecord(segmentId: segment.id, seq: 0, role: .user, status: .complete, contentJson: "kept").insert(db)
@@ -61,7 +61,7 @@ import Testing
             try db.execute(sql: "DELETE FROM grdb_migrations WHERE identifier IN ('v2_apple_local_only', 'v3_drop_setting')")
         }
     }
-    let reopened = try RickDatabase.open(directory: path)
+    let reopened = try await RickDatabase.open(directory: path)
     let result = try await reopened.reader.read { db in
         (try db.tableExists("provider_account"), try MessageRecord.fetchCount(db), try db.tableExists("setting"))
     }
@@ -70,10 +70,10 @@ import Testing
     #expect(result.2 == false)
 }
 
-@Test func databaseQueuesRunAtUserInitiatedSoNoSynchronousCallerWaitsOnLowerPriorityWork() throws {
+@Test func databaseQueuesRunAtUserInitiatedSoNoSynchronousCallerWaitsOnLowerPriorityWork() async throws {
     let path = FileManager.default.temporaryDirectory.appendingPathComponent(UUID().uuidString)
     defer { try? FileManager.default.removeItem(at: path) }
-    for store in [try RickDatabase.inMemory(), try RickDatabase.open(directory: path)] {
+    for store in [try RickDatabase.inMemory(), try await RickDatabase.open(directory: path)] {
         #expect(store.writer.configuration.writeQoS.qosClass == .userInitiated)
         #expect(store.writer.configuration.readQoS.qosClass == .userInitiated)
     }

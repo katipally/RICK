@@ -13,7 +13,7 @@ public enum RickMigration {
         let source = legacy.appendingPathComponent(RickHome.databaseName)
         if !FileManager.default.fileExists(atPath: home.database.path), FileManager.default.fileExists(atPath: source.path) {
             do {
-                try copyDatabase(from: source, to: home.database)
+                try await copyDatabase(from: source, to: home.database)
                 RickLog.notice("Copied chats from \(source.path) to \(home.database.path)")
                 copySkills(from: legacy.appendingPathComponent("Skills", isDirectory: true), to: home.skills)
             } catch {
@@ -22,8 +22,8 @@ public enum RickMigration {
                 keepsSettingTable = true
             }
         }
-        importSettings(from: directory.appendingPathComponent(RickHome.databaseName), home: home)
-        return try RickDatabase.open(directory: directory, keepsSettingTable: keepsSettingTable)
+        await importSettings(from: directory.appendingPathComponent(RickHome.databaseName), home: home)
+        return try await RickDatabase.open(directory: directory, keepsSettingTable: keepsSettingTable)
     }
 
     private static func copySkills(from source: URL, to destination: URL) {
@@ -36,12 +36,14 @@ public enum RickMigration {
 
     /// SQLite online backup includes WAL contents; the copy becomes visible only once complete.
     /// The source is opened read-write because a read-only WAL connection cannot create a missing `-shm`; it is only read.
-    private static func copyDatabase(from source: URL, to destination: URL) throws {
+    private static func copyDatabase(from source: URL, to destination: URL) async throws {
         let partial = destination.appendingPathExtension("partial")
         let fm = FileManager.default
         for suffix in ["", "-wal", "-shm"] { try? fm.removeItem(atPath: partial.path + suffix) }
         do {
-            try DatabaseQueue(path: source.path, configuration: RickDatabase.configuration).backup(to: DatabaseQueue(path: partial.path, configuration: RickDatabase.configuration))
+            try await RickDatabase.offCooperativePool {
+                try DatabaseQueue(path: source.path, configuration: RickDatabase.configuration).backup(to: DatabaseQueue(path: partial.path, configuration: RickDatabase.configuration))
+            }
             try fm.moveItem(at: partial, to: destination)
         } catch {
             for suffix in ["", "-wal", "-shm"] { try? fm.removeItem(atPath: partial.path + suffix) }
@@ -49,20 +51,22 @@ public enum RickMigration {
         }
     }
 
-    private static func settingRows(in file: URL) throws -> [(key: String, valueJson: String)] {
+    private static func settingRows(in file: URL) async throws -> [(key: String, valueJson: String)] {
         guard FileManager.default.fileExists(atPath: file.path) else { return [] }
-        return try DatabaseQueue(path: file.path, configuration: RickDatabase.configuration).read { db in
-            guard try db.tableExists("setting") else { return [] }
-            return try Row.fetchAll(db, sql: "SELECT key, value_json FROM setting").map { ($0["key"], $0["value_json"]) }
+        return try await RickDatabase.offCooperativePool {
+            try DatabaseQueue(path: file.path, configuration: RickDatabase.configuration).read { db in
+                guard try db.tableExists("setting") else { return [] }
+                return try Row.fetchAll(db, sql: "SELECT key, value_json FROM setting").map { ($0["key"], $0["value_json"]) }
+            }
         }
     }
 
-    private static func importSettings(from file: URL, home: RickHome) {
+    private static func importSettings(from file: URL, home: RickHome) async {
         let needsSettings = !FileManager.default.fileExists(atPath: home.settings.path)
         let needsMCP = !FileManager.default.fileExists(atPath: home.mcp.path)
         guard needsSettings || needsMCP else { return }
         do {
-            let rows = try settingRows(in: file)
+            let rows = try await settingRows(in: file)
             if needsSettings, rows.contains(where: { $0.key != "mcp_servers" }) {
                 do {
                     let values = rows.filter { $0.key != "mcp_servers" }.compactMap { row in

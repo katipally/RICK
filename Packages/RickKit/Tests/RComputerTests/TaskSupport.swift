@@ -2,8 +2,8 @@ import Foundation
 import RStore
 @testable import RChat
 
-func openJournal(in directory: URL) throws -> AgentTaskJournal {
-    AgentTaskJournal(store: TaskStore(database: try RickDatabase.open(directory: directory)))
+func openJournal(in directory: URL) async throws -> AgentTaskJournal {
+    AgentTaskJournal(store: TaskStore(database: try await RickDatabase.open(directory: directory)))
 }
 
 /// A task file in the layout the JSON journal wrote.

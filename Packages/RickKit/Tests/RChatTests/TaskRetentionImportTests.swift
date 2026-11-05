@@ -8,7 +8,7 @@ import Testing
     let tasks = directory.appendingPathComponent("tasks")
     var policy = TaskRetention()
     policy.keepFinished = 0
-    let store = TaskStore(database: try RickDatabase.open(directory: directory), retention: policy)
+    let store = TaskStore(database: try await RickDatabase.open(directory: directory), retention: policy)
     let journal = AgentTaskJournal(store: store)
     let id = UUID().uuidString
     try writeLegacyTask(id: id, status: "failed", in: tasks)
@@ -19,6 +19,6 @@ import Testing
     #expect(try await store.task(id) == nil)
     #expect(FileManager.default.fileExists(atPath: tasks.appendingPathComponent(id + ".json").path))
 
-    let reopened = AgentTaskJournal(store: TaskStore(database: try RickDatabase.open(directory: directory)))
+    let reopened = AgentTaskJournal(store: TaskStore(database: try await RickDatabase.open(directory: directory)))
     #expect(try await reopened.importLegacy(from: tasks) == 0)
 }

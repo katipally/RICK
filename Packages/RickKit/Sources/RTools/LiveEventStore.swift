@@ -1,4 +1,4 @@
-import Contacts
+@preconcurrency import Contacts
 import EventKit
 import Foundation
 import RChat
@@ -157,6 +157,8 @@ public actor LiveEventStore: EventStoring {
 }
 
 public actor LiveContacts: ContactSearching {
+    /// One store for the app, so each caller does not register its own with the account daemons.
+    public static let shared = LiveContacts()
     /// Created on first use: a store registers with the account daemons, which a Mac that never touches Contacts should not pay for.
     private lazy var store = CNContactStore()
     public init() {}
@@ -166,17 +168,25 @@ public actor LiveContacts: ContactSearching {
     public func search(_ query: String, limit: Int) async throws -> [ContactItem] {
         if CNContactStore.authorizationStatus(for: .contacts) == .notDetermined { _ = try await store.requestAccess(for: .contacts) }
         guard CNContactStore.authorizationStatus(for: .contacts) == .authorized else { throw accessError("Contacts", pane: "Contacts") }
-        let predicate: NSPredicate
+        nonisolated(unsafe) let predicate: NSPredicate
         if query.contains("@") { predicate = CNContact.predicateForContacts(matchingEmailAddress: query) }
         else if query.filter(\.isNumber).count >= 5, query.allSatisfy({ $0.isNumber || " +-().".contains($0) }) { predicate = CNContact.predicateForContacts(matching: CNPhoneNumber(stringValue: query)) }
         else { predicate = CNContact.predicateForContacts(matchingName: query) }
         let keys: [CNKeyDescriptor] = [CNContactGivenNameKey, CNContactFamilyNameKey, CNContactNicknameKey, CNContactOrganizationNameKey,
                                        CNContactPhoneNumbersKey, CNContactEmailAddressesKey].map { $0 as CNKeyDescriptor }
-        return try store.unifiedContacts(matching: predicate, keysToFetch: keys).prefix(limit).map { contact in
-            let name = [contact.givenName, contact.familyName].filter { !$0.isEmpty }.joined(separator: " ")
-            return ContactItem(name: name.isEmpty ? (contact.nickname.isEmpty ? contact.organizationName : contact.nickname) : name,
-                               organization: name.isEmpty ? "" : contact.organizationName,
-                               phones: contact.phoneNumbers.map(\.value.stringValue), emails: contact.emailAddresses.map { $0.value as String })
+        // The fetch blocks on the contacts daemon, so it runs on a dispatch thread; CNContactStore is documented thread-safe for fetches.
+        nonisolated(unsafe) let store = store
+        return try await withCheckedThrowingContinuation { continuation in
+            DispatchQueue.global(qos: .userInitiated).async {
+                continuation.resume(with: Result {
+                    try store.unifiedContacts(matching: predicate, keysToFetch: keys).prefix(limit).map { contact in
+                        let name = [contact.givenName, contact.familyName].filter { !$0.isEmpty }.joined(separator: " ")
+                        return ContactItem(name: name.isEmpty ? (contact.nickname.isEmpty ? contact.organizationName : contact.nickname) : name,
+                                           organization: name.isEmpty ? "" : contact.organizationName,
+                                           phones: contact.phoneNumbers.map(\.value.stringValue), emails: contact.emailAddresses.map { $0.value as String })
+                    }
+                })
+            }
         }
     }
 }

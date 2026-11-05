@@ -63,7 +63,7 @@ private struct ReportOnlyWorker: ChatModel {
 @Test @MainActor func unsupportedCompletionIsResumableAndNeverCallsReviewerWithoutHostEvidence() async throws {
     let directory = FileManager.default.temporaryDirectory.appendingPathComponent(UUID().uuidString)
     defer { try? FileManager.default.removeItem(at: directory) }
-    let journal = try openJournal(in: directory)
+    let journal = try await openJournal(in: directory)
     var reviews = 0
     let worker = DesktopWorkerSession(trace: ToolTrace(), journal: journal, stopComputer: {}, completionCheck: { _, _, _ in
         reviews += 1
@@ -81,7 +81,7 @@ private struct ReportOnlyWorker: ChatModel {
 @Test @MainActor func fullGoalReviewMustApproveFreshEndStateEvidence() async throws {
     let directory = FileManager.default.temporaryDirectory.appendingPathComponent(UUID().uuidString)
     defer { try? FileManager.default.removeItem(at: directory) }
-    let journal = try openJournal(in: directory)
+    let journal = try await openJournal(in: directory)
     for accepted in [false, true] {
         var reviewed = false
         let worker = DesktopWorkerSession(trace: ToolTrace(), journal: journal, stopComputer: {}, completionCheck: { goal, _, receipts in
@@ -105,7 +105,7 @@ private struct ReportOnlyWorker: ChatModel {
 @Test func journalDoesNotAcceptUnverifiedCompletedStatusAndImportsLegacyClaimsForReview() async throws {
     let directory = FileManager.default.temporaryDirectory.appendingPathComponent(UUID().uuidString)
     defer { try? FileManager.default.removeItem(at: directory) }
-    let journal = try openJournal(in: directory)
+    let journal = try await openJournal(in: directory)
     let initial = try await journal.start(goal: "Fixture")
     try await journal.finish(id: initial.id, outcome: .completed, report: "Trust me")
     #expect(try await journal.read(initial.id).status == .needsInput)

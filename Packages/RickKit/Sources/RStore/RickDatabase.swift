@@ -21,13 +21,22 @@ public final class RickDatabase: Sendable {
         try Self.migrator(keepsSettingTable: keepsSettingTable).migrate(writer)
     }
     /// `keepsSettingTable` leaves the legacy `setting` table in place for a database Rick does not own.
-    public static func open(directory: URL, keepsSettingTable: Bool = false) throws -> RickDatabase {
-        try FileManager.default.createDirectory(at: directory, withIntermediateDirectories: true)
-        return try RickDatabase(writer: DatabasePool(path: directory.appendingPathComponent(RickHome.databaseName).path, configuration: configuration), keepsSettingTable: keepsSettingTable)
+    /// GRDB's blocking calls would stall a cooperative-pool thread, so opening and migrating run on a plain dispatch thread.
+    public static func open(directory: URL, keepsSettingTable: Bool = false) async throws -> RickDatabase {
+        try await offCooperativePool {
+            try FileManager.default.createDirectory(at: directory, withIntermediateDirectories: true)
+            return try RickDatabase(writer: DatabasePool(path: directory.appendingPathComponent(RickHome.databaseName).path, configuration: configuration), keepsSettingTable: keepsSettingTable)
+        }
     }
     public static func inMemory() throws -> RickDatabase { try RickDatabase(writer: DatabaseQueue(configuration: configuration)) }
     /// After this every store call throws instead of writing, so nothing can recreate files once the data folder is erased.
-    public func close() throws { try writer.close() }
+    public func close() async throws { try await Self.offCooperativePool { [writer] in try writer.close() } }
+    /// Runs blocking work on a dispatch thread, because GRDB's synchronous API called on a cooperative-pool thread blocks it and forces a sync hop.
+    static func offCooperativePool<T: Sendable>(_ work: @escaping @Sendable () throws -> T) async throws -> T {
+        try await withCheckedThrowingContinuation { continuation in
+            DispatchQueue.global(qos: .userInitiated).async { continuation.resume(with: Result { try work() }) }
+        }
+    }
     static func migrator(keepsSettingTable: Bool) -> DatabaseMigrator {
         var migrator = DatabaseMigrator()
         migrator.registerMigration("v1_chat") { db in
