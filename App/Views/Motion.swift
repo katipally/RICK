@@ -99,8 +99,8 @@ enum RickMotion {
         static let morph: TimeInterval = 0.25
         static let fadeIn: TimeInterval = 0.12
         static let total = fadeOut + morph
-        /// A width change inside one state, like a new tool label, waits this long for the next one before it moves the pill.
-        static let settle = Duration.milliseconds(120)
+        /// How long a pill state change takes on `Role.morph`: the buttons keep their merge distance for it.
+        static let morphSpan: TimeInterval = 0.4
 
         static let fadeOutAnimation = Animation.easeOut(duration: fadeOut)
         static let fadeInAnimation = Animation.easeOut(duration: fadeIn)
@@ -108,14 +108,8 @@ enum RickMotion {
         static let blur: CGFloat = 6
         /// The spring for the shape and every button budding or merging with it: it runs a touch past its new size and settles back.
         static let spring = Animation.spring(duration: morph, bounce: 0.18)
-        /// A size change inside one state, like a new label widening the pill: longer and calmer than a change of state.
-        static let resize = Animation.spring(duration: 0.4, bounce: 0.1)
-        /// Stop coming and going under the pointer: the pill's width, the label's padding and the button, on one spring.
-        static let hover = Animation.spring(duration: 0.3, bounce: 0.1)
         /// How long the pointer may be off the pill before Stop leaves, so overshooting its edge on the way to Stop does not undo it.
         static let hoverHold = Duration.milliseconds(120)
-        /// A width change this soon after the pointer moved is the pointer's own, so the pill follows it at once instead of waiting out `settle`.
-        static let hoverFollow = Duration.milliseconds(100)
         /// The spring as it starts when a change begins at t=0 and nothing has waited yet.
         static let shape = spring.delay(fadeOut)
         /// Fade in, as it starts at t=0, for the last `fadeIn` of the clock.
@@ -206,29 +200,24 @@ enum RickMotion {
         static let voiceFrameInterval = 1.0 / 60
     }
 
-    /// The pill's drop out of a closed notch runs on a linear clock; `DropCurve` carries the weight. The close is the same poses backwards, quicker.
+    /// The pill's drop out of a closed notch: one spring carries the shape out (`Role.budOut`) and home (`Role.budHome`), and the content has its own clock.
+    /// It comes in behind the shape (`Role.reveal` waits 0.14 s) and leaves for `leave` before the shape melts home.
     enum Dictation {
         static let fade = RickMotion.reducedFade
         /// One frame at 60 Hz.
         static let mountFrame = Duration.milliseconds(16)
 
-        static let drop: TimeInterval = 0.5
-        static let retract: TimeInterval = 0.4
-    }
-}
-
-/// How far the pill has travelled (0 tucked, 1 at rest) at `progress` of the drop, a cubic Hermite spline through (progress, travel, slope)
-/// knots. It is slow to leave the notch (40% of the clock covers 12% of the way), accelerates through the snap, overshoots a little and settles.
-nonisolated enum DropCurve {
-    private static let knots: [(u: Double, share: Double, slope: Double)] = [(0, 0, 0), (0.3, 0.1, 0.5), (0.5, 0.65, 2.4), (0.72, 0.86, 1), (0.8, 1, 2.2), (0.86, 1.045, 0), (1, 1, 0)]
-
-    static func travel(_ progress: Double) -> Double {
-        let u = min(max(progress, 0), 1)
-        guard let i = knots.indices.dropLast().last(where: { knots[$0].u <= u }) else { return 0 }
-        let (a, b) = (knots[i], knots[i + 1])
-        let width = b.u - a.u, s = (u - a.u) / width
-        return (2 * s * s * s - 3 * s * s + 1) * a.share + (s * s * s - 2 * s * s + s) * width * a.slope
-            + (-2 * s * s * s + 3 * s * s) * b.share + (s * s * s - s * s) * width * b.slope
+        /// How long the shape's spring takes out of the notch and home, from `Role.budOut` and `Role.budHome`.
+        static let drop: TimeInterval = 0.62
+        static let retract: TimeInterval = 0.5
+        static let leave: TimeInterval = 0.14
+        static let leaveAnimation = Animation.easeOut(duration: leave)
+        /// The closed notch swells this many points wider as the pill starts out of it, and relaxes after `budHold` seconds, when the pill has split off.
+        static let bud: CGFloat = 4
+        static let budHold: TimeInterval = 0.18
+        static let budAnimation = Animation.spring(RickMotion.tight)
+        /// How far the pill is scaled where it starts, tucked inside the notch.
+        static let emerge: CGFloat = 0.72
     }
 }
 

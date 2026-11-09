@@ -1,6 +1,8 @@
+import AppKit
+import RCore
 import SwiftUI
 
-/// What the one pill shows. It is chosen in `resolve`, except `done`, which only a closed notch holds (see `ClosedPill`); text such as the tool label or the notice is read live by the content.
+/// What the one pill shows. It is chosen in `resolve`, except `done` and the finished-reply states (`reply`, `replyReady`) once speech is over, which only a closed notch holds (see `ClosedPill`); text such as the tool label or the notice is read live by the content.
 enum PillState: Equatable {
     case hidden, composer
     /// `stop` is the click-started session's button; a held key ends the session itself.
@@ -11,7 +13,13 @@ enum PillState: Equatable {
     case speaking
     /// Scrolled up in the reply; `stop` while the reply still runs.
     case latest(stop: Bool)
-    case approval, failure, continueChat
+    case approval, failure
+    /// A past chat is open on the Chats tab: the pill offers to carry on in it.
+    case continueChat
+    /// A short reply, shown whole in the closed pill: word by word with the voice, or fading in when nothing is said. See `PillReply`.
+    case reply(String)
+    /// A longer reply waits in the panel; the closed pill says so, and the notch opens on hover.
+    case replyReady
     /// A background task is waiting on an answer.
     case question
     /// The person's own mouse or keyboard stopped Rick while it used the real input: Resume and Stop.
@@ -35,6 +43,14 @@ enum PillState: Equatable {
     var isVoice: Bool {
         switch self {
         case .listening, .preparing, .notice: true
+        default: false
+        }
+    }
+
+    /// A reply the closed pill holds once the run is over.
+    var isAnswer: Bool {
+        switch self {
+        case .reply, .replyReady: true
         default: false
         }
     }
@@ -68,6 +84,8 @@ enum PillState: Equatable {
         case .speaking: detail ?? String(localized: "Speaking", comment: "Pill: Rick is reading a reply aloud")
         case .failure: String(localized: "Couldn’t finish")
         case .done: String(localized: "Done", comment: "Pill: the reply finished")
+        case .reply(let text): PillReply.plain(text)
+        case .replyReady: String(localized: "Reply ready", comment: "Pill: a longer reply is waiting in the notch")
         case .taskDone: detail ?? String(localized: "Task done")
         case .limited: String(localized: "Stopped at its limit", comment: "Pill: the reply used up its budget")
         }
@@ -83,15 +101,18 @@ enum PillState: Equatable {
         var paused = false
         /// A background task finished unseen. Only a closed notch says so, so the open panel passes false.
         var taskDone = false
-        var tab = NotchViewModel.Tab.home
+        var tab = NotchViewModel.Tab.chats
         var scrolledUp = false
         var status: WorkingStatus?
         var responding = false
         /// The run ended without an answer. Only a closed notch says so, so the open panel passes false and keeps its composer; the transcript and the error banner carry Retry there.
         var failed = false
-        var historyOpen = false
+        /// A chat that is not the live one is open on the Chats tab.
+        var viewingPastChat = false
         /// Rick is speaking aloud. Only a closed notch says so, so the open panel passes false and keeps its composer.
         var speaking = false
+        /// What Rick is saying aloud is a finished reply short enough for the pill (see `PillReply`): its text. Only a closed notch asks.
+        var glance: String?
         /// What Meetings asks of the pill; see `MeetingController.pill(closed:)`.
         var meeting: Meeting?
         /// What the nudge engine asks of the pill; nil when nothing is waiting.
@@ -103,6 +124,7 @@ enum PillState: Equatable {
     enum Offer { case compact, card }
 
     /// Voice wins over everything, then a waiting approval, then a task's question, then an offer to record, then a run the person paused, then browsing up, then the running reply; a suggestion only takes the pill that would otherwise be the composer. Speech takes over from Thinking and Writing, not from a running tool.
+    /// A short reply that is being spoken takes its text into the pill; on the Chats tab a past chat offers to be continued, and every other tab has no pill.
     static func resolve(_ input: Inputs) -> PillState {
         switch input.voice {
         case .preparing: return .preparing
@@ -116,7 +138,7 @@ enum PillState: Equatable {
         if input.meeting == .prompt { return .meetingPrompt }
         let busy = input.responding || input.status != nil
         if input.paused, busy { return .paused }
-        if input.tab == .home, input.scrolledUp { return .latest(stop: input.responding) }
+        if input.tab == .chats, input.scrolledUp, !input.viewingPastChat { return .latest(stop: input.responding) }
         if busy {
             switch input.status {
             case .none, WorkingStatus.thinking?: return input.speaking ? .speaking : .thinking
@@ -125,15 +147,28 @@ enum PillState: Equatable {
             }
         }
         switch input.tab {
-        case .home: return input.failed ? .failure : input.taskDone ? .taskDone : input.speaking ? .speaking : input.meeting == .recording ? .meetingRecording : input.meeting == .processing ? .meetingProcessing : input.suggestion.map { $0 == .card ? PillState.suggestionCard : .suggestion } ?? .composer
-        case .history: return input.historyOpen ? .continueChat : .hidden
-        case .settings, .timeTravel: return .hidden
+        case .chats:
+            if input.viewingPastChat { return .continueChat }
+            if input.failed { return .failure }
+            if input.taskDone { return .taskDone }
+            if input.speaking { return input.glance.map(PillState.reply) ?? .speaking }
+            if input.meeting == .recording { return .meetingRecording }
+            if input.meeting == .processing { return .meetingProcessing }
+            return input.suggestion.map { $0 == .card ? PillState.suggestionCard : .suggestion } ?? .composer
+        case .routines, .timeTravel, .settings: return .hidden
         }
     }
 }
 
 /// How big the pill is for a state. The composer is the widest it can be; every other state hugs what it shows, up to the composer's width.
+/// Every one-line state is `lineHeight` tall, so only the width changes between them; a card is as tall as its content.
 enum PillFit {
+    /// The composer button's size, which every one-line pill shares.
+    static let lineHeight = NotchMetrics.composerButton
+
+    /// What a one-line label has of a pill `maxWidth` wide: the mark and its cap on one side and Stop or the other cap on the other take about a line height each.
+    static func textWidth(maxWidth: CGFloat) -> CGFloat { max(0, maxWidth - 2 * lineHeight) }
+
     /// The composer's total width: the open panel's body, whose top corners flare out by `cornerOpen.top` on each side, so its outer edges meet the body's.
     static func maxWidth(layoutWidth: CGFloat) -> CGFloat {
         max(NotchMetrics.composerButton, layoutWidth - 2 * NotchMetrics.cornerOpen.top)
@@ -141,7 +176,7 @@ enum PillFit {
 
     /// `ideal` is the measured size of the state's content, `fieldHeight` the text field's, `maxHeight` what the canvas leaves for a card.
     static func size(_ state: PillState, ideal: CGSize, fieldHeight: CGFloat, maxWidth: CGFloat, maxHeight: CGFloat) -> CGSize {
-        let least = NotchMetrics.pillHeight
+        let least = lineHeight
         switch state {
         case .composer:
             return CGSize(width: NotchComposer.pillWidth(in: maxWidth), height: max(NotchMetrics.composerButton, fieldHeight))
@@ -149,6 +184,48 @@ enum PillFit {
             return CGSize(width: max(least, maxWidth), height: min(max(least, ideal.height), max(least, maxHeight)))
         default:
             return CGSize(width: min(max(least, ideal.width), max(least, maxWidth)), height: max(least, ideal.height))
+        }
+    }
+}
+
+/// Which finished replies the closed pill shows whole. A reply is short when it is one run of plain text, with no card, picture, code, list, table or heading,
+/// that fits `glanceLines` lines of what the pill's width leaves for text; the pill shows it in one rolling line. Any other reply with text is `replyReady`.
+enum PillReply {
+    static let glanceLines = 2
+    /// No glyph of the pill's font averages narrower than this many ems, which bounds what could fit before anything is measured.
+    private static let leastAdvance: CGFloat = 0.35
+
+    /// What a finished reply holds the closed pill in, or nil when it has no text.
+    static func state(for reply: Reply, maxWidth: CGFloat) -> PillState? {
+        let texts = reply.parts.compactMap { part -> String? in
+            if case .text(let text) = part, !text.isEmpty { text } else { nil }
+        }
+        guard let text = texts.first else { return nil }
+        let plainOnly = !reply.parts.contains { switch $0 { case .widget, .image: true; default: false } }
+        return texts.count == 1 && plainOnly && fits(text, width: PillFit.textWidth(maxWidth: maxWidth)) ? PillState.reply(text) : PillState.replyReady
+    }
+
+    /// The text as the pill shows it: inline markup read, line breaks as spaces.
+    static func plain(_ text: String) -> String {
+        let read = (try? AttributedString(markdown: text, options: .init(interpretedSyntax: .inlineOnlyPreservingWhitespace))).map { String($0.characters) } ?? text
+        return read.split(whereSeparator: \.isNewline).joined(separator: " ").trimmingCharacters(in: .whitespaces)
+    }
+
+    /// O(text) for text under the bound, O(1) above it.
+    private static func fits(_ text: String, width: CGFloat) -> Bool {
+        let font = NSFont.preferredFont(forTextStyle: .title2)
+        guard width > 0, text.utf16.count <= Int(CGFloat(glanceLines) * width / (font.pointSize * leastAdvance)), !hasBlocks(text) else { return false }
+        let lineHeight = (font.ascender - font.descender + font.leading).rounded(.up)
+        let box = (plain(text) as NSString).boundingRect(with: CGSize(width: width, height: .greatestFiniteMagnitude), options: .usesLineFragmentOrigin, attributes: [.font: font])
+        return box.height <= CGFloat(glanceLines) * lineHeight + 1
+    }
+
+    private static func hasBlocks(_ text: String) -> Bool {
+        text.contains("`") || text.contains("![") || text.split(separator: "\n").contains { line in
+            let start = line.drop { $0 == " " || $0 == "\t" }
+            if ["#", ">", "|"].contains(where: { start.hasPrefix($0) }) || ["- ", "* ", "+ "].contains(where: { start.hasPrefix($0) }) { return true }
+            let rest = start.drop(while: \.isNumber)
+            return rest.count < start.count && (rest.hasPrefix(". ") || rest.hasPrefix(") "))
         }
     }
 }

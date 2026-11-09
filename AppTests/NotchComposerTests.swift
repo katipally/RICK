@@ -9,22 +9,11 @@ import XCTest
 
 @MainActor
 final class NotchComposerTests: XCTestCase {
-    func testTheDropIsHeavyAtFirstThenAcceleratesAndLandsWithAnOvershoot() {
-        let travel = DropCurve.travel
-        XCTAssertEqual(RickMotion.Dictation.drop, 0.5, accuracy: 0.03)
-        XCTAssertEqual(travel(0), 0)
-        XCTAssertLessThan(travel(0.3), 0.15, "the first part of the clock covers a small part of the way")
-        let shares = stride(from: 0.0, through: 1, by: 0.002).map(travel)
-        XCTAssertGreaterThan(shares.max() ?? 0, 1.02)
-        XCTAssertLessThan(shares.max() ?? 0, 1.1)
-        XCTAssertEqual(travel(1), 1, accuracy: 0.001)
-        let speeds = zip(shares, shares.dropFirst()).map { $1 - $0 }
-        XCTAssertGreaterThan(speeds.max() ?? 0, 2 * (1 / Double(speeds.count)), "it moves at twice the average speed once it emerges")
-    }
-
-    func testTheCloseIsQuickerThanTheDrop() {
-        XCTAssertEqual(RickMotion.Dictation.retract, 0.4, accuracy: 0.03)
+    func testTheCloseIsQuickerThanTheDropAndTheContentLeavesFirst() {
+        XCTAssertEqual(RickMotion.Dictation.drop, 0.62, accuracy: 1e-9)
+        XCTAssertEqual(RickMotion.Dictation.retract, 0.5, accuracy: 1e-9)
         XCTAssertLessThan(RickMotion.Dictation.retract, RickMotion.Dictation.drop)
+        XCTAssertEqual(RickMotion.Dictation.leave, 0.14, accuracy: 1e-9)
     }
 
     func testThePillStartsBehindTheNotchAndRestsAtTheDropGap() {
@@ -32,7 +21,7 @@ final class NotchComposerTests: XCTestCase {
         for height in [NotchMetrics.composerButton, 80] {
             XCTAssertLessThan(tucked.top(height: height) + height, -DropPose.tuck / 2, "the whole pill is well behind the notch's bottom edge")
             XCTAssertEqual(rest.top(height: height), NotchMetrics.dropGap)
-            XCTAssertGreaterThan(DropPose(progress: 0.85).top(height: height), NotchMetrics.dropGap, "it overshoots")
+            XCTAssertGreaterThan(DropPose(progress: 1.02).top(height: height), NotchMetrics.dropGap, "the spring's overshoot is the pill's")
         }
     }
 
@@ -64,6 +53,7 @@ final class NotchComposerTests: XCTestCase {
         XCTAssertLessThanOrEqual(DropPose(progress: 0).size(rest: rest, notch: notch).width, notch)
         XCTAssertLessThanOrEqual(DropPose(progress: 0.5).size(rest: rest, notch: notch).width, notch)
         XCTAssertEqual(DropPose(progress: 1).size(rest: rest, notch: notch), rest)
+        XCTAssertEqual(DropPose(progress: 0).size(rest: rest, notch: notch).height, rest.height * RickMotion.Dictation.emerge, accuracy: 1e-9, "it starts scaled down inside the notch")
     }
 
     func testThePillStretchesWhilePullingAndSquashesOnlyPastRest() {
@@ -72,28 +62,9 @@ final class NotchComposerTests: XCTestCase {
         XCTAssertGreaterThan(DropPose(progress: 0.6).scale(height: height).y, 1)
         XCTAssertLessThan(DropPose(progress: 0.6).scale(height: height).x, 1)
         XCTAssertEqual(DropPose(progress: 1).scale(height: height).y, 1)
-        XCTAssertLessThan(DropPose(progress: 0.86).scale(height: height).y, 1)
-        XCTAssertGreaterThan(DropPose(progress: 0.86).scale(height: height).x, 1)
+        XCTAssertLessThan(DropPose(progress: 1.03).scale(height: height).y, 1)
+        XCTAssertGreaterThan(DropPose(progress: 1.03).scale(height: height).x, 1)
         XCTAssertLessThan(DropPose(progress: 0.6).scale(height: 200).y, 1.05, "a tall card stretches by a few points, not a fifth of its height")
-    }
-
-    func testTheGooIsBlackOnATransparentCanvasAndDrawsNothingAtRest() throws {
-        func render(_ progress: Double) -> CGImage? {
-            let renderer = ImageRenderer(content: DropGoo(progress: progress, notch: CGSize(width: 185, height: 32), pill: CGSize(width: 420, height: 36)))
-            renderer.scale = 1
-            return renderer.cgImage
-        }
-        let mid = NSBitmapImageRep(cgImage: try XCTUnwrap(render(0.6)))
-        let corners = [(0, 0), (mid.pixelsWide - 1, 0), (0, mid.pixelsHigh - 1), (mid.pixelsWide - 1, mid.pixelsHigh - 1)]
-        for (x, y) in corners { XCTAssertEqual(mid.colorAt(x: x, y: y)?.alphaComponent ?? 1, 0, "outside the liquid the canvas stays clear") }
-        var opaque = 0
-        for x in stride(from: 0, to: mid.pixelsWide, by: 2) { for y in stride(from: 0, to: mid.pixelsHigh, by: 2) {
-            guard let color = mid.colorAt(x: x, y: y), color.alphaComponent > 0.01 else { continue }
-            XCTAssertLessThan(color.usingColorSpace(.sRGB)?.brightnessComponent ?? 1, 0.01, "the liquid is pure black")
-            if color.alphaComponent > 0.99 { opaque += 1 }
-        } }
-        XCTAssertGreaterThan(opaque, 200)
-        XCTAssertNil(render(1), "nothing is mounted at rest")
     }
 
     private func walker() -> ComposerDetach { ComposerDetach() }
@@ -103,12 +74,25 @@ final class NotchComposerTests: XCTestCase {
         detach.go(true, reduceMotion: false)
         XCTAssertTrue(detach.showing)
         await eventually("mounted") { detach.visible }
-        await eventually("dropped") { detach.progress == 1 }
+        XCTAssertEqual(detach.progress, 0, "it waits for the view to be in the tree")
+        detach.arrive()
+        await eventually("dropped") { detach.progress == 1 && detach.content == 1 }
+    }
+
+    func testArrivingMeansNothingToAPillThatWasNeverMountedTucked() {
+        let detach = walker()
+        detach.arrive()
+        XCTAssertEqual(detach.progress, 0)
+        detach.rest()
+        detach.arrive()
+        XCTAssertEqual(detach.progress, 1)
+        XCTAssertFalse(detach.budding, "a pill that is already out does not swell the notch")
     }
 
     func testPressThenReleaseMidDropRetractsFromWhereItIs() async {
         let detach = walker()
         detach.go(true, reduceMotion: false)
+        detach.arrive()
         await eventually("dropping") { detach.progress == 1 }
         detach.go(false, reduceMotion: false)
         XCTAssertFalse(detach.showing)
@@ -128,6 +112,7 @@ final class NotchComposerTests: XCTestCase {
     func testRePressDuringRetractTurnsBackAround() async throws {
         let detach = walker()
         detach.go(true, reduceMotion: false)
+        detach.arrive()
         await eventually("dropped") { detach.progress == 1 }
         detach.go(false, reduceMotion: false)
         await eventually("retracting") { detach.progress == 0 }
@@ -157,6 +142,7 @@ final class NotchComposerTests: XCTestCase {
     func testReduceMotionRetractHidesAfterAShortFade() async {
         let detach = walker()
         detach.go(true, reduceMotion: true)
+        detach.arrive()
         await eventually { detach.progress == 1 }
         detach.go(false, reduceMotion: true)
         await eventually { detach.progress == 0 }

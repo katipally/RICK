@@ -4,8 +4,8 @@ import RStore
 import SwiftUI
 
 /// The one persistent glass pill: the composer's text field between its buttons, or whatever `PillState` calls for.
-/// A state change runs `RickMotion.Pill`'s clock: content fades out, then size, shape and the buttons move together on one
-/// spring, and the new content fades in during the last part, so the whole change lands at `RickMotion.Pill.total`.
+/// A state change runs on one spring (`RickMotion.Role.morph`): the old content blurs out as the new blurs in, and size, shape and the buttons move with it.
+/// `layout` owns every width, the composer's and the pill's, so nothing else animates one.
 /// One view serves the open panel's slot and the pill floating below the closed notch, so a pill that is already out rides into the slot as the panel opens.
 struct NotchComposer: View {
     @Bindable var chat: ChatStore
@@ -17,7 +17,13 @@ struct NotchComposer: View {
     let width: CGFloat
     /// Progress of the drop out of the notch, see `DropPose`; 1 is at rest.
     var drop = 1.0
-    /// Floating below the closed notch: it is pulled out of the notch as black liquid. Its buttons stay mounted, merged into the pill,
+    /// How much of the content has come in behind the drop's shape, 0 to 1.
+    var dropContent = 1.0
+    /// Rick is saying a reply aloud.
+    var speaking = false
+    /// The closed notch's reply countdown, for the draining hairline and the reading hint.
+    var dwell: ClosedPill?
+    /// Floating below the closed notch: it is pulled out of the notch as black ink. Its buttons stay mounted, merged into the pill,
     /// because adding glass to the live container as the panel opens, or removing it as the panel closes, updates the glass twice in one frame.
     var detached = false
     /// The closed notch the drop comes from.
@@ -40,9 +46,11 @@ struct NotchComposer: View {
     var onMentionOpen: (Bool) -> Void = { _ in }
 
     /// Size is one value and the buttons rest or merge with it, so everything that moves does so in one transaction on one curve.
+    /// `outer` is the composer's whole width, nil until the first fit, when it is `width`.
     private struct Layout: Equatable {
         var size = CGSize.zero
         var buttons = true
+        var outer: CGFloat?
     }
 
     @State private var inputFocused = false
@@ -51,7 +59,6 @@ struct NotchComposer: View {
     @State private var mentionContext = ""
     /// What is drawn, which trails `state` by the fade-out; nil until the first frame.
     @State private var shown: PillState?
-    @State private var contentOn = true
     @State private var layout = Layout()
     @State private var placed = false
     /// The size of `state`'s content, measured on a hidden copy.
@@ -64,7 +71,6 @@ struct NotchComposer: View {
     @State private var morphing = false
     @State private var pointer = HoverHold()
     @State private var change: Task<Void, Never>?
-    @State private var resize: Task<Void, Never>?
     /// The index's or Spotlight's files for the current `@` query; apps and skills are matched live from their own lists.
     @State private var files: [MentionItem] = []
     /// Attachments, People, Photos and Windows for the current query.
@@ -93,8 +99,11 @@ struct NotchComposer: View {
     private var micMode: Bool { !chat.canSend && voice != nil }
     /// Reduce Motion fades the pill in place instead of dropping it.
     private var faded: Bool { detached && reduceMotion && drop < 1 }
-    private var gooey: Bool { detached && !reduceMotion }
+    private var inked: Bool { detached && !reduceMotion }
     private var limits: CGSize { CGSize(width: width, height: attachRoom.below) }
+    /// The composer's width as drawn, which follows `layout` so the buttons and the pill move together.
+    private var span: CGFloat { layout.outer ?? width }
+    private var morphAnimation: Animation { RickMotion.animation(.morph, reduceMotion: reduceMotion) }
     /// The `@` token being typed, while the field is up, uncovered and not dismissed.
     private var mention: MentionTrigger? {
         guard inComposer, !covered, !mentionDismissed else { return nil }
@@ -115,7 +124,7 @@ struct NotchComposer: View {
     private var mentionMaxHeight: CGFloat { max(0, min(NotchMetrics.mentionMaxHeight, attachRoom.below - rowHeight - RickSpacing.xs)) }
 
     private func fit(_ pill: PillState) -> Layout {
-        Layout(size: PillFit.size(pill, ideal: ideal, fieldHeight: fieldHeight, maxWidth: width, maxHeight: attachRoom.below), buttons: pill == .composer)
+        Layout(size: PillFit.size(pill, ideal: ideal, fieldHeight: fieldHeight, maxWidth: width, maxHeight: attachRoom.below), buttons: pill == .composer, outer: width)
     }
 
     var body: some View {
@@ -129,15 +138,15 @@ struct NotchComposer: View {
                 }
                 .accessibilityHidden(detached)
             }
-            .frame(width: width)
+            .frame(width: span)
             .onHover { pointer.set($0) }
             // Opening or closing the panel moves the row out from under a still pointer, which reports no exit.
             .onChange(of: detached) { pointer.reset() }
             .onGeometryChange(for: CGFloat.self) { $0.size.height } action: { rowHeight = $0 }
-            .modifier(DropFollow(part: .pill, progress: drop))
+            .modifier(DropFollow(progress: drop))
         }
         .overlay(alignment: .top) {
-            if gooey { DropGoo(progress: drop, notch: notch, pill: layout.size, radius: radius) }
+            if inked { DropInk(progress: drop, notch: notch, pill: layout.size, radius: radius) }
         }
         .overlay(alignment: .topLeading) {
             Group {
@@ -150,7 +159,7 @@ struct NotchComposer: View {
             }
             .rickAnimation(RickMotion.content, value: mention != nil)
         }
-        .frame(width: width)
+        .frame(width: span)
         // Outside the row's glass container, so the sheet never fuses with it.
         .background(alignment: .topLeading) {
             if let card, card.isMounted {
@@ -160,7 +169,7 @@ struct NotchComposer: View {
             }
         }
         .background(alignment: .top) {
-            PillContent(state: state, chat: chat, voice: voice, speechLevel: speechLevel, width: width, escStops: escStops, sizing: true, pointerOver: hovered)
+            PillContent(state: state, chat: chat, voice: voice, speechLevel: speechLevel, width: width, escStops: escStops, sizing: true, speaking: speaking, hint: dwell?.hint == true, pointerOver: hovered)
                 .fixedSize(horizontal: !state.isCard, vertical: true)
                 .hidden()
                 .allowsHitTesting(false)
@@ -174,7 +183,7 @@ struct NotchComposer: View {
         }
         .onChange(of: state) { _, new in morph(to: new) }
         .onChange(of: ideal) {
-            if !placed { place() } else if shown == state { pointerFollows ? follow() : settle() }
+            if !placed { place() } else { refit() }
         }
         .onChange(of: limits) { if placed { refit() } }
         .onChange(of: fieldHeight) {
@@ -224,23 +233,16 @@ struct NotchComposer: View {
 
     // MARK: - Clock
 
-    /// t=0 fades the old content out; at `fadeOut` the new state's size and the buttons start to move; the content returns for the last `fadeIn`.
+    /// One transaction on the morph spring carries the new content in (the old blurs out), the pill's size and the buttons, so the change has one clock and one owner of the width.
+    /// The size is the new state's as last measured; a measuring pass that follows retargets the same spring.
     private func morph(to new: PillState) {
         if new != .composer { inputFocused = false }
         change?.cancel()
-        resize?.cancel()
+        morphing = true
+        withAnimation(morphAnimation) { (shown, layout) = (new, fit(new)) }
+        focus()
         change = Task {
-            contentOn = false
-            try? await Task.sleep(for: .seconds(RickMotion.Pill.fadeOut))
-            guard !Task.isCancelled else { return }
-            shown = new
-            morphing = true
-            withAnimation(reduceMotion ? RickMotion.Pill.reduced : RickMotion.Pill.spring) { layout = fit(new) }
-            focus()
-            try? await Task.sleep(for: .seconds(RickMotion.Pill.morph - RickMotion.Pill.fadeIn))
-            guard !Task.isCancelled else { return }
-            contentOn = true
-            try? await Task.sleep(for: .seconds(RickMotion.Pill.fadeIn))
+            try? await Task.sleep(for: .seconds(RickMotion.Pill.morphSpan))
             if !Task.isCancelled { morphing = false }
         }
     }
@@ -251,47 +253,34 @@ struct NotchComposer: View {
         withTransaction(Transaction(animation: nil)) { layout = fit(displayed) }
     }
 
-    private func refit(_ spring: Animation = RickMotion.Pill.resize) {
-        withAnimation(reduceMotion ? RickMotion.Pill.reduced : spring) { layout = fit(displayed) }
-    }
-
-    private var pointerFollows: Bool { ContinuousClock.now - pointer.changedAt < RickMotion.Pill.hoverFollow }
-
-    /// Stop coming or going is the pointer's doing and answers at once, on the spring its button rides.
-    private func follow() {
-        resize?.cancel()
-        refit(RickMotion.Pill.hover)
-    }
-
-    /// A new label inside the same state waits for a quiet moment before the pill follows it, so a quick run of tools does not make it jitter.
-    private func settle() {
-        resize?.cancel()
-        resize = Task {
-            try? await Task.sleep(for: RickMotion.Pill.settle)
-            if !Task.isCancelled { refit() }
-        }
+    /// A new label, a new tab width or Stop coming under the pointer: the pill follows on the same spring as a change of state, at once.
+    private func refit() {
+        withAnimation(morphAnimation) { layout = fit(displayed) }
     }
 
     // MARK: - Pill
 
-    /// SwiftUI content softens as it fades; the AppKit text field cannot take a blur, so it only fades.
-    private var contentBlur: CGFloat { contentOn || reduceMotion ? 0 : RickMotion.Pill.blur }
-
+    /// The AppKit text field cannot take a blur, so it only fades; SwiftUI content blurs out and in around the swap.
     private var pill: some View {
-        ZStack {
+        ZStack(alignment: .leading) {
             field
-            PillContent(state: displayed, chat: chat, voice: voice, speechLevel: speechLevel, width: width, escStops: escStops, onOpen: onOpen, onContinue: onContinue, onBackToLatest: onBackToLatest, pointerOver: hovered)
-                .blur(radius: contentBlur)
+            // Laid out at the width the pill is heading to, and anchored at the leading edge, so a growing pill unveils the content instead of squeezing it into ellipses or sliding it.
+            PillContent(state: displayed, chat: chat, voice: voice, speechLevel: speechLevel, width: width, escStops: escStops, speaking: speaking, hint: dwell?.hint == true, onOpen: onOpen, onContinue: onContinue, onBackToLatest: onBackToLatest, pointerOver: hovered)
+                .frame(width: max(layout.size.width, min(ideal.width, width)), alignment: .leading)
+                .transaction(value: layout.size.width) { $0.animation = nil }
+                .id(displayed.identity)
+                .transition(RickMotion.swap(reduceMotion: reduceMotion))
         }
-        .opacity(contentOn ? 1 : 0)
-        .rickAnimation(contentOn ? RickMotion.Pill.fadeInAnimation : RickMotion.Pill.fadeOutAnimation, value: contentOn)
-        .modifier(DropFollow(part: .content, progress: drop))
-        .frame(width: layout.size.width, height: inComposer ? nil : layout.size.height)
+        .modifier(DropContent(progress: dropContent))
+        .frame(width: layout.size.width, height: inComposer ? nil : layout.size.height, alignment: .leading)
         // A tall draft pushes the pill taller as you type; leaving the composer collapses the field and the pill follows `layout`.
         .frame(minHeight: layout.size.height)
+        .overlay(alignment: .bottom) {
+            if let dwell { DwellHairline(source: dwell).padding(.horizontal, radius) }
+        }
         .clipShape(RoundedRectangle(cornerRadius: radius, style: .continuous))
         .simultaneousGesture(TapGesture().onEnded { card?.close() })
-        .rickGlass(DropPillShape(progress: gooey ? drop : 1, notch: notch.width, radius: radius))
+        .rickGlass(DropPillShape(progress: inked ? drop : 1, notch: notch.width, radius: radius))
     }
 
     /// Rick's mark centered on the field's first line, which a hidden line of body text sizes. Decorative: the field is labeled.
@@ -382,9 +371,8 @@ struct NotchComposer: View {
                 .contentTransition(.symbolEffect(.replace))
                 .rickAnimation(.snap, value: symbol)
                 .foregroundStyle(Color.rickTextPrimary.opacity(enabled ? 1 : RickOpacity.disabled))
-                .opacity(rest && contentOn ? 1 : 0)
-                .blur(radius: contentBlur)
-                .rickAnimation(contentOn ? RickMotion.Pill.fadeInAnimation : RickMotion.Pill.fadeOutAnimation, value: contentOn)
+                .opacity(rest ? 1 : 0)
+                .blur(radius: rest || reduceMotion ? 0 : RickMotion.Pill.blur)
                 .frame(width: NotchMetrics.composerButton, height: NotchMetrics.composerButton)
                 .rickGlass(Circle(), tint: tint?.opacity(rest ? 1 : 0), interactive: true)
                 .contentShape(Circle())
@@ -393,7 +381,7 @@ struct NotchComposer: View {
         .disabled(!enabled || !rest || state != .composer)
         .allowsHitTesting(rest)
         .rickLiquidScale(away ? 1 : 0.01)
-        .offset(x: away ? 0 : side * (width - NotchMetrics.composerButton) / 2)
+        .offset(x: away ? 0 : side * (span - NotchMetrics.composerButton) / 2)
         .covered(covered || reduceMotion && !rest)
         .help(help ?? label)
         .accessibilityLabel(label)
@@ -479,33 +467,27 @@ struct NotchComposer: View {
 
 // MARK: - Detach
 
-/// Where the drop is, from one progress value on a linear clock: 0 is the pill tucked behind the notch's bottom edge, 1 is at rest.
-/// `DropCurve` carries the weight; the neck, the black turning to glass and the content are functions of the same value,
-/// so an interruption continues from where it is and the close is the same poses backwards.
+/// Where the drop is, from one progress value that a spring carries: 0 is the pill tucked behind the notch's bottom edge, 1 is at rest, and the spring's overshoot is the pill's.
+/// The neck and the black turning to glass are functions of the same value, so an interruption continues from where it is and the close is the same poses backwards.
 nonisolated struct DropPose {
     let progress: Double
-    /// How far the tucked pill's bottom edge sits behind the notch's bottom edge: deep enough that the blur between them stays under the threshold.
+    /// How far the tucked pill's bottom edge sits behind the notch's bottom edge.
     static let tuck: CGFloat = 16
-    /// The progress where the neck has thinned to nothing and the pill is on its own, and where the black has fully turned to glass.
-    static let snapped = 0.72, landed = 0.95
-    /// How far below the notch's bottom edge the pill's top edge is when the neck has let go.
-    static let reach: CGFloat = 18
+    /// The progress where the neck has thinned to nothing and the pill is on its own, about 45% of the way through the spring's time, and where the black has fully turned to glass.
+    static let snapped = 0.7, landed = 0.95
 
     private func ramp(_ from: Double, _ to: Double) -> Double {
         let t = min(max((progress - from) / (to - from), 0), 1)
         return t * t * (3 - 2 * t)
     }
 
-    private var travel: CGFloat { CGFloat(DropCurve.travel(progress)) }
+    private var travel: CGFloat { CGFloat(progress) }
 
     /// The pill's top edge below the notch's bottom edge. At rest it is `dropGap`; the host places the pill there and the view applies only the difference.
     func top(height: CGFloat) -> CGFloat { -(height + Self.tuck) + travel * (height + Self.tuck + NotchMetrics.dropGap) }
 
-    /// The pill's top edge below the notch's bottom edge once stretched about its centre.
-    func edge(height: CGFloat) -> CGFloat { top(height: height) - height * (scale(height: height).y - 1) / 2 }
-
-    /// 1 while the neck is thick, thinning as the pill's top edge moves away from the notch's bottom edge, 0 once it has let go.
-    func neck(height: CGFloat) -> CGFloat { pow(1 - min(max(edge(height: height) / Self.reach, 0), 1), 1.5) }
+    /// 1 while the neck is thick, thinning from the moment the pill clears the notch's bottom edge, 0 once it has let go.
+    func neck(height: CGFloat) -> CGFloat { 1 - ramp(0.45, Self.snapped) }
     /// How much of the pill is still black.
     var black: Double { 1 - ramp(Self.snapped, Self.landed) }
     /// The content waits until the pill is mostly glass.
@@ -519,12 +501,13 @@ nonisolated struct DropPose {
         return (1 - 0.05 * pull + 0.04 * over, 1 + 0.2 * pull * min(1, 48 / height) - 0.08 * over)
     }
 
-    /// The pill's size: narrower than the notch while it hangs from it, widening to its full width as it falls clear, and stretched or squashed.
+    /// The pill's size: `emerge` of its rest height and narrower than the notch while it is tucked inside it, growing to its full size as it falls clear, and stretched or squashed.
     /// Glass inside a container ignores a scale effect, so the glass outline and the black both draw this size instead.
     func size(rest: CGSize, notch: CGFloat) -> CGSize {
-        let start = min(rest.width, 0.45 * notch)
+        let start = min(rest.width, RickMotion.Dictation.emerge * notch)
         let stretch = scale(height: rest.height)
-        return CGSize(width: (start + (rest.width - start) * CGFloat(ramp(0.6, 0.8))) * stretch.x, height: rest.height * stretch.y)
+        let grown = RickMotion.Dictation.emerge + (1 - RickMotion.Dictation.emerge) * CGFloat(ramp(0, Self.snapped))
+        return CGSize(width: (start + (rest.width - start) * CGFloat(ramp(0.45, 0.85))) * stretch.x, height: rest.height * grown * stretch.y)
     }
 }
 
@@ -546,10 +529,8 @@ nonisolated struct DropPillShape: Shape {
     }
 }
 
-/// Applies one part of a `DropPose`, recomputed on every frame of the progress animation.
+/// Offsets the pill by a `DropPose`, recomputed on every frame of the progress animation.
 nonisolated struct DropFollow: ViewModifier, Animatable {
-    enum Part { case pill, content }
-    let part: Part
     var progress: Double
     @Environment(\.accessibilityReduceMotion) private var reduceMotion
 
@@ -563,113 +544,173 @@ nonisolated struct DropFollow: ViewModifier, Animatable {
         if reduceMotion {
             content
         } else {
-            switch part {
-            case .pill:
-                content.visualEffect { view, proxy in view.offset(y: pose.top(height: proxy.size.height) - NotchMetrics.dropGap) }
-            case .content:
-                content.opacity(pose.content)
-            }
+            content.visualEffect { view, proxy in view.offset(y: pose.top(height: proxy.size.height) - NotchMetrics.dropGap) }
         }
     }
 }
 
-/// The black the drop is made of, drawn over the glass pill at the same rect: the notch's bottom edge, a neck and the pill as one layer,
-/// blurred and cut at a threshold so they fuse like liquid, thin and let go by themselves as they part. It is opaque black on a clear canvas,
-/// so it reads over any wallpaper, and the notch it hangs from is the real one. The crisp pill drawn on top keeps the exact outline the glass has
-/// while the black fades, and the canvas exists only while there is black to draw.
-nonisolated struct DropGoo: View, Animatable {
+/// The pill's content coming in behind the drop's shape and leaving ahead of it: opacity and blur from one value; opacity alone under Reduce Motion, which has no spring to carry it.
+nonisolated struct DropContent: ViewModifier, Animatable {
     var progress: Double
-    let notch: CGSize
-    let pill: CGSize
-    var radius = NotchMetrics.composerRadius
-
-    /// How far the neck reaches before it breaks is a few of these; the margin holds the blur.
-    private static let blur: CGFloat = 10
-    private static let margin = 3 * blur
-    private static let neckWidth: CGFloat = 40
+    @Environment(\.accessibilityReduceMotion) private var reduceMotion
 
     var animatableData: Double {
         get { progress }
         set { progress = newValue }
     }
 
-    /// Straight where it leaves the notch, then flaring into the pill's top, so the blur rounds the join into a curve instead of a corner.
-    private static func neck(thick: CGFloat, from top: CGFloat, pillTop: CGFloat, pillWidth: CGFloat) -> Path {
-        let flare = min(thick * 1.8, pillWidth) / 2
-        let base = pillTop + 2 * blur
-        var path = Path()
-        path.move(to: CGPoint(x: -thick / 2, y: top))
-        path.addLine(to: CGPoint(x: thick / 2, y: top))
-        path.addQuadCurve(to: CGPoint(x: flare, y: base), control: CGPoint(x: thick / 2, y: pillTop))
-        path.addLine(to: CGPoint(x: -flare, y: base))
-        path.addQuadCurve(to: CGPoint(x: -thick / 2, y: top), control: CGPoint(x: -thick / 2, y: pillTop))
-        path.closeSubpath()
-        return path
+    func body(content: Content) -> some View {
+        let shown = min(max(progress, 0), 1)
+        if reduceMotion {
+            content.opacity(shown).animation(.easeOut(duration: RickMotion.Dictation.fade), value: shown)
+        } else {
+            content.opacity(shown).blur(radius: RickMotion.Pill.blur * (1 - shown))
+        }
+    }
+}
+
+/// The black the pill is made of while it is still the notch's, drawn over the glass at the same rect: its outline and a neck that stretches between the notch and the pill,
+/// thins and lets go as the pill clears the notch. Plain shapes with no filter; the black fades to glass once the neck has let go.
+nonisolated struct DropInk: View, Animatable {
+    var progress: Double
+    let notch: CGSize
+    let pill: CGSize
+    var radius = NotchMetrics.composerRadius
+
+    var animatableData: Double {
+        get { progress }
+        set { progress = newValue }
+    }
+
+    /// Wide where it leaves the notch and where it meets the pill, pinched between, so it reads as stretched ink.
+    private struct Neck: Shape {
+        let thick: CGFloat
+        let flare: CGFloat
+
+        func path(in rect: CGRect) -> Path {
+            var path = Path()
+            path.move(to: CGPoint(x: rect.midX - thick / 2, y: rect.minY))
+            path.addLine(to: CGPoint(x: rect.midX + thick / 2, y: rect.minY))
+            path.addQuadCurve(to: CGPoint(x: rect.midX + flare, y: rect.maxY), control: CGPoint(x: rect.midX + thick / 4, y: rect.midY))
+            path.addLine(to: CGPoint(x: rect.midX - flare, y: rect.maxY))
+            path.addQuadCurve(to: CGPoint(x: rect.midX - thick / 2, y: rect.minY), control: CGPoint(x: rect.midX - thick / 4, y: rect.midY))
+            path.closeSubpath()
+            return path
+        }
     }
 
     var body: some View {
         let pose = DropPose(progress: progress)
-        let above = notch.height + NotchMetrics.dropGap + Self.margin
         if pose.black > 0, pill.width > 0 {
-            Canvas { context, size in
-                context.translateBy(x: size.width / 2, y: above)
-                let size = pose.size(rest: pill, notch: notch.width)
-                let centre = pill.height / 2 + pose.top(height: pill.height) - NotchMetrics.dropGap
-                let outline = { (width: CGFloat) in
-                    RoundedRectangle(cornerRadius: radius, style: .continuous)
-                        .path(in: CGRect(x: -width / 2, y: centre - size.height / 2, width: width, height: size.height))
+            let size = pose.size(rest: pill, notch: notch.width)
+            let top = pose.top(height: pill.height) - NotchMetrics.dropGap + (pill.height - size.height) / 2
+            // From the notch's bottom edge, which is `dropGap` above the pill's resting top, to a little inside the pill so the two fuse.
+            let neck = top + NotchMetrics.dropGap + radius
+            let thick = notch.width * 0.3 * pose.neck(height: pill.height)
+            ZStack(alignment: .top) {
+                if thick > 0, neck > 0 {
+                    Neck(thick: thick, flare: min(thick * 1.6, size.width / 2))
+                        .fill(Color.rickNotch)
+                        .frame(width: size.width, height: neck)
+                        .offset(y: -NotchMetrics.dropGap)
                 }
-                let pillPath = outline(size.width)
-                let edge = -NotchMetrics.dropGap
-                let (top, bottom) = NotchMetrics.cornerClosed
-
-                // Filters on the context cut the layer as a whole; added inside it they would cut each shape alone.
-                var liquid = context
-                liquid.addFilter(.alphaThreshold(min: 0.5, color: .black))
-                liquid.addFilter(.blur(radius: Self.blur))
-                liquid.drawLayer { goo in
-                    goo.fill(NotchShape(topCornerRadius: top, bottomCornerRadius: bottom)
-                        .path(in: CGRect(x: -notch.width / 2, y: edge - notch.height, width: notch.width, height: notch.height)), with: .color(.black))
-                    let thick = Self.neckWidth * pose.neck(height: pill.height)
-                    if thick > 0 {
-                        goo.fill(Self.neck(thick: thick, from: edge - Self.blur, pillTop: pillPath.boundingRect.minY, pillWidth: size.width), with: .color(.black))
-                    }
-                    if pose.progress < DropPose.snapped { goo.fill(outline(min(size.width, 0.52 * notch.width)), with: .color(.black)) }
-                }
-                context.fill(pillPath, with: .color(.black.opacity(pose.black)))
+                RoundedRectangle(cornerRadius: radius, style: .continuous)
+                    .fill(Color.rickNotch)
+                    .frame(width: size.width, height: size.height)
+                    .offset(y: top)
+                    .opacity(pose.black)
             }
-            .frame(width: max(pill.width, notch.width) + 2 * Self.margin, height: above + pill.height * 1.3 + Self.margin)
-            .offset(y: -above)
+            .frame(width: pill.width, height: pill.height, alignment: .top)
             .allowsHitTesting(false)
             .accessibilityHidden(true)
         }
     }
 }
 
-/// Drives the drop's progress. A new target starts from wherever the progress is, so an interruption never jumps.
+/// How much of a held reply's reading time is left, as a hairline along the pill's bottom edge that drains toward its start. Nothing under Reduce Motion or while nothing counts down.
+/// It reads the countdown itself, so the pill around it is not redrawn by every tick.
+private struct DwellHairline: View {
+    let source: ClosedPill
+    @Environment(\.accessibilityReduceMotion) private var reduceMotion
+
+    var body: some View {
+        if let drain = source.drain, !reduceMotion {
+            Rectangle()
+                .fill(Color.rickTextTertiary)
+                .frame(height: RickSize.hairline)
+                .scaleEffect(x: drain, anchor: .leading)
+                .animation(.linear(duration: ClosedPill.tick), value: drain)
+                .accessibilityHidden(true)
+        }
+    }
+}
+
+private extension PillState {
+    /// What keeps one view alive across states: a flag or a reply's words changing is the same content, so its mark keeps running.
+    var identity: String {
+        switch self {
+        case .listening: "listening"
+        case .latest: "latest"
+        case .reply: "reply"
+        default: "\(self)"
+        }
+    }
+}
+
+/// Drives the drop. The shape's progress and the content have their own springs on their own clocks, so one retargets from where it is without jumping.
+/// The pill mounts tucked at 0 and the view calls `arrive()` once it is in the tree, which sends it out, so a pill that appears already at its target still animates.
 @MainActor @Observable
 final class ComposerDetach {
     private(set) var progress = 0.0
-    /// The direction, which picks the clock: the close is quicker than the drop.
+    /// How much of the content has come in: 1 once it has, starting behind the shape.
+    private(set) var content = 0.0
+    /// The closed notch is swelling as the pill starts out of it.
+    private(set) var budding = false
+    /// The direction: out of the notch or home.
     private(set) var showing = false
     /// In the view tree: from the press until the retract has finished.
     private(set) var visible = false
     @ObservationIgnored private var walk: Task<Void, Never>?
-
-    var curve: Animation { .linear(duration: showing ? RickMotion.Dictation.drop : RickMotion.Dictation.retract) }
+    @ObservationIgnored private var reduceMotion = false
+    /// Mounted at 0 and waiting for the view to arrive.
+    @ObservationIgnored private var tucked = false
 
     func go(_ show: Bool, reduceMotion: Bool) {
         showing = show
+        self.reduceMotion = reduceMotion
         walk?.cancel()
+        guard show else { return retract() }
+        if visible && !tucked { emerge() } else { (visible, tucked) = (true, true) }
+    }
+
+    /// The pill is in the view tree at 0: out it goes.
+    func arrive() {
+        guard tucked else { return }
+        tucked = false
+        if showing { emerge() }
+    }
+
+    private func emerge() {
+        let leaving = progress < 1
+        withAnimation(RickMotion.animation(.budOut, reduceMotion: reduceMotion)) { progress = 1 }
+        withAnimation(RickMotion.animation(.reveal, reduceMotion: reduceMotion)) { content = 1 }
+        // A pill that is already out, such as one riding from the open panel, does not swell the notch.
+        guard leaving, !reduceMotion else { return }
+        withAnimation(RickMotion.Dictation.budAnimation) { budding = true }
         walk = Task {
-            // A pill that appears already at its target would not animate, so it is mounted at 0 for one frame first.
-            if show, !visible {
-                visible = true
-                try? await Task.sleep(for: RickMotion.Dictation.mountFrame)
-            }
+            try? await Task.sleep(for: .seconds(RickMotion.Dictation.budHold))
+            if !Task.isCancelled { withAnimation(RickMotion.Dictation.budAnimation) { budding = false } }
+        }
+    }
+
+    /// The content leaves first; then the pill melts home, which never bounces through the notch.
+    private func retract() {
+        tucked = false
+        withAnimation(RickMotion.Dictation.leaveAnimation) { (content, budding) = (0, false) }
+        walk = Task {
+            try? await Task.sleep(for: .seconds(reduceMotion ? RickMotion.Dictation.fade : RickMotion.Dictation.leave))
             guard !Task.isCancelled else { return }
-            progress = show ? 1 : 0
-            guard !show else { return }
+            withAnimation(RickMotion.animation(.budHome, reduceMotion: reduceMotion)) { progress = 0 }
             try? await Task.sleep(for: .seconds(reduceMotion ? RickMotion.Dictation.fade : RickMotion.Dictation.retract))
             if !Task.isCancelled { visible = false }
         }
@@ -678,17 +719,19 @@ final class ComposerDetach {
     /// Out at rest at once, for a pill that leaves the open panel's slot and must not go behind the notch first.
     func rest() {
         walk?.cancel()
+        tucked = false
         var transaction = Transaction()
         transaction.disablesAnimations = true
-        withTransaction(transaction) { (showing, visible, progress) = (true, true, 1) }
+        withTransaction(transaction) { (showing, visible, progress, content, budding) = (true, true, 1, 1, false) }
     }
 
     /// Gone at once, for when the open panel takes the composer's place.
     func reset() {
         walk?.cancel()
+        tucked = false
         var transaction = Transaction()
         transaction.disablesAnimations = true
-        withTransaction(transaction) { (showing, visible, progress) = (false, false, 0) }
+        withTransaction(transaction) { (showing, visible, progress, content, budding) = (false, false, 0, 0, false) }
     }
 }
 
@@ -722,34 +765,98 @@ final class HoverHold {
     }
 }
 
-/// Which pill floats under a closed notch, and the Done it holds for a moment when a reply finishes there.
+/// Which pill floats under a closed notch, and what it holds for a moment when a reply finishes there: its text, or a note that it is ready to read, or Done.
+/// A held reply counts down a reading time that follows the reader: it waits while the pointer is over the notch or the pill, and runs slower while the person is busy elsewhere.
 @MainActor @Observable
 final class ClosedPill {
     /// What should float now, or nil.
     private(set) var target: PillState?
     /// The newest target, which the pill keeps showing while it retracts.
     private(set) var shown = PillState.thinking
+    /// How much of a held reply's reading time is left, 1 down to 0. Nil when nothing counts down.
+    private(set) var drain: Double?
+    /// A held long reply has waited long enough to say how to read it.
+    private(set) var hint = false
+    /// The pointer is over the notch or the pill, which stops the countdown.
+    @ObservationIgnored var pointerOver = false
     @ObservationIgnored private var hold: Task<Void, Never>?
+    @ObservationIgnored private var replying = false
     @ObservationIgnored private let doneHold: Duration
+    @ObservationIgnored private let userActive: () -> Bool
 
-    init(doneHold: Duration = .seconds(1)) { self.doneHold = doneHold }
+    /// Time to notice the pill, plus about three words a second: a reader's pace with room to spare, a little under the voice's, so a glance never loses the end.
+    static let noticeSeconds = 1.5
+    static let secondsPerWord = 0.3
+    /// A reply that has no text in the pill stays long enough to be noticed and hovered.
+    static let readySeconds = 5.0
+    static let hintDelay = 1.0
+    /// Someone using the mouse or keyboard in the last `activeWindow` seconds is busy elsewhere and takes this much longer to look up.
+    static let busyStretch = 1.6
+    nonisolated static let activeWindow = 3.0
+    /// The countdown's step, which is also how often the person's activity is read: three cheap system queries.
+    static let tick = 0.1
+
+    init(doneHold: Duration = .seconds(1), userActive: @escaping () -> Bool = ClosedPill.systemActive) {
+        self.doneHold = doneHold
+        self.userActive = userActive
+    }
+
+    /// Whether the person touched the mouse, a scroll or a key recently, which needs no permission.
+    nonisolated static func systemActive() -> Bool {
+        [CGEventType.mouseMoved, .scrollWheel, .keyDown].contains { CGEventSource.secondsSinceLastEventType(.combinedSessionState, eventType: $0) < activeWindow }
+    }
+
+    /// How long a held reply stays, before the reader's pace stretches it; nil for a state held for `doneHold`.
+    static func dwell(_ state: PillState) -> TimeInterval? {
+        switch state {
+        case .reply(let text): noticeSeconds + secondsPerWord * Double(WordPacer.wordCount(PillReply.plain(text)))
+        case .replyReady: readySeconds
+        default: nil
+        }
+    }
 
     /// The state a closed notch floats for these facts: voice only on its own display, the rest on every other display unless a panel is open elsewhere.
     static func floating(_ pill: PillState, closed: Bool, handle: Bool, voiceHere: Bool, otherOpen: Bool) -> PillState? {
         closed && !handle && pill.floatsWhenClosed && (voiceHere || !otherOpen) ? pill : nil
     }
 
-    /// A reply that ends cleanly while its pill floats becomes Done for `doneHold`, and one that stopped at its limit becomes Stopped at its limit; anything else that takes the pill away lets it go at once, and anything new replaces either.
-    func follow(_ floating: PillState?, finishedCleanly: Bool, atLimit: Bool = false) {
+    /// A reply that ends cleanly while its pill floats becomes what `answer` says (Done without one) and a reply that stopped at its limit becomes Stopped at its limit; each holds, then goes.
+    /// A reply that was said aloud and is too long for the pill goes at once. Anything else that takes the pill away lets it go at once, and anything new replaces either.
+    func follow(_ floating: PillState?, finishedCleanly: Bool, atLimit: Bool = false, answer: @autoclosure () -> PillState? = nil) {
         hold?.cancel()
-        let ended = floating == nil && (finishedCleanly || atLimit) && target?.isRunning == true
-        target = ended ? (atLimit ? .limited : .done) : floating
+        (drain, hint) = (nil, false)
+        let wasReplying = replying
+        replying = floating != nil && (wasReplying || floating?.isRunning == true)
+        let said = target?.isRunning != true
+        let ended = floating == nil && (finishedCleanly || atLimit) && (target?.isRunning == true || wasReplying && (target == .speaking || target?.isAnswer == true))
+        target = floating
+        if ended {
+            let held = atLimit ? PillState.limited : answer() ?? .done
+            target = said && held == .replyReady ? nil : held
+        }
         if let target { shown = target }
-        guard ended else { return }
-        hold = Task { [doneHold] in
+        guard ended, let target else { return }
+        hold = Task { await countdown(for: target) }
+    }
+
+    private func countdown(for state: PillState) async {
+        guard let total = Self.dwell(state) else {
             try? await Task.sleep(for: doneHold)
             if !Task.isCancelled { target = nil }
+            return
         }
+        var left = total, waited = 0.0
+        drain = 1
+        while left > 0 {
+            try? await Task.sleep(for: .seconds(Self.tick))
+            guard !Task.isCancelled else { return }
+            waited += Self.tick
+            if state == .replyReady, waited >= Self.hintDelay, !hint { hint = true }
+            guard !pointerOver else { continue }
+            left -= Self.tick / (userActive() ? Self.busyStretch : 1)
+            drain = max(left / total, 0)
+        }
+        (target, drain) = (nil, nil)
     }
 }
 

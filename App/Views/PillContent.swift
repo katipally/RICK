@@ -17,7 +17,7 @@ extension PillState {
         switch self {
         case .thinking, .working, .writing, .meetingProcessing: RickMark(state: .working)
         case .speaking: RickMark(live: { .speaking(level: speechLevel()) })
-        case .done, .taskDone: RickMark(state: .complete)
+        case .done, .taskDone, .replyReady: RickMark(state: .complete)
         case .failure: RickMark(state: .error)
         default: RickMark()
         }
@@ -37,6 +37,10 @@ struct PillContent: View {
     /// The panel has the keyboard, so Esc stops a run; a closed notch's does not, and the pill hints at nothing it cannot do.
     var escStops = false
     var sizing = false
+    /// Rick is saying a reply aloud, so its pill shows the voice and Stop.
+    var speaking = false
+    /// The reply has waited long enough in the closed pill to say how to read it.
+    var hint = false
     /// A tap on the label rather than a button; set on a closed notch's pill, whose status opens the panel.
     var onOpen: (() -> Void)?
     var onContinue: () -> Void = {}
@@ -53,8 +57,8 @@ struct PillContent: View {
     /// How small Stop starts when it comes in, and how much brighter it gets under the pointer.
     private static let stopRestScale: CGFloat = 0.8
     private static let stopLift = 0.12
-    @ScaledMetric(relativeTo: .caption) private var markSide = RickSize.pillMark
-    @ScaledMetric(relativeTo: .caption) private var voiceMarkSide = RickSize.voiceMark
+    @ScaledMetric(relativeTo: .caption) private var scaledMark = RickSize.pillMark
+    @ScaledMetric(relativeTo: .caption) private var scaledVoiceMark = RickSize.voiceMark
     @State private var overStop = false
     @Environment(\.accessibilityReduceMotion) private var reduceMotion
 
@@ -84,11 +88,28 @@ struct PillContent: View {
         case .thinking, .working, .writing:
             row(stop: stop, markLed: true) { statusLabel(spoken) }
         case .speaking:
-            row(stop: stop ?? PillStop(help: "Stop speaking", esc: escStops) { if chat.isRevealing { chat.interrupt() } else { chat.onInterrupt?() } }, markLed: true) { markLabel(state.mark(speechLevel: speechLevel)) }
+            row(stop: stop ?? speakingStop, markLed: true, alone: true) { markSlot(state.mark(speechLevel: speechLevel), side: markSide) }
+        case .reply(let text):
+            row(stop: speaking ? stop ?? speakingStop : stop, markLed: true) {
+                HStack(spacing: markGap) {
+                    markSlot(speaking ? RickMark(live: { .speaking(level: speechLevel()) }) : RickMark(), side: markSide)
+                    PillReplyText(text: text, chat: chat, sizing: sizing).id(text)
+                }
+            }
+        case .replyReady:
+            row(markLed: true) {
+                HStack(spacing: markGap) {
+                    markSlot(state.mark(), side: markSide)
+                    HStack(spacing: RickSpacing.xs) {
+                        Text(spoken).font(.rickStatus).foregroundStyle(Color.rickTextPrimary)
+                        if hint { Text("Hover the notch to read").font(.rickStatus).foregroundStyle(Color.rickTextSecondary) }
+                    }
+                }
+            }
         case .latest(let responding):
             button("Latest", symbol: "arrow.down", stop: responding ? stop : nil, action: onBackToLatest)
         case .continueChat:
-            button("Continue", symbol: "arrow.uturn.left", action: onContinue)
+            button("Continue this chat", symbol: "arrow.uturn.left", action: onContinue)
         case .failure:
             failure
         case .done, .taskDone:
@@ -148,19 +169,24 @@ struct PillContent: View {
 
     private var stop: PillStop? { chat.canStop ? PillStop(help: "Stop", esc: escStops) { chat.interrupt() } : nil }
 
+    private var speakingStop: PillStop {
+        PillStop(help: "Stop speaking", esc: escStops) { if chat.isRevealing { chat.interrupt() } else { chat.onInterrupt?() } }
+    }
+
     // MARK: - Pieces
 
-    /// The height of a pill led by Rick's mark: the mark and its vertical padding, never under the floor.
-    private var markedHeight: CGFloat { max(NotchMetrics.pillHeight, markSide + 2 * RickSpacing.sm) }
+    /// Rick's mark and the voice mark, scaled with text size but never past what fits a one-line pill with its vertical padding.
+    private var markSide: CGFloat { min(scaledMark, PillFit.lineHeight - 2 * RickSpacing.sm) }
+    private var voiceMarkSide: CGFloat { min(scaledVoiceMark, PillFit.lineHeight - 2 * RickSpacing.sm) }
     /// Rick's mark sits centred in the pill's left cap, and a label with nothing after it ends half a pill height from the right edge.
-    private var capInset: CGFloat { (markedHeight - markSide) / 2 }
-    private var capEnd: CGFloat { markedHeight / 2 }
-    private var markGap: CGFloat { NotchMetrics.markGap * markedHeight }
+    private var capInset: CGFloat { (PillFit.lineHeight - markSide) / 2 }
+    private var capEnd: CGFloat { PillFit.lineHeight / 2 }
+    private var markGap: CGFloat { NotchMetrics.markGap * PillFit.lineHeight }
 
     /// A label and, when there is one, a Stop beside it. The label gives way to Stop, never the other way round.
     /// An `action` is a button after the label; its `help` is the label's full explanation, for the tooltip and for assistive tech.
-    /// `markLed` is a label that starts with Rick's mark, which then sits in the left cap.
-    private func row(stop: PillStop? = nil, action: NoticeAction? = nil, markLed: Bool = false, @ViewBuilder label: () -> some View) -> some View {
+    /// `markLed` is a label that starts with Rick's mark, which then sits in the left cap; `alone` is the mark and nothing else, which sits in the right cap too, so the pill is as wide as it is tall.
+    private func row(stop: PillStop? = nil, action: NoticeAction? = nil, markLed: Bool = false, alone: Bool = false, @ViewBuilder label: () -> some View) -> some View {
         let slot = shown(stop)
         return HStack(spacing: 0) {
             statusTap {
@@ -171,7 +197,7 @@ struct PillContent: View {
                     .lineLimit(1)
                     .truncationMode(.tail)
                     .padding(.leading, markLed ? capInset : RickSpacing.lg)
-                    .padding(.trailing, slot != nil || action != nil ? RickSpacing.sm : markLed ? capEnd : RickSpacing.lg)
+                    .padding(.trailing, slot != nil || action != nil ? RickSpacing.sm : alone ? capInset : markLed ? capEnd : RickSpacing.lg)
                     .padding(.vertical, RickSpacing.sm)
                     .contentShape(Rectangle())
             }
@@ -462,7 +488,7 @@ private struct HoverSpring: ViewModifier {
     let active: Bool
 
     func body(content: Content) -> some View {
-        content.rickAnimation(RickMotion.Pill.hover, value: active)
+        content.rickAnimation(RickMotion.Role.morph, value: active)
     }
 }
 
@@ -741,5 +767,115 @@ struct PillVoiceLine: View {
                 Text("Waiting for your voice \(max(Int(until.timeIntervalSince(context.date).rounded(.up)), 0)) s").monospacedDigit()
             }
         }
+    }
+}
+
+/// A short reply in the closed pill, in one line that rolls: the newest words stay in view and older ones leave at the left edge.
+/// The words come from a `StreamFlow` on the reply's text part, so they follow what the voice has said (or come in quickly when nothing is said),
+/// and what they have shown is reported to the chat, so a panel opened meanwhile carries on from the same word. The measuring copy lays out the whole reply, so the pill is as wide as it will get and never resizes per word.
+private struct PillReplyText: View {
+    let text: String
+    let chat: ChatStore
+    var sizing = false
+
+    @State private var flow: StreamFlow?
+    @State private var reveal = GlyphReveal()
+    @State private var settled = true
+    @Environment(\.accessibilityReduceMotion) private var reduceMotion
+
+    private var shown: String { PillReply.plain(flow?.pieces.map(\.text).joined() ?? "") }
+
+    var body: some View {
+        if sizing {
+            Text(PillReply.plain(text)).font(.rickStatus)
+        } else {
+            let line = TimelineView(.animation(minimumInterval: 1.0 / 60, paused: settled)) { context in
+                Text(shown)
+                    .font(.rickStatus)
+                    .foregroundStyle(Color.rickTextPrimary)
+                    .textRenderer(PillWordFade(reveal: reveal, frame: Int(context.date.timeIntervalSinceReferenceDate * 60), settled: settled, blur: reduceMotion ? 0 : RickMotion.wordFadeBlur))
+                    .fixedSize()
+            }
+            ViewThatFits(in: .horizontal) {
+                line
+                line
+                    .frame(maxWidth: .infinity, alignment: .trailing)
+                    .clipped()
+                    .mask(HStack(spacing: 0) {
+                        LinearGradient(colors: [.clear, .black], startPoint: .leading, endPoint: .trailing).frame(width: RickSpacing.lg)
+                        Color.black
+                    })
+            }
+            .onAppear(perform: start)
+            .onChange(of: shown) { _, new in
+                reveal.grow(to: new.count, at: ProcessInfo.processInfo.systemUptime)
+                settled = false
+            }
+            .task(id: shown) {
+                try? await Task.sleep(for: .seconds(GlyphReveal.span))
+                if !Task.isCancelled { settled = true }
+            }
+        }
+    }
+
+    private func start() {
+        guard flow == nil else { return }
+        guard let message = chat.latestAssistant,
+              let index = message.reply.parts.firstIndex(where: { if case .text(let part) = $0 { !part.isEmpty } else { false } }) else {
+            flow = StreamFlow(text: text, streaming: false)
+            return
+        }
+        let (id, store) = (message.id, chat)
+        let flow = StreamFlow(text: text, streaming: true, shown: store.shown(part: index, of: id) ?? "")
+        flow.update(text, streaming: false, pace: { store.pace(part: index, of: id) }, reveal: { store.reveal($0, part: index, of: id) })
+        self.flow = flow
+    }
+}
+
+/// Draws a line of text as `reveal` says: each glyph fades and unblurs in its turn, like a streamed reply's words.
+private struct PillWordFade: TextRenderer {
+    let reveal: GlyphReveal
+    /// Change every frame, and when the fade has ended, so each tick redraws.
+    let frame: Int
+    let settled: Bool
+    /// What a word blurs from as it comes into focus. 0 under Reduce Motion, which leaves the fade alone.
+    let blur: CGFloat
+
+    func draw(layout: Text.Layout, in context: inout GraphicsContext) {
+        guard !settled, let origin = layout.first?.first?.characterIndices.min() else {
+            for line in layout { context.draw(line) }
+            return
+        }
+        let now = ProcessInfo.processInfo.systemUptime
+        for line in layout {
+            for run in line where !run.isEmpty {
+                let characters = run.characterIndices
+                func look(_ i: Int) -> GlyphReveal.Look { reveal.look(of: origin.distance(to: characters[min(i, characters.count - 1)]), line: 0, at: now) }
+                var i = 0, current = look(0)
+                while i < run.count {
+                    var end = i + 1, next = current
+                    while end < run.count {
+                        next = look(end)
+                        if next != current { break }
+                        end += 1
+                    }
+                    draw(run[i..<end], current, in: &context)
+                    (i, current) = (end, next)
+                }
+            }
+        }
+    }
+
+    private func draw(_ glyphs: Text.Layout.RunSlice, _ look: GlyphReveal.Look, in context: inout GraphicsContext) {
+        guard look.progress < 1 else { return context.draw(glyphs) }
+        guard look.progress > 0 else { return }
+        var faded = context
+        faded.opacity = look.progress
+        let radius = look.sharp ? 0 : blur * (1 - look.progress)
+        if radius > 0 {
+            faded.clip(to: Path(glyphs.typographicBounds.rect.insetBy(dx: -2 * radius, dy: -2 * radius)))
+            faded.addFilter(.blur(radius: radius))
+        }
+        faded.draw(glyphs)
     }
 }

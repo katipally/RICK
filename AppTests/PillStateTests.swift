@@ -1,6 +1,7 @@
 @testable import Rick
 import AppKit
 import RChat
+import RCore
 import RHome
 import RStore
 import SwiftUI
@@ -69,7 +70,7 @@ final class PillStateTests: XCTestCase {
         XCTAssertEqual(resolve { $0.scrolledUp = true; $0.responding = true }, .latest(stop: true))
         XCTAssertEqual(resolve { $0.scrolledUp = true; $0.status = .writing }, .latest(stop: false), "a status held after the run ended offers no Stop")
         XCTAssertEqual(resolve { $0.scrolledUp = true }, .latest(stop: false))
-        XCTAssertEqual(resolve { $0.scrolledUp = true; $0.tab = .history }, .hidden, "only Home browses")
+        XCTAssertEqual(resolve { $0.scrolledUp = true; $0.tab = .routines }, .hidden, "only Chats browses")
     }
 
     func testTheRunningReplyShowsThinkingThenTheToolThenWriting() {
@@ -84,18 +85,28 @@ final class PillStateTests: XCTestCase {
     func testAFailedRunOffersRetryUntilTheComposerIsBack() {
         XCTAssertEqual(resolve { $0.failed = true }, .failure)
         XCTAssertEqual(resolve { $0.failed = true; $0.responding = true }, .thinking, "a retry in flight takes over")
-        XCTAssertEqual(resolve { $0.failed = true; $0.tab = .history }, .hidden)
+        XCTAssertEqual(resolve { $0.failed = true; $0.tab = .routines }, .hidden)
     }
 
-    func testHistoryOffersContinueOnlyForAnOpenConversation() {
-        XCTAssertEqual(resolve { $0.tab = .history; $0.historyOpen = true }, .continueChat)
-        XCTAssertEqual(resolve { $0.tab = .history }, .hidden)
-        XCTAssertEqual(resolve { $0.tab = .settings; $0.historyOpen = true }, .hidden)
+    func testAPastChatOffersContinueAndTheLiveChatKeepsItsComposer() {
+        XCTAssertEqual(resolve { $0.tab = .chats; $0.viewingPastChat = true }, .continueChat)
+        XCTAssertEqual(resolve { $0.tab = .chats }, .composer)
+        XCTAssertEqual(resolve { $0.tab = .settings; $0.viewingPastChat = true }, .hidden)
+        XCTAssertEqual(resolve { $0.tab = .chats; $0.viewingPastChat = true; $0.scrolledUp = true }, .continueChat, "Latest is for the live chat")
+        XCTAssertEqual(resolve { $0.tab = .chats; $0.viewingPastChat = true; $0.responding = true }, .thinking, "a run in flight still shows its status")
+        for tab in [NotchViewModel.Tab.routines, .timeTravel, .settings] { XCTAssertEqual(resolve { $0.tab = tab }, .hidden, "\(tab)") }
+    }
+
+    func testASpokenShortReplyTakesItsTextIntoThePillAndOtherSpeechKeepsTheMark() {
+        XCTAssertEqual(resolve { $0.speaking = true; $0.glance = "Opened Safari." }, .reply("Opened Safari."))
+        XCTAssertEqual(resolve { $0.speaking = true }, .speaking)
+        XCTAssertEqual(resolve { $0.glance = "Opened Safari." }, .composer, "a reply that is not being said has no business in the open slot")
+        XCTAssertEqual(resolve { $0.speaking = true; $0.glance = "Opened Safari."; $0.responding = true; $0.status = .writing }, .speaking, "the length of a reply still being written is not known")
     }
 
     func testOnlyDictationIsVoice() {
         let voice: [PillState] = [.listening(stop: true), .listening(stop: false), .preparing, .notice]
-        let other: [PillState] = [.hidden, .composer, .thinking, .working, .writing, .latest(stop: true), .approval, .failure, .continueChat, .done]
+        let other: [PillState] = [.hidden, .composer, .thinking, .working, .writing, .latest(stop: true), .approval, .failure, .continueChat, .done, .reply("Hi"), .replyReady]
         XCTAssertTrue(voice.allSatisfy(\.isVoice))
         XCTAssertFalse(other.contains(where: \.isVoice))
     }
@@ -103,7 +114,7 @@ final class PillStateTests: XCTestCase {
     // MARK: - Closed notch
 
     func testAClosedNotchFloatsWhatTheUserWatchesOrAnswersAndNothingElse() {
-        let floats: [PillState] = [.listening(stop: true), .preparing, .notice, .thinking, .working, .writing, .approval, .failure, .done, .paused]
+        let floats: [PillState] = [.listening(stop: true), .preparing, .notice, .thinking, .working, .writing, .approval, .failure, .done, .paused, .reply("Hi"), .replyReady]
         let stays: [PillState] = [.hidden, .composer, .latest(stop: true), .continueChat]
         XCTAssertTrue(floats.allSatisfy(\.floatsWhenClosed))
         XCTAssertFalse(stays.contains(where: \.floatsWhenClosed))
@@ -169,6 +180,75 @@ final class PillStateTests: XCTestCase {
         XCTAssertEqual(pill.target, .listening(stop: false), "the old hold must not clear the new pill")
     }
 
+    func testAFinishedReplyHoldsWhatTheAnswerSaysAndCountsDown() async {
+        let pill = ClosedPill(doneHold: .milliseconds(80), userActive: { false })
+        pill.follow(.writing, finishedCleanly: false)
+        pill.follow(nil, finishedCleanly: true, answer: .reply("Opened Safari."))
+        XCTAssertEqual(pill.target, .reply("Opened Safari."))
+        await eventually("the countdown starts full") { pill.drain != nil }
+        pill.follow(nil, finishedCleanly: false)
+        XCTAssertNil(pill.target)
+        XCTAssertNil(pill.drain, "an opened panel ends the countdown")
+    }
+
+    func testAReplyWithNoTextEarnsDoneAndAPointerHoldsTheCountdown() async throws {
+        let pill = ClosedPill(doneHold: .milliseconds(80), userActive: { false })
+        pill.follow(.working, finishedCleanly: false)
+        pill.follow(nil, finishedCleanly: true, answer: nil)
+        XCTAssertEqual(pill.target, .done)
+        let held = ClosedPill(doneHold: .milliseconds(80), userActive: { false })
+        held.pointerOver = true
+        held.follow(.writing, finishedCleanly: false)
+        held.follow(nil, finishedCleanly: true, answer: .replyReady)
+        await eventually("counting") { held.drain != nil }
+        try await Task.sleep(for: .seconds(0.5))
+        XCTAssertEqual(held.drain, 1, "nothing drains while the pointer is over the notch or the pill")
+        held.pointerOver = false
+        await eventually("draining") { (held.drain ?? 1) < 1 }
+    }
+
+    func testASpokenReplyHoldsItsTextOnceTheSpeechEndsAndALongOneGoes() {
+        let short = ClosedPill(userActive: { false })
+        short.follow(.writing, finishedCleanly: false)
+        short.follow(.speaking, finishedCleanly: false)
+        short.follow(.reply("Opened Safari."), finishedCleanly: false)
+        short.follow(nil, finishedCleanly: true, answer: .reply("Opened Safari."))
+        XCTAssertEqual(short.target, .reply("Opened Safari."))
+        let long = ClosedPill(userActive: { false })
+        long.follow(.writing, finishedCleanly: false)
+        long.follow(.speaking, finishedCleanly: false)
+        long.follow(nil, finishedCleanly: true, answer: .replyReady)
+        XCTAssertNil(long.target, "it was said aloud, so there is nothing to announce")
+        let announcement = ClosedPill(userActive: { false })
+        announcement.follow(.speaking, finishedCleanly: false)
+        announcement.follow(nil, finishedCleanly: true, answer: .reply("An old reply"))
+        XCTAssertNil(announcement.target, "speech that was not a run's reply never shows the chat's last one")
+    }
+
+    func testTheReadingTimeIsABeatPlusTimePerWordAndOnlyRepliesHaveOne() {
+        XCTAssertEqual(ClosedPill.dwell(.reply("one two three")) ?? 0, ClosedPill.noticeSeconds + 3 * ClosedPill.secondsPerWord, accuracy: 1e-9)
+        XCTAssertEqual(ClosedPill.dwell(.replyReady), ClosedPill.readySeconds)
+        XCTAssertNil(ClosedPill.dwell(.done))
+        XCTAssertGreaterThan(ClosedPill.busyStretch, 1)
+        XCTAssertGreaterThan(ClosedPill.readySeconds, ClosedPill.hintDelay)
+    }
+
+    func testOnlyAShortPlainReplyIsShownInThePill() {
+        func state(_ text: String, width: CGFloat = 504) -> PillState? { PillReply.state(for: Reply(text: text), maxWidth: width) }
+        XCTAssertEqual(state("Opened Safari."), .reply("Opened Safari."))
+        XCTAssertEqual(state("I opened **Safari** for you."), .reply("I opened **Safari** for you."))
+        XCTAssertEqual(PillReply.plain("I opened **Safari**\nfor you."), "I opened Safari for you.")
+        XCTAssertNil(state(""))
+        XCTAssertEqual(state(String(repeating: "word ", count: 80)), .replyReady, "more than two lines")
+        XCTAssertEqual(state("Here:\n- one\n- two"), .replyReady)
+        XCTAssertEqual(state("Run `ls`."), .replyReady)
+        XCTAssertEqual(state("1. First\n2. Second"), .replyReady)
+        XCTAssertEqual(state("# Title"), .replyReady)
+        XCTAssertEqual(state("| a | b |"), .replyReady)
+        XCTAssertEqual(state("It costs 3.5 million."), .reply("It costs 3.5 million."), "a number with a point is not a list")
+        XCTAssertEqual(state("Opened Safari.", width: 120), .replyReady, "the width the pill has sets how much is short")
+    }
+
     func testAPillLeavingTheOpenSlotStartsAtRestInsteadOfDroppingFromTheNotch() {
         let drop = ComposerDetach()
         drop.rest()
@@ -212,25 +292,25 @@ final class PillStateTests: XCTestCase {
         XCTAssertEqual(PillFit.size(.composer, ideal: .zero, fieldHeight: 90, maxWidth: 504, maxHeight: 400).height, 90, "a tall draft grows it")
     }
 
-    func testTheComposerRowIsAStepTallerThanTheStatusPill() {
-        XCTAssertEqual(NotchMetrics.pillHeight, 44)
+    func testEveryOneLineStateIsAsTallAsTheComposerRow() {
+        XCTAssertEqual(PillFit.lineHeight, NotchMetrics.composerButton)
         XCTAssertEqual(NotchMetrics.composerButton, 48)
         XCTAssertEqual(NotchMetrics.composerRadius, NotchMetrics.composerButton / 2, "a capsule at one line, keeping that radius as a draft grows")
         XCTAssertEqual(NotchMetrics.cardRadius, 22, "a card keeps the status pill's corner, not the composer's")
         XCTAssertEqual(NotchMetrics.composerGlyph, 17, "a composer button's glyph is a little over a third of its height")
         XCTAssertEqual(ComposerNSTextView.firstLineHeight, NotchMetrics.composerButton, accuracy: 0.5, "one line fills the row exactly")
         let working = PillFit.size(.working, ideal: CGSize(width: 180, height: 30), fieldHeight: 0, maxWidth: 504, maxHeight: 400)
-        XCTAssertLessThan(working.height, PillFit.size(.composer, ideal: .zero, fieldHeight: 0, maxWidth: 504, maxHeight: 400).height)
+        XCTAssertEqual(working.height, PillFit.size(.composer, ideal: .zero, fieldHeight: 0, maxWidth: 504, maxHeight: 400).height, "only the width changes between one-line states")
     }
 
     func testAStatusPillHugsItsContentAndNeverPassesTheComposer() {
         let hug = PillFit.size(.working, ideal: CGSize(width: 180, height: 30), fieldHeight: 0, maxWidth: 504, maxHeight: 400)
         XCTAssertEqual(hug.width, 180)
-        XCTAssertEqual(hug.height, NotchMetrics.pillHeight)
+        XCTAssertEqual(hug.height, PillFit.lineHeight)
         let long = PillFit.size(.working, ideal: CGSize(width: 900, height: 30), fieldHeight: 0, maxWidth: 504, maxHeight: 400)
         XCTAssertEqual(long.width, 504, "only at the maximum does text truncate")
         let tiny = PillFit.size(.thinking, ideal: CGSize(width: 4, height: 4), fieldHeight: 0, maxWidth: 504, maxHeight: 400)
-        XCTAssertEqual(tiny, CGSize(width: NotchMetrics.pillHeight, height: NotchMetrics.pillHeight))
+        XCTAssertEqual(tiny, CGSize(width: PillFit.lineHeight, height: PillFit.lineHeight))
     }
 
     func testAnApprovalCardSpansTheComposerAndStopsAtTheRoomTheCanvasLeaves() {
@@ -238,7 +318,7 @@ final class PillStateTests: XCTestCase {
         XCTAssertEqual(card, CGSize(width: 504, height: 150))
         XCTAssertEqual(PillFit.size(.approval, ideal: CGSize(width: 480, height: 5000), fieldHeight: 0, maxWidth: 504, maxHeight: 360).height, 360)
         XCTAssertEqual(PillFit.size(.approval, ideal: CGSize(width: 480, height: 5000), fieldHeight: 0, maxWidth: 504, maxHeight: 0).height,
-                       NotchMetrics.pillHeight, "no room still leaves a card that can be read by scrolling")
+                       PillFit.lineHeight, "no room still leaves a card that can be read by scrolling")
     }
 
     // MARK: - Measured text
@@ -310,17 +390,18 @@ final class PillStateTests: XCTestCase {
         XCTAssertGreaterThan(long, textWidth("Searching the web: ") + 2 * RickSpacing.lg)
     }
 
-    func testEveryStateHasAHeightThatFitsInsideTheFloor() throws {
+    func testEveryOneLineStateFitsTheSharedHeightWithItsMark() throws {
         let chat = try makeChat()
         for state in [PillState.continueChat, .latest(stop: true)] {
-            XCTAssertLessThanOrEqual(fitted(state, chat).height, NotchMetrics.pillHeight, "\(state)")
+            XCTAssertLessThanOrEqual(fitted(state, chat).height, PillFit.lineHeight, "\(state)")
         }
-        for state in [PillState.thinking, .writing, .failure] {
-            XCTAssertEqual(fitted(state, chat).height, RickSize.pillMark + 2 * RickSpacing.sm, accuracy: 0.5, "Rick's mark sets the status pill's height: \(state)")
+        for state in [PillState.thinking, .writing, .failure, .done, .speaking, .replyReady, .reply("Opened Safari."), .listening(stop: true)] {
+            XCTAssertEqual(fitted(state, chat).height, PillFit.lineHeight, accuracy: 0.5, "Rick's mark fits the shared height: \(state)")
         }
-        let listening = fitted(.listening(stop: true), chat).height
-        XCTAssertEqual(listening, RickSize.voiceMark + 2 * RickSpacing.sm, accuracy: 0.5, "the voice mark sets the listening pill's height, taller than the floor")
-        XCTAssertGreaterThan(listening, NotchMetrics.pillHeight)
+    }
+
+    func testAMarkOnlySpeakingPillIsAsWideAsItIsTall() throws {
+        XCTAssertEqual(fitted(.speaking, try makeChat()).width, PillFit.lineHeight, accuracy: 0.5)
     }
 
     func testAnApprovalCardKeepsItsButtonsOnScreenWhenTheRoomIsShort() async throws {
@@ -417,7 +498,7 @@ final class PillStateTests: XCTestCase {
         try await Task.sleep(for: .milliseconds(50))
         XCTAssertNotNil(chat.core.approvals.current)
         chat.beginWorking()
-        let (_, window) = hosted(PillContent(state: .thinking, chat: chat, voice: nil, width: 504, hovering: true), height: NotchMetrics.pillHeight)
+        let (_, window) = hosted(PillContent(state: .thinking, chat: chat, voice: nil, width: 504, hovering: true), height: PillFit.lineHeight)
         let stopped = try await clickAcross(window, fromRight: true) { chat.core.approvals.current == nil }
         XCTAssertTrue(stopped, "Hovering swaps the esc keycap for Stop, which is ChatStore.interrupt, which denies what is waiting")
         waiting.cancel()
@@ -432,7 +513,7 @@ final class PillStateTests: XCTestCase {
         for onOpen in handlers {
             TaskControl.shared.pause(TaskControl.chat, .hand)
             defer { TaskControl.shared.release(TaskControl.chat) }
-            let (_, window) = hosted(PillContent(state: .paused, chat: chat, voice: nil, width: 504, onOpen: onOpen), height: NotchMetrics.pillHeight)
+            let (_, window) = hosted(PillContent(state: .paused, chat: chat, voice: nil, width: 504, onOpen: onOpen), height: PillFit.lineHeight)
             let resumed = try await clickAcross(window, fromRight: true) { TaskControl.shared.hold(for: TaskControl.chat) == nil }
             XCTAssertTrue(resumed, "Resume is a button of its own beside the label that opens the panel")
         }
@@ -446,7 +527,7 @@ final class PillStateTests: XCTestCase {
         chat.onInterrupt = { interrupted = true }
         TaskControl.shared.pause(TaskControl.chat, .hand)
         defer { TaskControl.shared.release(TaskControl.chat) }
-        let (_, window) = hosted(PillContent(state: .paused, chat: chat, voice: nil, width: 504, onOpen: {}), height: NotchMetrics.pillHeight)
+        let (_, window) = hosted(PillContent(state: .paused, chat: chat, voice: nil, width: 504, onOpen: {}), height: PillFit.lineHeight)
         let stopped = try await clickAcross(window, fromRight: true) { interrupted }
         XCTAssertTrue(stopped)
         XCTAssertNil(TaskControl.shared.hold(for: TaskControl.chat), "a hold does not outlive the turn it stopped, or the next turn would wait at its first tool call")
@@ -461,7 +542,7 @@ final class PillStateTests: XCTestCase {
         chat.errorText = "Model failed"
         XCTAssertTrue(chat.showsFailure)
         let before = chat.runID
-        let (_, window) = hosted(PillContent(state: .failure, chat: chat, voice: nil, width: 504), height: NotchMetrics.pillHeight)
+        let (_, window) = hosted(PillContent(state: .failure, chat: chat, voice: nil, width: 504), height: PillFit.lineHeight)
         let retried = try await clickAcross(window) { chat.runID == before + 1 || chat.errorText != "Model failed" }
         XCTAssertTrue(retried, "retryLast ran, so a run started or the missing model was reported")
         chat.interrupt()

@@ -14,9 +14,11 @@ struct NotchAutoOpen {
     mutating func noteClosed(run: Int, bySend: Bool = false) { if !bySend { expandedRun = run } }
 
     /// A draft or an open sheet holds the panel against the pointer leaving; a deliberate click away (`deliberate`) overrides them, but never for a notch Rick opened that is still being read or heard.
+    /// A notch the pointer opened to peek at a busy chat (`peek`) closes when the pointer leaves, even mid-run or mid-speech, like one the person opened.
     static func mayCollapse(isAutoOpened: Bool, isResponding: Bool, isSpeaking: Bool, approvalPending: Bool,
-                            pointerInside: Bool, hasDraft: Bool, isEditing: Bool = false, deliberate: Bool = false) -> Bool {
-        guard !isResponding, !approvalPending else { return false }
+                            pointerInside: Bool, hasDraft: Bool, isEditing: Bool = false, deliberate: Bool = false, peek: Bool = false) -> Bool {
+        guard !approvalPending, peek || !isResponding else { return false }
+        if peek { return deliberate || !(hasDraft || isEditing) }
         if isAutoOpened { return !pointerInside && !hasDraft && !isSpeaking }
         return deliberate || !(hasDraft || isEditing)
     }
