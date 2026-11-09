@@ -93,10 +93,10 @@ public enum CloudProvider: String, CaseIterable, Sendable, Identifiable {
 
 /// Why a reply is not coming from the model the user asked for, or what a missing piece blocks.
 enum CloudBlock {
-    static func noKey(_ provider: CloudProvider) -> ChatError { .unavailable("\(provider.company) has no API key yet. Add one in Settings, Models.") }
-    static func noConsent(_ provider: CloudProvider) -> ChatError { .unavailable("Rick needs your OK before sending anything to \(provider.company). Review it in Settings, Models.") }
-    static func noAddress(_ provider: CloudProvider) -> ChatError { .unavailable("\(provider.company) has no server address yet. Add one in Settings, Models.") }
-    static func noModel(_ provider: CloudProvider) -> ChatError { .unavailable("\(provider.company) has no model chosen yet. Pick one in Settings, Models.") }
+    static func noKey(_ provider: CloudProvider) -> ChatError { .unavailable("\(provider.company) has no API key yet. Add one in Settings, Brain.") }
+    static func noConsent(_ provider: CloudProvider) -> ChatError { .unavailable("Rick needs your OK before sending anything to \(provider.company). Review it in Settings, Brain.") }
+    static func noAddress(_ provider: CloudProvider) -> ChatError { .unavailable("\(provider.company) has no server address yet. Add one in Settings, Brain.") }
+    static func noModel(_ provider: CloudProvider) -> ChatError { .unavailable("\(provider.company) has no model chosen yet. Pick one in Settings, Brain.") }
 }
 
 /// One piece of a message in the order it was typed.

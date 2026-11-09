@@ -27,7 +27,7 @@ public struct RickSettings: Codable, Sendable, Equatable {
     /// Speaks with the downloaded neural voice instead of the system one. Off until the voice is downloaded.
     public var naturalVoice = false
     /// A closed notch opens by itself when an answer, an error or an approval needs to be seen.
-    public var autoOpenOnAnswer = true
+    public var autoOpenOnAnswer = false
     /// Lets the chat browser start from a copy of the user's browser logins. Off until the user agrees; turning it off deletes the copy.
     public var browserUseRealProfile = false
     /// Browsers by name whose logins may be copied. Nil means the one Rick would use by default, as before this was a choice.

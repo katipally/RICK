@@ -3,15 +3,15 @@ import XCTest
 
 final class SettingsTabTests: XCTestCase {
     func testTabsAreInOrder() {
-        XCTAssertEqual(SettingsTab.allCases, [.general, .models, .voice, .privacy, .extensions])
-        XCTAssertEqual(SettingsTab.allCases.map(\.label), ["General", "Models", "Voice", "Privacy", "Extensions"])
+        XCTAssertEqual(SettingsTab.allCases, [.general, .brain, .voice, .privacy, .skills])
+        XCTAssertEqual(SettingsTab.allCases.map(\.label), ["General", "Brain", "Voice", "Privacy", "Skills"])
     }
 
     func testArrowsStopAtEitherEnd() {
         XCTAssertEqual(SettingsTab.general.moved(by: -1), .general)
-        XCTAssertEqual(SettingsTab.extensions.moved(by: 1), .extensions)
-        XCTAssertEqual(SettingsTab.models.moved(by: 1), .voice)
-        XCTAssertEqual(SettingsTab.voice.moved(by: -1), .models)
+        XCTAssertEqual(SettingsTab.skills.moved(by: 1), .skills)
+        XCTAssertEqual(SettingsTab.brain.moved(by: 1), .voice)
+        XCTAssertEqual(SettingsTab.voice.moved(by: -1), .brain)
     }
 
     func testEveryTabHasItsOwnLabelAndSymbol() {

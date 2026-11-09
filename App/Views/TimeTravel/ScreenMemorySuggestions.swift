@@ -19,7 +19,7 @@ struct ScreenMemorySuggestions: View {
                     if core.settingsFile.value.proactive.screenMemory {
                         Text("Nothing yet. When Rick notices something lasting on your screen, such as a person, a project or a preference, it waits here. Nothing is saved unless you say so.")
                     } else {
-                        Text("Screen memory is off. Turn it on in Settings, Proactive, and Rick will suggest things it notices on your screen.")
+                        Text("Screen memory is off. Turn it on in Settings, General, Proactive, Advanced, and Rick will suggest things it notices on your screen.")
                     }
                 }
                 .font(.rickCaption).foregroundStyle(Color.rickTextTertiary).fixedSize(horizontal: false, vertical: true)

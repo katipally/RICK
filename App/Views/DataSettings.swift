@@ -15,7 +15,7 @@ struct DataSettingsView: View {
     private struct Measure: Hashable { let hidden: Bool; let pass: Int }
 
     var body: some View {
-        SettingsSection("Data", actionTitle: "Refresh", action: { usage = nil; pass += 1 }) {
+        SettingsSection("Data and storage", actionTitle: "Refresh", action: { usage = nil; pass += 1 }) {
             storage
             SettingsRow("Keep the activity log for", footnote: "Every approval and action is logged. Older entries are dropped. The log is also capped at \(AuditRetention().keepRows.formatted()) entries.") {
                 SettingsMenu(selection: Binding(get: { core.settingsFile.value.auditRetentionDays }, set: { value in report.perform { try await core.setAuditRetentionDays(value) } }),
@@ -24,14 +24,6 @@ struct DataSettingsView: View {
             SettingsRow("Keep undo copies for", footnote: "Older changes can no longer be undone, and the file copies kept for them are deleted.") {
                 SettingsMenu(selection: Binding(get: { core.settingsFile.value.undoRetentionDays }, set: { value in report.perform { try await core.setUndoRetentionDays(value) } }),
                              options: [7, 30, 90, 365], title: Self.days)
-            }
-            SettingsRow("Keep Time Travel screens for", footnote: "Older screenshots and the text read from them are deleted.") {
-                SettingsMenu(selection: Binding(get: { core.settingsFile.value.timelineRetentionDays }, set: { value in report.attempt { try core.setTimelineRetentionDays(value) } }),
-                             options: [3, 7, 14, 30, 60], title: Self.days)
-            }
-            SettingsRow("Keep meetings for", footnote: "Older recordings, transcripts, summaries and action items are deleted.") {
-                SettingsMenu(selection: Binding(get: { core.settingsFile.value.meetingsRetentionDays }, set: { value in report.attempt { try core.setMeetingsRetentionDays(value) } }),
-                             options: [3, 7, 14, 30, 60], title: Self.days)
             }
             SettingsRow("Delete all data", footnote: "Erases your chats, memory, tasks, logs, attachments, browser copies, undo copies and settings, then restarts Rick.") {
                 Button("Delete…", role: .destructive) { confirming = true }
@@ -88,7 +80,7 @@ struct DataSettingsView: View {
     }
 
     private static func size(_ bytes: Int64) -> String { bytes.formatted(.byteCount(style: .file)) }
-    private static func days(_ count: Int) -> String { count == 365 ? String(localized: "1 year") : String(localized: "\(count) days") }
+    static func days(_ count: Int) -> String { count == 365 ? String(localized: "1 year") : String(localized: "\(count) days") }
 }
 
 /// A confirmation that says what goes, offers the Keychain, and does not start until asked.

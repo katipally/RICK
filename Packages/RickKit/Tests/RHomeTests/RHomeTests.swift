@@ -93,13 +93,13 @@ private func settingsFile(_ home: RickHome) -> ConfigFile<RickSettings> {
     #expect(try RickSettings.decode(data) == chosen)
 }
 
-@Test func autoOpenOnAnswerDefaultsOnAndRoundTripsAsSnakeCase() throws {
-    #expect(try RickSettings.decode(Data("{}".utf8)).autoOpenOnAnswer)
-    var off = RickSettings()
-    off.autoOpenOnAnswer = false
-    let data = try off.encoded()
-    #expect(String(decoding: data, as: UTF8.self).contains("\"auto_open_on_answer\" : false"))
-    #expect(try RickSettings.decode(data) == off)
+@Test func autoOpenOnAnswerDefaultsOffAndRoundTripsAsSnakeCase() throws {
+    #expect(try !RickSettings.decode(Data("{}".utf8)).autoOpenOnAnswer)
+    var on = RickSettings()
+    on.autoOpenOnAnswer = true
+    let data = try on.encoded()
+    #expect(String(decoding: data, as: UTF8.self).contains("\"auto_open_on_answer\" : true"))
+    #expect(try RickSettings.decode(data) == on)
 }
 
 @Test func fileSearchSettingsDefaultAndRoundTripAsSnakeCase() throws {

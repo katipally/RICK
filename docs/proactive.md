@@ -1,21 +1,21 @@
 ## Screen digest
 
-Rick reads each closed hour of what was on your screen with Apple's on-device model, keeps a short summary and the things worth acting on, and watches live frames for the same error coming back. It lives in `RTimeline` (`Digest*.swift`, `StuckDetector.swift`). Nothing here reads the screen with a cloud model, whatever the route is, and nothing goes into Memory without a person approving it (wave 2).
+Rick reads each closed hour of what was on your screen with Apple's on-device model, keeps a short summary and the things worth acting on. It lives in `RTimeline` (`Digest*.swift`). Nothing here reads the screen with a cloud model, whatever the route is, and nothing goes into Memory without a person approving it (wave 2).
 
 ```
  capture (redacted text, per frame)
-      |                         \
-      | closed segments          \  every frame, no model
-      v                           v
- DigestService.runPass      StuckDetector.observe
-  hour by hour from cursor   same error N times in M min, same app
-      |                           |
-      v                           |
- chunk to the 8K window           |
- -> model.read (@Generable)       |
- -> ground quotes in the text     |
-      |                           |
-      v                           v
+      |
+      | closed segments
+      v
+ DigestService.runPass
+  hour by hour from cursor
+      |
+      v
+ chunk to the 8K window
+ -> model.read (@Generable)
+ -> ground quotes in the text
+      |
+      v
  digests + digest_items   -----> newItems() stream  ----> nudge engine
  (timeline.sqlite)               items(since:), digests(in:)
 ```
@@ -44,17 +44,13 @@ Each item has a kind (`person`, `project`, `deadline`, `promise`, `openLoop`, `e
 
 A model item is kept only when its quote is really in the text of one of the chunk's segments (case, accents and spacing aside; the stored quote is the screen's own wording), the item's words mostly appear in that segment, nothing in it looks like a secret (`SecretGuard`), and its confidence is at least 0.3. The frame is the first one that held the quote. At most 20 per hour. The id is a hash of the hour, kind and words, so it is stable for dedupe.
 
-### Stuck signal
-
-`StuckDetector` needs no model. For each frame it finds error-like lines (fixed phrases such as `error:`, `build failed`, `permission denied`, `command not found`; a nonzero exit code; HTTP 4xx or 5xx), skips "0 errors" style lines, and normalizes digits away so a changed line number is the same error. The same error in the same app seen 3 times, at least 30 s apart, inside 10 minutes, emits one `error` item with `count`, then stays quiet for 15 minutes. It is not stored. State is at most 64 tracked errors with 6 times each.
-
 ### API
 
 ```swift
 // TimelineService.digest : DigestService
 func digests(in: DateInterval) async throws -> [ScreenDigest]
 func items(since: Date, kinds: Set<DigestItem.Kind> = [], minConfidence: Double = 0, limit: Int = 100) async throws -> [DigestItem]
-func newItems() -> AsyncStream<[DigestItem]>   // digest items and stuck errors, one stream per call
+func newItems() -> AsyncStream<[DigestItem]>   // one stream per call
 ```
 
 `items(since:)` filters on when the quote was on screen. `newItems()` delivers only what is found after the call.
@@ -72,7 +68,7 @@ Migration `v4_digests` adds `digests` (unique `start_ts`), `digest_items` (index
 One owner decides every unprompted thing Rick says: `ProactiveCenter` (`Packages/RickKit/Sources/RHome/ProactiveCenter.swift`), judged by the pure `ProactivePolicy` (`ProactivePolicy.swift`). Producers submit a `Suggestion` and never show anything themselves. The notch and the notification fallback only draw what the center holds. `RickCore.proactive` is the one instance.
 
 ```
- producer (reminder, promise, follow-up, stuck, memory, brief, meeting)
+ producer (reminder, promise, follow-up, memory, brief, meeting)
         |  submit(Suggestion, perform:)
         v
  +--------------------------------------------------------------+
@@ -132,19 +128,19 @@ Volume sets the numbers. Nothing is hardcoded in the UI.
 | Normal | 5 | 0.70 | x1 |
 | High | 10 | 0.55 | x0.5 |
 
-The threshold climbs by up to 0.15 as the day's budget fills, so the last nudge of a day must be a better one. The budget is per calendar day. Base cooldowns: reminder 10 min, promise, follow-up and other 30 min, memory 45 min, stuck 60 min, meeting and brief none. After 2 dismissals in a row of a kind, each further dismissal doubles that kind's cooldown, up to a day; an accepted suggestion ends the streak, and a streak older than 3 days is forgotten. Quiet days produce nothing: nothing submitted, or nothing above the threshold, shows no pill, no badge and no notification.
+The threshold climbs by up to 0.15 as the day's budget fills, so the last nudge of a day must be a better one. The budget is per calendar day. Base cooldowns: reminder 10 min, promise, follow-up and other 30 min, memory 45 min, meeting and brief none. After 2 dismissals in a row of a kind, each further dismissal doubles that kind's cooldown, up to a day; an accepted suggestion ends the streak, and a streak older than 3 days is forgotten. Quiet days produce nothing: nothing submitted, or nothing above the threshold, shows no pill, no badge and no notification.
 
 **Suppressions** (`ProactiveSuppression`): a meeting recording or being offered (`MeetingController`), a fullscreen app (`NSApp.currentSystemPresentationOptions`), a notch panel open, talking to Rick (dictation, or a reply running; typing in the composer needs the notch open, so it is covered by the open panel), and a macOS Focus (`INFocusStatusCenter`, read only after the person allowed it; it is asked for when "Stay quiet during a Focus" is turned on, never unprompted, and macOS reports nothing otherwise, so Focus then counts as off). Non-urgent items blocked by one go to the brief queue, because by the next calm moment they are no longer timely. Urgent items are queued, not dropped: they wait at the front and show at the first allowed moment (checked every 15 seconds and whenever the notch opens or closes), unless they expire first, so a producer should give an urgent item an expiry. A pill already up when a meeting, fullscreen app or Focus begins is parked and returns when it ends. An open notch or typing does not take back a pill the person is already looking at. Quiet hours are softer than these: urgent items pass them.
 
 **Surfaces.** A closed notch floats the compact pill (the kind's icon, the title, "+N" for the queue, and a cross that means Not now). Tapping it opens the panel on Chat with the card in the pill's slot: title, detail or sections of rows, the producer's buttons, then Hide, Not now and Never for this, and "N more waiting". The card scrolls inside the room the canvas leaves, so the buttons stay on screen. A hover-opened panel does not expand a waiting suggestion; the pill returns when it closes. Where no pill can float (a compact fullscreen handle, or dictation holding the pill) the notch pulses with a sparkle badge, like a waiting meeting offer, and the badge or handle opens the card. When the decision says notify and macOS notifications are already allowed (the engine never asks for permission), the `suggestion` category posts a banner with Yes (the primary action) and Not now; a tap opens the card. A card is generic: `Suggestion.card` is `SuggestionCard(sections:)`, each section holding rows with their own actions, so the briefs reuse it.
 
-**Settings.** Settings, General, Proactive. Everything is one `proactive` object in `~/.rick/settings.json`:
+**Settings.** Settings, General, Proactive (the sources, briefs apart, Focus and log under its Advanced). Everything is one `proactive` object in `~/.rick/settings.json`:
 
 | Key | Default |
 |---|---|
 | `proactive.enabled` | true. The master switch: off clears what waits, cancels banners and silences all of it |
 | `proactive.volume` | `normal` (`off`, `low`, `normal`, `high`) |
-| `proactive.reminders`, `promises`, `follow_ups`, `stuck_helper`, `screen_memory`, `brief` | true |
+| `proactive.reminders`, `promises`, `follow_ups`, `screen_memory`, `brief` | true |
 | `proactive.morning_brief`, `evening_brief` | true |
 | `proactive.morning_brief_minute`, `evening_brief_minute` | 360 (6:00), 1080 (18:00); minutes after midnight, the first unlock after |
 | `proactive.quiet_hours`, `quiet_start_minute`, `quiet_end_minute` | false, 1320, 480 |
@@ -199,7 +195,7 @@ Rick suggests durable facts it noticed on your screen, such as a person and thei
   action Review opens Memory > Suggestions      Timeline      (id and wording)
 ```
 
-**Gate.** `proactive.screen_memory` (Settings, Proactive) with the master switch. Off, the producer reads nothing and submits nothing, and the engine would silence a `.memory` suggestion anyway (check 6). The list stays: suggestions already found remain until you answer them. Time Travel and the digest must be on for any item to exist.
+**Gate.** `proactive.screen_memory` (Settings, General, Proactive, Advanced) with the master switch. Off, the producer reads nothing and submits nothing, and the engine would silence a `.memory` suggestion anyway (check 6). The list stays: suggestions already found remain until you answer them. Time Travel and the digest must be on for any item to exist.
 
 **Not spammy.** One suggestion with a fixed id (`screen-memory`) covers every batch: a later batch refreshes the waiting one in place with the new total, and answering the last pending item withdraws it. It is `fyi` and low urgency, so the engine sends it to the brief, never to a pill or a notification.
 
@@ -215,49 +211,6 @@ Rick suggests durable facts it noticed on your screen, such as a person and thei
 `pending` holds at most 100 (the oldest drops first). `closed` is the answered set: a short SHA-256 of the item id (`i:`) and of the lowercased letters and digits of the wording (`t:`) for everything saved or dismissed, at most 2,000 (the oldest is forgotten first). So an answered suggestion never returns for the same item or the same words, and its text is not kept. The `until` expiry idea is not used: `MemoryStore` has no expiry, and its format is unchanged.
 
 **Chat chips.** The declined set of the chat memory chips (`MemorySuggester`) is now kept in `~/.rick/proactive/declined-facts.json` too, so a decline survives a relaunch. It is still capped at 100 and cleared when full.
-
-## Stuck helper
-
-Rick offers help when the same error keeps coming back, and looks at the screen only after you ask. Detecting is `StuckDetector` (no model, on this Mac); the producer is `StuckHelper` (`App/Core/StuckHelper.swift`).
-
-```
- StuckDetector (3 sightings in 10 min)
-        | newItems(): DigestItem .error, id "stuck-..."
-        v
- StuckHelper.offer -> Suggestion(.stuck) -> ProactiveCenter
-        |                                    pill: "Stuck on this Terminal error?"  [Help] [x]
-        |                                    Not now, Never for this: the engine's own
-        v  Help
- chat opens on a fresh conversation:
-   [frame chip] "About this screen (...): I keep hitting this error in Terminal: <line>. Help me fix it."
-        |
-        +-- route is Local ------> sent at once
-        +-- Auto, Private Cloud, cloud -> waits in the composer; Send meets the cloud gate
-```
-
-### What it offers
-
-- Only live stuck signals: kind `error` with an id starting `stuck-`. An error the hourly digest found is not "stuck right now" and is ignored, as is every other kind.
-- The id is the item's id, so the same sighting never doubles. `pattern` is `stuck:<bundle id>:<hash>` of the error line with digits removed, so "Never for this" blocks that error in that app whatever its line number, and the saved list holds no screen text.
-- Confidence is 0.7 at 3 sightings and 0.05 more for each further one, up to 0.9, so at Low volume (0.85) it takes 6 sightings. Urgency is normal, the audience is `needsYou`, and the suggestion expires after 20 minutes.
-- Title "Stuck on this <app> error?", detail the error line on one line cut to 120 characters (it is already redacted by the capture). The only button of its own is Help; Not now and Never come from the engine. The engine's own cooldown (stuck, 60 minutes), budget, quiet hours and suppressions decide when it shows. The `proactive.stuck_helper` switch is checked by the engine (decision order 6), not repeated here.
-
-### Help
-
-Help opens the chat and starts a new conversation (a reply in progress is never replaced: the question joins the draft instead). The frame goes in through the same path as "Ask Rick about this" (`ChatStore.ask(about:)`, `FrameAttachment.plan`), so the privacy rules apply as they do there: a hidden screen is not attached, a frame past retention falls back to the question alone, and a chat that could never send the picture keeps it out. Nothing about the gate is bypassed or duplicated.
-
-Auto-send decision: the question is sent at once only when the chat's route is Local, because then nothing can leave the Mac. Every route that can leave it (Auto, Private Cloud, a cloud provider) leaves the picture and question in the composer for one tap on Send. Auto is treated as able to leave because the router picks the model only when a message is sent. The send is then the ordinary turn: `TurnKit` withholds the screenshot when `timeline_cloud_access` is off, and asks "Send Time Travel frame N to ...?" every time when it is on.
-
-### Lifecycle
-
-The subscription (`StuckHelper.apply(enabled:)`) follows Time Travel: it runs while capture is on and not paused, and `stop()` ends the stream and withdraws what it offered. It stops on:
-
-- Time Travel turned off or paused (`onTimelineChange`).
-- Quit, and Delete All Data (the quiesce step).
-
-Stop Everything does not stop it: capture stays as set, so the helper keeps listening with it. Stop Everything still clears the pills that are waiting or showing (`ProactiveCenter.clearPending`), and a later stuck error is offered as usual.
-
-Starting is a no-op while it runs, so settings changes do not stack subscriptions. Cost is O(items) per batch and one stored task and id set; nothing is stored or logged, and the proactive history keeps only the title.
 
 ## Daily brief
 

@@ -61,7 +61,7 @@ Settled with the user.
 
 Turn on sets `timeline_enabled`, then raises the Screen Recording prompt (`SystemAccess.screenRecording.request()`). It does not touch `meetings_enabled`; meetings are offered from the Meetings subtab. Later, Back and Continue never change a setting.
 
-**2. Local model only on cloud routes.** `timeline` and `meeting_search` are not in the tool list of a turn that could land on a model off this Mac, unless `timeline_cloud_access` is on (default false, Settings > Privacy > Time Travel).
+**2. Local model only on cloud routes.** `timeline` and `meeting_search` are not in the tool list of a turn that could land on a model off this Mac, unless `timeline_cloud_access` is on (default false, the Time Travel tab's settings).
 - *Seam.* `RickCore.routeWindows` (`App/Core/RickCore.swift`) already walks `router.plan(...).targets`, every target a turn could land on, fallbacks included. It also reports whether any target is `.pcc` or `.cloud` (`RouteTarget` in `RModels/Cloud/ModelRouter.swift`; `.local` and `.apple` stay on the Mac, to verify for `.apple`). `turnKit` (`App/Core/TurnKit.swift`) passes that flag down, and where it calls `RickTools.make(toolSystem, ...)` it hands in a copy of `toolSystem` with `timeline` and `meetings` set to nil. `make` registers the tools only when non-nil, so they also vanish from `find_tools`.
 - *Toggle on.* The tools appear on cloud routes and each read still goes through the normal approval, so a cloud read is asked about every time, not run directly.
 - *MCP.* `rick mcp serve` is an external client with no model route (`TurnSource.mcp`, `runsModel` false). The route gate does not apply; reads stay approval-gated through `ToolGate.grantHeld` and `asksReads`, whatever the toggle says.
@@ -330,7 +330,7 @@ The semantic scan is a linear pass over unit vectors with `vDSP_dotpr`, no per-r
 - Without an embedder (no sentence model for the language) search is keyword only and says so.
 - Embedding happens when a segment closes, at utility priority, one at a time. An open segment is searchable by keyword only.
 - Results are segments. Filters: time range, app. A query of one or two characters falls back to a recent-first list.
-- Screen digest: a third ranking, the segments of the hours whose on-device digest summary matches (`digests_fts`, 5 hours and 3 segments each), joins the same fusion. The digest, its items and the stuck signal are described in `docs/proactive.md` under "Screen digest"; retention and every delete path remove digests with the frames they came from.
+- Screen digest: a third ranking, the segments of the hours whose on-device digest summary matches (`digests_fts`, 5 hours and 3 segments each), joins the same fusion. The digest and its items are described in `docs/proactive.md` under "Screen digest"; retention and every delete path remove digests with the frames they came from.
 
 ### Tools
 
@@ -432,7 +432,7 @@ The title is the matching calendar event's title, else the call window's title, 
                                                               lines (channel, start_ms, end_ms, text)
 ```
 
-- **Mic.** Subscribe through `VoiceAudioEngine.listen` (`App/Voice/VoiceAudioEngine.swift`) as one more lease on the shared engine. A second `AVAudioEngine` would fight the dictation and wake-word paths for the mic. The engine delivers mono buffers and stops itself when the last lease is released.
+- **Mic.** Subscribe through `VoiceAudioEngine.listen` (`App/Voice/VoiceAudioEngine.swift`) as one more lease on the shared engine. A second `AVAudioEngine` would fight the dictation and Speak over Rick paths for the mic. The engine delivers mono buffers and stops itself when the last lease is released.
 - **Device switching.** The input follows the system default, including AirPods, USB and other Bluetooth headsets. The engine rebuilds itself on a configuration change (`configurationChanged`), but it asks a lease for a new handler only when the sample rate changes (`refreshHandlers`). A switch between two devices with the same rate would go unnoticed, so the recorder also listens to `kAudioHardwarePropertyDefaultInputDevice`. On either event it closes the current `me` file, opens `me.2.m4a` with the new format, restarts its own transcriber, and records an `audio_files` row with the device name. It never fails the recording. This differs from `SpeechAnalyzerEngine`, which yields `VoiceError.deviceChanged` and stops.
 - **Bluetooth.** When a call app already holds AirPods or another headset mic, macOS is already in the Bluetooth call profile, so recording the same input adds no extra quality loss. Rick never opens the mic before the call app does, for the same reason.
 - **System audio.** A Core Audio process tap: `CATapDescription` for the call app's audio processes, `AudioHardwareCreateProcessTap`, then an aggregate device whose tap list holds the tap, an IO proc reading its buffers, and the tap's format from `kAudioTapPropertyFormat`. Browsers play call audio from helper processes, so the process list is every audio process whose bundle id starts with the call app's. If none match, the fallback is a global tap that excludes Rick, and the card says it recorded all system audio. The IO callback only copies into a ring buffer; a writer queue does the file and transcriber work.
@@ -490,7 +490,7 @@ The notch gains a fourth tab. `NotchViewModel.Tab` becomes `home, history, timeT
 | `NotchView.swift`, the `ui.showMemory` assignment | Sets the Time Travel section to Memory and selects `.timeTravel`. |
 | `HistoryUIState.showMemory` (`HistoryView.swift`) | Keeps its name and its callers. Only what the notch assigns to it changes. |
 | `MemoryUsedNote` "Open Memory" button | No change; it calls `historyUI?.showMemory()`. |
-| `README.md`, the line starting "Memory and Agent tasks are in the notch's History tab" | Rewritten: History has Chats and Tasks, Time Travel has Timeline, Search, Meetings and Memory. |
+| `README.md`, the line starting "Memory and Agent tasks are in the notch's History tab" | Rewritten: Chats has chats and tasks, Time Travel has Timeline, Search, Meetings and Memory. |
 
 ### Subtabs
 
@@ -540,7 +540,7 @@ On the Timeline, **Ask Rick about this** goes to Chat and attaches the frame as 
 - **Site icons.** For a page in a browser only. Rick asks the site itself over https: it reads the root page of the host for its declared `apple-touch-icon` or `icon` link, and falls back to `/favicon.ico`. It never uses a third-party icon service, and it sends only the host (never the path, query or title of the page that was open) with no cookies, no cache and no credentials. The picture is scaled to 64 px and kept as `~/.rick/timeline/favicons/<host>.png`, one per host, owner-only. A host with no icon is remembered as a `<host>.none` marker for a week; a failed attempt is not repeated for ten minutes, and when the Mac looks offline no host is tried for a minute, so a full scrubber never makes a storm of requests and the app icon stays up with no spinner.
 - **Never asked.** A host that is not a public name (`localhost`, a name without a dot, an IP address in any notation, `.local`, `.lan`, `.internal`, `.home.arpa`, `.test` and the like), a name that resolves to a private, loopback, link-local or shared address, a redirect to anything that fails the same checks, a non-https address, an app in `timeline_excluded_apps` or the built-in and user sensitive apps, a window whose title marks it private, and anything while `timeline_site_icons` is off (then no site icon is shown either).
 - **Deleting.** The icons live in the timeline folder, so Delete all data takes them. Retention, Delete this segment and Delete range drop the icons of hosts no remaining segment names (`TimelineStore`, one scan of the distinct addresses, O(S), run only when icons are stored).
-- **Why not the browser's own cache.** Safari's icon store is behind Full Disk Access, and Chromium and Firefox keep one database per profile in their own formats, locked while the browser runs. That is neither simple nor robust, so the setting `timeline_site_icons` (on by default, Settings > Privacy > Time Travel > Show website icons) covers the one request that leaves the Mac.
+- **Why not the browser's own cache.** Safari's icon store is behind Full Disk Access, and Chromium and Firefox keep one database per profile in their own formats, locked while the browser runs. That is neither simple nor robust, so the setting `timeline_site_icons` (on by default, the Time Travel tab's settings > Show website icons) covers the one request that leaves the Mac.
 
 ### States
 
@@ -564,20 +564,20 @@ Added to `RickSettings` in `RHome/RickSettings.swift`. Each key touches the prop
 
 | Key | Type | Default | Clamp or values | Where |
 | --- | --- | --- | --- | --- |
-| `timeline_enabled` | bool | false | | Time Travel tab, Privacy pane |
+| `timeline_enabled` | bool | false | | Time Travel tab, settings |
 | `timeline_paused` | bool | false | | Menu bar, tab |
-| `timeline_retention_days` | int | 14 | 1 to 365 | Privacy, Data |
-| `timeline_excluded_apps` | [string] | [] | bundle ids | Privacy, Time Travel |
-| `timeline_redact_emails` | bool | false | | Privacy, Time Travel |
-| `timeline_power_profile` | string | `auto` | `auto`, `performance`, `balanced`, `saver` | Privacy, Time Travel |
-| `meetings_enabled` | bool | false | | Privacy, Time Travel |
-| `meetings_retention_days` | int | 14 | 1 to 365 | Privacy, Data |
-| `timeline_cloud_access` | bool | false | | Privacy, Time Travel |
-| `timeline_site_icons` | bool | true | | Privacy, Time Travel |
+| `timeline_retention_days` | int | 14 | 1 to 365 | Time Travel settings |
+| `timeline_excluded_apps` | [string] | [] | bundle ids | Time Travel settings |
+| `timeline_redact_emails` | bool | false | | Time Travel settings |
+| `timeline_power_profile` | string | `auto` | `auto`, `performance`, `balanced`, `saver` | Time Travel settings |
+| `meetings_enabled` | bool | false | | Time Travel settings |
+| `meetings_retention_days` | int | 14 | 1 to 365 | Time Travel settings |
+| `timeline_cloud_access` | bool | false | | Time Travel settings |
+| `timeline_site_icons` | bool | true | | Time Travel settings |
 | `timeline_digest` | bool | true | | follows Time Travel; no UI yet |
 
 - Off by default (`timeline_enabled`, `meetings_enabled`), with the onboarding step in Decisions. `timeline_cloud_access` gates `timeline` and `meeting_search` on cloud routes and has no effect on MCP. `timeline_site_icons` gates the site icon request and nothing else.
-- Settings UI: a new "Time Travel" section in `PrivacySettingsView` (`App/Views/SettingsView.swift`), and two retention menus beside the existing ones in `DataSettingsView` (`App/Views/DataSettings.swift`), with `SettingsMenu` options such as 3, 7, 14, 30, 60 days.
+- Settings UI: `TimeTravelSettingsView` (`App/Views/TimeTravel/TimeTravelSettings.swift`), shown behind the gear in the Time Travel tab, with the two retention menus at its end and `SettingsMenu` options such as 3, 7, 14, 30, 60 days.
 - Changes apply through closures on `RickCore` like `onVoiceChange`, which the services subscribe to.
 
 ## Integration checklist
@@ -660,4 +660,4 @@ Tests: `RTimelineTests` use an in-memory pool and cover migrations, FTS triggers
 - **NLEmbedding on screen text.** The sentence model suits prose; terminals and code embed poorly. Keyword search covers them. Quality is unmeasured.
 - **OCR cost.** Vision on a full display is the heaviest step. The one-at-a-time rule and the hash skip bound it; TT1 measures it per profile.
 
-Out of scope here: P2 delegate mode, P3 lume VM sandbox, P4 Siri gaps (in that order, after Time Travel), per-person diarization, auto-record, audio outside meetings, sync between Macs.
+Out of scope here: P2 delegate mode, P4 Siri gaps (in that order, after Time Travel), per-person diarization, auto-record, audio outside meetings, sync between Macs.

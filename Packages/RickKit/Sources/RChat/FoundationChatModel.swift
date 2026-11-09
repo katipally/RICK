@@ -219,7 +219,7 @@ extension ChatError {
         let source = call.map { String(localized: "while using \($0.tool.name)", bundle: .module, comment: "Ends an error sentence, naming the tool in use") } ?? String(localized: "for this request", bundle: .module, comment: "Ends an error sentence")
         if !(cause is LanguageModelError) {
             switch ErrorClassifier.classify(cause) {
-            case .auth: return .modelDeclined(provider.map { String(localized: "Your \($0) key was rejected. Check it in Settings > Models.", bundle: .module, comment: "Chat error banner; the argument is a provider name") } ?? String(localized: "Your model key was rejected. Check it in Settings > Models.", bundle: .module, comment: "Chat error banner"))
+            case .auth: return .modelDeclined(provider.map { String(localized: "Your \($0) key was rejected. Check it in Settings > Brain.", bundle: .module, comment: "Chat error banner; the argument is a provider name") } ?? String(localized: "Your model key was rejected. Check it in Settings > Brain.", bundle: .module, comment: "Chat error banner"))
             case .rateLimited: return rateLimited(name)
             case .contextOverflow: return .modelDeclined(String(localized: "This conversation got too long. Start a new chat to continue.", bundle: .module, comment: "Chat error banner"))
             case .retryable:

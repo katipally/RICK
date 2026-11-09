@@ -38,7 +38,7 @@ enum FrameAttachment {
         }
         guard canAttach else { return fallback(String(localized: "A picture can’t join a reply in progress. Asking by frame instead.")) }
         if leavesMac, !cloudAccess {
-            return fallback(String(localized: "Time Travel screens stay on this Mac. Allow cloud models in Settings, Privacy, Time Travel to attach one here."))
+            return fallback(String(localized: "Time Travel screens stay on this Mac. Allow cloud models in the Time Travel settings to attach one here."))
         }
         let label = "\(frame.app) \(frame.time.formatted(date: .abbreviated, time: .shortened))"
         guard var attachment = encode(image, label) else { return fallback(String(localized: "Rick couldn’t read that screen’s image. Asking about its text only.")) }

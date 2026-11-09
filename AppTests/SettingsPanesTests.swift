@@ -293,7 +293,7 @@ final class SettingsPanesTests: XCTestCase {
         XCTAssertTrue(ModelsPane.helperNotes(.same, usable: false, readsImages: false).isEmpty)
         XCTAssertEqual(ModelsPane.helperNotes(.local, usable: true, readsImages: false), ["Screen reading, desktop tasks and their checks need a model that reads images, so they follow the chat."])
         XCTAssertTrue(ModelsPane.helperNotes(.cloud(.openai, model: "gpt-5.6-terra"), usable: true, readsImages: true).isEmpty)
-        XCTAssertEqual(ModelsPane.helperNotes(.cloud(.openai, model: "gpt-5.6-terra"), usable: false, readsImages: true), ["OpenAI is not available, so helpers follow the chat."])
+        XCTAssertEqual(ModelsPane.helperNotes(.cloud(.openai, model: "gpt-5.6-terra"), usable: false, readsImages: true), ["OpenAI is not available, so side jobs follow the chat."])
     }
 
     func testTheHelperChoiceIsStoredAndStartsAsSameAsChat() throws {
