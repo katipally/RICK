@@ -1,14 +1,13 @@
-import CoreSpotlight
 import Foundation
 
-/// Where a `rick://` link, or a Spotlight result that carries one, leads. A link only shows something: it never sends a message or starts a task, since any web page can open one.
+/// Where a `rick://` link leads. A link only shows something: it never sends a message or starts a task, since any web page can open one.
 ///
 ///     rick://open            the chat
 ///     rick://chat/ID         that conversation, continued in the chat
 ///     rick://memory[/ID]     the list of saved memories
 ///     rick://time-travel     the Time Travel tab
 ///     rick://frame/ID        that moment on the Time Travel timeline
-///     rick://reminders       History > Reminders
+///     rick://reminders       Routines > One-time
 enum DeepLink: Equatable {
     case open, chat(String), memory(fact: String?), timeTravel, frame(Int64), reminders
 
@@ -27,13 +26,6 @@ enum DeepLink: Equatable {
         case "reminders": self = .reminders
         default: return nil
         }
-    }
-
-    /// A Spotlight result opens the app with the item's identifier, which the index sets to the item's link.
-    init?(activity: NSUserActivity) {
-        guard activity.activityType == CSSearchableItemActionType,
-              let identifier = activity.userInfo?[CSSearchableItemActivityIdentifier] as? String, let url = URL(string: identifier) else { return nil }
-        self.init(url: url)
     }
 
     var url: URL {

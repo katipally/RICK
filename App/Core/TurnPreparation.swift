@@ -27,11 +27,11 @@ extension RickCore {
         if !readOnly, let skill, !skill.mcp.isEmpty { plan = await mcp.prepare(skill.mcp) }
         let context = [RickTools.nowLine(now: .now, calendar: toolSystem.calendar), job.source == .task ? Self.backgroundNote : "", job.report ?? ""].filter { !$0.isEmpty }.joined(separator: "\n")
         let kit = await turnKit(source: job.source, local: local.backend, localSeesImages: local.seesImages, model: job.model, messages: job.history + [NeutralMessage(role: .user, content: job.content)], turnContext: context,
-                                userWords: job.userWords, intentWords: job.intentWords, taskID: job.taskID, conversation: job.conversation, readOnly: readOnly, waits: waitStore, skill: skill, plan: plan, memory: job.memory, sandbox: job.sandbox, stop: job.stop)
+                                userWords: job.userWords, intentWords: job.intentWords, taskID: job.taskID, conversation: job.conversation, readOnly: readOnly, waits: waitStore, skill: skill, plan: plan, memory: job.memory)
         if let question = kit.frameQuestion {
             // Nothing has left this Mac yet, so a refusal ends the turn before any model is asked.
             do { try await approver.authorize(ApprovalRequest(tool: "timeline", action: "attach", summary: question, risk: .read, askEveryTime: true, taskID: job.taskID, caller: job.source.caller)) }
-            catch { await kit.computer.finish(); throw error }
+            catch { kit.computer.finish(); throw error }
         }
         turnMemory.note(kit.memory, for: job.taskID)
         var request = kit.request

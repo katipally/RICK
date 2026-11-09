@@ -23,7 +23,6 @@ extension CapabilityCatalog {
         "messages": ["text", "imessage", "sms", "chat"],
         "contacts": ["person", "phone", "number", "address"],
         "shell": ["terminal", "command", "script", "run"],
-        "sandbox": ["vm", "virtual machine", "isolated", "safe", "untrusted", "install", "risky", "throwaway"],
         "clipboard": ["copy", "paste", "copied"],
         "browse": ["chrome", "page", "website", "tab"],
         "apps": ["open", "launch", "quit", "application"],

@@ -269,8 +269,8 @@ struct BriefToolTests {
         #expect(h.tools.contains { $0.name == "brief" })
     }
 
-    @Test func bothToolsWaitBehindTheSmallWindowsAndSitBeforeSandbox() {
+    @Test func bothToolsWaitBehindTheSmallWindowsAndBriefComesLast() {
         let names = ToolDeferral.priority
-        #expect(names.firstIndex(of: "chat_search")! > names.firstIndex(of: "meeting_search")! && names.firstIndex(of: "brief")! < names.firstIndex(of: "sandbox")!)
+        #expect(names.firstIndex(of: "chat_search")! > names.firstIndex(of: "meeting_search")! && names.firstIndex(of: "brief")! == names.count - 1)
     }
 }

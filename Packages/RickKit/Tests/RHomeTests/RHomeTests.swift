@@ -111,13 +111,12 @@ private func settingsFile(_ home: RickHome) -> ConfigFile<RickSettings> {
     #expect(try RickSettings.decode(Data(text.utf8)) == chosen)
 }
 
-@Test func shellSandboxIsOffByDefaultAndRoundTripsAsSnakeCase() throws {
-    #expect(try !RickSettings.decode(Data("{}".utf8)).shellSandbox)
-    var chosen = RickSettings()
-    chosen.shellSandbox = true
-    let text = String(decoding: try chosen.encoded(), as: UTF8.self)
-    #expect(text.contains("\"shell_sandbox\" : true"))
-    #expect(try RickSettings.decode(Data(text.utf8)) == chosen)
+@Test func anOldSettingsFileWithSandboxAndSpotlightKeysStillLoadsAndDropsThemOnRewrite() throws {
+    let old = #"{"shell_sandbox": true, "spotlight_index": true, "sandbox_enabled": true, "sandbox_image": "x", "sandbox_max_vms": 2, "sandbox_keep_vms": true, "sandbox_lume_url": "http://localhost:7777", "sandbox_shared_folder": "/tmp", "voice_key": "fn"}"#
+    let loaded = try RickSettings.decode(Data(old.utf8))
+    let rewritten = String(decoding: try loaded.encoded(), as: UTF8.self)
+    #expect(rewritten.contains("\"voice_key\" : \"fn\""))
+    for gone in ["shell_sandbox", "spotlight_index", "sandbox"] { #expect(!rewritten.contains(gone), "\(gone) is dropped") }
 }
 
 @Test func anOldSettingsFileWithRetiredFileSearchKeysStillLoadsKeepsTheRestAndDropsThemOnRewrite() throws {

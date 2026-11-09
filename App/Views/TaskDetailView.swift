@@ -39,11 +39,7 @@ struct TaskDetailView: View {
     @ViewBuilder private func content(_ record: TaskRecord) -> some View {
         let digest = inbox.digest(id)
         VStack(alignment: .leading, spacing: RickSpacing.sm) {
-            HStack(alignment: .firstTextBaseline) {
-                Text(InboxText.statusLine(record, inbox: inbox)).font(.rickCaption).foregroundStyle(Color.rickTextSecondary)
-                Spacer(minLength: RickSpacing.sm)
-                TargetBadge(target: inbox.target(of: record))
-            }
+            Text(InboxText.statusLine(record, inbox: inbox)).font(.rickCaption).foregroundStyle(Color.rickTextSecondary)
             Text(record.goal).font(.rickRow).textSelection(.enabled).fixedSize(horizontal: false, vertical: true)
             HStack(spacing: RickSpacing.sm) {
                 Elapsed(record: record, live: inbox.isActive(record)).font(.rickFootnote).foregroundStyle(Color.rickTextTertiary)
@@ -54,10 +50,7 @@ struct TaskDetailView: View {
             controls(record)
         }
         .controlSize(.small)
-        switch inbox.target(of: record) {
-        case .sandbox: if inbox.isActive(record) { TaskLiveView(inbox: inbox, id: id, sandboxed: true) }
-        default: if inbox.controllable.contains(id) { TaskLiveView(inbox: inbox, id: id) }
-        }
+        if inbox.controllable.contains(id) { TaskLiveView(inbox: inbox, id: id) }
         if !digest.plan.isEmpty { plan(digest.plan) }
         result(record)
         timeline
@@ -122,11 +115,10 @@ struct TaskDetailView: View {
     }
 }
 
-/// A look at the window the task is working in, or at its sandbox VM's screen, a still every couple of seconds while this view is on screen.
+/// A look at the window the task is working in, a still every couple of seconds while this view is on screen.
 struct TaskLiveView: View {
     let inbox: DelegateInbox
     let id: TaskID
-    var sandboxed = false
     @State private var image: NSImage?
     @State private var latest: Data?
     @State private var app: String?
@@ -155,18 +147,11 @@ struct TaskLiveView: View {
 
     private func look() async {
         do {
-            let png: Data, name: String?
-            if sandboxed {
-                guard let data = try await inbox.sandboxScreen(of: id) else { problem = String(localized: "The sandbox VM is not running yet."); return }
-                (png, name) = (data, String(localized: "Sandbox VM"))
-            } else {
-                guard let target = TaskControl.shared.target(for: id) else { problem = String(localized: "This task has not opened an app window yet."); return }
-                let shot = try await LiveWindow.shot(of: target)
-                (png, name) = (shot.png, shot.appName)
-            }
+            guard let target = TaskControl.shared.target(for: id) else { problem = String(localized: "This task has not opened an app window yet."); return }
+            let shot = try await LiveWindow.shot(of: target)
             guard !Task.isCancelled else { return }
-            if png != latest { latest = png; image = NSImage(data: png) }
-            app = name
+            if shot.png != latest { latest = shot.png; image = NSImage(data: shot.png) }
+            app = shot.appName
             problem = nil
         } catch is CancellationError {
         } catch {

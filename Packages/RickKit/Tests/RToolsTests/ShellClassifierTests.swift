@@ -114,7 +114,6 @@ final class ShellClassifierTests {
         let table: [(String, Risk)] = [("ls", .system), ("touch x", .system), ("foo", .system), ("curl https://x.example", .externalEffect), ("rm x", .destructive),
                                        ("python3 x.py", .destructive), ("sudo ls", .system), ("cat ~/.ssh/id_rsa", .system)]
         for (line, risk) in table { #expect(classify(line).risk == risk, "\(line)") }
-        #expect(classify("curl https://x.example").network && classify("npm install").network && !classify("ls | python3 x").network)
     }
 
     @Test func pathsOutsideTheFolderOrInProtectedPlacesAreFlaggedForCommandsThatChangeThings() {

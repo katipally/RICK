@@ -3,7 +3,7 @@ import RHome
 
 /// Commands no approval can unlock. They are checked before any policy or prompt.
 /// This is a backstop for the worst cases, not a sandbox: a pattern list cannot see through other programs or encodings. What protects the user is the approval card
-/// and `ShellClassifier`, and optionally `ShellSandbox`.
+/// and `ShellClassifier`.
 enum Hardline {
     private static let tools: Set<String> = ["shell", "computer", "mcp"]
     private static let patterns: [(reason: String, regex: NSRegularExpression)] = [

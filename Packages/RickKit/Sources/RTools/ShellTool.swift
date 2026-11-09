@@ -15,25 +15,18 @@ public struct ShellTool: Tool {
     let gate: ToolGate
     let paths: FilePaths
     let process: any ProcessRunning
-    /// Whether to confine the command, read per call so a change in Settings applies at once.
-    var sandbox: @Sendable () async -> Bool = { false }
-    var scratch = FileManager.default.temporaryDirectory
     static let reviewableCharacters = 2000
     static let reviewableLines = 30
 
     public func call(arguments a: ShellArguments) async throws -> String {
-        let confined = await sandbox()
         let planned = Result { try self.prepare(a) }
         return try await gate.run(name, "run", a.command, ask: {
             let plan = try planned.get()
-            let sandboxLine = confined ? " Sandbox on: writes only in this folder and temp folders, \(plan.verdict.network ? "network allowed" : "no network")." : ""
-            return Ask("Run in \(plan.directory.path). Risk: \(plan.verdict.line)\(sandboxLine)\n\(Self.visible(a.command))", plan.verdict.risk, destinations: Sentinel.destinations(inShell: a.command))
+            return Ask("Run in \(plan.directory.path). Risk: \(plan.verdict.line)\n\(Self.visible(a.command))", plan.verdict.risk, destinations: Sentinel.destinations(inShell: a.command))
         }) {
             let plan = try planned.get()
             let seconds = min(max(a.timeout ?? 30, 1), 300)
-            let shell = ["-lc", a.command]
-            let (program, arguments) = confined ? sandboxed(shell, plan) : ("/bin/zsh", shell)
-            let result = try await process.run(ProcessSpec(program, arguments, directory: plan.directory, timeout: .seconds(seconds), maxBytes: 4 * gate.window))
+            let result = try await process.run(ProcessSpec("/bin/zsh", ["-lc", a.command], directory: plan.directory, timeout: .seconds(seconds), maxBytes: 4 * gate.window))
             let shown = String(result.output.prefix(gate.window))
             let omitted = result.droppedBytes + max(result.output.utf8.count - shown.utf8.count, 0)
             return (result.timedOut ? "Timed out after \(seconds)s and was killed.\n" : "exit \(result.status)\n") + shown
@@ -42,12 +35,6 @@ public struct ShellTool: Tool {
     }
 
     private struct Plan { var directory: URL; var verdict: ShellVerdict }
-
-    private func sandboxed(_ shell: [String], _ plan: Plan) -> (String, [String]) {
-        let home = paths.home
-        let denied = FilePaths.secretFolders.map { home.appending(path: $0) } + paths.protected + [home.appending(path: "Library/LaunchAgents")]
-        return ShellSandbox(writable: [plan.directory, scratch, URL(fileURLWithPath: "/private/tmp")], denied: denied).wrap("/bin/zsh", shell, network: plan.verdict.network)
-    }
 
     /// Shows characters that draw nothing, such as zero-width and right-to-left controls, as `\u{...}`, so the card cannot disguise what runs.
     static func visible(_ command: String) -> String {

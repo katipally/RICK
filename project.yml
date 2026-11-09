@@ -34,7 +34,7 @@ targets:
             subpath: Contents/Library/LaunchAgents
     dependencies:
       - package: RickKit
-        products: [RChat, RComputer, RCore, REngine, RHome, RMCP, RMeetings, RModels, RSandbox, RStore, RTimeline, RTools]
+        products: [RChat, RComputer, RCore, REngine, RHome, RMCP, RMeetings, RModels, RStore, RTimeline, RTools]
       - target: RickCLI
         embed: true
         codeSign: true

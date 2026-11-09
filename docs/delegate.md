@@ -16,7 +16,7 @@ Hand Rick a task and carry on. Rick works in the background and interrupts only 
                                                |
               +--------------+-----------------+----------------+
               |              |                 |                |
-        History > Tasks   TaskNotifier    TaskDetailView    Take over / Hand back
+        Chats > Tasks     TaskNotifier    TaskDetailView    Take over / Hand back
         Needs you         decisions and   plan, timeline,   (TaskControl)
         Running / Done    completion      live view
 ```
@@ -31,7 +31,7 @@ Hand Rick a task and carry on. Rick works in the background and interrupts only 
 
 ## Inbox
 
-`DelegateInbox` (App/Chat) follows the task store every 3 seconds while the tab is visible, and the approver and `TaskControl` live. Per task it reads new events only (a cursor per task), keeping the plan from the last `update_plan` result and the target.
+`DelegateInbox` (App/Chat) follows the task store every 3 seconds while the tab is visible, and the approver and `TaskControl` live. Per task it reads new events only (a cursor per task), keeping the plan from the last `update_plan` result.
 
 ```
  Needs you   pending approvals (Approve / Deny / Allow this domain), questions (options + free answer)
@@ -42,13 +42,6 @@ Hand Rick a task and carry on. Rick works in the background and interrupts only 
 - Status line order: hold, approval, question, tool in use plus progress, then how it ended.
 - Approve stays off for half a second on a high-stakes card, as on every other surface. Inline cards never offer "Always allow" except for a Sentinel domain.
 - Resume: a background task goes to the engine (`TaskDelegating.resume`, the `resume` op); a worker checkpoint goes through the chat as before.
-- The target badge reads Mac unless the task's events carry the engine's `Runs in a sandbox VM` notice.
-
-### Hooks for the sandbox target
-
-- Badge: `DelegateInbox.apply(_:to:)` sets `Digest.target`. When `TaskRecord` gains a `target` field, read it there and drop the notice test.
-- Live view: shown only when `Digest.target == .mac`. A sandbox task needs its own source in `TaskLiveView.look()` (the VM's `get_window_state` capture).
-- Take over: `TaskControl` holds by task id, so it already pauses a sandbox task at its next call. Pointing the person's input at the VM is not built.
 
 ## Notifications
 
@@ -88,7 +81,7 @@ Permission is asked when the first background task starts (`BackgroundTasks.onSt
  wait_until url_contains        unattended run. all: every turn.
 ```
 
-- Settings: `sentinel_mode` (`background` default, `all`, `off`), `sentinel_allow`, `sentinel_block`. Edited in Privacy.
+- Settings: `sentinel_mode` (`background` default, `all`, `off`), `sentinel_allow`, `sentinel_block`. Edited in Privacy, Advanced.
 - A list entry covers its subdomains; the most specific entry wins and a block beats an allow of equal length.
 - Entry points: `ToolGate.sentinel` for `web` and `browse`, `ShellTool` (any `scheme://` address, and bare hosts, IPv4 addresses, `user@host` and `host:path` after `curl`, `wget`, `nc`, `ssh`, `scp`, `sftp`, `rsync` or `ftp`), `wait_until` `url_contains` when the wait is set, `callMCP` through `Sentinel.destination` for HTTP servers. Only an address literal is "this Mac" (`127.attacker.com` is a public name).
 - Requests that cannot stop to ask are refused when they go to a new domain: a `web fetch` redirect (`LiveFetcher.judgeRedirect`), and in `browse` any top-level navigation a link, form, redirect or script starts (`NavigationGuard`, DevTools `Fetch.requestPaused`, judged before the request leaves). The model is told to request the domain directly, which asks. A popup is checked once it has loaded and cleared unread.
@@ -98,7 +91,7 @@ Permission is asked when the first background task starts (`BackgroundTasks.onSt
 ## Show Rick how
 
 ```
- start (menu or inbox) --> DemoRecorder: app activations, clicks (AX role + name), menu paths,
+ start (menu)          --> DemoRecorder: app activations, clicks (AX role + name), menu paths,
                            typed runs, shortcuts, browser page addresses
  stop ---------------> DemoSkillDrafter --> review window (name, description, steps, optional daily routine)
  save ---------------> SkillLibrary.install  ~/.rick/skills/<name>/SKILL.md  (+ RoutineStore.add)

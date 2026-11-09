@@ -54,8 +54,6 @@ public struct RickSettings: Codable, Sendable, Equatable {
     public var imageOutputModels: [String: String] = [:]
     /// Lets a script, such as the benchmark runner, allow an approval through `rick approve`. Off until the person turns it on in Settings, because any program of theirs could then allow actions.
     public var scriptsMayAnswerApprovals = false
-    /// Runs shell commands Rick has been allowed to run under `sandbox-exec`: writes only in the working folder and temp folders, no network unless the command needs it. Off until the person turns it on.
-    public var shellSandbox = false
     /// Pixel actions in an app may bring it forward and use the user's own pointer. Written `computer_real_pointer` in the file.
     public var computerRealPointer = true
     /// File search also finds words inside documents.
@@ -104,26 +102,12 @@ public struct RickSettings: Codable, Sendable, Equatable {
     public var timelineDigest = true
     /// With the digest on, Apple's on-device model also looks at an occasional screenshot of a window that shows little text, and the one or two sentences it writes join the digest and search. Nothing leaves this Mac.
     public var timelineCaptions = true
-    /// Chat titles and saved facts are added to Spotlight, so Mac-wide search shows them. Off until the person turns it on, since both can be private.
-    public var spotlightIndex = false
     /// After a reply, Rick may offer to remember a lasting fact you stated about yourself. Each one asks first.
     public var memorySuggestions = true
     /// Meetings may be offered for recording. Off until the person turns it on; each meeting still asks first.
     public var meetingsEnabled = false
     /// Meeting audio, transcripts and summaries older than this many days are dropped, clamped to 1...365.
     public var meetingsRetentionDays = 14
-    /// Delegated tasks may run in a throwaway macOS VM. Off until the person turns it on; turning it on also lets Rick start `lume serve` when it is not running.
-    public var sandboxEnabled = false
-    /// The golden image every task VM is cloned from: a lume image reference such as `macos:26`, or `registry/organization/name:tag`. It must run cua-spacesd, as the `ghcr.io/trycua/macos` images do.
-    public var sandboxImage = "ghcr.io/trycua/macos:26"
-    /// Task VMs that may run at once, clamped to 1...2 because macOS licensing and Virtualization.framework allow two macOS guests per Mac.
-    public var sandboxMaxVMs = 2
-    /// A finished task's VM is kept (stopped, renamed) instead of deleted.
-    public var sandboxKeepVMs = false
-    /// Where `lume serve` listens. Only this Mac's loopback is used.
-    public var sandboxLumeURL = "http://localhost:7777"
-    /// A folder on this Mac that task VMs see read-only. Nil shares nothing.
-    public var sandboxSharedFolder: String?
     /// When Sentinel asks before a request leaves for a domain you have not allowed.
     public var sentinelMode = SentinelMode.background
     /// Domains, and their subdomains, that Sentinel lets through without asking.
@@ -140,8 +124,6 @@ public struct RickSettings: Codable, Sendable, Equatable {
         case sandboxEnabled, sandboxImage, sandboxSharedFolder
         case sentinelMode, sentinelAllow, sentinelBlock
     case proactive
-        /// Spelled the way `convertFromSnakeCase` reads `sandbox_max_vms`, `sandbox_keep_vms` and `sandbox_lume_url`.
-        case sandboxMaxVMs = "sandboxMaxVms", sandboxKeepVMs = "sandboxKeepVms", sandboxLumeURL = "sandboxLumeUrl"
         /// Spelled the way `convertFromSnakeCase` reads `cloud_base_urls`, which would not match `URLs`.
         case cloudBaseURLs = "cloudBaseUrls"
     }
@@ -178,7 +160,6 @@ public struct RickSettings: Codable, Sendable, Equatable {
         try c.fill(&imageOutput, .imageOutput)
         try c.fill(&imageOutputModels, .imageOutputModels)
         try c.fill(&scriptsMayAnswerApprovals, .scriptsMayAnswerApprovals)
-        try c.fill(&shellSandbox, .shellSandbox)
         try c.fill(&computerRealPointer, .computerRealPointer)
         try c.fill(&searchInsideFiles, .searchInsideFiles)
         try c.fill(&handsFreeEnabled, .handsFreeEnabled)
@@ -208,15 +189,7 @@ public struct RickSettings: Codable, Sendable, Equatable {
         try c.fill(&timelineSiteIcons, .timelineSiteIcons)
         try c.fill(&timelineDigest, .timelineDigest)
         try c.fill(&timelineCaptions, .timelineCaptions)
-        try c.fill(&spotlightIndex, .spotlightIndex)
         try c.fill(&memorySuggestions, .memorySuggestions)
-        try c.fill(&sandboxEnabled, .sandboxEnabled)
-        try c.fill(&sandboxImage, .sandboxImage)
-        try c.fill(&sandboxMaxVMs, .sandboxMaxVMs)
-        sandboxMaxVMs = min(max(sandboxMaxVMs, 1), 2)
-        try c.fill(&sandboxKeepVMs, .sandboxKeepVMs)
-        try c.fill(&sandboxLumeURL, .sandboxLumeURL)
-        try c.fill(&sandboxSharedFolder, .sandboxSharedFolder)
         if let mode = try c.decodeIfPresent(String.self, forKey: .sentinelMode).flatMap(SentinelMode.init) { sentinelMode = mode }
         try c.fill(&sentinelAllow, .sentinelAllow)
         try c.fill(&sentinelBlock, .sentinelBlock)

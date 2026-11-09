@@ -35,7 +35,6 @@ final class AppEngine {
         host.reminders = core.reminderStore
         host.fireReminders = { due, now in await core.fireReminders(due, now) }
         host.followUpResumed = { id, note in await core.followUpResumed(id, note) }
-        host.sandbox = core.sandbox
         host.waitProbe = WaitProbe(fetcher: core.toolSystem.fetcher)
         host.tools = tools
         host.agents = AgentCatalog.live(home: core.home, rick: CommandLineTool.helper)

@@ -5,7 +5,6 @@ import os
 import RComputer
 import RHome
 import RMCP
-import RSandbox
 import Testing
 @testable import RChat
 @testable import RModels
@@ -214,7 +213,6 @@ private final class SandboxProcess: ProcessRunning {
         var system = ToolSystem.live(rickHome: rick)
         system.process = process; system.workspace = workspace; system.home = home; system.scratch = root
         system.calendar = Self.calendar; system.now = { Self.now }
-        system.sandbox = SandboxManager(directory: rick.sandbox) { SandboxConfig() }
         self.system = system
     }
 
@@ -251,7 +249,7 @@ private final class SandboxProcess: ProcessRunning {
         let readOnly = DesktopRequestPolicy.requiresReadOnly(words)
         let intent = TurnIntent.classify(words, history: transcript, desktop: readOnly)
         let trace = ToolTrace()
-        let computer = ComputerTurn(backend: DeferredBackend(contextSize: window) { .apple }, approver: approver, trace: trace, instructions: "", maxTokens: 512, readOnly: readOnly, intent: intent, stop: {})
+        let computer = ComputerTurn(backend: DeferredBackend(contextSize: window) { .apple }, approver: approver, trace: trace, instructions: "", maxTokens: 512, readOnly: readOnly, intent: intent)
         let results = ResultBudget(contextTokens: window)
         let computerTools = (computer.tools + RickTools.board(computer: computer, approver: approver, trace: trace, results: results, readOnly: readOnly)).map { probed($0, log) }
         let pinComputer = readOnly || transcript.contains { $0.role == .user && TurnIntent.mentionsDesktop(TurnIntent.typedWords(of: $0)) }
@@ -306,13 +304,13 @@ private final class SandboxProcess: ProcessRunning {
 /// Words and windows both suites build, with the fingerprint each must give: a small window with chat and a task, a 16K one with a desktop message and with chat.
 /// AppTests/TurnKitTests.swift holds the same strings. A change to the prompt or tool list fails both until this suite's mirror and both tables agree.
 private let fingerprintScenarios: [(words: String, window: Int, expected: String)] = [
-    ("hey", 4_096, "files,web,find_tools,use_tool c3d1d3e26cf8"),
-    ("what's on my calendar tomorrow", 4_096, "files,web,find_tools,use_tool 7afbf41a7067"),
-    ("what's on my screen?", 16_384, "update_plan,files,web,calendar,reminders,memory,shell,apps,browse,contacts,computer,screen_context,desktop_worker,board,find_tools,use_tool 67dcfc32f4f0"),
-    ("what's on my calendar tomorrow", 8_192, "files,web,calendar,reminders,find_tools,use_tool bfe2a1c6d7a0"),
-    ("open Safari", 8_192, "files,web,calendar,reminders,find_tools,use_tool 3e11b5a2fd0f"),
-    ("what's on my calendar tomorrow", 16_384, "update_plan,files,web,calendar,reminders,memory,shell,apps,browse,contacts,computer,screen_context,desktop_worker,board,find_tools,use_tool 30ff1aa52c07"),
-    ("hey", 16_384, "update_plan,files,web,calendar,reminders,memory,shell,apps,browse,contacts,find_tools,use_tool 4fb563e1ef88")
+    ("hey", 4_096, "files,web,find_tools,use_tool 4d3b13c35047"),
+    ("what's on my calendar tomorrow", 4_096, "files,web,find_tools,use_tool 3316bab51d80"),
+    ("what's on my screen?", 16_384, "update_plan,files,web,calendar,reminders,memory,shell,apps,browse,contacts,computer,screen_context,desktop_worker,board,find_tools,use_tool bbdbf3268e92"),
+    ("what's on my calendar tomorrow", 8_192, "files,web,calendar,reminders,find_tools,use_tool 68f022c102f9"),
+    ("open Safari", 8_192, "files,web,calendar,reminders,find_tools,use_tool 8b82d2733361"),
+    ("what's on my calendar tomorrow", 16_384, "update_plan,files,web,calendar,reminders,memory,shell,apps,browse,contacts,computer,screen_context,desktop_worker,board,find_tools,use_tool 19ea3fc733de"),
+    ("hey", 16_384, "update_plan,files,web,calendar,reminders,memory,shell,apps,browse,contacts,find_tools,use_tool 131d835e1f79")
 ]
 
 // MARK: Models

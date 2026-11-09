@@ -72,7 +72,6 @@ public actor MemoryStore {
     private var lastStamp = 0
     private let now: @Sendable () -> Date
     private var onRemoved: [@Sendable (String) async -> Void] = []
-    private var onSaved: [@Sendable (String) async -> Void] = []
 
     /// `embedder` nil keeps search to shared words.
     public init(directory: URL, now: @escaping @Sendable () -> Date = { Date() }, embedder: MemoryEmbedder? = MemoryEmbedder.system()) {
@@ -121,7 +120,6 @@ public actor MemoryStore {
             vectors.prune { FileManager.default.fileExists(atPath: file($0).path) }
             _ = await MemoryVectors.within(Self.embedBudget) { vectors.vector(id: saved.id, text: saved.text) }
         }
-        for run in onSaved { await run(saved.id) }
         return saved
     }
 
@@ -137,9 +135,6 @@ public actor MemoryStore {
 
     /// Runs `run` with a fact's id once the fact is gone, forgotten or undone back to before it was saved, so what else holds its text can let go of it.
     public func whenRemoved(_ run: @escaping @Sendable (String) async -> Void) { onRemoved.append(run) }
-
-    /// Runs `run` with a fact's id once the fact is saved, updated, or brought back by an undo, so what else holds its text can follow it.
-    public func whenSaved(_ run: @escaping @Sendable (String) async -> Void) { onSaved.append(run) }
 
     @discardableResult
     public func forget(id: String) async throws -> MemoryFact {
@@ -209,7 +204,7 @@ public actor MemoryStore {
     public func undo(_ entryID: String) async throws {
         guard let entry = journal().first(where: { $0.id == entryID }) else { throw MemoryError.unknown(entryID) }
         try replace(entry.factID, with: entry.before, operation: "undo")
-        for run in entry.before == nil ? onRemoved : onSaved { await run(entry.factID) }
+        if entry.before == nil { for run in onRemoved { await run(entry.factID) } }
     }
 
     private func replace(_ id: String, with text: String?, operation: String) throws {

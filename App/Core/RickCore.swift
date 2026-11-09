@@ -6,7 +6,6 @@ import REngine
 import RHome
 import RMCP
 import RModels
-import RSandbox
 import RStore
 import RTimeline
 import RTools
@@ -28,9 +27,6 @@ final class RickCore {
     let toolSystem: ToolSystem
     let cardSources: CardSources
     let mcp = MCPRegistry()
-    /// Runs delegated tasks in throwaway VMs. Reads its settings from `sandboxConfig`, so the manager never hops to the main actor.
-    let sandbox: SandboxManager
-    private let sandboxConfig: OSAllocatedUnfairLock<SandboxConfig>
     let taskJournal: AgentTaskJournal
     let taskStore: TaskStore
     let waitStore: WaitStore
@@ -93,8 +89,6 @@ final class RickCore {
     /// Stops everything Rick is doing, set by the app. Time Travel capture is left as the person set it.
     @ObservationIgnored var stopEverything: (@MainActor () async -> Void)?
     var onTimelineChange: (() -> Void)?
-    /// Set by the app: Spotlight indexing was turned on or off.
-    @ObservationIgnored var onSpotlightChange: (() -> Void)?
     /// What the Time Travel tab reads and asks, set by the app once they exist. Nil when the timeline could not be opened.
     @ObservationIgnored var timelineStore: TimelineStore?
     @ObservationIgnored var timelineService: TimelineService?
@@ -107,7 +101,6 @@ final class RickCore {
     var naturalVoiceEnabled: Bool { settingsFile.value.naturalVoice }
     var autoOpenOnAnswer: Bool { settingsFile.value.autoOpenOnAnswer }
     var notifyTaskUpdates: Bool { settingsFile.value.notifyTaskUpdates }
-    var spotlightIndex: Bool { settingsFile.value.spotlightIndex }
     var memorySuggestions: Bool { settingsFile.value.memorySuggestions }
     var voiceKey: PushToTalkKey { PushToTalkKey(rawValue: settingsFile.value.voiceKey) ?? .option }
     var canChat: Bool { modelStatus.isAvailable }
@@ -130,14 +123,9 @@ final class RickCore {
         settingsFile = settings
         proactive = ProactiveCenter(home: home, settings: { settings.value.proactive })
         approver = Approver(settings: settings, presenter: approvals, audit: audit, tasks: tasks)
-        var system = ToolSystem.live(rickHome: home, searchInsideFiles: { await MainActor.run { settings.value.searchInsideFiles } }, shellSandbox: { await MainActor.run { settings.value.shellSandbox } }, useRealProfile: { await MainActor.run { settings.value.browserUseRealProfile } },
+        var system = ToolSystem.live(rickHome: home, searchInsideFiles: { await MainActor.run { settings.value.searchInsideFiles } }, useRealProfile: { await MainActor.run { settings.value.browserUseRealProfile } },
                             allowedBrowsers: { await MainActor.run { settings.value.browserConsent.map(Set.init) } },
                             agreeToDownload: { [approver] card in try await approver.authorize(ApprovalRequest(tool: "browse", action: "download", summary: card, risk: .system, caller: "browser")) })
-        let sandboxConfig = OSAllocatedUnfairLock(initialState: SandboxConfig(settings.value))
-        self.sandboxConfig = sandboxConfig
-        let sandbox = SandboxManager(directory: home.sandbox, registry: mcp) { sandboxConfig.withLock { $0 } }
-        self.sandbox = sandbox
-        system.sandbox = sandbox
         system.timeline = timeline
         system.cancelScheduled = { id in
             try await ScheduleService(reminders: reminders, waits: waits, routines: routines, tasks: tasks, taskID: nil).undo(id)
@@ -181,10 +169,6 @@ final class RickCore {
         try await taskJournal.recoverInterrupted()
         do { _ = try await taskStore.enforceRetention() } catch { RickLog.error("Could not prune old tasks: \(error.localizedDescription)") }
         settingsFile.start()
-        let launchConfig = SandboxConfig(settingsFile.value)
-        sandboxConfig.withLock { $0 = launchConfig }
-        followSandboxSettings()
-        Task { await sandbox.reapOrphans() }
         applyRetention(settingsFile.value)
         pruneUnusedAttachments()
         FileSearch.apply(settingsFile.value)
@@ -197,13 +181,6 @@ final class RickCore {
         onSessionGapChange?(sessionGapMinutes)
         refreshModelStatus()
     }
-    /// Keeps the sandbox's copy of its settings current, and starts lume and the base image download when the person turns the sandbox on.
-    private func followSandboxSettings() {
-        let config = withObservationTracking { SandboxConfig(settingsFile.value) } onChange: { [weak self] in Task { @MainActor in self?.followSandboxSettings() } }
-        let before = sandboxConfig.withLock { current in defer { current = config }; return current }
-        if config.enabled, !before.enabled { Task { await sandbox.prepare() } }
-    }
-
     private static let signposter = OSSignposter(subsystem: RickLog.subsystem, category: "perf")
     func refreshModelStatus() {
         let interval = Self.signposter.beginInterval("refreshModelStatus")
@@ -235,7 +212,7 @@ final class RickCore {
         sessionWarmTask = Task {
             defer { sessionWarmTask = nil }
             let local = deferredModel()
-            let kit = await turnKit(source: .notch, local: local.backend, localSeesImages: local.seesImages, messages: [], turnContext: "", userWords: "", taskID: nil, stop: {})
+            let kit = await turnKit(source: .notch, local: local.backend, localSeesImages: local.seesImages, messages: [], turnContext: "", userWords: "", taskID: nil)
             guard !Task.isCancelled, startsOnDevice(kit.request, local: local.backend, localSeesImages: local.seesImages) else { return }
             let fit = kit.fits.fit(window: local.backend.contextSize)
             FoundationChatModel.prewarm(backend: .apple, system: fit.system, tools: RecoveringTools.wrap(fit.tools))
@@ -443,14 +420,9 @@ final class RickCore {
     func setNaturalVoice(_ enabled: Bool) throws { try settingsFile.update { $0.naturalVoice = enabled } }
     func setAutoOpenOnAnswer(_ enabled: Bool) throws { try settingsFile.update { $0.autoOpenOnAnswer = enabled } }
     func setNotifyTaskUpdates(_ enabled: Bool) throws { try settingsFile.update { $0.notifyTaskUpdates = enabled } }
-    func setSpotlightIndex(_ enabled: Bool) throws {
-        try settingsFile.update { $0.spotlightIndex = enabled }
-        onSpotlightChange?()
-    }
     func setMemorySuggestions(_ enabled: Bool) throws { try settingsFile.update { $0.memorySuggestions = enabled } }
     func completeOnboarding() throws { try settingsFile.update { $0.onboardingCompleted = true } }
     func setApprovalMode(_ mode: ApprovalMode) throws { try settingsFile.update { $0.approvalMode = mode } }
-    func setShellSandbox(_ enabled: Bool) throws { try settingsFile.update { $0.shellSandbox = enabled } }
     func setTimelineEnabled(_ enabled: Bool) throws { try updateTimeline { $0.timelineEnabled = enabled } }
     func setTimelinePaused(_ paused: Bool) throws { try updateTimeline { $0.timelinePaused = paused } }
     func setTimelineRedactEmails(_ redact: Bool) throws { try updateTimeline { $0.timelineRedactEmails = redact } }

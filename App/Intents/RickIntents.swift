@@ -37,15 +37,6 @@ struct AskRickIntent: AppIntent {
     }
 }
 
-enum TaskTarget: String, AppEnum {
-    case auto, mac, sandbox
-
-    static let typeDisplayRepresentation: TypeDisplayRepresentation = "Where to run"
-    static let caseDisplayRepresentations: [TaskTarget: DisplayRepresentation] = [
-        .auto: "Automatic", .mac: "This Mac", .sandbox: "Sandbox"
-    ]
-}
-
 struct DelegateTaskIntent: AppIntent {
     static let title: LocalizedStringResource = "Give Rick a Task"
     static let description = IntentDescription("Starts a background task in Rick and returns its ID. Rick reports back when it is done, and asks in the notch before anything risky.")
@@ -53,19 +44,17 @@ struct DelegateTaskIntent: AppIntent {
     static let authenticationPolicy: IntentAuthenticationPolicy = .requiresAuthentication
 
     @Parameter(title: "Goal", requestValueDialog: "What should Rick do?") var goal: String
-    @Parameter(title: "Where to run", default: .auto) var target: TaskTarget
 
     static var parameterSummary: some ParameterSummary {
-        Summary("Give Rick the task \(\.$goal)") { \.$target }
+        Summary("Give Rick the task \(\.$goal)")
     }
 
     @MainActor func perform() async throws -> some IntentResult & ReturnsValue<String> & ProvidesDialog {
         let brief = try checkedRequest(goal)
         let services = try await RickRuntime.shared.ready()
-        guard target != .sandbox || services.core.settingsFile.value.sandboxEnabled else { throw RickIntentError.sandboxUnavailable }
         guard let delegate = services.core.delegate else { throw RickIntentError.notReady }
         do {
-            let started = try await delegate.start(brief: brief, userWords: brief, history: [], target: RChat.TaskTarget(rawValue: target.rawValue) ?? .auto, from: nil)
+            let started = try await delegate.start(brief: brief, userWords: brief, history: [], from: nil)
             return .result(value: started.id, dialog: "Started: \(started.title)")
         } catch let error as EngineError {
             throw RickIntentError.failed(error.message)

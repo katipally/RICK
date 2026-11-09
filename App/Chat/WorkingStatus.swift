@@ -86,7 +86,6 @@ struct WorkingStatus: Equatable {
         case "board": (argument.hasPrefix("clear") ? String(localized: "Clearing your screen") : String(localized: "Marking your screen"), .none)
         case "verify", "verify_task", "verify_window_dom": (String(localized: "Checking the result"), .none)
         case "desktop_worker": (String(localized: "Delegating"), .whole)
-        case "sandbox": (String(localized: "Working in the sandbox"), .afterAction)
         case "memory": (argument.hasPrefix("save") ? String(localized: "Remembering") : argument.hasPrefix("delete") ? String(localized: "Forgetting") : String(localized: "Recalling"), .none)
         case "timeline": (argument.hasPrefix("frame") ? String(localized: "Looking at a past screen") : argument.hasPrefix("activity") ? String(localized: "Totaling your screen time") : argument.hasPrefix("around") ? String(localized: "Looking around a past moment") : String(localized: "Searching your timeline"), .none)
         case "meeting_search": (String(localized: "Searching your meetings"), .none)

@@ -9,7 +9,6 @@ import RHome
 @Generable public struct TaskArguments: Sendable {
     public var op: TaskOp
     @Guide(description: "start: self-contained brief: goal, exact names, constraints, success test. The task cannot see this chat.") public var brief: String?
-    @Guide(description: "start: auto (default), mac (their Mac) or sandbox (a VM). Only if asked.") public var target: TaskTarget?
     @Guide(description: "start: claude or codex if asked; else rick.") public var agent: TaskAgent?
     @Guide(description: "start: absolute folder for claude or codex.") public var directory: String?
     @Guide(description: "Omit if one is active.") public var id: String?
@@ -81,7 +80,7 @@ public struct TaskTool: Tool {
             switch a.op {
             case .start:
                 let brief = try Self.validBrief(a.brief ?? "")
-                let started = try await delegate.start(brief: brief, userWords: userWords, history: Self.history(messages), target: a.target ?? .auto, agent: agent, directory: agent == .rick ? a.directory : approved, from: gate.taskID)
+                let started = try await delegate.start(brief: brief, userWords: userWords, history: Self.history(messages), agent: agent, directory: agent == .rick ? a.directory : approved, from: gate.taskID)
                 return "Started task \(started.id). Tell the user, and carry on."
             case .list:
                 let all = await delegate.list()

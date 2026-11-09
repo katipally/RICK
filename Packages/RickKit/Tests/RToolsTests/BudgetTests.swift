@@ -94,7 +94,7 @@ struct SchemaBudgetTests {
         let h = Harness()
         defer { h.cleanUp() }
         let model = SystemLanguageModel.default
-        let extras: [any Tool] = ComputerTurn(backend: .apple, approver: h.approver, trace: h.trace, instructions: "", maxTokens: 512, stop: {}).tools
+        let extras: [any Tool] = ComputerTurn(backend: .apple, approver: h.approver, trace: h.trace, instructions: "", maxTokens: 512).tools
             + [SkillReadTool(library: SkillLibrary(directory: h.root), enabled: Set((0..<11).map { "skill-name-\($0)" }), choosesName: false),
                MCPFindTool(registry: MCPRegistry(), budget: MCPCallBudget()),
                MCPCallTool(registry: MCPRegistry(), budget: MCPCallBudget(), approve: { _ in true })]

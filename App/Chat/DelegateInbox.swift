@@ -1,7 +1,6 @@
 import Foundation
 import Observation
 import RChat
-import RSandbox
 import RStore
 
 /// What the Tasks inbox shows and does. It follows the task store and the approver, sorts delegated work into what needs the person, what runs and what ended, and carries the person's
@@ -21,7 +20,6 @@ final class DelegateInbox {
     struct Digest: Equatable {
         var cursor: UInt64 = 0
         var plan: [PlanItem] = []
-        var target = TaskTarget.mac
         var options: [String] = []
     }
 
@@ -71,9 +69,6 @@ final class DelegateInbox {
 
     func digest(_ id: TaskID) -> Digest { digests[id] ?? Digest() }
 
-    /// The stored route, or for a task recorded before routes were stored, the notice its journal carries.
-    func target(of record: TaskRecord) -> TaskTarget { record.target.flatMap(TaskTarget.init(rawValue:)) ?? digest(record.id).target }
-
     func isActive(_ record: TaskRecord) -> Bool { section(of: record) != .done }
 
     /// Whether Resume applies: the task is not working and did not complete. A parked wait continues by itself.
@@ -85,9 +80,6 @@ final class DelegateInbox {
     }
 
     func markShown(_ approval: PendingApproval) { shownAt[approval.id] = shownAt[approval.id] ?? .now }
-
-    /// A PNG of the VM this task holds, or nil when it has none yet.
-    func sandboxScreen(of id: TaskID) async throws -> Data? { try await core?.sandbox.current(for: id)?.screenshot() }
 
     // MARK: Loading
 
@@ -122,8 +114,6 @@ final class DelegateInbox {
             case .toolDetail(_, let name, _, let result) where name == UpdatePlanArguments.toolName:
                 let steps = planItems(result)
                 if !steps.isEmpty { digest.plan = steps }
-            case .notice(let text) where text.hasPrefix("Runs in a sandbox VM"):
-                digest.target = .sandbox
             case .question(_, _, let choices):
                 digest.options = choices
             default: break

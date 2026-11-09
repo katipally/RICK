@@ -6,7 +6,7 @@ import RChat
 /// Keeps as many tools in the prompt as their schemas allow and leaves the rest to be found by `find_tools`, so a small window is not spent on tools the turn never uses.
 public enum ToolDeferral {
     /// Most used first. A tool not listed goes after these, in the order it was given.
-    public static let priority = ["files", "web", "calendar", "reminders", "memory", "shell", "apps", "browse", "contacts", "clipboard", "shortcuts", "mail", "messages", "notify", "schedule", "timeline", "meeting_search", "chat_search", "brief", "sandbox"]
+    public static let priority = ["files", "web", "calendar", "reminders", "memory", "shell", "apps", "browse", "contacts", "clipboard", "shortcuts", "mail", "messages", "notify", "schedule", "timeline", "meeting_search", "chat_search", "brief"]
 
     /// Tools never deferred once the window reaches `SystemPrompt.planningFrom`: the model plans with them before it knows what else to look for. A smaller window cannot spare their tokens, so they wait behind `find_tools`.
     static let pinned: Set<String> = [UpdatePlanArguments.toolName]

@@ -2,7 +2,6 @@ import Foundation
 import FoundationModels
 import RChat
 import RHome
-import RSandbox
 
 /// Everything the tools reach outside the process through. Tests replace the pieces they need.
 public struct ToolSystem: Sendable {
@@ -55,14 +54,10 @@ public struct ToolSystem: Sendable {
     public var searchInsideFiles: @Sendable () async -> Bool = { true }
     /// Cancels something the `schedule` tool added, by id, and returns its title; nil when it is already gone. Undoing a schedule calls it.
     public var cancelScheduled: (@Sendable (String) async throws -> String?)?
-    /// The throwaway VMs the `sandbox` tool starts; without one that tool is not offered.
-    public var sandbox: SandboxManager?
-    /// Whether shell commands run under `ShellSandbox`.
-    public var shellSandbox: @Sendable () async -> Bool = { false }
 
     public init() {}
 
-    public static func live(rickHome: RickHome, searchInsideFiles: @escaping @Sendable () async -> Bool = { true }, shellSandbox: @escaping @Sendable () async -> Bool = { false }, useRealProfile: @escaping @Sendable () async -> Bool = { false }, allowedBrowsers: @escaping @Sendable () async -> Set<String>? = { nil },
+    public static func live(rickHome: RickHome, searchInsideFiles: @escaping @Sendable () async -> Bool = { true }, useRealProfile: @escaping @Sendable () async -> Bool = { false }, allowedBrowsers: @escaping @Sendable () async -> Set<String>? = { nil },
                             agreeToDownload: (@Sendable (String) async throws -> Void)? = nil) -> ToolSystem {
         var system = ToolSystem()
         system.protectedFolders = [rickHome.root]
@@ -70,11 +65,6 @@ public struct ToolSystem: Sendable {
         system.browser = ChromiumBrowser(root: rickHome.browser, wantsRealProfile: useRealProfile, allowedBrowsers: allowedBrowsers, agreeToDownload: agreeToDownload)
         system.undo = UndoJournal(directory: rickHome.undo)
         system.searchInsideFiles = searchInsideFiles
-        system.shellSandbox = {
-            guard await shellSandbox() else { return false }
-            guard ShellSandbox.isAvailable else { RickLog.error("Shell sandbox is on but \(ShellSandbox.executable) is missing, so commands run unconfined."); return false }
-            return true
-        }
         return system
     }
 }
@@ -91,7 +81,7 @@ public enum RickTools {
             RemindersTool(gate: gate, store: system.events, calendar: system.calendar, now: system.now),
             ContactsTool(gate: gate, store: system.contacts),
             FilesTool(gate: gate, paths: paths, process: system.process, workspace: system.workspace, searchInside: system.searchInsideFiles),
-            ShellTool(gate: gate, paths: paths, process: system.process, sandbox: system.shellSandbox, scratch: system.scratch),
+            ShellTool(gate: gate, paths: paths, process: system.process),
             WebTool(gate: gate, fetcher: system.fetcher, searcher: system.search),
             ClipboardTool(gate: gate, pasteboard: system.pasteboard),
             NotifyTool(gate: gate, notifier: system.notifier),
@@ -104,7 +94,6 @@ public enum RickTools {
             + (system.meetings.map { [MeetingSearchTool(gate: gate, meetings: $0, enabled: system.meetingsEnabled, calendar: system.calendar, now: system.now, sendsTo: system.timelineSendsTo)] } ?? [])
             + (system.chats.map { [ChatSearchTool(gate: gate, chats: $0, calendar: system.calendar, now: system.now, current: system.currentChat)] } ?? [])
             + (system.brief.map { [BriefTool(gate: gate, builder: $0, calendar: system.calendar, now: system.now, eveningMinute: system.briefEveningMinute, withheld: system.briefWithheld, sendsTo: system.timelineSendsTo)] } ?? [])
-            + (system.sandbox.map { [SandboxTool(gate: gate, manager: $0, process: system.process)] } ?? [])
     }
 
     /// `card`, built for one turn. It is kept out of `make` so a small window defers it with the other rarely used tools,

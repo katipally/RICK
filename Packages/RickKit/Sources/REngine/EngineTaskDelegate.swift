@@ -13,15 +13,11 @@ public final class EngineTaskDelegate: TaskDelegating {
     public var running: Set<TaskID> { engine.liveBackground.withLock { $0 } }
 
     public func start(brief: String, userWords: String, history: [NeutralMessage], from: TaskID?) async throws -> BackgroundSummary {
-        try await start(brief: brief, userWords: userWords, history: history, target: .auto, from: from)
+        try await start(brief: brief, userWords: userWords, history: history, agent: .rick, directory: nil, from: from)
     }
 
-    public func start(brief: String, userWords: String, history: [NeutralMessage], target: TaskTarget, from: TaskID?) async throws -> BackgroundSummary {
-        try await start(brief: brief, userWords: userWords, history: history, target: target, agent: .rick, directory: nil, from: from)
-    }
-
-    public func start(brief: String, userWords: String, history: [NeutralMessage], target: TaskTarget, agent: TaskAgent, directory: String?, from: TaskID?) async throws -> BackgroundSummary {
-        BackgroundSummary(try await engine.startBackground(BackgroundJob(brief: brief, userWords: userWords, history: history, startedBy: from, target: target, agent: AgentKind(rawValue: agent.rawValue), directory: directory)))
+    public func start(brief: String, userWords: String, history: [NeutralMessage], agent: TaskAgent, directory: String?, from: TaskID?) async throws -> BackgroundSummary {
+        BackgroundSummary(try await engine.startBackground(BackgroundJob(brief: brief, userWords: userWords, history: history, startedBy: from, agent: AgentKind(rawValue: agent.rawValue), directory: directory)))
     }
 
     public func list() async -> [BackgroundSummary] {

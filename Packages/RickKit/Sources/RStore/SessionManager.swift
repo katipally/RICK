@@ -27,10 +27,6 @@ public actor SessionManager {
 
     public func setIdleGap(_ seconds: TimeInterval) { idleGap = max(60, seconds) }
 
-    private var onEdited: [@Sendable (String) async -> Void] = []
-    /// Runs `run` with a conversation's id after the person renamed or deleted it, so what else lists it can follow.
-    public func whenEdited(_ run: @escaping @Sendable (String) async -> Void) { onEdited.append(run) }
-
     public struct TurnContext: Sendable {
         public let segmentID: String
         /// True when this turn opened a fresh segment (the previous conversation
@@ -135,7 +131,6 @@ public actor SessionManager {
             )
         }
         await history?.changed(segmentID)
-        for run in onEdited { await run(segmentID) }
     }
 
     /// User-facing delete in the History tab: removes the conversation, its messages, their search rows, any attachment
@@ -163,7 +158,6 @@ public actor SessionManager {
             lastActivity = .distantPast
         }
         await history?.changed(id)
-        for run in onEdited { await run(id) }
     }
 
     private func openSegment(source: String, now: Date) async throws -> String {

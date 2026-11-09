@@ -38,7 +38,7 @@ private func folder() throws -> String {
     let adapter = ScriptedAdapter(script: finishes), dir = try folder()
     let rig = try Rig(agents: .fake([.codex: adapter]))
     let delegate = EngineTaskDelegate(engine: rig.engine, store: rig.store)
-    let started = try await delegate.start(brief: "Fix the bug. Run the tests.", userWords: "fix it", history: [], target: .auto, agent: .codex, directory: dir, from: "chat1")
+    let started = try await delegate.start(brief: "Fix the bug. Run the tests.", userWords: "fix it", history: [], agent: .codex, directory: dir, from: "chat1")
     #expect(await waitUntil { (try? await rig.store.task(started.id))?.status == .completed })
     let record = try #require(try await rig.store.task(started.id))
     #expect(record.origin == TaskRecord.backgroundOrigin && record.report == "All done")
@@ -152,11 +152,10 @@ private struct SwapsFolderBeforeAnswering: ApprovalPresenter {
     await rig.stop()
 }
 
-@MainActor @Test func aHandoffNeverRunsInTheSandboxAndAFolderWithoutAnAgentIsRefused() async throws {
+@MainActor @Test func aFolderWithoutAnAgentIsRefused() async throws {
     let adapter = ScriptedAdapter(script: finishes)
     let rig = try Rig(agents: .fake([.codex: adapter]))
     let dir = try folder()
-    #expect(await refusal(rig, BackgroundJob(brief: "Fix it", userWords: "", target: .sandbox, agent: .codex, directory: dir))?.message.contains("not in the sandbox") == true)
     #expect(await refusal(rig, BackgroundJob(brief: "Fix it", userWords: "", directory: dir))?.message.contains("goes with agent") == true)
     let empty = await nothingStarted(rig)
     #expect(adapter.sessions.isEmpty && empty)
@@ -167,7 +166,7 @@ private struct SwapsFolderBeforeAnswering: ApprovalPresenter {
     let adapter = ScriptedAdapter(script: hangs)
     let rig = try Rig(agents: .fake([.codex: adapter]))
     let delegate = EngineTaskDelegate(engine: rig.engine, store: rig.store)
-    let started = try await delegate.start(brief: "Fix the bug", userWords: "", history: [], target: .auto, agent: .codex, directory: try folder(), from: nil)
+    let started = try await delegate.start(brief: "Fix the bug", userWords: "", history: [], agent: .codex, directory: try folder(), from: nil)
     #expect(await waitUntil { adapter.sessions.first != nil })
     #expect(delegate.running == [started.id])
     var said = ""

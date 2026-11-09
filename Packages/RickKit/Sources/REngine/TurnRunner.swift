@@ -2,7 +2,6 @@ import Foundation
 import RChat
 import RHome
 import RMCP
-import RSandbox
 import RStore
 import RTools
 import os
@@ -24,8 +23,6 @@ public struct TurnJob: Sendable {
     public var budget: TurnBudget?
     /// Where the person asked for this task to run, or nil for the route chosen in Settings.
     public var model: ModelArgument?
-    /// Ends this task from inside, for a tool that must stop the turn.
-    public var stop: @Sendable () -> Void
     /// What the person has seen so far of each text part of the reply, by the part's index, or nil when no one is watching it. A stopped or steered reply keeps no more than this.
     public var revealed: @Sendable () async -> [Int: String]?
     /// Messages sent to this task while it runs. The turn loop drains it between rounds.
@@ -43,13 +40,10 @@ public struct TurnJob: Sendable {
     /// The conversation this turn belongs to, or nil for a turn that keeps none. Filled in by the runner.
     public var conversation: String?
 
-    /// The VM this task runs in, or nil on this Mac. The app builds the task's tools without `SandboxRouter.hostTools`, adds `guidance`, and finds the VM's MCP server attached to its registry.
-    public var sandbox: SandboxVM?
-
     public init(taskID: TaskID?, source: TurnSource, prompt: String, content: [ContentBlock]? = nil, userWords: String, intentWords: String? = nil, history: [NeutralMessage] = [], budget: TurnBudget? = nil,
-                model: ModelArgument? = nil, stop: @escaping @Sendable () -> Void = {}, revealed: @escaping @Sendable () async -> [Int: String]? = { nil }, steer: SteerQueue = SteerQueue(), storedPrompt: Bool = false, skill: String? = nil, resuming: TaskID? = nil, report: String? = nil) {
+                model: ModelArgument? = nil, revealed: @escaping @Sendable () async -> [Int: String]? = { nil }, steer: SteerQueue = SteerQueue(), storedPrompt: Bool = false, skill: String? = nil, resuming: TaskID? = nil, report: String? = nil) {
         self.taskID = taskID; self.source = source; self.prompt = prompt; self.content = content ?? [.text(prompt)]; self.userWords = userWords; self.intentWords = intentWords; self.history = history
-        self.budget = budget; self.model = model; self.stop = stop; self.revealed = revealed; self.steer = steer; self.storedPrompt = storedPrompt; self.skill = skill; self.resuming = resuming; self.report = report
+        self.budget = budget; self.model = model; self.revealed = revealed; self.steer = steer; self.storedPrompt = storedPrompt; self.skill = skill; self.resuming = resuming; self.report = report
     }
 }
 

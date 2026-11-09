@@ -153,8 +153,6 @@ final class ChatStore {
     private var lastPrompt: [ContentBlock]?
     /// Facts from the person's words that the newest reply offers to remember.
     let suggester: MemorySuggester
-    /// Fires with a conversation's id once a turn in it has ended and been saved.
-    @ObservationIgnored var onTurnFinished: ((String) -> Void)?
     /// What the person said in a chat turn that just ended, and the conversation it was in, for offering a reminder for something they promised. Not called for a turn that already set one with `schedule`.
     @ObservationIgnored var onUserWords: ((_ words: String, _ chatID: String) -> Void)?
 
@@ -420,7 +418,7 @@ final class ChatStore {
                 if !retry || lastReportLine.isEmpty { lastReportLine = core.backgroundTasks.takeReportLine() }
                 let recorder = resumeID == nil ? await TurnRecorder.begin(goal: content.compactMap { switch $0 { case .text(let text): text; case .mention(let mention): mention.text; default: nil } }.joined(separator: "\n\n"), conversation: opened.segmentID, store: core.taskStore) : nil
                 let words = content.typedWords
-                let job = TurnJob(taskID: recorder?.taskID, source: source, prompt: words, content: content, userWords: words, stop: { [weak self] in Task { @MainActor in self?.interrupt() } },
+                let job = TurnJob(taskID: recorder?.taskID, source: source, prompt: words, content: content, userWords: words,
                                   revealed: { [weak self] in await self?.visibleReply }, steer: steer,
                                   skill: skillName, resuming: resumeID, report: lastReportLine)
                 let firstNew = messages.count
@@ -440,7 +438,6 @@ final class ChatStore {
                 await attachMemory(of: job.taskID, to: firstNew, in: opened.segmentID)
                 if let failure = result.failure, !result.replyStored { errorText = failure }
                 if let message = result.saveError { errorText = message }
-                onTurnFinished?(opened.segmentID)
                 if result.failure == nil, !Task.isCancelled, frozen == nil {
                     let steps = messages.dropFirst(firstNew).flatMap { $0.role == .assistant ? $0.reply.parts : [] }
                     suggester.consider(words: words, source: source, usedMemoryTools: steps.contains { if case .tool(let step) = $0 { step.name == "memory" && !step.argument.hasPrefix("search") } else { false } })

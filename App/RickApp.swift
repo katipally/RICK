@@ -124,11 +124,6 @@ final class AppDelegate: NSObject, NSApplicationDelegate, NSMenuDelegate, Observ
                 let chat = ChatStore(core: core, sessions: sessions)
                 self.chat = chat
                 await chat.watchForgetting()
-                let spotlight = SpotlightIndex(sessions: sessions, memory: memory, isEnabled: { core.spotlightIndex })
-                chat.onTurnFinished = { id in Task { await spotlight.update(chat: id) } }
-                core.onSpotlightChange = { Task { await spotlight.apply() } }
-                core.onQuiesce { await spotlight.removeAll() }
-                Task { await spotlight.start() }
                 let audio = VoiceAudioEngine(listensWhileSpeaking: { core.voiceEnabled && core.handsFree.bargeIn })
                 let speech = NeuralSpeechOutput(model: core.voiceModel, audio: audio, enabled: { core.naturalVoiceEnabled })
                 let canHear = { core.voiceEnabled && AVCaptureDevice.authorizationStatus(for: .audio) == .authorized && SpeechTranscriber.isAvailable }
@@ -291,7 +286,7 @@ final class AppDelegate: NSObject, NSApplicationDelegate, NSMenuDelegate, Observ
                                           open: { [weak chat, weak manager] target in
                                               switch target {
                                               case .mail(let url): NSWorkspace.shared.open(url)
-                                              case .composer(let text): manager?.openChat(); chat?.startConversation(asking: text, about: nil, sendNow: false)
+                                              case .composer(let text): manager?.openChat(); chat?.startConversation(asking: text, about: nil)
                                               }
                                           })
                 followUps.start(items: timelineService?.digest.newItems())
@@ -334,12 +329,6 @@ final class AppDelegate: NSObject, NSApplicationDelegate, NSMenuDelegate, Observ
     }
     func application(_ application: NSApplication, open urls: [URL]) {
         for link in urls.compactMap(DeepLink.init(url:)) { Task { await link.show() } }
-    }
-    /// A Spotlight result for a chat or a memory arrives as an activity carrying the item's link.
-    func application(_ application: NSApplication, continue userActivity: NSUserActivity, restorationHandler: @escaping ([any NSUserActivityRestoring]) -> Void) -> Bool {
-        guard let link = DeepLink(activity: userActivity) else { return false }
-        Task { await link.show() }
-        return true
     }
     @objc fileprivate func openRick() { manager?.openChat() }
     @objc fileprivate func openSettings() { manager?.openSettings() }

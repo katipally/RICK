@@ -9,22 +9,14 @@ public actor MCPRegistry {
     private var catalogs: [String: [MCPToolInfo]] = [:]
     private var failures: [String: String] = [:]
     private nonisolated let groups = MCPGroups()
-    /// Servers added with `attach`, which `configure` leaves in place: they belong to a running sandbox, not to the user's list.
-    private var attached: [String: MCPServerConfig] = [:]
     public init() {}
     public func configure(_ servers: [MCPServerConfig]) async {
-        let next = Dictionary(servers.map { ($0.name, $0) }, uniquingKeysWith: { _, last in last }).merging(attached) { _, own in own }
+        let next = Dictionary(servers.map { ($0.name, $0) }, uniquingKeysWith: { _, last in last })
         for name in Array(connections.keys) where next[name] != configs[name] || next[name]?.enabled != true {
             await connections.removeValue(forKey: name)?.close(); catalogs.removeValue(forKey: name)
         }
         for name in Array(failures.keys) where next[name] != configs[name] { failures.removeValue(forKey: name) }
-        configs = next.merging(attached) { _, own in own }
-    }
-    /// A server that exists only while its owner keeps it. It is never written to `mcp.json`, and `detach` removes it.
-    public func attach(_ config: MCPServerConfig) { attached[config.name] = config; configs[config.name] = config }
-    public func detach(_ name: String) async {
-        attached[name] = nil; configs[name] = nil
-        await disconnect(name)
+        configs = next
     }
     public func configuration(_ name: String) throws -> MCPServerConfig {
         guard let config = configs[name], config.enabled else { throw ChatError.invalidRequest("MCP server is disabled or unavailable.") }
@@ -75,7 +67,7 @@ public actor MCPRegistry {
 public actor MCPCallBudget {
     private var count = 0
     private let servers: Set<String>?
-    /// With `servers`, the turn may reach only those servers; a task's sandbox VM is one only for the turn that runs in it.
+    /// With `servers`, the turn may reach only those servers.
     public init(servers: Set<String>? = nil) { self.servers = servers }
     func authorize(_ server: String) throws {
         if let servers, !servers.contains(server) { throw ChatError.invalidRequest("MCP server is disabled or unavailable.") }

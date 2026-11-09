@@ -29,7 +29,7 @@ final class TimelineWiringTests: XCTestCase {
 
     private func names(_ core: RickCore, source: TurnSource = .notch) async -> Set<String> {
         let local = DeferredBackend(contextSize: 200_000) { LocalBackend.apple }
-        let kit = await core.turnKit(source: source, local: local, localSeesImages: false, messages: [.user("hi")], turnContext: "", userWords: "hi", taskID: nil, stop: {})
+        let kit = await core.turnKit(source: source, local: local, localSeesImages: false, messages: [.user("hi")], turnContext: "", userWords: "hi", taskID: nil)
         let onDevice = kit.fits.fit(window: local.contextSize).tools
         return Set(kit.tools.map(\.name)).union(onDevice.map(\.name))
     }
@@ -91,7 +91,7 @@ final class TimelineWiringTests: XCTestCase {
 
     private func timelineTool(_ core: RickCore, source: TurnSource = .notch) async -> TimelineTool? {
         let local = DeferredBackend(contextSize: 200_000) { LocalBackend.apple }
-        let kit = await core.turnKit(source: source, local: local, localSeesImages: false, messages: [.user("hi")], turnContext: "", userWords: "hi", taskID: nil, stop: {})
+        let kit = await core.turnKit(source: source, local: local, localSeesImages: false, messages: [.user("hi")], turnContext: "", userWords: "hi", taskID: nil)
         let onDevice = kit.fits.fit(window: local.contextSize).tools
         return (kit.tools + onDevice).first { $0.name == "timeline" } as? TimelineTool
     }

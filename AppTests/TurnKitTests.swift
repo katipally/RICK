@@ -35,7 +35,7 @@ final class TurnKitTests: XCTestCase {
     private func kit(_ core: RickCore, window: Int) async -> TurnKit {
         let local = DeferredBackend(contextSize: window) { LocalBackend.apple }
         return await core.turnKit(source: .notch, local: local, localSeesImages: false, model: ModelArgument("local"), messages: [.user("hi")], turnContext: "", userWords: "hi",
-                                  taskID: nil, stop: {})
+                                  taskID: nil)
     }
 
     func testChatSearchNeedsTheStoreAndBothToolsWaitBehindAFourKWindow() async throws {
@@ -57,7 +57,7 @@ final class TurnKitTests: XCTestCase {
         core.chatSearch = SessionManager(database: try RickDatabase.inMemory())
         let local = DeferredBackend(contextSize: 200_000) { LocalBackend.apple }
         for source in TurnSource.allCases where source != .mcp {
-            let kit = await core.turnKit(source: source, local: local, localSeesImages: false, model: ModelArgument("local"), messages: [.user("hi")], turnContext: "", userWords: "hi", taskID: nil, stop: {})
+            let kit = await core.turnKit(source: source, local: local, localSeesImages: false, model: ModelArgument("local"), messages: [.user("hi")], turnContext: "", userWords: "hi", taskID: nil)
             XCTAssertEqual(kit.tools.map(\.name).contains("chat_search"), [.notch, .voice, .cli].contains(source), "\(source)")
         }
         let external = await core.externalTools(taskID: nil, caller: "test").map(\.name)
@@ -114,7 +114,7 @@ final class TurnKitTests: XCTestCase {
         core.delegate = NoTasks()
         let local = DeferredBackend(contextSize: 200_000) { LocalBackend.apple }
         func kit(_ source: TurnSource, _ words: String = "hi", taskID: TaskID? = nil, intentWords: String? = nil) async -> TurnKit {
-            await core.turnKit(source: source, local: local, localSeesImages: false, model: ModelArgument("local"), messages: [.user(words)], turnContext: "Now: noon.", userWords: words, intentWords: intentWords, taskID: taskID, stop: {})
+            await core.turnKit(source: source, local: local, localSeesImages: false, model: ModelArgument("local"), messages: [.user(words)], turnContext: "Now: noon.", userWords: words, intentWords: intentWords, taskID: taskID)
         }
         for words in ["hi", "what is on my calendar tomorrow", "click the save button"] {
             let notch = await kit(.notch, words), voice = await kit(.voice, words), cli = await kit(.cli, words)
@@ -134,7 +134,7 @@ final class TurnKitTests: XCTestCase {
         core.delegate = NoTasks()
         let local = DeferredBackend(contextSize: 200_000) { LocalBackend.apple }
         func names(_ source: TurnSource) async -> Set<String> {
-            Set(await core.turnKit(source: source, local: local, localSeesImages: false, model: ModelArgument("local"), messages: [.user("hi")], turnContext: "", userWords: "hi", taskID: "t_1", stop: {}).tools.map(\.name))
+            Set(await core.turnKit(source: source, local: local, localSeesImages: false, model: ModelArgument("local"), messages: [.user("hi")], turnContext: "", userWords: "hi", taskID: "t_1").tools.map(\.name))
         }
         let notch = await names(.notch), task = await names(.task), routine = await names(.routine)
         XCTAssertEqual(task, notch.subtracting(["task"]).union(["ask_user"]), "a background task asks the person but cannot start more tasks")
@@ -146,7 +146,7 @@ final class TurnKitTests: XCTestCase {
         defer { try? FileManager.default.removeItem(at: root) }
         let local = DeferredBackend(contextSize: 8_192) { LocalBackend.apple }
         func kit(intentWords: String?) async -> TurnKit {
-            await core.turnKit(source: .routine, local: local, localSeesImages: false, model: ModelArgument("local"), messages: [.user("Run the routine.")], turnContext: "", userWords: "", intentWords: intentWords, taskID: "t_r", stop: {})
+            await core.turnKit(source: .routine, local: local, localSeesImages: false, model: ModelArgument("local"), messages: [.user("Run the routine.")], turnContext: "", userWords: "", intentWords: intentWords, taskID: "t_r")
         }
         let bare = await kit(intentWords: nil), described = await kit(intentWords: "click the save button in Notes")
         XCTAssertNil(bare.request.budget)
@@ -193,7 +193,7 @@ final class TurnKitTests: XCTestCase {
         defer { try? FileManager.default.removeItem(at: root) }
         let local = DeferredBackend(contextSize: 2_048) { LocalBackend.apple }
         let kit = await core.turnKit(source: .notch, local: local, localSeesImages: false, model: ModelArgument("local"), windows: [200_000, 2_048], messages: [.user("hi")], turnContext: "", userWords: "hi",
-                                     taskID: nil, stop: {})
+                                     taskID: nil)
         let cloud = kit.fits.fit(window: 200_000), small = kit.fits.fit(window: 2_048)
         XCTAssertEqual(kit.tools.map(\.name), cloud.tools.map(\.name))
         XCTAssertEqual(kit.request.system, cloud.system)
@@ -219,7 +219,7 @@ final class TurnKitTests: XCTestCase {
         defer { try? FileManager.default.removeItem(at: root) }
         func kit(window: Int, taskID: TaskID?) async -> TurnKit {
             let local = DeferredBackend(contextSize: window) { LocalBackend.apple }
-            return await core.turnKit(source: .notch, local: local, localSeesImages: false, model: ModelArgument("local"), messages: [.user("hi")], turnContext: "", userWords: "hi", taskID: taskID, waits: core.waitStore, stop: {})
+            return await core.turnKit(source: .notch, local: local, localSeesImages: false, model: ModelArgument("local"), messages: [.user("hi")], turnContext: "", userWords: "hi", taskID: taskID, waits: core.waitStore)
         }
         let large = await kit(window: 200_000, taskID: "t_wait"), small = await kit(window: 2_048, taskID: "t_wait"), none = await kit(window: 200_000, taskID: nil)
         XCTAssertTrue(large.tools.map(\.name).contains("wait_until"))
@@ -233,7 +233,7 @@ final class TurnKitTests: XCTestCase {
         defer { try? FileManager.default.removeItem(at: root) }
         func kit(_ words: String, messages: [NeutralMessage]? = nil) async -> TurnKit {
             let local = DeferredBackend(contextSize: 8_192) { LocalBackend.apple }
-            return await core.turnKit(source: .notch, local: local, localSeesImages: false, model: ModelArgument("local"), messages: messages ?? [.user(words)], turnContext: "", userWords: words, taskID: nil, stop: {})
+            return await core.turnKit(source: .notch, local: local, localSeesImages: false, model: ModelArgument("local"), messages: messages ?? [.user(words)], turnContext: "", userWords: words, taskID: nil)
         }
         let plain = await kit("what is on my calendar"), desktop = await kit("click the save button")
         XCTAssertFalse(plain.tools.map(\.name).contains("computer"))
@@ -252,7 +252,7 @@ final class TurnKitTests: XCTestCase {
         defer { try? FileManager.default.removeItem(at: root) }
         func tools(_ words: String, window: Int) async -> [String] {
             let local = DeferredBackend(contextSize: window) { LocalBackend.apple }
-            return await core.turnKit(source: .notch, local: local, localSeesImages: false, model: ModelArgument("local"), messages: [.user(words)], turnContext: "", userWords: words, taskID: nil, stop: {}).tools.map(\.name)
+            return await core.turnKit(source: .notch, local: local, localSeesImages: false, model: ModelArgument("local"), messages: [.user(words)], turnContext: "", userWords: words, taskID: nil).tools.map(\.name)
         }
         let task = await tools("what is on my calendar", window: 16_384)
         XCTAssertTrue(task.contains("computer") && task.contains("screen_context"), "listed directly")
@@ -260,7 +260,7 @@ final class TurnKitTests: XCTestCase {
         XCTAssertFalse(chat.contains("screen_context") || chat.contains("computer"), "small talk keeps the desktop tools out")
         let small = await tools("what is on my calendar", window: 8_192)
         XCTAssertFalse(small.contains("computer"), "the 8K window keeps it behind find_tools, where it is named")
-        let chatSystem = await core.turnKit(source: .notch, local: DeferredBackend(contextSize: 8_192) { LocalBackend.apple }, localSeesImages: false, model: ModelArgument("local"), messages: [.user("hey")], turnContext: "", userWords: "hey", taskID: nil, stop: {}).request.system
+        let chatSystem = await core.turnKit(source: .notch, local: DeferredBackend(contextSize: 8_192) { LocalBackend.apple }, localSeesImages: false, model: ModelArgument("local"), messages: [.user("hey")], turnContext: "", userWords: "hey", taskID: nil).request.system
         XCTAssertFalse(chatSystem.contains("computer (see and control Mac apps)"), "small talk does not name the computer tool")
     }
 
@@ -269,7 +269,7 @@ final class TurnKitTests: XCTestCase {
         await core.refreshSkills()
         let local = DeferredBackend(contextSize: window) { LocalBackend.apple }
         let kit = await core.turnKit(source: .notch, local: local, localSeesImages: false, model: ModelArgument("local"), messages: [.user(words)], turnContext: "Now: noon.\nApp used before Rick, bundleID (JSON): \"com.apple.dt.Xcode\"",
-                                     userWords: words, taskID: nil, stop: {})
+                                     userWords: words, taskID: nil)
         return (kit, root)
     }
 
@@ -280,19 +280,19 @@ final class TurnKitTests: XCTestCase {
         await core.refreshSkills()
         let hint = "App used before Rick, bundleID (JSON): \"com.apple.dt.Xcode\"\nThis is only the app's identity, not a screen observation or permission to act."
         let scenarios: [(words: String, window: Int, expected: String)] = [
-            ("hey", 4_096, "files,web,find_tools,use_tool c3d1d3e26cf8"),
-            ("what's on my calendar tomorrow", 4_096, "files,web,find_tools,use_tool 7afbf41a7067"),
-            ("what's on my screen?", 16_384, "update_plan,files,web,calendar,reminders,memory,shell,apps,browse,contacts,computer,screen_context,desktop_worker,board,find_tools,use_tool 67dcfc32f4f0"),
-            ("what's on my calendar tomorrow", 8_192, "files,web,calendar,reminders,find_tools,use_tool bfe2a1c6d7a0"),
-            ("open Safari", 8_192, "files,web,calendar,reminders,find_tools,use_tool 3e11b5a2fd0f"),
-            ("what's on my calendar tomorrow", 16_384, "update_plan,files,web,calendar,reminders,memory,shell,apps,browse,contacts,computer,screen_context,desktop_worker,board,find_tools,use_tool 30ff1aa52c07"),
-            ("hey", 16_384, "update_plan,files,web,calendar,reminders,memory,shell,apps,browse,contacts,find_tools,use_tool 4fb563e1ef88")
+            ("hey", 4_096, "files,web,find_tools,use_tool 4d3b13c35047"),
+            ("what's on my calendar tomorrow", 4_096, "files,web,find_tools,use_tool 3316bab51d80"),
+            ("what's on my screen?", 16_384, "update_plan,files,web,calendar,reminders,memory,shell,apps,browse,contacts,computer,screen_context,desktop_worker,board,find_tools,use_tool bbdbf3268e92"),
+            ("what's on my calendar tomorrow", 8_192, "files,web,calendar,reminders,find_tools,use_tool 68f022c102f9"),
+            ("open Safari", 8_192, "files,web,calendar,reminders,find_tools,use_tool 8b82d2733361"),
+            ("what's on my calendar tomorrow", 16_384, "update_plan,files,web,calendar,reminders,memory,shell,apps,browse,contacts,computer,screen_context,desktop_worker,board,find_tools,use_tool 19ea3fc733de"),
+            ("hey", 16_384, "update_plan,files,web,calendar,reminders,memory,shell,apps,browse,contacts,find_tools,use_tool 131d835e1f79")
         ]
         for scenario in scenarios {
             let local = DeferredBackend(contextSize: scenario.window) { LocalBackend.apple }
             let context = "Now: Mon 2026-11-02 10:05 America/Los_Angeles." + (TurnIntent.classify(scenario.words) == .desktop ? "\n" + hint : "")
             let kit = await core.turnKit(source: .notch, local: local, localSeesImages: false, model: ModelArgument("local"), messages: [.user(scenario.words)], turnContext: context, userWords: scenario.words,
-                                         taskID: nil, stop: {})
+                                         taskID: nil)
             // What the probes find on this Mac can add a "Not working right now" line to the context; the suite has no probes.
             let sent = kit.request.turnContext.split(separator: "\n", omittingEmptySubsequences: false).filter { !$0.hasPrefix("Not working right now") }.joined(separator: "\n")
             let digest = SHA256.hash(data: Data((kit.request.system + "\u{0}" + sent).utf8)).map { String(format: "%02x", $0) }.joined().prefix(12)
@@ -331,7 +331,7 @@ final class TurnKitTests: XCTestCase {
         let memory = "\nWhat I remember: the user's boat is Marigold."
         func system(_ words: String, window: Int) async -> String {
             let local = DeferredBackend(contextSize: window) { LocalBackend.apple }
-            return await core.turnKit(source: .notch, local: local, localSeesImages: false, model: ModelArgument("local"), messages: [.user(words)], turnContext: "", userWords: words, taskID: nil, memory: memory, stop: {}).request.system
+            return await core.turnKit(source: .notch, local: local, localSeesImages: false, model: ModelArgument("local"), messages: [.user(words)], turnContext: "", userWords: words, taskID: nil, memory: memory).request.system
         }
         let names = core.enabledSkills.map(\.name)
         XCTAssertFalse(names.isEmpty)
@@ -415,7 +415,7 @@ final class TurnKitTests: XCTestCase {
         core.screenHint = { "" }
         func turn(_ words: String, window: Int = 8_192) async -> TurnKit {
             await core.turnKit(source: .notch, local: DeferredBackend(contextSize: window) { LocalBackend.apple }, localSeesImages: false, model: ModelArgument("local"), messages: [.user(words)], turnContext: "",
-                               userWords: words, taskID: nil, waits: core.waitStore, stop: {})
+                               userWords: words, taskID: nil, waits: core.waitStore)
         }
         let screen: Set = ["timeline"]
         let chat = await turn("hey")
@@ -433,7 +433,7 @@ final class TurnKitTests: XCTestCase {
 
     private func largeKit(_ core: RickCore, window: Int, messages: [NeutralMessage], words: String, skill: RickSkill? = nil, plan: SkillMCPPlan? = nil) async -> TurnKit {
         await core.turnKit(source: .notch, local: DeferredBackend(contextSize: window) { LocalBackend.apple }, localSeesImages: false, model: ModelArgument("local"), windows: [window], messages: messages, turnContext: "Now: noon.", userWords: words,
-                           taskID: nil, readOnly: DesktopRequestPolicy.requiresReadOnly(words), waits: core.waitStore, skill: skill, plan: plan, stop: {})
+                           taskID: nil, readOnly: DesktopRequestPolicy.requiresReadOnly(words), waits: core.waitStore, skill: skill, plan: plan)
     }
 
     private func listing(_ kit: TurnKit) throws -> String {

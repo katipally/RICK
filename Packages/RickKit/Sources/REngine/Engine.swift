@@ -4,7 +4,6 @@ import RAgents
 import RChat
 import RHome
 import RMCP
-import RSandbox
 import RStore
 import RTools
 import os
@@ -34,13 +33,11 @@ public struct BackgroundJob: Sendable {
     public var history: [NeutralMessage]
     /// The chat turn that handed it off, noted on the task.
     public var startedBy: TaskID?
-    /// Where the person or the model asked it to run; `auto` lets `SandboxRouter` decide.
-    public var target: TaskTarget
     /// Claude Code or Codex does the whole task in `directory`, which has no default. Nil is Rick's own model.
     public var agent: AgentKind?
     public var directory: String?
-    public init(brief: String, userWords: String, history: [NeutralMessage] = [], startedBy: TaskID? = nil, target: TaskTarget = .auto, agent: AgentKind? = nil, directory: String? = nil) {
-        self.brief = brief; self.userWords = userWords; self.history = history; self.startedBy = startedBy; self.target = target; self.agent = agent; self.directory = directory
+    public init(brief: String, userWords: String, history: [NeutralMessage] = [], startedBy: TaskID? = nil, agent: AgentKind? = nil, directory: String? = nil) {
+        self.brief = brief; self.userWords = userWords; self.history = history; self.startedBy = startedBy; self.agent = agent; self.directory = directory
     }
 }
 
@@ -84,8 +81,6 @@ public struct EngineHost: Sendable {
     public var quit: @Sendable () -> Void = {}
     /// Stops everything in flight for good, which the app does beyond the engine (chat turns, computer use). The engine's own `stopAll` runs when this is nil.
     public var stopEverything: (@Sendable () async -> Void)?
-    /// Runs tasks in throwaway VMs. Without it every task runs on this Mac and a task that asks for a sandbox is refused.
-    public var sandbox: SandboxManager?
     public var version = "dev"
     public var peers = "unrestricted"
 
@@ -194,9 +189,7 @@ public actor Engine: EngineBackend {
         schedulerRun?.cancel()
         let live = Array(runs.keys)
         live.forEach(cancel)
-        async let vms: Void = { await host.sandbox?.shutdown() }()
         await settle(live, within: Self.shutdownWait)
-        await vms
     }
 
     private static let shutdownWait = Duration.seconds(3)
@@ -211,9 +204,7 @@ public actor Engine: EngineBackend {
         } catch { RickLog.error("Could not cancel idle tasks: \(error.localizedDescription)") }
         let live = Array(runs.keys)
         live.forEach(cancel)
-        async let vms: Void = { await host.sandbox?.stopAll() }()
         await settle(live, within: Self.stopAllWait)
-        await vms
     }
 
     /// Returns once none of `ids` has a live run, or after `limit`. O(ids) per 20 ms poll.
@@ -242,18 +233,9 @@ public actor Engine: EngineBackend {
         defer { startingBackground -= 1 }
         if let agent = job.agent { return try await startAgent(agent, job) }
         guard job.directory == nil else { throw EngineError(.usage, "directory goes with agent claude or codex.") }
-        let available = await host.sandbox?.isAvailable() ?? false
-        if job.target == .sandbox, !available { throw EngineError(.usage, "The sandbox is off or lume is not installed. Turn it on in Settings, or run the task on this Mac.") }
-        let route = SandboxRouter.decide(goal: job.brief, hints: .init(requested: job.target, sandboxAvailable: available, runningTasks: liveBackground.withLock { $0.count }))
-        guard let recorder = await TurnRecorder.begin(goal: job.brief, origin: TaskRecord.backgroundOrigin, target: route.target.rawValue, store: host.store) else { throw EngineError(.unavailable, "Rick could not create the task. Check free disk space.") }
+        guard let recorder = await TurnRecorder.begin(goal: job.brief, origin: TaskRecord.backgroundOrigin, store: host.store) else { throw EngineError(.unavailable, "Rick could not create the task. Check free disk space.") }
         if let chat = job.startedBy { await recorder.record(.notice(text: "Started from chat \(chat)")) }
-        if available || job.target != .auto { await recorder.record(.notice(text: route.summary)) }
-        return try await launch(recorder, prompt: job.brief, userWords: job.userWords, history: job.history, unattended: false, sandboxed: route.target == .sandbox)
-    }
-
-    /// A restart keeps a task where it began: the routing notice is in its journal.
-    private static func wasSandboxed(_ events: [EventEnvelope]) -> Bool {
-        events.contains { if case .notice(let text) = $0.event { text.hasPrefix("Runs in a sandbox VM") } else { false } }
+        return try await launch(recorder, prompt: job.brief, userWords: job.userWords, history: job.history, unattended: false)
     }
 
     public func perform(_ op: Op) async throws -> Payload { try await perform(op, via: .app) }
@@ -545,11 +527,9 @@ public actor Engine: EngineBackend {
         if let afterWait { prompt += "\n" + afterWait + (record.report.isEmpty ? "" : "\nWhat you had said before waiting: " + record.report) }
         let routine = record.origin == Routine.origin
         if routine { prompt = Self.routineNotice + "\n\n" + prompt }
-        let sandboxed = record.target.map { $0 == SandboxRouter.Target.sandbox.rawValue } ?? Self.wasSandboxed(events)
-        if sandboxed, await host.sandbox?.isAvailable() != true { throw EngineError(.unavailable, "This task ran in the sandbox, which is off or missing now. Turn it on in Settings to resume it; it never moves to this Mac by itself.") }
         let resumed: TaskRecord
         do { resumed = try await journal.start(goal: "", resuming: id) } catch { throw EngineError(.usage, error.localizedDescription) }
-        return try await launch(TurnRecorder.attach(to: id, store: host.store), prompt: prompt, userWords: routine || record.origin == TaskRecord.backgroundOrigin ? "" : record.goal, history: [], unattended: unattended, record: resumed, storedPrompt: routine, sandboxed: sandboxed)
+        return try await launch(TurnRecorder.attach(to: id, store: host.store), prompt: prompt, userWords: routine || record.origin == TaskRecord.backgroundOrigin ? "" : record.goal, history: [], unattended: unattended, record: resumed, storedPrompt: routine)
     }
 
     /// The task's own goal, then what already ran, so the model verifies instead of repeating an action that happened.
@@ -571,7 +551,7 @@ public actor Engine: EngineBackend {
     }
 
     private func launch(_ recorder: TurnRecorder, prompt: String, userWords: String, history: [NeutralMessage], unattended: Bool, budget: TurnBudget? = nil, model: ModelArgument? = nil, record known: TaskRecord? = nil, storedPrompt: Bool = false,
-                        segment: String? = nil, skill: String? = nil, sandboxed: Bool = false) async throws -> TaskRecord {
+                        segment: String? = nil, skill: String? = nil) async throws -> TaskRecord {
         let id = recorder.taskID
         let stored = try await host.store.task(id)
         guard let record = known ?? stored else { throw EngineError(.internalError, "The task disappeared.") }
@@ -584,21 +564,9 @@ public actor Engine: EngineBackend {
         steers[id] = steer
         if record.origin == TaskRecord.backgroundOrigin { liveBackground.withLock { _ = $0.insert(id) }; TaskControl.shared.begin(id) }
         runs[id] = SubAgentContext.detached { Task { [self] in
-            var job = TurnJob(taskID: id, source: TurnSource(origin: record.origin), prompt: prompt, userWords: userWords, intentWords: userWords.isEmpty ? record.goal : nil, history: history, budget: budget, model: model,
-                              stop: { Task { await self.cancel(id) } }, steer: steer, storedPrompt: storedPrompt, skill: skill)
-            if sandboxed, let sandbox = host.sandbox {
-                do { job.sandbox = try await sandbox.acquire(for: id, update: { await recorder.record(.notice(text: $0)) }) }
-                catch {
-                    // A task sent to a VM never falls back to this Mac, so a failed boot ends it.
-                    if !shuttingDown { await recorder.finish(error is CancellationError ? .stopped : .failed(error.localizedDescription)) }
-                    denier?.cancel()
-                    await host.approver.setUnattended(id, false)
-                    finished(id)
-                    return
-                }
-            }
+            let job = TurnJob(taskID: id, source: TurnSource(origin: record.origin), prompt: prompt, userWords: userWords, intentWords: userWords.isEmpty ? record.goal : nil, history: history, budget: budget, model: model,
+                              steer: steer, storedPrompt: storedPrompt, skill: skill)
             await execute(job, recorder: recorder, segment: segment)
-            if let vm = job.sandbox { await host.sandbox?.release(vm) }
             denier?.cancel()
             await host.approver.setUnattended(id, false)
             finished(id)
@@ -660,10 +628,9 @@ public actor Engine: EngineBackend {
         return await runAgent(kind, adapter, recorder, record, prompt: goal, folder: folder, resume: prior?.session, unattended: options.unattended, limit: options.budget.map(\.wallClock))
     }
 
-    /// A chat's handoff to Claude Code or Codex. They run on this Mac, never in the sandbox, in a folder the caller names: a default would point an agent that edits files at the wrong tree.
+    /// A chat's handoff to Claude Code or Codex. They run on this Mac, in a folder the caller names: a default would point an agent that edits files at the wrong tree.
     /// The CLI is probed first so a missing or signed-out one fails here, with what to run, instead of as a task that ends at once.
     private func startAgent(_ kind: AgentKind, _ job: BackgroundJob) async throws -> TaskRecord {
-        guard job.target != .sandbox else { throw EngineError(.usage, "\(kind.title) runs on this Mac, not in the sandbox.") }
         let folder = try agentFolder(job.directory)
         if let problem = await host.agents.problem(kind) { throw EngineError(.unavailable, problem) }
         return try await launchAgent(kind.rawValue, goal: job.brief, options: RunOptions(surface: TaskRecord.backgroundOrigin, agent: kind.rawValue, cwd: folder), surface: TaskRecord.backgroundOrigin)

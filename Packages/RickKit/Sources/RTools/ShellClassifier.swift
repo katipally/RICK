@@ -32,8 +32,6 @@ enum ShellClass: Int, Comparable, Sendable {
 
 struct ShellVerdict: Sendable, Equatable {
     private(set) var worst = ShellClass.readOnly
-    /// Some command in the line uses the network, so a sandbox has to leave it open.
-    private(set) var network = false
     /// Targets worth a second look, as the user would write them.
     private(set) var flagged: [String] = []
 
@@ -47,13 +45,11 @@ struct ShellVerdict: Sendable, Equatable {
 
     mutating func add(_ kind: ShellClass, flagging target: String? = nil) {
         worst = max(worst, kind)
-        network = network || kind == .network
         if let target, flagged.last != target { flagged.append(target) }
     }
 
     mutating func merge(_ other: Self) {
         worst = max(worst, other.worst)
-        network = network || other.network
         flagged += other.flagged
     }
 }

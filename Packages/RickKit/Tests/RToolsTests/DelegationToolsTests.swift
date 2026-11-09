@@ -6,7 +6,7 @@ import Testing
 @testable import RTools
 
 private final class FakeDelegate: TaskDelegating, Sendable {
-    struct Started: Sendable { var brief: String; var userWords: String; var history: [NeutralMessage]; var from: TaskID?; var target = TaskTarget.auto; var agent = TaskAgent.rick; var directory: String? }
+    struct Started: Sendable { var brief: String; var userWords: String; var history: [NeutralMessage]; var from: TaskID?; var agent = TaskAgent.rick; var directory: String? }
     private let state = OSAllocatedUnfairLock(initialState: (started: [Started](), tasks: [BackgroundSummary](), steered: [String](), stopped: [TaskID]()))
     var running: Set<TaskID> { [] }
     var started: [Started] { state.withLock { $0.started } }
@@ -15,10 +15,10 @@ private final class FakeDelegate: TaskDelegating, Sendable {
     func set(_ tasks: [BackgroundSummary]) { state.withLock { $0.tasks = tasks } }
 
     func start(brief: String, userWords: String, history: [NeutralMessage], from: TaskID?) async throws -> BackgroundSummary {
-        try await start(brief: brief, userWords: userWords, history: history, target: .auto, agent: .rick, directory: nil, from: from)
+        try await start(brief: brief, userWords: userWords, history: history, agent: .rick, directory: nil, from: from)
     }
-    func start(brief: String, userWords: String, history: [NeutralMessage], target: TaskTarget, agent: TaskAgent, directory: String?, from: TaskID?) async throws -> BackgroundSummary {
-        state.withLock { $0.started.append(Started(brief: brief, userWords: userWords, history: history, from: from, target: target, agent: agent, directory: directory)) }
+    func start(brief: String, userWords: String, history: [NeutralMessage], agent: TaskAgent, directory: String?, from: TaskID?) async throws -> BackgroundSummary {
+        state.withLock { $0.started.append(Started(brief: brief, userWords: userWords, history: history, from: from, agent: agent, directory: directory)) }
         return BackgroundSummary(id: "t_new", title: "New", status: .running)
     }
     func list() async -> [BackgroundSummary] { state.withLock { $0.tasks } }

@@ -41,8 +41,6 @@ public struct RickHome: Sendable, Equatable {
     public var meetings: URL { root.appendingPathComponent("meetings", isDirectory: true) }
     /// What the nudge engine remembers: what was declined, what was shown, and a capped log of its decisions.
     public var proactive: URL { root.appendingPathComponent("proactive", isDirectory: true) }
-    /// Per-VM token folders and screenshots of the task sandbox. Holds a VM's access token while it runs, so it is owner-only.
-    public var sandbox: URL { root.appendingPathComponent("sandbox", isDirectory: true) }
     public var diagnostics: URL { logs.appendingPathComponent("diagnostics", isDirectory: true) }
     public var logFile: URL { logs.appendingPathComponent("rick.log") }
     public var database: URL { data.appendingPathComponent(Self.databaseName) }
