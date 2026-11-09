@@ -110,6 +110,27 @@ private struct Stores {
     await rig.stop()
 }
 
+@Test @MainActor func aRoutineIsEditedByIdAndOnlyWhatIsGivenChanges() async throws {
+    let time = TestTime(start), stores = try Stores()
+    let rig = try await rig(time, stores)
+    let chat = try service(rig, stores, time)
+    let day = start.addingTimeInterval(86_400)
+    let routine = try await chat.add(ScheduleRequest(kind: .routine, title: "Digest", note: "Summarize my calendar", when: day, repeats: "weekdays"))
+    let renamed = try #require(try await chat.edit(routine.id, ScheduleEdit(title: "Morning digest")))
+    #expect(renamed.title == "Morning digest" && renamed.summary == routine.summary && renamed.next == routine.next)
+    let moved = try #require(try await chat.edit(routine.id, ScheduleEdit(when: start.addingTimeInterval(3_600))))
+    #expect(moved.next.first == start.addingTimeInterval(3_600) && moved.next.count == 3, "a lone time keeps the weekdays and moves the clock time")
+    let prompt = try #require(try await rig.host.routines?.routine(routine.id))
+    #expect(prompt.name == "Morning digest" && prompt.prompt == "Summarize my calendar")
+    let hourly = try #require(try await chat.edit(routine.id, ScheduleEdit(when: start.addingTimeInterval(7_200), repeats: "every 2h")))
+    #expect(hourly.summary == "Every 2 hours")
+    await #expect(throws: ChatError.self) { try await chat.edit(routine.id, ScheduleEdit(when: start.addingTimeInterval(7_200))) }
+    await #expect(throws: ChatError.self) { try await chat.edit(routine.id, ScheduleEdit(repeats: "daily")) }
+    #expect(try await chat.edit("r_nothere", ScheduleEdit(title: "x")) == nil)
+    #expect(try await chat.edit("rm_1", ScheduleEdit(title: "x")) == nil)
+    await rig.stop()
+}
+
 @Test @MainActor func aRoutineIsSwitchedOffAndOnByIdAndItsRunsSayWhatBlockedThem() async throws {
     let time = TestTime(start), stores = try Stores()
     let rig = try await rig(time, stores)

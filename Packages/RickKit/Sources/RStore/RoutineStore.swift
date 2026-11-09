@@ -173,6 +173,30 @@ public actor RoutineStore {
         return added
     }
 
+    /// Replaces a routine's name, prompt, schedule, zone, missed policy and check, and switches it on or off when `enabled` is given. Throws what `add` would throw about the draft.
+    /// The next time moves only when the schedule, the zone or the on switch changed, so renaming a routine that is about to run does not push it back. A changed check starts from a fresh baseline.
+    public func update(_ id: String, _ draft: RoutineDraft, enabled: Bool? = nil, now: Date = .now, system: TimeZone = .autoupdatingCurrent) async throws -> Routine {
+        try Self.validate(draft, now: now)
+        let name = draft.name.trimmingCharacters(in: .whitespacesAndNewlines), prompt = draft.prompt.trimmingCharacters(in: .whitespacesAndNewlines)
+        let zone = draft.zone.flatMap(TimeZone.init(identifier:)) ?? system
+        let schedule = String(decoding: try Self.encoder.encode(draft.schedule), as: UTF8.self)
+        let check = try draft.check.map { String(decoding: try Self.encoder.encode($0), as: UTF8.self) }
+        let updated = try await writer.shieldedWrite { db in
+            guard let old = try Self.fetch(db, id: id) else { throw RoutineError("No routine \(id).") }
+            let on = enabled ?? old.enabled
+            let moved = draft.schedule != old.schedule || draft.zone != old.zone || on != old.enabled
+            let next = on ? (moved ? draft.schedule.next(after: now, in: zone) : old.nextAt) : nil
+            try db.execute(sql: """
+                UPDATE routines SET name = ?, prompt = ?, schedule_json = ?, zone = ?, computed_zone = ?, missed = ?, check_json = ?,
+                    check_state = CASE WHEN ? THEN check_state ELSE ? END, enabled = ?, next_at = ?, updated_at = ? WHERE id = ?
+                """, arguments: [name, prompt, schedule, draft.zone, draft.zone == nil ? system.identifier : nil, draft.missed.rawValue, check,
+                                 draft.check == old.check, draft.check?.fingerprint(), on, next, now, id])
+            return try Self.fetch(db, id: id)!
+        }
+        NotificationCenter.default.announceScheduleChange()
+        return updated
+    }
+
     public func setEnabled(_ id: String, _ enabled: Bool, now: Date = .now, system: TimeZone = .autoupdatingCurrent) async throws {
         try await writer.shieldedWrite { db in
             guard let routine = try Self.fetch(db, id: id) else { throw RoutineError("No routine \(id).") }

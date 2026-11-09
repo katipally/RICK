@@ -12,8 +12,16 @@ private final class FakeScheduling: Scheduling, @unchecked Sendable {
     var history: [String: [ScheduleRun]] = [:]
     var switched: [String] = []
     var ran: [String] = []
+    var edited: [String] = []
     /// The most `list` returns, as the stores cap theirs.
     var listCap = Int.max
+
+    func edit(_ id: String, _ change: ScheduleEdit) async throws -> ScheduleEntry? {
+        guard let index = entries.firstIndex(where: { $0.id == id && $0.kind == .routine }) else { return nil }
+        edited.append("\(id) \(change.title ?? "")")
+        entries[index].title = change.title ?? entries[index].title
+        return entries[index]
+    }
 
     func runNow(_ id: String) async throws -> BackgroundSummary? {
         guard entries.contains(where: { $0.id == id && $0.kind == .routine }) else { return nil }
@@ -177,10 +185,10 @@ struct ScheduleToolTests {
         service.listCap = 2
         service.entries = (1...3).map { ScheduleEntry(id: "rm_\($0)", kind: .remind, title: "Reminder \($0)", summary: "", next: []) } + [ScheduleEntry(id: "r_1", kind: .routine, title: "Digest", summary: "", next: [])]
         let schedule = tool(h, service)
-        for write in [args(.cancel, id: "rm_9"), args(.enable, id: "r_9"), args(.disable, id: "r_9"), args(.run_now, id: "r_9"), args(.enable, id: "rm_1")] {
+        for write in [args(.cancel, id: "rm_9"), args(.enable, id: "r_9"), args(.disable, id: "r_9"), args(.run_now, id: "r_9"), args(.enable, id: "rm_1"), args(.edit, title: "x", id: "r_9"), args(.edit, title: "x", id: "rm_1")] {
             #expect(try await schedule.call(arguments: write).contains("No "), "\(write.action)")
         }
-        #expect(h.presenter.asked.isEmpty && service.cancelled.isEmpty && service.switched.isEmpty && service.ran.isEmpty)
+        #expect(h.presenter.asked.isEmpty && service.cancelled.isEmpty && service.switched.isEmpty && service.ran.isEmpty && service.edited.isEmpty)
         #expect(try await schedule.call(arguments: args(.cancel, id: "rm_3")).hasPrefix("Cancelled remind rm_3.") && h.presenter.asked.count == 1, "past the cap it still asks")
         let quiet = tool(h, service, readOnly: true)
         #expect(try await quiet.call(arguments: args(.cancel, id: "rm_2")).contains("nothing was changed") && service.cancelled == ["rm_3"], "past the cap a read-only turn still refuses")
@@ -250,6 +258,19 @@ struct ScheduleToolTests {
         #expect(try await schedule.call(arguments: args(.run_now)).contains("Give id") && service.ran == ["r_1"])
     }
 
+    @Test func editChangesARoutineAfterAFullCardAndRefusesAnEmptyOrUnknownOne() async throws {
+        let h = Harness([.allowOnce])
+        defer { h.cleanUp() }
+        let service = FakeScheduling()
+        service.entries = [ScheduleEntry(id: "r_1", kind: .routine, title: "Morning digest", summary: "every day", next: [])]
+        let schedule = tool(h, service, words: "rename my digest")
+        #expect(try await schedule.call(arguments: args(.edit, title: "Evening digest", id: "r_1")).hasPrefix("Routine r_1 updated: Evening digest.\nNext:"))
+        let card = try #require(h.presenter.asked.first)
+        #expect(card.key == "schedule.edit#system" && card.risk == .system && card.summary.contains("Evening digest") && service.edited == ["r_1 Evening digest"])
+        #expect(try await schedule.call(arguments: args(.edit, id: "r_1")).contains("Give what to change") && h.presenter.asked.count == 1)
+        #expect(try await schedule.call(arguments: args(.edit, title: "x")).contains("Give id") && h.presenter.asked.count == 1)
+    }
+
     @Test func aReadOnlyTurnRefusesEveryScheduleWrite() async throws {
         let h = Harness()
         defer { h.cleanUp() }
@@ -257,9 +278,9 @@ struct ScheduleToolTests {
         service.entries = [ScheduleEntry(id: "r_1", kind: .routine, title: "Digest", summary: "", next: []), ScheduleEntry(id: "rm_1", kind: .remind, title: "Call", summary: "", next: [])]
         let quiet = tool(h, service, readOnly: true)
         let writes = [args(.remind, title: "x", when: "tomorrow"), args(.follow_up, when: "tomorrow", note: "n"), args(.routine, title: "x", when: "tomorrow", note: "n"), args(.cancel, id: "rm_1"), args(.cancel, id: "r_1"),
-                      args(.enable, id: "r_1"), args(.disable, id: "r_1"), args(.run_now, id: "r_1")]
+                      args(.enable, id: "r_1"), args(.disable, id: "r_1"), args(.run_now, id: "r_1"), args(.edit, title: "x", id: "r_1")]
         for write in writes { #expect(try await quiet.call(arguments: write).contains("nothing was changed"), "\(write.action)") }
-        #expect(service.added.isEmpty && service.cancelled.isEmpty && service.switched.isEmpty && service.ran.isEmpty && h.presenter.asked.isEmpty)
+        #expect(service.added.isEmpty && service.cancelled.isEmpty && service.switched.isEmpty && service.ran.isEmpty && service.edited.isEmpty && h.presenter.asked.isEmpty)
         #expect(try await quiet.call(arguments: args(.runs, id: "r_1")).contains("not run yet"))
     }
 

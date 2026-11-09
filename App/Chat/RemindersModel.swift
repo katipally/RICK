@@ -25,7 +25,7 @@ enum SnoozeChoice: CaseIterable, Identifiable {
     }
 }
 
-/// History > Reminders: what is due, what is coming and what is finished, each a page at a time so thousands cost no more than a screenful.
+/// Routines > One-time: what is due, what is coming and what is finished, each a page at a time so thousands cost no more than a screenful.
 @MainActor @Observable
 final class RemindersModel {
     struct Bucket: Equatable {

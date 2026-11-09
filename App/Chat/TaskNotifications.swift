@@ -220,7 +220,7 @@ final class TaskNotifier: NSObject, UNUserNotificationCenterDelegate {
         }
     }
 
-    /// Posts a banner for reminders that came due. A reminder the person cannot be told of (notifications are off) stays in History > Reminders as due.
+    /// Posts a banner for reminders that came due. A reminder the person cannot be told of (notifications are off) stays in Routines > One-time as due.
     func remind(_ due: [Reminder], at now: Date) async {
         let center = UNUserNotificationCenter.current()
         guard await authorized(center) else {

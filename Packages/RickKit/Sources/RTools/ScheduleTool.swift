@@ -45,6 +45,19 @@ public struct ScheduleRun: Sendable, Equatable {
     public init(at: Date, result: String, taskID: TaskID? = nil) { self.at = at; self.result = result; self.taskID = taskID }
 }
 
+/// What `schedule edit` changes on a routine. A nil field stays as it is.
+public struct ScheduleEdit: Sendable, Equatable {
+    public var title: String?
+    public var note: String?
+    public var when: Date?
+    /// The model's words for a repeat, read as in `ScheduleRequest.repeats`. They need `when`, the first time it runs.
+    public var repeats: String?
+
+    public init(title: String? = nil, note: String? = nil, when: Date? = nil, repeats: String? = nil) {
+        self.title = title; self.note = note; self.when = when; self.repeats = repeats
+    }
+}
+
 /// How the model's `schedule` tool reaches Rick's reminders, waits and routines. RTools cannot see the stores, so the engine supplies this seam, built for one turn.
 public protocol Scheduling: Sendable {
     /// Checks a request and says when it would fire, storing nothing. Throws `ChatError.invalidRequest` with a plain reason.
@@ -60,39 +73,42 @@ public protocol Scheduling: Sendable {
     func runs(of id: String) async throws -> [ScheduleRun]?
     /// Switches a routine on or off and returns it. Nil when there is no routine by that id.
     func setEnabled(_ id: String, _ enabled: Bool) async throws -> ScheduleEntry?
+    /// Changes a routine's name, prompt or schedule and returns it. Nil when there is no routine by that id.
+    func edit(_ id: String, _ change: ScheduleEdit) async throws -> ScheduleEntry?
     /// Starts a routine's prompt now as a background task the person is here for, so what needs an approval asks them. Nil when there is no routine by that id.
     func runNow(_ id: String) async throws -> BackgroundSummary?
 }
 
 extension Scheduling {
     public func runNow(_ id: String) async throws -> BackgroundSummary? { throw ChatError.invalidRequest("Run now is not available here.") }
+    public func edit(_ id: String, _ change: ScheduleEdit) async throws -> ScheduleEntry? { throw ChatError.invalidRequest("Edit is not available here.") }
 }
 
-@Generable public enum ScheduleAction: String, Sendable { case remind, follow_up, routine, list, cancel, runs, enable, disable, run_now }
+@Generable public enum ScheduleAction: String, Sendable { case remind, follow_up, routine, list, cancel, runs, enable, disable, run_now, edit }
 
 @Generable public enum ScheduleRepeat: String, Sendable { case daily, weekdays, weekly, interval }
 
 @Generable public struct ScheduleArguments: Sendable {
     public var action: ScheduleAction
-    @Guide(description: "remind: its text. routine: its name") public var title: String?
-    @Guide(description: "in 2 hours, tomorrow 9am or 2026-11-07T15:00") public var when: String?
-    @Guide(description: "Omit for once. weekly uses days; interval uses every") public var repeats: ScheduleRepeat?
+    @Guide(description: "remind: its text. routine and edit: its name") public var title: String?
+    @Guide(description: "in 2 hours, tomorrow 9am or 2026-11-07T15:00. edit: the new first time") public var when: String?
+    @Guide(description: "Omit for once. weekly uses days; interval uses every. edit: needs when") public var repeats: ScheduleRepeat?
     @Guide(description: "weekly: day names like mon,wed,fri; sat,sun for weekends. Omit for the day of when") public var days: String?
     @Guide(description: "interval: 30m, 2h or 1d") public var every: String?
-    @Guide(description: "remind: why. follow_up: your note. routine: what to do") public var note: String?
-    @Guide(description: "From list") public var id: String?
+    @Guide(description: "remind: why. follow_up: your note. routine and edit: what to do") public var note: String?
+    @Guide(description: "From list. edit: a routine, with only what changes") public var id: String?
 }
 
 /// Rick's own reminders, follow-ups and routines. Reminders and follow-ups are reversible and Rick's own, so they run without a card when the user asked in their last message and can be undone;
 /// a routine runs by itself later, so it shows its whole card every time.
 public struct ScheduleTool: Tool {
     public let name = "schedule"
-    public let description = "'Remind me' goes here, not Apple Reminders: remind, follow_up, routine (repeating), list, cancel, runs, enable, disable, run_now."
+    public let description = "'Remind me' goes here, not Apple Reminders: remind, follow_up, routine, list, cancel, runs, enable, disable, run_now, edit."
     static let asked = ["remind", "follow up", "follow-up", "check back", "ping me", "nudge", "notify me", "alert me", "schedule", "tell me when", "let me know when"]
     /// A bare day such as "tomorrow" fires at this hour.
     static let defaultHour = 9
     static let listLimit = 20
-    static let routineWarning = "Routines run with nobody watching, so anything that asks for approval is blocked and the run says which action. Tell the user this once, and offer to run it once now with them: schedule run_now, task start with the same note, or Run now with me in Settings > Extensions > Routines."
+    static let routineWarning = "Routines run with nobody watching, so anything that asks for approval is blocked and the run says which action. Tell the user this once, and offer to run it once now with them: schedule run_now, task start with the same note, or Run now with me in the Routines tab."
     static let unattended = "It runs on its own with Rick's usual tools. Anything that needs an approval is denied while nobody is there."
     let gate: ToolGate
     let service: any Scheduling
@@ -116,6 +132,7 @@ public struct ScheduleTool: Tool {
             case .runs: return try await runs(a)
             case .enable, .disable: return try await switchRoutine(a)
             case .run_now: return try await runNow(a)
+            case .edit: return try await edit(a)
             case .remind, .follow_up, .routine:
                 let added = try await service.add(try request(a))
                 try? await gate.journal(name, "Schedule \(Page.clip(added.title.nonEmpty ?? added.kind.rawValue, 60))", .cancelScheduled(id: added.id))
@@ -137,6 +154,14 @@ public struct ScheduleTool: Tool {
         case .run_now:
             let found = try await routine(a)
             return Ask("Run routine “\(Page.clip(found.title, 120))” once now, with you here. Anything it needs approval for asks you.", .reversibleWrite)
+        case .edit:
+            let found = try await routine(a)
+            let change = try editRequest(a)
+            var lines: [String] = []
+            if let title = change.title { lines.append("Name: \(title)") }
+            if let when = a.when.nonEmpty { lines.append("When: \(when)" + (a.repeats.map { " (\($0.rawValue))" } ?? "")) }
+            if let note = change.note { lines.append("Prompt:\n\(note)") }
+            return Ask("Edit routine “\(Page.clip(found.title, 120))”\n" + lines.joined(separator: "\n") + "\n\n" + Self.unattended, .system, askEveryTime: true)
         case .remind, .follow_up:
             let planned = try service.plan(try request(a))
             let wanted = Self.asked.contains { userWords.localizedCaseInsensitiveContains($0) }
@@ -227,6 +252,19 @@ public struct ScheduleTool: Tool {
         guard let id = a.id.nonEmpty else { throw ChatError.invalidRequest("Give id from list.") }
         guard let started = try await service.runNow(id) else { throw ChatError.invalidRequest("No routine has the id \(id).") }
         return "Started task \(started.id) from routine \(id). Tell the user, and carry on."
+    }
+
+    /// What an edit changes. Throws when it names nothing, so an empty edit is refused before a card is shown.
+    private func editRequest(_ a: ScheduleArguments) throws -> ScheduleEdit {
+        let change = ScheduleEdit(title: a.title.nonEmpty, note: a.note.nonEmpty, when: try a.when.nonEmpty.map { try moment($0) }, repeats: try repetition(a))
+        guard change != ScheduleEdit() else { throw ChatError.invalidRequest("Give what to change: title, note, or when.") }
+        return change
+    }
+
+    private func edit(_ a: ScheduleArguments) async throws -> String {
+        guard let id = a.id.nonEmpty else { throw ChatError.invalidRequest("Give id from list.") }
+        guard let routine = try await service.edit(id, try editRequest(a)) else { throw ChatError.invalidRequest("No routine has the id \(id).") }
+        return "Routine \(routine.id) updated: \(Page.clip(routine.title, 80)).\n" + whenText(routine)
     }
 
     private func confirmation(_ entry: ScheduleEntry) -> String {

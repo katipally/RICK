@@ -65,7 +65,7 @@ public struct ScheduleService: Scheduling {
     }
 
     /// `first` and the times after it, at most `shown`. O(shown).
-    static func fires(_ first: Date?, _ schedule: RoutineSchedule?, in zone: TimeZone) -> [Date] {
+    public static func fires(_ first: Date?, _ schedule: RoutineSchedule?, in zone: TimeZone) -> [Date] {
         var times = first.map { [$0] } ?? []
         while times.count < shown, let last = times.last, let next = schedule?.next(after: last, in: zone) { times.append(next) }
         return times
@@ -174,8 +174,35 @@ public struct ScheduleService: Scheduling {
         return ScheduleEntry(id: id, kind: .routine, title: routine.name, summary: routine.schedule.summary(in: zone), next: routine.nextAt.map { Self.fires($0, routine.schedule, in: zone) } ?? [])
     }
 
+    public func edit(_ id: String, _ change: ScheduleEdit) async throws -> ScheduleEntry? {
+        guard id.hasPrefix("r_"), let routine = try await routines.routine(id) else { return nil }
+        let system = zone(), routineZone = routine.timeZone(system: system)
+        do {
+            let draft = RoutineDraft(name: change.title ?? routine.name, prompt: change.note ?? routine.prompt, schedule: try Self.schedule(after: change, was: routine.schedule, in: routineZone), zone: routine.zone, missed: routine.missed, check: routine.check)
+            return Self.entry(try await routines.update(id, draft, now: now(), system: system), system: system)
+        } catch let error as RoutineError { throw ChatError.invalidRequest(error.message) }
+    }
+
+    /// A routine's schedule after an edit: `repeats` with `when` replaces it as `add` reads them, and a lone `when` moves a once routine or the clock time of a daily one.
+    static func schedule(after change: ScheduleEdit, was old: RoutineSchedule, in zone: TimeZone) throws -> RoutineSchedule {
+        guard let when = change.when else {
+            if change.repeats != nil { throw ChatError.invalidRequest("Give when with repeats, the first time it runs.") }
+            return old
+        }
+        if let repeats = change.repeats { return try recurrence(repeats, at: when, zone: zone) }
+        switch old {
+        case .once: return .once(when)
+        case .daily(_, _, let weekdays):
+            var calendar = Calendar(identifier: .gregorian)
+            calendar.timeZone = zone
+            let parts = calendar.dateComponents([.hour, .minute], from: when)
+            return .daily(hour: parts.hour ?? 0, minute: parts.minute ?? 0, weekdays: weekdays)
+        case .every: throw ChatError.invalidRequest("Give repeats with when to change how often it runs.")
+        }
+    }
+
     public func runNow(_ id: String) async throws -> BackgroundSummary? {
-        guard let attended else { throw ChatError.invalidRequest("Run now needs a chat with the user in it, so it is not available from a task or a routine. Tell the user to use Run now with me in Settings > Extensions > Routines.") }
+        guard let attended else { throw ChatError.invalidRequest("Run now needs a chat with the user in it, so it is not available from a task or a routine. Tell the user to use Run now with me in the Routines tab.") }
         guard id.hasPrefix("r_"), let routine = try await routines.routine(id) else { return nil }
         return try await attended.start(brief: routine.prompt, userWords: "", history: [], from: taskID)
     }

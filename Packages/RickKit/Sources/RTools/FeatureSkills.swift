@@ -147,8 +147,8 @@ public enum FeatureSkills {
         - Needs title, when, repeats (optional) and note, the prompt it runs each time. Write it to work with nobody around.
         - It shows its full card every time. Say what it will do and when.
         - Nobody watches a routine run: on Ask every approval is declined, so sends, writes and shell steps do not happen; Auto allows them, except a new website. Plan around reads and summaries.
-        - A declined run says which action. After adding one, offer to run it once now with them: schedule run_now with its id. It starts the prompt as a task they are here for, so approvals ask them. Chat only, not inside a task or routine.
-        - schedule also takes runs, enable, disable.
+        - A declined run says which action. After adding one, offer schedule run_now with its id: it runs the prompt once as a task they are here for, so approvals ask them. Chat only, not inside a task or routine.
+        - schedule also takes runs, enable, disable and edit (a routine's id plus only what changes).
 
         Other agents:
         - task start with agent claude or codex hands the task to that CLI, only when the user asked. Otherwise agent stays rick.

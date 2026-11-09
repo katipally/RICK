@@ -71,6 +71,24 @@ private func draft(_ name: String = "Morning", schedule: RoutineSchedule = .dail
     #expect(try await store.routine(off.id)?.nextAt == noon.addingTimeInterval(160), "switching on counts from now and does not make up the time it was off")
 }
 
+@Test func updateReplacesTheFieldsAndMovesTheNextTimeOnlyWhenTheScheduleOrSwitchChanged() async throws {
+    let store = RoutineStore(database: try .inMemory())
+    let routine = try await store.add(draft("digest", schedule: .every(seconds: 3600)), now: noon, system: utc)
+    let renamed = try await store.update(routine.id, draft("morning digest", schedule: .every(seconds: 3600)), now: noon.addingTimeInterval(600), system: utc)
+    #expect(renamed.name == "morning digest" && renamed.nextAt == routine.nextAt, "a rename keeps the time it was due")
+    let moved = try await store.update(routine.id, draft("morning digest", schedule: .every(seconds: 7200)), now: noon.addingTimeInterval(600), system: utc)
+    #expect(moved.nextAt == noon.addingTimeInterval(7800) && moved.schedule == .every(seconds: 7200))
+    let off = try await store.update(routine.id, draft("morning digest", schedule: .every(seconds: 7200)), enabled: false, now: noon, system: utc)
+    #expect(!off.enabled && off.nextAt == nil)
+    let on = try await store.update(routine.id, draft("morning digest", schedule: .every(seconds: 7200)), enabled: true, now: noon.addingTimeInterval(100), system: utc)
+    #expect(on.enabled && on.nextAt == noon.addingTimeInterval(7300))
+    let watched = try await store.update(routine.id, draft("watch", check: .taskFinished), now: noon, system: utc)
+    #expect(watched.check == .taskFinished && watched.missed == .run)
+    await #expect(throws: RoutineError.self) { try await store.update(routine.id, draft(""), now: noon, system: utc) }
+    await #expect(throws: RoutineError.self) { try await store.update("r_missing", draft(), now: noon, system: utc) }
+    #expect(try await store.routine(routine.id)?.name == "watch", "a refused edit changes nothing")
+}
+
 @Test func runNowMakesAnEnabledRoutineDueAndOnlyThat() async throws {
     let store = RoutineStore(database: try .inMemory())
     let routine = try await store.add(draft(), now: noon, system: utc)

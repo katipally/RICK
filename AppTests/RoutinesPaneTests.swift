@@ -68,8 +68,6 @@ final class RoutinesPaneTests: XCTestCase {
         let plain = try await store.add(draft("plain"), now: .now, system: utc)
         let watched = try await store.add(draft("watched", check: .fileChanged(path: "/tmp/budget.csv")), now: .now, system: utc)
         XCTAssertEqual(RoutinesModel.lastLine(plain), "Has not run yet")
-        XCTAssertEqual(RoutinesModel.modeLine(plain), "Runs every time")
-        XCTAssertTrue(RoutinesModel.modeLine(watched).contains("budget.csv"))
         _ = try await store.settle(watched.id, slot: .now, next: .now.addingTimeInterval(3600), kind: .quiet, note: "Nothing changed.", now: .now)
         let quiet = try await store.routine(watched.id)!
         XCTAssertTrue(RoutinesModel.lastLine(quiet).hasPrefix("Quiet check, no change"))
@@ -183,6 +181,67 @@ final class RoutinesPaneTests: XCTestCase {
         _ = try await store.settle(routine.id, slot: .now, next: .now.addingTimeInterval(3600), kind: .quiet, note: "Calendar access is off for Rick, so nothing was checked.", now: .now)
         let line = RoutinesModel.lastLine(try await store.list()[0])
         XCTAssertTrue(line.hasPrefix("Quiet check, no change: Calendar access is off"))
-        XCTAssertEqual(RoutinesModel.modeLine(routine), "Quiet check: runs only when the next 24 hours of calendar change")
+    }
+
+    func testTheDotSaysHowARunEnded() async throws {
+        let database = try RickDatabase.inMemory()
+        let store = RoutineStore(database: database), tasks = TaskStore(database: database)
+        let routine = try await store.add(draft(), now: .now, system: utc)
+        _ = try await store.settle(routine.id, slot: .now, next: .now.addingTimeInterval(3600), kind: .quiet, note: "", now: .now)
+        var latest = try await store.routine(routine.id)!
+        XCTAssertEqual(RoutinesModel.health(latest.lastRun!), .quiet)
+        let task = try await tasks.create(TaskRecord(origin: Routine.origin, goal: "g"), events: [.taskCreated(goal: "g", origin: Routine.origin)])
+        let run = try await store.settle(routine.id, slot: .now.addingTimeInterval(7200), next: .now.addingTimeInterval(9000), kind: .ran, note: "", now: .now)!
+        try await store.attach(run, task: task.id)
+        latest = try await store.routine(routine.id)!
+        XCTAssertEqual(RoutinesModel.health(latest.lastRun!), .running)
+        _ = try await tasks.update(task.id) { $0.status = .completed; $0.outcome = .completed; return [] }
+        latest = try await store.routine(routine.id)!
+        XCTAssertEqual(RoutinesModel.health(latest.lastRun!), .ok)
+        _ = try await tasks.update(task.id) { $0.status = .failed; $0.outcome = .interrupted; return [] }
+        latest = try await store.routine(routine.id)!
+        XCTAssertEqual(RoutinesModel.health(latest.lastRun!), .failed)
+        XCTAssertEqual(RoutinesModel.outcome(latest.lastRun!, check: nil), "Interrupted")
+    }
+
+    func testEditingASavedRoutineStartsFromWhatItDoesAndKeepsItsOwnZone() async throws {
+        var calendar = Calendar(identifier: .gregorian)
+        calendar.timeZone = utc
+        let saved = RoutineDraft(name: "Agenda", prompt: "Read it", schedule: .daily(hour: 8, minute: 30, weekdays: [2, 4]), zone: "Europe/Berlin", missed: .skip, check: .calendarChanged(hours: 48))
+        let model = RoutinesModel(store: RoutineStore(database: try .inMemory()))
+        _ = await model.add(saved)
+        let routine = try XCTUnwrap(model.added)
+        var form = RoutineForm(routine, calendar: calendar)
+        XCTAssertEqual(form.draft(calendar: calendar), saved, "an untouched form describes the routine as it is, even in another zone")
+        form.name = "Agenda 2"
+        let updated = await model.update(routine, form.draft(calendar: calendar))
+        XCTAssertTrue(updated)
+        await model.load()
+        XCTAssertEqual(model.routines.first?.name, "Agenda 2")
+        XCTAssertEqual(model.routines.first?.zone, "Europe/Berlin")
+        _ = await model.add(draft("Often", schedule: .every(seconds: 5_400)))
+        XCTAssertEqual(RoutineForm(try XCTUnwrap(model.added), calendar: calendar).draft(calendar: calendar).schedule, .every(seconds: 5_400), "an interval that is not whole hours is shown in minutes")
+    }
+
+    func testPlainWordsGoToRickAsATaskThePersonIsHereFor() async throws {
+        let delegate = Delegate()
+        let words = "Every weekday at 9, brief me on my calendar"
+        let model = RoutinesModel(store: RoutineStore(database: try .inMemory()), delegate: { delegate })
+        let asked = await model.ask(words)
+        XCTAssertTrue(asked)
+        XCTAssertTrue(try XCTUnwrap(delegate.briefs.first).brief.hasSuffix(words))
+        XCTAssertTrue(try XCTUnwrap(delegate.briefs.first).brief.contains("schedule tool"))
+        XCTAssertEqual(model.asked, words)
+        let bare = RoutinesModel(store: nil)
+        let refused = await bare.ask(words)
+        XCTAssertFalse(refused)
+        XCTAssertEqual(bare.error, "Rick cannot start a task right now.")
+    }
+
+    func testThePreviewListsTheNextRunsAndNothingForAPastMoment() {
+        let now = Date.now
+        let line = RoutinesModel.preview(.every(seconds: 3600), in: utc, after: now)
+        XCTAssertTrue(try XCTUnwrap(line).hasPrefix("Next: "))
+        XCTAssertNil(RoutinesModel.preview(.once(now.addingTimeInterval(-60)), in: utc, after: now))
     }
 }

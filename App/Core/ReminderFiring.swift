@@ -3,11 +3,11 @@ import RHome
 import RStore
 
 /// What happens when reminders come due: each becomes an urgent suggestion for the nudge engine, which decides when and how it shows.
-/// A reminder the engine stays silent about (the switch is off, or it expired unseen) is still listed as due in History > Reminders.
+/// A reminder the engine stays silent about (the switch is off, or it expired unseen) is still listed as due in Routines > One-time.
 @MainActor
 enum ReminderFiring {
     static let doneAction = "done", snoozeAction = "snooze", openAction = "open"
-    /// A pill nobody answered for this long is dropped; the reminder stays due in History.
+    /// A pill nobody answered for this long is dropped; the reminder stays due in Routines.
     static let lifetime: TimeInterval = 6 * 3_600
     static let snooze: TimeInterval = 3_600
 
