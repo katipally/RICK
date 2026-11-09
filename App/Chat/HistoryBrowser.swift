@@ -1,5 +1,7 @@
+import Foundation
 import Observation
 import RStore
+import SwiftUI
 
 /// The History list: every conversation newest first, or the ones matching a search, loaded a page at a time.
 @MainActor @Observable
@@ -80,5 +82,36 @@ final class HistoryBrowser {
         }
         let page = try await sessions.search(query, after: cursor)
         return (page.hits.map { Entry(summary: $0.summary, hit: $0) }, page.next)
+    }
+}
+
+/// The day a chat was last active, as the list groups it.
+enum DayBucket: CaseIterable {
+    case today, yesterday, earlier
+
+    var title: LocalizedStringKey {
+        switch self { case .today: "Today"; case .yesterday: "Yesterday"; case .earlier: "Earlier" }
+    }
+
+    static func of(_ date: Date, now: Date = .now, calendar: Calendar = .current) -> DayBucket {
+        if calendar.isDate(date, inSameDayAs: now) { return .today }
+        guard let yesterday = calendar.date(byAdding: .day, value: -1, to: now) else { return .earlier }
+        return calendar.isDate(date, inSameDayAs: yesterday) ? .yesterday : .earlier
+    }
+}
+
+/// One day's chats in the list.
+struct DayGroup: Identifiable {
+    let bucket: DayBucket
+    let entries: [HistoryBrowser.Entry]
+    var id: DayBucket { bucket }
+}
+
+extension HistoryBrowser {
+    /// `entries` split by day in their order, skipping `excluding`. O(entries).
+    func grouped(excluding id: String?, now: Date = .now, calendar: Calendar = .current) -> [DayGroup] {
+        var buckets: [DayBucket: [Entry]] = [:]
+        for entry in entries where entry.id != id { buckets[.of(entry.summary.lastActivityAt, now: now, calendar: calendar), default: []].append(entry) }
+        return DayBucket.allCases.compactMap { bucket in buckets[bucket].map { DayGroup(bucket: bucket, entries: $0) } }
     }
 }

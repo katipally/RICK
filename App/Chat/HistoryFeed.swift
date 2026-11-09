@@ -3,7 +3,7 @@ import Observation
 import RChat
 import RStore
 
-/// Read-only rows for one explicitly selected conversation in History.
+/// Read-only rows for one explicitly selected past conversation in Chats.
 @MainActor @Observable
 final class HistoryFeed {
     enum Source: Equatable {

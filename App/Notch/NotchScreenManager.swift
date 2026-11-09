@@ -235,7 +235,7 @@ final class NotchScreenManager {
     }
 
     func openChat() {
-        preferredPanel?.vm.open(on: .home)
+        preferredPanel?.vm.open(on: .chats)
     }
 
     func openSettings() {
@@ -248,21 +248,21 @@ final class NotchScreenManager {
 
     var isNotchOpen: Bool { panels.values.contains { $0.vm.state == .open } }
 
-    /// A notch is open on Chat, which shows approvals, questions and the task strip, or on History, which lists every task.
-    var isShowingTasks: Bool { panels.values.contains { $0.vm.state == .open && ($0.vm.selectedTab == .home || $0.vm.selectedTab == .history) } }
+    /// A notch is open on Chats, which shows approvals, questions, the task strip and every task.
+    var isShowingTasks: Bool { panels.values.contains { $0.vm.state == .open && $0.vm.selectedTab == .chats } }
 
     /// No notch is open or floating a pill (none exists, or every one is a compact handle), so an offer needs a notification to be seen.
     var needsBanner: Bool { !isNotchOpen && panels.values.allSatisfy { $0.vm.isCompactResting } }
 
     func openTask(_ id: String) {
         guard let vm = preferredPanel?.vm else { return }
-        vm.open(on: .history)
+        vm.open(on: .chats, landing: .list)
         vm.taskFocus = id
     }
 
     func openReminders() {
         guard let vm = preferredPanel?.vm else { return }
-        vm.open(on: .history)
+        vm.open(on: .routines)
         vm.remindersRequested = true
     }
 
@@ -274,7 +274,7 @@ final class NotchScreenManager {
 
     func openMemory() {
         guard let vm = preferredPanel?.vm else { return }
-        vm.open(on: .history)
+        vm.open(on: .timeTravel)
         vm.memoryRequested = true
     }
 
@@ -284,7 +284,7 @@ final class NotchScreenManager {
         let listening = voice.map { $0.isActive && $0.displayID == panel.vm.displayID } ?? false
         guard autoOpen.shouldOpen(run: run, isOpen: panel.vm.state == .open, enabled: core?.autoOpenOnAnswer ?? false,
                                   isCompactHandle: panel.vm.isCompactResting, isListening: listening) else { return }
-        panel.vm.open(on: .home, automatic: true)
+        panel.vm.open(on: .chats, automatic: true)
         // Starts the close watch; the pointer may never move.
         pointerMoved()
     }
@@ -451,7 +451,7 @@ final class NotchScreenManager {
 
         for (id, panel) in panels where panel.vm.state == .open {
             let zone = closeZone(panel.vm)
-            if panel.vm.isAutoOpened, panel.vm.visibleRect(open: true).union(panel.vm.trayRect(open: true)).contains(pointer) {
+            if panel.vm.isAutoOpened, !panel.vm.isPeeking, panel.vm.visibleRect(open: true).union(panel.vm.trayRect(open: true)).contains(pointer) {
                 engage(panel)
             }
             if zone.contains(pointer) {
@@ -474,7 +474,7 @@ final class NotchScreenManager {
             let since = outsideSince[id] ?? now
             outsideSince[id] = since
 
-            if now.timeIntervalSince(since) >= (panel.vm.isAutoOpened ? Self.autoCollapseGrace : Self.outsideGrace), canAutoClose(panel) {
+            if now.timeIntervalSince(since) >= (panel.vm.isAutoOpened && !panel.vm.isPeeking ? Self.autoCollapseGrace : Self.outsideGrace), canAutoClose(panel) {
                 outsideSince[id] = nil
                 panel.vm.close()
             } else {
@@ -540,7 +540,7 @@ final class NotchScreenManager {
                                         approvalPending: core?.approvals.current != nil || core?.backgroundTasks.activeQuestion != nil,
                                         pointerInside: closeZone(panel.vm).contains(NSEvent.mouseLocation),
                                         hasDraft: chat?.hasDraft == true, isEditing: panel.vm.attachCard.isOpen || panel.vm.mentionOpen,
-                                        deliberate: deliberate) else { return false }
+                                        deliberate: deliberate, peek: panel.vm.isPeeking) else { return false }
         // Protects the HOVER path from closing mid-drag or mid-text-selection. A click-away
         // decides on release, so it skips this.
         if !deliberate, NSEvent.pressedMouseButtons != 0 { return false }

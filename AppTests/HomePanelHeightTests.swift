@@ -33,11 +33,11 @@ final class HomePanelHeightTests: XCTestCase {
         let screen = try XCTUnwrap(NSScreen.screens.first)
         let vm = NotchViewModel(screen: screen)
         vm.homeBodyHeight = 32
-        let status = vm.openContentSize(for: .home).height
-        XCTAssertLessThan(status, 124)
+        let status = vm.openContentSize(for: .chats).height
+        XCTAssertLessThan(status, 124 + NotchViewModel.chatsBarReserve)
         XCTAssertGreaterThanOrEqual(status, vm.closedNotchSize.height + 2 * NotchMetrics.cornerOpen.bottom)
         vm.homeBodyHeight = 100_000
-        XCTAssertEqual(vm.openContentSize(for: .home).height, vm.homeMaxHeight)
+        XCTAssertEqual(vm.openContentSize(for: .chats).height, vm.homeMaxHeight)
         XCTAssertLessThanOrEqual(vm.homeMaxHeight + NotchMetrics.trayGap + vm.trayHeight + NotchMetrics.shadowPadding, screen.visibleFrame.height)
     }
 }

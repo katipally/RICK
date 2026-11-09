@@ -2,8 +2,8 @@ import RChat
 import RStore
 import SwiftUI
 
-/// History state that outlives the view, so a tab switch keeps the search, the open conversation and its place.
-/// `selected` is also what the tray reads to offer "Continue".
+/// Chats-list state that outlives the view, so a tab switch keeps the search and the filter.
+/// `selected` is the past chat open read-only, which is also what the tray reads to offer "Continue".
 @MainActor @Observable
 final class HistoryUIState {
     var query = ""
@@ -11,9 +11,11 @@ final class HistoryUIState {
     var selected: SessionManager.SegmentSummary?
     var detail: HistoryFeed?
     var detailPosition = ScrollPosition(edge: .bottom)
-    var section = HistorySection.chats
+    var filter = ChatsFilter.all
     /// The task a notification opened, shown expanded in Tasks.
     var focusedTask: String?
+    /// A chat other than the live one is open in the Chats tab, so the tray offers to continue it.
+    var viewingPastChat: Bool { selected != nil }
     /// Opens the Memory section of Time Travel. Set by the notch, which owns the tabs.
     @ObservationIgnored var showMemory: () -> Void = {}
     /// Shows a Time Travel frame on the timeline. Set by the notch, which owns the tabs.
@@ -22,16 +24,20 @@ final class HistoryUIState {
     func closeDetail() { selected = nil; detail = nil }
 }
 
-/// Full chat history: every past conversation (session segment) is one chat.
+/// The Chats list: the live chat, the tasks that need the person or run, and every past conversation (session segment) as one chat.
 /// The list pages in as it scrolls and searches message text; opening a conversation
 /// pages through its exchange with the same rows as the live transcript.
 struct HistoryView: View {
-    let sessions: SessionManager
+    let chat: ChatStore
+    let inbox: DelegateInbox
     @Bindable var ui: HistoryUIState
     var onDelete: (String) -> Void = { _ in }
-    /// "Continue this conversation": reopens the segment in Home.
-    var onContinue: ((String) -> Void)? = nil
+    /// "Continue this conversation": reopens the segment as the live chat.
+    var onContinue: (String) -> Void = { _ in }
     var onNewChat: () -> Void = {}
+    /// Goes back to the live chat.
+    var onShowLive: () -> Void = {}
+    @Environment(\.rickContentHidden) private var hidden
     @State private var detailKeeper = PrependKeeper()
     /// The message a search result opened, scrolled into view once the page arrives.
     @State private var focusedMessageID: String?
@@ -40,28 +46,16 @@ struct HistoryView: View {
     @State private var operationError: String?
     @State private var pendingDelete: SessionManager.SegmentSummary?
 
-    var body: some View {
-        VStack(spacing: RickSpacing.md) {
-            Button(action: onNewChat) {
-                Label("New Chat", systemImage: "square.and.pencil")
-                    .font(.rickRow)
-                    .frame(maxWidth: .infinity, alignment: .leading)
-                    .padding(RickSpacing.md)
-                    .contentShape(RoundedRectangle(cornerRadius: RickRadius.card))
-            }
-            .buttonStyle(.plain)
-            .background(Color.rickSurface, in: .rect(cornerRadius: RickRadius.card))
-            .keyboardShortcut("n", modifiers: .command)
-            .help("Start a new conversation (⌘N)")
+    private var sessions: SessionManager { chat.sessions }
 
-            ZStack {
-                if let selected = ui.selected {
-                    conversationDetail(selected)
-                        .transition(.opacity)
-                } else {
-                    conversationList
-                        .transition(.opacity)
-                }
+    var body: some View {
+        ZStack {
+            if let selected = ui.selected {
+                conversationDetail(selected)
+                    .transition(.opacity)
+            } else {
+                conversationList
+                    .transition(.opacity)
             }
         }
         .overlay(alignment: .bottom) {
@@ -152,51 +146,121 @@ struct HistoryView: View {
         .background(Color.rickSurface, in: .rect(cornerRadius: RickRadius.card))
     }
 
+    private var searching: Bool { ui.browser?.isSearching == true }
+    private var idle: Bool { chat.phase == .idle }
+
+    /// The live chat's name: its stored title, else how its first message begins.
+    private var currentTitle: String {
+        if let title = ui.browser?.entries.first(where: { $0.id == chat.activeSegmentID })?.summary.title { return title }
+        let first = chat.messages.first { $0.role == .user }?.text.split(whereSeparator: \.isNewline).first
+        return first.map(String.init) ?? String(localized: "Conversation")
+    }
+
+    private func taskRows(_ kind: DelegateInbox.Section) -> [TaskRecord] { ui.filter == .all && !searching ? inbox.rows(kind) : [] }
+
     @ViewBuilder
     private var conversationList: some View {
         VStack(spacing: RickSpacing.md) {
-            searchField
-            if let browser = ui.browser, browser.isLoaded {
-                if browser.entries.isEmpty {
-                    RickEmptyState(symbol: browser.isSearching ? "magnifyingglass" : "clock.arrow.circlepath",
-                                   title: browser.isSearching ? "No matches" : "No conversations yet")
-                } else {
-                    ScrollView {
-                        LazyVStack(alignment: .leading, spacing: RickSpacing.sm) {
-                            ForEach(browser.entries) { entry in
-                                ConversationCard(
-                                    segment: entry.summary,
-                                    snippet: entry.hit.map { Self.highlighted($0.snippet) },
-                                    open: { open(entry.summary, focus: entry.hit) },
-                                    rename: {
-                                        renameText = entry.summary.title ?? ""
-                                        renaming = entry.summary
-                                    },
-                                    delete: { pendingDelete = entry.summary },
-                                    continueAction: onContinue.map { handler in { handler(entry.id) } }
-                                )
-                            }
-                            if browser.hasMore {
-                                Color.clear.frame(height: 1).onAppear { browser.loadMore() }
-                            }
-                        }
-                        .padding(.vertical, RickSpacing.md)
-                    }
-                    .scrollIndicators(.hidden)
-                    .mask {
-                        VStack(spacing: 0) {
-                            Rectangle()
-                            LinearGradient.rickFade(from: 1, to: 0.1)
-                                .frame(height: RickSize.fadeEdge)
-                        }
+            HStack(spacing: RickSpacing.sm) {
+                if ui.filter == .tasks { Spacer(minLength: 0) } else { searchField }
+                NewChatButton(action: onNewChat).disabled(!idle)
+            }
+            RickTabs(ChatsFilter.items, selection: $ui.filter, style: .segment)
+            if ui.filter == .tasks {
+                SettingsPage {
+                    AgentTasksView(inbox: inbox, canResume: chat.canResumeTask, focus: $ui.focusedTask) { record in
+                        chat.resumeTask(record)
+                        onShowLive()
                     }
                 }
             } else {
-                Spacer()
-                ProgressView().controlSize(.small)
-                Spacer()
+                chatSections
             }
         }
+        .task(id: hidden) {
+            while !hidden, !Task.isCancelled {
+                await inbox.refresh()
+                do { try await Task.sleep(for: .seconds(3)) } catch { return }
+            }
+        }
+    }
+
+    @ViewBuilder
+    private var chatSections: some View {
+        let browser = ui.browser
+        let currentID = searching ? nil : chat.activeSegmentID
+        let tasks = taskRows(.needsYou) + taskRows(.running)
+        if let browser, browser.isLoaded, browser.entries.isEmpty, currentID == nil, tasks.isEmpty {
+            RickEmptyState(symbol: browser.isSearching ? "magnifyingglass" : "clock.arrow.circlepath",
+                           title: browser.isSearching ? "No matches" : "No conversations yet")
+        } else {
+            ScrollView {
+                LazyVStack(alignment: .leading, spacing: RickSpacing.sm) {
+                    if currentID != nil {
+                        Section {
+                            CurrentChatRow(title: currentTitle, messageCount: chat.messages.count, open: onShowLive)
+                        } header: { sectionHeader("Now") }
+                    }
+                    taskSection(.needsYou, title: "Needs you")
+                    taskSection(.running, title: "Running")
+                    if let browser, browser.isLoaded {
+                        if searching {
+                            ForEach(browser.entries) { card($0) }
+                        } else {
+                            ForEach(browser.grouped(excluding: currentID)) { group in
+                                Section {
+                                    ForEach(group.entries) { card($0) }
+                                } header: { sectionHeader(group.bucket.title) }
+                            }
+                        }
+                        if browser.hasMore {
+                            Color.clear.frame(height: 1).onAppear { browser.loadMore() }
+                        }
+                    } else {
+                        ProgressView().controlSize(.small).frame(maxWidth: .infinity).padding(.vertical, RickSpacing.lg)
+                    }
+                }
+                .padding(.vertical, RickSpacing.md)
+            }
+            .scrollIndicators(.hidden)
+            .rickScrollEdges()
+        }
+    }
+
+    private func sectionHeader(_ title: LocalizedStringKey) -> some View {
+        RickSectionHeader(title: title).padding(.top, RickSpacing.xs)
+    }
+
+    @ViewBuilder
+    private func taskSection(_ kind: DelegateInbox.Section, title: LocalizedStringKey) -> some View {
+        let rows = taskRows(kind)
+        if !rows.isEmpty {
+            Section {
+                ForEach(rows) { record in
+                    TaskRow(inbox: inbox, record: record) {
+                        ui.filter = .tasks
+                        inbox.opened = record.id
+                    }
+                }
+            } header: { sectionHeader(title) }
+        }
+    }
+
+    private func card(_ entry: HistoryBrowser.Entry) -> some View {
+        let current = entry.id == chat.activeSegmentID
+        return ConversationCard(
+            segment: entry.summary,
+            snippet: entry.hit.map { Self.highlighted($0.snippet) },
+            isCurrent: current,
+            open: { if current { onShowLive() } else { open(entry.summary, focus: entry.hit) } },
+            rename: {
+                renameText = entry.summary.title ?? ""
+                renaming = entry.summary
+            },
+            delete: { pendingDelete = entry.summary },
+            continueAction: current ? nil : { onContinue(entry.id) }
+        )
+        .disabled(!idle && !current)
     }
 
     /// Search snippets mark the matched words with the store's control characters.
@@ -264,7 +328,8 @@ struct HistoryView: View {
                         .monospacedDigit()
                         .foregroundStyle(Color.rickTextTertiary)
                 }
-                Spacer()
+                Spacer(minLength: 0)
+                NewChatButton(action: onNewChat).disabled(!idle)
             }
             .padding(.bottom, RickSpacing.sm)
 
@@ -292,15 +357,7 @@ struct HistoryView: View {
                         if let focusedMessageID { ui.detailPosition.scrollTo(id: focusedMessageID, anchor: .center) }
                     }
                     .scrollIndicators(.hidden)
-                    .mask {
-                        VStack(spacing: 0) {
-                            LinearGradient.rickFade(from: 0.05, to: 1)
-                                .frame(height: RickSize.fadeEdge)
-                            Rectangle()
-                            LinearGradient.rickFade(from: 1, to: 0.1)
-                                .frame(height: RickSize.fadeEdge)
-                        }
-                    }
+                    .rickScrollEdges()
                 }
             } else {
                 Spacer()
@@ -314,6 +371,7 @@ struct HistoryView: View {
 private struct ConversationCard: View {
     let segment: SessionManager.SegmentSummary
     var snippet: AttributedString? = nil
+    var isCurrent = false
     let open: () -> Void
     let rename: () -> Void
     let delete: () -> Void
@@ -325,10 +383,16 @@ private struct ConversationCard: View {
         Button(action: open) {
             HStack(spacing: RickSpacing.md) {
                 VStack(alignment: .leading, spacing: RickSpacing.xxs) {
-                    Text(segment.title ?? (segment.preview.isEmpty ? String(localized: "Conversation") : segment.preview))
-                        .font(.rickBody.weight(.medium))
-                        .foregroundStyle(Color.rickTextPrimary)
-                        .lineLimit(1)
+                    HStack(spacing: RickSpacing.xs) {
+                        if isCurrent {
+                            Circle().fill(Color.rickAccent).frame(width: RickSize.dot, height: RickSize.dot)
+                                .accessibilityLabel("Current chat")
+                        }
+                        Text(segment.title ?? (segment.preview.isEmpty ? String(localized: "Conversation") : segment.preview))
+                            .font(.rickBody.weight(.medium))
+                            .foregroundStyle(Color.rickTextPrimary)
+                            .lineLimit(1)
+                    }
                     if let snippet {
                         Text(snippet)
                             .font(.rickCaption)
@@ -390,7 +454,7 @@ private struct ConversationCard: View {
         )
         .contextMenu {
             if let continueAction {
-                Button("Continue in Home", action: continueAction)
+                Button("Continue chat", action: continueAction)
             }
             Button("Rename…", action: rename)
             Button("Delete", role: .destructive, action: delete)

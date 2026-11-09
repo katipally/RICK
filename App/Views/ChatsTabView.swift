@@ -1,0 +1,74 @@
+import SwiftUI
+
+enum ChatsFilter: String, CaseIterable, Identifiable {
+    case all, chats, tasks
+    var id: String { rawValue }
+
+    var label: String {
+        switch self { case .all: String(localized: "All"); case .chats: String(localized: "Chats"); case .tasks: String(localized: "Tasks") }
+    }
+
+    static var items: [RickTabItem<ChatsFilter>] { allCases.map { RickTabItem($0, $0.label) } }
+}
+
+/// The Chats tab: the live conversation, or the list of every chat and task. The list is where a visit to another tab ends up,
+/// with the live chat pinned at its top.
+struct ChatsTabView: View {
+    let core: RickCore
+    let chat: ChatStore
+    @Bindable var ui: HistoryUIState
+    let homeUI: HomeUIState
+    let vm: NotchViewModel
+    var scrollToLatestTick = 0
+    var onDelete: (String) -> Void
+    var onContinue: (String) -> Void
+    var onNewChat: () -> Void
+    @State private var report = SettingsReport()
+
+    var body: some View {
+        ZStack(alignment: .top) {
+            mode.rickSwap(vm.chatsMode, forward: vm.chatsMode == .live)
+        }
+        .environment(\.settingsReport, report)
+    }
+
+    @ViewBuilder private var mode: some View {
+        switch vm.chatsMode {
+        case .live: live
+        case .list: list
+        }
+    }
+
+    /// The bar's height and the gap under it are what `NotchViewModel.chatsBarReserve` adds to the panel.
+    private var live: some View {
+        VStack(spacing: RickSpacing.sm) {
+            HStack(spacing: RickSpacing.sm) {
+                Button { vm.select(.chats, landing: .list) } label: {
+                    Label("Chats", systemImage: "chevron.left").lineLimit(1)
+                }
+                .buttonStyle(.rick(.secondary, size: .compact))
+                .accessibilityHint("Shows every chat and task")
+                Spacer(minLength: 0)
+                NewChatButton(action: onNewChat).disabled(chat.messages.isEmpty || chat.phase != .idle)
+            }
+            .frame(height: RickSize.iconAction)
+            if !core.canChat && chat.messages.isEmpty {
+                RickEmptyState(symbol: "bubble.left.and.text.bubble.right", title: "\(core.modelStatus.title)",
+                    message: "\(core.modelStatus.detail)",
+                    actionTitle: "Apple Intelligence", action: { vm.select(.settings) })
+                    .onAppear { vm.homeBodyHeight = 190; vm.homeBodyWidth = nil; homeUI.followLatest() }
+            } else {
+                HomeView(chat: chat, ui: homeUI, vm: vm, scrollToLatestTick: scrollToLatestTick, isResizing: vm.isTransitioning)
+                    .id(chat.activeSegmentID)
+            }
+        }
+    }
+
+    private var list: some View {
+        VStack(spacing: RickSpacing.md) {
+            SettingsBanner(report: report)
+            HistoryView(chat: chat, inbox: core.inbox, ui: ui, onDelete: onDelete, onContinue: onContinue, onNewChat: onNewChat,
+                        onShowLive: { vm.select(.chats) })
+        }
+    }
+}

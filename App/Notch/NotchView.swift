@@ -11,6 +11,7 @@ struct NotchView: View {
     @State private var settingsDraft = SettingsDraft()
     @State private var latestTick = 0
     @State private var hovering = false
+    @State private var pillHovered = false
     @State private var dropper = ComposerDetach()
     @State private var closedPill = ClosedPill()
     @Environment(\.accessibilityReduceMotion) private var reduceMotion
@@ -19,19 +20,22 @@ struct NotchView: View {
     /// Dictation started on this display.
     private var voiceHere: Bool { voice.map { $0.isActive && $0.displayID == vm.displayID } ?? false }
     private var size: CGSize { vm.state == .open ? vm.currentOpenContentSize : vm.restingSize }
+    /// The surface opens and resizes on the morph spring and closes on the quicker dismiss, so the big shape never bounces shut.
+    private var sizeMotion: RickMotion.Role { isOpen ? .morph : .dismiss }
     /// Content always lays out at the open size; only the clip around it animates.
     private var layoutSize: CGSize { vm.currentOpenContentSize }
     private var handleShown: Bool { vm.state == .closed && vm.isCompactResting }
     private var corners: (top: CGFloat, bottom: CGFloat) {
         vm.state == .open ? NotchMetrics.cornerOpen : NotchMetrics.cornerClosed
     }
-    /// Closed-notch hover grows the shape by `hoverLift` points; the open panel never scales.
+    /// Closed-notch hover grows the shape by `hoverLift` points, and a pill starting out of it by `bud` more; the open panel never scales.
     private var liftScale: CGFloat {
-        reduceMotion || vm.state == .open || handleShown || !hovering ? 1 : 1 + NotchMetrics.hoverLift / size.width
+        let lift = (hovering ? NotchMetrics.hoverLift : 0) + (dropper.budding ? RickMotion.Dictation.bud : 0)
+        return reduceMotion || vm.state == .open || handleShown || lift == 0 ? 1 : 1 + lift / size.width
     }
     /// Inside the open body, whose top corners flare out by `cornerOpen.top` on each side.
-    /// Open, it follows the tab on show; closed, the drop is sized from Home, the only tab with a composer, whichever tab the panel last showed.
-    private var trayWidth: CGFloat { PillFit.maxWidth(layoutWidth: vm.openContentSize(for: isOpen ? vm.selectedTab : .home).width) }
+    /// Open, it follows the tab on show; closed, the drop is sized from the live chat, the only tab with a composer, whichever tab the panel last showed.
+    private var trayWidth: CGFloat { PillFit.maxWidth(layoutWidth: vm.openContentSize(for: isOpen ? vm.selectedTab : .chats, chats: isOpen ? nil : .live).width) }
     private var awaitingApproval: Bool { core?.approvals.current != nil }
     private var awaitingAnswer: Bool { core?.backgroundTasks.activeQuestion != nil }
     private var awaitingMeetingAnswer: Bool { core?.meetings?.prompt != nil }
@@ -44,16 +48,29 @@ struct NotchView: View {
         return isOpen ? core?.proactive.isExpanded == true ? .card : nil : .compact
     }
     private var isOpen: Bool { vm.state == .open }
-    /// A run is going: the pill alone shows it, and the notch opens only for a tap or a drop, never for the pointer or a drag passing over.
+    /// A run is going: a drag passing over does not open the notch.
     private var runBusy: Bool { chat?.phase == .responding }
+    /// The notch has a run or a pill to show, so the pointer opens it to peek at the live chat, without the keyboard, and not for use.
+    private var peeking: Bool { runBusy || closedPill.target != nil }
+    /// What Rick is saying aloud is a finished reply that fits the pill: its text. Rick's own panel opening for the answer keeps today's Done.
+    private var glanceReply: String? {
+        guard !isOpen, vm.isSpeaking, chat?.phase == .idle, chat?.endedWithAnswer == true, chat?.replyPace() != nil, core?.autoOpenOnAnswer != true,
+              let reply = chat?.latestAssistant?.reply, case .reply(let text)? = PillReply.state(for: reply, maxWidth: trayWidth) else { return nil }
+        return text
+    }
+    /// What a reply that ends cleanly holds in the pill, or nil for Done.
+    private var finishedReply: PillState? {
+        guard core?.autoOpenOnAnswer != true, let reply = chat?.latestAssistant?.reply else { return nil }
+        return PillReply.state(for: reply, maxWidth: trayWidth)
+    }
     /// The finished-task chip is out under the closed notch now, as opposed to merely owed while an approval, question, voice or reply holds the pill.
     private var taskDoneShown: Bool { !isOpen && closedPill.target == .taskDone }
     /// The one pill's state, from voice, approvals, scroll and the running reply; see `PillState.resolve`. A closed notch has no tab or scroll position.
     private var pill: PillState {
         PillState.resolve(.init(voice: voiceHere ? voice?.phase ?? .idle : .idle, clickDictation: voice?.source == .click,
-                                approval: awaitingApproval, question: awaitingAnswer, paused: chat?.handHeld ?? false, taskDone: !isOpen && (core?.backgroundTasks.unseenFinished ?? 0) > 0, tab: isOpen ? vm.selectedTab : .home, scrolledUp: isOpen && homeUI.scrolledUp,
+                                approval: awaitingApproval, question: awaitingAnswer, paused: chat?.handHeld ?? false, taskDone: !isOpen && (core?.backgroundTasks.unseenFinished ?? 0) > 0, tab: isOpen ? vm.selectedTab : .chats, scrolledUp: isOpen && homeUI.scrolledUp,
                                 status: workingStatus, responding: chat?.phase == .responding,
-                                failed: !isOpen && chat?.showsFailure == true, historyOpen: isOpen && historyUI.selected != nil, speaking: !isOpen && vm.isSpeaking,
+                                failed: !isOpen && chat?.showsFailure == true, viewingPastChat: isOpen && historyUI.viewingPastChat, speaking: !isOpen && vm.isSpeaking, glance: glanceReply,
                                 meeting: core?.meetings?.pill(closed: !isOpen), suggestion: suggestionOffer))
     }
     /// What the user sees and hears about: the open slot's pill, or the one floating under a closed notch.
@@ -78,17 +95,19 @@ struct NotchView: View {
                 }
                 if let chat, composerShown {
                     NotchComposer(chat: chat, voice: voice, speechLevel: vm.speechLevel, state: isOpen ? pill : closedPill.shown, width: trayWidth,
-                                  drop: isOpen ? 1 : dropper.progress, detached: !isOpen, notch: size, canFocus: !vm.isAutoOpened, card: vm.attachCard,
+                                  drop: isOpen ? 1 : dropper.progress, dropContent: isOpen ? 1 : dropper.content, speaking: vm.isSpeaking, dwell: isOpen ? nil : closedPill,
+                                  detached: !isOpen, notch: size, canFocus: !vm.isAutoOpened, card: vm.attachCard,
                                   stoppable: stoppable, onStop: stop,
                                   attachRoom: vm.attachRoom(composerTop: size.height + composerGap, composerWidth: trayWidth),
                                   onOpen: tapOpens ? { openPanel(card: closedPill.shown == .suggestion) } : nil, onContinue: {
                         if let id = historyUI.selected?.id { continueConversation(id) }
-                    }, onBackToLatest: { vm.select(.home); homeUI.followLatest(); latestTick += 1 }, onTrayHeight: { vm.noteTrayHeight($0) },
+                    }, onBackToLatest: { vm.select(.chats); homeUI.followLatest(); latestTick += 1 }, onTrayHeight: { vm.noteTrayHeight($0) },
                                   onMentionOpen: { vm.setMentionOpen($0) })
                     .offset(y: size.height + composerGap)
+                    .onHover { pillHovered = $0 }
+                    .onAppear { dropper.arrive() }
                     .dropDestination(for: URL.self, action: { urls, _ in drop(urls) }, isTargeted: { if $0 { dragEntered() } })
-                    .rickAnimation(RickMotion.panel, value: size.height + composerGap)
-                    .rickAnimation(RickMotion.panel, value: trayWidth)
+                    .rickAnimation(sizeMotion, value: size.height + composerGap)
                     .transition(reduceMotion ? .opacity : isOpen ? .offset(y: -18).combined(with: .opacity) : .identity)
                 }
             }
@@ -114,11 +133,11 @@ struct NotchView: View {
                     .contentShape(NotchShape(topCornerRadius: corners.top, bottomCornerRadius: corners.bottom))
                     .onHover { value in
                         hovering = value
-                        if value, !voiceHere, !runBusy { vm.hoverEntered(delay: vm.isCompactResting ? 0.65 : 0.28, isStillHovering: { hovering && !runBusy }) } else { vm.hoverExited() }
+                        if value, !voiceHere { vm.hoverEntered(delay: vm.isCompactResting ? 0.65 : 0.28, peek: { peeking }, isStillHovering: { hovering }) } else { vm.hoverExited() }
                     }
                     .onTapGesture { if vm.state == .closed { vm.open() } }
                     .frame(width: vm.windowSize.width, height: vm.windowSize.height, alignment: .top)
-                    .rickAnimation(RickMotion.panel, value: size)
+                    .rickAnimation(sizeMotion, value: size)
                     .rickAnimation(RickMotion.micro, value: hovering)
 
                 VStack(spacing: 0) {
@@ -134,15 +153,10 @@ struct NotchView: View {
                             .padding(.horizontal, NotchMetrics.bodyInset).padding(.top, RickSpacing.sm).padding(.bottom, RickSpacing.lg)
                             .frame(width: layoutSize.width,
                                    height: max(0, layoutSize.height - vm.closedNotchSize.height), alignment: .top)
-                            // This transaction is unconditional: an inserted tab has
-                            // no previous size for a value-based animation to compare.
-                            .transaction { $0.animation = nil }
-                            .id(vm.selectedTab)
-                            .transition(.opacity)
+                            .rickSwap(vm.selectedTab, forward: vm.tabForward)
                     }
                     .frame(width: vm.windowSize.width,
                            height: max(0, vm.windowSize.height - vm.closedNotchSize.height), alignment: .top)
-                    .rickAnimation(RickMotion.content, value: vm.selectedTab)
                 }
                 .frame(width: vm.windowSize.width, height: vm.windowSize.height, alignment: .top)
                 .opacity(vm.state == .open ? 1 : 0)
@@ -150,7 +164,7 @@ struct NotchView: View {
                 .rickAnimation(RickMotion.content, value: vm.state)
                 .mask {
                     revealShape
-                        .rickAnimation(RickMotion.panel, value: size)
+                        .rickAnimation(sizeMotion, value: size)
                 }
                 .allowsHitTesting(vm.state == .open)
                 .accessibilityHidden(vm.state != .open)
@@ -159,7 +173,6 @@ struct NotchView: View {
             .contentShape(revealShape)
             .dropDestination(for: URL.self, action: { urls, _ in drop(urls) }, isTargeted: { if $0 { dragEntered() } })
         }
-        .animation(dropper.curve, value: dropper.progress)
         .preferredColorScheme(.dark)
         .environment(\.appearsActive, true)
         .transaction { if reduceMotion { $0.animation = nil } }
@@ -168,8 +181,8 @@ struct NotchView: View {
         .onExitCommand {
             if vm.attachCard.isOpen { vm.attachCard.close() }
             else if voiceHere { voice?.cancel() }
-            else if vm.selectedTab == .home, let approvals = core?.approvals, approvals.current != nil { approvals.decide(.deny) }
-            else if vm.selectedTab == .home, core?.proactive.isExpanded == true { core?.proactive.collapse() }
+            else if vm.selectedTab == .chats, let approvals = core?.approvals, approvals.current != nil { approvals.decide(.deny) }
+            else if vm.selectedTab == .chats, core?.proactive.isExpanded == true { core?.proactive.collapse() }
             else if core?.approvals.current == nil, stoppable { stop() } else { vm.close() }
         }
         .onAppear {
@@ -185,20 +198,25 @@ struct NotchView: View {
             }
         }
         .onChange(of: floating, initial: true) { _, now in
-            closedPill.follow(now, finishedCleanly: !isOpen && chat?.endedCleanly == true, atLimit: !isOpen && chat?.endedAtLimit == true)
+            closedPill.follow(now, finishedCleanly: !isOpen && chat?.endedCleanly == true, atLimit: !isOpen && chat?.endedAtLimit == true, answer: finishedReply)
         }
+        .onChange(of: hovering || pillHovered, initial: true) { _, over in closedPill.pointerOver = over }
+        .onChange(of: composerShown) { pillHovered = false }
         .onChange(of: closedPill.target, initial: true) { _, target in
             if !isOpen { dropper.go(target != nil, reduceMotion: reduceMotion) }
         }
         .onChange(of: vm.state) { _, state in
+            pillHovered = false
             if state == .open {
                 closedPill.follow(nil, finishedCleanly: false)
                 dropper.reset()
                 AppCatalog.shared.refresh()
-                if awaitingApproval || awaitingAnswer || core?.proactive.isExpanded == true { vm.select(.home) }
+                if awaitingApproval || awaitingAnswer || core?.proactive.isExpanded == true { vm.select(.chats) }
                 core?.backgroundTasks.markSeen()
             } else {
                 core?.proactive.collapse()
+                // A peek that closes mid-run leaves its pill where the panel held it, instead of dropping it from the notch again.
+                if let floating { closedPill.follow(floating, finishedCleanly: false); dropper.rest() }
             }
             core?.proactive.tick()
         }
@@ -206,7 +224,7 @@ struct NotchView: View {
         .onChange(of: vm.taskFocus) { _, id in
             guard let id else { return }
             historyUI.closeDetail()
-            historyUI.section = .tasks
+            historyUI.filter = .tasks
             historyUI.focusedTask = id
             vm.taskFocus = nil
         }
@@ -216,7 +234,7 @@ struct NotchView: View {
             vm.memoryRequested = false
         }
         .onChange(of: core?.approvals.current?.id) { _, id in
-            if id != nil, vm.state == .open { vm.select(.home) }
+            if id != nil, vm.state == .open { vm.select(.chats) }
         }
         .onChange(of: pill) { _, now in
             if now != .composer { vm.attachCard.close() }
@@ -224,17 +242,18 @@ struct NotchView: View {
         .onChange(of: spokenPill.spoken()) { announce(spokenPill) }
         .onChange(of: pill.isCard, initial: true) { _, card in vm.showsCard = card }
         .onChange(of: core?.backgroundTasks.activeQuestion?.id) { _, id in
-            if id != nil, vm.state == .open { vm.select(.home) }
+            if id != nil, vm.state == .open { vm.select(.chats) }
         }
         .task(id: taskDoneShown ? core?.backgroundTasks.unseenFinished ?? 0 : 0) {
             guard taskDoneShown else { return }
             try? await Task.sleep(for: .seconds(6))
             if !Task.isCancelled { core?.backgroundTasks.markSeen() }
         }
+        .onChange(of: vm.chatsMode) { _, mode in
+            if mode == .live { historyUI.closeDetail() } else { homeUI.followLatest(); chat?.errorText = nil }
+        }
         .onChange(of: vm.selectedTab) { old, _ in
-            guard old == .home else { return }
-            homeUI.followLatest()
-            chat?.errorText = nil
+            if old == .chats { historyUI.closeDetail() }
         }
         .onChange(of: homeUI.historyExtra) { _, extra in vm.setHomeHistoryExtra(extra) }
         // After the close animation, so the transcript does not relayout while it fades.
@@ -246,16 +265,16 @@ struct NotchView: View {
         }
     }
 
-    /// The body and the composer take drops alike: the panel opens on Chat and the files go to the draft.
+    /// The body and the composer take drops alike: the panel opens on the live chat and the files go to the draft.
     private func drop(_ urls: [URL]) -> Bool {
         guard let chat, !urls.isEmpty else { return false }
-        vm.open(on: .home)
+        vm.open(on: .chats)
         chat.attach(dropped: urls)
         return true
     }
 
     private func dragEntered() {
-        if vm.state == .closed, !runBusy { vm.open(on: .home) }
+        if vm.state == .closed, !runBusy { vm.open(on: .chats) }
     }
 
     private var backgroundWork: Bool { core?.backgroundTasks.hasActive == true }
@@ -273,7 +292,7 @@ struct NotchView: View {
     private func announce(_ state: PillState) {
         let detail = state == .working ? workingStatus?.title : state == .notice ? voice?.notice : state == .suggestion ? core?.proactive.current?.title : nil
         // Speech is already audible, and VoiceOver would talk over it.
-        if state != .speaking, let text = state.spoken(detail: detail) { AccessibilityNotification.Announcement(text).post() }
+        if state != .speaking, !(state.isAnswer && vm.isSpeaking), let text = state.spoken(detail: detail) { AccessibilityNotification.Announcement(text).post() }
     }
 
         /// A run started with the notch open: the pill rides from the composer's slot to the floating spot while the panel closes. It starts at rest so it never retracts into the notch first.
@@ -288,7 +307,13 @@ struct NotchView: View {
     private func continueConversation(_ id: String) {
         chat?.continueConversation(segmentID: id)
         historyUI.closeDetail()
-        vm.select(.home)
+        vm.select(.chats)
+    }
+
+    private func newChat() {
+        historyUI.closeDetail()
+        if chat?.messages.isEmpty == false { chat?.newSession() }
+        vm.select(.chats)
     }
 
     /// The wrapper stays so the insertion has a stable parent to animate under.
@@ -303,7 +328,7 @@ struct NotchView: View {
     private func openPanel(card: Bool) {
         guard card, let proactive = core?.proactive, proactive.current != nil else { vm.open(); return }
         proactive.expand()
-        vm.open(on: .home)
+        vm.open(on: .chats)
     }
 
     private var badgeButton: some View {
@@ -345,55 +370,34 @@ struct NotchView: View {
     }
 
     private var header: some View {
-        HStack(spacing: 0) {
-            Spacer(minLength: 0)
-            HStack(spacing: RickSpacing.lg) { tabButton(.home); tabButton(.history) }
-            Color.clear.frame(width: vm.closedNotchSize.width + NotchMetrics.headerCameraReserve)
-            HStack(spacing: RickSpacing.lg) { tabButton(.timeTravel); tabButton(.settings) }
-            Spacer(minLength: 0)
-        }.padding(.top, RickSpacing.hair)
+        RickTabs(NotchViewModel.Tab.allCases.map { RickTabItem($0, $0.label, systemImage: $0.symbol) },
+                 selection: Binding(get: { vm.selectedTab }, set: { if $0 != vm.selectedTab { vm.select($0, landing: .list) } }),
+                 style: .header, gapAfter: .routines, gapWidth: vm.closedNotchSize.width + NotchMetrics.headerCameraReserve)
+            .frame(width: max(0, layoutSize.width - 2 * NotchMetrics.bodyInset))
+            .padding(.top, RickSpacing.hair)
+            .background { tabShortcuts }
     }
-    private func tabButton(_ tab: NotchViewModel.Tab) -> some View {
-        Button { vm.select(tab) } label: {
-            Image(systemName: tab.symbol)
-                .font(.rickBody.weight(.medium))
-                .frame(width: RickSize.notchTab.width, height: RickSize.notchTab.height)
+
+    /// ⌘1 to ⌘4 in tab order. A person arriving on Chats this way lands on its list, as with a click.
+    private var tabShortcuts: some View {
+        ForEach(NotchViewModel.Tab.allCases) { tab in
+            Button(tab.label) { vm.select(tab, landing: .list) }
+                .keyboardShortcut(KeyEquivalent(Character("\(tab.index + 1)")), modifiers: .command)
         }
-        .buttonStyle(RickTabStyle(selected: vm.selectedTab == tab, fillsSelection: true))
-        .accessibilityAddTraits(vm.selectedTab == tab ? .isSelected : [])
-        .keyboardShortcut(KeyEquivalent(Character("\((NotchViewModel.Tab.allCases.firstIndex(of: tab) ?? 0) + 1)")), modifiers: .command)
-        .help(tab.label).accessibilityLabel(tab.label)
+        .opacity(0).allowsHitTesting(false).accessibilityHidden(true)
     }
     @ViewBuilder private var content: some View {
         if let core, let chat {
             switch vm.selectedTab {
-            case .home:
-                if !core.canChat && chat.messages.isEmpty {
-                    RickEmptyState(symbol: "bubble.left.and.text.bubble.right", title: "\(core.modelStatus.title)",
-                        message: "\(core.modelStatus.detail)",
-                        actionTitle: "Apple Intelligence", action: { vm.select(.settings) })
-                        .onAppear { vm.homeBodyHeight = 190; vm.homeBodyWidth = nil; homeUI.followLatest() }
-                } else {
-                    HomeView(chat: chat, ui: homeUI, vm: vm, scrollToLatestTick: latestTick, isResizing: vm.isTransitioning)
-                    .id(chat.activeSegmentID)
-                }
-            case .history:
-                HistoryTabView(core: core, chat: chat, ui: historyUI, onDelete: { chat.conversationDeleted($0) },
-                               onContinue: continueConversation, onNewChat: {
-                    historyUI.closeDetail()
-                    chat.newSession()
-                    vm.select(.home)
-                }, onTaskResume: { vm.select(.home) })
-                .onChange(of: vm.remindersRequested, initial: true) { _, requested in
-                    guard requested else { return }
-                    historyUI.closeDetail()
-                    historyUI.section = .reminders
-                    vm.remindersRequested = false
-                }
+            case .chats:
+                ChatsTabView(core: core, chat: chat, ui: historyUI, homeUI: homeUI, vm: vm, scrollToLatestTick: latestTick,
+                             onDelete: { chat.conversationDeleted($0) }, onContinue: continueConversation, onNewChat: newChat)
+            case .routines:
+                RoutinesTabView(core: core, oneTimeRequested: $vm.remindersRequested)
             case .timeTravel:
                 TimeTravelTabView(core: core, ui: timeTravelUI, onAsk: { frame in
                     chat.ask(about: frame)
-                    vm.select(.home)
+                    vm.select(.chats)
                 })
                 .onChange(of: vm.frameRequested, initial: true) { _, id in
                     guard let id else { return }

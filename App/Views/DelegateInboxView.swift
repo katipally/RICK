@@ -47,19 +47,17 @@ struct InboxRow: View {
     let canResumeInChat: Bool
     let onResumeInChat: (TaskRecord) -> Void
     @Environment(\.settingsReport) private var report
-    @ScaledMetric(relativeTo: .body) private var iconSide = RickSize.rowMark
 
     var body: some View {
         let digest = inbox.digest(record.id)
         VStack(alignment: .leading, spacing: RickSpacing.sm) {
             HStack(alignment: .top, spacing: RickSpacing.sm) {
-                icon.accessibilityHidden(true)
+                InboxIcon(inbox: inbox, record: record).accessibilityHidden(true)
                 VStack(alignment: .leading, spacing: RickSpacing.hair) {
                     Text(record.goal).font(.rickRow).lineLimit(2)
                     Text(InboxText.statusLine(record, inbox: inbox)).font(.rickCaption).foregroundStyle(statusColor).lineLimit(2)
                 }
                 .frame(maxWidth: .infinity, alignment: .leading)
-                TargetBadge(target: inbox.target(of: record))
             }
             if !digest.plan.isEmpty { PlanProgress(plan: digest.plan) }
             TaskDecisions(inbox: inbox, record: record)
@@ -75,19 +73,7 @@ struct InboxRow: View {
         .accessibilityElement(children: .contain)
     }
 
-    @ViewBuilder private var icon: some View {
-        if record.status == .running, inbox.holds[record.id] == nil {
-            RickMark(state: .working).frame(width: iconSide, height: iconSide)
-        } else {
-            Image(systemName: inbox.holds[record.id] != nil ? "hand.raised.fill" : BackgroundTasksStrip.symbol(record.status, outcome: record.outcome))
-                .foregroundStyle(inbox.holds[record.id] != nil ? Color.rickWarning : BackgroundTasksStrip.tint(record.status, outcome: record.outcome))
-        }
-    }
-
-    private var statusColor: Color {
-        if inbox.holds[record.id] != nil { return .rickWarning }
-        return record.status == .completed ? .rickSuccess : .rickTextSecondary
-    }
+    private var statusColor: Color { InboxIcon.statusColor(record, inbox: inbox) }
 
     @ViewBuilder private var actions: some View {
         if inbox.controllable.contains(record.id), inbox.holds[record.id] == nil {
@@ -105,6 +91,27 @@ struct InboxRow: View {
 
     private func resume() {
         if record.origin == TaskRecord.backgroundOrigin { report.perform { try await inbox.resume(record.id) } } else { onResumeInChat(record) }
+    }
+}
+
+/// Rick's mark while a task runs, a hand while it is held, else the symbol of its state.
+struct InboxIcon: View {
+    let inbox: DelegateInbox
+    let record: TaskRecord
+    @ScaledMetric(relativeTo: .body) private var iconSide = RickSize.rowMark
+
+    var body: some View {
+        if record.status == .running, inbox.holds[record.id] == nil {
+            RickMark(state: .working).frame(width: iconSide, height: iconSide)
+        } else {
+            Image(systemName: inbox.holds[record.id] != nil ? "hand.raised.fill" : BackgroundTasksStrip.symbol(record.status, outcome: record.outcome))
+                .foregroundStyle(inbox.holds[record.id] != nil ? Color.rickWarning : BackgroundTasksStrip.tint(record.status, outcome: record.outcome))
+        }
+    }
+
+    @MainActor static func statusColor(_ record: TaskRecord, inbox: DelegateInbox) -> Color {
+        if inbox.holds[record.id] != nil { return .rickWarning }
+        return record.status == .completed ? .rickSuccess : .rickTextSecondary
     }
 }
 
@@ -138,6 +145,7 @@ struct ApprovalCard: View {
             }
             .frame(maxHeight: min(textHeight, reviewCap))
             .scrollBounceBehavior(.basedOnSize)
+            .rickScrollEdges()
             .accessibilityLabel(request.tool == "shell" ? "Exact command: \(request.summary)" : request.summary)
             Text("\(request.summary.split(omittingEmptySubsequences: false, whereSeparator: \.isNewline).count) lines, \(request.summary.count) characters")
                 .font(.rickFootnote).foregroundStyle(Color.rickTextTertiary)
@@ -220,19 +228,6 @@ struct PlanProgress: View {
                 .font(.rickFootnote).foregroundStyle(Color.rickTextSecondary).lineLimit(1)
         }
         .accessibilityElement(children: .combine)
-    }
-}
-
-struct TargetBadge: View {
-    let target: TaskTarget
-
-    var body: some View {
-        let sandbox = target == .sandbox
-        Label(sandbox ? "Sandbox" : "Mac", systemImage: sandbox ? "shippingbox" : "desktopcomputer")
-            .font(.rickFootnote).foregroundStyle(Color.rickTextSecondary).labelStyle(.titleAndIcon)
-            .padding(.horizontal, RickSpacing.xs).padding(.vertical, RickSpacing.hair)
-            .background(Capsule().fill(Color.rickSurfaceHover))
-            .accessibilityLabel(sandbox ? "Runs in a sandbox" : "Runs on this Mac")
     }
 }
 

@@ -144,15 +144,7 @@ struct HomeView: View {
         .defaultScrollAnchor(.bottom, for: .sizeChanges)
         .scrollBounceBehavior(.basedOnSize)
         .scrollIndicators(.automatic)
-        .mask {
-            VStack(spacing: 0) {
-                LinearGradient.rickFade(from: 0.2, to: 1)
-                    .frame(height: RickSize.fadeEdge)
-                Rectangle()
-                LinearGradient.rickFade(from: 1, to: 0.2)
-                    .frame(height: RickSize.fadeEdge)
-            }
-        }
+        .rickScrollEdges()
         .onChange(of: lastUserID, initial: true) { _, _ in
             ui.followLatest()
             reportBodySize()
@@ -235,7 +227,7 @@ struct HomeView: View {
         let background = chat.core.backgroundTasks
         let hasContent = chat.errorText != nil || notice != nil || chat.phase == .responding || !chat.suggester.suggestions.isEmpty || !BackgroundTasksStrip(tasks: background).shown.isEmpty
         VStack(spacing: RickSpacing.sm) {
-            BackgroundTasksStrip(tasks: background, onOpen: { historyUI?.section = .tasks; vm.select(.history) }, onStopAll: { Task { await chat.core.stopEverything?() } })
+            BackgroundTasksStrip(tasks: background, onOpen: { historyUI?.filter = .tasks; vm.select(.chats, landing: .list) }, onStopAll: { Task { await chat.core.stopEverything?() } })
             if let notice {
                 Label(notice, systemImage: "info.circle")
                     .font(.rickFootnote).foregroundStyle(Color.rickTextSecondary)
@@ -842,6 +834,7 @@ private struct ThinkingDisclosure: View {
                     .frame(maxWidth: NotchMetrics.readingWidth, alignment: .leading)
             }
             .defaultScrollAnchor(isStreaming ? .bottom : .top, for: .sizeChanges)
+            .rickScrollEdges()
             .frame(maxHeight: 160)
             .padding(.top, RickSpacing.xxs)
         } label: {

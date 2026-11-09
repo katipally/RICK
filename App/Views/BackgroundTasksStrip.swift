@@ -46,7 +46,7 @@ struct BackgroundTasksStrip: View {
             .accessibilityElement(children: .combine)
             if tasks.dismissed.contains(task.id), task.question != nil { Button("Answer") { tasks.reopen(task.id) }.accessibilityHint("Shows this task's question again") }
             if task.isActive { Button("Stop") { tasks.stop(task.id) }.accessibilityHint("Stops this background task") }
-            Button("Open", action: onOpen).accessibilityHint("Shows this task in Settings")
+            Button("Open", action: onOpen).accessibilityHint("Shows this task in Chats")
         }
         .controlSize(.small)
         .padding(.horizontal, RickSpacing.sm).padding(.vertical, RickSpacing.xs)

@@ -6,28 +6,36 @@ import SwiftUI
 final class NotchViewModel {
     enum State { case closed, open }
     enum Tab: String, CaseIterable, Identifiable {
-        case home, history, timeTravel, settings
+        case chats, routines, timeTravel, settings
         var id: String { rawValue }
+        var index: Int { Self.allCases.firstIndex(of: self) ?? 0 }
         var symbol: String {
-            switch self { case .home: "message"; case .history: "clock.arrow.circlepath"; case .timeTravel: "timeline.selection"; case .settings: "gearshape" }
+            switch self { case .chats: "bubble.left.and.text.bubble.right"; case .routines: "repeat"; case .timeTravel: "timeline.selection"; case .settings: "gearshape" }
         }
         var label: String {
-            switch self { case .home: String(localized: "Chat"); case .history: String(localized: "History"); case .timeTravel: String(localized: "Time Travel"); case .settings: String(localized: "Settings") }
+            switch self { case .chats: String(localized: "Chats"); case .routines: String(localized: "Routines"); case .timeTravel: String(localized: "Time Travel"); case .settings: String(localized: "Settings") }
         }
     }
+    /// The Chats tab shows the current conversation or the list of chats.
+    enum ChatsMode { case live, list }
     private(set) var state: State = .closed
     /// Opened by Rick, not the user, and not touched since. Such a panel never takes the keyboard and collapses after the reply.
     private(set) var isAutoOpened = false
+    /// Opened by the pointer on a closed notch while Rick works or a reply shows in the pill, to read the live chat. It takes no keyboard like an auto-opened one, but closes when the pointer leaves, even mid-run.
+    private(set) var isPeeking = false
     /// Closed by a send, not by the user's choice for the run.
     private(set) var closedBySend = false
     /// After a send closes the notch under the pointer, hover cannot reopen it until the pointer has left it once.
     private(set) var hoverSuppressed = false
-    var selectedTab = Tab.home
-    /// A task a notification asked to see; the History tab takes it and clears it.
+    var selectedTab = Tab.chats
+    /// The last change of tab moved to a later one, which the content swap slides toward.
+    private(set) var tabForward = true
+    private(set) var chatsMode = ChatsMode.live
+    /// A task a notification asked to see; the Chats tab takes it and clears it.
     var taskFocus: String?
-    /// Something outside the panel, such as a Spotlight result, asked to see the Memory list; the panel shows it and clears this.
+    /// Something outside the panel, such as a brief, asked to see the Memory list; the panel shows it and clears this.
     var memoryRequested = false
-    /// Something outside the panel, such as a reminder's notification, asked to see Reminders; the History tab shows them and clears this.
+    /// Something outside the panel, such as a reminder's notification, asked to see Reminders; the Routines tab shows them and clears this.
     var remindersRequested = false
     /// A frame a `rick://frame` link asked to see in Time Travel; the panel shows it and clears this.
     var frameRequested: Int64?
@@ -44,7 +52,7 @@ final class NotchViewModel {
     var homeBodyHeight: CGFloat?
     /// Widest line of the current exchange, unwrapped and capped at the reading width. Nil until measured.
     var homeBodyWidth: CGFloat?
-    /// Height added to Home while the user browses earlier messages; zero when following the latest.
+    /// Height added to the live chat while the user browses earlier messages; zero when following the latest.
     private(set) var homeHistoryExtra: CGFloat = 0
     var onStateChange: (() -> Void)?
     let attachCard = AttachCard()
@@ -89,15 +97,19 @@ final class NotchViewModel {
         guard extra != homeHistoryExtra else { return }
         animateResting { homeHistoryExtra = extra }
     }
-    func openContentSize(for tab: Tab) -> CGSize {
+    /// The Chats tab's top bar and the gap under it, which the live chat's height adds to what its transcript wants.
+    static var chatsBarReserve: CGFloat { RickSize.iconAction + RickSpacing.sm }
+    /// `chats` overrides the Chats tab's current mode, for a closed notch whose drop is sized from the live chat.
+    func openContentSize(for tab: Tab, chats: ChatsMode? = nil) -> CGSize {
         let w = screenFrame.width, h = screenFrame.height
         switch tab {
-        case .home:
-            let height = HomePanelHeight.fit(content: (homeBodyHeight ?? 190) + homeHistoryExtra + closedNotchSize.height + 24,
+        case .chats where (chats ?? chatsMode) == .live:
+            let height = HomePanelHeight.fit(content: (homeBodyHeight ?? 190) + homeHistoryExtra + Self.chatsBarReserve + closedNotchSize.height + 24,
                                              floor: closedNotchSize.height + 2 * NotchMetrics.cornerOpen.bottom, maximum: homeMaxHeight)
             let width = clamp((homeBodyWidth ?? 0) + 2 * NotchMetrics.bodyInset, Self.homeMinWidth, homeMaxWidth)
             return CGSize(width: width, height: height)
-        case .history: return CGSize(width: clamp(w * 0.4, 540, 680), height: clamp(h * 0.34, 240, 400))
+        case .chats: return CGSize(width: clamp(w * 0.4, 540, 680), height: min(clamp(h * 0.42, 300, 480), homeMaxHeight))
+        case .routines: return CGSize(width: clamp(w * 0.4, 560, 700), height: clamp(h * 0.48, 380, 560))
         case .timeTravel: return CGSize(width: clamp(w * 0.42, 600, 760), height: clamp(h * 0.5, 380, 580))
         case .settings: return CGSize(width: clamp(w * 0.4, 560, 700), height: clamp(h * 0.48, 380, 560))
         }
@@ -121,14 +133,16 @@ final class NotchViewModel {
         // Keep the original fixed animation canvas in normal mode. Resize the
         // native panel only for the external-display fullscreen handle, and only once its shape has settled.
         if state == .closed && isCompactResting && !isTransitioning { return restingSize }
-        let size = Tab.allCases.reduce(CGSize(width: homeMaxWidth, height: homeMaxHeight)) { result, tab in
-            let next = openContentSize(for: tab)
-            return CGSize(width: max(result.width, next.width), height: max(result.height, next.height))
+        var sizes = Tab.allCases.map { openContentSize(for: $0) }
+        sizes.append(openContentSize(for: .chats, chats: chatsMode == .live ? ChatsMode.list : ChatsMode.live))
+        let size = sizes.reduce(CGSize(width: homeMaxWidth, height: homeMaxHeight)) { result, next in
+            CGSize(width: max(result.width, next.width), height: max(result.height, next.height))
         }
         let height = size.height + NotchMetrics.trayGap + trayHeight + NotchMetrics.shadowPadding
         // The attach sheet hangs from the [+] button's top into the space below the tray, so the canvas grows by its reach, though never past the display's visible bottom.
         let reach = NotchMetrics.attachSheetMaxHeight - NotchMetrics.composerButton
-        return CGSize(width: size.width + NotchMetrics.shadowPadding * 2,
+        // An even width keeps the window's origin on a whole point, which AppKit rounds, so the panel stays centered on the camera.
+        return CGSize(width: (size.width / 2).rounded(.up) * 2 + NotchMetrics.shadowPadding * 2,
                       height: max(height, min(height + reach, screenFrame.maxY - visibleFrame.minY)))
     }
     /// What the canvas leaves for the sheet, for a composer `composerWidth` wide whose top edge is `composerTop` below the window's top.
@@ -170,12 +184,12 @@ final class NotchViewModel {
     /// Grows the window now and shrinks it only after the shape settles, so the compact panel never clips its own
     /// animation. Any later open, close or compact change bumps `transition`, which voids this completion.
     /// SwiftUI calls the completion outside Swift concurrency, so it is `@Sendable` and hops instead of asserting main-actor isolation on entry.
-    private func animateResting(_ change: () -> Void) {
+    private func animateResting(using animation: Animation = RickMotion.panel, _ change: () -> Void) {
         transition += 1
         let current = transition
         isTransitioning = true
         positionWindow()
-        withAnimation(RickMotion.panel, completionCriteria: .logicallyComplete, change) { @Sendable [weak self] in
+        withAnimation(animation, completionCriteria: .logicallyComplete, change) { @Sendable [weak self] in
             Task { @MainActor [weak self] in
                 guard let self, transition == current else { return }
                 isTransitioning = false
@@ -190,46 +204,52 @@ final class NotchViewModel {
         guard height != homeBodyHeight || width != homeBodyWidth else { return }
         withAnimation(RickMotion.panel) { homeBodyHeight = height; homeBodyWidth = width }
     }
-    func select(_ tab: Tab) {
+    /// Chats lands on `landing`: the conversation for anything that asks to see it, the list for the person coming back to the tab. Leaving Chats leaves the list for the way back.
+    func select(_ tab: Tab, landing: ChatsMode = .live) {
+        if tab == .chats { chatsMode = landing } else if selectedTab == .chats { chatsMode = .list }
         guard selectedTab != tab else { return }
+        tabForward = tab.index > selectedTab.index
         selectedTab = tab
     }
-    /// Opens on Home unless a request names a tab. The tab is set while the panel is closed, so it never shows as a switch.
-    func open(on tab: Tab? = nil, automatic: Bool = false) {
+    /// Opens on the live chat unless a request names a tab. The tab is set while the panel is closed, so it never shows as a switch.
+    func open(on tab: Tab? = nil, automatic: Bool = false, landing: ChatsMode = .live, peek: Bool = false) {
         cancelHoverTasks()
         hoverSuppressed = false
         guard state != .open else {
-            if let tab { select(tab) }
+            if let tab { select(tab, landing: landing) }
             if !automatic, isAutoOpened { engage(); onStateChange?() }
             return
         }
-        selectedTab = tab ?? .home
-        isAutoOpened = automatic
+        selectedTab = tab ?? .chats
+        chatsMode = landing
+        isAutoOpened = automatic || peek
+        isPeeking = peek
         // Expand a compact native window before animating any SwiftUI geometry.
         // Open and close share the same completion tracking, including reversals.
         animateResting { state = .open }
         openedAt = .now; onStateChange?()
     }
-    func engage() { isAutoOpened = false }
+    func engage() { (isAutoOpened, isPeeking) = (false, false) }
     func close(forSend: Bool = false) {
         cancelHoverTasks()
         guard state != .closed else { return }
-        isAutoOpened = false
+        (isAutoOpened, isPeeking) = (false, false)
         closedBySend = forSend
         hoverSuppressed = forSend
         attachCard.close()
-        animateResting { state = .closed }
+        animateResting(using: RickMotion.animation(.dismiss, reduceMotion: false)) { state = .closed }
         openedAt = nil
         onStateChange?()
     }
     var canAutoClose: Bool { state == .open && !attachCard.isPicking && Date.now.timeIntervalSince(openedAt ?? .now) > 0.6 }
-    func hoverEntered(delay: TimeInterval = 0.28, isStillHovering: @escaping @MainActor () -> Bool) {
+    /// `peek` says, when the delay is over, whether the open is a peek at a busy notch; see `isPeeking`.
+    func hoverEntered(delay: TimeInterval = 0.28, peek: @escaping @MainActor () -> Bool = { false }, isStillHovering: @escaping @MainActor () -> Bool) {
         guard state == .closed, !hoverSuppressed, isStillHovering() else { return }
         hoverTask?.cancel()
         hoverTask = Task { [weak self] in
             try? await Task.sleep(for: .seconds(delay))
             guard !Task.isCancelled, let self, state == .closed, isStillHovering() else { return }
-            open()
+            open(peek: peek())
         }
     }
     func hoverExited(pointer: CGPoint = NSEvent.mouseLocation) {
