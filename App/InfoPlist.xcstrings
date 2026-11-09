@@ -38,6 +38,7 @@
     },
     "NSAudioCaptureUsageDescription" : {
       "comment" : "Privacy - Audio Capture Usage Description",
+      "extractionState" : "stale",
       "localizations" : {
         "en" : {
           "stringUnit" : {
@@ -65,6 +66,18 @@
           "stringUnit" : {
             "state" : "translated",
             "value" : "Rick looks up people in your contacts when you ask it to."
+          }
+        }
+      }
+    },
+    "NSFocusStatusUsageDescription" : {
+      "comment" : "Privacy - Focus Status Usage Description",
+      "extractionState" : "extracted_with_value",
+      "localizations" : {
+        "en" : {
+          "stringUnit" : {
+            "state" : "new",
+            "value" : "Rick checks whether a Focus is on so it can stay quiet and not interrupt you while it is."
           }
         }
       }
@@ -104,6 +117,7 @@
     },
     "NSScreenCaptureUsageDescription" : {
       "comment" : "Privacy - Screen Capture Usage Description",
+      "extractionState" : "stale",
       "localizations" : {
         "en" : {
           "stringUnit" : {
