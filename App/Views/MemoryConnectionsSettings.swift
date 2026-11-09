@@ -102,7 +102,7 @@ struct MemorySettingsView: View {
                 Text("Showing the newest 300. Older memories stay in the folder.").font(.rickFootnote).foregroundStyle(Color.rickTextTertiary)
             }
         }
-        .task { await model.load() }
+        .task(id: core.screenMemory.saves) { await model.load() }
         .onChange(of: model.error) { if let message = model.error { report.fail(message) } }
     }
 

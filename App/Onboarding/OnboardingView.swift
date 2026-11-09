@@ -1,15 +1,17 @@
 import AppKit
+import RHome
 import RModels
 import SwiftUI
 
 enum OnboardingStep: Int, CaseIterable {
-    case welcome, brain, access, tryIt
+    case welcome, brain, access, remember, tryIt
 
     var title: String {
         switch self {
         case .welcome: String(localized: "Meet Rick")
         case .brain: String(localized: "Choose where Rick thinks")
         case .access: String(localized: "Allow what you want")
+        case .remember: String(localized: "Let Rick remember your screen?")
         case .tryIt: String(localized: "Try it")
         }
     }
@@ -17,11 +19,15 @@ enum OnboardingStep: Int, CaseIterable {
     var summary: String {
         switch self {
         case .welcome: String(localized: "Rick is an assistant that lives at the top of your screen and does things on your Mac when you ask.")
-        case .brain: String(localized: "Rick can answer on this Mac, or use a cloud provider with your own key. You can change this any time in Settings.")
+        case .brain: String(localized: "Rick works best with a cloud model you choose. Add a provider and key, or stay on this Mac. You can change this any time in Settings.")
         case .access: String(localized: "Rick works without these. Each one unlocks something, and you can change them later in Settings.")
+        case .remember: String(localized: "Rick keeps screenshots and the text on them for \(RickSettings().timelineRetentionDays) days, only on this Mac, so you can scroll back and search.")
         case .tryIt: String(localized: "Send one message to see Rick work.")
         }
     }
+
+    /// The steps that change nothing unless the person acts, so setup can move past them.
+    var isOptional: Bool { self == .brain || self == .access || self == .remember }
 }
 
 /// First-run setup: what Rick is, where it thinks, what it may use, and one real message.
@@ -78,6 +84,7 @@ struct OnboardingView: View {
             case .welcome: WelcomeStep(core: core)
             case .brain: BrainStep(core: core)
             case .access: SystemAccessSection()
+            case .remember: RememberStep(core: core, next: { move(by: 1) })
             case .tryIt: TryStep(core: core, chat: chat, openRick: openRick)
             }
         }
@@ -89,7 +96,7 @@ struct OnboardingView: View {
         HStack(spacing: RickSpacing.sm) {
             if step != .welcome { Button("Back") { move(by: -1) } }
             Spacer(minLength: 0)
-            if step == .brain || step == .access {
+            if step.isOptional {
                 Button("Skip for now") { move(by: 1) }.buttonStyle(.rick(.ghost)).foregroundStyle(Color.rickLink)
             }
             Button(step == .tryIt ? "Done" : "Continue") { step == .tryIt ? close() : move(by: 1) }
@@ -133,6 +140,31 @@ private struct WelcomeStep: View {
     }
 }
 
+private struct RememberStep: View {
+    let core: RickCore
+    let next: () -> Void
+    @Environment(\.settingsReport) private var report
+
+    var body: some View {
+        SettingsSection("What to expect") {
+            OnboardingFact(symbol: "eye", title: "Skips what is private", detail: "Password managers, banks and private browser windows are never captured.")
+            OnboardingFact(symbol: "lock", title: "Stays on this Mac", detail: "Rick never sends it to a cloud model unless you allow that in Settings.")
+            OnboardingFact(symbol: "mic", title: "Meetings are separate", detail: "Rick asks before it records a meeting, every time.")
+        }
+        HStack(spacing: RickSpacing.sm) {
+            Spacer(minLength: 0)
+            Button("Later", action: next)
+            Button("Turn on") {
+                report.attempt { try core.setTimelineEnabled(true) }
+                guard report.message == nil else { return }
+                Task { await SystemAccess.screenRecording.request() }
+                next()
+            }
+            .buttonStyle(.rick(.primary))
+        }
+    }
+}
+
 private struct BrainStep: View {
     let core: RickCore
     @Environment(\.settingsReport) private var report
@@ -141,24 +173,27 @@ private struct BrainStep: View {
 
     init(core: RickCore) {
         self.core = core
-        _source = State(initialValue: ModelsPane.Source(core.routePreference) == .yourKey ? .yourKey : .thisMac)
+        _source = State(initialValue: .yourKey)
         _provider = State(initialValue: ModelsPane.keyProvider(route: core.routePreference, remembered: nil, connected: CloudProvider.allCases.filter { core.isConnected($0) }))
     }
 
     var body: some View {
         SettingsSection("Where Rick thinks") {
-            RickSegmented(label: "Model source", options: [ModelsPane.Source.thisMac, .yourKey], selection: Binding(get: { source }, set: choose),
-                          title: { $0 == .thisMac ? String(localized: "On this Mac") : String(localized: "Cloud provider") })
+            RickSegmented(label: "Model source", options: [ModelsPane.Source.yourKey, .thisMac], selection: Binding(get: { source }, set: choose),
+                          title: { $0 == .yourKey ? String(localized: "Cloud model (recommended)") : String(localized: "This Mac only") })
             if source == .thisMac {
+                StatusLabel(text: "Limited", tone: .warning)
                 OnDeviceModelStatus(core: core)
-                Text("Private, and it works offline. Nothing leaves this Mac.").settingsFootnote()
+                Text("A smaller model that is less capable on hard tasks. Private, and it works offline. Nothing leaves this Mac.").settingsFootnote()
             } else {
                 SettingsRow("Provider") {
                     SettingsMenu(selection: Binding(get: { provider }, set: { provider = $0; choose(.yourKey) }), options: CloudProvider.allCases, title: { ModelsPane.title($0) })
                 }
                 KeySetupView(core: core, provider: provider).id(provider)
             }
+            Text("This Mac still handles private side jobs, like Time Travel summaries and memory suggestions. If you skip, Rick answers on this Mac until you add a provider.").settingsFootnote()
         }
+        if source == .yourKey, core.isConnected(provider) { ModelChoiceView(core: core, provider: provider).id(provider) }
     }
 
     private func choose(_ next: ModelsPane.Source) {
@@ -234,13 +269,14 @@ private extension SystemAccess.Status {
         case .notAsked: String(localized: "Not allowed yet")
         case .denied: String(localized: "Not allowed")
         case .restricted: String(localized: "Blocked by a policy on this Mac")
+        case .unchecked: String(localized: "Checked when a meeting records")
         }
     }
 
     var tone: SettingsTone {
         switch self {
         case .allowed: .success
-        case .notAsked: .neutral
+        case .notAsked, .unchecked: .neutral
         case .denied, .restricted: .warning
         }
     }

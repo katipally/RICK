@@ -12,7 +12,7 @@ extension AttachmentStore {
     var cardAttachments: CardAttachments { CardAttachments(id: directory.path) { file in data(for: ImageSource(mediaType: "", file: file)) } }
 }
 
-/// A card the model drew with `render_ui`, from a closed set of native parts. Every size follows the width it is given, text wraps, and a long list scrolls with the chat.
+/// A card the model drew with `card`, from a closed set of native parts. Every size follows the width it is given, text wraps, and a long list scrolls with the chat.
 /// A press does not run anything: it hands the message to `send`, and Rick answers it like anything the user typed.
 struct WidgetView: View {
     let card: WidgetCard

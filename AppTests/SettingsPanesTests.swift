@@ -278,6 +278,38 @@ final class SettingsPanesTests: XCTestCase {
         XCTAssertEqual(ModelsPane.imageModelChoices(["a"], current: "gone"), ["gone", "a"])
         XCTAssertEqual(ModelsPane.imageModelChoices([], current: ""), [])
     }
+
+    func testHelpersOfferSameThisMacAppleCloudWhenAllowedAndConnectedProvidersAndKeepAStoredChoice() {
+        XCTAssertEqual(ModelsPane.helperTargets(connected: [], privateCloud: false, current: "same"), ["same", "local"])
+        XCTAssertEqual(ModelsPane.helperTargets(connected: [.openai, .google], privateCloud: true, current: "google"), ["same", "local", "pcc", "openai", "google"])
+        XCTAssertEqual(ModelsPane.helperTargets(connected: [], privateCloud: false, current: "anthropic"), ["same", "local", "anthropic"])
+        XCTAssertEqual(["same", "local", "pcc", "anthropic"].map { ModelsPane.title(helper: $0) }, ["Same as chat", "This Mac", "Apple Cloud", "Anthropic"])
+        XCTAssertEqual(ModelsPane.helperTarget(.cloud(.openai, model: "gpt-5.6-terra")), "openai")
+        XCTAssertEqual(ModelsPane.helperChoice(target: "openai", model: "gpt-5.6-terra"), .cloud(.openai, model: "gpt-5.6-terra"))
+        XCTAssertEqual(ModelsPane.helperChoice(target: "local", model: ""), .local)
+    }
+
+    func testHelperNotesSayWhenAJobFollowsTheChat() {
+        XCTAssertTrue(ModelsPane.helperNotes(.same, usable: false, readsImages: false).isEmpty)
+        XCTAssertEqual(ModelsPane.helperNotes(.local, usable: true, readsImages: false), ["Screen reading, desktop tasks and their checks need a model that reads images, so they follow the chat."])
+        XCTAssertTrue(ModelsPane.helperNotes(.cloud(.openai, model: "gpt-5.6-terra"), usable: true, readsImages: true).isEmpty)
+        XCTAssertEqual(ModelsPane.helperNotes(.cloud(.openai, model: "gpt-5.6-terra"), usable: false, readsImages: true), ["OpenAI is not available, so helpers follow the chat."])
+    }
+
+    func testTheHelperChoiceIsStoredAndStartsAsSameAsChat() throws {
+        let root = folder()
+        let home = RickHome(root: root)
+        try home.prepare()
+        defer { try? FileManager.default.removeItem(at: root) }
+        let core = RickCore(database: try RickDatabase.inMemory(), home: home)
+        XCTAssertEqual(core.helperChoice, .same)
+        try core.setHelperChoice(.cloud(.anthropic, model: "claude-haiku-5-5"))
+        XCTAssertEqual(core.helperChoice, .cloud(.anthropic, model: "claude-haiku-5-5"))
+        XCTAssertEqual(core.settingsFile.value.helperModel, "anthropic:claude-haiku-5-5")
+        XCTAssertTrue(core.helperReadsImages())
+        try core.setHelperChoice(.local)
+        XCTAssertFalse(core.helperReadsImages())
+    }
 }
 
 /// XCTest hosts the real app, so its launch must start nothing that reads the person's Keychain, files, socket, network or permissions.

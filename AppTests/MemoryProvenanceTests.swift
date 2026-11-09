@@ -17,7 +17,7 @@ final class MemoryProvenanceTests: XCTestCase {
         defer { try? FileManager.default.removeItem(at: directory) }
         let cat = try await memory.remember("The user's cat is named Pixel.", source: "remember my cat is Pixel")
         let tea = try await memory.remember("The user drinks green tea.", source: "remember I drink green tea")
-        let block = await memory.snapshot(matching: "cat", characters: 4_000)
+        let block = await memory.snapshot(matching: "user cat", characters: 4_000)
         let facts = await memory.facts()
         let ids = MemoryProvenance.ids(in: "\n" + block, facts: facts)
         XCTAssertEqual(Set(ids), [cat.id, tea.id])

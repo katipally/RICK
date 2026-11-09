@@ -16,8 +16,25 @@
 	<string>APPL</string>
 	<key>CFBundleShortVersionString</key>
 	<string>1.0</string>
+	<key>CFBundleURLTypes</key>
+	<array>
+		<dict>
+			<key>CFBundleURLName</key>
+			<string>com.rick.app</string>
+			<key>CFBundleURLSchemes</key>
+			<array>
+				<string>rick</string>
+			</array>
+		</dict>
+	</array>
 	<key>CFBundleVersion</key>
 	<string>1</string>
+	<key>NSAudioCaptureUsageDescription</key>
+	<string>When you say yes to recording a meeting, Rick records the sound your Mac plays from the call app, so it can transcribe what the other people said. The audio stays on this Mac.</string>
+	<key>NSFocusStatusUsageDescription</key>
+	<string>Rick checks whether a Focus is on so it can stay quiet and not interrupt you while it is.</string>
+	<key>NSScreenCaptureUsageDescription</key>
+	<string>Rick looks at an app's window when you ask it to, and when Time Travel is on, keeps screenshots and their text on this Mac so you can scroll back and search.</string>
 	<key>SUFeedURL</key>
 	<string>$(RICK_APPCAST_URL)</string>
 	<key>SUPublicEDKey</key>

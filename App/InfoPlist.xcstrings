@@ -36,6 +36,17 @@
         }
       }
     },
+    "NSAudioCaptureUsageDescription" : {
+      "comment" : "Privacy - Audio Capture Usage Description",
+      "localizations" : {
+        "en" : {
+          "stringUnit" : {
+            "state" : "translated",
+            "value" : "When you say yes to recording a meeting, Rick records the sound your Mac plays from the call app, so it can transcribe what the other people said. The audio stays on this Mac."
+          }
+        }
+      }
+    },
     "NSCalendarsFullAccessUsageDescription" : {
       "comment" : "Privacy - Calendars Full Access Usage Description",
       "localizations" : {
@@ -87,6 +98,17 @@
           "stringUnit" : {
             "state" : "translated",
             "value" : "Rick reads and edits your reminders when you ask it to."
+          }
+        }
+      }
+    },
+    "NSScreenCaptureUsageDescription" : {
+      "comment" : "Privacy - Screen Capture Usage Description",
+      "localizations" : {
+        "en" : {
+          "stringUnit" : {
+            "state" : "translated",
+            "value" : "Rick looks at an app's window when you ask it to, and when Time Travel is on, keeps screenshots and their text on this Mac so you can scroll back and search."
           }
         }
       }

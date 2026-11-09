@@ -27,7 +27,12 @@ extension RickCore {
         if !readOnly, let skill, !skill.mcp.isEmpty { plan = await mcp.prepare(skill.mcp) }
         let context = [RickTools.nowLine(now: .now, calendar: toolSystem.calendar), job.source == .task ? Self.backgroundNote : "", job.report ?? ""].filter { !$0.isEmpty }.joined(separator: "\n")
         let kit = await turnKit(source: job.source, local: local.backend, localSeesImages: local.seesImages, model: job.model, messages: job.history + [NeutralMessage(role: .user, content: job.content)], turnContext: context,
-                                userWords: job.userWords, intentWords: job.intentWords, taskID: job.taskID, readOnly: readOnly, waits: waitStore, skill: skill, plan: plan, memory: job.memory, stop: job.stop)
+                                userWords: job.userWords, intentWords: job.intentWords, taskID: job.taskID, conversation: job.conversation, readOnly: readOnly, waits: waitStore, skill: skill, plan: plan, memory: job.memory, sandbox: job.sandbox, stop: job.stop)
+        if let question = kit.frameQuestion {
+            // Nothing has left this Mac yet, so a refusal ends the turn before any model is asked.
+            do { try await approver.authorize(ApprovalRequest(tool: "timeline", action: "attach", summary: question, risk: .read, askEveryTime: true, taskID: job.taskID, caller: job.source.caller)) }
+            catch { await kit.computer.finish(); throw error }
+        }
         turnMemory.note(kit.memory, for: job.taskID)
         var request = kit.request
         request.budget = job.budget ?? request.budget
@@ -41,8 +46,10 @@ extension RickCore {
             return PreparedTurn(model: kit.computer.modelForResumingTask(id), request: request, context: kit.context, memory: kit.memory, cleanup: cleanup, reviewed: review, question: kit.question)
         }
         let fits = kit.fits, steer = job.steer, trace = kit.trace
+        let helped = helpers(local: local.backend, localSeesImages: local.seesImages, choice: job.model)
+        let withheld = summaryWithheld(request, local: local.backend, localSeesImages: local.seesImages, choice: job.model)
         let route = await routed(request, local: local.backend, localSeesImages: local.seesImages, choice: job.model, adapt: fits.adapt) {
-            FoundationChatModel(backend: $0, tools: RecoveringTools.wrap(fits.fit(window: $0.contextSize).tools), trace: trace, steer: steer)
+            FoundationChatModel(backend: $0, tools: RecoveringTools.wrap(fits.fit(window: $0.contextSize).tools), trace: trace, steer: steer, summarizer: { await helped(false) }, summaryWithholds: withheld)
         }
         let model = AnswerNoted(base: route.model) { [self, routed = route.model] in await answer(of: routed, local: local.backend) }
         return PreparedTurn(model: model, request: route.request, context: kit.context, memory: kit.memory, cleanup: cleanup, reviewed: review, question: kit.question)

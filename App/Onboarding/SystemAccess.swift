@@ -8,10 +8,11 @@ import RTools
 
 /// The system permissions Rick can use, all optional. Status comes from the probes the rest of the app reads, and asking reuses `ComputerPermissions` and `LiveContacts`.
 enum SystemAccess: CaseIterable, Identifiable {
-    case microphone, accessibility, screenRecording, automation, calendar, reminders, contacts
+    case microphone, accessibility, screenRecording, systemAudio, inputMonitoring, automation, calendar, reminders, contacts
 
-    /// `notAsked` for Accessibility and Screen Recording means not allowed: macOS does not say whether Rick asked.
-    enum Status: Sendable { case allowed, notAsked, denied, restricted }
+    /// `notAsked` for Accessibility, Screen Recording and Input Monitoring means not allowed: macOS does not say whether Rick asked.
+    /// `unchecked` is for a grant macOS gives no way to read, such as System Audio Recording.
+    enum Status: Sendable { case allowed, notAsked, denied, restricted, unchecked }
 
     var id: Self { self }
 
@@ -20,6 +21,8 @@ enum SystemAccess: CaseIterable, Identifiable {
         case .microphone: String(localized: "Microphone")
         case .accessibility: String(localized: "Accessibility")
         case .screenRecording: String(localized: "Screen Recording")
+        case .systemAudio: String(localized: "System Audio Recording")
+        case .inputMonitoring: String(localized: "Input Monitoring")
         case .automation: String(localized: "Automation")
         case .calendar: String(localized: "Calendar")
         case .reminders: String(localized: "Reminders")
@@ -31,7 +34,9 @@ enum SystemAccess: CaseIterable, Identifiable {
         switch self {
         case .microphone: String(localized: "So you can talk to Rick. Dictation runs on this Mac.")
         case .accessibility: String(localized: "So Rick can read and operate other apps for you.")
-        case .screenRecording: String(localized: "So Rick can look at an app's window when it needs to. macOS may ask you to restart Rick.")
+        case .screenRecording: String(localized: "So Rick can look at an app's window when it needs to, and remember your screen if you turn on Time Travel. macOS may ask you to restart Rick.")
+        case .systemAudio: String(localized: "Optional. So Rick can hear the other people on a call you say yes to recording. macOS has no way to check this, so Rick finds out when a meeting records. If a meeting records only your side, allow Rick in System Settings under Privacy & Security > Screen & System Audio Recording.")
+        case .inputMonitoring: String(localized: "Optional. So Rick can tell when you press a key while it uses your keyboard, and stop. Moving the mouse stops it without this.")
         case .automation: String(localized: "So Rick can send mail and messages for you. macOS asks the first time Rick sends one.")
         case .calendar: String(localized: "So Rick can read and add your events.")
         case .reminders: String(localized: "So Rick can read and add your reminders.")
@@ -44,6 +49,8 @@ enum SystemAccess: CaseIterable, Identifiable {
         case .microphone: "mic"
         case .accessibility: "accessibility"
         case .screenRecording: "record.circle"
+        case .systemAudio: "speaker.wave.2"
+        case .inputMonitoring: "keyboard"
         case .automation: "gearshape.2"
         case .calendar: "calendar"
         case .reminders: "checklist"
@@ -52,15 +59,17 @@ enum SystemAccess: CaseIterable, Identifiable {
     }
 
     /// Whether Rick can raise the system's own prompt. Automation is asked only when Rick first sends something.
-    var canPrompt: Bool { self != .automation }
+    var canPrompt: Bool { self != .automation && self != .systemAudio }
 
     /// Their prompt shows once and their status cannot tell a dismissed prompt from a refusal, so the pane stays on offer beside it.
-    var promptShowsOnce: Bool { self == .accessibility || self == .screenRecording }
+    var promptShowsOnce: Bool { self == .accessibility || self == .screenRecording || self == .inputMonitoring }
 
     var settings: URL {
         switch self {
         case .accessibility: ComputerPermissions.accessibilitySettings
         case .screenRecording: ComputerPermissions.screenRecordingSettings
+        case .systemAudio: Self.pane("Privacy_AudioCapture")
+        case .inputMonitoring: ComputerPermissions.inputMonitoringSettings
         case .microphone: Self.pane("Privacy_Microphone")
         case .automation: Self.pane("Privacy_Automation")
         case .calendar: Self.pane("Privacy_Calendars")
@@ -83,6 +92,8 @@ enum SystemAccess: CaseIterable, Identifiable {
             }
         case .accessibility: SystemFacts.live.grant(.accessibility) == .granted ? .allowed : .notAsked
         case .screenRecording: SystemFacts.live.grant(.screenRecording) == .granted ? .allowed : .notAsked
+        case .systemAudio: .unchecked
+        case .inputMonitoring: ComputerPermissions.inputMonitoring ? .allowed : .notAsked
         case .automation: Self.automationStatus()
         case .calendar: Status(SystemFacts.live.grant(.calendar))
         case .reminders: Status(SystemFacts.live.grant(.reminders))
@@ -101,6 +112,7 @@ enum SystemAccess: CaseIterable, Identifiable {
         case .microphone: _ = await AVCaptureDevice.requestAccess(for: .audio)
         case .accessibility: ComputerPermissions.requestAccessibility()
         case .screenRecording: ComputerPermissions.requestScreenRecording()
+        case .inputMonitoring: ComputerPermissions.requestInputMonitoring()
         case .calendar:
             let store = EKEventStore()
             _ = try? await store.requestFullAccessToEvents()
@@ -108,7 +120,7 @@ enum SystemAccess: CaseIterable, Identifiable {
             let store = EKEventStore()
             _ = try? await store.requestFullAccessToReminders()
         case .contacts: await LiveContacts.shared.requestAccess()
-        case .automation: break
+        case .automation, .systemAudio: break
         }
     }
 

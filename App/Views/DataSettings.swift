@@ -25,6 +25,14 @@ struct DataSettingsView: View {
                 SettingsMenu(selection: Binding(get: { core.settingsFile.value.undoRetentionDays }, set: { value in report.perform { try await core.setUndoRetentionDays(value) } }),
                              options: [7, 30, 90, 365], title: Self.days)
             }
+            SettingsRow("Keep Time Travel screens for", footnote: "Older screenshots and the text read from them are deleted.") {
+                SettingsMenu(selection: Binding(get: { core.settingsFile.value.timelineRetentionDays }, set: { value in report.attempt { try core.setTimelineRetentionDays(value) } }),
+                             options: [3, 7, 14, 30, 60], title: Self.days)
+            }
+            SettingsRow("Keep meetings for", footnote: "Older recordings, transcripts, summaries and action items are deleted.") {
+                SettingsMenu(selection: Binding(get: { core.settingsFile.value.meetingsRetentionDays }, set: { value in report.attempt { try core.setMeetingsRetentionDays(value) } }),
+                             options: [3, 7, 14, 30, 60], title: Self.days)
+            }
             SettingsRow("Delete all data", footnote: "Erases your chats, memory, tasks, logs, attachments, browser copies, undo copies and settings, then restarts Rick.") {
                 Button("Delete…", role: .destructive) { confirming = true }
                     .buttonStyle(.rick(.destructive, size: .compact))
@@ -73,6 +81,8 @@ struct DataSettingsView: View {
         case .logs: String(localized: "Logs")
         case .browser: String(localized: "Browser copies")
         case .undo: String(localized: "Undo copies")
+        case .timeline: String(localized: "Time Travel screens")
+        case .meetings: String(localized: "Meetings")
         case .other: String(localized: "Memory, skills, models and settings")
         }
     }

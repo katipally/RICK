@@ -12,7 +12,7 @@ import RTools
 @MainActor
 final class AppEngine {
     static let clientIdentifiers = ["com.rick.app", "com.rick.cli", "rick"]
-    private let engine: Engine
+    let engine: Engine
     private let core: RickCore
     private let server: EngineServer
     private let awake = StayAwake()
@@ -29,8 +29,13 @@ final class AppEngine {
         }
         var host = EngineHost(store: core.taskStore, approver: core.approver, audit: core.audit, skills: core.skillLibrary) { try await core.prepareTurn($0) }
         host.runner = core.runner
-        host.routines = RoutineStore(database: core.database)
+        host.skillEnabled = { name in await MainActor.run { core.enabledSkills.contains { $0.name == name } } }
+        host.routines = core.routineStore
         host.waits = core.waitStore
+        host.reminders = core.reminderStore
+        host.fireReminders = { due, now in await core.fireReminders(due, now) }
+        host.followUpResumed = { id, note in await core.followUpResumed(id, note) }
+        host.sandbox = core.sandbox
         host.waitProbe = WaitProbe(fetcher: core.toolSystem.fetcher)
         host.tools = tools
         host.agents = AgentCatalog.live(home: core.home, rick: CommandLineTool.helper)
@@ -61,6 +66,7 @@ final class AppEngine {
         host.login = { await LoginItem.perform($0) }
         host.scriptsMayAnswer = { await MainActor.run { core.settingsFile.value.scriptsMayAnswerApprovals } }
         host.quit = { Task { @MainActor in NSApp.terminate(nil) } }
+        host.stopEverything = { await core.stopEverything?() }
         host.version = Bundle.main.object(forInfoDictionaryKey: "CFBundleShortVersionString") as? String ?? "dev"
         let policy = PeerPolicy.sameTeam(identifiers: Self.clientIdentifiers)
         host.peers = policy.description
@@ -90,6 +96,12 @@ final class AppEngine {
         awake.off()
         server.stop()
         await engine.shutdown()
+    }
+
+    /// Ends every task for good and lets the Mac sleep again. The engine's own stop; the app adds the rest in `core.stopEverything`.
+    func stopAll() async {
+        awake.off()
+        await engine.stopAll()
     }
 
     private static func checks(_ core: RickCore) async -> [DoctorCheck] {

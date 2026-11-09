@@ -2,7 +2,7 @@ import RHome
 import RCore
 import RStore
 
-/// The saved facts that shaped one reply: those in the memory block the conversation read when it began, and those `recall` returned during the turn.
+/// The saved facts that shaped one reply: those in the memory block the conversation read when it began, and those `memory search` returned during the turn.
 struct MemoryUse: Equatable {
     let snapshot: [String]
     let recalled: [String]

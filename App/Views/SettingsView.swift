@@ -7,6 +7,7 @@ import RMCP
 import RModels
 import RTools
 import SwiftUI
+import UniformTypeIdentifiers
 
 /// Unsaved edits and the open subtab, held by whoever shows Settings so a tab switch does not discard them.
 @MainActor @Observable
@@ -82,11 +83,17 @@ private struct GeneralSettingsView: View {
         VStack(alignment: .leading, spacing: RickSpacing.lg) {
             SettingsSection {
                 SettingsToggle("Open the notch when Rick answers",
-                               footnote: "A closed notch opens by itself, without taking the keyboard, when an answer starts, a reply fails or an approval needs you. It closes again after the reply if you leave it alone.",
+                               footnote: "A closed notch opens by itself, without taking the keyboard, once Rick has finished an answer. While Rick works, only the pill under the notch shows it. It closes again if you leave it alone.",
                                isOn: Binding(get: { core.autoOpenOnAnswer }, set: { value in report.attempt { try core.setAutoOpenOnAnswer(value) } }))
                 SettingsToggle("Notify me about background tasks",
                                footnote: "A banner when a task finishes, fails, stops at its limit or needs you, while the notch is closed. An approval banner can allow a low-risk action once; anything risky only opens Rick. Turn Rick on in System Settings > Notifications if macOS blocks it.",
                                isOn: Binding(get: { core.notifyTaskUpdates }, set: { value in report.attempt { try core.setNotifyTaskUpdates(value) } }))
+                SettingsToggle("Suggest things to remember",
+                               footnote: "After a reply, Rick may offer to remember a lasting fact you stated about yourself, such as a pet's name. It reads only your own words, on this Mac, and saves nothing until you say Yes.",
+                               isOn: Binding(get: { core.memorySuggestions }, set: { value in report.attempt { try core.setMemorySuggestions(value) } }))
+                SettingsToggle("Show chats and memories in Spotlight",
+                               footnote: "Adds chat titles with a short preview, and saved memories, to Spotlight on this Mac, so they show up in system search. Anyone who can use this Mac's search can read them. Turning it off removes them.",
+                               isOn: Binding(get: { core.spotlightIndex }, set: { value in report.attempt { try core.setSpotlightIndex(value) } }))
                 SettingsRow("New conversation after", footnote: "Of inactivity. Earlier chats stay in History.") {
                     SettingsMenu(selection: Binding(get: { core.sessionGapMinutes }, set: { value in report.perform { try await core.setSessionGap(value) } }),
                                  options: [5, 15, 30, 60, 240], title: Self.duration)
@@ -95,6 +102,7 @@ private struct GeneralSettingsView: View {
             }
             SettingsSection("Custom instructions") { instructions }
             SettingsSection("File search") { FileSearchSettingsView(core: core) }
+            SettingsSection("Proactive") { ProactiveSettingsView(core: core) }
             if updater.isEnabled {
                 SettingsSection("Updates") {
                     SettingsToggle("Check for updates automatically", isOn: Binding(get: { updater.automaticChecks }, set: { updater.automaticChecks = $0 }))
@@ -161,11 +169,15 @@ private struct PrivacySettingsView: View {
         VStack(alignment: .leading, spacing: RickSpacing.lg) {
             approvals
             if ShellSandbox.isAvailable { shellSandbox }
+            SentinelSettingsView(core: core)
             RememberedPermissionsView(core: core)
             VStack(alignment: .leading, spacing: RickSpacing.xs) {
                 SystemAccessSection(title: "System access")
-                Text("Computer use is always available. Rick never types into password fields. In Ask once mode it asks before the first action in each app and before anything that looks destructive; in Auto mode it does not ask. Stop or Control–Option–Escape ends a task.")
+                Text("Computer use is always available. Rick never types into password fields. In Ask once mode it asks before the first action in each app and before anything that looks destructive; in Auto mode it does not ask. Stop ends a task, and Command–Escape stops everything.")
                     .settingsFootnote()
+                SettingsToggle("Use real mouse and keyboard when needed",
+                               footnote: "Rick tries every action in the background first and checks that something changed. If nothing did, or the app ignores background input as Chrome and Electron apps do, it brings the app to the front and uses your own mouse and keyboard, and your pointer stays where it ends. It stops if you touch them. Turn this off to keep Rick in the background; an action the app ignores is then reported instead of retried.",
+                               isOn: Binding(get: { core.settingsFile.value.computerRealPointer }, set: { value in report.attempt { try core.setComputerRealPointer(value) } }))
             }
             SettingsSection("Browser") {
                 SettingsToggle("Use a copy of my browser logins",
@@ -173,6 +185,7 @@ private struct PrivacySettingsView: View {
                                isOn: Binding(get: { core.settingsFile.value.browserUseRealProfile }, set: { value in report.perform { try await core.setBrowserUseRealProfile(value) } }))
                 if core.settingsFile.value.browserUseRealProfile { BrowserConsentView(core: core) }
             }
+            TimeTravelSettingsView(core: core)
             DataSettingsView(core: core)
             DiagnosticsSettingsView(core: core)
         }
@@ -195,6 +208,100 @@ private struct PrivacySettingsView: View {
             SettingsToggle("Run shell commands in a sandbox",
                            footnote: "After you approve a command, macOS confines it: it can write only in its working folder and the temp folders, never in credential folders, and it has no network unless the command needs one. Reading is not restricted. This relies on a macOS tool Apple has deprecated, and a command can still act through another app, so it narrows mistakes but is not a guarantee. The approval card is still your main protection.",
                            isOn: Binding(get: { core.settingsFile.value.shellSandbox }, set: { value in report.attempt { try core.setShellSandbox(value) } }))
+        }
+    }
+}
+
+private struct TimeTravelSettingsView: View {
+    @Bindable var core: RickCore
+    @Environment(\.settingsReport) private var report
+
+    var body: some View {
+        let settings = core.settingsFile.value
+        SettingsSection("Time Travel") {
+            SettingsToggle("Remember my screen",
+                           footnote: "Rick keeps screenshots of what you do and the text on them, only on this Mac, so you can scroll back and search. It skips password managers, banks and private windows, and blanks card numbers, keys and passwords from the text.",
+                           isOn: Binding(get: { settings.timelineEnabled }, set: { value in
+                               report.attempt { try core.setTimelineEnabled(value) }
+                               if value, SystemAccess.screenRecording.status != .allowed { Task { await SystemAccess.screenRecording.request() } }
+                           }))
+            SettingsToggle("Pause", footnote: "Stops capturing until you turn this off. It stays paused after Rick restarts.",
+                           isOn: Binding(get: { settings.timelinePaused }, set: { value in report.attempt { try core.setTimelinePaused(value) } }))
+            SettingsToggle("Hide email addresses in captured text", footnote: "Screenshots still show them.",
+                           isOn: Binding(get: { settings.timelineRedactEmails }, set: { value in report.attempt { try core.setTimelineRedactEmails(value) } }))
+            SettingsToggle("Show website icons",
+                           footnote: "Rick asks each site you browsed for its own icon, over https and never through a third-party service, so that site sees a request from this Mac. Off: the browser's icon shows instead.",
+                           isOn: Binding(get: { settings.timelineSiteIcons }, set: { value in report.attempt { try core.setTimelineSiteIcons(value) } }))
+            SettingsToggle("Summarize my screen by the hour",
+                           footnote: "Summaries are made on this Mac by Apple's on-device model.",
+                           isOn: Binding(get: { settings.timelineDigest }, set: { value in report.attempt { try core.setTimelineDigest(value) } }))
+            SettingsToggle("Describe screenshots on this Mac",
+                           footnote: "Apple's on-device model looks at occasional screenshots of windows with little text, like video or design apps, to make Time Travel searchable. Nothing leaves this Mac. Needs the summaries above.",
+                           isOn: Binding(get: { settings.timelineCaptions }, set: { value in report.attempt { try core.setTimelineCaptions(value) } }))
+                .disabled(!settings.timelineDigest)
+            SettingsRow("Capture effort", footnote: "Automatic follows the power source, Low Power Mode and how hot the Mac is. Performance captures most often and keeps sharper screenshots. Saver captures least and keeps smaller ones. A hot Mac also pauses text reading from images and compacts in smaller steps.") {
+                SettingsMenu(selection: Binding(get: { settings.timelinePowerProfile }, set: { value in report.attempt { try core.setTimelinePowerProfile(value) } }),
+                             options: TimelinePowerProfile.allCases, title: Self.title)
+            }
+            SettingsToggle("Let cloud models search my screen history",
+                           footnote: "Off: when a chat could be answered by Apple's Private Cloud Compute or a cloud provider, Rick keeps the timeline tools out of it. On: those chats can use them, and each read asks you first. Anything the tools already returned in a chat is sent along if you later switch it to a cloud model.",
+                           footnoteColor: settings.timelineCloudAccess ? .rickWarning : .rickTextTertiary,
+                           isOn: Binding(get: { settings.timelineCloudAccess }, set: { value in report.attempt { try core.setTimelineCloudAccess(value) } }))
+            SettingsToggle("Offer to record meetings",
+                           footnote: "When a call starts in Zoom, Teams, FaceTime, Meet and similar apps, Rick asks before it records, every time. It records your microphone and the call app's sound, then writes a transcript, a summary and action items on this Mac. macOS asks for Microphone access now and for System Audio Recording the first time a meeting records.",
+                           isOn: Binding(get: { settings.meetingsEnabled }, set: { value in
+                               report.attempt { try core.setMeetingsEnabled(value) }
+                               if value, SystemAccess.microphone.status != .allowed { Task { await SystemAccess.microphone.request() } }
+                           }))
+            if settings.meetingsEnabled {
+                SettingsRow("A meeting recorded only my side", footnote: "Allow Rick under Screen & System Audio Recording in System Settings, then record the next meeting.") {
+                    Button("Open System Settings") { NSWorkspace.shared.open(SystemAccess.systemAudio.settings) }
+                }
+            }
+            excluded(settings.timelineExcludedApps)
+        }
+    }
+
+    @ViewBuilder private func excluded(_ apps: [String]) -> some View {
+        SettingsRow("Never capture these apps", footnote: apps.isEmpty ? "Rick also skips password managers and banking apps without being told." : nil) {
+            Button("Add app…", action: chooseApp)
+        }
+        ForEach(apps, id: \.self) { bundleID in
+            let name = Self.name(of: bundleID)
+            HStack(spacing: RickSpacing.md) {
+                VStack(alignment: .leading, spacing: RickSpacing.xxs) {
+                    Text(name ?? bundleID).font(.rickRow).lineLimit(1)
+                    if name != nil { Text(bundleID).font(.rickCaption).foregroundStyle(Color.rickTextSecondary).lineLimit(1).truncationMode(.middle) }
+                }
+                Spacer(minLength: 0)
+                Button("Remove", role: .destructive) { report.attempt { try core.includeInTimeline(bundleID) } }
+            }
+        }
+    }
+
+    private static func name(of bundleID: String) -> String? {
+        NSWorkspace.shared.urlForApplication(withBundleIdentifier: bundleID)?.deletingPathExtension().lastPathComponent
+    }
+
+    private static func title(_ profile: TimelinePowerProfile) -> String {
+        switch profile {
+        case .auto: String(localized: "Automatic")
+        case .performance: String(localized: "Performance")
+        case .balanced: String(localized: "Balanced")
+        case .saver: String(localized: "Saver")
+        }
+    }
+
+    private func chooseApp() {
+        let panel = NSOpenPanel()
+        panel.allowedContentTypes = [.application]
+        panel.directoryURL = URL(filePath: "/Applications")
+        panel.allowsMultipleSelection = false
+        panel.message = String(localized: "Choose an app Rick should never capture.")
+        panel.begin { response in
+            guard response == .OK, let url = panel.url else { return }
+            guard let bundleID = Bundle(url: url)?.bundleIdentifier else { return report.fail(String(localized: "That app has no bundle identifier, so Rick cannot recognize its windows.")) }
+            report.attempt { try core.excludeFromTimeline(bundleID) }
         }
     }
 }
@@ -485,6 +592,38 @@ enum ModelsPane {
         return all.contains(current) ? all : all + [current]
     }
 
+    /// `same`, This Mac, Apple Cloud once it is allowed, then each connected provider; the stored choice stays on the list even when it no longer qualifies.
+    static func helperTargets(connected: [CloudProvider], privateCloud: Bool, current: String) -> [String] {
+        let all = ["same", "local"] + (privateCloud ? ["pcc"] : []) + connected.map(\.rawValue)
+        return all.contains(current) ? all : all + [current]
+    }
+
+    /// What the first Helpers menu shows for a choice: `same`, `local`, `pcc`, or a provider's name.
+    static func helperTarget(_ choice: HelperChoice) -> String {
+        if case .cloud(let provider, _) = choice { provider.rawValue } else { choice.setting }
+    }
+
+    /// A pick from the first Helpers menu. A provider starts on `model`, which is the one the chat uses for it.
+    static func helperChoice(target: String, model: String) -> HelperChoice {
+        CloudProvider(rawValue: target).map { HelperChoice.cloud($0, model: model) } ?? HelperChoice(setting: target)
+    }
+
+    static func title(helper target: String) -> String {
+        switch target {
+        case "same": String(localized: "Same as chat")
+        case "local": String(localized: "This Mac")
+        case "pcc": String(localized: "Apple Cloud")
+        default: CloudProvider(rawValue: target).map(title) ?? target
+        }
+    }
+
+    /// What the person should know about the Helpers choice right now: that it is not usable and the jobs follow the chat, or that the jobs that read images follow the chat.
+    static func helperNotes(_ choice: HelperChoice, usable: Bool, readsImages: Bool) -> [String] {
+        guard choice != .same else { return [] }
+        guard usable else { return [String(localized: "\(title(helper: helperTarget(choice))) is not available, so helpers follow the chat.")] }
+        return readsImages ? [] : [String(localized: "Screen reading, desktop tasks and their checks need a model that reads images, so they follow the chat.")]
+    }
+
     /// Fast is the quickest level, so that level is not listed a second time beside it.
     static func choices(_ levels: [Effort]) -> [Effort] {
         guard levels.contains(.default) else { return levels }
@@ -535,6 +674,7 @@ private struct ModelsSettingsView: View {
                                    isOn: Binding(get: { core.fallbackToLocal }, set: { value in report.attempt { try core.setFallbackToLocal(value) } }))
                 }
             }
+            if source != .thisMac || core.allowsPrivateCloud || CloudProvider.allCases.contains(where: core.isConnected) { HelperSettingsView(core: core) }
             SettingsDisclosure("Images") { ImageSettingsView(core: core) }
         }
     }
@@ -639,8 +779,8 @@ struct KeySetupView: View {
                 }
                 let destination = provider == .custom ? provider.host(entered: addressText.wrappedValue) : provider.company
                 (provider.keyRequired
-                    ? Text("Connecting sends your messages, and anything Rick reads for a task, to \(destination). Your key stays in your Keychain.")
-                    : Text("Connecting sends your messages, and anything Rick reads for a task, to \(destination)."))
+                    ? Text("Connecting sends your messages, and anything Rick reads for a task, to \(destination). Summaries of long chats, skill reviews, screen reading and desktop tasks go there too when the chat or Helpers points to it. Your key stays in your Keychain.")
+                    : Text("Connecting sends your messages, and anything Rick reads for a task, to \(destination). Summaries of long chats, skill reviews, screen reading and desktop tasks go there too when the chat or Helpers points to it."))
                     .settingsFootnote()
             }
         }
@@ -693,7 +833,7 @@ enum CloudModelPicker {
     }
 }
 
-private struct ModelChoiceView: View {
+struct ModelChoiceView: View {
     @Bindable var core: RickCore
     let provider: CloudProvider
     @Environment(\.settingsReport) private var report
@@ -809,6 +949,42 @@ private struct ModelRow: View {
     }
 }
 
+private struct HelperSettingsView: View {
+    @Bindable var core: RickCore
+    @Environment(\.settingsReport) private var report
+    @State private var listed: [ListedModel] = []
+
+    var body: some View {
+        let choice = core.helperChoice
+        let target = ModelsPane.helperTarget(choice)
+        let usable = switch choice {
+        case .same, .local: true
+        case .pcc: core.allowsPrivateCloud
+        case .cloud(let provider, _): core.isConnected(provider)
+        }
+        SettingsSection("Helpers") {
+            SettingsRow("Helper model", footnote: "Helpers get summaries of long chats, without Time Travel and meeting details unless Time Travel cloud access is on, and live screenshots for screen reading and desktop tasks. Same as chat sends them wherever the chat goes.") {
+                SettingsMenu(selection: Binding(get: { target }, set: { value in report.attempt { try core.setHelperChoice(ModelsPane.helperChoice(target: value, model: CloudProvider(rawValue: value).map(core.cloudModel) ?? "")) } }),
+                             options: ModelsPane.helperTargets(connected: CloudProvider.allCases.filter(core.isConnected), privateCloud: core.allowsPrivateCloud, current: target), title: { ModelsPane.title(helper: $0) })
+            }
+            if case .cloud(let provider, let model) = choice {
+                let found = CloudModelPicker.sections(provider, listed: listed, current: model, matching: "")
+                SettingsRow("Model") {
+                    SettingsMenu(selection: Binding(get: { model }, set: { id in report.attempt { try core.setHelperChoice(.cloud(provider, model: id)) } }),
+                                 options: (found.recommended + found.others).map(\.id), title: { ModelName($0).title })
+                }
+            }
+            ForEach(ModelsPane.helperNotes(choice, usable: usable, readsImages: core.helperReadsImages()), id: \.self) { Text($0).settingsFootnote() }
+        }
+        .task(id: target) {
+            listed = []
+            guard let provider = CloudProvider(rawValue: target), core.isConnected(provider) else { return }
+            let found = await core.listing(provider)
+            if !Task.isCancelled { listed = found.models }
+        }
+    }
+}
+
 private struct ImageSettingsView: View {
     @Bindable var core: RickCore
     @Environment(\.settingsReport) private var report
@@ -919,6 +1095,7 @@ private struct ExtensionsSettingsView: View {
                         .settingsFootnote()
                 }
             }
+            SandboxSettingsView(core: core)
             RoutinesSettingsView(core: core)
         }
         .onChange(of: core.extensionError, initial: true) { if let message = core.extensionError { report.fail(message); core.extensionError = nil } }

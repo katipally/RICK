@@ -47,7 +47,7 @@ If a declared server is not in mcp.json, is disabled, or does not connect within
 
 ## Computer use is built in
 
-Computer use is not a skill and has no switch. The `computer` tool, `screen_context`, `desktop_worker`, `board_draw` (ink annotations for pointing and guiding, text panels you can Copy or Insert, and images; a Clear pill removes the ink) and `board_clear` are built in; Rick uses them only when a request needs an app or the screen. Settings → Privacy shows the Accessibility and Screen Recording grants. See the README for operations, approvals and limits.
+Computer use is not a skill and has no switch. The `computer` tool, `screen_context`, `desktop_worker` and `board` (ink annotations for pointing and guiding, text panels you can Copy or Insert, and images; a Clear pill removes the ink) are built in; Rick uses them only when a request needs an app or the screen. Settings → Privacy shows the Accessibility and Screen Recording grants. See the README for operations, approvals and limits.
 
 Computer use runs inside Rick with no helper app, so Rick.app itself needs Accessibility and Screen Recording. Input is background-only window input. Unsupported background routes refuse. The explicit native fixture driver remains a foreground test path. Stop and mandatory screenshot boundaries remain in effect.
 

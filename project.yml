@@ -34,7 +34,7 @@ targets:
             subpath: Contents/Library/LaunchAgents
     dependencies:
       - package: RickKit
-        products: [RChat, RComputer, RCore, REngine, RHome, RMCP, RModels, RStore, RTools]
+        products: [RChat, RComputer, RCore, REngine, RHome, RMCP, RMeetings, RModels, RSandbox, RStore, RTimeline, RTools]
       - target: RickCLI
         embed: true
         codeSign: true
@@ -52,6 +52,13 @@ targets:
       properties:
         SUFeedURL: $(RICK_APPCAST_URL)
         SUPublicEDKey: $(RICK_SPARKLE_PUBLIC_KEY)
+        CFBundleURLTypes:
+          - CFBundleURLName: com.rick.app
+            CFBundleURLSchemes: [rick]
+        # Xcode has no INFOPLIST_KEY_ build setting for this key, so it is written to the plist directly.
+        NSScreenCaptureUsageDescription: Rick looks at an app's window when you ask it to, and when Time Travel is on, keeps screenshots and their text on this Mac so you can scroll back and search.
+        NSAudioCaptureUsageDescription: When you say yes to recording a meeting, Rick records the sound your Mac plays from the call app, so it can transcribe what the other people said. The audio stays on this Mac.
+        NSFocusStatusUsageDescription: Rick checks whether a Focus is on so it can stay quiet and not interrupt you while it is.
     entitlements:
       path: App/Rick.entitlements
       properties:
@@ -68,8 +75,6 @@ targets:
         GENERATE_INFOPLIST_FILE: YES
         SWIFT_EMIT_LOC_STRINGS: YES
         LOCALIZATION_PREFERS_STRING_CATALOGS: YES
-        # This app declares no AppIntents; do not schedule an unused metadata extractor.
-        LM_SKIP_METADATA_EXTRACTION: YES
         INFOPLIST_KEY_CFBundleDisplayName: Rick
         INFOPLIST_KEY_LSUIElement: YES
         INFOPLIST_KEY_LSApplicationCategoryType: public.app-category.productivity
@@ -148,6 +153,7 @@ schemes:
         - package: RickKit/RChatTests
         - package: RickKit/RComputerTests
         - package: RickKit/RMCPTests
+        - package: RickKit/RTimelineTests
         - package: RickKit/RToolsTests
         - package: RickKit/RModelsTests
         - package: RickKit/RStoreTests
