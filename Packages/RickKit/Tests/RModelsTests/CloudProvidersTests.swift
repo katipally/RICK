@@ -32,8 +32,20 @@ private func stubKey() -> String { "stub-" + UUID().uuidString }
     #expect(CloudProvider.allCases.map(\.rawValue) == ["anthropic", "google", "openai", "minimax", "openrouter", "custom"])
     #expect(CloudProvider.allCases.filter { $0.wire == .openAIChat } == [.openai, .openrouter, .custom] && CloudProvider.minimax.wire == .anthropic)
     #expect(CloudProvider.allCases.filter { $0.defaultBaseURL == nil } == [.custom] && CloudProvider.allCases.filter { !$0.keyRequired } == [.custom])
-    for provider in CloudProvider.allCases where provider != .custom { #expect(!provider.models.isEmpty && provider.defaultModel == provider.models[0] && provider.host == provider.defaultBaseURL?.host()) }
+    for provider in CloudProvider.allCases where provider != .custom { #expect(!provider.models.isEmpty && provider.models.contains(provider.defaultModel) && provider.host == provider.defaultBaseURL?.host()) }
     #expect(CloudProvider.custom.models.isEmpty && CloudProvider.custom.defaultModel == "")
+}
+
+@Test func eachProviderStartsOnItsMidTierModelAndKeepsTheTopOnesSelectable() {
+    #expect(CloudProvider.allCases.filter { $0 != .custom }.map(\.defaultModel) == ["claude-sonnet-5-5", "gemini-3.8-flash", "gpt-5.6-terra", "MiniMax-M3.1-Flash", "anthropic/claude-sonnet-5.5"])
+    for provider in CloudProvider.allCases where provider != .custom { #expect(provider.defaultModel != provider.models.first || provider == .openrouter, "\(provider) does not open on its flagship") }
+    #expect(["claude-fable-5-1", "gemini-4-argon", "gpt-5.6-sol", "MiniMax-M3"].allSatisfy { top in CloudProvider.allCases.contains { $0.models.contains(top) } })
+}
+
+@Test func aModelThePersonPickedIsKeptAndOnlyAnUnsetProviderTakesTheNewDefault() {
+    let router = ModelRouter(preference: .cloud(.anthropic), consent: ConsentLedger([.anthropic]), health: RouteHealth(), models: ["anthropic": "claude-fable-5-1"], hasKey: { _ in true })
+    #expect(router.modelID(.anthropic) == "claude-fable-5-1" && router.modelID(.openai) == "gpt-5.6-terra")
+    #expect(try! RickSettings.decode(Data(#"{"cloud_models":{"openai":"gpt-5.6-sol"}}"#.utf8)).cloudModels["openai"] == "gpt-5.6-sol")
 }
 
 @Test func aCustomAddressMustBeHTTPOrHTTPSWithAHostAndNoLogin() {
@@ -127,7 +139,7 @@ private func stubKey() -> String { "stub-" + UUID().uuidString }
     let first = try #require(seen.requests.first)
     #expect(first.request.url?.absoluteString == "https://api.openai.com/v1/chat/completions")
     #expect(first.request.value(forHTTPHeaderField: "Authorization") == "Bearer \(key)")
-    #expect(first.body["model"] as? String == "gpt-5.6-sol" && first.body["max_completion_tokens"] != nil && first.body["max_tokens"] == nil)
+    #expect(first.body["model"] as? String == "gpt-5.6-terra" && first.body["max_completion_tokens"] != nil && first.body["max_tokens"] == nil)
 }
 
 @Test func openRouterGoesToItsOwnAddressWithTheChosenModel() async throws {
@@ -216,10 +228,18 @@ private func minimaxBody(_ model: String, effort: String? = nil) async throws ->
     #expect(model(.anthropic, "claude-sonnet-5-5").capabilities.contains(.vision))
 }
 
-@Test func claudeKeepsItsAdaptiveThinkingHeadersAndAddress() async throws {
+@Test func theDefaultClaudeThinksOnlyBetweenToolCalls() async throws {
     let key = freshKey(), seen = Seen()
     let session = StubCloud.session(key: key) { request, body in seen.add(request, body); return StubCloud.Reply(chunks: claudeText("Hi")) }
     try await send(through: try makeRouter(.anthropic, session: session, key: key).0, .anthropic)
+    let first = try #require(seen.requests.first)
+    #expect(first.body["model"] as? String == "claude-sonnet-5-5" && first.body["thinking"] as? [String: String] == ["type": "between_tools"])
+}
+
+@Test func claudeKeepsItsAdaptiveThinkingHeadersAndAddress() async throws {
+    let key = freshKey(), seen = Seen()
+    let session = StubCloud.session(key: key) { request, body in seen.add(request, body); return StubCloud.Reply(chunks: claudeText("Hi")) }
+    try await send(through: try makeRouter(.anthropic, session: session, key: key, model: "claude-opus-5-5").0, .anthropic)
     let first = try #require(seen.requests.first)
     #expect(first.request.url?.absoluteString == "https://api.anthropic.com/v1/messages" && first.request.value(forHTTPHeaderField: "x-api-key") == key)
     #expect(first.request.value(forHTTPHeaderField: "anthropic-version") == AnthropicModel.version && first.request.value(forHTTPHeaderField: "Authorization") == nil)

@@ -9,7 +9,7 @@ enum ModelCatalog {
     /// The window assumed for a server the person runs, which is usually small (Ollama starts at 4k to 32k by memory, per docs.ollama.com); the compactor handles the rest.
     static let customContextTokens = 8_192
 
-    /// Only a fallback for when the provider's own list cannot be read. Newest and most capable first; the first is the default.
+    /// Only a fallback for when the provider's own list cannot be read. Newest and most capable first.
     /// OpenAI's GPT-6 models take tool calls only on the Responses API, so the Chat Completions default is the GPT-5.6 line.
     static let builtIn: [CloudProvider: [String]] = [
         .anthropic: ["claude-fable-5-1", "claude-opus-5-5", "claude-sonnet-5-5", "claude-haiku-5-5"],
@@ -17,6 +17,12 @@ enum ModelCatalog {
         .openai: ["gpt-5.6-sol", "gpt-5.6-terra", "gpt-5.6-luna"],
         .minimax: ["MiniMax-M3", "MiniMax-M3.1-Flash", "MiniMax-M2.7"],
         .openrouter: ["anthropic/claude-sonnet-5.5", "openai/gpt-6.1-sol", "google/gemini-3.8-flash", "deepseek/deepseek-v4-pro"],
+    ]
+
+    /// What a provider uses until the person picks a model: its mid tier, which answers faster and costs far less than the flagship. The flagship stays in the list.
+    /// MiniMax has no tier between M3 and its Flash, and M2.7 is an older generation that cannot read images, so Flash is the middle. OpenRouter's list is not ordered by size and already opens on Sonnet.
+    static let defaults: [CloudProvider: String] = [
+        .anthropic: "claude-sonnet-5-5", .google: "gemini-3.8-flash", .openai: "gpt-5.6-terra", .minimax: "MiniMax-M3.1-Flash", .openrouter: "anthropic/claude-sonnet-5.5",
     ]
 
     struct Traits: Sendable {
@@ -82,11 +88,12 @@ enum ModelCatalog {
         Row(.openai, { ModelCatalog.isOSeries($0) }, Traits(efforts: onOnly)),
         Row(.openai, Traits(efforts: [])),
 
-        Row(.google, { !$0.hasPrefix("gemini-") || $0.hasPrefix("gemini-1") || $0.hasPrefix("gemini-2.0") }, Traits(efforts: [])),
-        Row(.google, starting("gemini-2.5-pro"), Traits(efforts: onOnly, thinkingBudget: true)),
-        Row(.google, starting("gemini-2.5"), Traits(efforts: all, thinkingBudget: true)),
+        // Only Gemini 3 and later take a picture in a function result, so the older ones count as text only: a screenshot a tool returns would be refused.
+        Row(.google, { !$0.hasPrefix("gemini-") || $0.hasPrefix("gemini-1") || $0.hasPrefix("gemini-2.0") }, Traits(efforts: [], images: false)),
+        Row(.google, starting("gemini-2.5-pro"), Traits(efforts: onOnly, images: false, thinkingBudget: true)),
+        Row(.google, starting("gemini-2.5"), Traits(efforts: all, images: false, thinkingBudget: true)),
         // These list `minimal` as a level, which is as close to off as Gemini goes.
-        Row(.google, starting("gemini-3.6-flash", "gemini-3.5-flash-lite", "gemini-3-flash"), Traits(efforts: all)),
+        Row(.google, starting("gemini-3.8-flash", "gemini-3.6-flash", "gemini-3.5-flash-lite", "gemini-3-flash"), Traits(efforts: all)),
         Row(.google, starting("gemini-3-pro"), Traits(efforts: [.default, .low, .high])),
         Row(.google, Traits(efforts: onOnly)),
 

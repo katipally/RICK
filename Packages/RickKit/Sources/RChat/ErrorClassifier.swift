@@ -79,7 +79,7 @@ public enum ErrorClassifier {
         case let url as URLError:
             switch url.code {
             case .cancelled: return .cancelled
-            case .timedOut, .networkConnectionLost, .notConnectedToInternet, .cannotConnectToHost, .cannotFindHost, .dnsLookupFailed: return .retryable
+            case .timedOut, .networkConnectionLost, .secureConnectionFailed, .notConnectedToInternet, .cannotConnectToHost, .cannotFindHost, .dnsLookupFailed: return .retryable
             default: return .fatal
             }
         default:

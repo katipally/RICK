@@ -79,7 +79,7 @@ public enum CloudProvider: String, CaseIterable, Sendable, Identifiable {
 
     public var models: [String] { ModelCatalog.builtIn[self] ?? [] }
     /// Empty for `custom`, which has no model until the person picks one from their server.
-    public var defaultModel: String { models.first ?? "" }
+    public var defaultModel: String { ModelCatalog.defaults[self] ?? "" }
     /// The window assumed until a listing says otherwise.
     var defaultContextTokens: Int { self == .custom ? ModelCatalog.customContextTokens : ModelRouter.cloudContextTokens }
     /// What the person agrees to before the first request, named for what it sends and to whom.

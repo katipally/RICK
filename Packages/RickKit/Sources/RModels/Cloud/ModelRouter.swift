@@ -16,6 +16,14 @@ public enum RouteTarget: Hashable, Sendable {
         case .cloud(let provider): String(localized: "\(provider.company)’s model", bundle: .module, comment: "Names a model in a sentence about where a reply ran")
         }
     }
+
+    /// Whether a prompt sent to this target is processed off this Mac. `.apple` is `SystemLanguageModel.default`, the on-device model, like `.local`.
+    public var leavesMac: Bool {
+        switch self {
+        case .local, .apple: false
+        case .pcc, .cloud: true
+        }
+    }
 }
 
 /// What the user chose in Settings. Anything unknown means `local`, so a bad value never sends data anywhere.
@@ -133,7 +141,11 @@ public struct ModelRouter: Sendable {
     public static let cloudContextTokens = 200_000
     /// The reply length asked of a cloud model when the request names none.
     public static let cloudReplyTokens = 16_000
+    /// How long a request may stay silent, a keep-alive line included, before the turn gives up on it. Every line of the stream renews it, so a long reply that keeps flowing is never cut off.
+    /// This is the limit for a wire that sends nothing before its first chunk, where reasoning or a long prefill can stay quiet for minutes.
     public static let cloudModelStall = Duration.seconds(300)
+    /// For Anthropic and OpenRouter, which send a ping or keep-alive at once and throughout, so 90 seconds of silence means a dead connection, not thought. The same 90 as `TurnBudget.modelStall`.
+    public static let cloudKeepAliveStall = Duration.seconds(90)
 
     public var preference: RoutePreference
     public var consent: ConsentLedger
@@ -307,15 +319,17 @@ public struct ModelRouter: Sendable {
             guard let base = baseURL(provider) else { throw CloudBlock.noAddress(provider) }
             let id = modelID(provider), transport = transport(provider), label = "\(provider.rawValue) \(id)"
             guard !id.isEmpty else { throw CloudBlock.noModel(provider) }
+            let contextSize = await contextTokens(provider)
             let model: any LanguageModel = switch provider {
-            case .anthropic, .minimax: Self.recording(AnthropicModel(transport: transport, modelID: id, baseURL: base, dialect: provider == .minimax ? .minimax : .anthropic, effort: effort(provider)), box, label)
+            case .anthropic, .minimax: Self.recording(AnthropicModel(transport: transport, modelID: id, baseURL: base, dialect: provider == .minimax ? .minimax : .anthropic, effort: effort(provider), stablePrefix: contextSize >= SystemPrompt.largeFrom), box, label)
             case .google: Self.recording(GoogleModel(transport: transport, modelID: id, effort: effort(provider), learned: learned), box, label)
-            case .openai: Self.recording(OpenAIChatModel(transport: transport, modelID: id, baseURL: base, quirks: .openAI, learned: learned, effort: effort(provider)), box, label)
-            case .openrouter: Self.recording(OpenAIChatModel(transport: transport, modelID: id, baseURL: base, quirks: OpenAIQuirks(effortObject: true), learned: learned, effort: effort(provider), vision: seesImages(provider)), box, label)
+            case .openai: Self.recording(OpenAIChatModel(transport: transport, modelID: id, baseURL: base, quirks: .openAI, learned: learned, effort: effort(provider), vision: seesImages(provider)), box, label)
+            case .openrouter: Self.recording(OpenAIChatModel(transport: transport, modelID: id, baseURL: base, quirks: OpenAIQuirks(effortObject: true, cachesAnthropic: true), learned: learned, effort: effort(provider), vision: seesImages(provider)), box, label)
             case .custom: Self.recording(OpenAIChatModel(transport: transport, modelID: id, baseURL: base, quirks: OpenAIQuirks(echoesReasoning: base.host()?.localizedCaseInsensitiveContains("deepseek") == true), learned: learned, effort: effort(provider), vision: seesImages(provider)), box, label)
             }
-            var backend = Self.overNetwork(LocalBackend(model: model, contextSize: await contextTokens(provider), generationOptions: GenerationOptions(), tokenCount: { Wire.estimate($0, $1) }))
+            var backend = Self.overNetwork(LocalBackend(model: model, contextSize: contextSize, generationOptions: GenerationOptions(), tokenCount: { Wire.estimate($0, $1) }))
             backend.replyCeiling = backend.contextSize / 4
+            if firstLineTimeout(provider) == CloudTransport.firstLineTimeout { backend.modelStall = Self.cloudKeepAliveStall }
             backend.provider = provider.company
             return backend
         }

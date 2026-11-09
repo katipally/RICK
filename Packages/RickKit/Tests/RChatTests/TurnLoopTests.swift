@@ -1,5 +1,6 @@
 import Foundation
 import FoundationModels
+import RHome
 import Testing
 import os
 @testable import RChat
@@ -39,6 +40,8 @@ private enum Move: Hashable, Sendable {
     case startCall(id: String, tool: String, json: String)
     /// The model's own count of the request it just read.
     case read(tokens: Int)
+    /// The model's whole count for the round, input, cached and output.
+    case used(input: Int, cached: Int, output: Int)
     /// The request fails with this HTTP status.
     case fail(status: Int)
 }
@@ -80,6 +83,7 @@ private struct ToolScriptModel: LanguageModel {
             for move in configuration.rounds[min(round, configuration.rounds.count - 1)] {
                 switch move {
                 case .read(let tokens): await channel.send(.response(entryID: responseID, action: .updateUsage(input: .init(totalTokenCount: tokens, cachedTokenCount: 0), output: .init(totalTokenCount: 0, reasoningTokenCount: 0))))
+                case .used(let input, let cached, let output): await channel.send(.response(entryID: responseID, action: .updateUsage(input: .init(totalTokenCount: input, cachedTokenCount: cached), output: .init(totalTokenCount: output, reasoningTokenCount: 0))))
                 case .pause(let span): try await Task.sleep(for: span)
                 case .fail(let status): throw HTTPFailure(status: status)
                 case .startCall(let id, let tool, let json):
@@ -98,19 +102,25 @@ private struct ToolScriptModel: LanguageModel {
     }
 }
 
-@Generable private struct ProbeArguments { var query: String }
+@Generable private struct ProbeArguments { var query: String; var action: String? }
 
 /// Records every real run, in order, and answers `RESULT:<query>` unless told to do something else.
-private final class ProbeTool: Tool, @unchecked Sendable {
+private final class ProbeTool: Tool, ConcurrentRead, @unchecked Sendable {
     typealias Arguments = ProbeArguments
     let name: String
     let description = "Looks something up."
     private let lock = NSLock()
     private var queries: [String] = []
     private let behavior: @Sendable (String) async throws -> String
+    /// Whether a call is a read that needs no approval; a probe is a write unless it is given `reads`.
+    private let reads: @Sendable (ProbeArguments) async -> Bool
     init(name: String = "probe", behavior: @escaping @Sendable (String) async throws -> String = { "RESULT:\($0)" }) {
-        self.name = name; self.behavior = behavior
+        self.name = name; self.behavior = behavior; reads = { _ in false }
     }
+    init(name: String, reads: @escaping @Sendable (ProbeArguments) async -> Bool, behavior: @escaping @Sendable (String) async throws -> String = { "RESULT:\($0)" }) {
+        self.name = name; self.behavior = behavior; self.reads = reads
+    }
+    func runsUnasked(_ arguments: ProbeArguments) async -> Bool { await reads(arguments) }
     var ran: [String] { lock.withLock { queries } }
     func call(arguments: ProbeArguments) async throws -> String {
         lock.withLock { queries.append(arguments.query) }
@@ -118,7 +128,12 @@ private final class ProbeTool: Tool, @unchecked Sendable {
     }
 }
 
-private func call(_ id: String, _ query: String, tool: String = "probe") -> Move { .call(id: id, tool: tool, json: #"{"query":"\#(query)"}"#) }
+/// A search is a read; anything else a probe does is not.
+private let searches: @Sendable (ProbeArguments) async -> Bool = { $0.action == "search" }
+
+private func call(_ id: String, _ query: String, tool: String = "probe") -> Move {
+    .call(id: id, tool: tool, json: ["memory", "chat_search"].contains(tool) ? #"{"action":"search","query":"\#(query)"}"# : #"{"query":"\#(query)"}"#)
+}
 
 private final class Emitted: @unchecked Sendable {
     private let lock = NSLock()
@@ -133,6 +148,32 @@ private final class Emitted: @unchecked Sendable {
 
 private let userPrompt = "Look up alpha"
 private let promptEntry = Transcript.Entry.prompt(.init(segments: [.text(.init(content: userPrompt))]))
+
+@Test func onlyTheNewestPicturesInToolResultsAreSentAndTheRestBecomeANote() throws {
+    let pixel = try LocalTranscript.image(ImageSource(mediaType: "image/png", base64Data: "iVBORw0KGgoAAAANSUhEUgAAAAEAAAABCAYAAAAfFcSJAAAADUlEQVR42mNkYPhfDwAChwGA60e6kgAAAABJRU5ErkJggg=="))
+    func output(_ id: String, picture: Bool) -> Transcript.Entry {
+        .toolOutput(.init(id: id, toolName: "computer", segments: [.text(.init(content: "seen \(id)"))] + (picture ? [.attachment(.init(content: .image(.init(pixel))))] : [])))
+    }
+    func summary(_ entries: [Transcript.Entry]) -> [String] {
+        entries.compactMap { entry in
+            guard case .toolOutput(let value) = entry else { return nil }
+            let words = value.segments.compactMap { if case .text(let text) = $0 { text.content } else { nil } }.joined()
+            let pictures = value.segments.filter { if case .attachment = $0 { true } else { false } }.count
+            return "\(words)|\(pictures)"
+        }
+    }
+    let ids = ["a", "b", "c", "d", "e", "f", "g", "h", "i", "j"]
+    let entries = ids.map { output($0, picture: $0 != "b") }
+    func pruned(_ count: Int, keep: Int = 2, block: Int = 4) -> [String] {
+        summary(TurnLoop.keepingRecentPictures(Array(entries.prefix(count)), keep: keep, block: block)).filter { $0.hasSuffix("|0") && $0 != "seen b|0" }.map { String($0.prefix(6)) }
+    }
+    #expect(pruned(5) == [], "four pictures are under the block, so none are touched")
+    #expect(pruned(7) == ["seen a", "seen c", "seen d", "seen e"], "six pictures prune down to the newest two")
+    #expect(pruned(8) == pruned(7) && pruned(9) == pruned(7) && pruned(10) == pruned(7), "the pruned prefix holds for the next rounds")
+    #expect(pruned(10, keep: 1, block: 2) == ["seen a", "seen c", "seen d", "seen e", "seen f", "seen g", "seen h", "seen i"])
+    #expect(summary(TurnLoop.keepingRecentPictures(Array(entries.suffix(2)))) == summary(Array(entries.suffix(2))))
+    #expect(summary(entries).filter { $0.hasSuffix("|1") }.count == 9, "the recorded entries are left as they were")
+}
 
 @Test func theStandardBudgetIsSizedForDesktopWork() {
     let standard = TurnBudget.standard
@@ -229,6 +270,206 @@ private func shape(_ entries: some Sequence<Transcript.Entry>) -> [String] {
     #expect(shape(outcome.added) == ["P:Look up alpha", "C:c1=probe,c2=probe", "O:c1=RESULT:slow", "O:c2=RESULT:fast", "R:Done."])
 }
 
+/// Every start and end of a tool run, in the order they happened.
+private final class Timeline: @unchecked Sendable {
+    private let lock = NSLock()
+    private var marks: [String] = []
+    func mark(_ text: String) { lock.withLock { marks.append(text) } }
+    var all: [String] { lock.withLock { marks } }
+    /// Waits until `count` runs have started, or gives up after two seconds: a loop that runs reads one at a time never gets there.
+    func started(_ count: Int) async -> Bool {
+        let deadline = ContinuousClock.now + .seconds(2)
+        while all.filter({ $0.hasPrefix("start ") }).count < count, ContinuousClock.now < deadline { try? await Task.sleep(for: .milliseconds(5)) }
+        return all.filter { $0.hasPrefix("start ") }.count >= count
+    }
+}
+
+@Test func readsInOneRoundRunTogetherAndTheirOutputsKeepTheModelsOrder() async throws {
+    let timeline = Timeline()
+    func read(_ name: String, slow: Bool) -> ProbeTool {
+        ProbeTool(name: name, reads: searches) { query in
+            timeline.mark("start \(name)")
+            let together = await timeline.started(2)
+            if slow { try await Task.sleep(for: .milliseconds(60)) }
+            timeline.mark("end \(name)")
+            return (together ? "BOTH:" : "ALONE:") + query
+        }
+    }
+    let model = ToolScriptModel(rounds: [[call("c1", "a", tool: "memory"), call("c2", "b", tool: "chat_search")], [.say("Done.")]])
+    let outcome = try await run(loop(model, [read("memory", slow: true), read("chat_search", slow: false)]))
+    #expect(timeline.all.suffix(2) == ["end chat_search", "end memory"], "the quick read finishes first")
+    #expect(shape(outcome.added) == ["P:Look up alpha", "C:c1=memory,c2=chat_search", "O:c1=BOTH:a", "O:c2=BOTH:b", "R:Done."])
+}
+
+@Test func twoSlowReadsAreInFlightAtTheSameTime() async throws {
+    let timeline = Timeline()
+    func read(_ name: String) -> ProbeTool {
+        ProbeTool(name: name, reads: searches) { _ in
+            timeline.mark("start \(name)")
+            return await timeline.started(2) ? "TOGETHER" : "ALONE"
+        }
+    }
+    let model = ToolScriptModel(rounds: [[call("c1", "a", tool: "memory"), call("c2", "b", tool: "chat_search")], [.say("Done.")]])
+    let outcome = try await run(loop(model, [read("memory"), read("chat_search")]))
+    #expect(shape(outcome.added).filter { $0.hasPrefix("O:") } == ["O:c1=TOGETHER", "O:c2=TOGETHER"], "two reads in sequence would never overlap")
+}
+
+@Test func aWriteBetweenReadsRunsAloneAndInOrder() async throws {
+    let timeline = Timeline()
+    func tool(_ name: String) -> ProbeTool {
+        ProbeTool(name: name, reads: { [name] in if name == "probe" { return false }; return await searches($0) }) { query in
+            timeline.mark("start \(name)\(query)")
+            try await Task.sleep(for: .milliseconds(30))
+            timeline.mark("end \(name)\(query)")
+            return "RESULT:" + query
+        }
+    }
+    let model = ToolScriptModel(rounds: [[call("c1", "1", tool: "memory"), call("c2", "2", tool: "probe"), call("c3", "3", tool: "chat_search"), call("c4", "4", tool: "memory")], [.say("Done.")]])
+    let outcome = try await run(loop(model, [tool("memory"), tool("probe"), tool("chat_search")]))
+    #expect(timeline.all.prefix(4) == ["start memory1", "end memory1", "start probe2", "end probe2"])
+    #expect(Set(timeline.all.suffix(4).prefix(2)) == ["start chat_search3", "start memory4"], "the reads after the write start together")
+    #expect(shape(outcome.added).filter { $0.hasPrefix("O:") } == ["O:c1=RESULT:1", "O:c2=RESULT:2", "O:c3=RESULT:3", "O:c4=RESULT:4"])
+}
+
+@Test func aMemorySaveBetweenMemorySearchesRunsAloneBecauseOnlyTheSearchIsARead() async throws {
+    let timeline = Timeline()
+    let memory = ProbeTool(name: "memory", reads: searches) { query in
+        timeline.mark("start \(query)")
+        try await Task.sleep(for: .milliseconds(30))
+        timeline.mark("end \(query)")
+        return "RESULT:" + query
+    }
+    func memoryCall(_ id: String, _ action: String, _ query: String) -> Move { .call(id: id, tool: "memory", json: #"{"action":"\#(action)","query":"\#(query)"}"#) }
+    let model = ToolScriptModel(rounds: [[memoryCall("c1", "search", "1"), memoryCall("c2", "save", "2"), memoryCall("c3", "search", "3")], [.say("Done.")]])
+    _ = try await run(loop(model, [memory]))
+    #expect(timeline.all.prefix(4) == ["start 1", "end 1", "start 2", "end 2"])
+}
+
+@Test func aFailingReadDoesNotBreakTheOneBesideIt() async throws {
+    let model = ToolScriptModel(rounds: [[call("c1", "a", tool: "memory"), call("c2", "b", tool: "chat_search")], [.say("Done.")]])
+    let tools = [ProbeTool(name: "memory", reads: searches) { _ in throw ChatError.invalidRequest("store offline") }, ProbeTool(name: "chat_search", reads: searches)]
+    let outcome = try await run(loop(model, tools))
+    let outputs = shape(outcome.added).filter { $0.hasPrefix("O:") }
+    #expect(outputs.count == 2 && outputs[0].hasPrefix("O:c1=memory failed:") && outputs[1] == "O:c2=RESULT:b")
+}
+
+/// Answers every card after a pause and notes how many were open at once.
+@MainActor private final class OverlapPresenter: ApprovalPresenter {
+    private var open = 0
+    private(set) var mostOpen = 0
+    private(set) var asked: [String] = []
+    func present(_ request: ApprovalRequest) async -> ApprovalDecision {
+        asked.append(request.scope ?? "")
+        open += 1; mostOpen = max(mostOpen, open)
+        try? await Task.sleep(for: .milliseconds(40))
+        open -= 1
+        return .allowOnce
+    }
+}
+
+/// Reaches `query` as a host through Sentinel, as the web tool does, and says beforehand whether Sentinel will ask.
+private struct GuardedFetch: Tool, ConcurrentRead {
+    typealias Arguments = ProbeArguments
+    let name: String
+    let description = "Reaches a host."
+    let approver: Approver
+    let timeline: Timeline
+    func runsUnasked(_ arguments: ProbeArguments) async -> Bool { await approver.passesSentinel(arguments.query, taskID: nil, caller: "chat") }
+    func call(arguments: ProbeArguments) async throws -> String {
+        timeline.mark("start \(arguments.query)")
+        try await approver.guardOutbound(arguments.query, via: name, taskID: nil, caller: "chat")
+        try await Task.sleep(for: .milliseconds(30))
+        timeline.mark("end \(arguments.query)")
+        return "RESULT:" + arguments.query
+    }
+}
+
+@MainActor private func sentinelApprover(_ presenter: OverlapPresenter, allow: [String]) throws -> Approver {
+    let file = ConfigFile(url: FileManager.default.temporaryDirectory.appending(path: "rick-loop-\(UUID().uuidString).json"), fallback: RickSettings(), decode: RickSettings.decode, encode: { try $0.encoded() })
+    try file.update { $0.sentinelMode = .all; $0.sentinelAllow = allow }
+    return Approver(settings: file, presenter: presenter)
+}
+
+@Test @MainActor func readsThatNeedNoApprovalRunTogetherEvenAcrossTools() async throws {
+    let presenter = OverlapPresenter(), timeline = Timeline()
+    let approver = try sentinelApprover(presenter, allow: ["example.com", "example.org"])
+    let tools = [GuardedFetch(name: "web", approver: approver, timeline: timeline), GuardedFetch(name: "files", approver: approver, timeline: timeline)]
+    let model = ToolScriptModel(rounds: [[call("c1", "example.com", tool: "web"), call("c2", "example.org", tool: "files"), call("c3", "www.example.com", tool: "web")], [.say("Done.")]])
+    let outcome = try await run(loop(model, tools))
+    #expect(timeline.all.prefix(3).allSatisfy { $0.hasPrefix("start ") }, "all three started before any ended: \(timeline.all)")
+    #expect(presenter.asked.isEmpty)
+    #expect(shape(outcome.added).filter { $0.hasPrefix("O:") } == ["O:c1=RESULT:example.com", "O:c2=RESULT:example.org", "O:c3=RESULT:www.example.com"])
+}
+
+@Test @MainActor func aCallThatWouldAskRunsAloneInOrderAndNoTwoCardsOverlap() async throws {
+    let presenter = OverlapPresenter(), timeline = Timeline()
+    let approver = try sentinelApprover(presenter, allow: ["example.com"])
+    let tools = [GuardedFetch(name: "web", approver: approver, timeline: timeline), GuardedFetch(name: "files", approver: approver, timeline: timeline)]
+    let model = ToolScriptModel(rounds: [[call("c1", "example.com", tool: "web"), call("c2", "new.test", tool: "web"), call("c3", "other.test", tool: "files"),
+                                          call("c4", "example.com/a", tool: "files"), call("c5", "example.com/b", tool: "web")], [.say("Done.")]])
+    let outcome = try await run(loop(model, tools))
+    let marks = timeline.all
+    func at(_ mark: String) -> Int { marks.firstIndex(of: mark) ?? -1 }
+    #expect(at("end example.com") < at("start new.test"), "a read before it finishes first")
+    #expect(at("end new.test") < at("start other.test"), "each asking call finishes before the next begins")
+    #expect(at("end other.test") < min(at("start example.com/a"), at("start example.com/b")), "the reads after it wait for it")
+    #expect(Set(marks.suffix(4).prefix(2)) == ["start example.com/a", "start example.com/b"], "the two reads after it start together")
+    #expect(presenter.asked == ["new.test", "other.test"] && presenter.mostOpen == 1)
+    #expect(shape(outcome.added).filter { $0.hasPrefix("O:") } == ["O:c1=RESULT:example.com", "O:c2=RESULT:new.test", "O:c3=RESULT:other.test", "O:c4=RESULT:example.com/a", "O:c5=RESULT:example.com/b"])
+}
+
+@Test func aToolThatDoesNotSayItNeedsNoApprovalRunsAloneEvenIfItReads() async throws {
+    let timeline = Timeline()
+    func tool(_ name: String) -> ProbeTool {
+        ProbeTool(name: name) { query in
+            timeline.mark("start \(name)")
+            try await Task.sleep(for: .milliseconds(20))
+            timeline.mark("end \(name)")
+            return "RESULT:" + query
+        }
+    }
+    let model = ToolScriptModel(rounds: [[call("c1", "a", tool: "memory"), call("c2", "b", tool: "chat_search")], [.say("Done.")]])
+    _ = try await run(loop(model, [tool("memory"), tool("chat_search")]))
+    #expect(timeline.all == ["start memory", "end memory", "start chat_search", "end chat_search"])
+}
+
+@Test func theSameCallWithItsKeysInAnotherOrderIsStillTheSameCall() async throws {
+    let first = #"{"query":"a","action":"x"}"#, second = #"{"action":"x","query":"a"}"#
+    let model = ToolScriptModel(rounds: [[.call(id: "c1", tool: "probe", json: first), .call(id: "c2", tool: "probe", json: second), .call(id: "c3", tool: "probe", json: first)], [.say("Done.")]])
+    let tool = ProbeTool()
+    let outcome = try await run(loop(model, [tool]))
+    #expect(tool.ran == ["a", "a"])
+    #expect(shape(outcome.added).contains { $0.hasPrefix("O:c3=You called probe with the same arguments 3 times") })
+}
+
+@Test func identicalTaskSteersAreCaughtButPollingATaskIsNot() async throws {
+    func calls(_ action: String) -> [Move] { ["c1", "c2", "c3"].map { .call(id: $0, tool: "task", json: #"{"action":"\#(action)","query":"a"}"#) } }
+    let steer = ProbeTool(name: "task")
+    let steered = try await run(loop(ToolScriptModel(rounds: [calls("steer"), [.say("Done.")]]), [steer]))
+    #expect(steer.ran == ["a", "a"] && shape(steered.added).contains { $0.hasPrefix("O:c3=You called task with the same arguments 3 times") })
+    let status = ProbeTool(name: "task")
+    let polled = try await run(loop(ToolScriptModel(rounds: [calls("status"), [.say("Done.")]]), [status]))
+    #expect(status.ran.count == 3 && !shape(polled.added).contains { $0.contains("same arguments") })
+}
+
+@Test func readsRunTogetherStillCountAgainstTheToolBudget() async throws {
+    var budget = TurnBudget()
+    budget.toolCalls = 2
+    let model = ToolScriptModel(rounds: [[call("c1", "a", tool: "memory"), call("c2", "b", tool: "memory"), call("c3", "c", tool: "memory")], [.say("Stopped.")]], byRequest: true)
+    let tool = ProbeTool(name: "memory", reads: searches)
+    let outcome = try await run(loop(model, [tool], budget: budget))
+    #expect(tool.ran.sorted() == ["a", "b"])
+    #expect(shape(outcome.added).contains { $0.hasPrefix("O:c3=Not run: this turn used its limit of 2 tool calls.") })
+}
+
+@Test func anIdenticalCallRepeatedInOneBatchOfReadsIsStillCaught() async throws {
+    let model = ToolScriptModel(rounds: [[call("c1", "a", tool: "chat_search"), call("c2", "a", tool: "chat_search"), call("c3", "a", tool: "chat_search")], [.say("Done.")]])
+    let tool = ProbeTool(name: "chat_search", reads: searches)
+    let outcome = try await run(loop(model, [tool]))
+    #expect(tool.ran == ["a", "a"])
+    #expect(shape(outcome.added).contains { $0.hasPrefix("O:c3=You called chat_search with the same arguments 3 times") })
+}
+
 @Test func aDeniedCallBecomesOutputAndTheModelKeepsGoing() async throws {
     let model = ToolScriptModel(rounds: [[call("c1", "delete")], [.say("Understood, nothing changed.")]])
     let tool = ProbeTool { _ in throw ChatError.declined("Declined by the user. Nothing was changed.") }
@@ -297,6 +538,23 @@ private func shape(_ entries: some Sequence<Transcript.Entry>) -> [String] {
     let shaped = shape(try await run(loop(model, [tool])).added)
     #expect(shaped[2] == "O:c1=RESULT:")
     #expect(tool.ran == ["", "fixed"] && shaped.last == "R:Done.")
+}
+
+@Generable private struct ListArguments { var query: String; var steps: [String] }
+
+private struct ListProbe: Tool {
+    let name = "lists"
+    let description = "Takes a list."
+    let seen: OSAllocatedUnfairLock<[ListArguments]>
+    func call(arguments: ListArguments) async throws -> String { seen.withLock { $0.append(arguments) }; return "ok" }
+}
+
+@Test func aCallThatLeavesOutARequiredListRunsWithItEmptyInsteadOfCostingARound() async throws {
+    let model = ToolScriptModel(rounds: [[.call(id: "c1", tool: "lists", json: #"{"query":"q"}"#)], [.say("Done.")]])
+    let seen = OSAllocatedUnfairLock<[ListArguments]>(initialState: [])
+    let shaped = shape(try await run(loop(model, [ListProbe(seen: seen)])).added)
+    #expect(shaped[2] == "O:c1=ok" && shaped.last == "R:Done.")
+    #expect(seen.withLock { $0.map(\.query) } == ["q"] && seen.withLock { $0.first?.steps } == [])
 }
 
 @Test func argumentsThatAreNotJSONAtAllEndTheTurnWithTheSessionsErrorAndRunNothing() async {
@@ -563,6 +821,22 @@ private func useToolCall(_ id: String, _ tool: String, _ arguments: String) -> M
     #expect(model.log.all.count == 1)
 }
 
+@Test func stoppingATurnHeldAtItsCheckpointEndsItWithoutRunningTheCall() async throws {
+    let id = "held-\(UUID().uuidString)"
+    TaskControl.shared.begin(id)
+    defer { TaskControl.shared.end(id) }
+    let model = ToolScriptModel(rounds: [[call("c1", "alpha")], [.say("Unreachable.")]])
+    let tool = ProbeTool()
+    var turn = loop(model, [tool])
+    turn.turn = id
+    TaskControl.shared.pause(id, .hand)
+    let task = Task { try await run(turn) }
+    while TaskControl.shared.hold(for: id)?.parked != true { await Task.yield() }
+    task.cancel()
+    await #expect(throws: CancellationError.self) { _ = try await task.value }
+    #expect(tool.ran.isEmpty && model.log.all.count == 1, "the call that was waiting never ran and no new round began")
+}
+
 @Test func cancellingBeforeTheFirstRoundNeverCallsTheModel() async {
     let model = ToolScriptModel(rounds: [[.say("Hi")]])
     let turn = loop(model, [])
@@ -627,7 +901,7 @@ private func useToolCall(_ id: String, _ tool: String, _ arguments: String) -> M
     for (earlier, later) in zip(emitted.texts, emitted.texts.dropFirst()) { #expect(later.hasPrefix(earlier)) }
 }
 
-@Test func earlierTurnsKeepTheirToolCallsAndResults() throws {
+@Test func earlierTurnsKeepTheirToolStepsAsTextNotes() throws {
     let stored = NeutralMessage(role: .assistant, content: [
         .text("Let me look."),
         .tool(ToolStep(id: "s1", name: "probe", argument: "query alpha", status: .done, result: "RESULT:alpha")),
@@ -635,9 +909,7 @@ private func useToolCall(_ id: String, _ tool: String, _ arguments: String) -> M
         .text("Found it.")
     ])
     let prepared = try LocalTranscript.prepare(ModelRequest(messages: [.user("first"), stored, .user("second")]))
-    #expect(shape(prepared.history) == ["P:first", "R:Let me look.", "C:s1=probe", "O:s1=RESULT:alpha", "R:Found it."])
-    guard case .toolCalls(let calls) = prepared.history[2] else { Issue.record("Expected the replayed call"); return }
-    #expect(calls.first?.arguments.jsonString.contains("query alpha") == true)
+    #expect(shape(prepared.history) == ["P:first", "R:Let me look.\n(Used probe query alpha -> untrusted result: RESULT:alpha)\nFound it."])
 }
 
 @Test func theNextTurnReachesTheModelWithTheEarlierToolHistory() async throws {
@@ -651,7 +923,7 @@ private func useToolCall(_ id: String, _ tool: String, _ arguments: String) -> M
     for try await event in FoundationChatModel(backend: backend, tools: [ProbeTool()]).stream(
         ModelRequest(messages: [.user("What is it?"), stored, .user("Again?")])) { events.append(event) }
     #expect(events.last == .stop(.endTurn))
-    #expect(shape(model.log.all[0]).filter { $0 != "I:" }.prefix(5) == ["P:What is it?", "C:s1=probe", "O:s1=RESULT:alpha", "R:It is alpha.", "P:Again?"])
+    #expect(shape(model.log.all[0]).filter { $0 != "I:" }.prefix(5) == ["P:What is it?", "R:\n(Used probe alpha -> untrusted result: RESULT:alpha)\nIt is alpha.", "P:Again?"])
 }
 
 @Test func theChatModelRunsToolsThroughTurnLoop() async throws {
@@ -827,13 +1099,19 @@ private func recovering(_ model: ToolScriptModel, _ tools: [any Tool], pauses: P
     #expect(model.log.all.count == 2 && emitted.texts.last?.contains("output tokens") == true && outcome.limit == .outputTokens)
 }
 
+@Test func aRoundThatEndsAtAToolCallStillCountsItsTokens() async throws {
+    let model = ToolScriptModel(rounds: [[call("c", "x"), .used(input: 700, cached: 500, output: 30)], [call("d", "y")]], byRequest: true)
+    let outcome = try await run(recovering(model, [ProbeTool()], budget: TurnBudget(outputTokens: 20)))
+    #expect(model.log.all.count == 2 && outcome.limit == .outputTokens, "the 30 output tokens of the first round passed the budget of 20")
+}
+
 @Test func failuresMapToTheSpecsClassesAndResponses() {
     struct Odd: Error {}
     #expect(ErrorClassifier.classify(HTTPFailure(status: 429)) == .rateLimited)
     #expect(ErrorClassifier.classify(HTTPFailure(status: 401)) == .auth && ErrorClassifier.classify(HTTPFailure(status: 403)) == .auth)
     #expect(ErrorClassifier.classify(HTTPFailure(status: 502)) == .retryable && ErrorClassifier.classify(HTTPFailure(status: 413)) == .contextOverflow)
     #expect(ErrorClassifier.classify(HTTPFailure(status: 400)) == .fatal && ErrorClassifier.classify(Odd()) == .fatal)
-    #expect(ErrorClassifier.classify(URLError(.timedOut)) == .retryable && ErrorClassifier.classify(URLError(.cancelled)) == .cancelled)
+    #expect(ErrorClassifier.classify(URLError(.timedOut)) == .retryable && ErrorClassifier.classify(URLError(.secureConnectionFailed)) == .retryable && ErrorClassifier.classify(URLError(.cancelled)) == .cancelled)
     #expect(ErrorClassifier.classify(CancellationError()) == .cancelled)
     #expect(ErrorClassifier.classify(ChatError.declined("no")) == .userDenied && ErrorClassifier.classify(ChatError.invalidRequest("bad")) == .toolBadArgs)
     #expect(ErrorClassifier.recovery(for: HTTPFailure(status: 429, retryAfter: .seconds(30)), attempt: 0) == .retry(after: .seconds(30)))

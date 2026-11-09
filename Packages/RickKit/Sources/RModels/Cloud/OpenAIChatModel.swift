@@ -17,6 +17,10 @@ struct OpenAIQuirks: Hashable, Sendable {
     var effortObject = false
     /// Sends `tool_choice: "none"` on a round that may not call tools. A server that refuses `tool_choice` is asked again without it.
     var sendsToolChoice = true
+    /// OpenRouter caches an Anthropic model only when asked, with one top-level `cache_control` that it moves to the last block each round. Sent for Anthropic models only, at the
+    /// default 5 minutes: one field cannot give the stable prefix a longer TTL, and 1h would charge 2x for every new tail. A server that refuses it is asked again without it.
+    /// OpenAI, Gemini 2.5+ and DeepSeek cache by themselves. Source: openrouter.ai/docs/guides/best-practices/prompt-caching, 2026-11-06.
+    var cachesAnthropic = false
 
     static let openAI = OpenAIQuirks(usesMaxCompletionTokens: true)
 }
@@ -52,20 +56,22 @@ struct OpenAIChatModel: LanguageModel {
         let configuration: Configuration
         init(configuration: Configuration) throws { self.configuration = configuration }
 
-        /// A 400 that names `stream_options`, `reasoning_content`, `tool_choice` or the thinking level is answered once by changing exactly that and asking again. Each fix only
-        /// ever grows what is remembered, so there are at most four more rounds, and a 400 arrives before any of the reply.
+        /// A 400 that names `stream_options`, `reasoning_content`, `tool_choice`, `cache_control` or the thinking level is answered once by changing exactly that and asking again. Each fix only
+        /// ever grows what is remembered, so there are at most five more rounds, and a 400 arrives before any of the reply.
         func respond(to request: LanguageModelExecutorGenerationRequest, model: OpenAIChatModel, streamingInto channel: LanguageModelExecutorGenerationChannel) async throws {
+            let vision = model.vision
             let learned = configuration.learned, base = configuration.baseURL, id = configuration.modelID
             if configuration.quirks.usesMaxCompletionTokens && CloudModelList.responsesOnly(id, tools: !request.enabledToolDefinitions.isEmpty) {
                 throw ChatError.unavailable(String(localized: "\(id) needs OpenAI's Responses API, which Rick does not support yet. Pick another model.", bundle: .module, comment: "Chat error banner"))
             }
             var quirks = learned.quirks(base, id, default: configuration.quirks)
             while true {
-                do { return try await send(request, quirks: quirks, streamingInto: channel) }
+                do { return try await send(request, quirks: quirks, vision: vision, streamingInto: channel) }
                 catch let failure as HTTPFailure where failure.status == 400 {
                     if quirks.sendsStreamUsage && failure.message.localizedCaseInsensitiveContains("stream_options") { quirks.sendsStreamUsage = false }
                     else if !quirks.echoesReasoning && failure.message.localizedCaseInsensitiveContains("reasoning_content") { quirks.echoesReasoning = true }
                     else if quirks.sendsToolChoice && failure.message.localizedCaseInsensitiveContains("tool_choice") { quirks.sendsToolChoice = false }
+                    else if quirks.cachesAnthropic && failure.message.localizedCaseInsensitiveContains("cache_control") { quirks.cachesAnthropic = false }
                     else if configuration.effort != .default && !quirks.refusedEfforts.contains(configuration.effort) && refusesEffort(failure.message) { quirks.refusedEfforts.insert(configuration.effort) }
                     else { throw failure }
                     learned.remember(quirks, base, id)
@@ -81,11 +87,11 @@ struct OpenAIChatModel: LanguageModel {
             return (text.contains("unsupported value") || text.contains("invalid value")) && ["'", "\""].contains { text.contains("\($0)\(sent)\($0)") }
         }
 
-        private func send(_ request: LanguageModelExecutorGenerationRequest, quirks: OpenAIQuirks, streamingInto channel: LanguageModelExecutorGenerationChannel) async throws {
+        private func send(_ request: LanguageModelExecutorGenerationRequest, quirks: OpenAIQuirks, vision: Bool, streamingInto channel: LanguageModelExecutorGenerationChannel) async throws {
             let key = try configuration.transport.apiKey()
             var http = URLRequest(url: configuration.baseURL.appending(components: "chat", "completions"))
             http.httpMethod = "POST"
-            http.httpBody = try JSONSerialization.data(withJSONObject: Self.body(request, model: configuration.modelID, quirks: quirks, effort: configuration.effort))
+            http.httpBody = try JSONSerialization.data(withJSONObject: Self.body(request, model: configuration.modelID, quirks: quirks, effort: configuration.effort, vision: vision), options: .sortedKeys)
             http.setValue("application/json", forHTTPHeaderField: "content-type")
             if !key.isEmpty { http.setValue("Bearer \(key)", forHTTPHeaderField: "Authorization") }
 
@@ -150,9 +156,9 @@ struct OpenAIChatModel: LanguageModel {
         }
 
         /// The Chat Completions request for one model round. Reasoning is replayed only when `quirks.echoesReasoning` asks, and then only for the
-        /// latest tool-using turn.
-        static func body(_ request: LanguageModelExecutorGenerationRequest, model: String, quirks: OpenAIQuirks, effort: Effort = .default) -> [String: Any] {
-            var system: [String] = [], messages: [[String: Any]] = []
+        /// latest tool-using turn. A `tool` message holds text only, so a picture in a tool result follows the round's results as a user message, and is left out without `vision`.
+        static func body(_ request: LanguageModelExecutorGenerationRequest, model: String, quirks: OpenAIQuirks, effort: Effort = .default, vision: Bool = true) -> [String: Any] {
+            var system: [String] = [], messages: [[String: Any]] = [], pictures: [[String: Any]] = []
             var assistant = (text: "", reasoning: "", calls: [[String: Any]]())
             func flush() {
                 defer { assistant = ("", "", []) }
@@ -173,8 +179,13 @@ struct OpenAIChatModel: LanguageModel {
                     }
                 }
             }
+            func addPictures() {
+                if !pictures.isEmpty { messages.append(["role": "user", "content": [["type": "text", "text": "Picture from the tool result above."]] + pictures]) }
+                pictures = []
+            }
             let lastPrompt = request.transcript.lastIndex { if case .prompt = $0 { true } else { false } } ?? -1
             for (position, entry) in request.transcript.enumerated() {
+                if case .toolOutput = entry {} else { addPictures() }
                 switch entry {
                 case .response, .reasoning, .toolCalls, .data: break
                 default: flush()
@@ -189,16 +200,19 @@ struct OpenAIChatModel: LanguageModel {
                 case .toolOutput(let item):
                     let text = Wire.text(item.segments)
                     messages.append(["role": "tool", "tool_call_id": id(item.id), "content": text.isEmpty ? "(no output)" : text])
+                    if vision, let blocks = content(item.segments.filter { if case .attachment = $0 { true } else { false } }) as? [[String: Any]] { pictures += blocks }
                 case .data: break
                 @unknown default: break
                 }
             }
             flush()
+            addPictures()
             if messages.first?["role"] as? String != "user" { messages.insert(["role": "user", "content": "(The conversation so far was shortened.)"], at: 0) }
             if !system.isEmpty { messages.insert(["role": "system", "content": system.joined(separator: "\n\n")], at: 0) }
             var body: [String: Any] = ["model": model, "stream": true, "messages": messages]
             body[quirks.usesMaxCompletionTokens ? "max_completion_tokens" : "max_tokens"] = request.generationOptions.maximumResponseTokens ?? ModelRouter.cloudReplyTokens
             if quirks.sendsStreamUsage { body["stream_options"] = ["include_usage": true] }
+            if quirks.cachesAnthropic, ["anthropic/", "~anthropic/"].contains(where: model.hasPrefix) { body["cache_control"] = ["type": "ephemeral"] }
             if effort != .default, !quirks.refusedEfforts.contains(effort) {
                 if quirks.effortObject { body["reasoning"] = effort == .off ? ["enabled": false] : ["effort": effort.rawValue] }
                 else { body["reasoning_effort"] = effort.chatValue(model: model) }

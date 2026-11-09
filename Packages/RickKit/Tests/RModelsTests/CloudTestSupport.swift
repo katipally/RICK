@@ -162,8 +162,8 @@ final class CloudEmitted: @unchecked Sendable {
 
 let cloudPromptEntry = Transcript.Entry.prompt(.init(segments: [.text(.init(content: "Find it"))]))
 
-func claudeModel(_ session: URLSession, key: String) -> AnthropicModel {
-    AnthropicModel(transport: CloudTransport(session: session) { key }, modelID: "claude-sonnet-5-5")
+func claudeModel(_ session: URLSession, key: String, stablePrefix: Bool = false) -> AnthropicModel {
+    AnthropicModel(transport: CloudTransport(session: session) { key }, modelID: "claude-sonnet-5-5", stablePrefix: stablePrefix)
 }
 
 func openAIModel(_ session: URLSession, key: String, quirks: OpenAIQuirks = OpenAIQuirks()) -> OpenAIChatModel {

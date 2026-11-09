@@ -253,6 +253,40 @@ private let pixel: CGImage = {
     #expect(seen.count == 3 && !learned.quirks(base, "gpt-test", default: OpenAIQuirks()).sendsToolChoice, "later rounds do not pay for the same 400")
 }
 
+// MARK: Prompt caching through OpenRouter
+
+private func cachingModel(_ session: URLSession, key: String, id: String, learned: LearnedQuirks = LearnedQuirks()) -> OpenAIChatModel {
+    OpenAIChatModel(transport: CloudTransport(session: session) { key }, modelID: id, baseURL: URL(string: "https://openrouter.test/api/v1")!, quirks: OpenAIQuirks(effortObject: true, cachesAnthropic: true), learned: learned)
+}
+
+@Test func anAnthropicModelOnOpenRouterAsksForCachingAndOthersDoNot() async throws {
+    for id in ["anthropic/claude-sonnet-5.5", "~anthropic/claude-sonnet-latest"] {
+        let body = try await firstBody(openAIText("ok")) { cachingModel($0, key: $1, id: id) }
+        #expect(body["cache_control"] as? [String: String] == ["type": "ephemeral"], "\(id)")
+    }
+    for id in ["openai/gpt-6.1-sol", "google/gemini-3.8-flash", "deepseek/deepseek-v4-pro", "notanthropic/model"] {
+        #expect(try await firstBody(openAIText("ok")) { cachingModel($0, key: $1, id: id) }["cache_control"] == nil, "\(id) caches by itself")
+    }
+    #expect(try await firstBody(openAIText("ok")) { openAIModel($0, key: $1) }["cache_control"] == nil, "a plain server is never sent it")
+}
+
+@Test func aServerThatRefusesCacheControlIsAskedAgainWithoutItAndRemembersIt() async throws {
+    let key = freshKey("sk-test-"), seen = Seen(), learned = LearnedQuirks(), base = URL(string: "https://openrouter.test/api/v1")!
+    let session = StubCloud.session(key: key) { request, body in
+        seen.add(request, body)
+        return decoded(body)["cache_control"] != nil ? error(400, "Unrecognized key(s) in object: 'cache_control'") : StubCloud.Reply(chunks: openAIText("ok"))
+    }
+    let model = cachingModel(session, key: key, id: "anthropic/claude-sonnet-5.5", learned: learned)
+    _ = try await runCloud(cloudLoop(model, tools: []))
+    #expect(seen.requests.map { $0.body["cache_control"] != nil } == [true, false])
+    _ = try await runCloud(cloudLoop(model, tools: []))
+    #expect(seen.count == 3 && !learned.quirks(base, "anthropic/claude-sonnet-5.5", default: OpenAIQuirks()).cachesAnthropic, "later rounds do not pay for the same 400")
+}
+
+@Test func otherServersDoNotAskForAnthropicCachingUnlessTheRouteSaysSo() async throws {
+    #expect(OpenAIQuirks.openAI.cachesAnthropic == false && OpenAIQuirks().cachesAnthropic == false)
+}
+
 // MARK: Request shape
 
 @Test func noAuthorizationHeaderIsSentWhenTheKeyIsEmpty() async throws {

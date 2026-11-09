@@ -8,7 +8,7 @@ struct GoogleModel: LanguageModel {
     var modelID: String
     var effort = Effort.default
     var learned = LearnedQuirks()
-    var capabilities: LanguageModelCapabilities { LanguageModelCapabilities([.toolCalling, .vision]) }
+    var capabilities: LanguageModelCapabilities { LanguageModelCapabilities(ModelCatalog.traits(.google, modelID).images == true ? [.toolCalling, .vision] : [.toolCalling]) }
     var executorConfiguration: Executor.Configuration { .init(transport: transport, modelID: modelID, clock: TurnClockRef(), effort: effort, learned: learned) }
 
     struct Executor: LanguageModelExecutor {
@@ -35,7 +35,7 @@ struct GoogleModel: LanguageModel {
             let key = try configuration.transport.apiKey()
             var http = URLRequest(url: URL(string: "https://generativelanguage.googleapis.com/v1beta/models/\(configuration.modelID):streamGenerateContent?alt=sse")!)
             http.httpMethod = "POST"
-            http.httpBody = try JSONSerialization.data(withJSONObject: Self.body(request, model: configuration.modelID, effort: effort))
+            http.httpBody = try JSONSerialization.data(withJSONObject: Self.body(request, model: configuration.modelID, effort: effort, vision: ModelCatalog.traits(.google, configuration.modelID).images == true), options: .sortedKeys)
             for (name, value) in ["x-goog-api-key": key, "content-type": "application/json"] { http.setValue(value, forHTTPHeaderField: name) }
 
             let textID = UUID().uuidString, thoughtID = UUID().uuidString, callsID = UUID().uuidString
@@ -76,8 +76,9 @@ struct GoogleModel: LanguageModel {
         }
 
         /// The request for one model round. Function results go back by tool name in the order the calls were made, each call
-        /// with the thought signature Gemini attached to it, which its tool turns require.
-        static func body(_ request: LanguageModelExecutorGenerationRequest, model: String = "", effort: Effort = .default) -> [String: Any] {
+        /// with the thought signature Gemini attached to it, which its tool turns require. A tool's pictures travel as `functionResponse.parts`
+        /// that the result names with `$ref`, which Gemini 3 and later read; without `vision` the tool's text stands alone.
+        static func body(_ request: LanguageModelExecutorGenerationRequest, model: String = "", effort: Effort = .default, vision: Bool = true) -> [String: Any] {
             var system: [String] = [], contents: [(role: String, parts: [[String: Any]])] = []
             func add(_ role: String, _ parts: [[String: Any]]) {
                 guard !parts.isEmpty else { return }
@@ -103,7 +104,16 @@ struct GoogleModel: LanguageModel {
                         if let signature = try? call.metadata["thoughtSignature"]?.value(String.self) { part["thoughtSignature"] = signature }
                         return part
                     })
-                case .toolOutput(let item): add("user", [["functionResponse": ["name": item.toolName, "response": ["result": Wire.text(item.segments)]]]])
+                case .toolOutput(let item):
+                    var response: [String: Any] = ["result": Wire.text(item.segments)], shown: [[String: Any]] = []
+                    for (index, blob) in (vision ? parts(item.segments).compactMap { $0["inlineData"] as? [String: Any] } : []).enumerated() {
+                        let name = "image-\(index + 1)"
+                        response[name] = ["$ref": name]
+                        shown.append(["inlineData": blob.merging(["displayName": name]) { $1 }])
+                    }
+                    var result: [String: Any] = ["name": item.toolName, "response": response]
+                    if !shown.isEmpty { result["parts"] = shown }
+                    add("user", [["functionResponse": result]])
                 case .reasoning, .data: break
                 @unknown default: break
                 }

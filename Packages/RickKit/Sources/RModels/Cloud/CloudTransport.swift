@@ -51,7 +51,7 @@ final class CloudTransport: Hashable, Sendable {
         case let http as HTTPFailure where http.status == 429 || (500...599).contains(http.status):
             let wait = http.retryAfter ?? retryDelay
             return wait <= longestRetryWait ? wait : nil
-        case let url as URLError where [.timedOut, .networkConnectionLost, .cannotConnectToHost, .dnsLookupFailed].contains(url.code): return retryDelay
+        case let url as URLError where [.timedOut, .networkConnectionLost, .secureConnectionFailed, .cannotConnectToHost, .dnsLookupFailed].contains(url.code): return retryDelay
         default: return nil
         }
     }

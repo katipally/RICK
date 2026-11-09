@@ -81,29 +81,36 @@ import Testing
     #expect((declaration["parametersJsonSchema"] as? [String: Any])?["type"] as? String == "object")
 }
 
-@Test func claudeRequestsMarkTheToolsTheSystemPromptAndTheEndOfTheConversationForCaching() async throws {
+@Test(arguments: [true, false]) func claudeRequestsMarkTheToolsTheSystemPromptAndTheEndOfTheConversationForCaching(stablePrefix: Bool) async throws {
     let key = freshKey(), seen = Seen()
     let session = StubCloud.session(key: key) { request, body in
         seen.add(request, body)
         return seen.count == 1 ? StubCloud.Reply(chunks: claudeToolUse(id: "toolu_1", name: "probe", json: [#"{"query":"alpha"}"#])) : StubCloud.Reply(chunks: claudeText("Found alpha."))
     }
     let instructions = Transcript.Entry.instructions(.init(segments: [.text(.init(content: "You are Rick."))], toolDefinitions: []))
-    _ = try await runCloud(cloudLoop(claudeModel(session, key: key), tools: [CloudProbe()]), history: [instructions])
+    _ = try await runCloud(cloudLoop(claudeModel(session, key: key, stablePrefix: stablePrefix), tools: [CloudProbe()]), history: [instructions])
     func marks(_ body: [String: Any]) -> Int {
         let blocks = (body["tools"] as? [[String: Any]] ?? []) + (body["system"] as? [[String: Any]] ?? []) + (body["messages"] as? [[String: Any]] ?? []).flatMap { $0["content"] as? [[String: Any]] ?? [] }
-        return blocks.filter { ($0["cache_control"] as? [String: String]) == ["type": "ephemeral"] }.count
+        return blocks.filter { $0["cache_control"] != nil }.count
     }
+    let hour = ["type": "ephemeral", "ttl": "1h"], standard = ["type": "ephemeral"], prefix = stablePrefix ? hour : standard
     for request in seen.requests {
         let body = request.body
         #expect(marks(body) == 3, "Tools, system and the last message: within the API's four")
-        #expect((body["tools"] as? [[String: Any]])?.last?["cache_control"] != nil)
+        #expect((body["tools"] as? [[String: Any]])?.last?["cache_control"] as? [String: String] == prefix, "Tools kept for an hour only when the prefix is stable, else the cheaper 5 minutes")
         let system = try #require(body["system"] as? [[String: Any]])
-        #expect(system.last?["text"] as? String == "You are Rick." && system.last?["cache_control"] != nil)
+        #expect(system.last?["text"] as? String == "You are Rick." && system.last?["cache_control"] as? [String: String] == prefix)
         let last = try #require((body["messages"] as? [[String: Any]])?.last?["content"] as? [[String: Any]])
-        #expect(last.last?["cache_control"] != nil && last.dropLast().allSatisfy { $0["cache_control"] == nil })
+        #expect(last.last?["cache_control"] as? [String: String] == standard, "The moving end of the conversation keeps the cheaper 5 minutes")
+        #expect(last.dropLast().allSatisfy { $0["cache_control"] == nil })
     }
     let second = try #require((seen.requests[1].body["messages"] as? [[String: Any]])?.last?["content"] as? [[String: Any]])
     #expect(second.last?["type"] as? String == "tool_result", "The breakpoint moves to the newest block each round")
+}
+
+@Test func miniMaxKeepsTheDefaultCacheLifetimeBecauseItDocumentsNoTTL() async throws {
+    let body = try await firstBody(claudeText("x")) { session, key in AnthropicModel(transport: CloudTransport(session: session) { key }, modelID: "MiniMax-M3", dialect: .minimax) }
+    #expect((body["tools"] as? [[String: Any]])?.last?["cache_control"] as? [String: String] == ["type": "ephemeral"])
 }
 
 @Test func cacheCreationTokensCountTowardTheInputTotal() async throws {
@@ -157,6 +164,7 @@ private func claudeFailing(_ first: StubCloud.Reply, times: Int = 1, then: [Stri
         ("overloaded", claudeError(529, "overloaded_error", "Overloaded"), 1),
         ("rate limit", claudeError(429, "rate_limit_error", "slow down", headers: ["retry-after": "0"]), 1),
         ("drop", StubCloud.Reply(failure: .networkConnectionLost), 1),
+        ("tls", StubCloud.Reply(failure: .secureConnectionFailed), 1),
         ("error event first", StubCloud.Reply(chunks: sse([["type": "error", "error": ["type": "overloaded_error", "message": "Overloaded"]]])), 1),
     ]
     for (name, reply, _) in replies {
@@ -577,9 +585,12 @@ func realGeminiAnswers() async throws {
     #expect(HTTPFailure(status: 402, message: "Your credit balance is too low").localizedDescription.contains("credit balance"))
 }
 
-@Test func aModelOverTheNetworkGetsFiveMinutesOfSilenceAndALocalOneKeepsNinetySeconds() async throws {
-    let router = ModelRouter(preference: .cloud(.anthropic), consent: ConsentLedger([.anthropic]), health: RouteHealth(), keychain: Keychain(service: "com.rick.tests.\(UUID().uuidString)"))
-    #expect(try await router.backend(.cloud(.anthropic), local: localBackend(), box: FailureBox()).modelStall == .seconds(300))
+@Test func aWireThatPingsGetsNinetySecondsOfSilenceOneThatDoesNotGetFiveMinutesAndALocalOneNinety() async throws {
+    let router = ModelRouter(preference: .cloud(.anthropic), consent: ConsentLedger([.anthropic, .openrouter, .openai]), health: RouteHealth(), keychain: Keychain(service: "com.rick.tests.\(UUID().uuidString)"))
+    #expect(try await router.backend(.cloud(.anthropic), local: localBackend(), box: FailureBox()).modelStall == ModelRouter.cloudKeepAliveStall)
+    #expect(try await router.backend(.cloud(.openrouter), local: localBackend(), box: FailureBox()).modelStall == ModelRouter.cloudKeepAliveStall)
+    #expect(try await router.backend(.cloud(.openai), local: localBackend(), box: FailureBox()).modelStall == ModelRouter.cloudModelStall, "Chat Completions says nothing while a model reasons")
+    #expect(ModelRouter.cloudKeepAliveStall == .seconds(90) && ModelRouter.cloudModelStall == .seconds(300))
     #expect(try await router.backend(.local, local: localBackend(), box: FailureBox()).modelStall == .seconds(90))
 }
 
