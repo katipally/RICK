@@ -92,7 +92,7 @@ public final class Approver {
         let continuation: CheckedContinuation<(ApprovalDecision, Surface), Never>
         let helpers: [Task<Void, Never>]
     }
-    private let settings: ConfigFile<RickSettings>
+    let settings: ConfigFile<RickSettings>
     private let presenter: any ApprovalPresenter
     private let audit: (any AuditLogging)?
     private let tasks: (any TaskStoring)?
@@ -100,6 +100,7 @@ public final class Approver {
     private var waiting: [String: Waiting] = [:]
     private var observers: [@MainActor (Change) -> Void] = []
     private var unattended: Set<TaskID> = []
+    private var refused: [TaskID: [String]] = [:]
 
     public enum Change: Sendable, Equatable { case requested(PendingApproval), resolved(String) }
 
@@ -109,11 +110,22 @@ public final class Approver {
     }
 
     /// Marks a task that nobody watches, such as a routine or `rick run --unattended`. In `askOnce` mode its approvals, and those of the sub-agents it starts, are declined
-    /// at once, and no standing "always allow" answers for it. In `auto` mode they are allowed like any other.
-    public func setUnattended(_ id: TaskID, _ on: Bool) { if on { unattended.insert(id) } else { unattended.remove(id) } }
+    /// at once, and no standing "always allow" answers for it. In `auto` mode they are allowed like any other, except Sentinel's question about a new website, which is always declined.
+    public func setUnattended(_ id: TaskID, _ on: Bool) {
+        refused[id] = nil
+        if on { unattended.insert(id) } else { unattended.remove(id) }
+    }
+
+    /// What an unattended task asked for and was declined, as one line each in the order asked, until it ends.
+    public func refusals(of id: TaskID) -> [String] { refused[id] ?? [] }
+
+    func isUnattended(_ id: TaskID?) -> Bool { id.map(unattended.contains) ?? false }
 
     /// Bundle IDs the user added in Settings for computer use to ask about every time.
     public var sensitiveApps: [String] { settings.value.sensitiveApps }
+
+    /// Whether Settings lets computer use bring an app forward and use the user's own pointer.
+    public var computerRealPointer: Bool { settings.value.computerRealPointer }
 
     /// Approvals nobody has answered yet, oldest first, for a surface that joins late.
     public var pending: [PendingApproval] {
@@ -133,6 +145,16 @@ public final class Approver {
         return .accepted
     }
 
+    private func isAuto(_ request: ApprovalRequest) -> Bool { settings.value.approvalMode == .auto && !request.askEveryTime }
+
+    private func allowsWithoutCard(_ request: ApprovalRequest, unattended: Bool) -> Bool {
+        (request.risk == .reversibleWrite && request.inWorkspace) || isAuto(request) || (!unattended && !request.askEveryTime && settings.value.alwaysAllow.contains(request.key))
+    }
+
+    /// Whether `authorize` would let `request` through now without showing a card, as `authorize` decides it but with no effect: nothing is logged, shown or saved.
+    /// A request that would be declined at once, because the run is unattended, also answers false.
+    public func allowsWithoutCard(_ request: ApprovalRequest) -> Bool { allowsWithoutCard(request, unattended: isUnattended(request.taskID)) }
+
     /// Returns when the action may run; throws `ChatError.declined` otherwise, and when the audit log cannot take the decision.
     @discardableResult
     public func authorize(_ request: ApprovalRequest) async throws -> Authorization {
@@ -145,8 +167,8 @@ public final class Approver {
             await log(request, .refused, by: .policy)
             throw ChatError.declined("Blocked: Rick never does this (\(reason)). Nothing was changed.")
         }
-        let auto = settings.value.approvalMode == .auto && !request.askEveryTime
-        if (request.risk == .reversibleWrite && request.inWorkspace) || auto || (!nobodyHere && !request.askEveryTime && settings.value.alwaysAllow.contains(request.key)) {
+        let auto = isAuto(request)
+        if allowsWithoutCard(request, unattended: nobodyHere) {
             let ref = try await record(request, .allowed, by: auto ? .auto : .policy)
             try await markOutward(request)
             return Authorization(request: request, ref: ref)
@@ -160,6 +182,7 @@ public final class Approver {
             await emit(shown, requested)
             await emit(shown, .approvalResolved(id: id, decision: .deny, by: .policy))
             await log(request, .denied, by: .policy)
+            if let parent { refused[parent, default: []].append(String(Redaction.redact(request.headline).prefix(BlockedRun.headlineLimit))) }
             throw ChatError.declined("No one is here to answer, because this run is unattended, so it was declined. Nothing was changed. Do not retry unless asked.")
         }
         let clock = TurnClock.current
@@ -215,7 +238,8 @@ public final class Approver {
     /// Adapts a tool that still asks with a plain summary and a yes/no answer.
     public func approval(tool: String, action: String, risk: Risk, askEveryTime: Bool = false, taskID: TaskID? = nil, caller: String = "chat") -> ApprovalPrompt {
         { [self] summary in
-            (try? await authorize(ApprovalRequest(tool: tool, action: action, summary: summary, risk: risk, scope: ApprovalScope.current, askEveryTime: askEveryTime, taskID: taskID, caller: caller))) != nil
+            if let destination = Sentinel.destination, (try? await guardOutbound(destination, via: tool, taskID: taskID, caller: caller)) == nil { return false }
+            return (try? await authorize(ApprovalRequest(tool: tool, action: action, summary: summary, risk: risk, scope: ApprovalScope.current, askEveryTime: askEveryTime, taskID: taskID, caller: caller))) != nil
         }
     }
 
@@ -239,7 +263,7 @@ public final class Approver {
     }
 
     /// For decisions that stop the action anyway, so a failed write changes nothing.
-    private func log(_ request: ApprovalRequest, _ decision: AuditEntry.Decision, by surface: Surface) async {
+    func log(_ request: ApprovalRequest, _ decision: AuditEntry.Decision, by surface: Surface) async {
         do { _ = try await record(request, decision, by: surface) } catch {}
     }
 

@@ -23,55 +23,74 @@ import RComputer
     @Guide(description: "Name for redrawing or removing this item later. Omit for a new one.") public var id: String?
 }
 
-@Generable public struct BoardDrawArguments: Sendable {
-    @Guide(description: "Up to 8 items to draw, or redraw by id") public var items: [BoardItemArguments]
+@Generable public struct BoardArguments: Sendable {
+    @Guide(description: "Up to 8 items to draw, or redraw by id") public var items: [BoardItemArguments]?
+    @Guide(description: "Ids to remove from the screen; [] removes everything on the board. Not together with items.") public var clear: [String]?
 }
 
-public struct BoardDrawTool: Tool {
-    public let name = "board_draw"
-    public let description = "Draw on the user's screen, on any display: ink (arrow, box, circle, line, freehand, label) to point and guide, text panels with Copy and Insert, and images. It only draws; the user presses Copy or Insert. Drawing needs no earlier read unless the target is something on screen: with no at, an item goes near the mouse. Ink stays until the user presses the Clear pill or board_clear removes it; draw with the same id to move or change an item. Ink and panels do not appear in screen_context, screenshots or look, so never verify by looking. The result lists each item with its position in screen points (not computer look's window pixels, so the numbers differ), its display (numbered from 1, the primary first) and what is on screen under it, and names what a text: label matched; it is the ground truth for what is on screen. If it is over the wrong thing, redraw with the same id using text: or a token, not edited coordinates."
+public struct BoardTool: Tool {
+    public let name = "board"
+    public let description = "Draw on the user's screen, on any display, or clear it. Ink (arrow, box, circle, line, freehand, label) points and guides; panels hold text with Copy and Insert; images too. No earlier read is needed unless the target is on screen; with no at, an item goes near the mouse. Ink stays until the user presses the Clear pill or clear removes it; draw with the same id to move or change an item. Ink and panels do not appear in screen_context, screenshots or look, so never verify by looking. The result gives each item's position in screen points (not computer look's window pixels), its display (from 1, primary first), what is on screen under it and what a text: label matched; if that is wrong, redraw with the same id using text: or a token, not edited coordinates."
     static let limit = 8
     static let pointLimit = 400
     let gate: ToolGate
     let computer: ComputerTurn
 
-    public func call(arguments a: BoardDrawArguments) async throws -> String {
-        try await gate.run(name, "draw", "\(a.items.count) items", ask: { nil }) {
-            guard (1...Self.limit).contains(a.items.count) else { throw ChatError.invalidRequest("Draw 1 to \(Self.limit) items per call.") }
-            var items: [BoardItem] = []
-            var matched: [String] = []
-            for argument in a.items {
-                let (drawn, found) = try await item(argument)
-                items.append(drawn)
-                matched.append(found)
+    public func call(arguments a: BoardArguments) async throws -> String {
+        let items = a.items ?? []
+        return try await gate.run(name, a.clear == nil ? "draw" : "clear", a.clear.map { $0.joined(separator: " ").nonEmpty ?? "all" } ?? "\(items.count) items", ask: { gate.readOnly ? Ask("Draw on the screen", .reversibleWrite) : nil }) {
+            switch (items.isEmpty, a.clear) {
+            case (false, nil): return try await draw(items)
+            case (true, let ids?): return await clear(ids)
+            default: throw ChatError.invalidRequest("Give either items to draw or clear to remove, not both.")
             }
-            let toDraw = items
-            let (ids, withoutField, evicted) = await MainActor.run {
-                let before = Board.shared.items.map(\.id)
-                let ids = Board.shared.draw(toDraw)
-                let held = Dictionary(Board.shared.items.map { ($0.id, $0) }, uniquingKeysWith: { first, _ in first })
-                return (ids, zip(ids, toDraw).filter { $0.1.target == .focusedElement && held[$0.0]?.target != .focusedElement }.map { $0.0 }, before.filter { held[$0] == nil })
-            }
-            try await Task.sleep(for: .milliseconds(600))
-            let onScreen = Set(await MainActor.run { Board.shared.shown(ids) })
-            let placed = await MainActor.run { Board.shared.placed(ids) }
-            let hidden = ids.filter { !onScreen.contains($0) }
-            var drawn: [String] = []
-            for ((id, item), found) in zip(zip(ids, toDraw), matched) where onScreen.contains(id) {
-                let head = "\(item.kind.rawValue) \(id)\(found)"
-                guard let spot = placed[id] else { drawn.append(head); continue }
-                let beneath = item.kind.isInk ? await ScreenLocator.under(Self.target(of: item, drawn: spot.frame)) : nil
-                drawn.append("\(head) at \(Self.position(spot.frame)) on display \(spot.display)" + (beneath.map { ", over \($0)" } ?? ""))
-            }
-            var result = drawn.isEmpty ? "" : "On screen:\n" + drawn.joined(separator: "\n")
-            result += hidden.isEmpty ? "\nDo not repeat panel text in chat." : "\nNOT visible: \(hidden.joined(separator: ", ")); give that content in chat instead."
-            if !evicted.isEmpty { result += " The board was full, so \(evicted.joined(separator: ", ")) was removed." }
-            let insertsElsewhere = zip(ids, toDraw).filter { $0.1.target == .focusedElement && $0.1.anchor != .focusedElement && !withoutField.contains($0.0) }.map(\.0)
-            if !insertsElsewhere.isEmpty { result += " Insert on \(insertsElsewhere.joined(separator: ", ")) writes into the field focused now, not the field it points at." }
-            if !withoutField.isEmpty { result += " No focused text field was found, so \(withoutField.joined(separator: ", ")) has Copy only. Tell the user." }
-            result += "\nInk is invisible to your screen reads; this list is what is on screen."
-            return result
         }
+    }
+
+    private func clear(_ ids: [String]) async -> String {
+        let (removed, left) = await MainActor.run {
+            let before = Board.shared.items.count
+            Board.shared.clear(ids.isEmpty ? nil : ids)
+            return (before - Board.shared.items.count, Board.shared.items.count)
+        }
+        return removed == 0 ? "Nothing matched; the board holds \(left) items." : "Removed \(removed) items; \(left) left."
+    }
+
+    private func draw(_ arguments: [BoardItemArguments]) async throws -> String {
+        guard (1...Self.limit).contains(arguments.count) else { throw ChatError.invalidRequest("Draw 1 to \(Self.limit) items per call.") }
+        var items: [BoardItem] = []
+        var matched: [String] = []
+        for argument in arguments {
+            let (drawn, found) = try await item(argument)
+            items.append(drawn)
+            matched.append(found)
+        }
+        let toDraw = items
+        let (ids, withoutField, evicted) = await MainActor.run {
+            let before = Board.shared.items.map(\.id)
+            let ids = Board.shared.draw(toDraw)
+            let held = Dictionary(Board.shared.items.map { ($0.id, $0) }, uniquingKeysWith: { first, _ in first })
+            return (ids, zip(ids, toDraw).filter { $0.1.target == .focusedElement && held[$0.0]?.target != .focusedElement }.map { $0.0 }, before.filter { held[$0] == nil })
+        }
+        try await Task.sleep(for: .milliseconds(600))
+        let onScreen = Set(await MainActor.run { Board.shared.shown(ids) })
+        let placed = await MainActor.run { Board.shared.placed(ids) }
+        let hidden = ids.filter { !onScreen.contains($0) }
+        var drawn: [String] = []
+        for ((id, item), found) in zip(zip(ids, toDraw), matched) where onScreen.contains(id) {
+            let head = "\(item.kind.rawValue) \(id)\(found)"
+            guard let spot = placed[id] else { drawn.append(head); continue }
+            let beneath = item.kind.isInk ? await ScreenLocator.under(Self.target(of: item, drawn: spot.frame)) : nil
+            drawn.append("\(head) at \(Self.position(spot.frame)) on display \(spot.display)" + (beneath.map { ", over \($0)" } ?? ""))
+        }
+        var result = drawn.isEmpty ? "" : "On screen:\n" + drawn.joined(separator: "\n")
+        result += hidden.isEmpty ? "\nDo not repeat panel text in chat." : "\nNOT visible: \(hidden.joined(separator: ", ")); give that content in chat instead."
+        if !evicted.isEmpty { result += " The board was full, so \(evicted.joined(separator: ", ")) was removed." }
+        let insertsElsewhere = zip(ids, toDraw).filter { $0.1.target == .focusedElement && $0.1.anchor != .focusedElement && !withoutField.contains($0.0) }.map(\.0)
+        if !insertsElsewhere.isEmpty { result += " Insert on \(insertsElsewhere.joined(separator: ", ")) writes into the field focused now, not the field it points at." }
+        if !withoutField.isEmpty { result += " No focused text field was found, so \(withoutField.joined(separator: ", ")) has Copy only. Tell the user." }
+        result += "\nInk is invisible to your screen reads; this list is what is on screen."
+        return result
     }
 
     /// The point an ink item marks: where an arrow's head or a line's end lands, else the middle of its anchor, else of what was drawn.
@@ -179,33 +198,11 @@ public struct BoardDrawTool: Tool {
     }
 }
 
-@Generable public struct BoardClearArguments: Sendable {
-    @Guide(description: "Ids to remove. Empty removes everything on the board.") public var ids: [String]?
-}
-
-public struct BoardClearTool: Tool {
-    public let name = "board_clear"
-    public let description = "Remove items board_draw put on the screen, by id, or everything when no ids are given. The result says how many were removed and how many are left."
-    let gate: ToolGate
-
-    public func call(arguments a: BoardClearArguments) async throws -> String {
-        try await gate.run(name, "clear", a.ids?.joined(separator: " ") ?? "all", ask: { nil }) {
-            let ids = a.ids.flatMap { $0.isEmpty ? nil : $0 }
-            let (removed, left) = await MainActor.run {
-                let before = Board.shared.items.count
-                Board.shared.clear(ids)
-                return (before - Board.shared.items.count, Board.shared.items.count)
-            }
-            return removed == 0 ? "Nothing matched; the board holds \(left) items." : "Removed \(removed) items; \(left) left."
-        }
-    }
-}
-
 extension RickTools {
-    /// `board_draw` and `board_clear`, built for one turn. Drawing only shows something, so neither asks: Insert is the user's own click on the panel.
-    /// They take the turn's computer session to turn its element tokens and window pixels into screen points. Kept out of `make` because the board is AppKit and lives in the app.
-    public static func board(computer: ComputerTurn, approver: Approver, trace: ToolTrace, results: ResultBudget = .fallback, taskID: TaskID? = nil, caller: String = "chat") -> [any Tool] {
-        let gate = ToolGate(approver: approver, trace: trace, results: results, taskID: taskID, caller: caller)
-        return [BoardDrawTool(gate: gate, computer: computer), BoardClearTool(gate: gate)]
+    /// `board`, built for one turn. Drawing only shows something, so it never asks: Insert is the user's own click on the panel.
+    /// It takes the turn's computer session to turn its element tokens and window pixels into screen points. Kept out of `make` because the board is AppKit and lives in the app.
+    public static func board(computer: ComputerTurn, approver: Approver, trace: ToolTrace, results: ResultBudget = .fallback, readOnly: Bool = false, taskID: TaskID? = nil, caller: String = "chat") -> [any Tool] {
+        let gate = ToolGate(approver: approver, trace: trace, results: results, readOnly: readOnly, taskID: taskID, caller: caller)
+        return [BoardTool(gate: gate, computer: computer)]
     }
 }

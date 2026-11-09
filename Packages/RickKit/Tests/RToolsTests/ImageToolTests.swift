@@ -19,6 +19,15 @@ struct ImageToolTests {
         GenerateImageTool(gate: h.gate, generator: fake, directory: h.root.appending(path: "attachments"))
     }
 
+    @Test func aReadOnlyTurnRefusesToCreateAPictureAndSendsNothingToTheModel() async throws {
+        let h = Harness()
+        defer { h.cleanUp() }
+        let directory = h.root.appending(path: "attachments")
+        let quiet = GenerateImageTool(gate: ToolGate(approver: h.approver, trace: h.trace, readOnly: true), generator: FakeImages(failure: ChatError.invalidRequest("generator was called")), directory: directory)
+        let reply = try await quiet.call(arguments: .init(prompt: "a fox", aspect: nil))
+        #expect(reply.contains("nothing was changed") && !FileManager.default.fileExists(atPath: directory.path) && h.presenter.asked.isEmpty)
+    }
+
     @Test func itSavesThePictureUnderTheAttachmentStoreNameAndTellsWhere() async throws {
         let h = Harness()
         defer { h.cleanUp() }

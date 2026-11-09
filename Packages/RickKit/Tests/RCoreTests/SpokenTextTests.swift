@@ -8,6 +8,11 @@ struct SpokenGrammarTests {
         for said in ["", "no", "stop the music", "please stop", "don't stop", "stop, then open mail", "stopwatch", "cancel my 3pm", "never minded", "stop stop", "   "] { #expect(!SpokenStop.matches(said), "\(said)") }
     }
 
+    @Test func onlyAWholeStopEverythingPhraseStopsEverything() {
+        for said in ["stop everything", "Stop everything.", " STOP EVERYTHING! ", "emergency stop", "Rick, stop everything", "Hey Rick stop everything", "okay, emergency stop", "stop all", "stop everything now"] { #expect(SpokenStop.everything(said), "\(said)") }
+        for said in ["", "stop", "cancel", "stop it", "stop everything in this folder", "don't stop everything", "emergency", "emergency stop button", "stop everything and open mail", "rick", "   "] { #expect(!SpokenStop.everything(said), "\(said)") }
+    }
+
     @Test func onlyAWholeApprovingPhraseApproves() {
         for said in ["confirm", "Confirm.", "yes", "YES!", " approve ", "Approved", "yeah", "yep", "yup", "allow", "go ahead", "do it", "yes please", "please do", "Yes, please."] {
             #expect(SpokenAnswer(heard: said) == .confirm, "\(said)")

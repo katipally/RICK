@@ -13,6 +13,8 @@ public struct UndoEntry: Codable, Sendable, Equatable, Identifiable {
         case removeReminder(id: String), revertReminder(ReminderItem), recreateReminder(ReminderItem)
         case restoreClipboard(String)
         case revertMemory(entry: String)
+        /// A reminder, follow-up or routine the `schedule` tool added.
+        case cancelScheduled(id: String)
     }
     public let id: String
     public let at: Date
@@ -129,6 +131,9 @@ public actor UndoJournal {
             guard let memory = system.memory else { throw UndoError.unavailable("Memory") }
             try await memory.undo(journalEntry)
             message = "Reverted the memory change."
+        case .cancelScheduled(let scheduled):
+            guard let cancel = system.cancelScheduled else { throw UndoError.unavailable("Scheduling") }
+            message = try await cancel(scheduled).map { "Cancelled “\($0)”." } ?? "It was already gone."
         }
         entry.undoneAt = .now
         try write(entry)

@@ -30,6 +30,17 @@ public enum SpokenStop {
         while let last = said.last, last.isPunctuation || last.isWhitespace { said.removeLast() }
         return phrases.contains(said)
     }
+
+    private static let everythingPhrases: Set<String> = ["stop everything", "stop everything now", "stop all", "emergency stop"]
+    private static let addressing: Set<String> = ["rick", "hey", "ok", "okay", "please"]
+
+    /// Stops all of Rick's activity, not just the reply. The whole utterance must be the phrase, optionally addressed to Rick: "stop everything in this folder" is a new instruction.
+    public static func everything(_ heard: String) -> Bool {
+        var words = heard.lowercased().replacingOccurrences(of: "\u{2019}", with: "'")
+            .split(whereSeparator: { !($0.isLetter || $0.isNumber || $0 == "'") }).map(String.init)[...]
+        while let first = words.first, addressing.contains(first) { words.removeFirst() }
+        return everythingPhrases.contains(words.joined(separator: " "))
+    }
 }
 
 /// Rewrites text for the ear: no secrets, no full paths, no web addresses beyond the host, no markup, and a bounded length.

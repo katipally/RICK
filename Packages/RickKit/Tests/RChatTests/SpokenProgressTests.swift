@@ -18,6 +18,14 @@ struct SpokenProgressTests {
         #expect(note(200) == nil, "at most three per run")
     }
 
+    @Test func browseScheduleTaskAndCardEachHaveTheirOwnSentence() {
+        let said = ["browse", "schedule", "task", "card"].map { label -> String? in
+            var progress = SpokenProgress()
+            return progress.note(label: label, elapsed: .seconds(30), spokenSoFar: false, now: t0)
+        }
+        #expect(said == ["Still using Chrome.", "Still scheduling.", "Still working with a task.", "Still making a card."])
+    }
+
     @Test func nothingIsSaidOverARunThatIsAlreadyBeingRead() {
         var progress = SpokenProgress()
         #expect(progress.note(label: "web", elapsed: .seconds(40), spokenSoFar: true, now: t0) == nil)

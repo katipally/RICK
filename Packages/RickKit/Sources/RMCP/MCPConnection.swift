@@ -2,6 +2,7 @@ import Foundation
 import RChat
 import RHome
 import Darwin
+import os
 
 private final class MCPRedirectPolicy: NSObject, URLSessionTaskDelegate, @unchecked Sendable {
     func urlSession(_ session: URLSession, task: URLSessionTask, willPerformHTTPRedirection response: HTTPURLResponse,
@@ -13,12 +14,96 @@ private final class MCPRedirectPolicy: NSObject, URLSessionTaskDelegate, @unchec
     }
 }
 
+/// The live stdio server groups of one owner, so a quit can kill them all without waiting on any connection.
+final class MCPGroups: Sendable {
+    private let pids = OSAllocatedUnfairLock(initialState: Set<pid_t>())
+    func add(_ pid: pid_t) { pids.withLock { _ = $0.insert(pid) } }
+    func remove(_ pid: pid_t) { pids.withLock { _ = $0.remove(pid) } }
+    func killAll() { pids.withLock { groups in groups.forEach { killpg($0, SIGKILL) }; groups.removeAll() } }
+}
+
+/// A stdio server leading its own process group, so killpg also reaches what npx, uvx, node and python start.
+private final class MCPChild: @unchecked Sendable {
+    let pid: pid_t
+    private let groups: MCPGroups
+    private let reaped = OSAllocatedUnfairLock(initialState: false)
+    private var exitWatch: DispatchSourceProcess?
+
+    private init(pid: pid_t, groups: MCPGroups) { self.pid = pid; self.groups = groups }
+
+    static func spawn(executable: String, arguments: [String], environment: [String: String], groups: MCPGroups, onExit: @escaping @Sendable () -> Void) throws
+        -> (child: MCPChild, input: FileHandle, output: FileHandle, error: FileHandle) {
+        var toChild: [Int32] = [0, 0], fromChild: [Int32] = [0, 0], errors: [Int32] = [0, 0]
+        guard pipe(&toChild) == 0, pipe(&fromChild) == 0, pipe(&errors) == 0 else { throw POSIXError(POSIXErrorCode(rawValue: errno) ?? .EIO) }
+        var actions: posix_spawn_file_actions_t?
+        posix_spawn_file_actions_init(&actions)
+        var attributes: posix_spawnattr_t?
+        posix_spawnattr_init(&attributes)
+        defer { posix_spawn_file_actions_destroy(&actions); posix_spawnattr_destroy(&attributes) }
+        posix_spawn_file_actions_adddup2(&actions, toChild[0], 0)
+        posix_spawn_file_actions_adddup2(&actions, fromChild[1], 1)
+        posix_spawn_file_actions_adddup2(&actions, errors[1], 2)
+        // Own group so closing reaches grandchildren; default signals so nothing Rick ignores or blocks (SIGTERM, SIGPIPE) is inherited.
+        var none = sigset_t(), every = sigset_t()
+        sigemptyset(&none); sigfillset(&every)
+        posix_spawnattr_setsigmask(&attributes, &none)
+        posix_spawnattr_setsigdefault(&attributes, &every)
+        posix_spawnattr_setflags(&attributes, Int16(POSIX_SPAWN_SETPGROUP | POSIX_SPAWN_CLOEXEC_DEFAULT | POSIX_SPAWN_SETSIGMASK | POSIX_SPAWN_SETSIGDEF))
+        posix_spawnattr_setpgroup(&attributes, 0)
+        let argv = ([executable] + arguments).map { strdup($0) } + [nil]
+        let envp = environment.map { strdup("\($0.key)=\($0.value)") } + [nil]
+        defer { argv.forEach { free($0) }; envp.forEach { free($0) } }
+        var pid: pid_t = 0
+        let code = posix_spawn(&pid, executable, &actions, &attributes, argv, envp)
+        close(toChild[0]); close(fromChild[1]); close(errors[1])
+        guard code == 0 else {
+            close(toChild[1]); close(fromChild[0]); close(errors[0])
+            throw POSIXError(POSIXErrorCode(rawValue: code) ?? .EIO)
+        }
+        let child = MCPChild(pid: pid, groups: groups)
+        groups.add(pid)
+        let watch = DispatchSource.makeProcessSource(identifier: pid, eventMask: .exit, queue: .global())
+        watch.setEventHandler { [weak child] in _ = child?.reap(); onExit() }
+        child.exitWatch = watch
+        watch.activate()
+        return (child, FileHandle(fileDescriptor: toChild[1], closeOnDealloc: true),
+                FileHandle(fileDescriptor: fromChild[0], closeOnDealloc: true), FileHandle(fileDescriptor: errors[0], closeOnDealloc: true))
+    }
+
+    /// True once the leader is reaped, so a pid is never waited on twice.
+    private func reap() -> Bool {
+        reaped.withLock { done in
+            guard !done else { return true }
+            var status: Int32 = 0
+            let result = waitpid(pid, &status, WNOHANG)
+            if result > 0 || (result < 0 && errno == ECHILD) { done = true }
+            return done
+        }
+    }
+
+    private func waitForLeader() {
+        var polls = 0
+        while !reap(), polls < 100 { usleep(10_000); polls += 1 }
+    }
+
+    /// Asks the group to end, gives the leader up to a second, then kills whatever is left. Synchronous so a quitting app cannot skip it.
+    func stop() {
+        killpg(pid, SIGTERM)
+        waitForLeader()
+        killpg(pid, SIGKILL)
+        waitForLeader()
+        exitWatch?.cancel(); exitWatch = nil
+        groups.remove(pid)
+    }
+}
+
 public actor MCPConnection {
     private let config: MCPServerConfig
     private let timeout: Duration
     private let launchEnvironment: [String: String]?
     private let responseLimit: Int
-    private var process: Process?
+    private let groups: MCPGroups
+    private var process: MCPChild?
     private var input: FileHandle?
     private var output: FileHandle?
     private var errorOutput: FileHandle?
@@ -35,7 +120,11 @@ public actor MCPConnection {
     private let network: URLSession
 
     public init(config: MCPServerConfig, timeout: Duration = .seconds(30), launchEnvironment: [String: String]? = nil, responseLimit: Int = 1_048_576) {
-        self.config = config; self.timeout = timeout
+        self.init(config: config, timeout: timeout, launchEnvironment: launchEnvironment, responseLimit: responseLimit, groups: MCPGroups())
+    }
+
+    init(config: MCPServerConfig, timeout: Duration = .seconds(30), launchEnvironment: [String: String]? = nil, responseLimit: Int = 1_048_576, groups: MCPGroups) {
+        self.groups = groups; self.config = config; self.timeout = timeout
         self.launchEnvironment = launchEnvironment
         self.responseLimit = min(max(responseLimit, 1_048_576), 16_777_216)
         let settings = URLSessionConfiguration.ephemeral
@@ -50,16 +139,7 @@ public actor MCPConnection {
         reader?.cancel(); reader = nil
         try? input?.close(); try? output?.close(); try? errorOutput?.close()
         input = nil; output = nil; errorOutput = nil
-        if let process, process.isRunning {
-            let pid = process.processIdentifier
-            if pid > 0, pid != getpid() { kill(pid, SIGTERM) }
-            // Kill only our own child if it ignores SIGTERM; do not orphan it.
-            Task.detached {
-                try? await Task.sleep(for: .seconds(1))
-                if process.isRunning, pid > 0, pid != getpid() { kill(pid, SIGKILL) }
-            }
-        }
-        process = nil; buffer.removeAll(); scanned = 0
+        process?.stop(); process = nil; buffer.removeAll(); scanned = 0
         for timer in timers.values { timer.cancel() }; timers.removeAll()
         let outstanding = pending.values; pending.removeAll()
         for continuation in outstanding { continuation.resume(throwing: CancellationError()) }
@@ -115,32 +195,30 @@ public actor MCPConnection {
     }
 
     private func launch() throws {
-        let child = Process(); let stdin = Pipe(); let stdout = Pipe(); let stderr = Pipe()
-        child.executableURL = config.command.hasPrefix("/") ? URL(fileURLWithPath: config.command) : URL(fileURLWithPath: "/usr/bin/env")
-        child.arguments = (config.command.hasPrefix("/") ? [] : [config.command]) + config.args
+        let absolute = config.command.hasPrefix("/")
         var environment = launchEnvironment ?? ProcessInfo.processInfo.environment
         environment["PATH"] = environment["PATH"] ?? "/opt/homebrew/bin:/usr/local/bin:/usr/bin:/bin"
         for (key, value) in config.env { environment[key] = try Self.expand(value) }
-        child.environment = environment
-        child.standardInput = stdin; child.standardOutput = stdout; child.standardError = stderr
-        input = stdin.fileHandleForWriting; output = stdout.fileHandleForReading; errorOutput = stderr.fileHandleForReading
+        let spawned: (child: MCPChild, input: FileHandle, output: FileHandle, error: FileHandle)
+        do {
+            spawned = try MCPChild.spawn(executable: absolute ? config.command : "/usr/bin/env", arguments: (absolute ? [] : [config.command]) + config.args,
+                                         environment: environment, groups: groups) { [weak self] in Task { await self?.childExited() } }
+        } catch { throw ChatError.invalidRequest("Could not launch MCP command. Use an absolute executable path and verify it is installed. \(error.localizedDescription)") }
+        process = spawned.child; input = spawned.input; output = spawned.output; errorOutput = spawned.error
         // A helper can exit between readiness and write(). Treat EPIPE as a transport error,
         // never as SIGPIPE terminating the entire app.
-        _ = fcntl(stdin.fileHandleForWriting.fileDescriptor, F_SETNOSIGPIPE, 1)
+        _ = fcntl(spawned.input.fileDescriptor, F_SETNOSIGPIPE, 1)
         let (chunks, continuation) = AsyncStream<Data>.makeStream(bufferingPolicy: .bufferingOldest(responseLimit / 4096 + 32))
         reader = Task { [weak self] in
             for await data in chunks { await self?.receive(data) }
         }
-        stdout.fileHandleForReading.readabilityHandler = { handle in
+        spawned.output.readabilityHandler = { handle in
             let data = handle.availableData
             if case .dropped = continuation.yield(data) { continuation.finish() }
             if data.isEmpty { handle.readabilityHandler = nil; continuation.finish() }
         }
         // Drain stderr, but do not surface credentials from third-party logs.
-        stderr.fileHandleForReading.readabilityHandler = { handle in if handle.availableData.isEmpty { handle.readabilityHandler = nil } }
-        child.terminationHandler = { [weak self] _ in Task { await self?.childExited() } }
-        do { try child.run(); process = child }
-        catch { throw ChatError.invalidRequest("Could not launch MCP command. Use an absolute executable path and verify it is installed. \(error.localizedDescription)") }
+        spawned.error.readabilityHandler = { handle in if handle.availableData.isEmpty { handle.readabilityHandler = nil } }
     }
 
     private func childExited() {

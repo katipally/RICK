@@ -52,6 +52,23 @@ private let arguments = ProbeArguments(text: "x")
     #expect(flaky.value == 9, "a success between failures keeps the tool available")
 }
 
+private struct PictureProbe: Tool {
+    let name = "look"
+    let description = "Fixture"
+    let fails: Bool
+    func call(arguments: ProbeArguments) async throws -> PictureResult {
+        if fails { throw SoftFailure("down") }
+        return PictureResult("ok")
+    }
+}
+
+@Test func aToolWhoseOutputHasPicturesAlsoGetsFailureAndPausedTextAsItsResult() async throws {
+    let tool = RecoveringTool(base: PictureProbe(fails: true), ledger: ToolFailureLedger())
+    for _ in 0..<ToolFailureLedger.limit { #expect(try await tool.call(arguments: arguments).text.hasPrefix("look failed: down")) }
+    let paused = try await tool.call(arguments: arguments)
+    #expect(paused.text.contains("Do not call it again") && paused.images.isEmpty)
+}
+
 @Test func wrappingKeepsEachToolsDefinition() {
     let wrapped = RecoveringTools.wrap([ProbeTool { "ok" }])
     #expect(wrapped.map(\.name) == ["probe"] && wrapped.first?.description == "Fixture")

@@ -28,12 +28,14 @@ struct ContextCompactor: Sendable {
     let count: @Sendable ([Transcript.Entry]) async throws -> Int
     var summarize: (@Sendable (String) async throws -> String)?
     var memory: FoldMemory?
+    /// Tools whose results the digest leaves out, for a summary written somewhere those results may not go.
+    var withholding: Set<String>
     /// How many user turns the summary at the head of the entries stands for, or nil once a fold has mixed this turn into it.
     private let headTurns: OSAllocatedUnfairLock<Int?>
 
     init(limit: Int, count: @escaping @Sendable ([Transcript.Entry]) async throws -> Int, summarize: (@Sendable (String) async throws -> String)? = nil,
-         memory: FoldMemory? = nil, summarizedTurns: Int = 0) {
-        self.limit = limit; self.count = count; self.summarize = summarize; self.memory = memory; headTurns = .init(initialState: summarizedTurns)
+         memory: FoldMemory? = nil, summarizedTurns: Int = 0, withholding: Set<String> = []) {
+        self.limit = limit; self.count = count; self.summarize = summarize; self.memory = memory; self.withholding = withholding; headTurns = .init(initialState: summarizedTurns)
     }
 
     /// The share of the limit a fold leaves used. A fold costs a model call and moves the prompt prefix, so it is worth making large.
@@ -74,13 +76,13 @@ struct ContextCompactor: Sendable {
         }
         var folded = Fitted(entries: entries, turnStart: start, changed: true)
         if units > 0 {
-            func fits(_ unit: Int, _ target: Int) async throws -> Bool { try await count(rebuilt(unit, Self.digest(region(unit), cap: cap)).entries) <= target }
+            func fits(_ unit: Int, _ target: Int) async throws -> Bool { try await count(rebuilt(unit, Self.digest(region(unit), cap: cap, withholding: withholding)).entries) <= target }
             let calm = Int(Double(limit) * Self.foldedShare)
             var chosen = try await Self.smallest(ends.count) { try await fits($0, calm) }
             if chosen == nil, ends.count > 0, try await fits(ends.count, limit) { chosen = ends.count }
             if chosen == nil { chosen = try await Self.smallest(units) { try await fits($0, limit) } }
             let unit = chosen ?? units
-            let digest = Self.digest(region(unit), cap: cap)
+            let digest = Self.digest(region(unit), cap: cap, withholding: withholding)
             var summary = digest
             do {
                 let written = try await summarize?(digest).trimmingCharacters(in: .whitespacesAndNewlines) ?? ""
@@ -205,8 +207,8 @@ struct ContextCompactor: Sendable {
         return flat.count > limit ? String(flat.prefix(limit)) + "…" : flat
     }
 
-    /// One line per request, reply, tool step and result. Past `cap` characters it keeps the first request and the newest lines.
-    static func digest(_ region: [Transcript.Entry], cap: Int) -> String {
+    /// One line per request, reply, tool step and result, except results of the `withholding` tools. Past `cap` characters it keeps the first request and the newest lines.
+    static func digest(_ region: [Transcript.Entry], cap: Int, withholding: Set<String> = []) -> String {
         var lines: [String] = []
         for entry in region {
             switch entry {
@@ -215,7 +217,7 @@ struct ContextCompactor: Sendable {
                 lines.append(words.hasPrefix(summaryHeader) ? "Earlier summary: " + brief(String(words.dropFirst(summaryHeader.count)), cap) : "User: " + brief(words, 240))
             case .response: if case let words = text(entry), !words.isEmpty { lines.append("Rick: " + brief(words, 240)) }
             case .toolCalls(let calls): lines.append("Ran: " + calls.map(\.toolName).joined(separator: ", "))
-            case .toolOutput(let output): lines.append("  Result of \(output.toolName): " + brief(text(entry), 100))
+            case .toolOutput(let output): if !withholding.contains(output.toolName) { lines.append("  Result of \(output.toolName): " + brief(text(entry), 100)) }
             default: break
             }
         }

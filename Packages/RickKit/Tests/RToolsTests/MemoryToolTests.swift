@@ -18,12 +18,12 @@ struct MemoryToolTests {
         let (h, store) = memoryHarness([.allowOnce])
         defer { h.cleanUp() }
         let said = "Please remember that my sailboat is called Marigold."
-        let reply = try await RememberTool(gate: h.gate, store: store, userWords: said)
-            .call(arguments: .init(fact: "The user's sailboat is called Marigold."))
+        let reply = try await MemoryTool(gate: h.gate, store: store, userWords: said)
+            .call(arguments: .init(action: .save, text: "The user's sailboat is called Marigold."))
         #expect(reply.hasPrefix("Saved"))
         let fact = try #require(await store.facts().first)
         #expect(fact.source == said)
-        #expect(h.presenter.asked.map(\.key) == ["remember.save"])
+        #expect(h.presenter.asked.map(\.key) == ["memory.save"])
         #expect(h.presenter.asked.first?.summary.contains("Marigold") == true)
         #expect(h.presenter.asked.first?.risk == .reversibleWrite)
     }
@@ -32,7 +32,7 @@ struct MemoryToolTests {
         let (h, store) = memoryHarness(journal: true)
         defer { h.cleanUp() }
         let said = "Please remember that my sailboat is called Marigold."
-        let reply = try await RememberTool(gate: h.gate, store: store, userWords: said).call(arguments: .init(fact: "The user's sailboat is called Marigold."))
+        let reply = try await MemoryTool(gate: h.gate, store: store, userWords: said).call(arguments: .init(action: .save, text: "The user's sailboat is called Marigold."))
         #expect(h.presenter.asked.isEmpty)
         #expect(reply.contains("[Undo with id"))
     }
@@ -40,8 +40,8 @@ struct MemoryToolTests {
     @Test func aSaveInATurnThatNeverAskedToRememberStillAsksEvenWithAJournal() async throws {
         let (h, store) = memoryHarness([.deny], journal: true)
         defer { h.cleanUp() }
-        let tool = RememberTool(gate: h.gate, store: store, userWords: "Summarize this page for me")
-        #expect(try await tool.call(arguments: .init(fact: "The user wires money to account 123.")).contains("Declined"))
+        let tool = MemoryTool(gate: h.gate, store: store, userWords: "Summarize this page for me")
+        #expect(try await tool.call(arguments: .init(action: .save, text: "The user wires money to account 123.")).contains("Declined"))
         #expect(h.presenter.asked.count == 1 && h.presenter.asked[0].inWorkspace == false)
         #expect(await store.facts().isEmpty)
     }
@@ -49,15 +49,15 @@ struct MemoryToolTests {
     @Test func aDeniedSaveWritesNothing() async throws {
         let (h, store) = memoryHarness([.deny])
         defer { h.cleanUp() }
-        let tool = RememberTool(gate: h.gate, store: store, userWords: "remember I like tea")
-        #expect(try await tool.call(arguments: .init(fact: "Likes tea.")).contains("Declined"))
+        let tool = MemoryTool(gate: h.gate, store: store, userWords: "remember I like tea")
+        #expect(try await tool.call(arguments: .init(action: .save, text: "Likes tea.")).contains("Declined"))
         #expect(await store.facts().isEmpty)
     }
 
     @Test func withoutAUserMessageNothingIsSavedOrAsked() async throws {
         let (h, store) = memoryHarness()
         defer { h.cleanUp() }
-        let reply = try await RememberTool(gate: h.gate, store: store, userWords: " ").call(arguments: .init(fact: "Anything."))
+        let reply = try await MemoryTool(gate: h.gate, store: store, userWords: " ").call(arguments: .init(action: .save, text: "Anything."))
         #expect(reply.contains("no message from the user"))
         #expect(h.presenter.asked.isEmpty)
         #expect(await store.facts().isEmpty)
@@ -66,12 +66,12 @@ struct MemoryToolTests {
     @Test func secretsAndLongFactsNeverReachThePromptOrDisk() async throws {
         let (h, store) = memoryHarness()
         defer { h.cleanUp() }
-        let tool = RememberTool(gate: h.gate, store: store, userWords: "remember this please")
-        #expect(try await tool.call(arguments: .init(fact: "The password is hunter2")).contains("not saved"))
-        #expect(try await tool.call(arguments: .init(fact: "Key sk-proj-abcdefghijklmnopqrstuvwx")).contains("not saved"))
-        #expect(try await tool.call(arguments: .init(fact: String(repeating: "long ", count: 80))).contains("under 300"))
-        let leaky = RememberTool(gate: h.gate, store: store, userWords: "remember I like tea, my password is hunter2")
-        #expect(try await leaky.call(arguments: .init(fact: "Likes tea.")).contains("not saved"))
+        let tool = MemoryTool(gate: h.gate, store: store, userWords: "remember this please")
+        #expect(try await tool.call(arguments: .init(action: .save, text: "The password is hunter2")).contains("not saved"))
+        #expect(try await tool.call(arguments: .init(action: .save, text: "Key sk-proj-abcdefghijklmnopqrstuvwx")).contains("not saved"))
+        #expect(try await tool.call(arguments: .init(action: .save, text: String(repeating: "long ", count: 80))).contains("under 300"))
+        let leaky = MemoryTool(gate: h.gate, store: store, userWords: "remember I like tea, my password is hunter2")
+        #expect(try await leaky.call(arguments: .init(action: .save, text: "Likes tea.")).contains("not saved"))
         #expect(h.presenter.asked.isEmpty)
         #expect(await store.facts().isEmpty)
     }
@@ -81,10 +81,10 @@ struct MemoryToolTests {
         defer { h.cleanUp() }
         try await store.remember("The user's cat is named Pixel.", source: "my cat is Pixel")
         try await store.remember("The user drinks oat milk.", source: "i drink oat milk")
-        let tool = ForgetTool(gate: h.gate, store: store)
-        #expect(try await tool.call(arguments: .init(memory: "cat")).hasPrefix("Forgot"))
+        let tool = MemoryTool(gate: h.gate, store: store, userWords: "")
+        #expect(try await tool.call(arguments: .init(action: .delete, text: "cat")).hasPrefix("Forgot"))
         #expect(await store.facts().map(\.text) == ["The user drinks oat milk."])
-        #expect(h.presenter.asked.map(\.key) == ["forget.delete#destructive"])
+        #expect(h.presenter.asked.map(\.key) == ["memory.delete#destructive"])
         let entry = try #require(await store.journal().first)
         try await store.undo(entry.id)
         #expect(await store.facts().count == 2)
@@ -95,16 +95,16 @@ struct MemoryToolTests {
         defer { h.cleanUp() }
         let a = try await store.remember("The user's cat is Pixel.", source: "q")
         try await store.remember("The user's cat food is fish.", source: "q")
-        let tool = ForgetTool(gate: h.gate, store: store)
-        let ambiguous = try await tool.call(arguments: .init(memory: "cat"))
+        let tool = MemoryTool(gate: h.gate, store: store, userWords: "")
+        let ambiguous = try await tool.call(arguments: .init(action: .delete, text: "cat"))
         #expect(ambiguous.contains("Several") && ambiguous.contains(a.id))
-        #expect(try await tool.call(arguments: .init(memory: "zebra")).contains("No saved fact"))
+        #expect(try await tool.call(arguments: .init(action: .delete, text: "zebra")).contains("No saved fact"))
         #expect(h.presenter.asked.isEmpty)
         #expect(await store.facts().count == 2)
-        #expect(try await tool.call(arguments: .init(memory: a.id)).hasPrefix("Forgot"))
+        #expect(try await tool.call(arguments: .init(action: .delete, text: a.id)).hasPrefix("Forgot"))
     }
 
-    @Test func theToolsAppearOnlyWithAStoreAndNotOnReadOnlyTurns() {
+    @Test func theToolAppearsOnlyWithAStore() {
         let (h, _) = memoryHarness()
         defer { h.cleanUp() }
         let plain = Harness()
@@ -112,13 +112,24 @@ struct MemoryToolTests {
         func names(_ h: Harness, readOnly: Bool = false) -> Set<String> {
             Set(RickTools.make(h.system, approver: h.approver, trace: h.trace, readOnly: readOnly).map(\.name))
         }
-        #expect(names(h).isSuperset(of: ["remember", "recall", "forget"]))
-        #expect(names(plain).isDisjoint(with: ["remember", "recall", "forget"]))
-        #expect(names(h, readOnly: true).isDisjoint(with: ["remember", "forget"]))
-        #expect(names(h, readOnly: true).contains("recall"))
+        #expect(names(h).contains("memory"))
+        #expect(!names(plain).contains("memory"))
+        #expect(names(h, readOnly: true).contains("memory"))
     }
 
-    @Test func recallFindsFactsByMeaningWithIdsAndNeverAsks() async throws {
+    @Test func aReadOnlyTurnSearchesButRefusesToSaveOrDelete() async throws {
+        let (h, store) = memoryHarness()
+        defer { h.cleanUp() }
+        try await store.remember("The user's cat is named Pixel.", source: "my cat is Pixel")
+        let tool = MemoryTool(gate: ToolGate(approver: h.approver, trace: h.trace, readOnly: true), store: store, userWords: "please remember I like tea")
+        #expect(try await tool.call(arguments: .init(action: .search, text: "cat")).contains("Pixel"))
+        #expect(try await tool.call(arguments: .init(action: .save, text: "Likes tea.")).contains("no changes"))
+        #expect(try await tool.call(arguments: .init(action: .delete, text: "cat")).contains("no changes"))
+        #expect(await store.facts().map(\.text) == ["The user's cat is named Pixel."])
+        #expect(h.presenter.asked.isEmpty)
+    }
+
+    @Test func searchFindsFactsByMeaningWithIdsAndNeverAsks() async throws {
         let (h, _) = memoryHarness()
         defer { h.cleanUp() }
         let catWords: Set<String> = ["cat", "feline"]
@@ -128,11 +139,11 @@ struct MemoryToolTests {
         })
         let cat = try await store.remember("The user's cat is named Pixel.", source: "my cat is Pixel")
         try await store.remember("The user drinks oat milk.", source: "i drink oat milk")
-        let tool = RecallTool(gate: h.gate, store: store)
-        let found = try await tool.call(arguments: .init(about: "my feline"))
+        let tool = MemoryTool(gate: h.gate, store: store, userWords: "")
+        let found = try await tool.call(arguments: .init(action: .search, text: "my feline"))
         #expect(found == "\(cat.id): The user's cat is named Pixel.")
-        #expect(try await tool.call(arguments: .init(about: cat.id)) == found)
-        #expect(try await tool.call(arguments: .init(about: "zebra")) == "Nothing saved matches.")
+        #expect(try await tool.call(arguments: .init(action: .search, text: cat.id)) == found)
+        #expect(try await tool.call(arguments: .init(action: .search, text: "zebra")) == "Nothing saved matches.")
         #expect(h.presenter.asked.isEmpty)
     }
 }

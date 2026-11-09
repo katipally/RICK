@@ -28,6 +28,7 @@ struct Commands {
             case "approvals": return try await approvals()
             case "approve": return try await approve(rest)
             case "steer": return try await steer(rest)
+            case "stop": return try await stop(rest)
             case "tools": return try await tools(rest)
             case "skills": return try await skills(rest)
             case "audit": return try await audit()
@@ -270,6 +271,15 @@ struct Commands {
         defer { client.close() }
         _ = try await client.request(.steer(task: rest[0], text: rest.dropFirst().joined(separator: " ")))
         env.out("steered \(rest[0])\n")
+        return .completed
+    }
+
+    private func stop(_ rest: [String]) async throws -> Exit {
+        guard rest.count == (args.flags.contains("all") ? 0 : 1) else { throw Failure(exit: .usage, message: "Usage: rick stop ID | rick stop --all") }
+        let client = try await connect(launch: false)
+        defer { client.close() }
+        if let id = rest.first { _ = try await client.request(.stop(task: id)); env.out("stopped \(id)\n") }
+        else { _ = try await client.request(.stopAll); env.out("Stopped every running, queued and waiting task. They will not resume.\n") }
         return .completed
     }
 

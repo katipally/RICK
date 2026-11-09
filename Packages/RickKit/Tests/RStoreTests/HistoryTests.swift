@@ -1,6 +1,7 @@
 import Foundation
 import GRDB
 import RChat
+import RHome
 import Testing
 @testable import RStore
 
@@ -205,6 +206,48 @@ private func hits(_ sessions: SessionManager, _ query: String) async throws -> [
         cursor = page.next
     } while cursor != nil
     #expect(seen == all.reversed())
+}
+
+@Test func searchCanSkipOneConversationBoundByDatesAndPageByOffset() async throws {
+    let sessions = SessionManager(database: try RickDatabase.inMemory())
+    var all: [String] = []
+    for index in 0..<7 { all.append(try await converse(sessions, at: origin + Double(index) * 24 * hour, ["needle \(index)", "reply"])) }
+    let newest = Array(all.reversed())
+    #expect(try await sessions.search("needle", limit: 100, excluding: newest[0]).hits.map(\.summary.id) == Array(newest.dropFirst()))
+    #expect(try await sessions.search("needle", limit: 100, from: origin + 2 * 24 * hour, to: origin + 4 * 24 * hour + 1).hits.map(\.summary.id) == [all[4], all[3], all[2]])
+    #expect(try await sessions.search("needle", limit: 100, from: origin + 30 * 24 * hour).hits.isEmpty)
+    var seen: [String] = []
+    var offset = 0
+    while true {
+        let page: ChatSearchPage = try await sessions.search("needle", from: nil, to: nil, excluding: newest[0], limit: 4, offset: offset)
+        seen += page.hits.map { String($0.id.prefix { $0 != ":" }) }
+        offset += page.hits.count
+        if !page.more { break }
+    }
+    #expect(seen == Array(newest.dropFirst()))
+    #expect(try await sessions.search("needle", from: nil, to: nil, excluding: nil, limit: 4, offset: 99).hits.isEmpty)
+}
+
+@Test func searchOnAnEmptyHistoryFindsNothing() async throws {
+    let sessions = SessionManager(database: try RickDatabase.inMemory())
+    let page: ChatSearchPage = try await sessions.search("anything", from: nil, to: nil, excluding: nil, limit: 6, offset: 0)
+    #expect(page.hits.isEmpty && !page.more)
+    #expect(try await sessions.excerpt(of: "nope:3", excluding: nil, radius: 3) == nil)
+}
+
+@Test func anExcerptHoldsTheMessagesAroundTheMatchAndRefusesTheCurrentChat() async throws {
+    let sessions = SessionManager(database: try RickDatabase.inMemory())
+    let id = try await converse(sessions, at: origin, (0..<12).map { $0 == 6 ? "the zebra answer" : "line \($0)" })
+    let hit = try #require(try await sessions.search("zebra", from: nil, to: nil, excluding: nil, limit: 6, offset: 0).hits.first)
+    #expect(hit.id == "\(id):6")
+    let excerpt = try #require(try await sessions.excerpt(of: hit.id, excluding: nil, radius: 2))
+    #expect(excerpt.lines.map(\.text) == ["line 4", "line 5", "the zebra answer", "line 7", "line 8"])
+    #expect(excerpt.lines.map(\.isMatch) == [false, false, true, false, false])
+    #expect(excerpt.lines.map(\.fromUser) == [true, false, true, false, true])
+    let edge = try #require(try await sessions.excerpt(of: "\(id):0", excluding: nil, radius: 2))
+    #expect(edge.lines.map(\.text) == ["line 0", "line 1", "line 2"])
+    #expect(try await sessions.excerpt(of: hit.id, excluding: id, radius: 2) == nil)
+    for bad in ["", id, "\(id):x", ":3", "\(id):"] { #expect(try await sessions.excerpt(of: bad, excluding: nil, radius: 2) == nil, "\(bad)") }
 }
 
 // MARK: - Migrations against a pre-history database

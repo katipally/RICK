@@ -7,8 +7,8 @@ public enum SecretGuard {
     /// `credentialNouns` and the forms of password ("passwd", "passphrase", or "pass" before an assignment), as a regex alternation.
     public static let credentialCue = "pass(?:word|code|phrase|wd)?|" + credentialNouns
 
-    /// Fixed shapes a key, token or private key has wherever it appears.
-    private static let keyShapes = [
+    /// Fixed shapes a key, token or private key has wherever it appears. Time Travel redaction reuses them.
+    public static let keyShapes = [
         #"\b(?:sk|pk|rk)[-_][A-Za-z0-9_\-]{16,}"#,
         #"\b(?:gh[pousr]_[A-Za-z0-9]{20,}|github_pat_[A-Za-z0-9_]{20,}|glpat-[A-Za-z0-9_\-]{20,}|hf_[A-Za-z0-9]{20,})"#,
         #"\bxox[abprs]-[A-Za-z0-9\-]{10,}"#,
@@ -61,7 +61,8 @@ public enum SecretGuard {
         return false
     }
 
-    private static func luhn(_ digits: [Int]) -> Bool {
+    /// Whether `digits` pass the Luhn checksum that card numbers carry.
+    public static func luhn(_ digits: [Int]) -> Bool {
         let sum = digits.reversed().enumerated().reduce(0) { total, item in
             let doubled = item.offset.isMultiple(of: 2) ? item.element : item.element * 2
             return total + (doubled > 9 ? doubled - 9 : doubled)

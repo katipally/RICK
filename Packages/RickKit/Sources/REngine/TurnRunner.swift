@@ -2,6 +2,7 @@ import Foundation
 import RChat
 import RHome
 import RMCP
+import RSandbox
 import RStore
 import RTools
 import os
@@ -13,7 +14,7 @@ public struct TurnJob: Sendable {
     public var prompt: String
     /// The message the model answers: the prompt, and any pictures or mentions that came with it.
     public var content: [ContentBlock]
-    /// What the person typed for this turn, and nothing a model, a card, a wait or a routine wrote. It alone widens the workspace and lets `remember` skip a prompt.
+    /// What the person typed for this turn, and nothing a model, a card, a wait or a routine wrote. It alone widens the workspace and lets `memory save` skip a prompt.
     public var userWords: String
     /// What decides the turn's kind and the memories it reads when `userWords` is empty, as a background task's brief or a routine's prompt does. It widens nothing.
     public var intentWords: String?
@@ -39,6 +40,11 @@ public struct TurnJob: Sendable {
     public var report: String?
     /// The memory block the conversation read when it began, so the prompt prefix holds. Filled in by the runner.
     public var memory: String?
+    /// The conversation this turn belongs to, or nil for a turn that keeps none. Filled in by the runner.
+    public var conversation: String?
+
+    /// The VM this task runs in, or nil on this Mac. The app builds the task's tools without `SandboxRouter.hostTools`, adds `guidance`, and finds the VM's MCP server attached to its registry.
+    public var sandbox: SandboxVM?
 
     public init(taskID: TaskID?, source: TurnSource, prompt: String, content: [ContentBlock]? = nil, userWords: String, intentWords: String? = nil, history: [NeutralMessage] = [], budget: TurnBudget? = nil,
                 model: ModelArgument? = nil, stop: @escaping @Sendable () -> Void = {}, revealed: @escaping @Sendable () async -> [Int: String]? = { nil }, steer: SteerQueue = SteerQueue(), storedPrompt: Bool = false, skill: String? = nil, resuming: TaskID? = nil, report: String? = nil) {
@@ -268,6 +274,7 @@ public final class TurnRunner: Sendable {
                 if let latest = held?.transcript.last { job.content = latest.content }
                 job.history = Array((held?.transcript ?? []).dropLast())
                 job.memory = held?.memory
+                job.conversation = segment
             }
             try Task.checkCancellation()
             let ready = try await prepare(job)
@@ -365,8 +372,8 @@ public final class TurnRunner: Sendable {
             do { try await save.value } catch { saveError = "Couldn’t save the response: " + error.localizedDescription }
             remember(transcriptMessage(role: .assistant, content: blocks, status: status))
         }
-        // A person's own words are what a learned skill may come from; a routine has none.
-        if end == .complete, !job.userWords.isEmpty {
+        // A person's own words are what a learned skill may come from; a task or routine request is not theirs. A mention holds text from a window title or a contact, not the person's.
+        if end == .complete, job.source.isPersonsOwnRequest, !job.userWords.isEmpty, !job.content.contains(where: { if case .mention = $0 { true } else { false } }) {
             await prepared?.reviewed?(SkillReview.Turn(request: job.userWords, steps: reply.parts.compactMap { if case .tool(let step) = $0 { step } else { nil } }, reply: text))
         }
         return TurnResult(end: end, failure: failure, saveError: saveError, replyStored: live != nil)

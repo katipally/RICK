@@ -4,6 +4,7 @@ import RAgents
 import RChat
 import RHome
 import RMCP
+import RSandbox
 import RStore
 import RTools
 import os
@@ -33,8 +34,13 @@ public struct BackgroundJob: Sendable {
     public var history: [NeutralMessage]
     /// The chat turn that handed it off, noted on the task.
     public var startedBy: TaskID?
-    public init(brief: String, userWords: String, history: [NeutralMessage] = [], startedBy: TaskID? = nil) {
-        self.brief = brief; self.userWords = userWords; self.history = history; self.startedBy = startedBy
+    /// Where the person or the model asked it to run; `auto` lets `SandboxRouter` decide.
+    public var target: TaskTarget
+    /// Claude Code or Codex does the whole task in `directory`, which has no default. Nil is Rick's own model.
+    public var agent: AgentKind?
+    public var directory: String?
+    public init(brief: String, userWords: String, history: [NeutralMessage] = [], startedBy: TaskID? = nil, target: TaskTarget = .auto, agent: AgentKind? = nil, directory: String? = nil) {
+        self.brief = brief; self.userWords = userWords; self.history = history; self.startedBy = startedBy; self.target = target; self.agent = agent; self.directory = directory
     }
 }
 
@@ -44,6 +50,8 @@ public struct EngineHost: Sendable {
     public var approver: Approver
     public var audit: AuditStore
     public var skills: SkillLibrary
+    /// Whether the person left a skill on in Settings. A skill that is off is never picked by a goal.
+    public var skillEnabled: @Sendable (String) async -> Bool = { _ in true }
     public var prepare: @Sendable (TurnJob) async throws -> PreparedTurn
     /// Conversations the engine's turns join. Without them a turn has only the history it is given.
     public var sessions: SessionManager?
@@ -62,6 +70,11 @@ public struct EngineHost: Sendable {
     public var agents = AgentCatalog()
     public var routines: RoutineStore?
     public var waits: WaitStore?
+    public var reminders: ReminderStore?
+    /// Surfaces reminders that came due, soonest first, at the time given. Already marked as surfaced, so it is called once per reminder. A reminder later than `Reminder.grace` after its time was missed.
+    public var fireReminders: @Sendable ([Reminder], Date) async -> Void = { _, _ in }
+    /// Told that a follow-up's time came and its task is about to continue with its note, so the app can offer a draft when the turn ends.
+    public var followUpResumed: @Sendable (TaskID, String) async -> Void = { _, _ in }
     public var waitProbe = WaitProbe()
     public var routineProbe = RoutineProbe()
     public var now: @Sendable () -> Date = { Date() }
@@ -69,6 +82,10 @@ public struct EngineHost: Sendable {
     /// Whether the person turned on Allow scripts to answer approvals in Settings.
     public var scriptsMayAnswer: @Sendable () async -> Bool = { false }
     public var quit: @Sendable () -> Void = {}
+    /// Stops everything in flight for good, which the app does beyond the engine (chat turns, computer use). The engine's own `stopAll` runs when this is nil.
+    public var stopEverything: (@Sendable () async -> Void)?
+    /// Runs tasks in throwaway VMs. Without it every task runs on this Mac and a task that asks for a sandbox is refused.
+    public var sandbox: SandboxManager?
     public var version = "dev"
     public var peers = "unrestricted"
 
@@ -171,12 +188,38 @@ public actor Engine: EngineBackend {
     }
 
     /// Leaves running tasks `running` in the store, so the next launch applies the restart policy and they resume.
+    /// Waits at most `Self.shutdownWait` for the runs to wind down; a run that ignores cancellation dies with the process.
     public func shutdown() async {
         shuttingDown = true
         schedulerRun?.cancel()
-        let live = Array(runs.values)
-        live.forEach { $0.cancel() }
-        for run in live { await run.value }
+        let live = Array(runs.keys)
+        live.forEach(cancel)
+        async let vms: Void = { await host.sandbox?.shutdown() }()
+        await settle(live, within: Self.shutdownWait)
+        await vms
+    }
+
+    private static let shutdownWait = Duration.seconds(3)
+    private static let stopAllWait = Duration.seconds(5)
+
+    /// Ends every run, queued task, parked task and deferred start for good: they finish `cancelled`, so no launch resumes them. Routines stay scheduled.
+    /// Idle tasks are cancelled before the runs, so nothing that wakes during the stop can restart one. O(runs + parked + queued).
+    public func stopAll() async {
+        deferred.removeAll()
+        do {
+            for record in try await host.store.queued() + host.store.parked() where runs[record.id] == nil { try await cancelIdle(record.id) }
+        } catch { RickLog.error("Could not cancel idle tasks: \(error.localizedDescription)") }
+        let live = Array(runs.keys)
+        live.forEach(cancel)
+        async let vms: Void = { await host.sandbox?.stopAll() }()
+        await settle(live, within: Self.stopAllWait)
+        await vms
+    }
+
+    /// Returns once none of `ids` has a live run, or after `limit`. O(ids) per 20 ms poll.
+    private func settle(_ ids: [TaskID], within limit: Duration) async {
+        let end = ContinuousClock.now + limit
+        while ContinuousClock.now < end, ids.contains(where: { runs[$0] != nil }) { try? await Task.sleep(for: .milliseconds(20)) }
     }
 
     /// Reruns every task the restart policy queued. Run once at launch, after `recoverInterrupted`. Chat turns and sub-agents are skipped:
@@ -197,9 +240,20 @@ public actor Engine: EngineBackend {
         guard !backgroundIsFull else { throw Self.backgroundFull }
         startingBackground += 1
         defer { startingBackground -= 1 }
-        guard let recorder = await TurnRecorder.begin(goal: job.brief, origin: TaskRecord.backgroundOrigin, store: host.store) else { throw EngineError(.unavailable, "Rick could not create the task. Check free disk space.") }
+        if let agent = job.agent { return try await startAgent(agent, job) }
+        guard job.directory == nil else { throw EngineError(.usage, "directory goes with agent claude or codex.") }
+        let available = await host.sandbox?.isAvailable() ?? false
+        if job.target == .sandbox, !available { throw EngineError(.usage, "The sandbox is off or lume is not installed. Turn it on in Settings, or run the task on this Mac.") }
+        let route = SandboxRouter.decide(goal: job.brief, hints: .init(requested: job.target, sandboxAvailable: available, runningTasks: liveBackground.withLock { $0.count }))
+        guard let recorder = await TurnRecorder.begin(goal: job.brief, origin: TaskRecord.backgroundOrigin, target: route.target.rawValue, store: host.store) else { throw EngineError(.unavailable, "Rick could not create the task. Check free disk space.") }
         if let chat = job.startedBy { await recorder.record(.notice(text: "Started from chat \(chat)")) }
-        return try await launch(recorder, prompt: job.brief, userWords: job.userWords, history: job.history, unattended: false)
+        if available || job.target != .auto { await recorder.record(.notice(text: route.summary)) }
+        return try await launch(recorder, prompt: job.brief, userWords: job.userWords, history: job.history, unattended: false, sandboxed: route.target == .sandbox)
+    }
+
+    /// A restart keeps a task where it began: the routing notice is in its journal.
+    private static func wasSandboxed(_ events: [EventEnvelope]) -> Bool {
+        events.contains { if case .notice(let text) = $0.event { text.hasPrefix("Runs in a sandbox VM") } else { false } }
     }
 
     public func perform(_ op: Op) async throws -> Payload { try await perform(op, via: .app) }
@@ -213,7 +267,7 @@ public actor Engine: EngineBackend {
                 guard let argument = ModelArgument(text) else { throw EngineError(.usage, ModelArgument.usage) }
                 return argument
             }
-            if let agent = options.agent { return try await launchAgent(agent, goal: text, options: options, surface: Self.surface(options.surface, via: channel)) }
+            if let agent = options.agent { return .task(try await launchAgent(agent, goal: text, options: options, surface: Self.surface(options.surface, via: channel))) }
             let surface = Self.surface(options.surface, via: channel)
             let content: [ContentBlock] = [.text(text)]
             // A prompt joins the conversation `--session` names, or starts one. An engine with no conversations answers it alone.
@@ -233,13 +287,11 @@ public actor Engine: EngineBackend {
             return .task(try await restart(id, surface: Self.surface(surface, via: channel), unattended: false))
         case .stop(let id):
             if let run = runs[id] { run.cancel(); return .none }
-            guard let record = try await host.store.task(id), Self.parked(record) else { throw EngineError(.notFound, "Task \(id) is not running.") }
-            _ = try await host.waits?.cancelAll(of: id, reason: "The task was stopped.", now: host.now())
-            _ = try await host.store.update(id) { record in
-                guard Self.parked(record) else { return [] }
-                record.status = .cancelled; record.outcome = .cancelled; record.updatedAt = .now
-                return [.turnEnded(status: .cancelled, outcome: .cancelled), .taskStatus(status: .cancelled, reason: TaskOutcome.cancelled.rawValue)]
-            }
+            guard let record = try await host.store.task(id), Self.idle(record) else { throw EngineError(.notFound, "Task \(id) is not running.") }
+            try await cancelIdle(id)
+            return .none
+        case .stopAll:
+            if let stopEverything = host.stopEverything { await stopEverything() } else { await stopAll() }
             return .none
         case .steer(let id, let text):
             guard let queue = steers[id] else { return try await answerQuestion(id, text) }
@@ -432,9 +484,24 @@ public actor Engine: EngineBackend {
     /// Waiting on a wait, or on the person's answer to a background task's question.
     private static func parked(_ record: TaskRecord) -> Bool { record.status == .waiting || record.status == .needsInput && record.origin == TaskRecord.backgroundOrigin }
 
+    /// A task with no live turn that is still owed one: parked, or queued to run again.
+    private static func idle(_ record: TaskRecord) -> Bool { parked(record) || record.status == .queued }
+
+    /// Ends an idle task as cancelled, with its waits, so it is not resumed. A task that moved on meanwhile is left alone.
+    private func cancelIdle(_ id: TaskID) async throws {
+        _ = try await host.waits?.cancelAll(of: id, reason: "The task was stopped.", now: host.now())
+        _ = try await host.store.update(id) { record in
+            guard Self.idle(record) else { return [] }
+            record.status = .cancelled; record.outcome = .cancelled; record.updatedAt = .now
+            return [.turnEnded(status: .cancelled, outcome: .cancelled), .taskStatus(status: .cancelled, reason: TaskOutcome.cancelled.rawValue)]
+        }
+    }
+
     /// A steer to a task with no live turn. A background task that asked a question takes it as the answer and continues; anything else is not running.
     private func answerQuestion(_ id: TaskID, _ text: String) async throws -> Payload {
-        guard runs[id] == nil else { throw EngineError(.unsupported, "Task \(id) is not Rick's own model turn, so there is nothing to add to.") }
+        guard runs[id] == nil else {
+            throw EngineError(.unsupported, agentRuns[id] == nil ? "Task \(id) is not Rick's own model turn, so there is nothing to add to." : "Task \(id) is run by Claude Code or Codex, which takes no messages while it works. Stop it, or answer its approval cards.")
+        }
         guard let record = try await host.store.task(id), record.status == .needsInput, record.origin == TaskRecord.backgroundOrigin else { throw EngineError(.notFound, "Task \(id) is not running.") }
         let answer = text.trimmingCharacters(in: .whitespacesAndNewlines)
         guard !answer.isEmpty, answer.count <= SteerQueue.maxCharacters else { throw EngineError(.usage, "Give an answer of up to \(SteerQueue.maxCharacters.formatted()) characters.") }
@@ -478,9 +545,11 @@ public actor Engine: EngineBackend {
         if let afterWait { prompt += "\n" + afterWait + (record.report.isEmpty ? "" : "\nWhat you had said before waiting: " + record.report) }
         let routine = record.origin == Routine.origin
         if routine { prompt = Self.routineNotice + "\n\n" + prompt }
+        let sandboxed = record.target.map { $0 == SandboxRouter.Target.sandbox.rawValue } ?? Self.wasSandboxed(events)
+        if sandboxed, await host.sandbox?.isAvailable() != true { throw EngineError(.unavailable, "This task ran in the sandbox, which is off or missing now. Turn it on in Settings to resume it; it never moves to this Mac by itself.") }
         let resumed: TaskRecord
         do { resumed = try await journal.start(goal: "", resuming: id) } catch { throw EngineError(.usage, error.localizedDescription) }
-        return try await launch(TurnRecorder.attach(to: id, store: host.store), prompt: prompt, userWords: routine || record.origin == TaskRecord.backgroundOrigin ? "" : record.goal, history: [], unattended: unattended, record: resumed, storedPrompt: routine)
+        return try await launch(TurnRecorder.attach(to: id, store: host.store), prompt: prompt, userWords: routine || record.origin == TaskRecord.backgroundOrigin ? "" : record.goal, history: [], unattended: unattended, record: resumed, storedPrompt: routine, sandboxed: sandboxed)
     }
 
     /// The task's own goal, then what already ran, so the model verifies instead of repeating an action that happened.
@@ -502,25 +571,52 @@ public actor Engine: EngineBackend {
     }
 
     private func launch(_ recorder: TurnRecorder, prompt: String, userWords: String, history: [NeutralMessage], unattended: Bool, budget: TurnBudget? = nil, model: ModelArgument? = nil, record known: TaskRecord? = nil, storedPrompt: Bool = false,
-                        segment: String? = nil, skill: String? = nil) async throws -> TaskRecord {
+                        segment: String? = nil, skill: String? = nil, sandboxed: Bool = false) async throws -> TaskRecord {
         let id = recorder.taskID
         let stored = try await host.store.task(id)
         guard let record = known ?? stored else { throw EngineError(.internalError, "The task disappeared.") }
         let unattended = unattended || TurnSource(origin: record.origin).unattended
+        var skill = skill
+        if skill == nil, record.origin != TaskRecord.backgroundOrigin { skill = await goalSkill(record.goal, recorder) }
         let denier = unattended ? denyApprovals(of: id, since: record.lastSeq) : nil
         if unattended { await host.approver.setUnattended(id, true) }
         let steer = SteerQueue()
         steers[id] = steer
-        if record.origin == TaskRecord.backgroundOrigin { liveBackground.withLock { _ = $0.insert(id) } }
+        if record.origin == TaskRecord.backgroundOrigin { liveBackground.withLock { _ = $0.insert(id) }; TaskControl.shared.begin(id) }
         runs[id] = SubAgentContext.detached { Task { [self] in
-            let job = TurnJob(taskID: id, source: TurnSource(origin: record.origin), prompt: prompt, userWords: userWords, intentWords: userWords.isEmpty ? record.goal : nil, history: history, budget: budget, model: model,
+            var job = TurnJob(taskID: id, source: TurnSource(origin: record.origin), prompt: prompt, userWords: userWords, intentWords: userWords.isEmpty ? record.goal : nil, history: history, budget: budget, model: model,
                               stop: { Task { await self.cancel(id) } }, steer: steer, storedPrompt: storedPrompt, skill: skill)
+            if sandboxed, let sandbox = host.sandbox {
+                do { job.sandbox = try await sandbox.acquire(for: id, update: { await recorder.record(.notice(text: $0)) }) }
+                catch {
+                    // A task sent to a VM never falls back to this Mac, so a failed boot ends it.
+                    if !shuttingDown { await recorder.finish(error is CancellationError ? .stopped : .failed(error.localizedDescription)) }
+                    denier?.cancel()
+                    await host.approver.setUnattended(id, false)
+                    finished(id)
+                    return
+                }
+            }
             await execute(job, recorder: recorder, segment: segment)
+            if let vm = job.sandbox { await host.sandbox?.release(vm) }
             denier?.cancel()
             await host.approver.setUnattended(id, false)
             finished(id)
         } }
         return record
+    }
+
+    /// The skill a stored goal opens with as `$name`, as a chat message picks it. A routine or `rick run` goal has no chip, so its goal is the only place the name can be.
+    /// A background task's brief is written by the model, so it never picks a skill. A name that matches no skill, or one that is turned off, runs without one and says so.
+    private func goalSkill(_ goal: String, _ recorder: TurnRecorder) async -> String? {
+        guard let name = RickSkill.invocation(in: goal) else { return nil }
+        guard (try? await host.skills.list())?.contains(where: { $0.name == name }) == true else {
+            await recorder.record(.notice(text: "Skill \(name) was not found, so this task ran without it."))
+            return nil
+        }
+        if await host.skillEnabled(name) { return name }
+        await recorder.record(.notice(text: "Skill \(name) is turned off, so this task ran without it."))
+        return nil
     }
 
     /// What a finished agent task left in its notices: who ran, the CLI's own session id, and the folder it worked in.
@@ -540,14 +636,14 @@ public actor Engine: EngineBackend {
 
     private func existingFolder(_ path: String?) throws -> String {
         var isFolder: ObjCBool = false
-        guard let path, path.hasPrefix("/"), FileManager.default.fileExists(atPath: path, isDirectory: &isFolder), isFolder.boolValue else { throw EngineError(.usage, "--cwd must be an existing folder, as an absolute path.") }
+        guard let path, path.hasPrefix("/"), FileManager.default.fileExists(atPath: path, isDirectory: &isFolder), isFolder.boolValue else { throw EngineError(.usage, "The agent folder must be an existing folder, as an absolute path.") }
         return path
     }
 
     /// The CLI is the whole loop: Rick records its stream, asks its approvals, audits its actions and ends the task honestly.
     /// A task that Rick quit under ends `interrupted`, never queued, because a rerun would start a second agent beside work that may have half happened.
     /// With `options.session` the prompt continues that task's CLI session, in the folder it used unless `--cwd` names another.
-    private func launchAgent(_ name: String, goal: String, options: RunOptions, surface: String) async throws -> Payload {
+    private func launchAgent(_ name: String, goal: String, options: RunOptions, surface: String) async throws -> TaskRecord {
         guard let kind = AgentKind(rawValue: name) else { throw EngineError(.usage, "--agent takes claude or codex.") }
         guard let adapter = host.agents.adapters[kind] else { throw EngineError(.unsupported, "\(kind.title) is not available in this build.") }
         var prior: AgentTrail?
@@ -561,7 +657,20 @@ public actor Engine: EngineBackend {
         let folder = try existingFolder(options.cwd ?? prior?.folder)
         guard let recorder = await TurnRecorder.begin(goal: goal, origin: surface, store: host.store) else { throw EngineError(.unavailable, "Rick could not create the task. Check free disk space.") }
         guard let record = try await host.store.task(recorder.taskID) else { throw EngineError(.internalError, "The task disappeared.") }
-        return .task(await runAgent(kind, adapter, recorder, record, prompt: goal, folder: folder, resume: prior?.session, unattended: options.unattended, limit: options.budget.map(\.wallClock)))
+        return await runAgent(kind, adapter, recorder, record, prompt: goal, folder: folder, resume: prior?.session, unattended: options.unattended, limit: options.budget.map(\.wallClock))
+    }
+
+    /// A chat's handoff to Claude Code or Codex. They run on this Mac, never in the sandbox, in a folder the caller names: a default would point an agent that edits files at the wrong tree.
+    /// The CLI is probed first so a missing or signed-out one fails here, with what to run, instead of as a task that ends at once.
+    private func startAgent(_ kind: AgentKind, _ job: BackgroundJob) async throws -> TaskRecord {
+        guard job.target != .sandbox else { throw EngineError(.usage, "\(kind.title) runs on this Mac, not in the sandbox.") }
+        let folder = try agentFolder(job.directory)
+        if let problem = await host.agents.problem(kind) { throw EngineError(.unavailable, problem) }
+        return try await launchAgent(kind.rawValue, goal: job.brief, options: RunOptions(surface: TaskRecord.backgroundOrigin, agent: kind.rawValue, cwd: folder), surface: TaskRecord.backgroundOrigin)
+    }
+
+    private func agentFolder(_ text: String?) throws -> String {
+        do { return try AgentFolder.resolve(text, approved: true) } catch { throw EngineError(.usage, error.localizedDescription) }
     }
 
     /// `rick resume` on an agent task continues the CLI's own session and tells it to check what already happened. Only a person asks for this; Rick never reruns an agent task by itself.
@@ -577,6 +686,7 @@ public actor Engine: EngineBackend {
 
     private func runAgent(_ kind: AgentKind, _ adapter: any AgentAdapter, _ recorder: TurnRecorder, _ record: TaskRecord, prompt: String, folder: String, resume: String?, unattended: Bool, limit: Duration?) async -> TaskRecord {
         let id = recorder.taskID, store = host.store
+        if record.origin == TaskRecord.backgroundOrigin { liveBackground.withLock { _ = $0.insert(id) }; TaskControl.shared.begin(id) }
         _ = try? await store.update(id) { _ in [.notice(text: Self.agentNotice + kind.title), .notice(text: kind.ownRules), .notice(text: Self.folderNotice + folder)] }
         let denier = unattended ? denyApprovals(of: id, since: record.lastSeq) : nil
         if unattended { await host.approver.setUnattended(id, true) }
@@ -631,7 +741,7 @@ public actor Engine: EngineBackend {
 
     private func cancel(_ id: TaskID) { runs[id]?.cancel() }
     private func finished(_ id: TaskID) {
-        runs[id] = nil; steers[id] = nil; liveBackground.withLock { _ = $0.remove(id) }
+        runs[id] = nil; steers[id] = nil; liveBackground.withLock { _ = $0.remove(id) }; TaskControl.shared.end(id)
         if !deferred.isEmpty { Task { await startDeferred() } }
     }
 
@@ -654,6 +764,7 @@ public actor Engine: EngineBackend {
         guard !shuttingDown else { return false }
         let late = job.steer.drain()
         if !late.isEmpty { await recorder.record(.notice(text: "Not applied, because the task ended first: " + SteerQueue.joined(late))) }
+        if job.source.unattended, let blocked = BlockedRun.note(await host.approver.refusals(of: recorder.taskID)) { await recorder.lead(with: blocked) }
         return true
     }
 

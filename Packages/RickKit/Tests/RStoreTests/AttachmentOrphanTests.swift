@@ -18,6 +18,13 @@ import RChat
 
     private func exists(_ file: String, in directory: URL) -> Bool { FileManager.default.fileExists(atPath: directory.appendingPathComponent(file).path) }
 
+    @Test func storingAPictureKeepsItsTimelineFrame() throws {
+        let directory = FileManager.default.temporaryDirectory.appending(path: "tagged-\(UUID().uuidString)")
+        defer { try? FileManager.default.removeItem(at: directory) }
+        let stored = try AttachmentStore(directory: directory).store(ImageSource(mediaType: "image/jpeg", base64Data: Data("pixels".utf8).base64EncodedString(), name: "Safari", timelineFrame: 7))
+        #expect(stored.file != nil && stored.timelineFrame == 7 && stored.name == "Safari")
+    }
+
     @Test func onlyOldFilesNothingNamesAreRemoved() async throws {
         let directory = FileManager.default.temporaryDirectory.appending(path: "orphans-\(UUID().uuidString)")
         defer { try? FileManager.default.removeItem(at: directory) }

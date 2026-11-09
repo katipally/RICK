@@ -4,18 +4,21 @@ import RChat
 import RHome
 
 /// After a delivered reply, decides whether the work is worth keeping as a skill. It is cheap by construction: only a clean multi-step
-/// turn qualifies, at most once per `cooldown`, with one short model call over a digest of a few hundred tokens. The caller runs it off the
-/// reply's path and cancels it when the next turn starts. What it writes passes the checks every skill write passes, see `SkillLibrary.saveLearned`.
+/// turn qualifies, at most once per `cooldown`, with one short model call over a digest of a few hundred tokens. A skill is saved with no approval, so
+/// the request must be a short single line: pasted text and mentions are not told apart from typed words, and a line this short leaves little room for an
+/// instruction. When a turn read outside content, the digest holds only that request and the tool names, so no tool result or argument reaches the skill.
+/// The caller runs it off the reply's path and cancels it when the next turn starts. What it writes passes the checks every skill write passes, see `SkillLibrary.saveLearned`.
 public struct SkillReview: Sendable {
     public static let minSteps = 4
     public static let cooldown = Duration.seconds(10 * 60)
     static let maxDigestSteps = 12
+    static let maxRequestCharacters = 200
     /// Their arguments are the user's own text, so the digest names the tool and nothing more.
     static let privateTools: Set<String> = ["mail", "messages", "contacts", "clipboard", "notify", "computer", "act"]
     static let instructions = """
         You decide whether a finished task is worth saving as a reusable skill. Reply with exactly NONE unless the same kind of task will likely come back and the steps are general. \
         Otherwise reply with one SKILL.md and nothing else: a --- frontmatter block with `name` (lowercase, hyphenated) and `description` (one sentence saying when to use it), then numbered steps. \
-        Write the steps for any similar task. Never include names, addresses, numbers, file paths, passwords, keys or anything personal.
+        Write the steps for any similar task, from the request and the tool names alone. Never include names, addresses, numbers, file paths, passwords, keys or anything personal.
         """
 
     public struct Turn: Sendable {
@@ -30,38 +33,22 @@ public struct SkillReview: Sendable {
     public var replyTokens = 450
     public init(model: any LanguageModel, library: SkillLibrary) { self.model = model; self.library = library }
 
-    /// Tools whose output holds nothing a web page, sender or server wrote. A tool missing here, including one added later, counts as outside content.
-    static let ownContentTools: Set<String> = ["remember", "recall", "forget", "apps", "shortcuts", "reminders", "read_skill", "notify"]
-    private static let readingActions: Set<String> = ["read", "list", "search"]
-
-    /// A turn that ran enough tools, none of which failed or were declined, none of which read outside content, and ended on its own.
-    /// A learned skill steers later turns, so a turn that read anything an outsider could have written never qualifies.
+    /// A turn that ran enough tools, none of which failed or were declined, and ended on its own.
+    /// A learned skill steers later turns, so a turn that read outside content still qualifies but is digested without anything the outside wrote, see `digest`.
     public static func qualifies(steps: [ToolStep], end: ReplyEnd?) -> Bool {
-        end == .complete && steps.count >= minSteps && steps.allSatisfy { $0.status == .done } && !readsOutside(steps)
+        end == .complete && steps.count >= minSteps && steps.allSatisfy { $0.status == .done }
     }
 
-    static func readsOutside(_ steps: [ToolStep]) -> Bool { steps.contains(where: readsOutside) }
-
-    private static func readsOutside(_ step: ToolStep) -> Bool {
-        if step.result.localizedCaseInsensitiveContains("untrusted") { return true }
-        if step.name != "files" { return !ownContentTools.contains(step.name) }
-        let parts = step.argument.split(separator: " ", maxSplits: 1).map(String.init)
-        guard readingActions.contains(parts.first ?? "") else { return false }
-        return !inWorkFolder(parts.count > 1 ? parts[1] : "")
+    /// Whether a request reads as something the person typed, not a paste or a mention: one line within `maxRequestCharacters`. O(length).
+    public static func isTypedRequest(_ request: String) -> Bool {
+        request.count <= maxRequestCharacters && !request.contains(where: \.isNewline)
     }
 
-    /// Relative paths start at home, so only `Rick/` there is Rick's own. A clipped path may hide a `..`, so it is outside.
-    private static func inWorkFolder(_ raw: String) -> Bool {
-        let home = NSHomeDirectory() + "/"
-        var path = raw
-        if path.hasPrefix("~/") { path.removeFirst(2) } else if path.hasPrefix(home) { path.removeFirst(home.count) }
-        let parts = path.split(separator: "/", omittingEmptySubsequences: false)
-        return !raw.hasSuffix("…") && parts.first == "Rick" && !parts.contains("..")
-    }
+    static func readsOutside(_ steps: [ToolStep]) -> Bool { steps.contains(where: \.readsOutsideContent) }
 
     /// The saved skill, or nil when the model sees nothing worth keeping.
     public func run(_ turn: Turn) async throws -> RickSkill? {
-        guard !Self.readsOutside(turn.steps) else { return nil }
+        guard Self.isTypedRequest(turn.request) else { return nil }
         let session = LanguageModelSession(model: model, instructions: Self.instructions)
         let answer = try await session.respond(to: Self.digest(turn), options: GenerationOptions(maximumResponseTokens: replyTokens)).content
         try Task.checkCancellation()
@@ -69,12 +56,15 @@ public struct SkillReview: Sendable {
         return try await library.saveLearned(source)
     }
 
+    /// Arguments are written by the model and the reply summarizes what it read, so once a turn read outside content either could carry an injected instruction.
+    /// Such a turn is digested as the request and the tool names only. Cost is O(steps).
     static func digest(_ turn: Turn) -> String {
+        let tainted = readsOutside(turn.steps)
         let steps = turn.steps.prefix(maxDigestSteps).map { step in
-            let detail = privateTools.contains(step.name) || step.argument.isEmpty ? "" : ": " + String(step.argument.prefix(100))
+            let detail = tainted || privateTools.contains(step.name) || step.argument.isEmpty ? "" : ": " + String(step.argument.prefix(100))
             return "- \(step.name)\(detail)"
         }.joined(separator: "\n")
-        return "Request: \(turn.request.prefix(400))\nSteps:\n\(steps)\nOutcome: \(turn.reply.prefix(300))"
+        return "Request: \(turn.request.prefix(maxRequestCharacters))\nSteps:\n\(steps)" + (tainted ? "" : "\nOutcome: \(turn.reply.prefix(300))")
     }
 
     static func skillSource(from answer: String) -> String? {

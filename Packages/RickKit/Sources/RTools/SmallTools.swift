@@ -48,7 +48,7 @@ public struct ClipboardTool: Tool {
 
 public struct NotifyTool: Tool {
     public let name = "notify"
-    public let description = "Show a notification now."
+    public let description = "Show a notification now. For a later or repeating one use schedule."
     let gate: ToolGate
     let notifier: any Notifying
 
@@ -66,11 +66,13 @@ public struct NotifyTool: Tool {
     @Guide(description: "Page offset from a more-available hint") public var offset: Int?
 }
 
-public struct ContactsTool: Tool {
+public struct ContactsTool: Tool, ConcurrentRead {
     public let name = "contacts"
     public let description = "Look up people in Contacts. Read only."
     let gate: ToolGate
     let store: any ContactSearching
+
+    public func runsUnasked(_ a: ContactsArguments) async -> Bool { await gate.runsUnasked(name, "search", ask: { nil }) }
 
     public func call(arguments a: ContactsArguments) async throws -> String {
         try await gate.run(name, "search", a.query, ask: { nil }) {
@@ -93,7 +95,7 @@ public struct ContactsTool: Tool {
 
 public struct AppsTool: Tool {
     public let name = "apps"
-    public let description = "List running apps, open or quit an app, or open a URL or file in its default app. open, quit and openURL ask the user."
+    public let description = "List, open or quit apps, or open a URL/file; open, quit, URL ask first. Only if that's all; to act in an app, use computer launch."
     let gate: ToolGate
     let workspace: any Workspacing
     let paths: FilePaths

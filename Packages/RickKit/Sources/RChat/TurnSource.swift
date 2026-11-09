@@ -8,7 +8,7 @@ public enum TurnSource: String, Sendable, CaseIterable {
     case voice
     /// `rick run` or `rick chat`.
     case cli
-    /// A background task the chat handed off with `start_task`.
+    /// A background task the chat handed off with `task start`.
     case task
     /// A scheduled routine run.
     case routine
@@ -30,8 +30,12 @@ public enum TurnSource: String, Sendable, CaseIterable {
     public var isChat: Bool { self == .notch || self == .voice }
     /// Someone can answer a question or an approval card. Nobody is there for a routine.
     public var unattended: Bool { self == .routine }
-    /// Gets `start_task` and `tasks`. A background task cannot start more, and a routine has no one to report to.
+    /// Gets `task`. A background task cannot start more, and a routine has no one to report to.
     public var delegates: Bool { self == .notch || self == .voice || self == .cli }
+    /// Gets `chat_search`: past chats are private, so only a person's own interactive turn reads them, never background work or a call from outside.
+    public var searchesChats: Bool { self == .notch || self == .voice || self == .cli }
+    /// The turn's request is what the person typed or said. A task's brief is written by the model and a routine's prompt was saved earlier, so a skill is never learned from them.
+    public var isPersonsOwnRequest: Bool { self == .notch || self == .voice || self == .cli }
     /// Gets `ask_user`: a background task parks until the person answers.
     public var asksUser: Bool { self == .task }
     /// A model answers the turn. `mcp` only runs tools.
@@ -44,7 +48,7 @@ public enum TurnSource: String, Sendable, CaseIterable {
     /// Tools that make no sense outside a Rick conversation: they need the screen, a chat, a task or a model. Not listed over MCP.
     public static let hiddenFromExternal: Set<String> = [
         "computer", "screen_context", "desktop_worker", "window_dom",
-        "start_task", "tasks", "ask_user", "wait_until", "update_plan",
-        "render_ui", "update_ui", "board_draw", "board_clear", "find_tools", "use_tool", "find_mcp_tools", "call_mcp_tool"
+        "task", "ask_user", "wait_until", "schedule", "update_plan",
+        "card", "board", "chat_search", "find_tools", "use_tool", "find_mcp_tools", "call_mcp_tool"
     ]
 }

@@ -3,13 +3,13 @@ import FoundationModels
 import RChat
 
 /// Text from an external server that reaches the model or an approval prompt.
-enum MCPText {
+package enum MCPText {
     static func isPlain(_ text: String, max: Int = .max) -> Bool {
         !text.isEmpty && text.count <= max && !text.unicodeScalars.contains(where: isBreaking)
     }
 
     /// One capped line: control characters and line breaks become spaces so server text cannot start a new section.
-    static func line(_ text: String, limit: Int) -> String {
+    package static func line(_ text: String, limit: Int) -> String {
         let flat = String(String.UnicodeScalarView(text.unicodeScalars.prefix(limit * 4).map { isBreaking($0) ? " " : $0 }))
         return String(flat.split(separator: " ", omittingEmptySubsequences: true).joined(separator: " ").prefix(limit))
     }
@@ -138,7 +138,7 @@ public struct DirectMCPTool: Tool {
 
     public func call(arguments: GeneratedContent) async throws -> String {
         try await trace.run(name, "\(server)/\(info.name)", summary: { $0 }) {
-            try Task.checkCancellation(); try await budget.consume()
+            try Task.checkCancellation(); try await budget.authorize(server); try await budget.consume()
             let value = try MCPSchema.arguments(from: arguments, schema: info.schema)
             return try await callMCP(registry: registry, approve: approve, server: server, tool: info.name, arguments: value, display: value.json, results: results)
         }

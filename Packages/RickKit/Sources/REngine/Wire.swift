@@ -42,6 +42,8 @@ public enum Op: Codable, Sendable, Equatable {
     case run(goal: String, options: RunOptions)
     case resume(task: TaskID, surface: String)
     case stop(task: TaskID)
+    /// Stops every run, queued task and parked task for good. They end cancelled and do not resume at the next launch. Routines stay scheduled.
+    case stopAll
     /// Adds a message to a running task of Rick's own. It joins the task after the step in progress, as one sent in the Notch during a reply does.
     case steer(task: TaskID, text: String)
     case subscribe(task: TaskID?, since: UInt64)

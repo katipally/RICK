@@ -136,6 +136,36 @@ func aFailingOrEmptySummarizerLeavesTheDeterministicDigest(mode: Int) async thro
     #expect(ContextCompactor.digest([], cap: 400).isEmpty)
 }
 
+@Test func theDigestLeavesOutResultsOfWithheldToolsAndKeepsTheRest() {
+    let region = [prompt("What happened in my 3pm meeting?"), calls("m", "meeting_search"), output("m", "Transcript: salary talk", "meeting_search"), calls("f"), output("f", "notes.txt contents", "files"), reply("Done.")]
+    let held = ContextCompactor.digest(region, cap: 2_000, withholding: ["timeline", "meeting_search"])
+    #expect(!held.contains("salary") && held.contains("User: What happened") && held.contains("notes.txt contents") && held.contains("Rick: Done."))
+    #expect(ContextCompactor.digest(region, cap: 2_000).contains("salary talk"))
+}
+
+@Test func aFoldHandsTheSummarizerNoWithheldResultsAndNoneWhenNothingIsWithheld() async throws {
+    var entries = [instructions]
+    for turn in 0..<40 { entries += [prompt("Request \(turn)"), calls("t\(turn)", "timeline"), output("t\(turn)", "SCREEN TEXT \(turn)", "timeline"), reply("Answer \(turn).")] }
+    let start = entries.count
+    entries += [prompt("CURRENT REQUEST"), calls("live"), output("live", "LIVE")]
+    let held = Box(), open = Box()
+    func digests(withholding: Set<String>, into seen: Box) async throws {
+        let fit = ContextCompactor(limit: 1_500, count: tokens, summarize: { seen.add($0); return "short" }, withholding: withholding)
+        _ = try await fit.fit(entries, turnStart: start)
+    }
+    try await digests(withholding: ["timeline"], into: held)
+    try await digests(withholding: [], into: open)
+    #expect(!held.digests.isEmpty && held.digests.allSatisfy { !$0.contains("SCREEN TEXT") })
+    #expect(open.digests.contains { $0.contains("SCREEN TEXT") })
+}
+
+private final class Box: @unchecked Sendable {
+    private let lock = NSLock()
+    private var all: [String] = []
+    func add(_ digest: String) { lock.withLock { all.append(digest) } }
+    var digests: [String] { lock.withLock { all } }
+}
+
 @Test func aSqueezeAimsBelowWhatTheCountSaidFit() async throws {
     let (entries, start) = conversation(turns: 20)
     let fit = ContextCompactor(limit: .max, count: tokens)

@@ -3,7 +3,7 @@ import Foundation
 /// Disk space Rick uses under its home folder, by what the space holds.
 public struct StorageUsage: Sendable, Equatable {
     public enum Category: String, CaseIterable, Sendable, Identifiable {
-        case database, attachments, logs, browser, undo, other
+        case database, attachments, logs, browser, undo, timeline, meetings, other
         public var id: String { rawValue }
     }
 
@@ -36,6 +36,8 @@ public struct StorageUsage: Sendable, Equatable {
         case home.logs.lastPathComponent: .logs
         case home.browser.lastPathComponent: .browser
         case home.undo.lastPathComponent: .undo
+        case home.timeline.lastPathComponent: .timeline
+        case home.meetings.lastPathComponent: .meetings
         default: .other
         }
     }

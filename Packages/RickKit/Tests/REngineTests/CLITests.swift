@@ -682,3 +682,30 @@ private struct ExtractReply: Decodable {
     struct Text: Decodable { let text: String; let truncated: Bool }
     let text: Text?
 }
+
+@MainActor @Test func stopWithAnIdStopsThatTaskAndStopAllStopsEveryTask() async throws {
+    let rig = try Rig()
+    rig.script("hang", partialThenHang)
+    let first = try await rig.engine.startBackground(BackgroundJob(brief: "hang one", userWords: "go")).id
+    let second = try await rig.engine.startBackground(BackgroundJob(brief: "hang two", userWords: "go")).id
+    let (code, io) = await rick(rig, ["stop", first])
+    #expect(code == 0 && io.out == "stopped \(first)\n")
+    #expect(await waitUntil { (try? await rig.store.task(first))?.status == .cancelled })
+    #expect(try await rig.store.task(second)?.status == .running)
+    let (all, said) = await rick(rig, ["stop", "--all"])
+    #expect(all == 0 && said.out.hasPrefix("Stopped every"))
+    #expect(try await rig.store.task(second)?.status == .cancelled)
+    await rig.stop()
+}
+
+@MainActor @Test func stopNeedsExactlyOneIdOrAll() async throws {
+    let rig = try Rig()
+    for line in [["stop"], ["stop", "a", "b"], ["stop", "--all", "a"]] {
+        let (code, io) = await rick(rig, line)
+        #expect(code == 2 && io.err.contains("Usage: rick stop ID | rick stop --all"), "\(line)")
+    }
+    let (code, io) = await rick(rig, ["stop", "nope"])
+    #expect(code == 1 && io.err.contains("is not running"))
+    #expect((try Args(["stop", "--all"])).flags == ["all"] && helpText.contains("rick stop ID | --all"))
+    await rig.stop()
+}

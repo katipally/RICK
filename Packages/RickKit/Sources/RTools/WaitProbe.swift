@@ -4,7 +4,7 @@ import RHome
 
 /// What a task is waiting for. Every kind is decided in code: no model runs between setting a wait and its firing.
 public struct WaitSpec: Codable, Sendable, Equatable {
-    public enum Kind: String, Codable, Sendable { case fileExists, fileChanged, urlContains, processExit }
+    public enum Kind: String, Codable, Sendable { case fileExists, fileChanged, urlContains, processExit, time }
     public var kind: Kind
     public var path: String?
     public var url: String?
@@ -14,6 +14,12 @@ public struct WaitSpec: Codable, Sendable, Equatable {
     public var started: Int64?
     /// What the file looked like when the wait was set.
     public var baseline: String?
+    /// `time`: when to continue. The scheduler compares it with the clock, so no probe runs.
+    public var until: Date?
+
+    public init(kind: Kind, path: String? = nil, url: String? = nil, text: String? = nil, pid: Int32? = nil, started: Int64? = nil, baseline: String? = nil, until: Date? = nil) {
+        self.kind = kind; self.path = path; self.url = url; self.text = text; self.pid = pid; self.started = started; self.baseline = baseline; self.until = until
+    }
 }
 
 public struct WaitProbe: Sendable {
@@ -40,13 +46,15 @@ public struct WaitProbe: Sendable {
         case .fileChanged:
             let path = spec.path ?? ""
             return FileFingerprint.of(path) != spec.baseline ? .met("\(Self.shown(path)) changed.") : .pending
+        case .time:
+            return .pending
         case .processExit:
             guard let pid = spec.pid else { return .met("No process was named.") }
             return Self.startTime(of: pid) == spec.started ? .pending : .met("Process \(pid) has exited.")
         case .urlContains:
             guard let text = spec.text, let url = spec.url.flatMap(URL.init(string:)), WebGuard.allows(url) else { return .unreachable("The address is not a public web page.") }
             do {
-                let page = try await fetcher.fetch(url, maxBytes: WebTool.pageBytes)
+                let page = try await LiveFetcher.$judgeRedirect.withValue({ "It moved to \($0), a site the wait was not approved for." }) { try await fetcher.fetch(url, maxBytes: WebTool.pageBytes) }
                 guard page.status < 300 else { return .unreachable("The site answered HTTP \(page.status).") }
                 let type = page.contentType.lowercased()
                 let raw = WebTool.decode(page.data, contentType: page.contentType)

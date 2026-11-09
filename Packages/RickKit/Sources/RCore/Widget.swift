@@ -44,7 +44,7 @@ public struct WidgetNode: Codable, Sendable, Equatable {
     }
 
     public var type: Kind
-    /// Names this part so `update_ui` can replace it. Unique within a card.
+    /// Names this part so `card update` can replace it. Unique within a card.
     public var id: String?
     /// The words of a text, the title of a card, the label of a button, input, slider or progress, the caption of an image.
     public var text: String?
@@ -159,7 +159,7 @@ public struct WidgetTree: Codable, Sendable, Equatable {
     /// `json` is the model's text. The size is read before anything is parsed.
     public init(json: String) throws {
         guard json.utf8.count <= WidgetLimits.bytes else {
-            throw WidgetError("The widget is \(json.utf8.count) bytes and the limit is \(WidgetLimits.bytes). Show less: fewer rows and shorter text. Then call render_ui again.")
+            throw WidgetError("The widget is \(json.utf8.count) bytes and the limit is \(WidgetLimits.bytes). Show less: fewer rows and shorter text. Then call card show again.")
         }
         do { try self.init(root: JSONDecoder().decode(WidgetNode.self, from: Data(json.utf8)).mapped { node in
                 if node.source != nil { node.unread() }
@@ -202,8 +202,8 @@ public struct WidgetTree: Codable, Sendable, Equatable {
         var stack = [(node: root, depth: 1)], count = 0, images = 0, sources = 0, timers = 0, prompts = 0, names = Set<String>()
         while let (node, depth) = stack.popLast() {
             count += 1 + (node.items?.count ?? 0)
-            guard depth <= WidgetLimits.depth else { throw WidgetError("The widget nests \(depth) levels deep and the limit is \(WidgetLimits.depth). Flatten it, then call render_ui again.") }
-            guard count <= WidgetLimits.nodes else { throw WidgetError("The widget has more than \(WidgetLimits.nodes) parts (list items count). Show less, then call render_ui again.") }
+            guard depth <= WidgetLimits.depth else { throw WidgetError("The widget nests \(depth) levels deep and the limit is \(WidgetLimits.depth). Flatten it, then call card show again.") }
+            guard count <= WidgetLimits.nodes else { throw WidgetError("The widget has more than \(WidgetLimits.nodes) parts (list items count). Show less, then call card show again.") }
             for label in [node.id, node.name].compactMap({ $0 }) {
                 guard valid(label), names.insert(label).inserted else { throw WidgetError("\"\(label)\" is not a unique id or name. Use 1 to 40 letters, digits, dot, dash or underscore, each once per widget.") }
             }
@@ -251,7 +251,7 @@ public struct WidgetTree: Codable, Sendable, Equatable {
         guard timers <= WidgetLimits.timers else { throw WidgetError("The widget has \(timers) timers and the limit is \(WidgetLimits.timers). " + WidgetGuide.teaching(WidgetNode(.timer))) }
         guard prompts <= 1 else { throw WidgetError("The widget has \(prompts) prompts parts; put all the chips in one. " + WidgetGuide.teaching(WidgetNode(.prompts))) }
         let size = (try? JSONEncoder().encode(root).count) ?? .max
-        guard size <= WidgetLimits.bytes else { throw WidgetError("The widget is \(size) bytes and the limit is \(WidgetLimits.bytes). Show less, then call render_ui again.") }
+        guard size <= WidgetLimits.bytes else { throw WidgetError("The widget is \(size) bytes and the limit is \(WidgetLimits.bytes). Show less, then call card show again.") }
     }
 }
 
@@ -285,7 +285,7 @@ public struct WidgetCard: Codable, Sendable, Equatable, Identifiable {
             node.id = node.id ?? target
             guard let replaced = Self.replace(target, with: node, in: tree.root) else {
                 let known = tree.nodes.compactMap(\.id)
-                throw WidgetError("No part with id \"\(target)\" in \(id)." + (known.isEmpty ? " This widget has no ids; call render_ui again with ids on the parts you want to change." : " Ids here: \(known.joined(separator: ", ")).") )
+                throw WidgetError("No part with id \"\(target)\" in \(id)." + (known.isEmpty ? " This widget has no ids; call card show again with ids on the parts you want to change." : " Ids here: \(known.joined(separator: ", ")).") )
             }
             root = replaced
         } else { root = node }

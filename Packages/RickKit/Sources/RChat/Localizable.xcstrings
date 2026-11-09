@@ -67,9 +67,6 @@
     "Still checking your reminders." : {
       "comment" : "Spoken aloud while a long task is still running"
     },
-    "Still clearing your screen." : {
-      "comment" : "Spoken aloud while a long task is still running"
-    },
     "Still delegating." : {
       "comment" : "Spoken aloud while a long task is still running"
     },
@@ -165,6 +162,30 @@
     },
     "while using %@" : {
       "comment" : "Ends an error sentence, naming the tool in use"
+    },
+    "Still searching your timeline." : {
+      "comment" : "Spoken aloud while a long task is still running"
+    },
+    "Still searching your past chats." : {
+      "comment" : "Spoken aloud while a long task is still running"
+    },
+    "Still gathering your day." : {
+      "comment" : "Spoken aloud while a long task is still running"
+    },
+    "Still working in the sandbox." : {
+      "comment" : "Spoken aloud while a long task is still running"
+    },
+    "Still using Chrome." : {
+      "comment" : "Spoken aloud while a long task is still running"
+    },
+    "Still scheduling." : {
+      "comment" : "Spoken aloud while a long task is still running"
+    },
+    "Still working with a task." : {
+      "comment" : "Spoken aloud while a long task is still running"
+    },
+    "Still making a card." : {
+      "comment" : "Spoken aloud while a long task is still running"
     }
   },
   "version" : "1.0"

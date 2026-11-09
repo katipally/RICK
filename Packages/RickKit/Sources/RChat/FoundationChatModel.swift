@@ -117,9 +117,13 @@ public struct FoundationChatModel: ChatModel {
     private let tools: [any Tool]
     private let trace: ToolTrace
     private let steer: SteerQueue?
+    private let summarizer: (@Sendable () async -> LocalBackend?)?
+    private let summaryWithholds: Set<String>
     private let generation = OSAllocatedUnfairLock<Task<Void, Never>?>(initialState: nil)
-    public init(backend: LocalBackend = .apple, tools: [any Tool] = [], trace: ToolTrace = ToolTrace(), steer: SteerQueue? = nil) {
-        self.backend = backend; self.tools = tools; self.trace = trace; self.steer = steer
+    /// `summarizer` names the model that rewrites the folded part of a long chat, or returns nil to leave that to `backend`.
+    /// `summaryWithholds` names the tools whose results stay out of what the fold digest hands any summarizer.
+    public init(backend: LocalBackend = .apple, tools: [any Tool] = [], trace: ToolTrace = ToolTrace(), steer: SteerQueue? = nil, summarizer: (@Sendable () async -> LocalBackend?)? = nil, summaryWithholds: Set<String> = []) {
+        self.backend = backend; self.tools = tools; self.trace = trace; self.steer = steer; self.summarizer = summarizer; self.summaryWithholds = summaryWithholds
     }
 
     public func stream(_ request: ModelRequest) -> AsyncThrowingStream<ModelStreamEvent, Error> {
@@ -139,7 +143,7 @@ public struct FoundationChatModel: ChatModel {
                     let replyBudget = Self.replyBudget(requested: request.maxTokens, contextSize: backend.contextSize, reasoning: backend.reasons)
                     let limit = backend.contextSize - replyBudget - 64
                     let prepared = try LocalTranscript.prepare(request, limit: limit)
-                    let backend = backend, tools = tools
+                    let backend = backend, tools = tools, summarizer = summarizer, withholding = summaryWithholds
                     let compactor = ContextCompactor(limit: limit, count: { entries in
                         do { return try await backend.tokenCount(entries, tools) }
                         catch is CancellationError { throw CancellationError() }
@@ -149,7 +153,7 @@ public struct FoundationChatModel: ChatModel {
                             guard hasImages else { throw error }
                             return 0
                         }
-                    }, summarize: { try await Self.summary(of: $0, using: backend.model) }, memory: request.folds, summarizedTurns: prepared.foldedTurns)
+                    }, summarize: { try await Self.summary(of: $0, using: await summarizer?() ?? backend) }, memory: request.folds, summarizedTurns: prepared.foldedTurns, withholding: withholding)
                     let options = backend.options(maximumResponseTokens: replyBudget)
                     let loop = TurnLoop(model: backend.model, tools: tools, options: options, reasons: backend.reasons, budget: { var budget = request.budget ?? TurnBudget(); budget.modelStall = backend.modelStall; return budget }(), context: compactor, steer: steer, sessions: backend.keeper ?? SessionKeeper(), turn: request.turnID) { event in
                         continuation.yield(event)
@@ -187,9 +191,9 @@ public struct FoundationChatModel: ChatModel {
     public static var isUnderMemoryPressure: Bool { SessionKeeper.shared.isUnderPressure }
 
     /// The model rewrites a digest of the folded conversation; a failure here leaves the digest itself as the summary.
-    private static func summary(of digest: String, using model: some LanguageModel) async throws -> String {
-        let session = LanguageModelSession(model: model, instructions: "Rewrite the notes as a shorter summary of the conversation. Keep what the user asked for, what was done, and what is still pending. Reply with the summary only.")
-        return try await session.respond(to: digest, options: GenerationOptions(maximumResponseTokens: 600)).content
+    private static func summary(of digest: String, using backend: LocalBackend) async throws -> String {
+        let session = LanguageModelSession(model: backend.model, instructions: "Rewrite the notes as a shorter summary of the conversation. Keep what the user asked for, what was done, and what is still pending. Reply with the summary only.")
+        return try await session.respond(to: digest, options: backend.options(maximumResponseTokens: 600)).content
     }
 
     /// Reasoning tokens count against the response budget, so thinking models get room for both.
@@ -294,26 +298,27 @@ struct LocalTranscript {
         .text(.init(content: "[Context from Rick for this message, not written by the user]\n" + context))
     }
 
-    /// An earlier reply as entries, tool steps in place. A stored step keeps only its one-line argument and result,
-    /// so the replayed call carries that line; a step that never finished has no result and is left out.
+    /// An earlier reply as entries. A stored step keeps only a one-line argument and result, never the real call,
+    /// so it is replayed as a plain-text note in the reply: a replayed call would carry that line as its arguments and teach the model a malformed call.
+    /// A step that never finished has no result and is left out. A result from outside content is labeled untrusted, as the note sits in the reply's own voice. O(blocks).
     static func assistantEntries(_ content: [ContentBlock]) throws -> [Transcript.Entry] {
-        var entries: [Transcript.Entry] = []
-        var text: [ContentBlock] = []
-        func flush() throws {
-            let segments = try segments(for: text)
-            text = []
-            if !segments.isEmpty { entries.append(.response(.init(segments: segments))) }
+        let notes = content.map { block -> ContentBlock in
+            guard case .tool(let step) = block else { return block }
+            return step.status == .running ? .text("") : .text(note(for: step))
         }
-        for block in content {
-            guard case .tool(let step) = block else { text.append(block); continue }
-            guard step.status != .running else { continue }
-            try flush()
-            let arguments = step.argument.isEmpty ? GeneratedContent(properties: [:]) : GeneratedContent(properties: ["summary": step.argument])
-            entries.append(.toolCalls(.init([.init(id: step.id, toolName: step.name, arguments: arguments)])))
-            entries.append(.toolOutput(.init(id: step.id, toolName: step.name, segments: [.text(.init(content: step.result))])))
+        let segments = try segments(for: notes)
+        return segments.isEmpty ? [] : [.response(.init(segments: segments))]
+    }
+
+    private static func note(for step: ToolStep) -> String {
+        let outcome = switch step.status {
+        case .failed: "failed: " + step.result
+        case .denied: "denied: " + step.result
+        default: step.result
         }
-        try flush()
-        return entries
+        let call = step.argument.isEmpty ? step.name : step.name + " " + step.argument
+        let shown = outcome.isEmpty || !step.readsOutsideContent ? outcome : "untrusted result: " + outcome
+        return "\n(Used " + call + (shown.isEmpty ? "" : " -> " + shown) + ")\n"
     }
 
     /// The reasoning text a response has produced so far, one paragraph per tool round.

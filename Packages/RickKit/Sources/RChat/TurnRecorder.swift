@@ -33,6 +33,7 @@ public actor TurnRecorder {
     private var thinking = Channel()
     private var lastWrite = ContinuousClock.now
     private var failed = false
+    private var reportLead = ""
 
     private init(taskID: TaskID, store: any TaskStoring, interval: Duration, flushBytes: Int, snapshotEvery: Int) {
         self.taskID = taskID; self.store = store; self.interval = interval
@@ -40,8 +41,8 @@ public actor TurnRecorder {
     }
 
     /// Nil when the task cannot be created. The chat then runs without one, since nothing can be restarted or repeated.
-    public static func begin(goal: String, origin: String = TaskRecord.chatOrigin, conversation: String? = nil, store: any TaskStoring, interval: Duration = .seconds(1), flushBytes: Int = 4096, snapshotEvery: Int = 100) async -> TurnRecorder? {
-        let record = TaskRecord(origin: origin, goal: String((goal.allSatisfy(\.isWhitespace) ? "Message with attachments" : goal).prefix(6000)), conversation: conversation)
+    public static func begin(goal: String, origin: String = TaskRecord.chatOrigin, conversation: String? = nil, target: String? = nil, store: any TaskStoring, interval: Duration = .seconds(1), flushBytes: Int = 4096, snapshotEvery: Int = 100) async -> TurnRecorder? {
+        let record = TaskRecord(origin: origin, goal: String((goal.allSatisfy(\.isWhitespace) ? "Message with attachments" : goal).prefix(6000)), conversation: conversation, target: target)
         do {
             _ = try await store.create(record, events: [.taskCreated(goal: record.goal, origin: record.origin), .taskStatus(status: .running, reason: nil), .turnStarted(attempt: 1)])
         } catch {
@@ -74,9 +75,12 @@ public actor TurnRecorder {
         if text.owed + thinking.owed >= flushBytes || ContinuousClock.now - lastWrite >= interval { await write([]) }
     }
 
+    /// Starts the task's report with `line`, ahead of what the model said, for something the person must not miss in a result that reads as a success.
+    public func lead(with line: String) { reportLead = line + "\n\n" }
+
     public func finish(_ end: ReplyEnd) async {
         let outcome = end.outcome
-        let report = String(text.latest.prefix(4000))
+        let report = String((reportLead + text.latest).prefix(4000))
         await write(end.closing + [.taskStatus(status: outcome.status, reason: outcome.rawValue)]) {
             $0.status = outcome.status; $0.outcome = outcome; $0.pendingTool = nil; $0.report = report
         }

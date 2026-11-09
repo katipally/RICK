@@ -220,7 +220,17 @@ private func store(_ directory: URL) -> MemoryStore { MemoryStore(directory: dir
     #expect(await memory.find("zzz").isEmpty)
     let snapshot = await memory.snapshot(matching: "my cat", characters: 1_000)
     #expect(snapshot.hasPrefix(MemoryStore.header + "\n- The user's cat is named Pixel."))
-    #expect(snapshot.split(separator: "\n").map(String.init).dropFirst().count == 3)
+    #expect(snapshot.split(separator: "\n").map(String.init).dropFirst().count == 1)
+}
+
+@Test func theSnapshotHoldsOnlyFactsThatMatchTheQuery() async throws {
+    let folder = tempDirectory()
+    defer { try? FileManager.default.removeItem(at: folder) }
+    let memory = store(folder)
+    for text in ["The user's cat is named Pixel.", "The user drinks oat milk.", "The user's dog is named Rex."] { try await memory.remember(text, source: "q") }
+    #expect(await memory.snapshot(matching: "zzz", characters: 1_000) == "")
+    #expect(await memory.snapshot(matching: "which pets are named?", characters: 1_000) == MemoryStore.header + "\n- The user's dog is named Rex.\n- The user's cat is named Pixel.")
+    #expect(!MemoryStore.header.contains("without a tool"))
 }
 
 @Test func theSnapshotNeverExceedsItsBudgetAndSkipsFactsThatDoNotFit() async throws {
@@ -292,7 +302,7 @@ private func fact(_ id: String, _ text: String) -> MemoryFact { MemoryFact(id: i
 
     let words = store(folder)
     #expect(await words.search("what is my feline called", limit: 5).isEmpty)
-    #expect(await words.snapshot(matching: "my feline", characters: 1_000).hasPrefix(MemoryStore.header + "\n- The user's dog is named Rex."))
+    #expect(await words.snapshot(matching: "my feline", characters: 1_000) == "")
 }
 
 @Test func withoutAWorkingEmbedderSearchFallsBackToSharedWords() async throws {

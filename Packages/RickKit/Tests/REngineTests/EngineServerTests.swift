@@ -159,6 +159,27 @@ private func submit(_ client: EngineClient, _ goal: String, surface: String = "c
     await rig.stop()
 }
 
+@Test @MainActor func aBackgroundTasksBriefIsNeverOfferedForSkillReview() async throws {
+    let offered = OSAllocatedUnfairLock(initialState: [SkillReview.Turn]())
+    let rig = try Rig(adjust: { host in
+        let inner = host.prepare
+        host.prepare = { job in
+            var turn = try await inner(job)
+            turn.reviewed = { review in offered.withLock { $0.append(review) } }
+            return turn
+        }
+    })
+    rig.script("tidy", { _, _, c in
+        c.yield(.toolStep(.started(id: "1", name: "files", argument: "list Rick/")))
+        c.yield(.toolStep(.finished(id: "1", status: .done, result: "3 items", duration: 0.01)))
+        c.yield(.textSnapshot("Tidied.")); c.yield(.stop(.endTurn))
+    })
+    let record = try await rig.engine.startBackground(BackgroundJob(brief: "tidy the desk", userWords: "tidy my desk"))
+    #expect(await waitUntil { (try? await rig.store.task(record.id))?.status == .completed })
+    #expect(offered.withLock { $0.isEmpty })
+    await rig.stop()
+}
+
 @Test @MainActor func aTaskShowsNeedsApprovalWhileItWaitsAndRunsAgainAfterTheAnswer() async throws {
     let rig = try Rig()
     rig.script("move", moveFile)

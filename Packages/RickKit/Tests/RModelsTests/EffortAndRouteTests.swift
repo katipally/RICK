@@ -181,7 +181,7 @@ private let picture = ModelRouter.Need(tokens: 200, images: true)
 }
 
 @Test func theRouterSendsOnlyALevelTheChosenModelHas() {
-    var r = router(.cloud(.anthropic), models: ["anthropic": "claude-haiku-4-5"])
+    var r = router(.cloud(.anthropic), models: ["anthropic": "claude-haiku-4-5", "google": "gemini-4-argon"])
     r.efforts = ["anthropic": "high", "google": "bogus"]
     #expect(r.effort(.anthropic) == .default && r.effort(.google) == .low, "an unknown or missing level means the quickest the model takes")
     r.models["anthropic"] = "claude-opus-5-5"
@@ -202,6 +202,8 @@ private let picture = ModelRouter.Need(tokens: 200, images: true)
     #expect(sent(.google, "gemini-3.6-flash") == .off && sent(.google, "gemini-2.5-flash") == .off)
     #expect(sent(.google, "gemini-4-argon") == .low && sent(.google, "gemini-2.5-pro") == .low)
     #expect(sent(.openrouter, "any/model") == .off && sent(.custom, "llama3") == .off)
+    for provider in CloudProvider.allCases where provider != .custom { #expect(sent(provider, provider.defaultModel) == Effort.quickest(of: Effort.levels(provider: provider.rawValue, modelID: provider.defaultModel))) }
+    #expect(sent(.openai, "gpt-5.6-terra") == .off && sent(.google, "gemini-3.8-flash") == .off && sent(.minimax, "MiniMax-M3.1-Flash") == .default, "the mid-tier defaults think as little as they can")
     #expect(sent(.anthropic, "claude-opus-5-5", stored: "high") == .high && sent(.google, "gemini-4-argon", stored: "medium") == .medium, "a higher level stays selectable")
     #expect(sent(.minimax, "MiniMax-M3", stored: "high") == .high && sent(.openai, "gpt-5.6-sol", stored: "default") == .off)
     #expect(sent(.minimax, "MiniMax-M3", stored: "off") == .default, "a level the model no longer lists falls back")

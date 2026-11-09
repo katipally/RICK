@@ -47,6 +47,7 @@ public struct WaitTool: Tool {
                 guard let text = a.text.nonEmpty, let raw = a.url.nonEmpty, let url = URL(string: raw.contains("://") ? raw : "https://" + raw), WebGuard.allows(url) else {
                     throw ChatError.invalidRequest("Provide a public http or https url and the text to wait for.")
                 }
+                try await gate.sentinel(url.absoluteString, via: name)
                 spec = WaitSpec(kind: .urlContains, url: url.absoluteString, text: String(text.prefix(200)))
                 summary = "\(url.host() ?? url.absoluteString) to contain \"\(spec.text!)\""
             case .process_exit:

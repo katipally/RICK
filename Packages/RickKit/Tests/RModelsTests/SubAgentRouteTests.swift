@@ -35,7 +35,7 @@ private func ask(_ backend: LocalBackend) async throws -> String {
     let backend = try #require(await setup.remote())
     #expect(try await ask(backend) == "Cloud says hi.")
     #expect(backend.contextSize == ModelRouter.cloudContextTokens && backend.supportsImages)
-    #expect(backend.modelStall == ModelRouter.cloudModelStall)
+    #expect(backend.modelStall == ModelRouter.cloudKeepAliveStall, "Anthropic pings throughout, so silence is a stall sooner")
 }
 
 @Test func aSubAgentReplyCapIsRaisedForAModelThatThinks() async throws {

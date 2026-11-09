@@ -52,3 +52,27 @@ func everythingElseIsATaskSoItKeepsItsTools(_ words: String) {
     let message = NeutralMessage(role: .user, content: [.text("hey"), .mention(Mention(kind: .app, name: "Notes", text: "Use the Notes app")), .text("click the screen")])
     #expect(TurnIntent.typedWords(of: message) == "hey\nUse the Notes app\nclick the screen")
 }
+
+@Test(arguments: ["make the title bold in Notion", "switch to Preview", "visual studio code is acting up", "why is it slow in Notion"])
+func namingARunningAppIsDesktopWork(_ words: String) {
+    let running = ["Notion", "Preview", "Visual Studio Code", "Google Chrome", "Calendar"]
+    #expect(TurnIntent.classify(words, apps: TurnIntent.AppNames(running)) == .desktop)
+    #expect(TurnIntent.classify(words) == .task)
+}
+
+@Test func anAppWithItsOwnToolOrNotRunningStaysATask() {
+    #expect(TurnIntent.classify("what is on my calendar tomorrow", apps: ["Calendar", "Mail"]) == .task)
+    #expect(TurnIntent.classify("hide Preview", apps: ["Notion"]) == .task)
+    #expect(TurnIntent.classify("open Notion", apps: ["Notion"]) == .task)
+    #expect(TurnIntent.classify("hey", apps: ["Notion"]) == .smallTalk)
+}
+
+@Test func aOneWordAppNameIsAnOrdinaryWordUnlessTheMessageUsesTheApp() {
+    #expect(TurnIntent.classify("hey", apps: ["Hey"]) == .smallTalk)
+    #expect(TurnIntent.classify("take notes about this", apps: ["Notes"]) == TurnIntent.classify("take notes about this"))
+    #expect(TurnIntent.classify("jot down notes on the plan", apps: ["Notes"]) == .task)
+    #expect(TurnIntent.classify("is Notion slow", apps: ["Notion"]) == .task)
+    #expect(TurnIntent.classify("make the title bold in Notion", apps: ["Notion"]) == .desktop)
+    #expect(TurnIntent.classify("Visual Studio Code is acting up", apps: ["Visual Studio Code"]) == .desktop, "a name of several words is not ordinary prose")
+}
+

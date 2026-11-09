@@ -34,6 +34,12 @@ struct SmallToolTests {
         return AppsTool(gate: h.gate, workspace: h.workspace, paths: h.paths, ownPID: 1)
     }
 
+    @Test func appsPointsAnAppToBeOperatedAtComputerLaunch() {
+        let h = Harness()
+        defer { h.cleanUp() }
+        #expect(appsTool(h).description.contains("computer launch"))
+    }
+
     @Test func appsListsWithoutAsking() async throws {
         let h = Harness()
         defer { h.cleanUp() }

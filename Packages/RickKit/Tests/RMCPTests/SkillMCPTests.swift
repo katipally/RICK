@@ -511,3 +511,58 @@ private func recordedPID(_ fixture: Fixture) async throws -> pid_t {
     #expect(presenter.asked == ["mcp.call#system@files"] && settings.value.alwaysAllow == ["mcp.call#system@files"])
     await fixture.registry.closeAll()
 }
+
+// MARK: Skill index
+
+private func listed(_ names: [String], description: String = "Does the thing") -> [RickSkill] {
+    names.map { RickSkill(name: $0, description: description, instructions: "Body", directory: nil, mcp: []) }
+}
+
+@Test func theSkillIndexIsSortedOneLinePerSkillAndTheSameForAnyInputOrder() {
+    let skills = listed(["web", "calendar", "mail"])
+    let index = RickSkill.index(of: skills, contextTokens: 32_000, describing: true)
+    #expect(index == "Skills: call read_skill(name) before doing work one covers.\ncalendar: Does the thing\nmail: Does the thing\nweb: Does the thing")
+    #expect(index == RickSkill.index(of: skills.reversed(), contextTokens: 32_000, describing: true))
+    #expect(RickSkill.index(of: [], contextTokens: 32_000, describing: true).isEmpty)
+}
+
+@Test func aLongOrMultiLineDescriptionIsCutAtAWordAboutEightyCharacters() throws {
+    let long = "Rewrite selected or identified text\nin the app on screen; preserve meaning and verify any requested replacement."
+    let line = try #require(RickSkill.index(of: listed(["rewrite"], description: long), contextTokens: 32_000, describing: true).split(separator: "\n").last)
+    #expect(line == "rewrite: Rewrite selected or identified text in the app on screen; preserve meaning and...")
+    #expect(!line.contains("\u{2014}"))
+}
+
+@Test func theSkillIndexStopsAtItsBudgetAndSaysHowManyAreLeft() {
+    let skills = listed((0..<60).map { "skill-\(String(format: "%02d", $0))" }, description: String(repeating: "word ", count: 20))
+    let big = RickSkill.index(of: skills, contextTokens: 200_000, describing: true)
+    #expect(big.utf8.count < 2_600 && big.contains("skill-00:") && !big.contains("skill-59") && big.contains("more skills; find_tools lists them."))
+    let small = RickSkill.index(of: skills, contextTokens: 4_096, describing: false)
+    #expect(small.utf8.count < 600 && small.hasPrefix("Skills: call read_skill(name) before doing work one covers.\nskill-00, skill-01"))
+    #expect(!small.contains("Does the thing"))
+}
+
+@Test func builtinsAreListedBeforeInstalledSkillsSoAnImportCannotCrowdThemOut() {
+    let builtins = listed(["web", "mail"])
+    let installed = (0..<60).map { RickSkill(name: "a-import-\(String(format: "%02d", $0))", description: String(repeating: "word ", count: 20), instructions: "Body", directory: URL(fileURLWithPath: "/tmp/skills/x"), mcp: []) }
+    let index = RickSkill.index(of: installed + builtins, contextTokens: 200_000, describing: true)
+    #expect(index.hasPrefix("Skills: call read_skill(name) before doing work one covers.\nmail: Does the thing\nweb: Does the thing\na-import-00:"))
+    #expect(index == RickSkill.index(of: (installed + builtins).reversed(), contextTokens: 200_000, describing: true))
+}
+
+// MARK: read_skill names
+
+@Test func readSkillNameIsALimitedChoiceOfTheEnabledSkills() throws {
+    func schema(_ names: Set<String>, choosesName: Bool = true) throws -> String {
+        let tool = SkillReadTool(library: SkillLibrary(directory: URL(fileURLWithPath: "/tmp/rick-absent-\(UUID().uuidString)")), enabled: names, choosesName: choosesName)
+        let encoder = JSONEncoder()
+        encoder.outputFormatting = .sortedKeys
+        return String(decoding: try encoder.encode(tool.parameters), as: UTF8.self)
+    }
+    let few = try schema(["mail", "calendar"])
+    #expect(few.contains("calendar") && few.contains("mail") && few.contains("\"path\""))
+    #expect(try schema(["mail", "calendar"]) == few, "the same bytes every time, so the tools part of the cache holds")
+    let many = try schema(Set((0..<40).map { "skill-\($0)" }))
+    #expect(!many.contains("skill-1\""), "past the choice limit the field is free text")
+    #expect(!(try schema(["mail", "calendar"], choosesName: false)).contains("calendar"), "a small window keeps the name as text")
+}

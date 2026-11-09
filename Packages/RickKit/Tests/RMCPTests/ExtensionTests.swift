@@ -186,6 +186,16 @@ private func stdioConfig(version: String = "2025-11-25") -> MCPServerConfig {
     await registry.closeAll()
 }
 
+@Test @MainActor func aBudgetThatReachesNoServerRefusesFindAndCallEvenWhenApproved() async throws {
+    let registry = MCPRegistry(); await registry.configure([stdioConfig()])
+    let none = MCPCallBudget(servers: [])
+    do { _ = try await MCPCallTool(registry: registry, budget: none, approve: { _ in true }).call(arguments: .init(server: "fixture", tool: "echo", argumentsJSON: #"{"value":"must not run"}"#)); Issue.record("Expected a refusal") }
+    catch { #expect(error.localizedDescription.contains("disabled or unavailable")) }
+    do { _ = try await MCPFindTool(registry: registry, budget: none).call(arguments: .init(server: "fixture", query: nil, offset: nil)); Issue.record("Expected a refusal") }
+    catch { #expect(error.localizedDescription.contains("disabled or unavailable")) }
+    await registry.closeAll()
+}
+
 @Test @MainActor func mcpResultIsCappedToTheActiveModelsContext() async throws {
     let registry = MCPRegistry()
     await registry.configure([stdioConfig()])

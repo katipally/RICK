@@ -56,6 +56,31 @@ public struct RickSkill: Identifiable, Sendable, Equatable {
         return String(instructions.prefix(limit)) + "\n(truncated, use read_skill for the rest)"
     }
 
+    /// The skill list for the system prompt. It depends only on the skills and the window, never on the turn, so the cached prefix holds.
+    /// Built-ins first, then installed skills, each sorted by name, so an import cannot crowd a built-in out; entries that do not fit in `min(2400, contextTokens / 10)` characters (about 24 full lines, or a tenth of a small window) are left to find_tools.
+    /// `describing` false lists names only, for a window too small to spend a line on each skill. O(n log n) for the sort, O(n) to build.
+    public static func index(of skills: [RickSkill], contextTokens: Int, describing: Bool) -> String {
+        let budget = min(2_400, contextTokens / 10)
+        var entries: [String] = [], used = 0
+        for skill in skills.sorted(by: { ($0.directory == nil) != ($1.directory == nil) ? $0.directory == nil : $0.name < $1.name }) {
+            let entry = describing ? "\(skill.name): \(brief(skill.description))" : skill.name
+            guard used + entry.count + 1 <= budget else { break }
+            entries.append(entry); used += entry.count + 1
+        }
+        guard !entries.isEmpty else { return "" }
+        let head = "Skills: call read_skill(name) before doing work one covers.\n"
+        let more = entries.count < skills.count ? "\n+\(skills.count - entries.count) more skills; find_tools lists them." : ""
+        return head + entries.joined(separator: describing ? "\n" : ", ") + more
+    }
+
+    /// One line cut at a word to about 80 characters, so a long description costs the same as a short one.
+    private static func brief(_ description: String) -> String {
+        let line = MCPText.line(description, limit: 400)
+        guard line.count > 80 else { return line }
+        let head = line.prefix(80)
+        return (head.lastIndex(of: " ").map { String(head[..<$0]) } ?? String(head)) + "..."
+    }
+
     public static func invocation(in text: String) -> String? {
         guard let word = text.split(whereSeparator: \.isWhitespace).first,
               word.range(of: #"^\$[a-z][a-z0-9-]*$"#, options: .regularExpression) != nil else { return nil }
@@ -218,12 +243,22 @@ public struct SkillReadTool: Tool {
     private let trace: ToolTrace
     private let registry: MCPRegistry?
     private let dependencies: [String: [MCPDependency]]
+    /// The same two fields as `SkillReadArguments`, with `name` limited to the enabled skills so a small model cannot misspell one.
+    /// Sorted, so the schema is the same bytes every turn. Past `MCPSchema.maxChoices` names, or with `choosesName` false, the field stays free text: about 9 tokens a name is too much for a small window, where the skill index already lists the names.
+    public let parameters: GenerationSchema
     /// A session's tools are fixed once it starts, so a skill read mid-turn cannot add direct tools.
     /// It connects its servers and points the model at the meta-tools instead.
     public init(library: SkillLibrary, enabled: Set<String>, registry: MCPRegistry? = nil,
-                dependencies: [String: [MCPDependency]] = [:], trace: ToolTrace = ToolTrace()) {
+                dependencies: [String: [MCPDependency]] = [:], choosesName: Bool = true, trace: ToolTrace = ToolTrace()) {
         self.library = library; self.enabled = enabled; self.trace = trace
         self.registry = registry; self.dependencies = dependencies
+        let names = enabled.sorted()
+        let choice = !choosesName || names.isEmpty || names.count > MCPSchema.maxChoices ? DynamicGenerationSchema(type: String.self) : DynamicGenerationSchema(name: "SkillName", anyOf: names)
+        let root = DynamicGenerationSchema(name: "SkillReadArguments", properties: [
+            .init(name: "name", description: "Exact enabled skill name from the catalog", schema: choice),
+            .init(name: "path", description: "Relative text reference path, or SKILL.md for instructions", schema: DynamicGenerationSchema(type: String.self))
+        ])
+        parameters = (try? GenerationSchema(root: root, dependencies: [])) ?? SkillReadArguments.generationSchema
     }
     public func call(arguments: SkillReadArguments) async throws -> String {
         let path = arguments.path.isEmpty ? "SKILL.md" : arguments.path

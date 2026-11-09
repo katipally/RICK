@@ -2,7 +2,7 @@ import Foundation
 
 /// The one catalog of what each part looks like. The model's manual, the on-demand lookup and the hint that ends a refusal all read it, and a test validates every example, so help cannot drift from the schema.
 public enum WidgetGuide {
-    /// What `render_ui` shows the model every turn. Shapes of the rarer parts come from `shapes(for:)`.
+    /// What `card` shows the model every turn. Shapes of the rarer parts come from `shapes(for:)`.
     public static let manual = "One JSON object like {\"type\":\"col\",\"children\":[{\"type\":\"text\",\"text\":\"Hi\"}]}. Parts: text(text,style title|body|caption|mono) row col card(text=title) list(items:[{title,detail}] or source:{kind calendar|reminders|files|task}) table(columns,rows) button(text,action) input(name,text) slider(name,text,min,max) chart(chart bar|line,points:[{label,value}]) image(symbol) progress(text,value 0 to 1) stat(text,value) callout(text,tone) choice(name,items:[{title}]). Others, shape on request: html ring timeline steps rating sources heatmap flashcards date prompts timer. A variant is \"mode\": choice chips|segments|swatch|checks, slider range|stepper, input amount, button hold, image gallery|people, callout outcome. To see a part's exact shape, send its names alone as the tree, like \"heatmap,date\"; no card is shown. Give ids to parts you may change. Limits: 32 KB, 250 parts, 10 deep."
 
     public static let lookupsPerTurn = 3, lookupKinds = 4, lookupChars = 1_200, teachingChars = 600

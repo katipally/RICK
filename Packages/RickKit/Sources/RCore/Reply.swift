@@ -16,6 +16,33 @@ public struct ToolStep: Sendable, Codable, Equatable, Identifiable {
     }
 }
 
+extension ToolStep {
+    /// Tools whose output holds nothing a web page, sender or server wrote. A tool missing here, including one added later, counts as outside content.
+    private static let ownContentTools: Set<String> = ["memory", "apps", "read_skill", "notify"]
+    /// Tools that are the person's own content for these actions only. Any other action, or none, counts as outside content.
+    private static let ownContentActions: [String: Set<String>] = ["shortcuts": ["list"], "reminders": ["create"]]
+    private static let readingActions: Set<String> = ["read", "list", "search"]
+
+    /// Whether the model saw text this step took from outside: a page, a sender, a shared list, a program's output or a file beyond `Rick/`.
+    public var readsOutsideContent: Bool {
+        if result.localizedCaseInsensitiveContains("untrusted") { return true }
+        let parts = argument.split(separator: " ", maxSplits: 1).map(String.init)
+        if let own = Self.ownContentActions[name] { return !own.contains(parts.first ?? "") }
+        if name != "files" { return !Self.ownContentTools.contains(name) }
+        guard Self.readingActions.contains(parts.first ?? "") else { return false }
+        return !Self.inWorkFolder(parts.count > 1 ? parts[1] : "")
+    }
+
+    /// Relative paths start at home, so only `Rick/` there is Rick's own. A clipped path may hide a `..`, so it is outside.
+    private static func inWorkFolder(_ raw: String) -> Bool {
+        let home = NSHomeDirectory() + "/"
+        var path = raw
+        if path.hasPrefix("~/") { path.removeFirst(2) } else if path.hasPrefix(home) { path.removeFirst(home.count) }
+        let parts = path.split(separator: "/", omittingEmptySubsequences: false)
+        return !raw.hasSuffix("…") && parts.first == "Rick" && !parts.contains("..")
+    }
+}
+
 public enum ToolStepEvent: Sendable, Equatable {
     /// A nested agent's lifecycle, carried with the tool steps so it stays ordered with them.
     case child(RickEvent)

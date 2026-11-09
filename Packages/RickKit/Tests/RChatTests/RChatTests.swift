@@ -311,3 +311,8 @@ private func runUntilStarted(_ engine: ChatEngine, _ started: AsyncStream<Void>)
         #expect(await engine.stop(timeout: .seconds(10)))
     }
 }
+
+@Test func onlyInteractiveSourcesSearchPastChatsAndOutsideCallersNeverSeeTheTool() {
+    #expect(TurnSource.allCases.filter(\.searchesChats) == [.notch, .voice, .cli])
+    #expect(TurnSource.hiddenFromExternal.contains("chat_search"))
+}

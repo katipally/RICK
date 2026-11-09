@@ -16,10 +16,12 @@ private func settingsFile(_ home: RickHome) -> ConfigFile<RickSettings> {
     defer { try? FileManager.default.removeItem(at: home.root) }
     try home.prepare()
     try home.prepare()
-    for folder in [home.skills, home.memory, home.models, home.logs, home.data, home.attachments, home.history] {
+    for folder in [home.skills, home.memory, home.models, home.logs, home.data, home.attachments, home.history, home.timeline, home.meetings] {
         var isDirectory: ObjCBool = false
         #expect(FileManager.default.fileExists(atPath: folder.path, isDirectory: &isDirectory) && isDirectory.boolValue)
     }
+    #expect(try FileManager.default.attributesOfItem(atPath: home.timeline.path)[.posixPermissions] as? Int == 0o700)
+    #expect(try FileManager.default.attributesOfItem(atPath: home.meetings.path)[.posixPermissions] as? Int == 0o700)
     #expect(RickHome.resolved(environment: ["RICK_HOME": home.root.path]) == home)
     #expect(RickHome.resolved(environment: [:]).root.path == NSHomeDirectory() + "/.rick")
     #expect(home.relativePath(home.attachments) == "data/attachments")
@@ -34,6 +36,17 @@ private func settingsFile(_ home: RickHome) -> ConfigFile<RickSettings> {
     #expect(partial == expected)
     #expect(try RickSettings.decode(Data("{}".utf8)) == RickSettings())
     #expect(throws: DecodingError.self) { try RickSettings.decode(Data(#"{"session_gap_minutes": "soon"}"#.utf8)) }
+}
+
+@Test func theRealPointerSettingDefaultsOnReadsBothSpellingsAndRoundTripsAsSnakeCase() throws {
+    #expect(try RickSettings.decode(Data("{}".utf8)).computerRealPointer)
+    #expect(try !RickSettings.decode(Data(#"{"computer_real_pointer": false}"#.utf8)).computerRealPointer)
+    #expect(try !RickSettings.decode(Data(#"{"computerRealPointer": false}"#.utf8)).computerRealPointer)
+    var off = RickSettings()
+    off.computerRealPointer = false
+    let data = try off.encoded()
+    #expect(String(decoding: data, as: UTF8.self).contains("\"computer_real_pointer\" : false"))
+    #expect(try !RickSettings.decode(data).computerRealPointer)
 }
 
 @Test func voiceSettingsDefaultOffAndRoundTripAsSnakeCase() throws {
@@ -308,4 +321,26 @@ private func settingsFile(_ home: RickHome) -> ConfigFile<RickSettings> {
     var changed = RickSettings()
     changed.auditRetentionDays = 180
     #expect(try RickSettings.decode(changed.encoded()).auditRetentionDays == 180)
+}
+
+@Test func timelineSettingsDefaultOffClampAndRoundTrip() throws {
+    let defaults = RickSettings()
+    #expect(!defaults.timelineEnabled && !defaults.timelinePaused && !defaults.timelineRedactEmails && !defaults.timelineCloudAccess && defaults.timelineSiteIcons && defaults.timelineDigest)
+    #expect(defaults.timelineRetentionDays == 14 && defaults.timelineExcludedApps.isEmpty)
+    let odd = try RickSettings.decode(Data(#"{"timeline_retention_days": 0}"#.utf8))
+    #expect(odd.timelineRetentionDays == 1)
+    #expect(try RickSettings.decode(Data(#"{"timeline_retention_days": 9999}"#.utf8)).timelineRetentionDays == 365)
+    var changed = RickSettings()
+    changed.timelineEnabled = true
+    changed.timelinePaused = true
+    changed.timelineRetentionDays = 30
+    changed.timelineExcludedApps = ["com.example.private"]
+    changed.timelineRedactEmails = true
+    changed.timelineCloudAccess = true
+    changed.timelineSiteIcons = false
+    changed.timelineDigest = false
+    let data = try changed.encoded()
+    let keys = Set((try JSONSerialization.jsonObject(with: data) as? [String: Any] ?? [:]).keys)
+    #expect(keys.isSuperset(of: ["timeline_enabled", "timeline_paused", "timeline_retention_days", "timeline_excluded_apps", "timeline_redact_emails", "timeline_cloud_access", "timeline_site_icons", "timeline_digest"]))
+    #expect(try RickSettings.decode(data) == changed)
 }

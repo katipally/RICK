@@ -43,9 +43,13 @@ struct RecoveringTool<Base: Tool>: Tool {
     }
 
     private func result(_ message: String, or error: Error? = nil) throws -> Base.Output {
-        if let output = message as? Base.Output { return output }
+        if let output = (message as? Base.Output) ?? (PictureResult(message) as? Base.Output) { return output }
         throw error ?? SoftFailure(message)
     }
+}
+
+extension RecoveringTool: ConcurrentRead where Base: ConcurrentRead {
+    func runsUnasked(_ arguments: Base.Arguments) async -> Bool { await base.runsUnasked(arguments) }
 }
 
 public enum RecoveringTools {

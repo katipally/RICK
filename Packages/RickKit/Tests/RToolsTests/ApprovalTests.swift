@@ -21,7 +21,7 @@ struct ApprovalTests {
         defer { h.cleanUp() }
         let tools = Dictionary(uniqueKeysWithValues: RickTools.make(h.system, approver: h.approver, trace: h.trace, readOnly: true).map { ($0.name, $0) })
         #expect(tools["web"] != nil && tools["files"] != nil && tools["calendar"] != nil)
-        #expect(tools["shell"] == nil && tools["notify"] == nil)
+        #expect(tools["shell"] != nil && tools["notify"] != nil, "listed like any turn, so the list does not change with the message; ReadOnlyTests holds the refusals")
 
         let gate = ToolGate(approver: h.approver, trace: h.trace, readOnly: true)
         let calendar = CalendarTool(gate: gate, store: h.events, calendar: h.system.calendar, now: h.system.now)

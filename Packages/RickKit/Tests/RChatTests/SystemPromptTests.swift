@@ -37,6 +37,22 @@ private func instructions(_ request: ModelRequest) throws -> [String] {
     }
 }
 
+@Test func onlyALargeWindowGetsTheGroundingRules() {
+    let extended = SystemPrompt.text(contextTokens: SystemPrompt.largeFrom - 1, customInstructions: "")
+    let large = SystemPrompt.text(contextTokens: SystemPrompt.largeFrom, customInstructions: "")
+    #expect(!extended.contains(SystemPrompt.large) && large == extended + "\n" + SystemPrompt.large)
+    #expect(SystemPrompt.text(contextTokens: 200_000, customInstructions: "") == large)
+    #expect(Double(SystemPrompt.large.count) / 3.5 < 250)
+    #expect(SystemPrompt.largeFrom > SystemPrompt.compactBelow)
+}
+
+@Test func theVoiceLineTellsTheModelTheReplyIsSpokenAndStaysOutOfThePrompt() {
+    #expect(SystemPrompt.voice.contains("spoken") && !SystemPrompt.voice.contains("\n"))
+    for window in [8_192, 16_384, 200_000] {
+        #expect(!SystemPrompt.text(contextTokens: window, customInstructions: "").contains(SystemPrompt.voice))
+    }
+}
+
 @Test func customInstructionsFollowTheBasePromptAndAreOptional() {
     let base = SystemPrompt.text(contextTokens: 8_192, customInstructions: "")
     #expect(SystemPrompt.text(contextTokens: 8_192, customInstructions: "Call me Sam.") == base + "\nCall me Sam.")
@@ -65,7 +81,7 @@ private func instructions(_ request: ModelRequest) throws -> [String] {
     #expect(try instructions(first) == instructions(second))
     #expect(!first.system.contains("likes tea"))
 
-    let fresh = await memory.snapshot(matching: "boat", characters: characters)
+    let fresh = await memory.snapshot(matching: "boat tea", characters: characters)
     #expect(fresh != frozen && fresh.contains("likes tea"))
 }
 

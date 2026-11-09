@@ -239,6 +239,21 @@ struct ApproverPolicyTests {
         #expect(presenter.asked.isEmpty, "the standing rule answers once the task is no longer unattended")
     }
 
+    @Test func anUnattendedTaskKeepsWhatItWasDeclinedForAndAnAttendedOneAsksInstead() async throws {
+        let presenter = AnsweringPresenter(.allowOnce)
+        let approver = Approver(settings: try settings(), presenter: presenter)
+        approver.setUnattended("routine-1", true)
+        for _ in 0..<2 { await #expect(throws: ChatError.self) { try await approver.authorize(request(.externalEffect, tool: "mail", action: "send", summary: "Send mail to Bob\nSecret body", taskID: "routine-1")) } }
+        await #expect(throws: ChatError.self) { try await approver.authorize(request(.system, tool: "shell", action: "run", summary: "Run make deploy", taskID: "routine-1")) }
+        #expect(approver.refusals(of: "routine-1") == ["Send mail to Bob", "Send mail to Bob", "Run make deploy"])
+        #expect(BlockedRun.note(approver.refusals(of: "routine-1")) == "Blocked, needs approval: Send mail to Bob and 1 more. Routines cannot approve on their own. Try Run now with me.")
+        #expect(presenter.asked.isEmpty)
+        _ = try await approver.authorize(request(.externalEffect, tool: "mail", action: "send", taskID: "chat-1"))
+        #expect(presenter.asked.count == 1 && approver.refusals(of: "chat-1").isEmpty, "an attended run asks the person and records no refusal")
+        approver.setUnattended("routine-1", false)
+        #expect(approver.refusals(of: "routine-1").isEmpty && BlockedRun.note([]) == nil)
+    }
+
     @Test func aSubAgentRequestKeepsTheTaskItCameFromAsParent() async throws {
         let presenter = AnsweringPresenter(.allowOnce)
         let approver = Approver(settings: try settings(), presenter: presenter, audit: AuditStore(database: try .inMemory()))

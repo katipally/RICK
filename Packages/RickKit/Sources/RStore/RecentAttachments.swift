@@ -64,7 +64,7 @@ public enum RecentAttachments {
         switch blocks[index] {
         case .image(let source):
             guard let data = store.data(for: source) else { return nil }
-            return .image(ImageSource(mediaType: source.mediaType, base64Data: data.base64EncodedString()))
+            return .image(ImageSource(mediaType: source.mediaType, base64Data: data.base64EncodedString(), timelineFrame: source.timelineFrame))
         case .text(let text):
             return SavedAttachment.split(text).map { .text(name: $0.name, text: $0.text) }
         default:

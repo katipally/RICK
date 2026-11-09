@@ -8,14 +8,23 @@ public actor MCPRegistry {
     private var connections: [String: MCPConnection] = [:]
     private var catalogs: [String: [MCPToolInfo]] = [:]
     private var failures: [String: String] = [:]
+    private nonisolated let groups = MCPGroups()
+    /// Servers added with `attach`, which `configure` leaves in place: they belong to a running sandbox, not to the user's list.
+    private var attached: [String: MCPServerConfig] = [:]
     public init() {}
     public func configure(_ servers: [MCPServerConfig]) async {
-        let next = Dictionary(servers.map { ($0.name, $0) }, uniquingKeysWith: { _, last in last })
+        let next = Dictionary(servers.map { ($0.name, $0) }, uniquingKeysWith: { _, last in last }).merging(attached) { _, own in own }
         for name in Array(connections.keys) where next[name] != configs[name] || next[name]?.enabled != true {
             await connections.removeValue(forKey: name)?.close(); catalogs.removeValue(forKey: name)
         }
         for name in Array(failures.keys) where next[name] != configs[name] { failures.removeValue(forKey: name) }
-        configs = next
+        configs = next.merging(attached) { _, own in own }
+    }
+    /// A server that exists only while its owner keeps it. It is never written to `mcp.json`, and `detach` removes it.
+    public func attach(_ config: MCPServerConfig) { attached[config.name] = config; configs[config.name] = config }
+    public func detach(_ name: String) async {
+        attached[name] = nil; configs[name] = nil
+        await disconnect(name)
     }
     public func configuration(_ name: String) throws -> MCPServerConfig {
         guard let config = configs[name], config.enabled else { throw ChatError.invalidRequest("MCP server is disabled or unavailable.") }
@@ -28,6 +37,8 @@ public actor MCPRegistry {
         for connection in connections.values { await connection.close() }
         connections.removeAll(); catalogs.removeAll(); failures.removeAll()
     }
+    /// Kills every stdio server group immediately and synchronously, for a quit that is out of time.
+    public nonisolated func killAllNow() { groups.killAll() }
     public func status(of server: String) -> MCPDependencyStatus {
         guard let config = configs[server] else { return .missing }
         if !config.enabled { return .disabled }
@@ -37,7 +48,7 @@ public actor MCPRegistry {
     public func tools(server: String) async throws -> [MCPToolInfo] {
         let config = try configuration(server)
         if let tools = catalogs[server] { return tools }
-        let connection = connections[server] ?? MCPConnection(config: config)
+        let connection = connections[server] ?? MCPConnection(config: config, groups: groups)
         connections[server] = connection
         do {
             let tools = try await connection.listTools()
@@ -63,7 +74,12 @@ public actor MCPRegistry {
 
 public actor MCPCallBudget {
     private var count = 0
-    public init() {}
+    private let servers: Set<String>?
+    /// With `servers`, the turn may reach only those servers; a task's sandbox VM is one only for the turn that runs in it.
+    public init(servers: Set<String>? = nil) { self.servers = servers }
+    func authorize(_ server: String) throws {
+        if let servers, !servers.contains(server) { throw ChatError.invalidRequest("MCP server is disabled or unavailable.") }
+    }
     func consume() throws {
         guard count < 16 else { throw ChatError.invalidRequest("MCP reached its 16-operation limit for this turn.") }
         count += 1
@@ -72,8 +88,8 @@ public actor MCPCallBudget {
 
 @Generable public struct MCPFindArguments: Sendable {
     @Guide(description: "Exact enabled MCP server name") public var server: String
-    @Guide(description: "Tool name or description search text; empty lists all") public var query: String
-    @Guide(description: "Pagination offset, starting at zero") public var offset: Int
+    @Guide(description: "Tool name or description search text; omit to list all") public var query: String?
+    @Guide(description: "Pagination offset. Omit to start") public var offset: Int?
 }
 
 public struct MCPFindTool: Tool {
@@ -87,26 +103,27 @@ public struct MCPFindTool: Tool {
         self.registry = registry; self.budget = budget; self.trace = trace; self.results = results
     }
     public func call(arguments: MCPFindArguments) async throws -> String {
-        try await trace.run(name, [arguments.server, arguments.query].filter { !$0.isEmpty }.joined(separator: " · "), summary: { $0 }) {
+        try await trace.run(name, [arguments.server, arguments.query ?? ""].filter { !$0.isEmpty }.joined(separator: " · "), summary: { $0 }) {
             try await find(arguments)
         }
     }
     private func find(_ arguments: MCPFindArguments) async throws -> String {
-        try await budget.consume()
+        try await budget.authorize(arguments.server); try await budget.consume()
+        let query = arguments.query ?? "", offset = arguments.offset ?? 0
         let tools = try await registry.tools(server: arguments.server).filter {
-            arguments.query.isEmpty || $0.name.localizedCaseInsensitiveContains(arguments.query) || $0.description.localizedCaseInsensitiveContains(arguments.query)
+            query.isEmpty || $0.name.localizedCaseInsensitiveContains(query) || $0.description.localizedCaseInsensitiveContains(query)
         }
-        guard arguments.offset >= 0, arguments.offset <= tools.count else { throw ChatError.invalidRequest("Invalid tool-list offset.") }
-        var output = "\(tools.count) matching tools. Offset \(arguments.offset).\n"
+        guard offset >= 0, offset <= tools.count else { throw ChatError.invalidRequest("Invalid tool-list offset.") }
+        var output = "\(tools.count) matching tools. Offset \(offset).\n"
         var consumed = 0
         let limit = min(16000, results.characters)
-        for tool in tools.dropFirst(arguments.offset).prefix(5) {
+        for tool in tools.dropFirst(offset).prefix(5) {
             let entry = "\nname: \(tool.name)\ndescription: \(tool.description)\ninputSchema: \(tool.schema.json)\n"
             guard entry.utf8.count < 16000 else { throw ChatError.invalidRequest("This tool schema is too large for the local adapter.") }
             if consumed > 0, output.utf8.count + entry.utf8.count > limit { break }
             output += entry; consumed += 1
         }
-        output += "\nNext offset: \(arguments.offset + consumed). End: \(arguments.offset + consumed >= tools.count)."
+        output += "\nNext offset: \(offset + consumed). End: \(offset + consumed >= tools.count)."
         return output
     }
 }
@@ -133,7 +150,7 @@ public struct MCPCallTool: Tool {
         try await trace.run(name, "\(arguments.server)/\(arguments.tool)", summary: { $0 }) { try await invoke(arguments) }
     }
     private func invoke(_ arguments: MCPCallArguments) async throws -> String {
-        try Task.checkCancellation(); try await budget.consume()
+        try Task.checkCancellation(); try await budget.authorize(arguments.server); try await budget.consume()
         guard arguments.argumentsJSON.utf8.count <= 8192,
               let data = arguments.argumentsJSON.data(using: .utf8),
               let value = try? JSONDecoder().decode(JSONValue.self, from: data), value.object != nil else {
@@ -154,7 +171,8 @@ func callMCP(registry: MCPRegistry, approve: ApprovalPrompt, server: String, too
     let catalog = try await registry.tools(server: server)
     guard let info = catalog.first(where: { $0.name == tool }) else { throw ChatError.invalidRequest("Discover the exact tool name first.") }
     try MCPInput.validate(value, schema: info.schema)
-    guard await ApprovalScope.$current.withValue(server, operation: { await approve("Server: \(server)\nTool: \(tool)\n\nArguments:\n\(display)") }) else {
+    let remote = config.transport == .http ? config.url : nil
+    guard await ApprovalScope.$current.withValue(server, operation: { await Sentinel.$destination.withValue(remote) { await approve("Server: \(server)\nTool: \(tool)\n\nArguments:\n\(display)") } }) else {
         throw ChatError.declined("MCP tool call declined. No request was sent.")
     }
     try Task.checkCancellation()

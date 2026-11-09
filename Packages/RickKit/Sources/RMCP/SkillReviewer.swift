@@ -2,7 +2,7 @@ import Foundation
 import RChat
 import RHome
 
-/// Picks the finished turns that get a `SkillReview`, for the Notch and for engine tasks alike, so both share one cooldown and one on-device model.
+/// Picks the finished turns that get a `SkillReview`, for the Notch and for engine tasks alike, so both share one cooldown and one review backend (the Helpers choice, else the route's remote model, else the on-device one).
 /// A review runs after the reply is delivered, at background priority, and only for a clean multi-step turn that is not too soon after the last one.
 @MainActor
 public final class SkillReviewer {
@@ -21,7 +21,7 @@ public final class SkillReviewer {
     public func schedule(_ turn: SkillReview.Turn, end: ReplyEnd?, backend: LocalBackend) {
         turnsSince += 1
         let system = ProcessInfo.processInfo
-        guard SkillReview.qualifies(steps: turn.steps, end: end), turnsSince >= 3,
+        guard SkillReview.qualifies(steps: turn.steps, end: end), SkillReview.isTypedRequest(turn.request), turnsSince >= 3,
               last.map({ ContinuousClock.now - $0 >= SkillReview.cooldown }) ?? true,
               !system.isLowPowerModeEnabled, system.thermalState.rawValue < ProcessInfo.ThermalState.serious.rawValue else { return }
         last = .now; turnsSince = 0

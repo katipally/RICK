@@ -1,6 +1,7 @@
 import Foundation
 import FoundationModels
 import RChat
+import RHome
 
 @Generable public struct ShellArguments: Sendable {
     @Guide(description: "zsh command line") public var command: String
@@ -10,7 +11,7 @@ import RChat
 
 public struct ShellTool: Tool {
     public let name = "shell"
-    public let description = "Run a zsh command on this Mac. Always asks the user first. Output is truncated."
+    public let description = "Run a zsh command. Not for app UI (use computer) or plain file ops (use files). Always asks first. Output is truncated."
     let gate: ToolGate
     let paths: FilePaths
     let process: any ProcessRunning
@@ -26,7 +27,7 @@ public struct ShellTool: Tool {
         return try await gate.run(name, "run", a.command, ask: {
             let plan = try planned.get()
             let sandboxLine = confined ? " Sandbox on: writes only in this folder and temp folders, \(plan.verdict.network ? "network allowed" : "no network")." : ""
-            return Ask("Run in \(plan.directory.path). Risk: \(plan.verdict.line)\(sandboxLine)\n\(Self.visible(a.command))", plan.verdict.risk)
+            return Ask("Run in \(plan.directory.path). Risk: \(plan.verdict.line)\(sandboxLine)\n\(Self.visible(a.command))", plan.verdict.risk, destinations: Sentinel.destinations(inShell: a.command))
         }) {
             let plan = try planned.get()
             let seconds = min(max(a.timeout ?? 30, 1), 300)

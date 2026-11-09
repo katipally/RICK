@@ -226,6 +226,10 @@ public final class RickDatabase: Sendable {
         migrator.registerMigration("v19_message_memory_fact") { db in
             try db.execute(sql: "CREATE INDEX message_memory_fact ON message_memory(fact_id)")
         }
+        migrator.registerMigration("v20_task_target") { db in
+            try db.execute(sql: "ALTER TABLE tasks ADD COLUMN target TEXT")
+        }
+        migrator.registerMigration("v21_reminders") { db in try ReminderStore.install(in: db) }
         return migrator
     }
 }

@@ -27,6 +27,10 @@ public actor SessionManager {
 
     public func setIdleGap(_ seconds: TimeInterval) { idleGap = max(60, seconds) }
 
+    private var onEdited: [@Sendable (String) async -> Void] = []
+    /// Runs `run` with a conversation's id after the person renamed or deleted it, so what else lists it can follow.
+    public func whenEdited(_ run: @escaping @Sendable (String) async -> Void) { onEdited.append(run) }
+
     public struct TurnContext: Sendable {
         public let segmentID: String
         /// True when this turn opened a fresh segment (the previous conversation
@@ -131,6 +135,7 @@ public actor SessionManager {
             )
         }
         await history?.changed(segmentID)
+        for run in onEdited { await run(segmentID) }
     }
 
     /// User-facing delete in the History tab: removes the conversation, its messages, their search rows, any attachment
@@ -158,6 +163,7 @@ public actor SessionManager {
             lastActivity = .distantPast
         }
         await history?.changed(id)
+        for run in onEdited { await run(id) }
     }
 
     private func openSegment(source: String, now: Date) async throws -> String {
@@ -341,7 +347,8 @@ public actor SessionManager {
     /// matching message. The FTS5 pattern is built from tokens only, so no query syntax can be injected. A page costs
     /// O(M + K log K) to materialize and order the K conversations holding the M matching messages, plus L lookups
     /// that each stop at the first match inside one conversation.
-    public func search(_ text: String, after cursor: SegmentCursor? = nil, limit: Int = 40) async throws -> SearchPage {
+    /// `from` and `to` keep conversations whose span (start to last activity) overlaps them, `excluding` leaves one out, and `offset` skips that many before the page; skipped ones cost no lookups.
+    public func search(_ text: String, after cursor: SegmentCursor? = nil, limit: Int = 40, from: Date? = nil, to: Date? = nil, excluding: String? = nil, offset: Int = 0) async throws -> SearchPage {
         guard let pattern = FTS5Pattern(matchingAllPrefixesIn: String(text.prefix(256))) else { return SearchPage(hits: [], next: nil) }
         return try await database.reader.read { db in
             var sql = """
@@ -355,8 +362,20 @@ public actor SessionManager {
                 sql += " AND (last_activity_at, id) < (?, ?)"
                 arguments += [cursor.lastActivityAt, cursor.id]
             }
-            sql += " ORDER BY last_activity_at DESC, id DESC LIMIT ?"
-            arguments += [limit + 1]
+            if let from {
+                sql += " AND last_activity_at >= ?"
+                arguments += [from]
+            }
+            if let to {
+                sql += " AND started_at <= ?"
+                arguments += [to]
+            }
+            if let excluding {
+                sql += " AND id <> ?"
+                arguments += [excluding]
+            }
+            sql += " ORDER BY last_activity_at DESC, id DESC LIMIT ? OFFSET ?"
+            arguments += [limit + 1, max(offset, 0)]
             let rows = try Row.fetchAll(db, sql: sql, arguments: arguments).map(Self.summary)
             let items = Array(rows.prefix(limit))
             let hits = try items.compactMap { item -> SearchHit? in
@@ -374,6 +393,15 @@ public actor SessionManager {
     /// The conversation with this id, or nil when there is none.
     public func segment(_ id: String) async -> SegmentSummary? {
         try? await database.reader.read { db in try Row.fetchOne(db, sql: "SELECT \(Self.summaryColumns) FROM segment WHERE id = ?", arguments: [id]).map(Self.summary) }
+    }
+
+    /// The conversation's summary and its chat messages with `seq` within `radius` of `seq`, oldest first, or nil when there is no such conversation. O(log N + radius) for N messages in it.
+    public func excerpt(inSegment id: String, around seq: Int, radius: Int) async throws -> (summary: SegmentSummary, messages: [StoredMessage])? {
+        try await database.reader.read { db in
+            guard let summary = try Row.fetchOne(db, sql: "SELECT \(Self.summaryColumns) FROM segment WHERE id = ?", arguments: [id]).map(Self.summary) else { return nil }
+            let records = try MessageRecord.filter(sql: "segment_id = ? AND seq BETWEEN ? AND ? AND \(Self.displayable)", arguments: [id, seq - radius, seq + radius]).order(Column("seq")).fetchAll(db)
+            return (summary, records.map(Self.stored))
+        }
     }
 
     public func startedAt(ofSegment id: String) async -> Date? {
@@ -642,4 +670,20 @@ func plainText(_ json: String) -> String {
     decodeContent(json)
         .compactMap { switch $0 { case .text(let t): t; case .mention(let m): m.text; default: nil } }
         .joined()
+}
+
+extension SessionManager: ChatSearching {
+    public func search(_ query: String, from: Date?, to: Date?, excluding: String?, limit: Int, offset: Int) async throws -> ChatSearchPage {
+        let page = try await search(query, limit: limit, from: from, to: to, excluding: excluding, offset: offset)
+        return ChatSearchPage(hits: page.hits.map { ChatHit(id: "\($0.summary.id):\($0.messageSeq)", title: $0.summary.title ?? $0.summary.preview, started: $0.summary.startedAt, messages: $0.summary.messageCount, snippet: $0.snippet) },
+                              more: page.next != nil)
+    }
+
+    public func excerpt(of id: String, excluding: String?, radius: Int) async throws -> ChatExcerpt? {
+        guard let cut = id.lastIndex(of: ":"), let seq = Int(id[id.index(after: cut)...]) else { return nil }
+        let segment = String(id[..<cut])
+        guard segment != excluding, let found = try await excerpt(inSegment: segment, around: seq, radius: radius) else { return nil }
+        return ChatExcerpt(title: found.summary.title ?? found.summary.preview, started: found.summary.startedAt,
+                           lines: found.messages.map { ChatExcerpt.Line(fromUser: $0.role == .user, text: $0.reply.text, isMatch: $0.seq == seq) }.filter { !$0.text.isEmpty })
+    }
 }

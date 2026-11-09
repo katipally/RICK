@@ -63,7 +63,7 @@ struct MemoryVectors: Sendable {
         return vector.allSatisfy(\.isFinite) ? vector : nil
     }
 
-    private static func unit(_ vector: [Float]) -> [Float]? {
+    static func unit(_ vector: [Float]) -> [Float]? {
         let length = vector.reduce(0) { $0 + $1 * $1 }.squareRoot()
         return length > 0 && length.isFinite ? vector.map { $0 / length } : nil
     }

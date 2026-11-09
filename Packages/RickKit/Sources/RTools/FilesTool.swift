@@ -101,9 +101,9 @@ struct FilePaths: Sendable {
     }
 }
 
-public struct FilesTool: Tool {
+public struct FilesTool: Tool, ConcurrentRead {
     public let name = "files"
-    public let description = "Find, read and manage files. write, move and trash ask the user. Trash never deletes."
+    public let description = "Find, read and manage files; use it, not shell, for file work. write, move and trash ask the user. Trash never deletes."
     let gate: ToolGate
     let paths: FilePaths
     let process: any ProcessRunning
@@ -152,6 +152,11 @@ public struct FilesTool: Tool {
                 return "Revealed in Finder: \(url.path)"
             }
         }
+    }
+
+    public func runsUnasked(_ a: FilesArguments) async -> Bool {
+        guard [.search, .list, .read].contains(a.action) else { return false }
+        return await gate.runsUnasked(name, a.action.rawValue, ask: { try approval(a) })
     }
 
     private func approval(_ a: FilesArguments) throws -> ToolGate.Ask? {

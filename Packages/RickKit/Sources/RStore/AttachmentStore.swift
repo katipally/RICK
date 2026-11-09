@@ -21,7 +21,7 @@ public struct AttachmentStore: Sendable {
         } else {
             try? FileManager.default.setAttributes([.modificationDate: Date()], ofItemAtPath: url.path)
         }
-        return ImageSource(mediaType: source.mediaType, file: name, name: source.name)
+        return ImageSource(mediaType: source.mediaType, file: name, name: source.name, timelineFrame: source.timelineFrame)
     }
 
     /// Nil for inline images and for names that are not ones this store wrote.

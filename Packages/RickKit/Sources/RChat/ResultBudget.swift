@@ -9,9 +9,11 @@ public struct ResultBudget: Sendable {
     public static let fallback = ResultBudget(contextTokens: 8_192)
 
     public let characters: Int
+    public let contextTokens: Int
 
     /// About 1/8 of `contextTokens`, at 3.5 characters per token, and never below a usable page.
     public init(contextTokens: Int) {
+        self.contextTokens = contextTokens
         characters = max(Int(Double(contextTokens) / Self.contextShare * Self.charactersPerToken), 1_000)
     }
 

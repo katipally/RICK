@@ -48,7 +48,7 @@ public struct GenerateImageTool: Tool {
     let directory: URL
 
     public func call(arguments a: GenerateImageArguments) async throws -> String {
-        try await gate.run(name, "create", Page.clip(a.prompt, 60), ask: { nil }) {
+        try await gate.run(name, "create", Page.clip(a.prompt, 60), ask: { gate.readOnly ? Ask("Create a picture", .reversibleWrite) : nil }) {
             guard let prompt = a.prompt.nonEmpty else { throw ChatError.invalidRequest("Provide prompt.") }
             let image = try await generator.generate(prompt: prompt, aspect: a.aspect ?? .square)
             let file = try save(image)
@@ -72,8 +72,8 @@ public struct GenerateImageTool: Tool {
 extension RickTools {
     /// `generate_image`, built for one turn, or nothing when no image model is configured. Kept out of `make` like `cards`, so it is only offered when image output is on.
     /// `directory` is the attachments folder, where the file lands under the name the attachment store would give it.
-    public static func images(generator: (any ImageGenerating)?, directory: URL, approver: Approver, trace: ToolTrace, results: ResultBudget = .fallback, taskID: TaskID? = nil, caller: String = "chat") -> [any Tool] {
+    public static func images(generator: (any ImageGenerating)?, directory: URL, approver: Approver, trace: ToolTrace, results: ResultBudget = .fallback, readOnly: Bool = false, taskID: TaskID? = nil, caller: String = "chat") -> [any Tool] {
         guard let generator else { return [] }
-        return [GenerateImageTool(gate: ToolGate(approver: approver, trace: trace, results: results, taskID: taskID, caller: caller), generator: generator, directory: directory)]
+        return [GenerateImageTool(gate: ToolGate(approver: approver, trace: trace, results: results, readOnly: readOnly, taskID: taskID, caller: caller), generator: generator, directory: directory)]
     }
 }

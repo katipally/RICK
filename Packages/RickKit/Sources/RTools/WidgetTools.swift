@@ -3,7 +3,7 @@ import FoundationModels
 import RChat
 import os
 
-/// The cards one turn has shown, so `update_ui` can change them and a turn cannot fill the chat.
+/// The cards one turn has shown, so `card update` can change them and a turn cannot fill the chat.
 final class WidgetBoard: Sendable {
     static let perTurn = 6
     private let cards = OSAllocatedUnfairLock(initialState: [String: WidgetCard]())
@@ -22,7 +22,7 @@ final class WidgetBoard: Sendable {
     func lookup(_ request: String) throws -> String? {
         guard !request.trimmingCharacters(in: .whitespacesAndNewlines).hasPrefix("{"), let shapes = WidgetGuide.shapes(for: request) else { return nil }
         guard lookups.withLock({ $0 += 1; return $0 <= WidgetGuide.lookupsPerTurn }) else {
-            throw ChatError.invalidRequest("Shapes were already given \(WidgetGuide.lookupsPerTurn) times this turn. Use what they said, then call render_ui with a JSON card, or answer in text.")
+            throw ChatError.invalidRequest("Shapes were already given \(WidgetGuide.lookupsPerTurn) times this turn. Use what they said, then call card show with a JSON card, or answer in text.")
         }
         return shapes
     }
@@ -54,7 +54,7 @@ final class WidgetBoard: Sendable {
             cards[card.id] = card
             return true
         }
-        guard kept else { throw ChatError.invalidRequest("This turn already showed \(Self.perTurn) cards. Use update_ui to change one, or answer in text.") }
+        guard kept else { throw ChatError.invalidRequest("This turn already showed \(Self.perTurn) cards. Use card update to change one, or answer in text.") }
         trace.report(child: .widget(id: card.id, tree: card.tree, fallback: card.fallback))
         return card
     }
@@ -82,44 +82,36 @@ final class WidgetBoard: Sendable {
     }
 }
 
-@Generable public struct RenderUIArguments: Sendable {
+@Generable public enum CardOp: String, Sendable { case show, update }
+
+@Generable public struct CardArguments: Sendable {
+    public var op: CardOp
     @Guide(description: "\(WidgetGuide.manual)") public var tree: String
-    @Guide(description: "One or two plain sentences saying what the card shows. Later turns see only this.") public var summary: String
+    @Guide(description: "show: one or two sentences on what it shows; later turns see only this. update: new words, or omit") public var summary: String?
+    @Guide(description: "update: the card id show returned") public var card: String?
+    @Guide(description: "update: part id to replace; omit for all") public var part: String?
 }
 
-public struct RenderUITool: Tool {
-    public let name = "render_ui"
-    public let description = "Show a card in the chat for a schedule, list, table, chart, stat, progress, timeline, alert, rating, sources, choice, form or buttons. Most answers need no card. A button press comes back as the user's message."
+public struct CardTool: Tool {
+    public let name = "card"
+    public let description = "show puts a card in the chat for a schedule, list, table, chart, stat, choice, form or buttons; most answers need none. A button press comes back as the user's message. update changes a card shown this turn."
     let gate: ToolGate
     let board: WidgetBoard
 
-    public func call(arguments a: RenderUIArguments) async throws -> String {
-        try await gate.run(name, "show", Page.clip(a.summary, 60), ask: { nil }) {
-            if let shapes = try board.lookup(a.tree) { return shapes }
-            let card = try await board.show(try WidgetTree(json: a.tree), summary: a.summary)
-            return "Shown to the user as card \(card.id). Do not repeat its content in text. Change it with update_ui."
-        }
-    }
-}
-
-@Generable public struct UpdateUIArguments: Sendable {
-    @Guide(description: "The card id render_ui returned") public var card: String
-    @Guide(description: "Id of the part to replace. Empty replaces the whole card.") public var part: String
-    @Guide(description: "JSON for the replacement part, in the same form as render_ui") public var tree: String
-    @Guide(description: "A new one or two sentence description of the whole card, or empty to keep the words from its text.") public var summary: String
-}
-
-public struct UpdateUITool: Tool {
-    public let name = "update_ui"
-    public let description = "Change a card render_ui showed this turn by replacing one of its parts, or all of it. Same limits as render_ui."
-    let gate: ToolGate
-    let board: WidgetBoard
-
-    public func call(arguments a: UpdateUIArguments) async throws -> String {
-        try await gate.run(name, "change", a.card, ask: { nil }) {
-            let node = try WidgetTree(json: a.tree).root
-            try await board.update(a.card, WidgetPatch(target: a.part.isEmpty ? nil : a.part, node: node), summary: a.summary)
-            return "Card \(a.card) changed."
+    public func call(arguments a: CardArguments) async throws -> String {
+        let summary = a.summary ?? ""
+        return try await gate.run(name, a.op.rawValue, a.op == .show ? Page.clip(summary, 60) : a.card ?? "", ask: { nil }) {
+            switch a.op {
+            case .show:
+                if let shapes = try board.lookup(a.tree) { return shapes }
+                let card = try await board.show(try WidgetTree(json: a.tree), summary: summary)
+                return "Shown to the user as card \(card.id). Do not repeat its content in text. Change it with card update."
+            case .update:
+                guard let id = a.card.nonEmpty else { throw ChatError.invalidRequest("Give card, the id show returned.") }
+                let node = try WidgetTree(json: a.tree).root
+                try await board.update(id, WidgetPatch(target: a.part.nonEmpty, node: node), summary: summary)
+                return "Card \(id) changed."
+            }
         }
     }
 }

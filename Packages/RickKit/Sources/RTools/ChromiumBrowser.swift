@@ -41,6 +41,51 @@ final class PageEvents: Sendable {
     }
 }
 
+/// Stops a tab from navigating to a site the person has not allowed, before the request leaves. DevTools pauses every document request; each is continued or failed here.
+final class NavigationGuard: Sendable {
+    typealias Judge = @Sendable (String) async -> String?
+    /// Set by `browse` around a call. Gets a host and answers nil to let the page go there, or the reason to stop it. Without one every page may go anywhere.
+    @TaskLocal static var judge: Judge?
+    private struct State {
+        var judge: Judge?
+        var tabs: [String: String] = [:]
+        var stopped: [String] = []
+    }
+    private let state = OSAllocatedUnfairLock(initialState: State())
+
+    /// Pauses every document request of a session, so `route` can judge it.
+    static let documentPatterns: [String: any Sendable] = ["patterns": [["urlPattern": "*", "resourceType": "Document"]]]
+
+    func attach(session: String, tab: String) { state.withLock { $0.tabs[session] = tab } }
+    /// Keeps the newest judge, so a page that navigates after the call that loaded it is still judged.
+    func use(_ judge: Judge?) { if let judge { state.withLock { $0.judge = judge } } }
+    func takeStopped() -> [String] { state.withLock { let all = $0.stopped; $0.stopped = []; return all } }
+
+    /// A tab the page opened by itself (a popup, a link to a new tab) is attached by the browser and held before its first request, so it is guarded before it is let go.
+    /// Anything else the browser attaches is let go as it is.
+    func adopt(_ event: CDPEvent, on connection: CDPConnection) async {
+        guard let session = event.params["sessionId"]?.string else { return }
+        if let info = event.params["targetInfo"], info["type"]?.string == "page", let tab = info["targetId"]?.string {
+            attach(session: session, tab: tab)
+            _ = try? await connection.send("Fetch.enable", Self.documentPatterns, session: session)
+        }
+        if event.params["waitingForDebugger"] == .bool(true) { _ = try? await connection.send("Runtime.runIfWaitingForDebugger", session: session) }
+    }
+
+    /// Only a tab's own frame is judged: a page's frame id equals its target id. Frames inside a page load as they are.
+    func route(_ event: CDPEvent, on connection: CDPConnection) async {
+        guard let id = event.params["requestId"]?.string else { return }
+        let (judge, tab) = state.withLock { ($0.judge, $0.tabs[event.session ?? ""]) }
+        var reason: String?
+        if let judge, let tab, tab == event.params["frameId"]?.string, let host = event.params["request"]?["url"]?.string.flatMap(URL.init(string:))?.host(percentEncoded: false)?.lowercased() {
+            reason = await judge(host)
+        }
+        if let reason { state.withLock { $0.stopped.append("A page navigation was stopped. " + reason) } }
+        let params: [String: any Sendable] = reason == nil ? ["requestId": id] : ["requestId": id, "errorReason": "BlockedByClient"]
+        _ = try? await connection.send(reason == nil ? "Fetch.continueRequest" : "Fetch.failRequest", params, session: event.session)
+    }
+}
+
 extension JSONValue {
     var double: Double? { if case .number(let value) = self { value } else { nil } }
 }
@@ -64,8 +109,11 @@ public actor ChromiumBrowser: BrowserDriving {
     private let fetchBrowser: (@Sendable (URL) async throws -> BrowserInstall)?
     private var installing: Task<BrowserInstall, Error>?
     private let events = PageEvents()
+    private let navigation = NavigationGuard()
     private var running: Running?
     private var launching: PipeTransport?
+    /// The newest browser process, readable without the actor so a quit that ran out of time can still end it.
+    private nonisolated let newest = OSAllocatedUnfairLock<PipeTransport?>(initialState: nil)
     /// Counts closes, so a launch that a close overtook knows to stop.
     private var epoch = 0
     private var closing: Task<Void, Never>?
@@ -124,6 +172,12 @@ public actor ChromiumBrowser: BrowserDriving {
     public static func installedBrowsers() -> [String] { BrowserLocator.installed().map(\.name) }
 
     public var processID: pid_t? { (running?.transport ?? launching)?.pid }
+
+    /// SIGKILLs the browser's process group at once and without waiting, for a quit that is out of time. Only while that browser still runs, so a reused pid is never hit.
+    public nonisolated func killNow() {
+        guard let transport = newest.withLock({ $0 }), transport.isRunning else { return }
+        kill(-transport.pid, SIGKILL)
+    }
 
     /// Ends the browser Rick started, and nothing else. Safe to call at any time.
     public func close() async {
@@ -230,10 +284,19 @@ public actor ChromiumBrowser: BrowserDriving {
         let previous = NSWorkspace.shared.frontmostApplication
         let transport = try PipeTransport.spawn(install.executable.path, arguments: arguments)
         launching = transport
+        newest.withLock { $0 = transport }
         defer { launching = nil }
         let connection = CDPConnection(transport.link)
-        let events = events
+        let events = events, navigation = navigation
         await connection.onEvent { [weak connection] event in
+            if event.method == "Fetch.requestPaused" {
+                if let connection { Task { await navigation.route(event, on: connection) } }
+                return
+            }
+            if event.method == "Target.attachedToTarget" {
+                if let connection { Task { await navigation.adopt(event, on: connection) } }
+                return
+            }
             guard let accept = events.handle(event) else { return }
             Task { _ = try? await connection?.send("Page.handleJavaScriptDialog", ["accept": accept], session: event.session) }
         }
@@ -242,6 +305,7 @@ public actor ChromiumBrowser: BrowserDriving {
             await transport.finish(grace: .zero)
             throw epoch == self.epoch ? ChatError.unavailable("\(install.name) did not start. If it is stuck, quit it and try again.") : Self.closedWhileStarting
         }
+        _ = try? await connection.send("Target.setAutoAttach", ["autoAttach": true, "waitForDebuggerOnStart": true, "flatten": true])
         _ = try? await connection.send("Browser.setDownloadBehavior", ["behavior": "deny"])
         for permission in Self.deniedPermissions { _ = try? await connection.send("Browser.setPermission", ["permission": ["name": permission], "setting": "denied"]) }
         guard epoch == self.epoch else {
@@ -304,12 +368,15 @@ public actor ChromiumBrowser: BrowserDriving {
         guard let session = reply["sessionId"]?.string else { throw ChatError.invalidRequest("That tab is gone. Use tabs to see what is open.") }
         sessions[tab] = session
         _ = try await connection.send("Page.enable", session: session)
+        _ = try await connection.send("Fetch.enable", NavigationGuard.documentPatterns, session: session)
+        navigation.attach(session: session, tab: tab)
         return session
     }
 
     private func command(_ connection: CDPConnection, _ method: String, _ params: [String: any Sendable] = [:], tab: String, timeout: Duration = .seconds(30)) async throws -> JSONValue {
         do {
             let session = try await session(connection, tab)
+            navigation.use(NavigationGuard.judge)
             if events.isCrashed(session), method != "Page.navigate" { throw ChatError.invalidRequest("The page crashed. Use open to load it again.") }
             return try await connection.send(method, params, session: session, timeout: timeout)
         } catch let error as CDPError where ["No target", "Session with given id", "Target closed", "Inspected target"].contains(where: error.message.contains) {
@@ -354,7 +421,7 @@ public actor ChromiumBrowser: BrowserDriving {
         let page = try await evaluate(connection, "state()", tab: tab)
         let dialogs = sessions[tab].map(events.takeDialogs)?.map { "A page dialog was closed: \($0)" } ?? []
         defer { notes = [] }
-        return PageState(tab: label(tab), title: page["title"]?.string ?? "", url: page["url"]?.string ?? "", notes: notes + extra + dialogs)
+        return PageState(tab: label(tab), title: page["title"]?.string ?? "", url: page["url"]?.string ?? "", notes: notes + extra + dialogs + navigation.takeStopped())
     }
 
     /// After an input: waits for any navigation it started and follows a tab it opened or closed.
@@ -404,7 +471,7 @@ public actor ChromiumBrowser: BrowserDriving {
         let reply: JSONValue
         do { reply = try await command(connection, "Page.navigate", ["url": url.absoluteString], tab: tab, timeout: .seconds(20)) }
         catch let error as CDPError where error.message.hasSuffix("timed out.") { throw ChatError.invalidRequest("The site did not answer in 20 seconds.") }
-        if let reason = reply["errorText"]?.string { throw ChatError.invalidRequest(Self.explain(reason)) }
+        if let reason = reply["errorText"]?.string { throw ChatError.invalidRequest(navigation.takeStopped().first ?? Self.explain(reason)) }
         if reply["isDownload"] == .bool(true) { throw ChatError.invalidRequest("That address is a file download. Rick does not download files.") }
         cache = nil
         let loaded = await settle(tab)

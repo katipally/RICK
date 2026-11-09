@@ -11,7 +11,7 @@ public final class ToolGate: Sendable {
     let approver: Approver
     let trace: ToolTrace
     let results: ResultBudget
-    /// Refuses every call that would ask the user, because those are exactly the calls that change something.
+    /// Refuses every call that would ask the user to allow more than a read, because those are exactly the calls that change something.
     let readOnly: Bool
     /// Holds what a change replaced. Without one nothing counts as reversible, so every write asks.
     let undo: UndoJournal?
@@ -19,7 +19,7 @@ public final class ToolGate: Sendable {
     let caller: String
     /// Set for a call that comes from a script or another program, not the person's chat: its reads of data Rick's grants hold ask first.
     let askReads: Bool
-    static let grantHeld: Set<String> = ["calendar", "reminders", "contacts", "mail", "messages"]
+    static let grantHeld: Set<String> = ["calendar", "reminders", "contacts", "mail", "messages", "timeline", "meeting_search", "chat_search", "brief"]
     private let calls = OSAllocatedUnfairLock(initialState: 0)
 
     public init(approver: Approver, trace: ToolTrace, results: ResultBudget = .fallback, readOnly: Bool = false, undo: UndoJournal? = nil, taskID: TaskID? = nil, caller: String = "chat", askReads: Bool = false) {
@@ -33,12 +33,37 @@ public final class ToolGate: Sendable {
     /// `window` less a heading such as the file path, which the model also pays for.
     func window(after heading: String) -> Int { max(min(Page.characters, results.characters - 200) - heading.count, 200) }
 
+    /// Sentinel's check before this call sends a request to `destination` (an address or a host). Throws when the domain is blocked or the person refuses it.
+    func sentinel(_ destination: String, via tool: String) async throws { try await approver.guardOutbound(destination, via: tool, taskID: taskID, caller: caller) }
+
+    /// Sentinel's check for a request already under way (a redirect, a page navigating on its own), which cannot ask. Nil when it may go on, else why it was stopped.
+    func sentinelRefusal(_ destination: String) async -> String? { await approver.refusal(forNewHost: destination, taskID: taskID, caller: caller) }
+
+    /// Whether a call would run now without a card, so it may start beside other calls: `ask` has nothing to ask, or only a read the approver lets through,
+    /// and Sentinel has no question about `destination`. Pass the same `ask` and `scope` as `run`. No effect: nothing is shown, logged or saved.
+    /// The answer holds while only such calls run, since none of them changes the settings it reads.
+    func runsUnasked(_ tool: String, _ action: String, destination: String? = nil, scope: () -> String? = { nil }, ask: () async throws -> Ask?) async -> Bool {
+        if let destination, !(await approver.passesSentinel(destination, taskID: taskID, caller: caller)) { return false }
+        var asked: Ask?
+        do { asked = try await ask() } catch { return false }
+        if asked == nil, askReads, Self.grantHeld.contains(tool) { asked = Ask("", .read) }
+        guard let asked else { return true }
+        guard asked.risk == .read else { return false }
+        return await approver.allowsWithoutCard(ApprovalRequest(tool: tool, action: action, summary: asked.summary, risk: .read, scope: scope(), askEveryTime: asked.askEveryTime, taskID: taskID, caller: caller))
+    }
+
     /// What the user is shown and how risky the call is. `workspace` marks a change inside the user's workspace; it skips the prompt only when the journal can undo it.
     struct Ask {
         var summary: String
         var risk: Risk
         var workspace: Bool
-        init(_ summary: String, _ risk: Risk, workspace: Bool = false) { self.summary = summary; self.risk = risk; self.workspace = workspace }
+        /// No "always allow" and no auto mode: every call is asked about.
+        var askEveryTime: Bool
+        /// Where the call sends a request. Sentinel checks each once the read-only refusal has passed, so a refused change never raises a card.
+        var destinations: [String]
+        init(_ summary: String, _ risk: Risk, workspace: Bool = false, askEveryTime: Bool = false, destinations: [String] = []) {
+            self.summary = summary; self.risk = risk; self.workspace = workspace; self.askEveryTime = askEveryTime; self.destinations = destinations
+        }
     }
 
     /// The undo entry written by the call in progress.
@@ -69,9 +94,10 @@ public final class ToolGate: Sendable {
                 var asked = try await ask?() ?? (ask == nil ? Ask("Run \(tool) \(action) \(detail)", .system) : nil)
                 if asked == nil, askReads, Self.grantHeld.contains(tool) { asked = Ask("Read your \(tool) data: \(action) \(detail)", .read) }
                 guard let asked else { return results.cap(try await body()) }
-                if readOnly { throw ChatError.invalidRequest("The user asked for no changes this turn, so nothing was changed. Describe the change in chat instead.") }
+                if readOnly, asked.risk != .read { throw ChatError.invalidRequest("The user asked for no changes this turn, so nothing was changed. Describe the change in chat instead.") }
+                for destination in asked.destinations { try await sentinel(destination, via: tool) }
                 let authorization = try await approver.authorize(ApprovalRequest(tool: tool, action: action, summary: asked.summary, risk: asked.risk,
-                                                                                 inWorkspace: asked.workspace && undo != nil, scope: scope(), taskID: taskID, caller: caller))
+                                                                                 inWorkspace: asked.workspace && undo != nil, scope: scope(), askEveryTime: asked.askEveryTime, taskID: taskID, caller: caller))
                 let note = Note()
                 let result: String
                 do { result = try await Self.$note.withValue(note, operation: { try await body() }) }

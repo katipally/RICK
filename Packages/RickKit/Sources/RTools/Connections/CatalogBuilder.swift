@@ -23,16 +23,19 @@ extension CapabilityCatalog {
         "messages": ["text", "imessage", "sms", "chat"],
         "contacts": ["person", "phone", "number", "address"],
         "shell": ["terminal", "command", "script", "run"],
+        "sandbox": ["vm", "virtual machine", "isolated", "safe", "untrusted", "install", "risky", "throwaway"],
         "clipboard": ["copy", "paste", "copied"],
         "browse": ["chrome", "page", "website", "tab"],
         "apps": ["open", "launch", "quit", "application"],
         "notify": ["notification", "alert"],
-        "remember": ["memory", "note", "save", "preference"],
-        "recall": ["memory", "remember what", "what do you know about me", "look up memory"],
+        "memory": ["memory", "note", "save", "preference", "remember", "forget", "remember what", "what do you know about me", "look up memory"],
+        "timeline": ["screen history", "time travel", "earlier", "yesterday", "saw", "was on my screen", "looked at", "past screen", "screenshot", "open frame", "screen time", "how long", "time spent", "what did i do", "recap", "summary of my day", "which apps", "around", "at that time", "what was i doing", "just before", "just after"],
+        "meeting_search": ["meeting", "call", "transcript", "discussed", "said in", "action items", "standup"],
+        "chat_search": ["past chat", "earlier chat", "we talked", "we discussed", "you said", "last time", "conversation history"],
+        "brief": ["my day", "agenda", "schedule today", "morning brief", "evening brief", "what is on today", "loose ends"],
         "computer": ["click", "type", "write", "enter", "field", "menu", "button", "window", "app"],
         "screen_context": ["screen", "viewing", "looking", "visible", "window"],
-        "board_draw": ["draw", "arrow", "highlight", "point", "annotate", "show", "guide", "overlay", "panel", "draft", "reply", "rewrite", "insert", "image"],
-        "board_clear": ["clear", "remove", "hide", "erase", "close", "dismiss"]
+        "board": ["draw", "arrow", "highlight", "point", "annotate", "show", "guide", "overlay", "panel", "draft", "reply", "rewrite", "insert", "image", "clear", "remove", "hide", "erase", "close", "dismiss"]
     ]
 
     /// The catalog for one turn. Without a `snapshot` nothing has been probed, so tools count as ready, as they did before probes existed;
@@ -44,7 +47,7 @@ extension CapabilityCatalog {
         }
         entries += skills.map { skill in
             let broken = skill.mcp.map(\.server).filter { servers[$0].map { $0 != .connected && $0 != .configured } ?? true }
-            return Capability(kind: .skill, name: skill.name, summary: skill.description,
+            return Capability(kind: .skill, name: skill.name, summary: MCPText.line(skill.description, limit: 1_024),
                               status: broken.isEmpty ? .ready : .needsSetup("needs the MCP server \(broken.joined(separator: ", "))"))
         }
         entries += servers.sorted { $0.key < $1.key }.map { name, status in
@@ -83,5 +86,18 @@ extension CapabilityCatalog {
             }
         }
         return .ready
+    }
+}
+
+extension CapabilityCatalog {
+    /// The turn context's pointer to skills that fit `words`, or "" for none.
+    /// Rick is the app's own name, so it would match `about-rick` on every message and is not read as a topic.
+    /// A skill whose line already sits in `index`, the system prompt's skill list, is left out: the model has its description, and a name-word match alone is a weak reason to repeat it.
+    /// A names-only index (small window) has no such line, so the hint stays the one place a description appears.
+    public static func skillHint(for words: String, skills: [RickSkill], servers: [String: MCPDependencyStatus], index: String) -> String {
+        let topic = words.replacingOccurrences(of: #"\brick\b"#, with: " ", options: [.regularExpression, .caseInsensitive])
+        let fitting = CapabilityCatalog(tools: [], skills: skills, servers: servers, snapshot: nil).search(topic, kinds: [.skill], limit: 3, minimumScore: 5).matches
+            .filter { !index.contains("\n\($0.name): ") }
+        return fitting.isEmpty ? "" : "Skills that may help (read full instructions with read_skill):\n" + fitting.map { "\($0.name): \(String($0.summary.prefix(140)))" }.joined(separator: "\n")
     }
 }

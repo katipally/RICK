@@ -22,11 +22,17 @@ public enum MCPTestStatus: Sendable, Equatable {
 
 /// What a skill's MCP dependencies resolved to for one turn.
 public struct SkillMCPPlan: Sendable {
-    public struct Selection: Sendable { public let server: String; public let info: MCPToolInfo }
+    public struct Selection: Sendable {
+        public let server: String
+        public let info: MCPToolInfo
+        public init(server: String, info: MCPToolInfo) { self.server = server; self.info = info }
+    }
     /// At most `MCPRegistry.directToolLimit`, in the order the skill declared them.
     public var tools: [Selection] = []
     /// One entry per dependency that could not be used, e.g. `files (not in mcp.json)`.
     public var unavailable: [String] = []
+
+    public init(tools: [Selection] = [], unavailable: [String] = []) { self.tools = tools; self.unavailable = unavailable }
 
     public var unavailableLine: String? {
         unavailable.isEmpty ? nil : "MCP unavailable for this skill: \(unavailable.joined(separator: ", ")). Do not claim to use these tools; tell the user if the task needs them."

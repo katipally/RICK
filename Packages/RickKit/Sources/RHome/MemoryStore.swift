@@ -56,22 +56,23 @@ public actor MemoryStore {
     /// How long a search may spend on embeddings before it settles for keywords.
     static let embedBudget: Duration = .milliseconds(250)
     /// A meaning match counts only at this cosine or above: NLEmbedding gives a positive cosine to nearly any pair of sentences. Untuned.
-    static let minimumSimilarity: Double = 0.35
+    public static let minimumSimilarity: Double = 0.35
     /// Reciprocal rank fusion damping: a hit's weight is 1 / (offset + rank), so the top few ranks count most and no score scale needs tuning.
-    static let fusionOffset = 60.0
-    static let header = "What you remember about the user from earlier chats. When it answers the question, answer from it without a tool:"
+    public static let fusionOffset = 60.0
+    static let header = "What you remember about the user from earlier chats. Use an item only when it clearly answers the question; otherwise ignore it and use memory search or a tool:"
 
     private let directory: URL
     private let journalDirectory: URL
     private let vectors: MemoryVectors?
     private var loggedKeywordFallback = false
-    /// The facts `recall` returned, by the task that asked, oldest task first. In memory only: it tells a surface which memories shaped a reply.
+    /// The facts `memory search` returned, by the task that asked, oldest task first. In memory only: it tells a surface which memories shaped a reply.
     private var recalls: [(task: String, ids: [String])] = []
     static let recallTasksKept = 32
     /// Journal ids sort by time, so two changes in one millisecond must still order the way they happened.
     private var lastStamp = 0
     private let now: @Sendable () -> Date
-    private var onRemoved: (@Sendable (String) async -> Void)?
+    private var onRemoved: [@Sendable (String) async -> Void] = []
+    private var onSaved: [@Sendable (String) async -> Void] = []
 
     /// `embedder` nil keeps search to shared words.
     public init(directory: URL, now: @escaping @Sendable () -> Date = { Date() }, embedder: MemoryEmbedder? = MemoryEmbedder.system()) {
@@ -120,6 +121,7 @@ public actor MemoryStore {
             vectors.prune { FileManager.default.fileExists(atPath: file($0).path) }
             _ = await MemoryVectors.within(Self.embedBudget) { vectors.vector(id: saved.id, text: saved.text) }
         }
+        for run in onSaved { await run(saved.id) }
         return saved
     }
 
@@ -134,13 +136,16 @@ public actor MemoryStore {
     }
 
     /// Runs `run` with a fact's id once the fact is gone, forgotten or undone back to before it was saved, so what else holds its text can let go of it.
-    public func whenRemoved(_ run: @escaping @Sendable (String) async -> Void) { onRemoved = run }
+    public func whenRemoved(_ run: @escaping @Sendable (String) async -> Void) { onRemoved.append(run) }
+
+    /// Runs `run` with a fact's id once the fact is saved, updated, or brought back by an undo, so what else holds its text can follow it.
+    public func whenSaved(_ run: @escaping @Sendable (String) async -> Void) { onSaved.append(run) }
 
     @discardableResult
     public func forget(id: String) async throws -> MemoryFact {
         guard let fact = fact(id: id) else { throw MemoryError.unknown(id) }
         try replace(id, with: nil, operation: "forget")
-        await onRemoved?(id)
+        for run in onRemoved { await run(id) }
         return fact
     }
 
@@ -176,19 +181,19 @@ public actor MemoryStore {
         }
     }
 
-    /// The ids `recall` returned to `task`, once: asking again gives none.
+    /// The ids `memory search` returned to `task`, once: asking again gives none.
     public func takeRecalled(task: String) -> [String] {
         guard let index = recalls.firstIndex(where: { $0.task == task }) else { return [] }
         return recalls.remove(at: index).ids
     }
 
-    /// A prompt block of the facts that fit `characters`: those that match `query` by shared words or by meaning first, then the newest.
+    /// A prompt block of the facts that match `query` by shared words or by meaning, best first, as many as fit `characters`. A fact that matches neither is never included, as in `search`.
     /// Read once when a chat starts and kept, so the prompt prefix does not change mid-chat. Empty when nothing fits.
     public func snapshot(matching query: String, characters: Int) async -> String {
         var block = Self.header
         var used = block.count
         let facts = scan()
-        for (fact, _) in Self.fused(facts, against: query, similarity: await similarities(of: facts, to: query)) {
+        for (fact, _) in Self.fused(facts, against: query, similarity: await similarities(of: facts, to: query)).filter({ $0.score > 0 }) {
             let line = "\n- " + String(fact.text.prefix(Self.maxFactCharacters))
             if used + line.count <= characters { block += line; used += line.count }
         }
@@ -204,7 +209,7 @@ public actor MemoryStore {
     public func undo(_ entryID: String) async throws {
         guard let entry = journal().first(where: { $0.id == entryID }) else { throw MemoryError.unknown(entryID) }
         try replace(entry.factID, with: entry.before, operation: "undo")
-        if entry.before == nil { await onRemoved?(entry.factID) }
+        for run in entry.before == nil ? onRemoved : onSaved { await run(entry.factID) }
     }
 
     private func replace(_ id: String, with text: String?, operation: String) throws {

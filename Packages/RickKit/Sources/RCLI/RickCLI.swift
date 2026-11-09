@@ -44,13 +44,14 @@ rick: the command line for Rick. Rick.app runs the work; this talks to it.
   rick approve [ID] [--allow|--deny] answer one (first answer wins). At a terminal it shows the whole card and you type y.
                                      A script can only deny, unless Settings has Allow scripts to answer approvals on.
   rick steer ID "message"            add a message to a running task of Rick's own (not --agent); it interrupts the step in progress, and "stop" alone stops the task
+  rick stop ID | --all               stop one task for good, or every running, queued and waiting task; none resumes later (routines keep their schedules)
   rick tools [list | call NAME JSON] list tools, or run one through the approval gate; reads of Calendar, Reminders,
                                      Contacts, Mail, Messages and files outside your workspace ask first
   rick skills [list|show NAME|install PATH|rm NAME]
   rick audit [-n COUNT]              what Rick did and who allowed it
   rick undo ID                       reverse a change
   rick doctor                        what works right now
-  rick app start|stop|status         the engine host; login on|off|status starts it at login
+  rick app start|stop|status         the engine host (stop quits it; running tasks resume at the next start); login on|off|status starts it at login
   rick routines [list]               scheduled tasks, each with its next time and last result
   rick routines add NAME PROMPT --every 30m | --at 08:00 [--days weekdays|mon,wed] | --once 2026-12-24T09:00
                                      [--zone Europe/Berlin] [--missed run|skip]
