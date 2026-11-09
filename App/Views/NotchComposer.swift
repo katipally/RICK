@@ -62,7 +62,7 @@ struct NotchComposer: View {
     @State private var covered = false
     /// Buttons budding out of the pill or merging into it move through their reach, so the container fuses at its full distance until they settle.
     @State private var morphing = false
-    @State private var hovered = false
+    @State private var pointer = HoverHold()
     @State private var change: Task<Void, Never>?
     @State private var resize: Task<Void, Never>?
     /// The index's or Spotlight's files for the current `@` query; apps and skills are matched live from their own lists.
@@ -84,6 +84,9 @@ struct NotchComposer: View {
         max(NotchMetrics.composerButton, width - 2 * (NotchMetrics.composerButton + NotchMetrics.composerGap))
     }
 
+    private var hovered: Bool { pointer.isOver }
+    /// The panel has the keyboard, so Esc stops a run; a floating pill's does not.
+    private var escStops: Bool { !detached && canFocus }
     private var displayed: PillState { shown ?? state }
     private var inComposer: Bool { displayed == .composer }
     private var radius: CGFloat { displayed.isCard ? NotchMetrics.cardRadius : NotchMetrics.composerRadius }
@@ -127,9 +130,9 @@ struct NotchComposer: View {
                 .accessibilityHidden(detached)
             }
             .frame(width: width)
-            .onHover { hovered = $0 }
+            .onHover { pointer.set($0) }
             // Opening or closing the panel moves the row out from under a still pointer, which reports no exit.
-            .onChange(of: detached) { hovered = false }
+            .onChange(of: detached) { pointer.reset() }
             .onGeometryChange(for: CGFloat.self) { $0.size.height } action: { rowHeight = $0 }
             .modifier(DropFollow(part: .pill, progress: drop))
         }
@@ -157,7 +160,7 @@ struct NotchComposer: View {
             }
         }
         .background(alignment: .top) {
-            PillContent(state: state, chat: chat, voice: voice, speechLevel: speechLevel, width: width, sizing: true, pointerOver: hovered)
+            PillContent(state: state, chat: chat, voice: voice, speechLevel: speechLevel, width: width, escStops: escStops, sizing: true, pointerOver: hovered)
                 .fixedSize(horizontal: !state.isCard, vertical: true)
                 .hidden()
                 .allowsHitTesting(false)
@@ -171,7 +174,7 @@ struct NotchComposer: View {
         }
         .onChange(of: state) { _, new in morph(to: new) }
         .onChange(of: ideal) {
-            if !placed { place() } else if shown == state { settle() }
+            if !placed { place() } else if shown == state { pointerFollows ? follow() : settle() }
         }
         .onChange(of: limits) { if placed { refit() } }
         .onChange(of: fieldHeight) {
@@ -248,8 +251,16 @@ struct NotchComposer: View {
         withTransaction(Transaction(animation: nil)) { layout = fit(displayed) }
     }
 
-    private func refit() {
-        withAnimation(reduceMotion ? RickMotion.Pill.reduced : RickMotion.Pill.resize) { layout = fit(displayed) }
+    private func refit(_ spring: Animation = RickMotion.Pill.resize) {
+        withAnimation(reduceMotion ? RickMotion.Pill.reduced : spring) { layout = fit(displayed) }
+    }
+
+    private var pointerFollows: Bool { ContinuousClock.now - pointer.changedAt < RickMotion.Pill.hoverFollow }
+
+    /// Stop coming or going is the pointer's doing and answers at once, on the spring its button rides.
+    private func follow() {
+        resize?.cancel()
+        refit(RickMotion.Pill.hover)
     }
 
     /// A new label inside the same state waits for a quiet moment before the pill follows it, so a quick run of tools does not make it jitter.
@@ -269,7 +280,7 @@ struct NotchComposer: View {
     private var pill: some View {
         ZStack {
             field
-            PillContent(state: displayed, chat: chat, voice: voice, speechLevel: speechLevel, width: width, escStops: !detached && canFocus, onOpen: onOpen, onContinue: onContinue, onBackToLatest: onBackToLatest)
+            PillContent(state: displayed, chat: chat, voice: voice, speechLevel: speechLevel, width: width, escStops: escStops, onOpen: onOpen, onContinue: onContinue, onBackToLatest: onBackToLatest, pointerOver: hovered)
                 .blur(radius: contentBlur)
         }
         .opacity(contentOn ? 1 : 0)
@@ -678,6 +689,36 @@ final class ComposerDetach {
         var transaction = Transaction()
         transaction.disablesAnimations = true
         withTransaction(transaction) { (showing, visible, progress) = (false, false, 0) }
+    }
+}
+
+/// Whether the pointer is over something, letting go `hold` after it leaves and not at all if it comes back first.
+@MainActor @Observable
+final class HoverHold {
+    private(set) var isOver = false
+    @ObservationIgnored private(set) var changedAt = ContinuousClock.now
+    @ObservationIgnored private var leaving: Task<Void, Never>?
+
+    func set(_ inside: Bool, hold: Duration = RickMotion.Pill.hoverHold) {
+        leaving?.cancel()
+        if inside { change(true) } else if isOver {
+            leaving = Task {
+                try? await Task.sleep(for: hold)
+                if !Task.isCancelled { change(false) }
+            }
+        }
+    }
+
+    /// Lets go at once, for a pointer that has been moved out from under without an exit.
+    func reset() {
+        leaving?.cancel()
+        change(false)
+    }
+
+    private func change(_ over: Bool) {
+        guard over != isOver else { return }
+        isOver = over
+        changedAt = .now
     }
 }
 

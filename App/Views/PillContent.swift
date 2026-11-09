@@ -1,4 +1,7 @@
 import RChat
+import RComputer
+import RHome
+import RMeetings
 import SwiftUI
 
 /// What stops a pill's state: what the button says to assistive tech, whether Esc does it too (so the pill hints at it), and what it does.
@@ -12,7 +15,7 @@ extension PillState {
     /// Rick's mark for a state, wherever his status is drawn. Listening is `VoiceMark`, and every state without a mark of its own rests.
     @MainActor func mark(speechLevel: @escaping () -> Float = { 0 }) -> RickMark {
         switch self {
-        case .thinking, .working, .writing: RickMark(state: .working)
+        case .thinking, .working, .writing, .meetingProcessing: RickMark(state: .working)
         case .speaking: RickMark(live: { .speaking(level: speechLevel()) })
         case .done, .taskDone: RickMark(state: .complete)
         case .failure: RickMark(state: .error)
@@ -47,8 +50,12 @@ struct PillContent: View {
     @State var hovering = false
     /// The host's pointer is over the pill, for the measuring copy, which hears no hover of its own.
     var pointerOver = false
+    /// How small Stop starts when it comes in, and how much brighter it gets under the pointer.
+    private static let stopRestScale: CGFloat = 0.8
+    private static let stopLift = 0.12
     @ScaledMetric(relativeTo: .caption) private var markSide = RickSize.pillMark
     @ScaledMetric(relativeTo: .caption) private var voiceMarkSide = RickSize.voiceMark
+    @State private var overStop = false
     @Environment(\.accessibilityReduceMotion) private var reduceMotion
 
     var body: some View {
@@ -88,6 +95,20 @@ struct PillContent: View {
             row(markLed: true) { markLabel(state.mark()) }
         case .limited:
             row { stateLabel("exclamationmark.circle", tint: .rickTextSecondary) }
+        case .meetingPrompt:
+            meetingPrompt
+        case .paused:
+            paused
+        case .meetingRecording:
+            row(stop: PillStop(help: "Stop recording", esc: false) { chat.core.meetings?.stop() }) { recordingLabel }
+        case .meetingProcessing:
+            row(markLed: true) { statusLabel(spoken) }
+        case .suggestion:
+            suggestionPill
+        case .suggestionCard:
+            SuggestionCardView(center: chat.core.proactive, sizing: sizing)
+                .frame(width: width)
+                .id(chat.core.proactive.current?.id)
         case .question:
             if let question = chat.core.backgroundTasks.activeQuestion {
                 PillQuestion(question: question, tasks: chat.core.backgroundTasks, sizing: sizing)
@@ -115,12 +136,15 @@ struct PillContent: View {
         let detail = switch state {
         case .preparing: voice?.modelProgress.map { String(localized: "Preparing speech model \($0.formatted(.percent.precision(.fractionLength(0))))") }
         case .notice: voice?.notice ?? notice
-        case .working: working.title
+        case .working: working.onMac ? chat.core.computerUse.line(after: working.title) : working.title
         case .taskDone: chat.core.backgroundTasks.lastFinishedTitle.map { String(localized: "Task done: \($0)") }
         default: nil as String?
         }
         return state.spoken(detail: detail) ?? ""
     }
+
+    /// Where a run in an app can be stopped without the pill: the shortcut works from anywhere.
+    private var stopTip: String { (state == .working || state == .paused) && working.onMac && chat.core.computerUse.app != nil ? ComputerUseStatus.stopTip : "" }
 
     private var stop: PillStop? { chat.canStop ? PillStop(help: "Stop", esc: escStops) { chat.interrupt() } : nil }
 
@@ -143,7 +167,7 @@ struct PillContent: View {
                 label()
                     .accessibilityElement(children: .combine)
                     .accessibilityLabel(action?.help ?? spoken)
-                    .help(action?.help ?? "")
+                    .help(action?.help ?? stopTip)
                     .lineLimit(1)
                     .truncationMode(.tail)
                     .padding(.leading, markLed ? capInset : RickSpacing.lg)
@@ -153,14 +177,18 @@ struct PillContent: View {
             }
             .layoutPriority(1)
             if let action { actionButton(action) }
-            if let slot { stopKey(slot) }
+            if let stop { stopKey(stop, reserved: slot != nil) }
         }
+        .modifier(HoverSpring(active: pointerIn && !sizing))
         .hiddenStop(slot == nil ? stop : nil)
     }
 
+    /// The pointer is over the pill, or has only just left it (see `HoverHold`).
+    private var pointerIn: Bool { hovering || pointerOver }
+
     /// Where Esc stops, its keycap shows at rest so the slot is never empty; where it does not, Stop only takes room while the pointer is over the pill, which grows to fit it.
     private func shown(_ stop: PillStop?) -> PillStop? {
-        stop.flatMap { $0.esc || hovering || pointerOver ? $0 : nil }
+        stop.flatMap { $0.esc || pointerIn ? $0 : nil }
     }
 
     /// A plain button, since only buttons take a click on a panel that never becomes key.
@@ -184,33 +212,44 @@ struct PillContent: View {
     }
 
     /// An Esc keycap at rest, swapped for a Stop button of the same size while the pointer is over the pill, so hovering never moves the label.
-    private func stopKey(_ stop: PillStop) -> some View {
+    /// Where Esc does not stop, the slot is closed until the pointer comes (`reserved`) and opens on the row's spring.
+    private func stopKey(_ stop: PillStop, reserved: Bool) -> some View {
         let shape = RoundedRectangle(cornerRadius: RickRadius.chip, style: .continuous)
-        return Text(verbatim: "esc")
-            .font(.rickCaptionMedium)
-            .foregroundStyle(Color.rickTextSecondary)
-            .padding(.horizontal, RickSpacing.sm).padding(.vertical, RickSpacing.xxs)
-            .background(shape.fill(Color.rickSurface))
-            .overlay(shape.strokeBorder(Color.rickStroke))
-            .opacity(stop.esc && !hovering ? 1 : 0)
-            .accessibilityHidden(true)
-            .overlay {
-                Button(action: stop.action) {
-                    Image(systemName: "stop.fill")
-                        .font(.rickCaptionMedium)
-                        .symbolEffect(.pulse, isActive: !reduceMotion && !sizing && hovering)
-                        .foregroundStyle(Color.rickTextPrimary)
-                        .frame(maxWidth: .infinity, maxHeight: .infinity)
-                        .background(shape.fill(Color.rickSurfaceActive))
-                        .contentShape(Rectangle().inset(by: -RickSpacing.sm))
+        let live = pointerIn
+        let settled = live || reduceMotion
+        return OpenSlot(open: reserved ? 1 : 0) {
+            Text(verbatim: "esc")
+                .font(.rickCaptionMedium)
+                .foregroundStyle(Color.rickTextSecondary)
+                .padding(.horizontal, RickSpacing.sm).padding(.vertical, RickSpacing.xxs)
+                .background(shape.fill(Color.rickSurface))
+                .overlay(shape.strokeBorder(Color.rickStroke))
+                .opacity(stop.esc && !live ? 1 : 0)
+                .accessibilityHidden(true)
+                .overlay {
+                    Button(action: stop.action) {
+                        Image(systemName: "stop.fill")
+                            .font(.rickCaptionMedium)
+                            .symbolEffect(.pulse, isActive: !reduceMotion && !sizing && live)
+                            .foregroundStyle(Color.rickTextPrimary)
+                            .frame(maxWidth: .infinity, maxHeight: .infinity)
+                            .background(shape.fill(overStop ? Color.rickSurfaceActive.mix(with: Color.rickTextPrimary, by: Self.stopLift) : Color.rickSurfaceActive))
+                            .rickAnimation(RickMotion.micro, value: overStop)
+                            .contentShape(Rectangle().inset(by: -RickSpacing.sm))
+                    }
+                    .buttonStyle(.rick(.ghost, size: .bare))
+                    .onHover { overStop = $0 }
+                    .compositingGroup()
+                    .blur(radius: settled ? 0 : RickMotion.Pill.blur)
+                    .scaleEffect(settled ? 1 : Self.stopRestScale, anchor: .leading)
+                    .opacity(live ? 1 : 0)
+                    .allowsHitTesting(live)
+                    .help(stop.help)
+                    .accessibilityLabel(stop.help)
+                    .accessibilityHidden(!reserved)
                 }
-                .buttonStyle(.plain)
-                .opacity(hovering ? 1 : 0)
-                .help(stop.help)
-                .accessibilityLabel(stop.help)
-            }
-            .rickAnimation(RickMotion.micro, value: hovering)
-            .padding(.trailing, RickSpacing.lg)
+                .padding(.trailing, RickSpacing.lg)
+        }
     }
 
     private func button(_ title: LocalizedStringKey, symbol: String, stop: PillStop? = nil, action: @escaping () -> Void) -> some View {
@@ -226,9 +265,107 @@ struct PillContent: View {
             }
             .buttonStyle(.rick(.ghost, size: .bare))
             .layoutPriority(1)
-            if let slot = shown(stop) { stopKey(slot) }
+            if let stop { stopKey(stop, reserved: shown(stop) != nil) }
         }
+        .modifier(HoverSpring(active: pointerIn && !sizing))
         .hiddenStop(shown(stop) == nil ? stop : nil)
+    }
+
+    /// The offer to record a call. Only buttons take a click on a closed notch, so both answers are buttons beside the label.
+    @ViewBuilder private var meetingPrompt: some View {
+        if let offer = chat.core.meetings?.prompt {
+            HStack(spacing: 0) {
+                statusTap {
+                    Label { Text("Record “\(offer.title)”?").foregroundStyle(Color.rickTextPrimary) } icon: { Image(systemName: "record.circle").foregroundStyle(Color.rickAccent) }
+                        .font(.rickStatus)
+                        .lineLimit(1)
+                        .truncationMode(.tail)
+                        .padding(.leading, RickSpacing.lg).padding(.trailing, RickSpacing.sm).padding(.vertical, RickSpacing.sm)
+                        .contentShape(Rectangle())
+                }
+                .layoutPriority(1)
+                meetingAnswer("Record", hint: "Starts recording this call") { chat.core.meetings?.accept(offer.id) }
+                meetingAnswer("Not now", hint: "Doesn’t record this call") { chat.core.meetings?.decline(offer.id) }
+                    .padding(.trailing, RickSpacing.sm)
+            }
+            .accessibilityElement(children: .contain)
+            .accessibilityLabel("Record \(offer.title) from \(offer.appName)?")
+            .onAppear {
+                guard !sizing else { return }
+                AccessibilityNotification.Announcement(String(localized: "Record the meeting “\(offer.title)”?")).post()
+            }
+        }
+    }
+
+    private func meetingAnswer(_ title: LocalizedStringKey, hint: LocalizedStringKey, action: @escaping () -> Void) -> some View {
+        Button(title, action: action)
+            .buttonStyle(.rick(.ghost, size: .bare))
+            .font(.rickRow)
+            .foregroundStyle(Color.rickTextPrimary)
+            .fixedSize()
+            .padding(.horizontal, RickSpacing.sm).padding(.vertical, RickSpacing.md)
+            .contentShape(Capsule())
+            .pointerStyle(.link)
+            .accessibilityHint(hint)
+    }
+
+    /// The run waits for the person, who moved the mouse or pressed a key. Only buttons take a click on a closed notch, so Resume and Stop are buttons beside the label.
+    private var paused: some View {
+        HStack(spacing: 0) {
+            statusTap {
+                stateLabel("hand.raised.fill", tint: .rickWarning)
+                    .accessibilityElement(children: .combine)
+                    .accessibilityLabel(spoken)
+                    .help(stopTip)
+                    .lineLimit(1)
+                    .truncationMode(.tail)
+                    .padding(.leading, RickSpacing.lg).padding(.trailing, RickSpacing.sm).padding(.vertical, RickSpacing.sm)
+                    .contentShape(Rectangle())
+            }
+            .layoutPriority(1)
+            HStack(spacing: 0) {
+                meetingAnswer("Resume", hint: "Rick looks at the screen again, then carries on") { TaskControl.shared.release(TaskControl.chat) }
+                if chat.canStop { meetingAnswer("Stop", hint: "Ends this run") { chat.interrupt() } }
+            }
+            .padding(.trailing, RickSpacing.sm)
+        }
+        .accessibilityElement(children: .contain)
+    }
+
+    /// The compact suggestion: its icon and title open the card, and the cross is Not now. Only buttons take a click on a closed notch, so both are buttons.
+    @ViewBuilder private var suggestionPill: some View {
+        if let item = chat.core.proactive.current {
+            HStack(spacing: 0) {
+                statusTap {
+                    SuggestionPillLabel(item: item, more: chat.core.proactive.more)
+                        .padding(.leading, RickSpacing.lg).padding(.trailing, RickSpacing.sm).padding(.vertical, RickSpacing.sm)
+                        .contentShape(Rectangle())
+                }
+                .layoutPriority(1)
+                Button { chat.core.proactive.notNow(id: item.id) } label: {
+                    Image(systemName: "xmark")
+                        .font(.rickRowEmphasis)
+                        .foregroundStyle(Color.rickTextPrimary)
+                        .padding(.leading, RickSpacing.xs).padding(.trailing, RickSpacing.lg).padding(.vertical, RickSpacing.md)
+                        .contentShape(Capsule())
+                }
+                .buttonStyle(.rick(.ghost, size: .bare))
+                .help("Not now")
+                .accessibilityLabel("Not now")
+                .accessibilityHint("Hides this suggestion and asks again later")
+            }
+        }
+    }
+
+    /// A red dot and the time since the meeting began, counted by the system so nothing here ticks.
+    private var recordingLabel: some View {
+        Label {
+            if case .recording(_, _, let since) = chat.core.meetings?.state { Text(since, style: .timer).monospacedDigit().foregroundStyle(Color.rickTextPrimary) }
+            else { Text(spoken).foregroundStyle(Color.rickTextPrimary) }
+        } icon: {
+            Image(systemName: "record.circle.fill").symbolEffect(.pulse, isActive: !reduceMotion && !sizing).foregroundStyle(Color.rickError)
+        }
+        .font(.rickStatus)
     }
 
     private var failure: some View {
@@ -301,6 +438,34 @@ struct PillContent: View {
     }
 }
 
+/// The room a child takes, `open` of its width: 0 is no room and 1 all of it. The child is always laid out whole, so only the space around it moves.
+private struct OpenSlot: Layout {
+    var open: CGFloat
+
+    var animatableData: CGFloat {
+        get { open }
+        set { open = newValue }
+    }
+
+    func sizeThatFits(proposal: ProposedViewSize, subviews: Subviews, cache: inout ()) -> CGSize {
+        let child = subviews.first?.sizeThatFits(.unspecified) ?? .zero
+        return CGSize(width: child.width * max(0, open), height: child.height)
+    }
+
+    func placeSubviews(in bounds: CGRect, proposal: ProposedViewSize, subviews: Subviews, cache: inout ()) {
+        subviews.first?.place(at: bounds.origin, anchor: .topLeading, proposal: .unspecified)
+    }
+}
+
+/// The one spring for Stop coming and going: the slot's width, the label's padding and the button ride it together, in step with the pill widening around them.
+private struct HoverSpring: ViewModifier {
+    let active: Bool
+
+    func body(content: Content) -> some View {
+        content.rickAnimation(RickMotion.Pill.hover, value: active)
+    }
+}
+
 private extension View {
     /// Keeps a Stop that takes no room at rest reachable from assistive tech, without changing the content's identity as it comes and goes.
     func hiddenStop(_ stop: PillStop?) -> some View {
@@ -321,6 +486,10 @@ struct PillApproval: View {
     @State private var bodyHeight: CGFloat = 0
 
     private var request: ApprovalRequest { pending.request }
+    /// A computer-use request names its app the way the model did, often by bundle id; the card says what Finder calls it. Other tools show their exact text.
+    private func shown(_ text: String) -> String { request.tool == "computer" ? WorkingStatus.namingApps(in: text) : text }
+    private var headline: String { shown(request.headline) }
+    private var detailText: String { shown(request.detail) }
     private var isHigh: Bool { request.risk.isHighStakes }
     private var tint: Color { isHigh ? .rickWarning : .rickAccent }
     private var toolName: String { request.tool == "mcp" ? "MCP" : request.tool.capitalized }
@@ -361,7 +530,7 @@ struct PillApproval: View {
         .onAppear {
             guard !sizing else { return }
             approvals.cardAppeared(pending.id)
-            AccessibilityNotification.Announcement(String(localized: "Approval needed: \(request.headline)")).post()
+            AccessibilityNotification.Announcement(String(localized: "Approval needed: \(headline)")).post()
         }
     }
 
@@ -372,11 +541,11 @@ struct PillApproval: View {
                     .frame(maxWidth: .infinity, alignment: .leading)
             }
             header
-            if !request.headline.isEmpty {
-                Text(request.headline).font(.rickBody).foregroundStyle(Color.rickTextPrimary)
+            if !headline.isEmpty {
+                Text(headline).font(.rickBody).foregroundStyle(Color.rickTextPrimary)
                     .frame(maxWidth: .infinity, alignment: .leading)
             }
-            if !request.detail.isEmpty { detail }
+            if !detailText.isEmpty { detail }
             if let voice { PillVoiceLine(voice: voice, request: request, sizing: sizing) }
         }
     }
@@ -398,7 +567,7 @@ struct PillApproval: View {
     }
 
     private var detail: some View {
-        Text(request.detail)
+        Text(detailText)
             .font(isHigh || request.tool == "shell" ? Font.rickCaption.monospaced() : .rickCaption)
             .foregroundStyle(Color.rickTextPrimary)
             .textSelection(.enabled)
@@ -406,7 +575,7 @@ struct PillApproval: View {
             .padding(RickSpacing.sm)
             .background(RoundedRectangle(cornerRadius: RickRadius.control, style: .continuous).fill(Color.rickWell))
             .accessibilityLabel(request.tool == "shell" ? Text("Exact command") : Text("Exact details"))
-            .accessibilityValue(request.detail)
+            .accessibilityValue(detailText)
     }
 
     private var buttons: some View {
@@ -529,29 +698,45 @@ struct PillQuestion: View {
 }
 
 /// What Rick said aloud about this request and what it heard, with the time left to answer. Wraps like the text above it.
+/// The lines it has shown stay laid out, hidden, once the exchange or the countdown ends, so Deny and Allow never move under the pointer.
 struct PillVoiceLine: View {
     let voice: VoiceApprovals
     let request: ApprovalRequest
     /// The measuring copy holds still instead of ticking.
     var sizing = false
 
-    var body: some View {
-        if let exchange = voice.exchange, exchange.request == request {
-            VStack(alignment: .leading, spacing: RickSpacing.xxs) {
-                Text("Rick says: \(exchange.said)")
-                if let heard = exchange.heard { Text("Heard: \(heard)") }
-                if case .waiting(_, let until) = voice.status { waiting(until: until) }
-            }
-            .font(.rickCaption)
-            .foregroundStyle(Color.rickTextSecondary)
-            .frame(maxWidth: .infinity, alignment: .leading)
-            .accessibilityElement(children: .combine)
-        }
+    private struct Spoken: Equatable { var said: String; var heard: String? }
+    @State private var kept: Spoken?
+
+    private var current: Spoken? {
+        guard let exchange = voice.exchange, exchange.request == request else { return nil }
+        return Spoken(said: exchange.said, heard: exchange.heard)
     }
 
-    @ViewBuilder private func waiting(until: Date) -> some View {
-        if sizing { Text("Waiting for your voice 25 s").monospacedDigit() }
-        else {
+    private var waitingUntil: Date? { if case .waiting(_, let until) = voice.status { until } else { nil } }
+
+    var body: some View {
+        Group {
+            if let spoken = current ?? kept {
+                VStack(alignment: .leading, spacing: RickSpacing.xxs) {
+                    Text("Rick says: \(spoken.said)")
+                    Text("Heard: \(spoken.heard ?? " ")").opacity(spoken.heard == nil ? 0 : 1)
+                    waiting(until: waitingUntil)
+                }
+                .font(.rickCaption)
+                .foregroundStyle(Color.rickTextSecondary)
+                .frame(maxWidth: .infinity, alignment: .leading)
+                .opacity(current == nil ? 0 : 1)
+                .accessibilityElement(children: .combine)
+                .accessibilityHidden(current == nil)
+            }
+        }
+        .onChange(of: current, initial: true) { _, new in if let new { kept = new } }
+    }
+
+    @ViewBuilder private func waiting(until: Date?) -> some View {
+        if sizing || until == nil { Text("Waiting for your voice 25 s").monospacedDigit().opacity(until == nil ? 0 : 1) }
+        else if let until {
             TimelineView(.periodic(from: .now, by: 1)) { context in
                 Text("Waiting for your voice \(max(Int(until.timeIntervalSince(context.date).rounded(.up)), 0)) s").monospacedDigit()
             }

@@ -13,9 +13,11 @@ struct NotchAutoOpen {
     /// A close during a run is the user's choice for that run, unless the run's own send closed it.
     mutating func noteClosed(run: Int, bySend: Bool = false) { if !bySend { expandedRun = run } }
 
+    /// A draft or an open sheet holds the panel against the pointer leaving; a deliberate click away (`deliberate`) overrides them, but never for a notch Rick opened that is still being read or heard.
     static func mayCollapse(isAutoOpened: Bool, isResponding: Bool, isSpeaking: Bool, approvalPending: Bool,
-                            pointerInside: Bool, hasDraft: Bool) -> Bool {
+                            pointerInside: Bool, hasDraft: Bool, isEditing: Bool = false, deliberate: Bool = false) -> Bool {
         guard !isResponding, !approvalPending else { return false }
-        return !isAutoOpened || (!pointerInside && !hasDraft && !isSpeaking)
+        if isAutoOpened { return !pointerInside && !hasDraft && !isSpeaking }
+        return deliberate || !(hasDraft || isEditing)
     }
 }

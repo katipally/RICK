@@ -33,4 +33,30 @@ final class NotchHoverTests: XCTestCase {
         }
         XCTAssertEqual(vm.state, .open)
     }
+
+    func testThePointerLetsGoOnlyAfterTheHoldAndNotAtAllIfItReturns() async throws {
+        let hover = HoverHold()
+        hover.set(true)
+        XCTAssertTrue(hover.isOver)
+        hover.set(false, hold: .milliseconds(60))
+        XCTAssertTrue(hover.isOver, "an exit waits out the hold")
+        try await Task.sleep(for: .milliseconds(20))
+        hover.set(true)
+        try await Task.sleep(for: .milliseconds(100))
+        XCTAssertTrue(hover.isOver, "coming back inside the hold cancels the exit")
+        hover.set(false, hold: .milliseconds(30))
+        try await Task.sleep(for: .milliseconds(100))
+        XCTAssertFalse(hover.isOver)
+    }
+
+    func testResetLetsGoAtOnceAndStampsTheChange() async throws {
+        let hover = HoverHold()
+        hover.set(true)
+        let entered = hover.changedAt
+        try await Task.sleep(for: .milliseconds(5))
+        hover.set(false, hold: .seconds(5))
+        hover.reset()
+        XCTAssertFalse(hover.isOver)
+        XCTAssertGreaterThan(hover.changedAt, entered)
+    }
 }

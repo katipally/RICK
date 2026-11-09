@@ -79,8 +79,6 @@ extension Array where Element == ComposerSegment {
     /// True when sending would say nothing: no chips and only whitespace.
     var isBlank: Bool { allSatisfy { if case .text(let text) = $0 { text.allSatisfy(\.isWhitespace) } else { false } } }
 
-    var hasContent: Bool { contains { if case .text(let text) = $0 { !text.isEmpty } else { true } } }
-
     /// Text runs never touch and are never empty. O(n) in the text length.
     var normalized: [ComposerSegment] {
         var merged: [ComposerSegment] = []

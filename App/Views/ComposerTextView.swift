@@ -223,6 +223,8 @@ struct ComposerTextView: NSViewRepresentable {
         textView.isAutomaticLinkDetectionEnabled = false
         textView.isAutomaticDataDetectionEnabled = false
         textView.isAutomaticTextCompletionEnabled = false
+        // The system's hover affordance (an Ask Siri tile in its own window) outlives the composer once it collapses, and a rewrite would drop the chips.
+        textView.writingToolsBehavior = .none
         textView.typingAttributes = ComposerNSTextView.attributes
         textView.textContainerInset = NSSize(width: NotchMetrics.markGap * NotchMetrics.composerButton, height: ComposerNSTextView.verticalInset)
         textView.insertionPointColor = .white

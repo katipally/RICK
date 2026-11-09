@@ -6,13 +6,13 @@ import SwiftUI
 final class NotchViewModel {
     enum State { case closed, open }
     enum Tab: String, CaseIterable, Identifiable {
-        case home, history, settings
+        case home, history, timeTravel, settings
         var id: String { rawValue }
         var symbol: String {
-            switch self { case .home: "message"; case .history: "clock.arrow.circlepath"; case .settings: "gearshape" }
+            switch self { case .home: "message"; case .history: "clock.arrow.circlepath"; case .timeTravel: "timeline.selection"; case .settings: "gearshape" }
         }
         var label: String {
-            switch self { case .home: String(localized: "Chat"); case .history: String(localized: "History"); case .settings: String(localized: "Settings") }
+            switch self { case .home: String(localized: "Chat"); case .history: String(localized: "History"); case .timeTravel: String(localized: "Time Travel"); case .settings: String(localized: "Settings") }
         }
     }
     private(set) var state: State = .closed
@@ -25,6 +25,12 @@ final class NotchViewModel {
     var selectedTab = Tab.home
     /// A task a notification asked to see; the History tab takes it and clears it.
     var taskFocus: String?
+    /// Something outside the panel, such as a Spotlight result, asked to see the Memory list; the panel shows it and clears this.
+    var memoryRequested = false
+    /// Something outside the panel, such as a reminder's notification, asked to see Reminders; the History tab shows them and clears this.
+    var remindersRequested = false
+    /// A frame a `rick://frame` link asked to see in Time Travel; the panel shows it and clears this.
+    var frameRequested: Int64?
     private(set) var closedNotchSize: CGSize
     private(set) var screenFrame: CGRect
     private(set) var visibleFrame: CGRect
@@ -64,7 +70,6 @@ final class NotchViewModel {
         visibleFrame = screen.visibleFrame
         hasPhysicalNotch = screen.safeAreaInsets.top > 0
         closedNotchSize = Self.closedSize(for: screen)
-        homeBodyHeight = (UserDefaults.standard.object(forKey: "rick.homeBodyHeight") as? Double).map { CGFloat($0) }
     }
     private static let homeMinWidth: CGFloat = 480
     private func clamp(_ value: CGFloat, _ lower: CGFloat, _ upper: CGFloat) -> CGFloat { min(max(value, lower), upper) }
@@ -93,6 +98,7 @@ final class NotchViewModel {
             let width = clamp((homeBodyWidth ?? 0) + 2 * NotchMetrics.bodyInset, Self.homeMinWidth, homeMaxWidth)
             return CGSize(width: width, height: height)
         case .history: return CGSize(width: clamp(w * 0.4, 540, 680), height: clamp(h * 0.34, 240, 400))
+        case .timeTravel: return CGSize(width: clamp(w * 0.42, 600, 760), height: clamp(h * 0.5, 380, 580))
         case .settings: return CGSize(width: clamp(w * 0.4, 560, 700), height: clamp(h * 0.48, 380, 560))
         }
     }
@@ -214,7 +220,6 @@ final class NotchViewModel {
         attachCard.close()
         animateResting { state = .closed }
         openedAt = nil
-        if let homeBodyHeight { UserDefaults.standard.set(Double(homeBodyHeight), forKey: "rick.homeBodyHeight") }
         onStateChange?()
     }
     var canAutoClose: Bool { state == .open && !attachCard.isPicking && Date.now.timeIntervalSince(openedAt ?? .now) > 0.6 }

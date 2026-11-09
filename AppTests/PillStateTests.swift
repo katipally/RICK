@@ -34,6 +34,31 @@ final class PillStateTests: XCTestCase {
         XCTAssertEqual(resolve { $0.approval = true; $0.tab = .settings }, .approval)
     }
 
+    func testAPausedRunWinsOverBrowsingAndTheRunningReplyButNotAnApprovalOrQuestion() {
+        let running: (inout PillState.Inputs) -> Void = { $0.paused = true; $0.responding = true; $0.status = .tool("shell", argument: "run ls -la") }
+        XCTAssertEqual(resolve(running), .paused)
+        XCTAssertEqual(resolve { running(&$0); $0.scrolledUp = true }, .paused, "Resume must stay reachable while browsing up")
+        XCTAssertEqual(resolve { running(&$0); $0.tab = .settings }, .paused, "Resume follows the run to every tab")
+        XCTAssertEqual(resolve { running(&$0); $0.speaking = true; $0.failed = true }, .paused)
+        XCTAssertEqual(resolve { running(&$0); $0.approval = true }, .approval)
+        XCTAssertEqual(resolve { running(&$0); $0.question = true }, .question)
+        XCTAssertEqual(resolve { running(&$0); $0.voice = .listening }, .listening(stop: false))
+    }
+
+    func testAHoldLeftOverAfterTheRunEndedShowsNoPausedPill() {
+        XCTAssertEqual(resolve { $0.paused = true }, .composer)
+        XCTAssertEqual(resolve { $0.paused = true; $0.responding = true; $0.status = .thinking }, .paused)
+        XCTAssertEqual(resolve { $0.responding = true; $0.status = .tool("shell", argument: "run ls -la") }, .working, "released: back to the tool")
+    }
+
+    func testAPausedPillFloatsOnAClosedNotchAndIsNotARunningReply() {
+        XCTAssertTrue(PillState.paused.floatsWhenClosed)
+        XCTAssertFalse(PillState.paused.isRunning, "a pause that ends with the run earns no Done")
+        XCTAssertFalse(PillState.paused.isCard)
+        XCTAssertFalse(PillState.paused.isVoice)
+        XCTAssertEqual(PillState.paused.spoken(), "Paused, you took over")
+    }
+
     func testAnApprovalOnAClosedNotchFloatsInThePillInsteadOfOpeningIt() {
         let state = resolve { $0.approval = true }
         XCTAssertEqual(state, .approval)
@@ -78,7 +103,7 @@ final class PillStateTests: XCTestCase {
     // MARK: - Closed notch
 
     func testAClosedNotchFloatsWhatTheUserWatchesOrAnswersAndNothingElse() {
-        let floats: [PillState] = [.listening(stop: true), .preparing, .notice, .thinking, .working, .writing, .approval, .failure, .done]
+        let floats: [PillState] = [.listening(stop: true), .preparing, .notice, .thinking, .working, .writing, .approval, .failure, .done, .paused]
         let stays: [PillState] = [.hidden, .composer, .latest(stop: true), .continueChat]
         XCTAssertTrue(floats.allSatisfy(\.floatsWhenClosed))
         XCTAssertFalse(stays.contains(where: \.floatsWhenClosed))
@@ -398,6 +423,33 @@ final class PillStateTests: XCTestCase {
         waiting.cancel()
         let decision = await waiting.value
         XCTAssertEqual(decision, .deny)
+    }
+
+    func testResumeOnThePausedPillLiftsTheChatHoldAtOnceEvenOnAClosedNotchsPill() async throws {
+        let chat = try makeChat()
+        var opened = 0
+        let handlers: [(() -> Void)?] = [nil, { opened += 1 }]
+        for onOpen in handlers {
+            TaskControl.shared.pause(TaskControl.chat, .hand)
+            defer { TaskControl.shared.release(TaskControl.chat) }
+            let (_, window) = hosted(PillContent(state: .paused, chat: chat, voice: nil, width: 504, onOpen: onOpen), height: NotchMetrics.pillHeight)
+            let resumed = try await clickAcross(window, fromRight: true) { TaskControl.shared.hold(for: TaskControl.chat) == nil }
+            XCTAssertTrue(resumed, "Resume is a button of its own beside the label that opens the panel")
+        }
+        XCTAssertEqual(opened, 0, "the clicks that lifted the hold never fell on the label")
+    }
+
+    func testStopOnThePausedPillEndsTheRunAndDropsTheHold() async throws {
+        let chat = try makeChat()
+        chat.beginWorking()
+        var interrupted = false
+        chat.onInterrupt = { interrupted = true }
+        TaskControl.shared.pause(TaskControl.chat, .hand)
+        defer { TaskControl.shared.release(TaskControl.chat) }
+        let (_, window) = hosted(PillContent(state: .paused, chat: chat, voice: nil, width: 504, onOpen: {}), height: NotchMetrics.pillHeight)
+        let stopped = try await clickAcross(window, fromRight: true) { interrupted }
+        XCTAssertTrue(stopped)
+        XCTAssertNil(TaskControl.shared.hold(for: TaskControl.chat), "a hold does not outlive the turn it stopped, or the next turn would wait at its first tool call")
     }
 
     func testRetryOnTheFailurePillRunsTheLastMessageAgain() async throws {

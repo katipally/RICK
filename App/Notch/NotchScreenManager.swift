@@ -16,6 +16,7 @@ final class NotchScreenManager {
     private var spaceObserver: NSObjectProtocol?
     private var presentationObserver: NSKeyValueObservation?
     private var visibilityTask: Task<Void, Never>?
+    private var fullscreenPresentation = false
     private var rebuildTask: Task<Void, Never>?
     private var mouseMonitors: [Any] = []
     /// Per-panel timestamp of when the pointer first left its close zone; reset
@@ -28,12 +29,14 @@ final class NotchScreenManager {
     /// Fires a delayed pointerMoved so a stationary-while-outside pointer still
     /// triggers the close. One pending task at a time.
     private var outsideRecheckTask: Task<Void, Never>?
+    /// Follows a press outside the panel until its release, so a press that becomes a file drag is not taken for a click.
+    private var pressTask: Task<Void, Never>?
 
-    /// The panel is "sticky, but dismissable" (click outside or Esc closes it).
-    /// This dwell is just the safety net for "the user walked away entirely".
-    private static let outsideGrace: TimeInterval = 10
-    /// A notch Rick opened on its own and nobody touched leaves sooner, once the reply is over.
+    /// How long the pointer may stay off an idle panel before it closes.
+    private static let outsideGrace: TimeInterval = 1.5
+    /// A notch Rick opened on its own and nobody touched stays longer, since the answer is being read, until the reply is over.
     private static let autoCollapseGrace: TimeInterval = 5
+    private static let pressPoll: Duration = .milliseconds(50)
 
     private var core: RickCore?
     private var chat: ChatStore?
@@ -131,7 +134,13 @@ final class NotchScreenManager {
         }) {
             mouseMonitors.append(global)
         }
-        if let local = NSEvent.addLocalMonitorForEvents(matching: .mouseMoved, handler: { @Sendable [weak self] event in
+        // No mouseMoved arrives while a button is held, so a press that starts inside and is released outside would leave the pointer unobserved: the release starts the grace.
+        if let releases = NSEvent.addGlobalMonitorForEvents(matching: [.leftMouseUp, .rightMouseUp], handler: { @Sendable [weak self] _ in
+            Task { @MainActor in self?.pointerMoved() }
+        }) {
+            mouseMonitors.append(releases)
+        }
+        if let local = NSEvent.addLocalMonitorForEvents(matching: [.mouseMoved, .leftMouseUp, .rightMouseUp], handler: { @Sendable [weak self] event in
             // Hop off the handler stack: closing the last panel removes these
             // monitors synchronously, and removing a monitor from inside its own
             // handler is unsafe.
@@ -142,10 +151,10 @@ final class NotchScreenManager {
         }
         // Click-away dismiss: a click landing in another app / the desktop
         // arrives as a GLOBAL mouseDown (clicks inside the panel are local and
-        // never reach this). Closes the panel immediately, the deliberate
-        // counterpart to the long mouse-leave grace.
+        // never reach this). Closes the panel as soon as the click is released,
+        // the deliberate counterpart to the mouse-leave grace.
         if let clicks = NSEvent.addGlobalMonitorForEvents(matching: [.leftMouseDown, .rightMouseDown], handler: { @Sendable [weak self] _ in
-            Task { @MainActor in self?.pointerClickedOutside() }
+            Task { @MainActor in self?.pointerPressedOutside() }
         }) {
             mouseMonitors.append(clicks)
         }
@@ -170,6 +179,21 @@ final class NotchScreenManager {
         panel.window.keyboardCaptureAllowed = true
     }
 
+    /// A press that ends without a file drag is a click. Picking up a file in Finder starts a drag session, which rewrites the drag pasteboard, and leaves the panel open as a drop target.
+    private func pointerPressedOutside() {
+        pressTask?.cancel()
+        let pasteboard = NSPasteboard(name: .drag)
+        let before = pasteboard.changeCount
+        pressTask = Task { [weak self] in
+            var dragged = false
+            while NSEvent.pressedMouseButtons != 0 {
+                guard (try? await Task.sleep(for: Self.pressPoll)) != nil else { return }
+                dragged = dragged || pasteboard.changeCount != before
+            }
+            if !dragged { self?.pointerClickedOutside() }
+        }
+    }
+
     /// A click outside every open panel's zone dismisses it now (respecting the
     /// same guards as the hover close, never mid-response or mid-approval).
     private func pointerClickedOutside() {
@@ -180,7 +204,7 @@ final class NotchScreenManager {
             let zone = panel.vm.visibleRect(open: true)
                 .union(panel.vm.trayRect(open: true))
                 .insetBy(dx: -8, dy: -8)
-            guard !zone.contains(pointer), canAutoClose(panel, allowPressedButton: true) else { continue }
+            guard !zone.contains(pointer), canAutoClose(panel, deliberate: true) else { continue }
             outsideSince[id] = nil
             panel.vm.close()
         }
@@ -190,6 +214,7 @@ final class NotchScreenManager {
         for monitor in mouseMonitors { NSEvent.removeMonitor(monitor) }
         mouseMonitors.removeAll()
         outsideRecheckTask?.cancel()
+        pressTask?.cancel()
         outsideSince.removeAll()
         lastPointer.removeAll()
     }
@@ -217,12 +242,40 @@ final class NotchScreenManager {
         preferredPanel?.vm.open(on: .settings)
     }
 
+    func openTimeTravel() {
+        preferredPanel?.vm.open(on: .timeTravel)
+    }
+
     var isNotchOpen: Bool { panels.values.contains { $0.vm.state == .open } }
+
+    /// A notch is open on Chat, which shows approvals, questions and the task strip, or on History, which lists every task.
+    var isShowingTasks: Bool { panels.values.contains { $0.vm.state == .open && ($0.vm.selectedTab == .home || $0.vm.selectedTab == .history) } }
+
+    /// No notch is open or floating a pill (none exists, or every one is a compact handle), so an offer needs a notification to be seen.
+    var needsBanner: Bool { !isNotchOpen && panels.values.allSatisfy { $0.vm.isCompactResting } }
 
     func openTask(_ id: String) {
         guard let vm = preferredPanel?.vm else { return }
         vm.open(on: .history)
         vm.taskFocus = id
+    }
+
+    func openReminders() {
+        guard let vm = preferredPanel?.vm else { return }
+        vm.open(on: .history)
+        vm.remindersRequested = true
+    }
+
+    func openFrame(_ id: Int64) {
+        guard let vm = preferredPanel?.vm else { return }
+        vm.open(on: .timeTravel)
+        vm.frameRequested = id
+    }
+
+    func openMemory() {
+        guard let vm = preferredPanel?.vm else { return }
+        vm.open(on: .history)
+        vm.memoryRequested = true
     }
 
     /// Opens the notch under the pointer for an answer, without activating Rick or taking the keyboard.
@@ -243,6 +296,7 @@ final class NotchScreenManager {
         visibilityTask = nil
         rebuildTask?.cancel()
         outsideRecheckTask?.cancel()
+        pressTask?.cancel()
         if let screenObserver {
             NotificationCenter.default.removeObserver(screenObserver)
         }
@@ -332,24 +386,26 @@ final class NotchScreenManager {
     }
 
     private func updateVisibilityMonitoring() {
-        guard panels.values.contains(where: { $0.vm.isExternalDisplay && !$0.vm.hasPhysicalNotch }) else {
+        guard fullscreenPresentation, panels.values.contains(where: { $0.vm.isExternalDisplay && !$0.vm.hasPhysicalNotch }) else {
             visibilityTask?.cancel()
             visibilityTask = nil
             return
         }
         guard visibilityTask == nil else { return }
-        // Space/app notifications handle common transitions immediately. This
-        // low-frequency check also catches same-app fullscreen and window moves.
+        // Entering or leaving fullscreen is announced by the presentation, space and activation observers, and a panel is compact only
+        // while fullscreen, so the poll runs only then, for a window that moves or resizes within it.
         visibilityTask = Task { [weak self] in
             while !Task.isCancelled {
-                self?.refreshNotchVisibility()
                 do { try await Task.sleep(for: .seconds(1)) } catch { return }
+                self?.refreshNotchVisibility()
             }
         }
     }
 
     private func refreshNotchVisibility() {
         let fullscreen = NSApp.currentSystemPresentationOptions.contains(.fullScreen)
+        fullscreenPresentation = fullscreen
+        updateVisibilityMonitoring()
         let needsSnapshot = fullscreen && panels.values.contains { $0.vm.isExternalDisplay && !$0.vm.hasPhysicalNotch }
         // Read geometry only. No window names, image capture, Accessibility
         // control, or Screen Recording permission is needed for these fields.
@@ -387,7 +443,7 @@ final class NotchScreenManager {
     /// generously inset), so moving onto the composer / Stop pill never reads as
     /// "left the panel".
     /// While the pointer is aiming toward that zone (intent), the grace dwell is
-    /// held; only a clear move away arms the ~0.45s close.
+    /// held; only a clear move away starts it.
     private func pointerMoved() {
         let pointer = NSEvent.mouseLocation
         let now = Date.now
@@ -423,7 +479,7 @@ final class NotchScreenManager {
                 panel.vm.close()
             } else {
                 // The reply, an approval or a draft still holds it, so the grace starts when they let go.
-                if panel.vm.isAutoOpened, !canAutoClose(panel) { outsideSince[id] = nil }
+                if !canAutoClose(panel) { outsideSince[id] = nil }
                 // Dwell not yet elapsed, or a guard is holding it open; the
                 // pointer may now be stationary, so re-check on a timer.
                 awaitingClose = true
@@ -464,7 +520,7 @@ final class NotchScreenManager {
     }
 
     /// The pointer can stop moving while outside a panel; without a timed
-    /// re-check the 0.75s dwell (or a lifted guard) would never be observed.
+    /// re-check the grace dwell (or a lifted guard) would never be observed.
     private func scheduleOutsideRecheck() {
         outsideRecheckTask?.cancel()
         outsideRecheckTask = Task { [weak self] in
@@ -476,19 +532,18 @@ final class NotchScreenManager {
 
     /// Pointer-tracking close is allowed only when the view-model's own grace
     /// (state / 0.6s-since-open) passes AND nothing here demands the
-    /// panel stay up: an in-flight response, a pending approval, or a held
-    /// mouse button (drag / text selection in progress).
-    private func canAutoClose(_ panel: Panel, allowPressedButton: Bool = false) -> Bool {
+    /// panel stay up: an in-flight response, a pending approval, a draft or an
+    /// open sheet, or a held mouse button (file drag / text selection in progress).
+    private func canAutoClose(_ panel: Panel, deliberate: Bool = false) -> Bool {
         guard panel.vm.canAutoClose else { return false }
         guard NotchAutoOpen.mayCollapse(isAutoOpened: panel.vm.isAutoOpened, isResponding: chat?.phase == .responding, isSpeaking: isSpeaking,
                                         approvalPending: core?.approvals.current != nil || core?.backgroundTasks.activeQuestion != nil,
                                         pointerInside: closeZone(panel.vm).contains(NSEvent.mouseLocation),
-                                        hasDraft: chat?.hasDraft == true) else { return false }
-        // The pressed-button guard protects the HOVER path from closing mid-drag
-        // or mid-text-selection. A deliberate click-away is itself a press, so
-        // that path opts out, else it could never close (the bug: only the
-        // grace timer fired, the click did nothing).
-        if !allowPressedButton, NSEvent.pressedMouseButtons != 0 { return false }
+                                        hasDraft: chat?.hasDraft == true, isEditing: panel.vm.attachCard.isOpen || panel.vm.mentionOpen,
+                                        deliberate: deliberate) else { return false }
+        // Protects the HOVER path from closing mid-drag or mid-text-selection. A click-away
+        // decides on release, so it skips this.
+        if !deliberate, NSEvent.pressedMouseButtons != 0 { return false }
         return true
     }
 }

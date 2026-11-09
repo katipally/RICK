@@ -120,6 +120,18 @@ final class ComposerSegmentTests: XCTestCase {
         XCTAssertFalse(chat.canSend)
     }
 
+    func testRemovingTheOnlyChipLeavesNoDraft() throws {
+        let (chat, root, _) = try makeChat()
+        defer { try? FileManager.default.removeItem(at: root) }
+        chat.addAttachment(picture)
+        XCTAssertTrue(chat.hasDraft)
+        chat.draft.removeAll(where: \.isChip)
+        XCTAssertEqual(chat.draft, [.text(" ")])
+        XCTAssertFalse(chat.hasDraft, "the space that followed the chip is not a draft")
+        chat.input = "hi"
+        XCTAssertTrue(chat.hasDraft)
+    }
+
     func testASkillChipAnywhereActivatesItAndTheTextFallbackStillWorks() {
         XCTAssertEqual(TurnRunner.skillName(in: [.text("please run it"), .mention(plan), .text("now")]), "plan")
         XCTAssertEqual(TurnRunner.skillName(in: [.text("$review this"), .mention(slack)]), "review")

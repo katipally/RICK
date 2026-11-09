@@ -73,12 +73,8 @@ struct HomeView: View {
             accessories
         }
         .dropDestination(for: URL.self) { urls, _ in
-            Task {
-                for url in urls {
-                    if let attachment = await AttachmentLoader.loadOffMain(url: url, characters: chat.attachCharacters) { chat.addAttachment(attachment) }
-                }
-            }
-            return true
+            chat.attach(dropped: urls)
+            return !urls.isEmpty
         } isTargeted: { isDropTargeted = $0 }
         .overlay {
             if isDropTargeted {
@@ -237,15 +233,16 @@ struct HomeView: View {
         // The trim notice is a detail; retry and deferred notices are live status and always show.
         let notice = chat.contextNotice.flatMap { showDetails || $0 != ChatEngine.contextTrimmedNotice ? $0 : nil }
         let background = chat.core.backgroundTasks
-        let hasContent = chat.errorText != nil || notice != nil || chat.phase == .responding || !BackgroundTasksStrip(tasks: background).shown.isEmpty
+        let hasContent = chat.errorText != nil || notice != nil || chat.phase == .responding || !chat.suggester.suggestions.isEmpty || !BackgroundTasksStrip(tasks: background).shown.isEmpty
         VStack(spacing: RickSpacing.sm) {
-            BackgroundTasksStrip(tasks: background, onOpen: { historyUI?.section = .tasks; vm.select(.history) })
+            BackgroundTasksStrip(tasks: background, onOpen: { historyUI?.section = .tasks; vm.select(.history) }, onStopAll: { Task { await chat.core.stopEverything?() } })
             if let notice {
                 Label(notice, systemImage: "info.circle")
                     .font(.rickFootnote).foregroundStyle(Color.rickTextSecondary)
                     .frame(maxWidth: .infinity, alignment: .leading)
             }
             if chat.phase == .responding { SteerRow(chat: chat, vm: vm) }
+            MemorySuggestionChips(suggester: chat.suggester)
             if let error = chat.errorText {
                 ErrorBanner(error: error, chat: chat)
                     .transition(.opacity.combined(with: .move(edge: .bottom)))
@@ -286,7 +283,7 @@ private struct ErrorBanner: View {
                 .foregroundStyle(Color.rickTextSecondary)
                 .lineLimit(1)
                 .accessibilityHint("Copies the error and its technical details to the clipboard")
-            if chat.canRetry && chat.newestReplyFailed {
+            if chat.canRetry && chat.showsFailure {
                 Button("Retry") { chat.retryLast() }
                     .buttonStyle(.rick(.ghost, size: .bare))
                     .font(.rickCaption.weight(.semibold))
@@ -322,8 +319,8 @@ private struct ErrorBanner: View {
 
 /// LocalNotch-style idle state: a personal greeting with the live date/time.
 private struct GreetingView: View {
-    private var greeting: String {
-        let hour = Calendar.current.component(.hour, from: .now)
+    private func greeting(at date: Date) -> String {
+        let hour = Calendar.current.component(.hour, from: date)
         let name = NSFullUserName().components(separatedBy: " ").first ?? ""
         return switch (hour, name.isEmpty) {
         case (0..<5, true): String(localized: "Good night.")
@@ -340,14 +337,16 @@ private struct GreetingView: View {
     var body: some View {
         VStack(spacing: RickSpacing.sm) {
             Spacer()
-            Text(greeting)
-                .font(.rickGreeting)
-                .foregroundStyle(Color.rickTextPrimary)
             TimelineView(.everyMinute) { context in
-                Text(context.date.formatted(.dateTime.weekday(.wide).month(.abbreviated).day().hour().minute()))
-                    .font(.rickRow)
-                    .monospacedDigit()
-                    .foregroundStyle(Color.rickTextSecondary)
+                VStack(spacing: RickSpacing.sm) {
+                    Text(greeting(at: context.date))
+                        .font(.rickGreeting)
+                        .foregroundStyle(Color.rickTextPrimary)
+                    Text(context.date.formatted(.dateTime.weekday(.wide).month(.abbreviated).day().hour().minute()))
+                        .font(.rickRow)
+                        .monospacedDigit()
+                        .foregroundStyle(Color.rickTextSecondary)
+                }
             }
             Text("Ask anything, or drop a file to attach")
                 .font(.rickCaption)
