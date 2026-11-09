@@ -8,9 +8,14 @@ final class RoutinesModel {
     private(set) var routines: [Routine] = []
     private(set) var loaded = false
     var error: String?
+    /// The routine just saved, until the person answers the offer to run it once with them.
+    var added: Routine?
+    /// The routine last started with the person here, for the pane to say so.
+    private(set) var started: String?
     let store: RoutineStore?
+    private let delegate: () -> (any TaskDelegating)?
 
-    init(store: RoutineStore?) { self.store = store }
+    init(store: RoutineStore?, delegate: @escaping () -> (any TaskDelegating)? = { nil }) { self.store = store; self.delegate = delegate }
 
     func load() async {
         do { routines = try await store?.list() ?? [] } catch { self.error = error.localizedDescription }
@@ -20,12 +25,18 @@ final class RoutinesModel {
     /// Whether the routine was saved. A refusal says why in `error`.
     func add(_ draft: RoutineDraft) async -> Bool {
         defer { Task { await load() } }
-        do { _ = try await store?.add(draft); error = nil; return true } catch { self.error = error.localizedDescription; return false }
+        do { added = try await store?.add(draft); started = nil; error = nil; return true } catch { self.error = error.localizedDescription; return false }
     }
 
     func setEnabled(_ routine: Routine, _ enabled: Bool) async { await change { try await $0.setEnabled(routine.id, enabled) } }
     func runNow(_ routine: Routine) async { await change { try await $0.runNow(routine.id) } }
     func remove(_ routine: Routine) async { await change { try await $0.remove(routine.id) } }
+
+    /// Runs the prompt as a task the person is here for, so what needs an approval asks them instead of being declined.
+    func runWithMe(_ routine: Routine) async {
+        guard let delegate = delegate() else { error = String(localized: "Rick cannot start a task right now."); return }
+        do { _ = try await delegate.start(brief: routine.prompt, userWords: "", history: [], from: nil); started = routine.name; error = nil } catch { self.error = error.localizedDescription }
+    }
 
     private func change(_ body: (RoutineStore) async throws -> Void) async {
         guard let store else { return }
@@ -47,6 +58,7 @@ final class RoutinesModel {
             return String(localized: "\(reason) · \(when)", comment: "A routine's last run: what happened, then when")
         case .ran:
             let how: String = switch run.taskStatus {
+            case _ where run.taskBlocked != nil: String(localized: "Blocked, needs approval")
             case .queued, .running: String(localized: "Running now")
             case .waiting: String(localized: "Waiting for something to happen")
             case .needsInput, .needsApproval, .paused: String(localized: "Needs a look")
@@ -149,7 +161,7 @@ struct RoutinesSettingsView: View {
 
     init(core: RickCore) {
         self.core = core
-        _model = State(initialValue: RoutinesModel(store: RoutineStore(database: core.database)))
+        _model = State(initialValue: RoutinesModel(store: RoutineStore(database: core.database), delegate: { [weak core] in core?.delegate }))
     }
 
     var body: some View {
@@ -158,6 +170,10 @@ struct RoutinesSettingsView: View {
             Text("Rick runs these on a schedule with nobody watching, so anything that needs your approval is denied. Text a routine reads is never treated as instructions. A quiet check looks in code first and only calls the model when something changed.")
                 .font(.rickFootnote).foregroundStyle(Color.rickTextSecondary).fixedSize(horizontal: false, vertical: true)
             if adding { addForm }
+            if let added = model.added { addedOffer(added) }
+            if let started = model.started {
+                Text("Started “\(started)” with you here. Anything it needs approval for asks you.").font(.rickFootnote).foregroundStyle(Color.rickTextSecondary).fixedSize(horizontal: false, vertical: true)
+            }
             if !model.loaded {
                 ProgressView().controlSize(.small)
             } else if model.routines.isEmpty && !adding {
@@ -186,6 +202,7 @@ struct RoutinesSettingsView: View {
                 Text(routine.schedule.summary(in: zone) + " · " + RoutinesModel.nextLine(routine)).font(.rickCaption).foregroundStyle(Color.rickTextSecondary).fixedSize(horizontal: false, vertical: true)
                 Text(RoutinesModel.modeLine(routine)).font(.rickFootnote).foregroundStyle(Color.rickTextSecondary).fixedSize(horizontal: false, vertical: true)
                 Text(RoutinesModel.lastLine(routine)).font(.rickFootnote).foregroundStyle(Color.rickTextTertiary).fixedSize(horizontal: false, vertical: true)
+                if let blocked = routine.lastRun?.taskBlocked { Text(blocked).font(.rickFootnote).foregroundStyle(Color.rickTextSecondary).fixedSize(horizontal: false, vertical: true).textSelection(.enabled) }
                 Text(routine.prompt).font(.rickFootnote).foregroundStyle(Color.rickTextTertiary).lineLimit(3).fixedSize(horizontal: false, vertical: true).textSelection(.enabled)
             }
             Spacer(minLength: 0)
@@ -193,7 +210,19 @@ struct RoutinesSettingsView: View {
                 Toggle("On", isOn: Binding(get: { routine.enabled }, set: { value in Task { await model.setEnabled(routine, value) } })).labelsHidden()
                     .accessibilityLabel("\(routine.name) on or off")
                 Button("Run now") { Task { await model.runNow(routine) } }.disabled(!routine.enabled)
+                Button("Run now with me") { Task { await model.runWithMe(routine) } }
                 Button("Remove", role: .destructive) { removing = routine }
+            }.controlSize(.small)
+        }.rickCard(padding: RickSpacing.sm, radius: RickRadius.inset)
+    }
+
+    private func addedOffer(_ routine: Routine) -> some View {
+        VStack(alignment: .leading, spacing: RickSpacing.sm) {
+            Text("“\(routine.name)” runs on its own with nobody watching, so anything that asks for your approval is blocked. Run it once now with you here to see what it needs.")
+                .font(.rickCaption).fixedSize(horizontal: false, vertical: true)
+            HStack {
+                Button("Run once now with me") { Task { await model.runWithMe(routine); model.added = nil } }
+                Button("Not now") { model.added = nil }
             }.controlSize(.small)
         }.rickCard(padding: RickSpacing.sm, radius: RickRadius.inset)
     }

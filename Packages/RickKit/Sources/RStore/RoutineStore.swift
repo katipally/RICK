@@ -60,6 +60,8 @@ public struct RoutineRun: Codable, Sendable, Equatable, Identifiable {
     public var taskID: TaskID?
     public var taskStatus: TaskStatus?
     public var taskOutcome: TaskOutcome?
+    /// What the run's task could not do because routines cannot approve on their own, in one line. Nil when nothing was declined.
+    public var taskBlocked: String?
 }
 
 public struct Routine: Codable, Sendable, Equatable, Identifiable {
@@ -293,9 +295,11 @@ public actor RoutineStore {
     private static let encoder: JSONEncoder = { let encoder = JSONEncoder(); encoder.dateEncodingStrategy = .iso8601; encoder.outputFormatting = .sortedKeys; return encoder }()
     private static let decoder: JSONDecoder = { let decoder = JSONDecoder(); decoder.dateDecodingStrategy = .iso8601; return decoder }()
 
-    private static let runSelect = "SELECT u.*, t.status AS task_status, t.outcome AS task_outcome FROM routine_runs u LEFT JOIN tasks t ON t.id = u.task_id"
+    /// The first line of a task report that starts with `BlockedRun.lead`, read from the task itself so a run that ended before it was attached to its task is still seen.
+    private static let blocked = "CASE WHEN t.report LIKE '\(BlockedRun.lead)%' THEN substr(t.report, 1, instr(t.report || char(10), char(10)) - 1) END AS task_blocked"
+    private static let runSelect = "SELECT u.*, t.status AS task_status, t.outcome AS task_outcome, \(blocked) FROM routine_runs u LEFT JOIN tasks t ON t.id = u.task_id"
     private static let select = """
-        SELECT r.*, u.id AS run_id, u.slot_at, u.started_at, u.kind, u.note, u.task_id, t.status AS task_status, t.outcome AS task_outcome
+        SELECT r.*, u.id AS run_id, u.slot_at, u.started_at, u.kind, u.note, u.task_id, t.status AS task_status, t.outcome AS task_outcome, \(blocked)
         FROM routines r
         LEFT JOIN routine_runs u ON u.id = (SELECT MAX(id) FROM routine_runs WHERE routine_id = r.id)
         LEFT JOIN tasks t ON t.id = u.task_id
@@ -307,7 +311,7 @@ public actor RoutineStore {
 
     private static func run(_ row: Row) throws -> RoutineRun {
         RoutineRun(id: row["id"], routineID: row["routine_id"], slotAt: row["slot_at"], startedAt: row["started_at"], kind: RoutineRun.Kind(rawValue: row["kind"]) ?? .skipped, note: row["note"],
-                   taskID: row["task_id"], taskStatus: (row["task_status"] as String?).flatMap(TaskStatus.init), taskOutcome: (row["task_outcome"] as String?).flatMap(TaskOutcome.init))
+                   taskID: row["task_id"], taskStatus: (row["task_status"] as String?).flatMap(TaskStatus.init), taskOutcome: (row["task_outcome"] as String?).flatMap(TaskOutcome.init), taskBlocked: row["task_blocked"])
     }
 
     /// A row that no longer decodes is skipped and logged, never fatal.
@@ -318,7 +322,7 @@ public actor RoutineStore {
     private static func routine(_ row: Row) throws -> Routine {
         let last = (row["run_id"] as Int64?).map { id in
             RoutineRun(id: id, routineID: row["id"], slotAt: row["slot_at"], startedAt: row["started_at"], kind: RoutineRun.Kind(rawValue: row["kind"]) ?? .skipped, note: row["note"],
-                       taskID: row["task_id"], taskStatus: (row["task_status"] as String?).flatMap(TaskStatus.init), taskOutcome: (row["task_outcome"] as String?).flatMap(TaskOutcome.init))
+                       taskID: row["task_id"], taskStatus: (row["task_status"] as String?).flatMap(TaskStatus.init), taskOutcome: (row["task_outcome"] as String?).flatMap(TaskOutcome.init), taskBlocked: row["task_blocked"])
         }
         return Routine(id: row["id"], name: row["name"], prompt: row["prompt"], schedule: try decoder.decode(RoutineSchedule.self, from: Data((row["schedule_json"] as String).utf8)),
                        zone: row["zone"], missed: MissedPolicy(rawValue: row["missed"]) ?? .run,

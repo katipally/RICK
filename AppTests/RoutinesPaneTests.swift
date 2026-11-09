@@ -1,6 +1,7 @@
 @testable import Rick
 import Foundation
 import RChat
+import RCore
 import RStore
 import XCTest
 
@@ -87,6 +88,52 @@ final class RoutinesPaneTests: XCTestCase {
         latest = try await store.routine(plain.id)!
         XCTAssertEqual(RoutinesModel.nextLine(latest), "Off")
         XCTAssertTrue(RoutinesModel.nextLine(watched).hasPrefix("Next run "))
+    }
+
+    private final class Delegate: TaskDelegating, @unchecked Sendable {
+        var briefs: [(brief: String, userWords: String)] = []
+        var running: Set<TaskID> { [] }
+        func start(brief: String, userWords: String, history: [NeutralMessage], from: TaskID?) async throws -> BackgroundSummary {
+            briefs.append((brief, userWords))
+            return BackgroundSummary(id: "t1", title: "t", status: .running, progress: "", updatedAt: .now)
+        }
+        func list() async -> [BackgroundSummary] { [] }
+        func summary(_ id: TaskID) async -> BackgroundSummary? { nil }
+        func steer(_ id: TaskID, _ text: String) async throws {}
+        func stop(_ id: TaskID) async throws {}
+    }
+
+    func testRunNowWithMeStartsTheRoutinePromptAsATaskThePersonIsHereForAndGrantsNoWords() async throws {
+        let delegate = Delegate()
+        let model = RoutinesModel(store: RoutineStore(database: try .inMemory()), delegate: { delegate })
+        _ = await model.add(draft("Mail", prompt: "Send the weekly report to Bob"))
+        let routine = try XCTUnwrap(model.added, "a saved routine is offered a run with the person")
+        await model.runWithMe(routine)
+        XCTAssertEqual(delegate.briefs.map(\.brief), ["Send the weekly report to Bob"])
+        XCTAssertEqual(delegate.briefs.map(\.userWords), [""], "a routine's prompt never counts as the person's words")
+        XCTAssertEqual(model.started, "Mail")
+        XCTAssertNil(model.error)
+    }
+
+    func testRunNowWithMeSaysSoWhenNoTaskCanStart() async throws {
+        let model = RoutinesModel(store: RoutineStore(database: try .inMemory()))
+        _ = await model.add(draft())
+        await model.runWithMe(try XCTUnwrap(model.added))
+        XCTAssertEqual(model.error, "Rick cannot start a task right now.")
+        XCTAssertNil(model.started)
+    }
+
+    func testABlockedRunSaysSoOnTheRoutineRow() async throws {
+        let database = try RickDatabase.inMemory()
+        let store = RoutineStore(database: database), tasks = TaskStore(database: database)
+        let routine = try await store.add(draft(), now: .now, system: utc)
+        let line = try XCTUnwrap(BlockedRun.note(["Send mail to Bob"]))
+        let task = try await tasks.create(TaskRecord(origin: Routine.origin, goal: "g", status: .completed, outcome: .completed, report: line + "\n\nNot sent."), events: [.taskCreated(goal: "g", origin: Routine.origin)])
+        let run = try await store.settle(routine.id, slot: .now, next: .now.addingTimeInterval(3600), kind: .ran, note: "", now: .now)!
+        try await store.attach(run, task: task.id)
+        let latest = try await store.routine(routine.id)!
+        XCTAssertTrue(RoutinesModel.lastLine(latest).hasPrefix("Blocked, needs approval"))
+        XCTAssertEqual(latest.lastRun?.taskBlocked, line)
     }
 
     func testVeryLongTextStaysWithinTheStoreLimitsAndIsKeptWhole() async throws {

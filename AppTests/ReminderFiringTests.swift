@@ -1,0 +1,193 @@
+@testable import Rick
+import Foundation
+import RHome
+import RStore
+import XCTest
+
+@MainActor
+final class ReminderFiringTests: XCTestCase {
+    private static let now = Date(timeIntervalSince1970: 1_800_000_000)
+
+    private func center(_ settings: ProactiveSettings = ProactiveSettings()) -> ProactiveCenter {
+        var environment = ProactiveEnvironment()
+        environment.now = { Self.now }
+        return ProactiveCenter(home: nil, settings: { settings }, environment: environment)
+    }
+
+    private func store(_ titles: [String] = ["Call the vet"], dueAfter: TimeInterval = -30) async throws -> (ReminderStore, [Reminder]) {
+        let store = ReminderStore(database: try .inMemory())
+        var added: [Reminder] = []
+        for (offset, title) in titles.enumerated() {
+            added.append(try await store.add(ReminderDraft(title: title, dueAt: Self.now.addingTimeInterval(dueAfter + Double(offset)), why: "You asked", frameID: 9, chatID: "chat1", taskID: "t1"), now: Self.now.addingTimeInterval(-3_600)))
+        }
+        return (store, added)
+    }
+
+    private func fire(_ due: [Reminder], _ center: ProactiveCenter, _ store: ReminderStore, opened: @escaping @MainActor () -> Void = {}) {
+        ReminderFiring.fire(due, at: Self.now, center: center, store: store, openList: opened)
+    }
+
+    func testADueReminderBecomesAnUrgentReminderSuggestionWithItsLinksAndAnExpiry() async throws {
+        let (store, due) = try await store()
+        let s = ReminderFiring.suggestion(for: due[0], notice: try XCTUnwrap(ReminderNotices.make(due, at: Self.now).first), expires: Self.now.addingTimeInterval(ReminderFiring.lifetime))
+        XCTAssertEqual(s.kind, .reminder)
+        XCTAssertEqual(s.urgency, .urgent)
+        XCTAssertEqual(s.title, "Call the vet")
+        XCTAssertEqual(s.expires, Self.now.addingTimeInterval(6 * 3_600))
+        XCTAssertEqual(s.actions.map(\.id), ["done", "snooze"])
+        XCTAssertEqual(s.primary?.id, "done")
+        XCTAssertEqual(s.links, Suggestion.Links(frameId: "9", chatId: "chat1", taskId: "t1", reminderId: due[0].id))
+        _ = store
+    }
+
+    func testItBreaksThroughTheDailyBudgetAndTheBootHold() async throws {
+        let (store, due) = try await store()
+        var quiet = ProactiveSettings()
+        quiet.volume = .off
+        let c = center(quiet)
+        fire(due, c, store)
+        XCTAssertEqual(c.current?.kind, .reminder, "an urgent reminder is not counted against, or held by, the limits")
+    }
+
+    func testTheRemindersSwitchAndTheMasterSwitchSilenceIt() async throws {
+        let (store, due) = try await store()
+        var settings = ProactiveSettings()
+        settings.reminders = false
+        let off = center(settings)
+        fire(due, off, store)
+        XCTAssertNil(off.current)
+        settings = ProactiveSettings()
+        settings.enabled = false
+        let master = center(settings)
+        fire(due, master, store)
+        XCTAssertNil(master.current)
+        let stillDue = try await store.page(.due, now: Self.now)
+        XCTAssertEqual(stillDue.map(\.id), due.map(\.id), "a silenced reminder stays listed as due in History")
+    }
+
+    func testDoneAndSnoozeFromTheCardChangeTheStore() async throws {
+        let (store, due) = try await store(["One", "Two"])
+        let c = center()
+        fire(due, c, store)
+        let ids = [c.current?.id] + c.queue.map(\.id)
+        XCTAssertEqual(ids.count, 2)
+        let one = try XCTUnwrap(ids.compactMap { $0 }.first { $0.contains(due[0].id) })
+        let two = try XCTUnwrap(ids.compactMap { $0 }.first { $0.contains(due[1].id) })
+        await c.perform("done", on: one)
+        await c.perform("snooze", on: two)
+        let first = try await store.reminder(due[0].id), second = try await store.reminder(due[1].id)
+        XCTAssertEqual(first?.status, .done)
+        XCTAssertEqual(second?.status, .snoozed)
+        XCTAssertEqual(second?.dueAt.timeIntervalSince(Date()).rounded(.up) ?? 0, 3_600, accuracy: 5)
+    }
+
+    func testARepeatingOrSnoozedReminderIsANewSuggestionEachTimeSoTheEngineDoesNotCallItADuplicate() async throws {
+        let (store, due) = try await store()
+        var later = due[0]
+        later.dueAt = due[0].dueAt.addingTimeInterval(7_200)
+        let notice = try XCTUnwrap(ReminderNotices.make(due, at: Self.now).first)
+        let expires = Self.now.addingTimeInterval(60)
+        XCTAssertNotEqual(ReminderFiring.suggestion(for: due[0], notice: notice, expires: expires).id, ReminderFiring.suggestion(for: later, notice: notice, expires: expires).id)
+        _ = store
+    }
+
+    func testManyDueAtOnceAfterASleepBecomeOneRollUpThatOpensTheList() async throws {
+        let (store, due) = try await store(["a", "b", "c", "d", "e"], dueAfter: -7_200)
+        let c = center()
+        var opened = 0
+        fire(due, c, store) { opened += 1 }
+        XCTAssertEqual(c.current?.title, "5 reminders came due")
+        XCTAssertTrue(c.queue.isEmpty)
+        XCTAssertEqual(c.current?.primary?.id, "open")
+        await c.performPrimary(on: try XCTUnwrap(c.current?.id))
+        XCTAssertEqual(opened, 1)
+    }
+
+    func testALongTitleAndNothingDueStayBounded() async throws {
+        let (store, due) = try await store([String(repeating: "x", count: ReminderStore.maxTitle)])
+        let c = center()
+        fire([], c, store)
+        XCTAssertNil(c.current)
+        fire(due, c, store)
+        XCTAssertLessThanOrEqual(c.current?.title.count ?? 0, 101)
+    }
+}
+
+@MainActor
+final class ReminderPillsTests: XCTestCase {
+    private static let now = Date(timeIntervalSince1970: 1_800_000_000)
+
+    private func setup(_ titles: [String] = ["Call the vet"]) async throws -> (ProactiveCenter, ReminderStore, ReminderPills, [Reminder]) {
+        var environment = ProactiveEnvironment()
+        environment.now = { Self.now }
+        let center = ProactiveCenter(home: nil, settings: { ProactiveSettings() }, environment: environment)
+        let store = ReminderStore(database: try .inMemory())
+        var due: [Reminder] = []
+        for (offset, title) in titles.enumerated() {
+            due.append(try await store.add(ReminderDraft(title: title, dueAt: Self.now.addingTimeInterval(-30 + Double(offset)), why: "You asked"), now: Self.now.addingTimeInterval(-3_600)))
+        }
+        let pills = ReminderPills(center: center, store: store)
+        ReminderFiring.fire(due, at: Self.now, center: center, store: store, pills: pills, openList: {})
+        return (center, store, pills, due)
+    }
+
+    private func eventually(_ condition: @MainActor () -> Bool) async -> Bool {
+        for _ in 0..<300 where !condition() { try? await Task.sleep(for: .milliseconds(10)) }
+        return condition()
+    }
+
+    func testCompletingAReminderInHistoryTakesItsPillBack() async throws {
+        let (center, store, pills, due) = try await setup()
+        XCTAssertNotNil(center.current)
+        try await store.complete(due[0].id, now: Self.now)
+        await pills.sweep()
+        XCTAssertNil(center.current)
+    }
+
+    func testDismissingDeletingAndSnoozingAlsoTakeItBack() async throws {
+        for change in 0..<3 {
+            let (center, store, pills, due) = try await setup()
+            XCTAssertNotNil(center.current)
+            switch change {
+            case 0: _ = try await store.dismiss(due[0].id, now: Self.now)
+            case 1: _ = try await store.remove(due[0].id)
+            default: try await store.snooze(due[0].id, until: Self.now.addingTimeInterval(900))
+            }
+            await pills.sweep()
+            XCTAssertNil(center.current, "change \(change)")
+        }
+    }
+
+    func testAReminderThatHasNotChangedKeepsItsPillAndOnlyTheChangedOneGoes() async throws {
+        let (center, store, pills, due) = try await setup(["First", "Second"])
+        try await store.complete(due[0].id, now: Self.now)
+        await pills.sweep()
+        XCTAssertEqual(center.current?.links.reminderId, due[1].id, "the other reminder's pill is still up")
+        XCTAssertEqual(center.more, 0)
+    }
+
+    func testTheChangeNotificationDrivesTheSweepWithoutACall() async throws {
+        let (center, store, pills, due) = try await setup()
+        pills.start()
+        try await store.complete(due[0].id, now: Self.now)
+        let gone = await eventually { center.current == nil }
+        XCTAssertTrue(gone)
+        pills.stop()
+    }
+
+    func testAPillWaitingForACalmMomentIsTakenBackToo() async throws {
+        var environment = ProactiveEnvironment()
+        environment.now = { Self.now }
+        environment.inMeeting = { true }
+        let center = ProactiveCenter(home: nil, settings: { ProactiveSettings() }, environment: environment)
+        let store = ReminderStore(database: try .inMemory())
+        let reminder = try await store.add(ReminderDraft(title: "Call the vet", dueAt: Self.now.addingTimeInterval(-30)), now: Self.now.addingTimeInterval(-3_600))
+        let pills = ReminderPills(center: center, store: store)
+        ReminderFiring.fire([reminder], at: Self.now, center: center, store: store, pills: pills, openList: {})
+        XCTAssertNil(center.current, "held until the meeting ends")
+        try await store.complete(reminder.id, now: Self.now)
+        await pills.sweep()
+        center.tick()
+        XCTAssertEqual(center.history.last?.response, "withdrawn")
+    }
+}

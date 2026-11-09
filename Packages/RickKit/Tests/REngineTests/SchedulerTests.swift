@@ -137,7 +137,7 @@ final class JobNotes: Sendable {
     await rig.engine.tick()
     #expect(await waitUntil { (try? await routineTasks(rig).first?.status) == .completed })
     let task = try #require(try await routineTasks(rig).first)
-    #expect(task.report == "Not moved.")
+    #expect(task.report.hasSuffix("Not moved.") && task.report.hasPrefix(BlockedRun.lead))
     let events = try await rig.store.events(of: task.id).events.map(\.event)
     #expect(events.contains { if case .approvalResolved(_, .deny, let by) = $0 { by == .policy } else { false } })
     #expect(!events.contains { if case .approvalResolved(_, .allowOnce, _) = $0 { true } else { false } })
@@ -317,6 +317,70 @@ private func meeting(_ id: String, _ title: String, in hours: Double) -> EventIt
     await rig.stop()
 }
 
+private final class SkillNotes: Sendable {
+    private let state = OSAllocatedUnfairLock(initialState: [String?]())
+    var all: [String?] { state.withLock { $0 } }
+    func add(_ job: TurnJob) { state.withLock { $0.append(job.skill) } }
+}
+
+@MainActor private func installDemoSkill(_ rig: Rig) throws {
+    let folder = rig.host.skills.directory.appendingPathComponent("demo-x", isDirectory: true)
+    try FileManager.default.createDirectory(at: folder, withIntermediateDirectories: true)
+    try "---\nname: demo-x\ndescription: A recorded demo\n---\nDo the steps.".write(to: folder.appendingPathComponent("SKILL.md"), atomically: true, encoding: .utf8)
+}
+
+/// Runs a routine with `prompt` once, with `demo-x` installed, and returns the skill its job picked and the notices its task kept.
+@MainActor private func skillOfRoutine(_ prompt: String, skillIsOn: Bool = true) async throws -> (skill: String??, notices: [String]) {
+    let rig = try await scheduled(TestTime(start)), notes = SkillNotes()
+    defer { Task { await rig.stop() } }
+    try installDemoSkill(rig)
+    rig.script(routinePrefix) { job, _, c in notes.add(job); c.yield(.textSnapshot("Done.")); c.yield(.stop(.endTurn)) }
+    let routine = try await add(rig, RoutineDraft(name: "Demo", prompt: prompt, schedule: .daily(hour: 8, minute: 0, weekdays: []), zone: utc))
+    var host = rig.host
+    host.skillEnabled = { _ in skillIsOn }
+    let engine = Engine(host: host)
+    _ = await engine.makeScheduler()
+    _ = try await engine.perform(.routineRun(id: routine.id))
+    #expect(await waitUntil { (try? await routineTasks(rig).first?.status) == .completed })
+    let task = try #require(try await routineTasks(rig).first)
+    let notices = try await rig.store.events(of: task.id).events.compactMap { if case .notice(let text) = $0.event { text } else { nil } }
+    return (notes.all.first, notices)
+}
+
+@Test @MainActor func aRoutineThatOpensWithADollarSkillNameLoadsThatSkill() async throws {
+    let run = try await skillOfRoutine("$demo-x Do this task now.")
+    #expect(run.skill == .some("demo-x") && !run.notices.contains { $0.hasPrefix("Skill ") })
+}
+
+@Test @MainActor func aRoutineNamingAnUnknownSkillRunsWithoutItAndSaysSo() async throws {
+    let run = try await skillOfRoutine("$nope Do this task now.")
+    #expect(run.skill == .some(nil) && run.notices.contains("Skill nope was not found, so this task ran without it."))
+}
+
+@Test @MainActor func aRoutineNamingASkillThatIsTurnedOffRunsWithoutItAndSaysSo() async throws {
+    let run = try await skillOfRoutine("$demo-x Do this task now.", skillIsOn: false)
+    #expect(run.skill == .some(nil) && run.notices.contains("Skill demo-x is turned off, so this task ran without it."))
+}
+
+@Test @MainActor func aBriefTheModelWroteForATaskStartNeverPicksASkill() async throws {
+    let rig = try Rig(), notes = SkillNotes()
+    defer { Task { await rig.stop() } }
+    try installDemoSkill(rig)
+    rig.script("$demo-x") { job, _, c in notes.add(job); c.yield(.textSnapshot("Done.")); c.yield(.stop(.endTurn)) }
+    let record = try await rig.engine.startBackground(BackgroundJob(brief: "$demo-x Sort my downloads.", userWords: "sort my downloads"))
+    #expect(await waitUntil { (try? await rig.store.task(record.id))?.status == .completed })
+    #expect(notes.all == [nil])
+    let notices = try await rig.store.events(of: record.id).events.compactMap { if case .notice(let text) = $0.event { text } else { nil } }
+    #expect(notices.allSatisfy { !$0.hasPrefix("Skill ") })
+}
+
+@Test @MainActor func aRoutineThatMerelyContainsADollarSignPicksNoSkill() async throws {
+    for prompt in ["Pay $demo-x today", "$5 for lunch", "Read my calendar"] {
+        let run = try await skillOfRoutine(prompt)
+        #expect(run.skill == .some(nil) && run.notices.allSatisfy { !$0.hasPrefix("Skill ") }, "\(prompt)")
+    }
+}
+
 // MARK: waits
 
 private struct Page: Fetching {
@@ -465,6 +529,50 @@ private func waitFor(_ json: String, _ store: WaitStore?, now: @escaping @Sendab
     #expect(outcome.withLock { $0 }.contains("Blocked"))
     let events = try await rig.store.events(of: try #require(try await routineTasks(rig).first?.id)).events.map(\.event)
     #expect(!events.contains { if case .approvalRequested = $0 { true } else { false } })
+    await rig.stop()
+}
+
+@Test @MainActor func aRoutineRefusedAnApprovalSaysWhichActionInItsResultAndOnItsRunWhileThePersonStillDeclinesNothingElse() async throws {
+    let time = TestTime(start), rig = try await scheduled(time)
+    rig.script(routinePrefix, moveFile)
+    let routine = try await add(rig, daily())
+    time.advance(61)
+    await rig.engine.tick()
+    #expect(await waitUntil { (try? await routineTasks(rig).first?.status) == .completed })
+    let task = try #require(try await routineTasks(rig).first)
+    let line = "Blocked, needs approval: Move report.pdf to Archive/. Routines cannot approve on their own. Try Run now with me."
+    #expect(task.report == line + "\n\nNot moved.")
+    let run = try #require(try await runs(rig, routine).first)
+    #expect(run.taskBlocked == line)
+    let events = try await rig.store.events(of: task.id).events.map(\.event)
+    #expect(events.contains { if case .approvalResolved(_, .deny, .policy) = $0 { true } else { false } })
+    await rig.stop()
+}
+
+@Test @MainActor func aRoutineThatAskedForNothingHasNoBlockedLine() async throws {
+    let time = TestTime(start), rig = try await scheduled(time)
+    rig.script(routinePrefix, say("Nothing on today."))
+    let routine = try await add(rig, daily())
+    time.advance(61)
+    await rig.engine.tick()
+    #expect(await waitUntil { (try? await routineTasks(rig).first?.status) == .completed })
+    #expect(try await routineTasks(rig).first?.report == "Nothing on today.")
+    #expect(try await runs(rig, routine).first?.taskBlocked == nil)
+    await rig.stop()
+}
+
+@Test @MainActor func theRoutinePromptStartedWithThePersonHereAsksThemAndRunsWhatTheyAllow() async throws {
+    let time = TestTime(start), rig = try await scheduled(time)
+    rig.script("Read my calendar", moveFile)
+    let answering = rig.answering(.allowOnce)
+    defer { answering.cancel() }
+    let record = try await rig.engine.startBackground(BackgroundJob(brief: "Read my calendar", userWords: ""))
+    #expect(await waitUntil { (try? await rig.store.task(record.id)?.status) == .completed })
+    let task = try #require(try await rig.store.task(record.id))
+    #expect(task.report == "Moved report.pdf to Archive.", "approved by the person, so nothing is blocked")
+    let events = try await rig.store.events(of: record.id).events.map(\.event)
+    #expect(events.contains { if case .approvalResolved(_, .allowOnce, .notch) = $0 { true } else { false } })
+    #expect(rig.book.userWords == [""], "the routine's words grant nothing")
     await rig.stop()
 }
 

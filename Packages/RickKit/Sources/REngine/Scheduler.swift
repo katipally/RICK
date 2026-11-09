@@ -60,10 +60,10 @@ actor Scheduler {
         napping = nil
     }
 
-    /// O(log n) on the routine index plus O(pending waits), at most `WaitStore.total`.
+    /// O(log n) on the routine and reminder indexes plus O(pending waits), at most `WaitStore.total`.
     private func delayUntilNextDue() async -> Duration {
-        let routine = try? await host.routines?.nextDue(), wait = try? await host.waits?.nextDue()
-        guard let next = [routine, wait].compactMap({ $0 }).min() else { return .seconds(Self.longestNap) }
+        let routine = try? await host.routines?.nextDue(), wait = try? await host.waits?.nextDue(), reminder = try? await host.reminders?.nextDue()
+        guard let next = [routine, wait, reminder].compactMap({ $0 }).min() else { return .seconds(Self.longestNap) }
         let until = next.timeIntervalSince(host.now())
         return .seconds(min(until > 0 ? until : Self.retryNap, Self.longestNap))
     }
@@ -84,6 +84,12 @@ actor Scheduler {
         }
         if let waits = host.waits {
             do { for wait in try await waits.due(now: now) { try await settle(wait, waits, now: now) } } catch { RickLog.error("Wait tick failed: \(error.localizedDescription)") }
+        }
+        if let reminders = host.reminders {
+            do {
+                let due = try await reminders.claimDue(now: now)
+                if !due.isEmpty { await host.fireReminders(due, now) }
+            } catch { RickLog.error("Reminder tick failed: \(error.localizedDescription)") }
         }
     }
 
@@ -127,9 +133,13 @@ actor Scheduler {
 
     private func settle(_ wait: WaitRecord, _ store: WaitStore, now: Date) async throws {
         let outcome: (WaitState, String)?
-        if now >= wait.deadlineAt {
+        let spec = try? JSONDecoder().decode(WaitSpec.self, from: Data(wait.spec.utf8))
+        let isFollowUp = wait.summary.hasPrefix(ScheduleService.followUpSummary)
+        if let spec, spec.kind == .time, let until = spec.until, now >= until {
+            outcome = (.met, "The time has come." + (spec.text.map { " Your note to yourself: \($0)" } ?? "") + (isFollowUp ? " " + FollowUpReply.instruction : ""))
+        } else if now >= wait.deadlineAt {
             outcome = (.timedOut, "It did not happen within \(max(Int(wait.deadlineAt.timeIntervalSince(wait.createdAt) / 3600), 1)) hours.")
-        } else if let spec = try? JSONDecoder().decode(WaitSpec.self, from: Data(wait.spec.utf8)) {
+        } else if let spec {
             let base = WaitProbe.interval(spec.kind)
             switch await host.waitProbe.check(spec) {
             case .met(let text): outcome = (.met, text)
@@ -141,6 +151,7 @@ actor Scheduler {
             }
         } else { outcome = (.cancelled, "The wait could not be read.") }
         guard let (state, text) = outcome, try await store.end(wait.id, state, result: text, now: now) else { return }
+        if isFollowUp, state == .met { await host.followUpResumed(wait.taskID, spec?.text ?? "") }
         await resume(wait.taskID, "[The wait you set for \(wait.summary) ended. \(text)]")
     }
 }

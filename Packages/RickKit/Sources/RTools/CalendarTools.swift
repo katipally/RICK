@@ -18,7 +18,7 @@ import RChat
     public var offset: Int?
 }
 
-public struct CalendarTool: Tool {
+public struct CalendarTool: Tool, ConcurrentRead {
     public let name = "calendar"
     public let description = "Read and edit Calendar events. Create, update and delete ask the user."
     let gate: ToolGate
@@ -56,6 +56,11 @@ public struct CalendarTool: Tool {
                 return "Deleted: " + line(current)
             }
         }
+    }
+
+    public func runsUnasked(_ a: CalendarArguments) async -> Bool {
+        guard [.list, .search].contains(a.action) else { return false }
+        return await gate.runsUnasked(name, a.action.rawValue, ask: { try await approval(a) })
     }
 
     /// Validates first, so a bad call fails before the user is asked.
@@ -131,9 +136,9 @@ public struct CalendarTool: Tool {
     public var offset: Int?
 }
 
-public struct RemindersTool: Tool {
+public struct RemindersTool: Tool, ConcurrentRead {
     public let name = "reminders"
-    public let description = "Read and edit Reminders. Create, update and delete ask the user."
+    public let description = "Apple Reminders lists, not 'remind me'. Create, update and delete ask the user."
     let gate: ToolGate
     let store: any EventStoring
     let calendar: Calendar
@@ -170,6 +175,11 @@ public struct RemindersTool: Tool {
                 return "Deleted: " + line(current)
             }
         }
+    }
+
+    public func runsUnasked(_ a: RemindersArguments) async -> Bool {
+        guard [.list, .search].contains(a.action) else { return false }
+        return await gate.runsUnasked(name, a.action.rawValue, ask: { try await approval(a) })
     }
 
     private func approval(_ a: RemindersArguments) async throws -> ToolGate.Ask? {
