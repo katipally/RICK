@@ -133,3 +133,12 @@ private func mainFileMessageCount(of url: URL) throws -> Int {
     #expect(try await database.reader.read { try MessageRecord.fetchCount($0) } == 0)
     #expect(!FileManager.default.fileExists(atPath: home.settings.path))
 }
+
+@Test func theTasksTableHasNoTargetColumnAndKeepsItsRows() throws {
+    let queue = try DatabaseQueue()
+    try RickDatabase.migrator(keepsSettingTable: false).migrate(queue, upTo: "v21_reminders")
+    try queue.write { try $0.execute(sql: "INSERT INTO tasks (id, origin, goal, status, progress, report, attempts, restarts, last_seq, created_at, updated_at, target) VALUES ('t1', 'chat', 'x', 'running', '', '', 0, 0, 0, 1, 1, 'old')") }
+    try RickDatabase.migrator(keepsSettingTable: false).migrate(queue)
+    #expect(try queue.read { try $0.columns(in: "tasks").map(\.name) }.contains("target") == false)
+    #expect(try queue.read { try Int.fetchOne($0, sql: "SELECT COUNT(*) FROM tasks") } == 1)
+}

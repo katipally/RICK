@@ -6,7 +6,7 @@ Rick is a general assistant with normal chat as its default. Computer use is bui
 
 Rick ships with enter-text, rewrite-on-screen and move-items workflows. Both chat and delegated desktop workers can read enabled workflows when relevant; a $ invocation is optional. These built-ins are versioned with the app, can be disabled and cannot be overwritten by an import.
 
-Open Settings → Extensions → Skills → Import and choose a folder containing SKILL.md, or select that file. Enable the skill, then begin a message with $skill-name. Retry retains that turn's skill. The model can also read relevant enabled skill instructions using read_skill.
+Open Settings → Skills → Import and choose a folder containing SKILL.md, or select that file. Enable the skill, then begin a message with $skill-name. Retry retains that turn's skill. The model can also read relevant enabled skill instructions using read_skill.
 
 Example SKILL.md:
 
@@ -41,7 +41,7 @@ Direct tools use the same safeguards as `call_mcp_tool`: arguments are checked a
 
 "Active" means you started the message with `$skill-name`. If the model instead loads a skill with `read_skill`, its servers connect and the model is pointed to `find_mcp_tools`; direct tools cannot be added once a reply has started.
 
-If a declared server is not in mcp.json, is disabled, or does not connect within 15 seconds, the turn continues and the model is told in one line which servers are unavailable, so it does not invent their tools. Settings → Extensions → Skills lists each dependency with its state: configured (in mcp.json, not connected yet), connected, missing, disabled, or error with the reason.
+If a declared server is not in mcp.json, is disabled, or does not connect within 15 seconds, the turn continues and the model is told in one line which servers are unavailable, so it does not invent their tools. Settings → Skills lists each dependency with its state: configured (in mcp.json, not connected yet), connected, missing, disabled, or error with the reason.
 
 `call_mcp_tool` keeps `argumentsJSON` as a string. A free-form `arguments` object is not possible there: a runtime schema can only describe known fields, and the tool is the same for every server.
 
@@ -59,7 +59,7 @@ Worker skill reads share the tool ceiling and serial ownership. They cannot unlo
 
 ## Add an MCP server
 
-Open Settings → Extensions → MCP connections → Add. Paste a common mcpServers JSON configuration; Rick saves it to ~/.rick/mcp.json. You can also edit that file directly: changes apply while Rick runs, and an invalid edit is reported in Settings while the last good configuration stays in use. Each entry needs exactly one command or URL. Importing saves an enabled connection; it starts only when tested or used. Test lists its tools and displays the result. Disable/remove closes the connection and stops its child process if applicable.
+Open Settings → Skills → MCP connections → Add. Paste a common mcpServers JSON configuration; Rick saves it to ~/.rick/mcp.json. You can also edit that file directly: changes apply while Rick runs, and an invalid edit is reported in Settings while the last good configuration stays in use. Each entry needs exactly one command or URL. Importing saves an enabled connection; it starts only when tested or used. Test lists its tools and displays the result. Disable/remove closes the connection and stops its child process if applicable.
 
 Local stdio:
 

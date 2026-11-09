@@ -145,10 +145,10 @@
     "Turn on Apple Intelligence" : {
       "comment" : "Apple Intelligence status title in Settings"
     },
-    "Your %@ key was rejected. Check it in Settings > Models." : {
+    "Your %@ key was rejected. Check it in Settings > Brain." : {
       "comment" : "Chat error banner; the argument is a provider name"
     },
-    "Your model key was rejected. Check it in Settings > Models." : {
+    "Your model key was rejected. Check it in Settings > Brain." : {
       "comment" : "Chat error banner"
     },
     "for this request" : {
@@ -170,9 +170,6 @@
       "comment" : "Spoken aloud while a long task is still running"
     },
     "Still gathering your day." : {
-      "comment" : "Spoken aloud while a long task is still running"
-    },
-    "Still working in the sandbox." : {
       "comment" : "Spoken aloud while a long task is still running"
     },
     "Still using Chrome." : {

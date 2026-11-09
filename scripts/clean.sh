@@ -2,7 +2,7 @@
 # Removes Rick and everything it created on this Mac, in four tiers: app, build output, caches, data.
 # Usage: clean.sh [--dry-run] [--keep-data] [--reset-permissions] [-y]
 #   --dry-run            list what would go, with sizes, and remove nothing
-#   --keep-data          keep ~/.rick, preferences, keychain items, VMs, crash reports and the start-at-login registration
+#   --keep-data          keep ~/.rick, preferences, keychain items, crash reports and the start-at-login registration
 #   --reset-permissions  also reset Screen Recording, Accessibility, Microphone and every other grant for com.rick.app and com.rick.cli
 #   -y                   skip the confirmation
 # Never touched: Rick.xcodeproj (tracked in git, scripts regenerate it), Config/Signing.local.xcconfig, and Sparkle's release key in the keychain.
@@ -96,14 +96,6 @@ own_services=(${services:#com.rick.tests.*})
 plan_keychain cache "${#test_services} test items" $test_services
 plan_keychain data "${(j:, :)own_services}" $own_services
 
-# Only VMs Rick made, by its own name prefixes. Other lume VMs and images are never touched.
-if (( $+commands[lume] )); then
-  for vm in ${(f)"$(lume ls 2>/dev/null | awk 'NR > 1 && $1 ~ /^rick-(vm|kept|golden)-/ { print $1 }')"}; do
-    [[ -d ~/.lume/$vm ]] && size=$(kb_of ~/.lume/$vm) || size=0
-    add data vm $vm $size "lume VM: $vm"
-  done
-fi
-
 typeset -A tier_kb tier_count
 total_kb=0
 for entry in $items; do
@@ -174,10 +166,6 @@ for entry in $items; do
         for (( i = 0; i < 50; i++ )); do security delete-generic-password -s $service >/dev/null 2>&1 || break; done
         security find-generic-password -s $service >/dev/null 2>&1 && ok=0
       done ;;
-    vm)
-      lume stop $arg >/dev/null 2>&1
-      lume delete $arg --force >/dev/null 2>&1
-      lume ls 2>/dev/null | awk -v vm=$arg '$1 == vm { found = 1 } END { exit found }' && ok=1 ;;
   esac
   if (( ok )); then (( removed++, freed_kb += field[4] )); else failed+=($field[5]); fi
 done

@@ -290,9 +290,9 @@ final class ChatStore {
         }
     }
 
-    /// A fresh conversation with `question` in the composer, after the frame's picture when there is one. It goes out at once only when `sendNow` is true; the turn's own cloud gate still decides what leaves this Mac.
+    /// A fresh conversation with `question` in the composer, after the frame's picture when there is one. It is never sent for the person.
     /// While a reply runs nothing is replaced: the question joins the draft and waits.
-    func startConversation(asking question: String, about frame: FrameAttachment.Source?, sendNow: Bool) {
+    func startConversation(asking question: String, about frame: FrameAttachment.Source?) {
         let fill = { [self] in
             if let frame { ask(about: frame) }
             if draft.text.last?.isWhitespace == false { appendText(" ") }
@@ -304,7 +304,6 @@ final class ChatStore {
         Task {
             await switching?.value
             fill()
-            if sendNow { send() }
         }
     }
     /// `offset` counts characters of the draft's text; chips already at that spot stay before the new ones.

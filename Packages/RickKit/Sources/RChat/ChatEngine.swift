@@ -12,7 +12,7 @@ public struct ChatEngine: Sendable {
     /// the consumer cancels, when undelivered events are gone.
     public var latestText: String { received.withLock { $0.text } }
     public var latestThinking: String { received.withLock { $0.thinking } }
-    public static let contextTrimmedNotice = "Using recent turns to fit the model’s context. Full conversation saved in History."
+    public static let contextTrimmedNotice = "Using recent turns to fit the model’s context. Full conversation saved in Chats."
     public init(model: any ChatModel = FoundationChatModel()) { self.model = model }
     /// Cancels the run and waits until the model's work has unwound. Returns false when `timeout` passes first,
     /// so a stuck tool cannot hold the caller forever.

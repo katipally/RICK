@@ -23,12 +23,19 @@ enum ProactiveLive {
     }
 
     /// Read only once the person allowed it; macOS tells nothing otherwise, and Rick then treats Focus as off.
-    private static var focusIsOn: Bool {
-        let center = INFocusStatusCenter.default
-        return center.authorizationStatus == .authorized && center.focusStatus.isFocused == true
-    }
+    private static var focusIsOn: Bool { focusAllowed && INFocusStatusCenter.default.focusStatus.isFocused == true }
 
-    static var focusAllowed: Bool { INFocusStatusCenter.default.authorizationStatus == .authorized }
+    /// Seconds the Focus authorization is trusted before the next tick asks macOS again. A grant or revoke shows within this long.
+    private static let focusAuthorizationTTL: TimeInterval = 20
+    private static var focusAuthorization: (allowed: Bool, checked: Date)?
+
+    static var focusAllowed: Bool {
+        let now = Date.now
+        if let cached = focusAuthorization, now.timeIntervalSince(cached.checked) < focusAuthorizationTTL { return cached.allowed }
+        let allowed = INFocusStatusCenter.default.authorizationStatus == .authorized
+        focusAuthorization = (allowed, now)
+        return allowed
+    }
 
     /// Asks macOS whether Rick may see that a Focus is on. Called when the person turns "Stay quiet during a Focus" on, never unprompted.
     static func requestFocusAccess() {

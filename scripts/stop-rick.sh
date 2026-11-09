@@ -45,7 +45,7 @@ if (( ${#roots} )); then
     fi
     wait_gone 10 $roots || kill -TERM $roots 2>/dev/null
     wait_gone 5 $roots || kill -KILL $roots 2>/dev/null
-    # Children such as lume lead their own process group, so quitting the parent does not end them.
+    # Children such as an agent CLI lead their own process group, so quitting the parent does not end them.
     alive $kids && { kill -TERM $kids 2>/dev/null; wait_gone 3 $kids || kill -KILL $kids 2>/dev/null }
     print "Quit Rick (${#roots} process(es), ${#kids} child process(es))."
   fi

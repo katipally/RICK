@@ -230,6 +230,9 @@ public final class RickDatabase: Sendable {
             try db.execute(sql: "ALTER TABLE tasks ADD COLUMN target TEXT")
         }
         migrator.registerMigration("v21_reminders") { db in try ReminderStore.install(in: db) }
+        migrator.registerMigration("v22_drop_task_target") { db in
+            try db.alter(table: "tasks") { $0.drop(column: "target") }
+        }
         return migrator
     }
 }
