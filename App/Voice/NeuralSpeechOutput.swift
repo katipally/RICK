@@ -6,16 +6,20 @@ import RHome
 
 /// Generates speech from text, handing each piece of audio to `emit` as it is made.
 protocol NeuralVoiceEngine: Sendable {
+    /// Gets the model into memory, or returns at once when it already is. Throws when the model cannot load.
+    func load() async throws
     func speak(_ text: String, emit: @MainActor @Sendable ([Float]) throws -> Void) async throws
     func unload() async
 }
 
-/// Phonon 31M through FluidAudio. Loads from disk on first use and never downloads.
+/// Phonon 31M through FluidAudio. Loads from disk and never downloads. Callers that arrive while it loads share that one load.
 actor PhononEngine: NeuralVoiceEngine {
     private let pack: URL
-    private var manager: PocketTtsSmallManager?
+    private var loading: Task<PocketTtsSmallManager, any Error>?
 
     init(pack: URL) { self.pack = pack }
+
+    func load() async throws { _ = try await loaded() }
 
     func speak(_ text: String, emit: @MainActor @Sendable ([Float]) throws -> Void) async throws {
         let session = try await loaded().makeSession(voice: NeuralVoiceModel.voice)
@@ -33,14 +37,24 @@ actor PhononEngine: NeuralVoiceEngine {
         await session.cancel()
     }
 
-    func unload() { manager = nil }
+    func unload() {
+        loading?.cancel()
+        loading = nil
+    }
 
     private func loaded() async throws -> PocketTtsSmallManager {
-        if let manager { return manager }
-        let fresh = PocketTtsSmallManager(model: NeuralVoiceModel.variant)
-        try await fresh.load(from: pack)
-        manager = manager ?? fresh
-        return manager ?? fresh
+        if let loading { return try await loading.value }
+        let pack = pack
+        let task = Task {
+            let fresh = PocketTtsSmallManager(model: NeuralVoiceModel.variant)
+            try await fresh.load(from: pack)
+            return fresh
+        }
+        loading = task
+        do { return try await task.value } catch {
+            if loading == task { loading = nil }
+            throw error
+        }
     }
 }
 
@@ -133,39 +147,36 @@ private final class Playback {
     }
 }
 
-/// Speaks with the downloaded neural voice, and with `fallback` whenever that voice is off, missing, or gives no sound for a line.
+/// Speaks with the downloaded neural voice, the only voice Rick has. A line queued while the model loads waits for it; when the voice is not installed or cannot load, nothing is said.
 /// Queued lines are made one after another into one playback, each while the one before it plays; `stop` cuts the playback and the line being made at once.
 @MainActor @Observable
 final class NeuralSpeechOutput: SpeechOutput {
-    private let fallback: any SpeechOutput
     private let engine: any NeuralVoiceEngine
     private let audio: VoiceAudioEngine
     private let ready: () -> Bool
+    private let busy: () -> Bool
+    private let loadFailed: (any Error) -> Void
     private let idleLimit: Duration
     /// Lines waiting to be made, in order.
     @ObservationIgnored private var lines: [String] = []
-    /// True once the run has handed its remaining lines to `fallback`, so later ones go there too.
-    @ObservationIgnored private var fellBack = false
+    /// True when a line was turned away since the last `stop` or `drained`, so `speak` can say it was not heard.
+    @ObservationIgnored private var refused = false
     @ObservationIgnored private var idle: Task<Void, Never>?
     private var run: Task<Bool, Never>?
     private var playback: Playback?
     @ObservationIgnored private var pace = SpeechPace()
-    @ObservationIgnored private var picker = VoicePicker()
     /// A line this voice made in the current playback: its words, and the samples it spans. `end` is nil while the line is being made.
     private struct Span { let words: Int; let start: Int; var end: Int? }
     @ObservationIgnored private var spans: [Span] = []
-    /// Words this voice was given, and how many of them were heard by the time a playback ended or was cut. Lines handed to `fallback` count there instead.
+    /// Words this voice was given, and how many of them were heard by the time a playback ended or was cut.
     @ObservationIgnored private var queuedWords = 0
     @ObservationIgnored private var heardWords = 0.0
 
-    var isSpeaking: Bool { run != nil || fallback.isSpeaking }
-    var level: Float { max(playback?.level ?? 0, fallback.level) }
-    var levelIsLoudness: Bool { playback != nil && !fellBack || fallback.levelIsLoudness }
-    var wordsPerSecond: Double { fellBack || !ready() ? fallback.wordsPerSecond : pace.wordsPerSecond }
-    var wordsSpoken: (queued: Int, heard: Double)? {
-        let other = fallback.wordsSpoken ?? (0, 0)
-        return (queuedWords + other.queued, heardWords + heardInPlayback + other.heard)
-    }
+    var isSpeaking: Bool { run != nil }
+    var level: Float { playback?.level ?? 0 }
+    var levelIsLoudness: Bool { playback != nil }
+    var wordsPerSecond: Double { pace.wordsPerSecond }
+    var wordsSpoken: (queued: Int, heard: Double)? { (queuedWords, heardWords + heardInPlayback) }
 
     /// Words of the lines made so far that have played. A line still being made is taken to last as long as its words take at the pace of this voice. O(lines in the playback).
     private var heardInPlayback: Double {
@@ -181,16 +192,19 @@ final class NeuralSpeechOutput: SpeechOutput {
         return words
     }
 
-    init(fallback: any SpeechOutput, engine: any NeuralVoiceEngine, audio: VoiceAudioEngine, idleLimit: Duration = .seconds(60), ready: @escaping () -> Bool) {
-        self.fallback = fallback
+    /// `ready` is true while the voice is installed. `busy` is true while a turn is in flight, which keeps the model loaded past `idleLimit`. `loadFailed` hears why the model could not load.
+    init(engine: any NeuralVoiceEngine, audio: VoiceAudioEngine, idleLimit: Duration = .seconds(60), ready: @escaping () -> Bool, busy: @escaping () -> Bool = { false },
+         loadFailed: @escaping (any Error) -> Void = { _ in }) {
         self.engine = engine
         self.audio = audio
         self.idleLimit = idleLimit
         self.ready = ready
+        self.busy = busy
+        self.loadFailed = loadFailed
     }
 
-    convenience init(model: NeuralVoiceModel, audio: VoiceAudioEngine, enabled: @escaping () -> Bool) {
-        self.init(fallback: SpeechSynthesizerOutput(audio: audio), engine: PhononEngine(pack: model.pack), audio: audio, ready: { enabled() && model.isInstalled })
+    convenience init(model: NeuralVoiceModel, audio: VoiceAudioEngine, busy: @escaping () -> Bool) {
+        self.init(engine: PhononEngine(pack: model.pack), audio: audio, ready: { model.state == .installed }, busy: busy, loadFailed: { model.loadFailed($0) })
         model.onRemove = { [weak self] in self?.unload() }
     }
 
@@ -200,36 +214,40 @@ final class NeuralSpeechOutput: SpeechOutput {
         return await drained()
     }
 
-    /// A run that has begun keeps every later line, and so does the system voice while it is still talking, so the two voices never overlap.
     func enqueue(_ text: String) {
-        if fellBack || run == nil && (!ready() || fallback.isSpeaking || !speaks(text)) { return fallback.enqueue(text) }
+        guard ready() else { refused = true; return }
         lines.append(text)
         queuedWords += WordPacer.wordCount(text)
         if run == nil { start() }
     }
 
     func drained() async -> Bool {
-        guard let run else { return await fallback.drained() }
+        guard let run else {
+            defer { refused = false }
+            return !refused
+        }
         return await run.value
     }
 
-    func prewarm() { audio.prewarm() }
-
-    func duck(_ on: Bool) {
-        audio.duck(on)
-        fallback.duck(on)
+    /// Loads the model and starts the audio engine for speech that is about to be queued. Costs only memory for a while if speech does not follow.
+    func prewarm() {
+        audio.prewarm()
+        guard ready() else { return }
+        if run == nil { releaseWhenIdle() }
+        Task { [engine] in try? await engine.load() }
     }
+
+    func duck(_ on: Bool) { audio.duck(on) }
 
     func stop() {
         run?.cancel()
         run = nil
         lines = []
         spans = []
+        refused = false
         heardWords = Double(queuedWords)
-        fellBack = false
         playback?.stop()
         playback = nil
-        fallback.stop()
         duck(false)
     }
 
@@ -248,7 +266,7 @@ final class NeuralSpeechOutput: SpeechOutput {
         run = Task { await play(mine) }
     }
 
-    /// False when cut off. A line that gives no sound, and every line after it, goes to the system voice once what was made has played.
+    /// False when cut off, or when nothing was heard because the model could not load or made no sound.
     private func play(_ mine: Playback) async -> Bool {
         defer {
             mine.stop()
@@ -257,16 +275,20 @@ final class NeuralSpeechOutput: SpeechOutput {
                 heardWords = Double(queuedWords)
                 playback = nil
                 run = nil
-                fellBack = false
                 releaseWhenIdle()
             }
         }
-        var unmade: [String] = []
+        do { try await engine.load() } catch {
+            guard !Task.isCancelled else { return false }
+            RickLog.error("The natural voice could not load: \(error.localizedDescription)")
+            lines = []
+            loadFailed(error)
+            return false
+        }
         repeat {
-            while unmade.isEmpty, !lines.isEmpty {
+            while !lines.isEmpty {
                 let text = lines.removeFirst()
                 let before = mine.fed
-                guard speaks(text) else { unmade = [text] + lines; lines = []; break }
                 do {
                     try await mine.room()
                     spans.append(Span(words: WordPacer.wordCount(text), start: before, end: nil))
@@ -277,7 +299,6 @@ final class NeuralSpeechOutput: SpeechOutput {
                     RickLog.error("The natural voice could not speak: \(error.localizedDescription)")
                 }
                 if playback === mine, !spans.isEmpty { spans[spans.count - 1].end = mine.fed }
-                if mine.fed == before { unmade = [text] + lines; lines = [] }
             }
             do {
                 // Lines that arrive while the audio plays are made at once, so the next one is ready before the last ends.
@@ -287,28 +308,18 @@ final class NeuralSpeechOutput: SpeechOutput {
                 guard !Task.isCancelled else { return false }
                 RickLog.error("The natural voice could not play: \(error.localizedDescription)")
             }
-        } while !lines.isEmpty && unmade.isEmpty
-        guard !Task.isCancelled else { return false }
-        guard !unmade.isEmpty else { return true }
-        fellBack = true
-        queuedWords -= unmade.reduce(0) { $0 + WordPacer.wordCount($1) }
-        for line in unmade { fallback.enqueue(line) }
-        var said = true
-        repeat { said = await fallback.drained() } while said && fallback.isSpeaking && !Task.isCancelled
-        return said && !Task.isCancelled
-    }
-
-    /// True when the natural voice speaks the language `text` is written in. A line in another language goes to the system voice, which has voices for it.
-    private func speaks(_ text: String) -> Bool {
-        picker.target(for: text).map { NeuralVoiceModel.languages.contains(VoicePicker.code($0)) } ?? true
+        } while !lines.isEmpty
+        return !Task.isCancelled && mine.fed > 0
     }
 
     private func releaseWhenIdle() {
         idle?.cancel()
-        idle = Task { [engine, idleLimit] in
-            try? await Task.sleep(for: idleLimit)
-            guard !Task.isCancelled else { return }
-            await engine.unload()
+        idle = Task { [weak self, idleLimit] in
+            while !Task.isCancelled {
+                try? await Task.sleep(for: idleLimit)
+                guard let self, !Task.isCancelled else { return }
+                if !busy() { return await engine.unload() }
+            }
         }
     }
 }

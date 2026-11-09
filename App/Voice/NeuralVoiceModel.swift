@@ -3,15 +3,13 @@ import Foundation
 import Observation
 import RHome
 
-/// The downloaded Phonon 31M voice (Gradium, Apache-2.0). It is fetched only after the person agrees, and lives in one folder Rick can delete whole.
+/// The downloaded Phonon 31M voice (Gradium, Apache-2.0), Rick's only voice. It is fetched once, when voice is on, and lives in one folder Rick can delete whole.
 @MainActor @Observable
 final class NeuralVoiceModel {
     enum State: Equatable { case missing, downloading(Double), installed, failed(String) }
 
     nonisolated static let variant = PocketTtsSmallModel.phonon31m
     nonisolated static let voice = "en_us_Zoey"
-    /// The languages `voice` speaks, as ISO 639 codes.
-    nonisolated static let languages: Set<String> = ["en"]
     /// Size of the files Rick keeps, as listed on Hugging Face.
     nonisolated static let downloadBytes: Int64 = 175_000_000
 
@@ -62,6 +60,12 @@ final class NeuralVoiceModel {
     }
 
     func cancel() { task?.cancel() }
+
+    /// The files are there but the model would not load. `download()` checks them again, so it is also the retry.
+    func loadFailed(_ error: any Error) {
+        guard state == .installed else { return }
+        state = .failed(String(localized: "The voice could not start (\(error.localizedDescription)). Replies show as text until it does."))
+    }
 
     func remove() {
         task?.cancel()

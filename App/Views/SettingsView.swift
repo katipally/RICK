@@ -237,7 +237,6 @@ private struct VoiceSettingsView: View {
     let showPrivacy: () -> Void
     @State private var accessibility = ComputerPermissions.current.accessibility
     @State private var microphone = AVCaptureDevice.authorizationStatus(for: .audio)
-    @State private var offeringNaturalVoice = false
     @Environment(\.rickContentHidden) private var hidden
     @Environment(\.settingsReport) private var report
 
@@ -269,7 +268,7 @@ private struct VoiceSettingsView: View {
                 }.disabled(!core.voiceEnabled)
             }
             SettingsSection("Speaking") {
-                naturalVoice
+                voiceInstall
                 Group {
                     SettingsToggle("Say progress on long tasks", isOn: option(\.spokenProgress))
                     SettingsToggle("Say when background tasks finish", isOn: option(\.speakTaskResults))
@@ -305,33 +304,37 @@ private struct VoiceSettingsView: View {
         }
     }
 
-    @ViewBuilder private var naturalVoice: some View {
+    @ViewBuilder private var voiceInstall: some View {
         let model = core.voiceModel
-        Group {
-            SettingsToggle("Natural voice",
-                           footnote: "A more natural voice that runs on this Mac. Without it, or if it fails, the system voice speaks.",
-                           isOn: Binding(get: { core.naturalVoiceEnabled || offeringNaturalVoice }, set: setNaturalVoice))
-            switch model.state {
-            case .downloading(let fraction):
-                HStack(spacing: RickSpacing.sm) {
-                    ProgressView(value: fraction)
-                    Button("Cancel") { model.cancel() }
-                }
-            case .installed:
-                Button("Remove voice") { model.remove(); offeringNaturalVoice = false; save(naturalVoice: false) }
-            case .missing, .failed:
-                if offeringNaturalVoice {
-                    Text("Download \(NeuralVoiceModel.downloadBytes.formatted(.byteCount(style: .file))) from huggingface.co and keep it on this Mac? Nothing downloads until you press Download.")
-                        .settingsFootnote(.rickTextSecondary)
-                    Button("Download") { model.download() }
-                }
-                if case .failed(let message) = model.state { StatusLabel(text: "\(message)", tone: .error) }
+        let size = NeuralVoiceModel.downloadBytes.formatted(.byteCount(style: .file))
+        switch model.state {
+        case .installed:
+            HStack(spacing: RickSpacing.sm) {
+                StatusLabel(text: "Rick's voice is installed and runs on this Mac.", tone: .success)
+                Spacer(minLength: 0)
+                if !core.voiceEnabled { Button("Remove voice") { model.remove() } }
+            }.font(.rickCaption)
+        case .downloading(let fraction):
+            HStack(spacing: RickSpacing.sm) {
+                ProgressView(value: fraction)
+                Button("Cancel") { model.cancel() }
             }
-        }
-        .onChange(of: model.state) {
-            guard model.state == .installed, offeringNaturalVoice else { return }
-            offeringNaturalVoice = false
-            save(naturalVoice: true)
+        case .missing:
+            if core.voiceEnabled {
+                HStack(spacing: RickSpacing.sm) {
+                    StatusLabel(text: "Rick's voice is not installed, so replies show as text.", tone: .warning)
+                    Spacer(minLength: 0)
+                    Button("Install") { model.download() }
+                }.font(.rickCaption)
+            } else {
+                Text("Rick speaks with its own voice, a \(size) download from huggingface.co that installs once when Push to talk is on.").settingsFootnote()
+            }
+        case .failed(let message):
+            HStack(spacing: RickSpacing.sm) {
+                StatusLabel(text: "\(message)", tone: .error)
+                Spacer(minLength: 0)
+                Button("Retry") { model.download() }
+            }.font(.rickCaption)
         }
     }
 
@@ -365,17 +368,6 @@ private struct VoiceSettingsView: View {
         case .paused(let reason): return (reason, .neutral, "pause.circle")
         case .unavailable(let reason): return (reason, .warning, nil)
         }
-    }
-
-    private func setNaturalVoice(_ on: Bool) {
-        if !on { core.voiceModel.cancel() }
-        if on, !core.voiceModel.isInstalled { offeringNaturalVoice = true; return }
-        offeringNaturalVoice = false
-        save(naturalVoice: on)
-    }
-
-    private func save(naturalVoice: Bool) {
-        report.attempt { try core.setNaturalVoice(naturalVoice) }
     }
 
     private func save(enabled: Bool, key: PushToTalkKey) {

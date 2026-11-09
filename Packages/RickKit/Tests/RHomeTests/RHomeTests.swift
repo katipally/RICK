@@ -238,9 +238,9 @@ private func settingsFile(_ home: RickHome) -> ConfigFile<RickSettings> {
 }
 
 @Test func retiredModelAndVoiceKeysAreDroppedOnRewrite() throws {
-    let custom = try RickSettings.decode(Data(#"{"model": "old-model", "context_tokens": 8192, "model_idle_minutes": 3, "local_reply_tokens": 256, "wake_word_enabled": true, "session_gap_minutes": 5}"#.utf8))
+    let custom = try RickSettings.decode(Data(#"{"model": "old-model", "context_tokens": 8192, "model_idle_minutes": 3, "local_reply_tokens": 256, "wake_word_enabled": true, "natural_voice": true, "session_gap_minutes": 5}"#.utf8))
     let text = String(decoding: try custom.encoded(), as: UTF8.self)
-    for key in ["model", "context_tokens", "model_idle_minutes", "local_reply_tokens", "wake_word_enabled"] { #expect(!text.contains("\"\(key)\"")) }
+    for key in ["model", "context_tokens", "model_idle_minutes", "local_reply_tokens", "wake_word_enabled", "natural_voice"] { #expect(!text.contains("\"\(key)\"")) }
     #expect(text.contains("\"session_gap_minutes\" : 5"))
     #expect(try RickSettings.decode(Data(text.utf8)) == custom)
 }

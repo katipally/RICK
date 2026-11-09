@@ -21,8 +21,6 @@ public struct RickSettings: Codable, Sendable, Equatable {
     public var voiceEnabled = false
     /// `PushToTalkKey` raw value; an unknown one selects Option.
     public var voiceKey = "option"
-    /// Speaks with the downloaded neural voice instead of the system one. Off until the voice is downloaded.
-    public var naturalVoice = false
     /// A closed notch opens by itself when an answer, an error or an approval needs to be seen.
     public var autoOpenOnAnswer = false
     /// Lets the chat browser start from a copy of the user's browser logins. Off until the user agrees; turning it off deletes the copy.
@@ -115,14 +113,14 @@ public struct RickSettings: Codable, Sendable, Equatable {
     private var unknown: [String: Data] = [:]
 
     private enum CodingKeys: String, CodingKey, CaseIterable {
-        case sessionGapMinutes, customInstructions, disabledSkills, alwaysAllow, sensitiveApps, approvalMode, voiceEnabled, voiceKey, naturalVoice, autoOpenOnAnswer, browserUseRealProfile, browserConsent, route, cloudConsent, cloudModels, helperModel, fallbackToLocal, reasoningEffort, imageRoute, imageOutput, imageOutputModels, scriptsMayAnswerApprovals, computerRealPointer, searchInsideFiles, handsFreeEnabled, handsFreeTrigger, endpointMs, conversationWindowSeconds, spokenProgress, speakTaskResults, notifyTaskUpdates, bargeInEnabled, onboardingCompleted, auditRetentionDays, undoRetentionDays, timelineEnabled, timelinePaused, timelineRetentionDays, timelineExcludedApps, timelineRedactEmails, timelinePowerProfile, timelineCloudAccess, timelineSiteIcons, timelineDigest, timelineCaptions, memorySuggestions, meetingsEnabled, meetingsRetentionDays
+        case sessionGapMinutes, customInstructions, disabledSkills, alwaysAllow, sensitiveApps, approvalMode, voiceEnabled, voiceKey, autoOpenOnAnswer, browserUseRealProfile, browserConsent, route, cloudConsent, cloudModels, helperModel, fallbackToLocal, reasoningEffort, imageRoute, imageOutput, imageOutputModels, scriptsMayAnswerApprovals, computerRealPointer, searchInsideFiles, handsFreeEnabled, handsFreeTrigger, endpointMs, conversationWindowSeconds, spokenProgress, speakTaskResults, notifyTaskUpdates, bargeInEnabled, onboardingCompleted, auditRetentionDays, undoRetentionDays, timelineEnabled, timelinePaused, timelineRetentionDays, timelineExcludedApps, timelineRedactEmails, timelinePowerProfile, timelineCloudAccess, timelineSiteIcons, timelineDigest, timelineCaptions, memorySuggestions, meetingsEnabled, meetingsRetentionDays
         case sentinelMode, sentinelAllow, sentinelBlock
     case proactive
         /// Spelled the way `convertFromSnakeCase` reads `cloud_base_urls`, which would not match `URLs`.
         case cloudBaseURLs = "cloudBaseUrls"
     }
     /// Switches that no longer exist; a rewrite drops them.
-    private static let retiredKeys: Set<String> = ["computerUseEnabled", "visualComputerUseEnabled", "deepMode", "model", "contextTokens", "semanticSearch", "contentFolders", "indexOnBattery", "voiceBargeIn", "screenContextEnabled", "voiceLogEnabled", "askHotkey", "askHotkeyEnabled", "shellSandbox", "spotlightIndex", "sandboxEnabled", "sandboxImage", "sandboxMaxVms", "sandboxKeepVms", "sandboxLumeUrl", "sandboxSharedFolder", "localReplyTokens", "modelIdleMinutes", "wakeWordEnabled"]
+    private static let retiredKeys: Set<String> = ["computerUseEnabled", "visualComputerUseEnabled", "deepMode", "model", "contextTokens", "semanticSearch", "contentFolders", "indexOnBattery", "voiceBargeIn", "screenContextEnabled", "voiceLogEnabled", "askHotkey", "askHotkeyEnabled", "shellSandbox", "spotlightIndex", "sandboxEnabled", "sandboxImage", "sandboxMaxVms", "sandboxKeepVms", "sandboxLumeUrl", "sandboxSharedFolder", "localReplyTokens", "modelIdleMinutes", "wakeWordEnabled", "naturalVoice"]
 
     public init() {}
 
@@ -137,7 +135,6 @@ public struct RickSettings: Codable, Sendable, Equatable {
         if let mode = try c.decodeIfPresent(String.self, forKey: .approvalMode).flatMap(ApprovalMode.init) { approvalMode = mode }
         try c.fill(&voiceEnabled, .voiceEnabled)
         try c.fill(&voiceKey, .voiceKey)
-        try c.fill(&naturalVoice, .naturalVoice)
         try c.fill(&autoOpenOnAnswer, .autoOpenOnAnswer)
         try c.fill(&browserUseRealProfile, .browserUseRealProfile)
         try c.fill(&browserConsent, .browserConsent)

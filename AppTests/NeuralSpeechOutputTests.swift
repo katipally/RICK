@@ -2,120 +2,136 @@
 import RChat
 import XCTest
 
-@MainActor private final class FakeSpeech: SpeechOutput {
-    var said: [String] = []
-    var stops = 0
-    var isSpeaking = false
-    var ducks: [Bool] = []
-    let level: Float = 0
-    var levelIsLoudness = false
-    func speak(_ text: String) async -> Bool { said.append(text); return true }
-    func enqueue(_ text: String) { said.append(text) }
-    func drained() async -> Bool { true }
-    func stop() { stops += 1 }
-    func duck(_ on: Bool) { ducks.append(on) }
-}
-
 private final class FakeVoice: NeuralVoiceEngine, @unchecked Sendable {
-    var fails = false
+    var loadFails = false
+    var speakFails = false
+    var loadDelay = Duration.zero
+    var loads = 0
     var asked: [String] = []
     var unloads = 0
+    func load() async throws {
+        loads += 1
+        try await Task.sleep(for: loadDelay)
+        if loadFails { throw URLError(.cannotLoadFromNetwork) }
+    }
     func speak(_ text: String, emit: @MainActor @Sendable ([Float]) throws -> Void) async throws {
         asked.append(text)
-        if fails { throw URLError(.cannotLoadFromNetwork) }
+        if speakFails { throw URLError(.cannotLoadFromNetwork) }
     }
     func unload() async { unloads += 1 }
 }
 
+@MainActor private final class Reports {
+    var count = 0
+    var busy = false
+}
+
 @MainActor final class NeuralSpeechOutputTests: XCTestCase {
-    private func output(ready: Bool, voice: FakeVoice = FakeVoice(), idle: Duration = .seconds(60)) -> (NeuralSpeechOutput, FakeSpeech, FakeVoice) {
-        let system = FakeSpeech()
+    private func output(ready: Bool = true, voice: FakeVoice = FakeVoice(), idle: Duration = .seconds(60), reports: Reports = Reports()) -> (NeuralSpeechOutput, FakeVoice, Reports) {
         let audio = VoiceAudioEngine(graph: FakeAudioGraph(), idleGrace: .milliseconds(20))
-        return (NeuralSpeechOutput(fallback: system, engine: voice, audio: audio, idleLimit: idle, ready: { ready }), system, voice)
+        let speech = NeuralSpeechOutput(engine: voice, audio: audio, idleLimit: idle, ready: { ready }, busy: { reports.busy }, loadFailed: { _ in reports.count += 1 })
+        return (speech, voice, reports)
     }
 
-    func testSystemVoiceSpeaksWhenTheNaturalVoiceIsNotReady() async {
-        let (speech, system, _) = output(ready: false)
+    func testNothingIsSaidWhenTheVoiceIsNotInstalled() async {
+        let (speech, voice, _) = output(ready: false)
         let said = await speech.speak("hello")
-        XCTAssertTrue(said)
-        XCTAssertEqual(system.said, ["hello"])
-    }
-
-    func testSystemVoiceSpeaksWhenTheNaturalVoiceFailsBeforeASound() async {
-        let voice = FakeVoice()
-        voice.fails = true
-        let (speech, system, _) = output(ready: true, voice: voice)
-        let said = await speech.speak("hello")
-        XCTAssertTrue(said)
-        XCTAssertEqual(system.said, ["hello"])
-    }
-
-    func testSystemVoiceSpeaksWhenTheNaturalVoiceMakesNoAudio() async {
-        let (speech, system, _) = output(ready: true)
-        _ = await speech.speak("hello")
-        XCTAssertEqual(system.said, ["hello"])
-    }
-
-    func testALineInALanguageTheNaturalVoiceDoesNotSpeakGoesToTheSystemVoiceWithoutAsking() async {
-        let (speech, system, voice) = output(ready: true)
-        let german = "Das Wetter ist heute wunderbar, deshalb gehen wir am Fluss entlang spazieren."
-        _ = await speech.speak(german)
-        XCTAssertEqual(system.said, [german])
+        XCTAssertFalse(said)
         XCTAssertEqual(voice.asked, [])
+        XCTAssertFalse(speech.isSpeaking)
     }
 
-    func testAnEnglishLineStillGoesToTheNaturalVoiceFirst() async {
-        let (speech, _, voice) = output(ready: true)
-        let english = "The weather is lovely today, so we are going to walk along the river."
-        _ = await speech.speak(english)
-        XCTAssertEqual(voice.asked, [english])
+    func testALineQueuedWhileTheModelLoadsWaitsForIt() async throws {
+        let voice = FakeVoice()
+        voice.loadDelay = .milliseconds(150)
+        let (speech, _, _) = output(voice: voice)
+        speech.enqueue("hello")
+        speech.enqueue("again")
+        try await Task.sleep(for: .milliseconds(30))
+        XCTAssertEqual(voice.asked, [])
+        XCTAssertTrue(speech.isSpeaking)
+        _ = await speech.drained()
+        XCTAssertEqual(voice.asked, ["hello", "again"])
     }
 
-    func testALaterLineInAnotherLanguageHandsTheRestOfTheRunToTheSystemVoice() async {
-        let (speech, system, voice) = output(ready: true)
+    func testAModelThatCannotLoadSaysNothingAndIsReported() async {
+        let voice = FakeVoice()
+        voice.loadFails = true
+        let (speech, _, reports) = output(voice: voice)
+        speech.enqueue("hello")
+        speech.enqueue("again")
+        let said = await speech.drained()
+        XCTAssertFalse(said)
+        XCTAssertEqual(voice.asked, [])
+        XCTAssertEqual(reports.count, 1)
+        XCTAssertFalse(speech.isSpeaking)
+    }
+
+    func testALineThatFailsOrMakesNoSoundDoesNotStopTheOnesAfterIt() async {
+        let voice = FakeVoice()
+        voice.speakFails = true
+        let (speech, _, reports) = output(voice: voice)
+        speech.enqueue("one")
+        speech.enqueue("two")
+        let said = await speech.drained()
+        XCTAssertFalse(said)
+        XCTAssertEqual(voice.asked, ["one", "two"])
+        XCTAssertEqual(reports.count, 0)
+    }
+
+    func testEveryLanguageGoesToTheNaturalVoice() async {
+        let (speech, voice, _) = output()
         let english = "The weather is lovely today, so we are going to walk along the river."
         let german = "Das Wetter ist heute wunderbar, deshalb gehen wir am Fluss entlang spazieren."
         speech.enqueue(english)
         speech.enqueue(german)
         _ = await speech.drained()
-        XCTAssertEqual(voice.asked, [english], "the German line is never made by the natural voice")
-        XCTAssertTrue(system.said.contains(german))
+        XCTAssertEqual(voice.asked, [english, german])
     }
 
-    func testPrewarmWarmsTheSharedEngine() async {
+    func testPrewarmWarmsTheSharedEngineAndTheModel() async {
         let graph = FakeAudioGraph()
-        let speech = NeuralSpeechOutput(fallback: FakeSpeech(), engine: FakeVoice(), audio: VoiceAudioEngine(graph: graph, idleGrace: .milliseconds(20)), ready: { true })
+        let voice = FakeVoice()
+        let speech = NeuralSpeechOutput(engine: voice, audio: VoiceAudioEngine(graph: graph, idleGrace: .milliseconds(20)), ready: { true })
         speech.prewarm()
         await eventually("the engine started") { graph.starts.count == 1 }
+        await eventually("the model loaded") { voice.loads == 1 }
     }
 
-    func testStopAlsoStopsTheSystemVoice() {
-        let (speech, system, _) = output(ready: true)
-        speech.stop()
-        XCTAssertEqual(system.stops, 1)
+    func testPrewarmDoesNotLoadAModelThatIsNotInstalled() async throws {
+        let (speech, voice, _) = output(ready: false)
+        speech.prewarm()
+        try await Task.sleep(for: .milliseconds(50))
+        XCTAssertEqual(voice.loads, 0)
     }
 
-    func testStopBringsTheSystemVoiceBackFromADuck() {
-        let (speech, system, _) = output(ready: true)
-        speech.duck(true)
-        speech.stop()
-        XCTAssertEqual(system.ducks, [true, false])
-    }
-
-    func testTheLevelIsALoudnessOnlyWhileTheNaturalVoicePlays() {
-        let (speech, _, _) = output(ready: false)
+    func testTheLevelIsNotALoudnessWhileNothingPlays() {
+        let (speech, _, _) = output()
         XCTAssertFalse(speech.levelIsLoudness)
     }
 
-    func testTheLevelIsALoudnessWhenTheSystemVoiceFallbackSaysSo() {
-        let (speech, system, _) = output(ready: false)
-        system.levelIsLoudness = true
-        XCTAssertTrue(speech.levelIsLoudness)
+    func testIdleModelIsReleased() async throws {
+        let (speech, voice, _) = output(idle: .milliseconds(20))
+        _ = await speech.speak("hello")
+        try await Task.sleep(for: .milliseconds(300))
+        XCTAssertEqual(voice.unloads, 1)
     }
 
-    func testIdleModelIsReleased() async throws {
-        let (speech, _, voice) = output(ready: true, idle: .milliseconds(20))
-        _ = await speech.speak("hello")
+    func testTheModelStaysLoadedWhileATurnIsInFlight() async throws {
+        let reports = Reports()
+        reports.busy = true
+        let (speech, voice, _) = output(idle: .milliseconds(20), reports: reports)
+        speech.prewarm()
+        try await Task.sleep(for: .milliseconds(150))
+        XCTAssertEqual(voice.unloads, 0)
+        reports.busy = false
+        try await Task.sleep(for: .milliseconds(150))
+        XCTAssertEqual(voice.unloads, 1)
+    }
+
+    func testAPrewarmThatIsNotFollowedBySpeechIsReleasedToo() async throws {
+        let (speech, voice, _) = output(idle: .milliseconds(20))
+        speech.prewarm()
         try await Task.sleep(for: .milliseconds(300))
         XCTAssertEqual(voice.unloads, 1)
     }

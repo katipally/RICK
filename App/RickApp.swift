@@ -124,11 +124,11 @@ final class AppDelegate: NSObject, NSApplicationDelegate, NSMenuDelegate, Observ
                 self.chat = chat
                 await chat.watchForgetting()
                 let audio = VoiceAudioEngine(listensWhileSpeaking: { core.voiceEnabled && core.handsFree.bargeIn })
-                let speech = NeuralSpeechOutput(model: core.voiceModel, audio: audio, enabled: { core.naturalVoiceEnabled })
+                let speech = NeuralSpeechOutput(model: core.voiceModel, audio: audio, busy: { chat.phase != .idle || (self.voice?.phase ?? .idle) != .idle })
                 let canHear = { core.voiceEnabled && AVCaptureDevice.authorizationStatus(for: .audio) == .authorized && SpeechTranscriber.isAvailable }
                 let approvals = VoiceApprovals(approver: core.approver, speech: speech, canHear: canHear,
                                          micFree: { [weak self] in (self?.voice?.phase ?? .idle) == .idle }, keyLabel: { core.voiceKey.label })
-                let replies = SpokenReplies(speech: speech, enabled: { core.voiceEnabled && approvals.status == .idle }, progress: { core.spokenProgress }, turn: { chat.turnID })
+                let replies = SpokenReplies(speech: speech, enabled: { core.voiceReady && approvals.status == .idle }, progress: { core.spokenProgress }, turn: { chat.turnID })
                 approvals.start()
                 core.voiceApprovals = approvals
                 chat.onVoiceRun = { replies.sentByVoice(during: $0) }
@@ -143,12 +143,13 @@ final class AppDelegate: NSObject, NSApplicationDelegate, NSMenuDelegate, Observ
                 }, capture: {
                     interrupt()
                     approvals.interruptReading()
+                    if core.voiceEnabled { core.prepareVoice(); speech.prewarm() }
                     return .answering(approvals: approvals, tasks: core.backgroundTasks)
                 })
                 let pushToTalk = PushToTalkMonitor(voice: voice)
                 let handsFree = HandsFreeController(voice: voice, replies: replies, settings: { core.handsFree }, approvalsIdle: { approvals.status == .idle },
                                                     chatIdle: { chat.phase == .idle }, canHear: canHear)
-                let announcer = SpokenAnnouncer(replies: replies, enabled: { core.voiceEnabled && core.speakTaskResults }, chatIdle: { chat.phase == .idle },
+                let announcer = SpokenAnnouncer(replies: replies, enabled: { core.voiceReady && core.speakTaskResults }, chatIdle: { chat.phase == .idle },
                                                 voiceIdle: { voice.phase == .idle }, approvalsIdle: { approvals.status == .idle })
                 self.announcer = announcer
                 let notifier = TaskNotifier(tasks: core.backgroundTasks, approver: core.approver, enabled: { core.notifyTaskUpdates },
@@ -182,6 +183,7 @@ final class AppDelegate: NSObject, NSApplicationDelegate, NSMenuDelegate, Observ
                     pushToTalk.apply(enabled: core.voiceEnabled, key: core.voiceKey)
                     if !core.voiceEnabled { speech.unload(); replies.cutOff(); voice.cancel() }
                     ambient.apply()
+                    core.prepareVoice()
                 }
                 core.onVoiceChange?()
                 if let timeline {

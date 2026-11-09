@@ -38,7 +38,7 @@ Rick's natural voice runs the Phonon 31M text-to-speech model through FluidAudio
 Both are distributed under the Apache License 2.0, reproduced below (the FluidAudio `LICENSE`). Rick does not modify either.
 
 Phonon 31M (`https://huggingface.co/gradium/phonon-31m-en`) is by Gradium and builds on Pocket TTS and the Mimi codec by Kyutai.
-Its Core ML conversion is downloaded, only after the person agrees, from `https://huggingface.co/FluidInference/pocket-tts-coreml` into `~/.rick/models/phonon`. The weights are not bundled with Rick.
+Its Core ML conversion is downloaded, once, when Push to talk is on, from `https://huggingface.co/FluidInference/pocket-tts-coreml` into `~/.rick/models/phonon`. The weights are not bundled with Rick.
 Gradium's larger 40M voices are licensed CC BY-NC 4.0 and are not used.
 
 ```

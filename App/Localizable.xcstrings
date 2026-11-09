@@ -1,561 +1,6 @@
 {
   "sourceLanguage" : "en",
   "strings" : {
-    "Paused, you took over" : {
-      "comment" : "Pill: Rick stopped because the person moved the mouse or pressed a key while it was using them"
-    },
-    "Ends this run" : {
-
-    },
-    "Seen on your screen: “%@”" : {
-
-    },
-    "Seen in %@: “%@”" : {
-
-    },
-    "From the meeting “%@”: “%@”" : {
-
-    },
-    "Remind you %@: %@?" : {
-
-    },
-    "Change time" : {
-
-    },
-    "Still waiting. Draft a nudge?" : {
-
-    },
-    "%@ Draft a nudge?" : {
-
-    },
-    "Your follow-up: %@" : {
-
-    },
-    "Tidy this nudge so I can send it: %@" : {
-
-    },
-    "Want me to check on this tomorrow?" : {
-
-    },
-    "Remind me (Rick)" : {
-
-    },
-    "In Rick’s reminders" : {
-
-    },
-    "%@ and %lld more" : {
-
-    },
-    "Ask Rick to remind you of something, or to follow up later. It shows up here." : {
-
-    },
-    "Brings this reminder back later" : {
-
-    },
-    "Dismissed" : {
-
-    },
-    "Done %@" : {
-
-    },
-    "Due" : {
-
-    },
-    "Due now" : {
-
-    },
-    "In 1 hour" : {
-
-    },
-    "In 15 minutes" : {
-
-    },
-    "%lld more waiting" : {
-
-    },
-    "A couple a day at most, and only when Rick is very sure." : {
-
-    },
-    "A few a day, when Rick is confident. Quiet days show nothing." : {
-
-    },
-    "A meeting recorded only my side" : {
-
-    },
-    "A message or task still waiting on you." : {
-
-    },
-    "A reminder you set coming due." : {
-
-    },
-    "Action items" : {
-
-    },
-    "Add %lld reminders from the meeting “%@”" : {
-
-    },
-    "Add all to Reminders" : {
-
-    },
-    "Add reminder “%@”" : {
-
-    },
-    "Add to Reminders" : {
-
-    },
-    "After" : {
-
-    },
-    "Allow Rick under Screen & System Audio Recording in System Settings, then record the next meeting." : {
-
-    },
-    "Always asks first, every time" : {
-
-    },
-    "Apple’s on-device model isn’t ready, so the summary waits. %@" : {
-
-    },
-    "Ask again later" : {
-
-    },
-    "At the first unlock after this time." : {
-
-    },
-    "Back to meetings" : {
-
-    },
-    "Blocked suggestions" : {
-
-    },
-    "Briefs" : {
-
-    },
-    "Checked when a meeting records" : {
-
-    },
-    "Close the card and keep the suggestion" : {
-
-    },
-    "Delete this meeting" : {
-
-    },
-    "Delete?" : {
-
-    },
-    "Dismiss this action item" : {
-
-    },
-    "Dismiss this suggestion" : {
-
-    },
-    "Doesn’t record this call" : {
-
-    },
-    "Don’t remember this" : {
-
-    },
-    "Due %@" : {
-
-    },
-    "Edit" : {
-
-    },
-    "Edit this memory before saving" : {
-
-    },
-    "End-of-day brief" : {
-
-    },
-    "Ends the recording and writes it up" : {
-
-    },
-    "Follow-ups" : {
-
-    },
-    "For %@" : {
-
-    },
-    "From the meeting “%@”" : {
-
-    },
-    "Hide" : {
-
-    },
-    "Hides this suggestion and asks again later" : {
-
-    },
-    "Holds suggestions while a macOS Focus is on, once you allow Rick to see that in the prompt macOS shows. Rick also stays quiet during meetings, in fullscreen apps, while the notch is open and while you type to Rick." : {
-
-    },
-    "How often" : {
-
-    },
-    "How often Rick speaks up" : {
-
-    },
-    "In Reminders" : {
-
-    },
-    "It was deleted, or kept longer than your retention allows." : {
-
-    },
-    "Keep" : {
-
-    },
-    "Keep meetings for" : {
-
-    },
-    "Let Rick speak up" : {
-
-    },
-    "Let Rick write up your meetings" : {
-
-    },
-    "%lld reminders came due" : {
-
-    },
-    "Marks this reminder done" : {
-
-    },
-    "Meetings is off, so Rick won’t offer to record." : {
-
-    },
-    "Meetings isn’t available" : {
-
-    },
-    "Memory isn’t available." : {
-
-    },
-    "Missed at %@" : {
-
-    },
-    "More of them, with a lower bar for what is worth saying." : {
-
-    },
-    "Morning brief" : {
-
-    },
-    "Needs attention" : {
-
-    },
-    "Never for this" : {
-
-    },
-    "Never suggest this again" : {
-
-    },
-    "No" : {
-
-    },
-    "No line says “%@”." : {
-
-    },
-    "No meetings yet" : {
-
-    },
-    "No reminders" : {
-
-    },
-    "No speech was heard in this recording." : {
-
-    },
-    "No suggestions, only urgent items." : {
-
-    },
-    "Normal" : {
-
-    },
-    "Not now" : {
-
-    },
-    "Nothing but urgent items between these times. The rest waits for the brief." : {
-
-    },
-    "Nothing yet. When Rick notices something lasting on your screen, such as a person, a project or a preference, it waits here. Nothing is saved unless you say so." : {
-
-    },
-    "Offer to record meetings" : {
-
-    },
-    "Older recordings, transcripts, summaries and action items are deleted." : {
-
-    },
-    "Open in %@" : {
-
-    },
-    "Open in default browser (%@ is not installed)" : {
-
-    },
-    "Open Reminders" : {
-
-    },
-    "Open System Settings" : {
-
-    },
-    "Opens the chat that set this reminder" : {
-
-    },
-    "Opens the moment in Time Travel" : {
-
-    },
-    "Opens the transcript" : {
-
-    },
-    "Optional. So Rick can hear the other people on a call you say yes to recording. macOS has no way to check this, so Rick finds out when a meeting records. If a meeting records only your side, allow Rick in System Settings under Privacy & Security > Screen & System Audio Recording." : {
-
-    },
-    "Play from %@" : {
-
-    },
-    "Play from here" : {
-
-    },
-    "Play my side" : {
-
-    },
-    "Play their side" : {
-
-    },
-    "Proactive" : {
-
-    },
-    "Promises" : {
-
-    },
-    "Quiet hours" : {
-
-    },
-    "Recent activity" : {
-
-    },
-    "Record" : {
-
-    },
-    "Record %@ from %@?" : {
-
-    },
-    "Record the meeting “%@”?" : {
-
-    },
-    "Record “%@”?" : {
-
-    },
-    "Recording" : {
-
-    },
-    "Recording a meeting" : {
-      "comment" : "Pill: a meeting is being recorded"
-    },
-    "Records your side and the call app’s sound, not the rest of your Mac" : {
-
-    },
-    "Remember this" : {
-
-    },
-    "Remember: %@" : {
-
-    },
-    "Remembered" : {
-
-    },
-    "Removes this reminder for good" : {
-
-    },
-    "Reset %lld" : {
-
-    },
-    "Rick couldn’t find the call app’s sound, so it recorded all the sound your Mac played, apart from Rick’s own." : {
-
-    },
-    "Rick couldn’t finish this meeting." : {
-
-    },
-    "Rick couldn’t open its meetings. Restart Rick to try again." : {
-
-    },
-    "Rick couldn’t open the microphone, so your side of the call isn’t recorded. Check Microphone access in System Settings." : {
-
-    },
-    "Rick couldn’t record the other side of the call. Allow Rick under Screen & System Audio Recording in System Settings." : {
-
-    },
-    "Rick found a call in %@. It records only if you say yes." : {
-
-    },
-    "Rick has a suggestion" : {
-
-    },
-    "Rick may offer a suggestion or a brief without being asked, in a pill under the notch. Urgent items, such as a reminder you set coming due, always get through, except while you are in a meeting. Turn this off and Rick says nothing on its own." : {
-
-    },
-    "Rick noticed %lld things worth remembering" : {
-
-    },
-    "Rick noticed something worth remembering" : {
-
-    },
-    "Rick suggests: %@" : {
-
-    },
-    "Rick suggests: %@. %lld more waiting" : {
-
-    },
-    "Save to memory" : {
-
-    },
-    "Screen" : {
-
-    },
-    "Screen memory" : {
-
-    },
-    "Search this transcript" : {
-
-    },
-    "Searching your meetings" : {
-
-    },
-    "Seen on your screen. Nothing is saved unless you say so." : {
-
-    },
-    "Seen: “%@”" : {
-
-    },
-    "Show a test suggestion" : {
-
-    },
-    "Show website icons" : {
-
-    },
-    "Summarize my screen by the hour" : {
-
-    },
-    "Summaries are made on this Mac by Apple's on-device model." : {
-
-    },
-    "Describe screenshots on this Mac" : {
-
-    },
-    "Apple's on-device model looks at occasional screenshots of windows with little text, like video or design apps, to make Time Travel searchable. Nothing leaves this Mac. Needs the summaries above." : {
-
-    },
-    "Shows a test suggestion. Close the notch to see it float below it." : {
-
-    },
-    "Shows the task that set this reminder" : {
-
-    },
-    "Shows this moment in Time Travel" : {
-
-    },
-    "Snooze" : {
-
-    },
-    "Snooze 1 hour" : {
-
-    },
-    "Snoozed until %@" : {
-
-    },
-    "Something you said you would do." : {
-
-    },
-    "Starts recording this call" : {
-
-    },
-    "Stay quiet during a Focus" : {
-
-    },
-    "Still recording." : {
-
-    },
-    "Stop recording" : {
-
-    },
-    "Suggestion: %@" : {
-
-    },
-    "Suggestions (%lld)" : {
-
-    },
-    "Summarizing" : {
-
-    },
-    "Summarizing…" : {
-
-    },
-    "System Audio Recording" : {
-
-    },
-    "Task" : {
-
-    },
-    "That audio can’t be played." : {
-
-    },
-    "The on-device model returned nothing for this meeting." : {
-
-    },
-    "The other side of the call stayed silent while the call app was playing sound, which is what a missing System Audio Recording permission looks like. Allow Rick under Screen & System Audio Recording in System Settings." : {
-
-    },
-    "There is no transcript." : {
-
-    },
-    "Things Rick noticed on your screen. Needs Time Travel." : {
-
-    },
-    "Things you chose Never for this." : {
-
-    },
-    "This is a test suggestion" : {
-
-    },
-    "This meeting is gone" : {
-
-    },
-    "Tomorrow morning" : {
-
-    },
-    "Transcribing" : {
-
-    },
-    "Transcript" : {
-
-    },
-    "Until" : {
-
-    },
-    "Upcoming" : {
-
-    },
-    "What Rick may suggest" : {
-
-    },
-    "When a call starts in a call app, Rick asks if you want it recorded. It never records without a yes." : {
-
-    },
-    "When a call starts in Zoom, Teams, FaceTime, Meet and similar apps, Rick asks before it records, every time. It records your microphone and the call app's sound, then writes a transcript, a summary and action items on this Mac. macOS asks for Microphone access now and for System Audio Recording the first time a meeting records." : {
-
-    },
-    "When a call starts in Zoom, Teams, FaceTime, Meet or a similar app, Rick asks before it records. It keeps the audio, a transcript, a summary and action items for %lld days, only on this Mac." : {
-
-    },
-    "Worth remembering" : {
-
-    },
-    "Writing out what was said…" : {
-
-    },
-    "Writing up your meeting" : {
-      "comment" : "Pill: a recorded meeting is being transcribed and summarized"
-    },
-    "Writing up “%@”" : {
-
-    },
-    "Yes" : {
-
-    },
     "" : {
 
     },
@@ -563,14 +8,14 @@
       "comment" : "A placeholder for a blank line in a panel.",
       "isCommentAutoGenerated" : true
     },
-    "Yes, Not now and Never for this work the way they do on a real one." : {
-
-    },
     "·" : {
       "comment" : "A separator between the time and the number of messages in a conversation.",
       "isCommentAutoGenerated" : true
     },
     "“%@”" : {
+
+    },
+    "“%@” runs on its own with nobody watching, so anything that asks for your approval is blocked. Run it once now with you here to see what it needs." : {
 
     },
     "%@" : {
@@ -611,6 +56,18 @@
           }
         }
       }
+    },
+    "%@ and %lld more" : {
+
+    },
+    "%@ by %@" : {
+
+    },
+    "%@ Draft a nudge?" : {
+
+    },
+    "%@ is not available, so side jobs follow the chat." : {
+
     },
     "%@ is still in iCloud. Rick got its path instead." : {
       "comment" : "A message to display to the user when a file is in iCloud and the URL is kept instead of being used. The argument is the file name.",
@@ -661,6 +118,9 @@
           }
         }
       }
+    },
+    "%@, updated every couple of seconds while this is open." : {
+
     },
     "%@: %@" : {
       "comment" : "Working status: what Rick is doing, then its detail",
@@ -740,6 +200,9 @@
         }
       }
     },
+    "%lld frames" : {
+
+    },
     "%lld hours" : {
       "comment" : "Look-ahead window of a calendar check",
       "localizations" : {
@@ -759,6 +222,16 @@
                 }
               }
             }
+          }
+        }
+      }
+    },
+    "%lld lines, %lld characters" : {
+      "localizations" : {
+        "en" : {
+          "stringUnit" : {
+            "state" : "new",
+            "value" : "%1$lld lines, %2$lld characters"
           }
         }
       }
@@ -790,6 +263,9 @@
       "comment" : "A label that shows the number of additional memories in the list. The argument is the number of additional memories.",
       "isCommentAutoGenerated" : true
     },
+    "%lld more waiting" : {
+
+    },
     "%lld ms" : {
       "comment" : "Milliseconds"
     },
@@ -817,6 +293,9 @@
         }
       }
     },
+    "%lld reminders came due" : {
+
+    },
     "%lld s" : {
       "comment" : "Seconds, abbreviated"
     },
@@ -843,9 +322,6 @@
         }
       }
     },
-    "%lld tokens" : {
-      "comment" : "Reply token budget option, e.g. 512 tokens"
-    },
     "%lld. %@, %@" : {
       "comment" : "A label that describes the source of the information. The first argument is the number of the source. The second argument is the title of the source. The third argument is the host of the source.",
       "isCommentAutoGenerated" : true,
@@ -862,6 +338,9 @@
       "comment" : "A badge that shows the number of people who are part of the group. The argument is the number of people in the group.",
       "isCommentAutoGenerated" : true
     },
+    "00:00 PM" : {
+
+    },
     "1 of %lld." : {
 
     },
@@ -876,6 +355,12 @@
     "A banner when a task finishes, fails, stops at its limit or needs you, while the notch is closed. An approval banner can allow a low-risk action once; anything risky only opens Rick. Turn Rick on in System Settings > Notifications if macOS blocks it." : {
 
     },
+    "A couple a day at most, and only when Rick is very sure." : {
+
+    },
+    "A few a day, when Rick is confident. Quiet days show nothing." : {
+
+    },
     "A file changes" : {
       "comment" : "The title of a watch option.",
       "isCommentAutoGenerated" : true
@@ -884,11 +369,31 @@
       "comment" : "A description of a memory that has been forgotten.",
       "isCommentAutoGenerated" : true
     },
-    "A more natural voice that runs on this Mac. Without it, or if it fails, the system voice speaks." : {
-      "comment" : "Footnote for the \"Natural voice\" toggle in the Voice settings.",
-      "isCommentAutoGenerated" : true
+    "A meeting recorded only my side" : {
+
+    },
+    "A message or task still waiting on you." : {
+
+    },
+    "A picture can’t join a reply in progress. Asking by frame instead." : {
+
+    },
+    "A reminder you set coming due." : {
+
+    },
+    "A short summary at the first unlock after each time." : {
+
+    },
+    "A smaller model that is less capable on hard tasks. Private, and it works offline. Nothing leaves this Mac." : {
+
     },
     "A task of Rick's finishes" : {
+
+    },
+    "A website covers its subdomains too." : {
+
+    },
+    "About this screen (%@, frame %@): " : {
 
     },
     "Accessibility" : {
@@ -898,7 +403,22 @@
     "Accessibility is off, so hold to talk works only while Rick is in front." : {
 
     },
+    "Action items" : {
+
+    },
     "Add" : {
+
+    },
+    "Add %lld reminders from the meeting “%@”" : {
+
+    },
+    "Add all to Reminders" : {
+
+    },
+    "Add app…" : {
+
+    },
+    "Add reminder “%@”" : {
 
     },
     "Add routine" : {
@@ -911,6 +431,9 @@
     "Add to message" : {
       "comment" : "A label for the button that adds a new item to a message.",
       "isCommentAutoGenerated" : true
+    },
+    "Add to Reminders" : {
+
     },
     "Add to this reply" : {
       "comment" : "A text field for adding text to the current reply.",
@@ -925,6 +448,9 @@
       "isCommentAutoGenerated" : true
     },
     "Advanced" : {
+
+    },
+    "After a reply, Rick may offer to remember a lasting fact you stated about yourself, such as a pet's name. It reads only your own words, on this Mac, and saves nothing until you say Yes." : {
 
     },
     "Album, %lld photos" : {
@@ -950,9 +476,18 @@
         }
       }
     },
+    "All" : {
+
+    },
+    "All apps" : {
+
+    },
     "All models" : {
       "comment" : "A heading for the list of all models.",
       "isCommentAutoGenerated" : true
+    },
+    "All turns" : {
+
     },
     "Allow" : {
       "comment" : "The label of a button that allows a request.",
@@ -961,6 +496,9 @@
     "Allow %@" : {
       "comment" : "A button that asks the user for permission to use a system feature. The argument is the name of the system feature.",
       "isCommentAutoGenerated" : true
+    },
+    "Allow in System Settings" : {
+
     },
     "Allow once" : {
 
@@ -973,9 +511,15 @@
       "comment" : "Text for a button that opens the Photos app.",
       "isCommentAutoGenerated" : true
     },
+    "Allow Rick under Screen & System Audio Recording in System Settings, then record the next meeting." : {
+
+    },
     "Allow Screen Recording to list windows" : {
       "comment" : "Text for a button that opens the Screen Recording settings.",
       "isCommentAutoGenerated" : true
+    },
+    "Allow this domain" : {
+
     },
     "Allow what you want" : {
       "comment" : "A label describing the onboarding step where the user can choose whether to use a cloud provider or not.",
@@ -1002,12 +546,27 @@
       "comment" : "Label for a toggle that lets the user decide whether to delete API keys in the Keychain.",
       "isCommentAutoGenerated" : true
     },
+    "Also run it on a schedule" : {
+
+    },
     "Always allow" : {
+
+    },
+    "Always allowed" : {
+
+    },
+    "Always asks first, every time" : {
+
+    },
+    "Always blocked" : {
 
     },
     "Answer" : {
       "comment" : "A button that answers a task.",
       "isCommentAutoGenerated" : true
+    },
+    "Any time" : {
+
     },
     "API key" : {
       "comment" : "The label for the API key field in a settings view.",
@@ -1028,6 +587,12 @@
       "comment" : "Label for the button that opens the Apple Intelligence app.",
       "isCommentAutoGenerated" : true
     },
+    "Apple’s on-device model isn’t ready, so the summary waits. %@" : {
+
+    },
+    "Apple's on-device model looks at occasional screenshots of windows with little text, like video or design apps, to make Time Travel searchable. Nothing leaves this Mac. Needs the summaries above." : {
+
+    },
     "Apple's own servers answer when you pick this, and also step in when a request is too large for this Mac or your provider fails." : {
 
     },
@@ -1047,12 +612,18 @@
       "comment" : "Text describing the approval mode.",
       "isCommentAutoGenerated" : true
     },
+    "Approvals are on Auto, so Sentinel only refuses blocked websites and does not ask about new ones. Unattended runs still decline new websites." : {
+
+    },
     "Approve" : {
       "comment" : "The text of the Approve button on a notification.",
       "isCommentAutoGenerated" : true
     },
     "Apps" : {
       "comment" : "Mention list group"
+    },
+    "Ask again later" : {
+
     },
     "Ask anything, or drop a file to attach" : {
       "comment" : "A description of the user's ability to send files.",
@@ -1062,6 +633,21 @@
       "comment" : "Text for the approval mode option that asks for approval each time.",
       "isCommentAutoGenerated" : true
     },
+    "Ask Rick" : {
+
+    },
+    "Ask Rick ${text}" : {
+
+    },
+    "Ask Rick about this" : {
+
+    },
+    "Ask Rick to remind you of something, or to follow up later. It shows up here." : {
+
+    },
+    "Ask Rick to start a task and carry on. It shows up here, and only interrupts you for a decision or when it is done." : {
+
+    },
     "Ask Rick: %@" : {
       "comment" : "A label that describes the text of a message that the user is sending to Rick.",
       "isCommentAutoGenerated" : true
@@ -1070,14 +656,38 @@
       "comment" : "Placeholder text in the composer field.",
       "isCommentAutoGenerated" : true
     },
+    "Asked Rick to set up “%@”. Approve the card in Chat and it shows here." : {
+
+    },
+    "Asked to allow %@: %@" : {
+
+    },
+    "Asked you: %@" : {
+
+    },
     "Asking you" : {
       "comment" : "Background task status"
+    },
+    "Asking you: %@" : {
+
+    },
+    "Asks Rick a question or a quick request and gives back its answer. Anything that needs your approval is declined, since nobody is watching." : {
+
+    },
+    "Asks to allow %@ %@" : {
+
+    },
+    "Asks you" : {
+
     },
     "Asks: %@" : {
       "comment" : "The text in a notification that says a task has ended. The first argument is the task title. The second argument is a longer description of the task.",
       "isCommentAutoGenerated" : true
     },
     "At" : {
+
+    },
+    "At the first unlock after this time." : {
 
     },
     "Attach files" : {
@@ -1098,11 +708,23 @@
       "comment" : "Error message when trying to send a reply with attachments.",
       "isCommentAutoGenerated" : true
     },
+    "Attempt %lld" : {
+
+    },
+    "Attempt %lld started" : {
+
+    },
     "Auto" : {
       "comment" : "Text for the auto approval mode.",
       "isCommentAutoGenerated" : true
     },
+    "Automatic" : {
+
+    },
     "Automatic (set from the command line)" : {
+
+    },
+    "Automatic follows the power source, Low Power Mode and how hot the Mac is. Performance captures most often and keeps sharper screenshots. Saver captures least and keeps smaller ones. A hot Mac also pauses text reading from images and compacts in smaller steps." : {
 
     },
     "Automation" : {
@@ -1117,17 +739,47 @@
       "comment" : "A button that dismisses a conversation detail view and returns to the list of conversations.",
       "isCommentAutoGenerated" : true
     },
+    "Back to meetings" : {
+
+    },
+    "Back to the task list" : {
+
+    },
     "Background tasks" : {
       "comment" : "A heading for the background tasks.",
       "isCommentAutoGenerated" : true
+    },
+    "Balanced" : {
+
     },
     "Basic barge-in." : {
       "comment" : "Text describing the barge-in mode when the user has enabled it.",
       "isCommentAutoGenerated" : true
     },
+    "Blocked" : {
+      "comment" : "Routine run status"
+    },
     "Blocked by a policy on this Mac" : {
       "comment" : "A message that a user can see if their Mac is configured to block Rick.",
       "isCommentAutoGenerated" : true
+    },
+    "Blocked suggestions" : {
+
+    },
+    "Blocked, needs approval" : {
+
+    },
+    "Brain" : {
+      "comment" : "Settings tab"
+    },
+    "Brief times" : {
+
+    },
+    "Briefs" : {
+
+    },
+    "Brings this reminder back later" : {
+
     },
     "Browser" : {
       "comment" : "Section title for browser settings.",
@@ -1153,6 +805,18 @@
       "comment" : "Text for a pill that stops dictation.",
       "isCommentAutoGenerated" : true
     },
+    "Capture effort" : {
+
+    },
+    "Capture is paused. Resume it to start remembering." : {
+
+    },
+    "Capture needs a permission before it can start." : {
+
+    },
+    "Capture paused: permission lapsed" : {
+
+    },
     "Card %lld of %lld, %@" : {
       "comment" : "A card showing the front or back of a card. The first argument is the current card index, starting at 1. The second argument is the total number of cards. The third argument is whether the card is showing the front or back. The fourth argument is the front of the card. The fifth argument is the back of the card.",
       "isCommentAutoGenerated" : true,
@@ -1164,6 +828,9 @@
           }
         }
       }
+    },
+    "Change time" : {
+
     },
     "Changed on disk." : {
       "comment" : "Text displayed in a row below the instructions editor, indicating that the instructions have been changed on disk.",
@@ -1207,6 +874,9 @@
     "Check…" : {
 
     },
+    "Checked when a meeting records" : {
+
+    },
     "Checking" : {
       "comment" : "The text in the status column of an access row.",
       "isCommentAutoGenerated" : true
@@ -1231,6 +901,9 @@
       "comment" : "Text for the \"Choose a skill folder or its SKILL.md file.\" prompt in the macOS open panel.",
       "isCommentAutoGenerated" : true
     },
+    "Choose an app Rick should never capture." : {
+
+    },
     "Choose files" : {
       "comment" : "The label of a button that lets the user choose files to attach to a message.",
       "isCommentAutoGenerated" : true
@@ -1241,6 +914,9 @@
     "Choose…" : {
 
     },
+    "Chooses a day" : {
+
+    },
     "Choosing a menu item" : {
       "comment" : "Text describing the action of choosing a menu item.",
       "isCommentAutoGenerated" : true
@@ -1248,6 +924,9 @@
     "Choosing a menu item in %@" : {
       "comment" : "A verb describing an action that can be performed in a user interface.",
       "isCommentAutoGenerated" : true
+    },
+    "Clear filters" : {
+
     },
     "Clear search" : {
       "comment" : "A button that clears the search text in a search field.",
@@ -1269,6 +948,25 @@
       "comment" : "A button that sends a message or begins dictation. The argument is the mic icon, the second is the text for the button, and the third is the help text.",
       "isCommentAutoGenerated" : true
     },
+    "Clicking %@" : {
+
+    },
+    "Clicking %@ in %@" : {
+      "localizations" : {
+        "en" : {
+          "stringUnit" : {
+            "state" : "new",
+            "value" : "Clicking %1$@ in %2$@"
+          }
+        }
+      }
+    },
+    "Clicking a control" : {
+
+    },
+    "Clicking a control in %@" : {
+
+    },
     "Close" : {
 
     },
@@ -1278,6 +976,12 @@
     "Close attach card" : {
       "comment" : "The accessibility label for the close button in the attach card.",
       "isCommentAutoGenerated" : true
+    },
+    "Close the card and keep the suggestion" : {
+
+    },
+    "Cloud model (recommended)" : {
+
     },
     "Collapsed" : {
       "comment" : "A description of the expanded state of the list of memories used.",
@@ -1324,6 +1028,12 @@
     "Connected to %@" : {
 
     },
+    "Connecting sends your messages, and anything Rick reads for a task, to %@. Summaries of long chats, skill reviews, screen reading and desktop tasks go there too when the chat or Side jobs points to it." : {
+
+    },
+    "Connecting sends your messages, and anything Rick reads for a task, to %@. Summaries of long chats, skill reviews, screen reading and desktop tasks go there too when the chat or Side jobs points to it. Your key stays in your Keychain." : {
+
+    },
     "Contacts" : {
       "comment" : "Display name for the Contacts system permission.",
       "isCommentAutoGenerated" : true
@@ -1334,6 +1044,12 @@
     "Continue" : {
       "comment" : "The label of a button that moves to the next onboarding step.",
       "isCommentAutoGenerated" : true
+    },
+    "Continue chat" : {
+
+    },
+    "Continue this chat" : {
+
     },
     "Control" : {
       "comment" : "Keyboard key name"
@@ -1388,6 +1104,9 @@
       "comment" : "A button that copies a link to the pasteboard.",
       "isCommentAutoGenerated" : true
     },
+    "Copy text" : {
+
+    },
     "Copy the latest diagnostic report" : {
 
     },
@@ -1418,23 +1137,49 @@
       "comment" : "Text displayed in a status label when the model list couldn’t be read, with a suggestion to refresh or type a model ID.",
       "isCommentAutoGenerated" : true
     },
+    "Couldn’t read the timeline" : {
+
+    },
+    "Couldn’t read this image" : {
+
+    },
     "Couldn’t read this provider’s model list, so these are its built-in models. Check your connection, then Refresh." : {
       "comment" : "Text displayed in a status label when a user can't read the model list for a provider.",
       "isCommentAutoGenerated" : true
     },
+    "Couldn’t search the timeline" : {
+
+    },
     "Couldn't send. Your words are in the composer." : {
+
+    },
+    "Create" : {
+
+    },
+    "Current chat" : {
+
+    },
+    "Current chat, %@" : {
 
     },
     "Custom instructions" : {
       "comment" : "Section in Settings.",
       "isCommentAutoGenerated" : true
     },
+    "Custom range" : {
+
+    },
+    "Custom schedule" : {
+
+    },
     "Daily" : {
       "comment" : "Routine schedule: at a time of day"
     },
-    "Data" : {
-      "comment" : "Section title for settings related to data.",
-      "isCommentAutoGenerated" : true
+    "Data and storage" : {
+
+    },
+    "Day" : {
+
     },
     "days" : {
       "comment" : "Unit of a routine interval"
@@ -1449,6 +1194,9 @@
     "Default" : {
       "comment" : "Label for the default image model.",
       "isCommentAutoGenerated" : true
+    },
+    "Delegate" : {
+
     },
     "Delegating" : {
       "comment" : "What Rick is doing when using the desktop worker.",
@@ -1482,6 +1230,27 @@
       "comment" : "The label of a button that deletes everything.",
       "isCommentAutoGenerated" : true
     },
+    "Delete range" : {
+
+    },
+    "Delete range…" : {
+
+    },
+    "Delete this meeting" : {
+
+    },
+    "Delete this range?" : {
+
+    },
+    "Delete this segment" : {
+
+    },
+    "Delete this segment?" : {
+
+    },
+    "Delete?" : {
+
+    },
     "Delete…" : {
       "comment" : "The label of a button that deletes all data from Rick.",
       "isCommentAutoGenerated" : true
@@ -1494,9 +1263,18 @@
       "comment" : "The text that appears when the app is erasing data.",
       "isCommentAutoGenerated" : true
     },
+    "Demo: %@" : {
+
+    },
     "Deny" : {
       "comment" : "Text for the Deny button on a notification.",
       "isCommentAutoGenerated" : true
+    },
+    "Describe screenshots on this Mac" : {
+
+    },
+    "Description" : {
+
     },
     "Diagnostics" : {
 
@@ -1515,6 +1293,9 @@
     "disabled" : {
       "comment" : "MCP dependency status"
     },
+    "Discard" : {
+
+    },
     "Disconnect" : {
       "comment" : "The label of a button that disconnects a provider.",
       "isCommentAutoGenerated" : true
@@ -1527,14 +1308,38 @@
       "comment" : "A button that dismisses an error.",
       "isCommentAutoGenerated" : true
     },
+    "Dismiss this action item" : {
+
+    },
+    "Dismiss this suggestion" : {
+
+    },
+    "Dismissed" : {
+
+    },
+    "Do a task once while Rick watches. It drafts a skill you can read, change and save." : {
+
+    },
+    "Doesn’t record this call" : {
+
+    },
+    "Don’t remember this" : {
+
+    },
     "Done" : {
       "comment" : "Background task status\nPill: the reply finished"
+    },
+    "Done %@" : {
+
     },
     "Download" : {
       "comment" : "A button that downloads a file from a URL.",
       "isCommentAutoGenerated" : true
     },
-    "Download %@ from huggingface.co and keep it on this Mac? Nothing downloads until you press Download." : {
+    "Dragging" : {
+
+    },
+    "Dragging in %@" : {
 
     },
     "Drop files or images" : {
@@ -1545,16 +1350,49 @@
       "comment" : "A description of the drop-down action to attach a file.",
       "isCommentAutoGenerated" : true
     },
+    "Due" : {
+
+    },
+    "Due %@" : {
+
+    },
+    "Due now" : {
+
+    },
     "Each memory is a plain text file in ~/.rick/memory that you can read, edit or delete by hand. Rick saves one when you ask it to remember something. Forgetting can be undone." : {
+
+    },
+    "Earlier" : {
 
     },
     "Echo cancellation on." : {
       "comment" : "Text describing the microphone's echo cancellation mode.",
       "isCommentAutoGenerated" : true
     },
+    "Edit" : {
+
+    },
+    "Edit this memory before saving" : {
+
+    },
+    "End-of-day brief" : {
+
+    },
+    "Ends the recording and drafts a skill" : {
+
+    },
+    "Ends the recording and writes it up" : {
+
+    },
+    "Ends this run" : {
+
+    },
     "Enlarges the picture" : {
       "comment" : "A hint for a button that enlarges a picture.",
       "isCommentAutoGenerated" : true
+    },
+    "Enter a website such as example.com." : {
+
     },
     "Erases your chats, memory, tasks, logs, attachments, browser copies, undo copies and settings, then restarts Rick." : {
       "comment" : "Text displayed in a button that deletes all data from Rick.",
@@ -1562,6 +1400,9 @@
     },
     "error: %@" : {
       "comment" : "MCP dependency status"
+    },
+    "Evening, after" : {
+
     },
     "Every" : {
       "comment" : "Routine schedule: repeats at an interval"
@@ -1571,6 +1412,9 @@
       "isCommentAutoGenerated" : true
     },
     "Every day" : {
+
+    },
+    "Every weekday at 9, brief me on my calendar" : {
 
     },
     "Everything was deleted. Rick could not restart itself, so quit it and open it again." : {
@@ -1589,6 +1433,12 @@
       "comment" : "A button that adds an example mcpServers JSON configuration to the text editor.",
       "isCommentAutoGenerated" : true
     },
+    "example.com" : {
+
+    },
+    "Exclude this app from Time Travel" : {
+
+    },
     "Expanded" : {
       "comment" : "A description of the expanded state of the list of memories used.",
       "isCommentAutoGenerated" : true
@@ -1596,11 +1446,8 @@
     "Export all as Markdown…" : {
 
     },
-    "Extensions" : {
-      "comment" : "Settings tab"
-    },
     "Failed" : {
-      "comment" : "Background task status"
+      "comment" : "Background task status\nRoutine run status"
     },
     "Fast" : {
       "comment" : "Reasoning level: the quickest"
@@ -1611,10 +1458,6 @@
     },
     "File path" : {
       "comment" : "A label for the file path of a routine.",
-      "isCommentAutoGenerated" : true
-    },
-    "File search" : {
-      "comment" : "Section title for settings related to file search.",
       "isCommentAutoGenerated" : true
     },
     "Files" : {
@@ -1646,6 +1489,12 @@
     "Fn" : {
       "comment" : "Keyboard key name"
     },
+    "Follow-ups" : {
+
+    },
+    "For %@" : {
+
+    },
     "Forget" : {
       "comment" : "The label of a button that deletes a fact from the memory store.",
       "isCommentAutoGenerated" : true
@@ -1665,12 +1514,48 @@
       "comment" : "A button that lets the user undo the forgetting of a memory. The argument is the text of the memory that was forgotten.",
       "isCommentAutoGenerated" : true
     },
+    "Found %lld matches. The best one is in %@, %@." : {
+
+    },
+    "Frames are kept for %lld days." : {
+
+    },
+    "From" : {
+
+    },
+    "From the meeting “%@”" : {
+
+    },
+    "From the meeting “%@”: “%@”" : {
+
+    },
+    "From your brief" : {
+
+    },
+    "Gathering your day" : {
+
+    },
     "General" : {
       "comment" : "Settings tab"
     },
     "Getting ready…" : {
       "comment" : "Text displayed in a pill that shows that the app is getting ready.",
       "isCommentAutoGenerated" : true
+    },
+    "Give Rick a Task" : {
+
+    },
+    "Give Rick something to do." : {
+
+    },
+    "Give Rick the task ${goal}" : {
+
+    },
+    "Go to the latest day" : {
+
+    },
+    "Goal" : {
+
     },
     "Good afternoon, %@." : {
 
@@ -1700,9 +1585,17 @@
       "comment" : "A greeting for the user at night.",
       "isCommentAutoGenerated" : true
     },
-    "Hands free" : {
-      "comment" : "Section of the settings view for hands free mode.",
-      "isCommentAutoGenerated" : true
+    "Hand back" : {
+
+    },
+    "Hand Rick a task and carry on. It works in the background and only interrupts you for a decision or when it is done." : {
+
+    },
+    "Handing off a task" : {
+
+    },
+    "Hands free (Advanced)" : {
+
     },
     "Has not run yet" : {
       "comment" : "A description of a routine's last run when it hasn't run yet.",
@@ -1712,9 +1605,21 @@
       "comment" : "A line that shows what Rick heard from the user.",
       "isCommentAutoGenerated" : true
     },
+    "Helper %@: %@" : {
+
+    },
+    "Hide" : {
+
+    },
+    "Hide email addresses in captured text" : {
+
+    },
     "Hides the names" : {
       "comment" : "A hint for a button that hides the names of people in a list.",
       "isCommentAutoGenerated" : true
+    },
+    "Hides this suggestion and asks again later" : {
+
     },
     "High" : {
       "comment" : "Reasoning level"
@@ -1725,16 +1630,12 @@
     "High risk approval needed." : {
 
     },
-    "History" : {
-
-    },
-    "History section" : {
-      "comment" : "Label for the segmented control in the History tab.",
-      "isCommentAutoGenerated" : true
-    },
     "Hold to confirm" : {
       "comment" : "A caption displayed below the name of a button.",
       "isCommentAutoGenerated" : true
+    },
+    "Holds suggestions while a macOS Focus is on, once you allow Rick to see that in the prompt macOS shows. Rick also stays quiet during meetings, in fullscreen apps, while the notch is open and while you type to Rick." : {
+
     },
     "hours" : {
       "comment" : "Unit of a routine interval"
@@ -1746,6 +1647,9 @@
     "Hover over the notch or click it, or choose Open Rick from the Rick icon in the menu bar." : {
 
     },
+    "Hover the notch to read" : {
+
+    },
     "How can I help?" : {
       "comment" : "A heading for the help section of a view.",
       "isCommentAutoGenerated" : true
@@ -1755,6 +1659,12 @@
       "isCommentAutoGenerated" : true
     },
     "How long you stay silent before Rick sends what you said." : {
+
+    },
+    "How often" : {
+
+    },
+    "How often Rick speaks up" : {
 
     },
     "http://localhost:11434/v1" : {
@@ -1785,6 +1695,9 @@
     "Image model" : {
 
     },
+    "Image no longer stored" : {
+
+    },
     "Image output" : {
 
     },
@@ -1804,6 +1717,21 @@
       "comment" : "Label for a button that imports skills.",
       "isCommentAutoGenerated" : true
     },
+    "In 1 hour" : {
+
+    },
+    "In 15 minutes" : {
+
+    },
+    "In progress" : {
+
+    },
+    "In Reminders" : {
+
+    },
+    "In Rick’s reminders" : {
+
+    },
     "Increase" : {
       "comment" : "A button that increases a value.",
       "isCommentAutoGenerated" : true
@@ -1811,6 +1739,9 @@
     "Index" : {
       "comment" : "The name of the x-axis label in a sparkline.",
       "isCommentAutoGenerated" : true
+    },
+    "Input Monitoring" : {
+
     },
     "Interrupted" : {
 
@@ -1821,6 +1752,18 @@
     "Interrupted: review before resuming" : {
       "comment" : "A description of a task that was interrupted and needs to be reviewed before it can be resumed.",
       "isCommentAutoGenerated" : true
+    },
+    "It had nothing to say." : {
+
+    },
+    "It stopped before it finished." : {
+
+    },
+    "It was deleted, or kept longer than your retention allows." : {
+
+    },
+    "It was stopped." : {
+
     },
     "It works. Rick answered." : {
       "comment" : "Text of a status label when Rick successfully answers a message.",
@@ -1833,6 +1776,9 @@
       "comment" : "A description of the data that is deleted when a routine is removed.",
       "isCommentAutoGenerated" : true
     },
+    "Keep" : {
+
+    },
     "Keep %@ when I travel" : {
       "comment" : "A toggle that lets the user decide whether to keep the timezone set in Rick's settings when they travel.",
       "isCommentAutoGenerated" : true
@@ -1841,13 +1787,22 @@
       "comment" : "A prompt to keep holding the button down.",
       "isCommentAutoGenerated" : true
     },
+    "Keep meetings for" : {
+
+    },
     "Keep the activity log for" : {
       "comment" : "Label for the \"Keep the activity log for\" setting in the data settings view.",
       "isCommentAutoGenerated" : true
     },
+    "Keep the request under 6,000 characters." : {
+
+    },
     "Keep the task waiting and answer later from its row" : {
       "comment" : "A button that dismisses a task's question and keeps it in the task list.",
       "isCommentAutoGenerated" : true
+    },
+    "Keep Time Travel screens for" : {
+
     },
     "Keep undo copies for" : {
       "comment" : "Text displayed in a settings row that lets the user choose how many days to keep undo copies.",
@@ -1857,6 +1812,18 @@
       "comment" : "Section title for the voice key settings.",
       "isCommentAutoGenerated" : true
     },
+    "Last 15 minutes" : {
+
+    },
+    "Last hour" : {
+
+    },
+    "Last time: %@" : {
+
+    },
+    "Later" : {
+
+    },
     "Latest" : {
       "comment" : "A button that lets the user choose the latest message in a conversation.",
       "isCommentAutoGenerated" : true
@@ -1864,6 +1831,24 @@
     "Less" : {
       "comment" : "A label for a lower value.",
       "isCommentAutoGenerated" : true
+    },
+    "Let cloud models search my screen history" : {
+
+    },
+    "Let Rick remember your screen" : {
+
+    },
+    "Let Rick remember your screen?" : {
+
+    },
+    "Let Rick speak up" : {
+
+    },
+    "Let Rick write up your meetings" : {
+
+    },
+    "Limited" : {
+
     },
     "Listen for" : {
 
@@ -1875,6 +1860,12 @@
 
     },
     "Listens while Rick speaks." : {
+
+    },
+    "Live view" : {
+
+    },
+    "Live view of %@" : {
 
     },
     "LM Studio" : {
@@ -1911,6 +1902,12 @@
     "Looked up for this reply" : {
 
     },
+    "Looking around a past moment" : {
+
+    },
+    "Looking at a past screen" : {
+
+    },
     "Looking for a tool" : {
       "comment" : "What Rick is doing when he's calling a tool through the MCP.",
       "isCommentAutoGenerated" : true
@@ -1921,7 +1918,19 @@
     "Low" : {
       "comment" : "Reasoning level"
     },
+    "Lowercase words joined by hyphens." : {
+
+    },
+    "Making a card" : {
+
+    },
     "Marking your screen" : {
+
+    },
+    "Marks this reminder done" : {
+
+    },
+    "Matched by words only: this Mac has no sentence model for your language." : {
 
     },
     "Maximum" : {
@@ -1953,238 +1962,16 @@
       "comment" : "A title for a onboarding step.",
       "isCommentAutoGenerated" : true
     },
-    "Time Travel" : {
-
-    },
-    "Open Time Travel" : {
-
-    },
-    "Time Travel section" : {
-
-    },
-    "Timeline" : {
-
-    },
-    "Search" : {
-
-    },
     "Meetings" : {
 
     },
-    "Image no longer stored" : {
+    "Meetings are separate" : {
 
     },
-    "Couldn’t read this image" : {
+    "Meetings is off, so Rick won’t offer to record." : {
 
     },
-    "Previous day" : {
-
-    },
-    "Next day" : {
-
-    },
-    "Day" : {
-
-    },
-    "Chooses a day" : {
-
-    },
-    "Today" : {
-
-    },
-    "%lld frames" : {
-
-    },
-    "Ask Rick about this" : {
-
-    },
-    "Copy text" : {
-
-    },
-    "Search this app" : {
-
-    },
-    "Exclude this app from Time Travel" : {
-
-    },
-    "Delete this segment" : {
-
-    },
-    "Delete range…" : {
-
-    },
-    "this gap" : {
-
-    },
-    "Delete this segment?" : {
-
-    },
-    "Delete this range?" : {
-
-    },
-    "Rick forgets the screenshots and text it kept for %@ from %@ to %@. This can’t be undone." : {
-
-    },
-    "Rick forgets everything it saw from %@ to %@. This can’t be undone." : {
-
-    },
-    "Last 15 minutes" : {
-
-    },
-    "Last hour" : {
-
-    },
-    "Custom range" : {
-
-    },
-    "Delete range" : {
-
-    },
-    "Range" : {
-
-    },
-    "From" : {
-
-    },
-    "To" : {
-
-    },
-    "Capture effort" : {
-
-    },
-    "Automatic follows the power source, Low Power Mode and how hot the Mac is. Performance captures most often and keeps sharper screenshots. Saver captures least and keeps smaller ones. A hot Mac also pauses text reading from images and compacts in smaller steps." : {
-
-    },
-    "Automatic" : {
-
-    },
-    "Performance" : {
-
-    },
-    "Balanced" : {
-
-    },
-    "Saver" : {
-
-    },
-    "Open frame %@ and tell me what was on my screen." : {
-
-    },
-    "About this screen (%@, frame %@): " : {
-
-    },
-    "This screen is private, so Rick won’t attach it." : {
-
-    },
-    "Rick couldn’t read that screen’s image. Asking about its text only." : {
-
-    },
-    "That screen’s image is no longer stored. Asking about its text only." : {
-
-    },
-    "A picture can’t join a reply in progress. Asking by frame instead." : {
-
-    },
-    "Send Time Travel frame %@, its screenshot, to %@?" : {
-
-    },
-    "Send %lld Time Travel screenshots to %@?" : {
-
-    },
-    "Couldn’t read the timeline" : {
-
-    },
-    "Try another day, or turn Time Travel off and on in Settings." : {
-
-    },
-    "Nothing captured yet" : {
-
-    },
-    "Nothing captured this day" : {
-
-    },
-    "Frames are kept for %lld days." : {
-
-    },
-    "Go to the latest day" : {
-
-    },
-    "Rick is capturing now. The first frame shows up within a minute. Frames are kept for %lld days." : {
-
-    },
-    "Capture is paused. Resume it to start remembering." : {
-
-    },
-    "Capture needs a permission before it can start." : {
-
-    },
-    "Time Travel is off." : {
-
-    },
-    "Any time" : {
-
-    },
-    "Past 7 days" : {
-
-    },
-    "Past 30 days" : {
-
-    },
-    "All apps" : {
-
-    },
-    "Clear filters" : {
-
-    },
-    "Search what was on your screen" : {
-
-    },
-    "Couldn’t search the timeline" : {
-
-    },
-    "Matched by words only: this Mac has no sentence model for your language." : {
-
-    },
-    "Newest first. Type three letters or more to search." : {
-
-    },
-    "Opens this moment in the Timeline" : {
-
-    },
-    "Time Travel is paused" : {
-
-    },
-    "Resume" : {
-
-    },
-    "Capture paused: permission lapsed" : {
-
-    },
-    "Allow in System Settings" : {
-
-    },
-    "Let Rick remember your screen" : {
-
-    },
-    "Rick keeps screenshots of what you do and the text on them for %lld days, only on this Mac, so you can scroll back and search." : {
-
-    },
-    "Skips password managers, banks and private windows" : {
-
-    },
-    "Never leaves this Mac unless you allow it" : {
-
-    },
-    "Turn on" : {
-
-    },
-    "Time Travel isn’t available" : {
-
-    },
-    "Rick couldn’t open its timeline. Restart Rick to try again." : {
-
-    },
-    "No frame" : {
+    "Meetings isn’t available" : {
 
     },
     "Memory" : {
@@ -2194,6 +1981,9 @@
     "Memory is not available in this build." : {
       "comment" : "A message displayed when memory is not available in the current build.",
       "isCommentAutoGenerated" : true
+    },
+    "Memory isn’t available." : {
+
     },
     "Memory, skills, models and settings" : {
       "comment" : "A category of data that is not used by the app.",
@@ -2228,6 +2018,9 @@
     "minutes" : {
       "comment" : "Unit of a routine interval"
     },
+    "Missed at %@" : {
+
+    },
     "missing from mcp.json" : {
       "comment" : "MCP dependency status"
     },
@@ -2242,10 +2035,19 @@
       "comment" : "Label for the model source setting in the brain onboarding step.",
       "isCommentAutoGenerated" : true
     },
-    "Models" : {
-      "comment" : "Settings tab"
-    },
     "More" : {
+
+    },
+    "More of them, with a lower bar for what is worth saying." : {
+
+    },
+    "Morning and evening brief" : {
+
+    },
+    "Morning brief" : {
+
+    },
+    "Morning, after" : {
 
     },
     "My calendar changes" : {
@@ -2254,10 +2056,6 @@
     },
     "Name" : {
 
-    },
-    "Natural voice" : {
-      "comment" : "Title of a toggle that enables or disables the use of the user's natural voice.",
-      "isCommentAutoGenerated" : true
     },
     "Needs a look" : {
       "comment" : "A routine's last run: what happened, then when.",
@@ -2269,21 +2067,48 @@
     "Needs approval" : {
       "comment" : "Background task status"
     },
+    "Needs attention" : {
+
+    },
     "Needs review: completion unconfirmed" : {
       "comment" : "A description of a task that needs review.",
       "isCommentAutoGenerated" : true
+    },
+    "Needs you" : {
+
     },
     "Needs your approval: %@" : {
       "comment" : "Text displayed in a notification when a user needs to approve something. The argument is the headline of the approval.",
       "isCommentAutoGenerated" : true
     },
+    "Never capture these apps" : {
+
+    },
+    "Never for this" : {
+
+    },
+    "Never leaves this Mac unless you allow it" : {
+
+    },
+    "Never suggest this again" : {
+
+    },
+    "New chat" : {
+
+    },
     "New conversation after" : {
       "comment" : "Label for the number of minutes after which a new conversation starts after the previous one ends.",
       "isCommentAutoGenerated" : true
     },
+    "Newest first. Type three letters or more to search." : {
+
+    },
     "Next card" : {
       "comment" : "A button that moves to the next card.",
       "isCommentAutoGenerated" : true
+    },
+    "Next day" : {
+
     },
     "Next picture" : {
       "comment" : "A button that moves to the next image in a gallery.",
@@ -2292,6 +2117,12 @@
     "Next run %@" : {
       "comment" : "A line below a routine's name that says when it will run next.",
       "isCommentAutoGenerated" : true
+    },
+    "Next: %@" : {
+      "comment" : "Next few times a routine runs"
+    },
+    "No" : {
+
     },
     "No activity" : {
       "comment" : "A message displayed when a heatmap has no data.",
@@ -2316,6 +2147,12 @@
       "comment" : "A message displayed when a chart has no data.",
       "isCommentAutoGenerated" : true
     },
+    "No frame" : {
+
+    },
+    "No line says “%@”." : {
+
+    },
     "No longer saved" : {
       "comment" : "A description of a memory that no longer exists in the user's memory.",
       "isCommentAutoGenerated" : true
@@ -2327,6 +2164,9 @@
     "No MCP servers added" : {
       "comment" : "A message displayed when a user has not added any MCP servers.",
       "isCommentAutoGenerated" : true
+    },
+    "No meetings yet" : {
+
     },
     "No memory matches." : {
       "comment" : "A message displayed when no memories match the filter.",
@@ -2346,6 +2186,18 @@
       "comment" : "A message displayed when a gallery has no images.",
       "isCommentAutoGenerated" : true
     },
+    "No reminders" : {
+
+    },
+    "No routines yet" : {
+
+    },
+    "No speech was heard in this recording." : {
+
+    },
+    "No suggestions, only urgent items." : {
+
+    },
     "No supported browser is installed, so there are no sign-ins to copy. Rick can download one for its own use." : {
       "comment" : "A message displayed when no browser is installed.",
       "isCommentAutoGenerated" : true
@@ -2353,6 +2205,9 @@
     "No times left" : {
       "comment" : "A message displayed when there are no times left.",
       "isCommentAutoGenerated" : true
+    },
+    "Normal" : {
+
     },
     "Not allowed" : {
       "comment" : "A string that describes why a system access is denied.",
@@ -2362,22 +2217,61 @@
       "comment" : "A text that indicates that the user hasn't yet been asked for permission.",
       "isCommentAutoGenerated" : true
     },
+    "Not now" : {
+
+    },
     "Not rated" : {
       "comment" : "A caption displayed below the star rating.",
       "isCommentAutoGenerated" : true
     },
+    "Nothing allowed yet. Allow this domain on a card adds it here." : {
+
+    },
+    "Nothing blocked." : {
+
+    },
+    "Nothing but urgent items between these times. The rest waits for the brief." : {
+
+    },
+    "Nothing captured this day" : {
+
+    },
+    "Nothing captured yet" : {
+
+    },
+    "Nothing delegated yet" : {
+
+    },
+    "Nothing on your timeline matches." : {
+
+    },
     "Nothing remembered yet. Ask Rick to remember something, for example \"remember that I prefer short answers\"." : {
+
+    },
+    "Nothing was recorded." : {
+
+    },
+    "Nothing yet." : {
 
     },
     "Nothing yet. Always allow on an approval card adds it here, and Rick asks again once you remove it." : {
       "comment" : "A description of the empty state of the remembered permissions list.",
       "isCommentAutoGenerated" : true
     },
+    "Nothing yet. When Rick notices something lasting on your screen, such as a person, a project or a preference, it waits here. Nothing is saved unless you say so." : {
+
+    },
     "Notice" : {
       "comment" : "Text of a pill that shows a notice.",
       "isCommentAutoGenerated" : true
     },
     "Notify me about background tasks" : {
+
+    },
+    "Now" : {
+
+    },
+    "Of inactivity. Earlier chats stay in Chats." : {
 
     },
     "Off" : {
@@ -2387,9 +2281,21 @@
       "comment" : "Footnote for the setting that allows users to disable the fallback to this Mac if the model fails.",
       "isCommentAutoGenerated" : true
     },
+    "Off: when a chat could be answered by Apple's Private Cloud Compute or a cloud provider, Rick keeps the timeline tools out of it. On: those chats can use them, and each read asks you first. Anything the tools already returned in a chat is sent along if you later switch it to a cloud model." : {
+
+    },
+    "Offer to record meetings" : {
+
+    },
     "Older changes can no longer be undone, and the file copies kept for them are deleted." : {
       "comment" : "Text displayed in a settings row that lets the user select how many days of undo copies to keep.",
       "isCommentAutoGenerated" : true
+    },
+    "Older recordings, transcripts, summaries and action items are deleted." : {
+
+    },
+    "Older screenshots and the text read from them are deleted." : {
+
     },
     "Ollama" : {
 
@@ -2408,6 +2314,9 @@
     },
     "Once" : {
       "comment" : "Routine schedule: one time"
+    },
+    "One-time" : {
+
     },
     "Only the days chosen" : {
 
@@ -2433,9 +2342,18 @@
     "Open folder" : {
 
     },
+    "Open frame %@ and tell me what was on my screen." : {
+
+    },
     "Open Image%@" : {
       "comment" : "Opens the image in the default application.",
       "isCommentAutoGenerated" : true
+    },
+    "Open in %@" : {
+
+    },
+    "Open in default browser (%@ is not installed)" : {
+
     },
     "Open Link" : {
       "comment" : "A button that opens a link.",
@@ -2448,6 +2366,12 @@
     "Open now" : {
       "comment" : "Text for opening a window.",
       "isCommentAutoGenerated" : true
+    },
+    "Open panel" : {
+
+    },
+    "Open Reminders" : {
+
     },
     "Open Rick" : {
       "comment" : "Opens Rick",
@@ -2464,6 +2388,15 @@
       "comment" : "A button that opens the skills folder.",
       "isCommentAutoGenerated" : true
     },
+    "Open System Settings" : {
+
+    },
+    "Open Time Travel" : {
+
+    },
+    "Open to review the full command." : {
+
+    },
     "Opening an app" : {
       "comment" : "Description of a working status when the user is opening an app.",
       "isCommentAutoGenerated" : true
@@ -2476,11 +2409,44 @@
       "comment" : "A hint for the accessibility label of the button that opens Rick.",
       "isCommentAutoGenerated" : true
     },
+    "Opens Rick's notch on the screen under the pointer." : {
+
+    },
+    "Opens Rick's Time Travel tab, where you scroll back and search your past screens." : {
+
+    },
+    "Opens the chat that set this reminder" : {
+
+    },
     "Opens the link" : {
+
+    },
+    "Opens the moment in Time Travel" : {
+
+    },
+    "Opens the transcript" : {
+
+    },
+    "Opens this moment in the Timeline" : {
 
     },
     "Option" : {
       "comment" : "Keyboard key name"
+    },
+    "Optional. So Rick can hear the other people on a call you say yes to recording. macOS has no way to check this, so Rick finds out when a meeting records. If a meeting records only your side, allow Rick in System Settings under Privacy & Security > Screen & System Audio Recording." : {
+
+    },
+    "Optional. So Rick can tell when you press a key while it uses your keyboard, and stop. Moving the mouse stops it without this." : {
+
+    },
+    "Password managers, banks and private browser windows are never captured." : {
+
+    },
+    "Past 7 days" : {
+
+    },
+    "Past 30 days" : {
+
     },
     "Paste" : {
       "comment" : "The label of a button that pastes text.",
@@ -2494,12 +2460,18 @@
       "comment" : "Name of an attachment for a pasted image.",
       "isCommentAutoGenerated" : true
     },
+    "Pause" : {
+
+    },
     "Pause before sending" : {
       "comment" : "Footnote for the pause before sending setting.",
       "isCommentAutoGenerated" : true
     },
     "Paused" : {
       "comment" : "Background task status"
+    },
+    "Paused because you used the mouse or keyboard. Hand back?" : {
+
     },
     "Paused while the screen is locked." : {
       "comment" : "Reason why the Mac is not in use, when the screen is locked.",
@@ -2513,8 +2485,20 @@
       "comment" : "Text displayed in a notification when Rick is paused because the user is speaking.",
       "isCommentAutoGenerated" : true
     },
+    "Paused, you took over" : {
+      "comment" : "Pill: Rick stopped because the person moved the mouse or pressed a key while it was using them"
+    },
+    "Pauses this task so you can use the Mac yourself" : {
+
+    },
+    "Pausing after this step" : {
+
+    },
     "People" : {
       "comment" : "Mention list group"
+    },
+    "Performance" : {
+
     },
     "Photos" : {
       "comment" : "Mention list group"
@@ -2527,17 +2511,48 @@
       "comment" : "A label for the image.",
       "isCommentAutoGenerated" : true
     },
+    "Pill first" : {
+
+    },
+    "Pill first shows the answer in the pill under the notch. Open panel also opens the notch, without taking the keyboard, once Rick has finished an answer to something you typed (or an answer with a card or picture), and closes it again if you leave it alone. Answers to your voice always come in the pill. While Rick works, only the pill shows it." : {
+      "comment" : "The footnote for the \"When Rick answers\" section of the settings.",
+      "isCommentAutoGenerated" : true
+    },
+    "Plan" : {
+
+    },
     "Planning" : {
       "comment" : "Text for a working status when Rick is planning something.",
       "isCommentAutoGenerated" : true
+    },
+    "Play from %@" : {
+
+    },
+    "Play from here" : {
+
+    },
+    "Play my side" : {
+
+    },
+    "Play their side" : {
+
     },
     "Preparing speech model %@" : {
       "comment" : "The text of the speech model progress.",
       "isCommentAutoGenerated" : true
     },
+    "Pressing a key" : {
+
+    },
+    "Pressing a key in %@" : {
+
+    },
     "Previous card" : {
       "comment" : "A button that moves to the previous card.",
       "isCommentAutoGenerated" : true
+    },
+    "Previous day" : {
+
     },
     "Previous picture" : {
       "comment" : "A label for a button that goes to the previous image.",
@@ -2546,9 +2561,18 @@
     "Privacy" : {
       "comment" : "Settings tab"
     },
+    "Proactive" : {
+
+    },
+    "Promises" : {
+
+    },
     "Provider" : {
       "comment" : "Label for a settings row that shows a drop-down menu for selecting a cloud provider.",
       "isCommentAutoGenerated" : true
+    },
+    "Push to talk" : {
+
     },
     "Question from the task %@. %@" : {
       "comment" : "A label that describes the question's content.",
@@ -2576,13 +2600,25 @@
       "comment" : "A prompt for a text field that appears when a reply is being sent.",
       "isCommentAutoGenerated" : true
     },
+    "Quiet" : {
+      "comment" : "Routine run status"
+    },
     "Quiet check, changed" : {
       "comment" : "A routine's last run: what happened, then when.",
       "isCommentAutoGenerated" : true
     },
+    "Quiet check, no change" : {
+
+    },
+    "Quiet check, no change: %@" : {
+
+    },
     "Quiet check: only run when something changes" : {
       "comment" : "A toggle that lets the user choose whether a routine should only run when something changes.",
       "isCommentAutoGenerated" : true
+    },
+    "Quiet hours" : {
+
     },
     "Quit Rick" : {
 
@@ -2594,8 +2630,10 @@
 
     },
     "Ran" : {
-      "comment" : "A routine's last run: what happened, then when.",
-      "isCommentAutoGenerated" : true
+      "comment" : "Routine run status"
+    },
+    "Range" : {
+
     },
     "Reading a page" : {
       "comment" : "Text describing a tool used to read a webpage.",
@@ -2613,9 +2651,36 @@
       "comment" : "What Rick is doing, when he is recalling something.",
       "isCommentAutoGenerated" : true
     },
+    "Recent activity" : {
+
+    },
     "Recommended" : {
       "comment" : "A heading for the recommended models.",
       "isCommentAutoGenerated" : true
+    },
+    "Record" : {
+
+    },
+    "Record “%@”?" : {
+
+    },
+    "Record %@ from %@?" : {
+
+    },
+    "Record the meeting “%@”?" : {
+
+    },
+    "Recording" : {
+
+    },
+    "Recording a demo · %lld steps" : {
+
+    },
+    "Recording a meeting" : {
+      "comment" : "Pill: a meeting is being recorded"
+    },
+    "Records your side and the call app’s sound, not the rest of your Mac" : {
+
     },
     "Refresh" : {
       "comment" : "Button title to refresh the list of saved tasks.",
@@ -2625,6 +2690,21 @@
       "comment" : "A button that reloads the instructions from disk.",
       "isCommentAutoGenerated" : true
     },
+    "Remember my screen" : {
+
+    },
+    "Remember this" : {
+
+    },
+    "Remember: %@" : {
+
+    },
+    "Remember: %@?" : {
+
+    },
+    "Remembered" : {
+
+    },
     "Remembered permissions" : {
       "comment" : "Title of a section that lists permissions that the user has allowed permanently.",
       "isCommentAutoGenerated" : true
@@ -2632,6 +2712,12 @@
     "Remembering" : {
       "comment" : "Action of a task that is being remembered.",
       "isCommentAutoGenerated" : true
+    },
+    "Remind me (Rick)" : {
+
+    },
+    "Remind you %@: %@?" : {
+
     },
     "Reminders" : {
       "comment" : "The name of the settings pane for the user's reminders.",
@@ -2660,6 +2746,9 @@
     "Remove voice" : {
 
     },
+    "Removes this reminder for good" : {
+
+    },
     "Removes this tag" : {
 
     },
@@ -2677,6 +2766,9 @@
       "comment" : "Label for a stepper that lets the user choose how often a routine should repeat.",
       "isCommentAutoGenerated" : true
     },
+    "Replies" : {
+
+    },
     "Reply" : {
       "comment" : "Action to reply to a question.",
       "isCommentAutoGenerated" : true
@@ -2685,11 +2777,26 @@
       "comment" : "A note that a reply was cut off at the limit and the user can either ask Rick to continue or raise the reply budget in settings.",
       "isCommentAutoGenerated" : true
     },
+    "Reply ready" : {
+      "comment" : "Pill: a longer reply is waiting in the notch"
+    },
+    "Request" : {
+
+    },
+    "Reset %lld" : {
+
+    },
     "Reset all" : {
       "comment" : "Button title to reset all permissions.",
       "isCommentAutoGenerated" : true
     },
     "Restarted before acting: ready to rerun" : {
+
+    },
+    "Result" : {
+
+    },
+    "Resume" : {
 
     },
     "Resume with fresh observation" : {
@@ -2708,6 +2815,9 @@
         }
       }
     },
+    "Review what Rick learned" : {
+
+    },
     "Reviewing your screen" : {
       "comment" : "Text describing the working status when Rick is using the screen.",
       "isCommentAutoGenerated" : true
@@ -2716,23 +2826,83 @@
       "comment" : "The main window of the app.",
       "isCommentAutoGenerated" : true
     },
+    "Rick also skips password managers and banking apps without being told." : {
+
+    },
     "Rick answered." : {
       "comment" : "Text to be spoken by VoiceOver when the user opens Rick.",
       "isCommentAutoGenerated" : true
+    },
+    "Rick asks before any reply, task or routine reaches a website you have not allowed." : {
+
+    },
+    "Rick asks before it records a meeting, every time." : {
+
+    },
+    "Rick asks each site you browsed for its own icon, over https and never through a third-party service, so that site sees a request from this Mac. Off: the browser's icon shows instead." : {
+
     },
     "Rick asks the first time. Choose Always allow on a card and it does not ask for that same action again. Routines that run while you are away still decline anything that needs an answer." : {
       "comment" : "A description of the approval mode.",
       "isCommentAutoGenerated" : true
     },
+    "Rick cannot start a task right now." : {
+
+    },
     "Rick could not answer. You can try again." : {
       "comment" : "Text displayed when Rick fails to answer a message.",
       "isCommentAutoGenerated" : true
+    },
+    "Rick could not finish: %@" : {
+
     },
     "Rick could not start the microphone: %@" : {
       "comment" : "The second argument is the reason for the failure.",
       "isCommentAutoGenerated" : true
     },
+    "Rick couldn’t find the call app’s sound, so it recorded all the sound your Mac played, apart from Rick’s own." : {
+
+    },
+    "Rick couldn’t finish this meeting." : {
+
+    },
+    "Rick couldn’t open its meetings. Restart Rick to try again." : {
+
+    },
+    "Rick couldn’t open its timeline. Restart Rick to try again." : {
+
+    },
+    "Rick couldn’t open the microphone, so your side of the call isn’t recorded. Check Microphone access in System Settings." : {
+
+    },
+    "Rick couldn’t read that screen’s image. Asking about its text only." : {
+
+    },
+    "Rick couldn’t record the other side of the call. Allow Rick under Screen & System Audio Recording in System Settings." : {
+
+    },
     "Rick couldn’t start" : {
+
+    },
+    "Rick does not check which websites a request reaches." : {
+
+    },
+    "Rick does nothing until you hand it back." : {
+
+    },
+    "Rick forgets everything it saw from %@ to %@. This can’t be undone." : {
+
+    },
+    "Rick forgets the screenshots and text it kept for %@ from %@ to %@. This can’t be undone." : {
+
+    },
+    "Rick found a call in %@. It records only if you say yes." : {
+
+    },
+    "Rick has a suggestion" : {
+      "comment" : "Pill: Rick offers something unprompted"
+    },
+    "Rick has no model to answer with right now. %@" : {
 
     },
     "Rick is an assistant that lives at the top of your screen and does things on your Mac when you ask." : {
@@ -2743,9 +2913,42 @@
       "comment" : "Text displayed in a warning banner at the top of the screen when the user tries to send a message while Rick is busy.",
       "isCommentAutoGenerated" : true
     },
+    "Rick is busy with another reply, or has no model ready." : {
+
+    },
+    "Rick is capturing now. The first frame shows up within a minute. Frames are kept for %lld days." : {
+
+    },
+    "Rick is recording a demo" : {
+
+    },
+    "Rick is still replying. Drop the files again once the reply is done." : {
+
+    },
+    "Rick is still starting. Try again in a moment." : {
+
+    },
     "Rick is thinking…" : {
       "comment" : "A placeholder text that appears when Rick is thinking.",
       "isCommentAutoGenerated" : true
+    },
+    "Rick keeps screenshots and the text on them for %lld days, only on this Mac, so you can scroll back and search." : {
+
+    },
+    "Rick keeps screenshots of what you do and the text on them for %lld days, only on this Mac, so you can scroll back and search." : {
+
+    },
+    "Rick keeps screenshots of what you do and the text on them, only on this Mac, so you can scroll back and search. It skips password managers, banks and private windows, and blanks card numbers, keys and passwords from the text." : {
+
+    },
+    "Rick keeps the latest tasks only." : {
+
+    },
+    "Rick looks at the screen again, then carries on" : {
+
+    },
+    "Rick may offer a suggestion or a brief without being asked, in a pill under the notch. Urgent items, such as a reminder you set coming due, always get through, except while you are in a meeting. Turn this off and Rick says nothing on its own." : {
+
     },
     "Rick needs microphone access first." : {
       "comment" : "Text to display when the user has not yet given Rick permission to use the microphone.",
@@ -2759,9 +2962,15 @@
       "comment" : "A footnote that describes the privacy settings.",
       "isCommentAutoGenerated" : true
     },
+    "Rick never sends it to a cloud model unless you allow that in Settings." : {
+
+    },
     "Rick reads relevant workflows automatically. You can also type $skill-name to select one. Built-in skills can be disabled; imported skills can be removed." : {
       "comment" : "A",
       "isCommentAutoGenerated" : true
+    },
+    "Rick saw your keyboard or mouse and stopped. It carries on after %lld quiet seconds or when you hand back." : {
+
     },
     "Rick says: %@" : {
       "comment" : "A label that reads \"Rick says: ...\" and is followed by the text Rick said aloud.",
@@ -2770,13 +2979,31 @@
     "Rick stopped before it finished." : {
 
     },
+    "Rick suggests: %@" : {
+
+    },
+    "Rick suggests: %@. %lld more waiting" : {
+
+    },
     "Rick Tools" : {
       "comment" : "A menu for Rick-related actions.",
       "isCommentAutoGenerated" : true
     },
+    "Rick tries every action in the background first and checks that something changed. If nothing did, or the app ignores background input as Chrome and Electron apps do, it brings the app to the front and uses your own mouse and keyboard, and your pointer stays where it ends. It stops if you touch them. Turn this off to keep Rick in the background; an action the app ignores is then reported instead of retried." : {
+
+    },
+    "Rick watches you do a task once, then drafts a skill you can review" : {
+
+    },
+    "Rick works best with a cloud model you choose. Add a provider and key, or stay on this Mac. You can change this any time in Settings." : {
+
+    },
     "Rick works without these. Each one unlocks something, and you can change them later in Settings." : {
       "comment" : "A description of the permissions that can be configured in Settings.",
       "isCommentAutoGenerated" : true
+    },
+    "Rick wrote down your steps as a skill. Read it, change anything, then save. Passwords and codes were never recorded." : {
+
     },
     "Rick's browser starts from a copy of your last-used browser profile's cookies and logins, so pages you are already signed in to stay signed in. Your own browser is never touched. Turning this off deletes the copy." : {
 
@@ -2790,16 +3017,33 @@
     "Routines" : {
 
     },
+    "Routines run with nobody watching, so anything that needs your approval is blocked. Run one with you here to see what it needs." : {
+
+    },
+    "Routines section" : {
+
+    },
+    "Run history" : {
+
+    },
+    "Run it once now with me after saving, to see what it needs" : {
+
+    },
     "Run now" : {
       "comment" : "A button that runs a routine immediately.",
       "isCommentAutoGenerated" : true
     },
+    "Run once now with me" : {
+
+    },
     "Run when" : {
 
     },
+    "Run with me" : {
+
+    },
     "Running" : {
-      "comment" : "A label displayed for a task that is currently running.",
-      "isCommentAutoGenerated" : true
+      "comment" : "Routine run status"
     },
     "Running a command" : {
       "comment" : "Title of a working status when Rick is running a command.",
@@ -2817,15 +3061,30 @@
       "comment" : "Title of the Models pane when the input route is the same as the chat.",
       "isCommentAutoGenerated" : true
     },
+    "Save" : {
+
+    },
     "Save Image%@ As…" : {
 
     },
     "Save instructions" : {
 
     },
+    "Save skill" : {
+
+    },
+    "Save to memory" : {
+
+    },
     "Saved attachments" : {
       "comment" : "Name of a saved attachment.",
       "isCommentAutoGenerated" : true
+    },
+    "Saver" : {
+
+    },
+    "Say one above, for example “Every weekday at 9, brief me on my calendar”." : {
+
     },
     "Say progress on long tasks" : {
 
@@ -2840,6 +3099,24 @@
       "comment" : "Label for the schedule picker in the routine form.",
       "isCommentAutoGenerated" : true
     },
+    "Scheduled runs work without you, so anything that needs an approval is declined. You can change or remove it in the Routines tab." : {
+
+    },
+    "Scheduling" : {
+
+    },
+    "Screen" : {
+
+    },
+    "Screen memory" : {
+
+    },
+    "Screen memory is off. Turn it on in Settings, General, Proactive, Advanced, and Rick will suggest things it notices on your screen." : {
+
+    },
+    "Screen reading, desktop tasks and their checks need a model that reads images, so they follow the chat." : {
+
+    },
     "Screen Recording" : {
       "comment" : "Text for the screen recording system access.",
       "isCommentAutoGenerated" : true
@@ -2848,6 +3125,9 @@
       "comment" : "Text displayed in a notification when Screen Recording is off for Rick.",
       "isCommentAutoGenerated" : true
     },
+    "Screenshots still show them." : {
+
+    },
     "Scrolling" : {
       "comment" : "Text describing the action of scrolling.",
       "isCommentAutoGenerated" : true
@@ -2855,24 +3135,69 @@
     "Scrolling in %@" : {
 
     },
+    "Search" : {
+
+    },
     "Search conversations" : {
       "comment" : "A label for a search field in the history view.",
       "isCommentAutoGenerated" : true
     },
+    "Search for" : {
+
+    },
     "Search inside files" : {
+
+    },
+    "Search this app" : {
+
+    },
+    "Search this transcript" : {
+
+    },
+    "Search Time Travel" : {
+
+    },
+    "Search Time Travel for ${query}" : {
+
+    },
+    "Search what was on your screen" : {
 
     },
     "Search, or type a model id" : {
       "comment" : "A label for a search field in the model choice view.",
       "isCommentAutoGenerated" : true
     },
+    "Searches what was on your screen in the past, using the Time Travel history on this Mac. The search runs locally. The matches go only to the shortcut that asked." : {
+
+    },
     "Searching the web" : {
       "comment" : "Text describing the action of searching the web.",
       "isCommentAutoGenerated" : true
     },
+    "Searching your meetings" : {
+
+    },
+    "Searching your past chats" : {
+
+    },
+    "Searching your timeline" : {
+
+    },
+    "Seen in %@: “%@”" : {
+
+    },
+    "Seen on your screen: “%@”" : {
+
+    },
+    "Seen: “%@”" : {
+
+    },
     "Send" : {
       "comment" : "Text for a button in a notification that asks for a reply.",
       "isCommentAutoGenerated" : true
+    },
+    "Send %lld Time Travel screenshots to %@?" : {
+
     },
     "Send message" : {
       "comment" : "A button that sends a message.",
@@ -2882,12 +3207,21 @@
       "comment" : "A call-to-action for the user to try Rick.",
       "isCommentAutoGenerated" : true
     },
+    "Send Time Travel frame %@, its screenshot, to %@?" : {
+
+    },
     "Sending a notification" : {
 
     },
     "Sends your last message again" : {
       "comment" : "A hint for the Retry button.",
       "isCommentAutoGenerated" : true
+    },
+    "Sent to Rick." : {
+
+    },
+    "Sentinel" : {
+
     },
     "Server address" : {
 
@@ -2903,6 +3237,12 @@
       "comment" : "The button that opens the Rick app.",
       "isCommentAutoGenerated" : true
     },
+    "Setting a value" : {
+
+    },
+    "Setting a value in %@" : {
+
+    },
     "Settings" : {
       "comment" : "Label for the Settings tab.",
       "isCommentAutoGenerated" : true
@@ -2914,16 +3254,15 @@
     "Settings…" : {
 
     },
-    "Shell" : {
-      "comment" : "Section title for settings related to the shell.",
-      "isCommentAutoGenerated" : true
-    },
     "Show %@ in Finder" : {
 
     },
     "Show %lld more" : {
       "comment" : "A button that shows more or fewer links.",
       "isCommentAutoGenerated" : true
+    },
+    "Show a test suggestion" : {
+
     },
     "Show details" : {
       "comment" : "Label for a toggle that shows details in the UI.",
@@ -2948,7 +3287,13 @@
       "comment" : "A button that opens the Finder to show the crash and hang reports.",
       "isCommentAutoGenerated" : true
     },
+    "Show in the notch" : {
+
+    },
     "Show less" : {
+
+    },
+    "Show me" : {
 
     },
     "Show me the notch" : {
@@ -2959,13 +3304,25 @@
       "comment" : "The text of a button that shows more text.",
       "isCommentAutoGenerated" : true
     },
+    "Show Rick How…" : {
+
+    },
+    "Show website icons" : {
+
+    },
     "Showing the newest 300. Older memories stay in the folder." : {
       "comment" : "A description of the memory list.",
       "isCommentAutoGenerated" : true
     },
+    "Shows a test suggestion. Close the notch to see it float below it." : {
+
+    },
     "Shows all the text" : {
       "comment" : "A hint for a button that shows all the text.",
       "isCommentAutoGenerated" : true
+    },
+    "Shows every chat and task" : {
+
     },
     "Shows everything Rick remembers" : {
 
@@ -2981,22 +3338,67 @@
     "Shows the names" : {
 
     },
+    "Shows the plan, timeline and result" : {
+
+    },
+    "Shows the task that set this reminder" : {
+
+    },
+    "Shows this moment in Time Travel" : {
+
+    },
+    "Shows this task in Chats" : {
+
+    },
     "Shows this task's question again" : {
       "comment" : "A hint for the user to answer the task's question.",
       "isCommentAutoGenerated" : true
+    },
+    "Side jobs" : {
+
+    },
+    "Side jobs follow the chat model" : {
+
+    },
+    "Side jobs get summaries of long chats, without Time Travel and meeting details unless Time Travel cloud access is on, and live screenshots for screen reading and desktop tasks. Same as chat sends them wherever the chat goes." : {
+
+    },
+    "Side jobs model" : {
+
+    },
+    "Side jobs run on this Mac" : {
+
     },
     "Skill ‘%@’ is disabled or unavailable. Enable it in Settings." : {
       "comment" : "The name of the skill that was picked.",
       "isCommentAutoGenerated" : true
     },
     "Skills" : {
-      "comment" : "Mention list group"
+      "comment" : "Mention list group\nSettings tab"
     },
     "Skip for now" : {
       "comment" : "A button that skips the onboarding flow for now.",
       "isCommentAutoGenerated" : true
     },
     "Skipped" : {
+
+    },
+    "Skips password managers, banks and private windows" : {
+
+    },
+    "Skips what is private" : {
+
+    },
+    "Snooze" : {
+
+    },
+    "Snooze 1 hour" : {
+
+    },
+    "Snoozed until %@" : {
+
+    },
+    "So Rick can look at an app's window when it needs to, and remember your screen if you turn on Time Travel. macOS may ask you to restart Rick." : {
 
     },
     "So Rick can look up the people you mention." : {
@@ -3025,6 +3427,9 @@
     "Some items could not be deleted:" : {
 
     },
+    "Something you said you would do." : {
+
+    },
     "Speak over Rick" : {
       "comment" : "Description of a setting that allows the user to control whether Rick's voice is cancelled out of the microphone.",
       "isCommentAutoGenerated" : true
@@ -3040,9 +3445,36 @@
       "comment" : "Footnote for the \"Speak over Rick\" setting in the Voice settings.",
       "isCommentAutoGenerated" : true
     },
+    "Started" : {
+
+    },
+    "Started “%@” with you here. Anything it needs approval for asks you." : {
+
+    },
+    "Started a helper: %@" : {
+
+    },
+    "Started: %@" : {
+
+    },
     "Starting" : {
       "comment" : "Text shown in the background task's progress bar while it is still running.",
       "isCommentAutoGenerated" : true
+    },
+    "Starts a background task in Rick and returns its ID. Rick reports back when it is done, and asks in the notch before anything risky." : {
+
+    },
+    "Starts again from a fresh look at where it left off" : {
+
+    },
+    "Starts recording this call" : {
+
+    },
+    "Stay quiet during a Focus" : {
+
+    },
+    "Stays on this Mac" : {
+
     },
     "Step %lld of %lld: %@" : {
       "comment" : "A step indicator showing the current onboarding step.",
@@ -3055,6 +3487,15 @@
           }
         }
       }
+    },
+    "Steps" : {
+
+    },
+    "Still recording." : {
+
+    },
+    "Still waiting. Draft a nudge?" : {
+
     },
     "Stop" : {
       "comment" : "A button that stops a background task.",
@@ -3072,6 +3513,15 @@
       "isCommentAutoGenerated" : true
     },
     "Stop Everything" : {
+
+    },
+    "Stop Everything in Rick" : {
+
+    },
+    "Stop recording" : {
+
+    },
+    "Stop Showing Rick" : {
 
     },
     "Stop speaking" : {
@@ -3093,19 +3543,58 @@
     "Stopped everything" : {
 
     },
+    "Stopped everything." : {
+
+    },
+    "Stops capturing until you turn this off. It stays paused after Rick restarts." : {
+
+    },
     "Stops every background task and everything else Rick is doing" : {
 
     },
+    "Stops Rick's reply, speech, background tasks, agents and browser. Time Travel capture stays as it was." : {
+
+    },
     "Stops this background task" : {
+
+    },
+    "Stops this task" : {
+
+    },
+    "Suggest things to remember" : {
+
+    },
+    "Suggestion: %@" : {
+
+    },
+    "Suggestions (%lld)" : {
+
+    },
+    "Summaries are made on this Mac by Apple's on-device model." : {
+
+    },
+    "Summarize my screen by the hour" : {
+
+    },
+    "Summarizing" : {
+
+    },
+    "Summarizing…" : {
 
     },
     "System access" : {
       "comment" : "Section title for system access settings.",
       "isCommentAutoGenerated" : true
     },
+    "System Audio Recording" : {
+
+    },
     "Take back queued message" : {
       "comment" : "A button that takes back a queued message.",
       "isCommentAutoGenerated" : true
+    },
+    "Take over" : {
+
     },
     "Talk" : {
 
@@ -3114,6 +3603,9 @@
 
     },
     "Tap to talk" : {
+
+    },
+    "Task" : {
 
     },
     "Task %@ asks: %@" : {
@@ -3160,6 +3652,9 @@
     "Tasks, routines and the activity log" : {
 
     },
+    "Teach Rick a task" : {
+
+    },
     "Test" : {
       "comment" : "A button that tests a MCP server.",
       "isCommentAutoGenerated" : true
@@ -3171,9 +3666,24 @@
       "comment" : "A description of a model that can only read text.",
       "isCommentAutoGenerated" : true
     },
+    "That app has no bundle identifier, so Rick cannot recognize its windows." : {
+
+    },
+    "That audio can’t be played." : {
+
+    },
+    "That is as many steps as one demo holds. Stop to review it." : {
+
+    },
     "That message is too long to send while Rick is replying. Wait for the reply, or shorten it." : {
       "comment" : "Error message when a user tries to send a message longer than the queue can handle.",
       "isCommentAutoGenerated" : true
+    },
+    "That screen’s image is no longer stored. Asking about its text only." : {
+
+    },
+    "That took too long for a quick answer. Ask again as a task, so Rick can keep working in the background." : {
+
     },
     "That was already answered." : {
       "comment" : "Error message when the user tries to answer a question that's already been answered.",
@@ -3193,6 +3703,18 @@
     "The notch" : {
 
     },
+    "The on-device model returned nothing for this meeting." : {
+
+    },
+    "The other side of the call stayed silent while the call app was playing sound, which is what a missing System Audio Recording permission looks like. Allow Rick under Screen & System Audio Recording in System Settings." : {
+
+    },
+    "The routine is saved, but the run did not start: %@" : {
+
+    },
+    "The skill is saved, but the routine was not: %@" : {
+
+    },
     "The speech model is not on this Mac yet. Hold the talk key once to download it." : {
 
     },
@@ -3204,10 +3726,19 @@
       "comment" : "A description of an error that might occur when downloading a voice. The argument is text describing the underlying error.",
       "isCommentAutoGenerated" : true
     },
+    "There is no transcript." : {
+
+    },
     "There is not enough free disk space for the voice. Free some space, then try again." : {
 
     },
     "These memories have been forgotten." : {
+
+    },
+    "Things Rick noticed on your screen. Needs Time Travel." : {
+
+    },
+    "Things you chose Never for this." : {
 
     },
     "Thinking" : {
@@ -3221,6 +3752,12 @@
       "comment" : "Text displayed when a conversation is empty.",
       "isCommentAutoGenerated" : true
     },
+    "this gap" : {
+
+    },
+    "This is a test suggestion" : {
+
+    },
     "This language is not supported for on-device dictation." : {
 
     },
@@ -3228,14 +3765,74 @@
       "comment" : "Title of a model source that is the user's Mac.",
       "isCommentAutoGenerated" : true
     },
+    "This Mac only" : {
+
+    },
+    "This Mac still handles private side jobs, like Time Travel summaries and memory suggestions. If you skip, Rick answers on this Mac until you add a provider." : {
+
+    },
+    "This meeting is gone" : {
+
+    },
     "This permanently deletes everything in %@:" : {
       "comment" : "A heading that says that the user is about to delete everything on their Mac. The argument is the name of the folder that will be deleted.",
       "isCommentAutoGenerated" : true
+    },
+    "This screen is private, so Rick won’t attach it." : {
+
+    },
+    "This task has not opened an app window yet." : {
+
+    },
+    "This task is gone" : {
+
     },
     "Thought for %llds" : {
 
     },
     "Thought process" : {
+
+    },
+    "Throws the recording away" : {
+
+    },
+    "Tidy this nudge so I can send it: %@" : {
+
+    },
+    "Time" : {
+
+    },
+    "Time Travel" : {
+
+    },
+    "Time Travel is off." : {
+
+    },
+    "Time Travel is off. Turn it on in Rick first." : {
+
+    },
+    "Time Travel is paused" : {
+
+    },
+    "Time Travel isn’t available" : {
+
+    },
+    "Time Travel screens" : {
+
+    },
+    "Time Travel screens stay on this Mac. Allow cloud models in the Time Travel settings to attach one here." : {
+
+    },
+    "Time Travel section" : {
+
+    },
+    "Time Travel settings" : {
+
+    },
+    "Time Travel settings live in Time Travel" : {
+
+    },
+    "Timeline" : {
 
     },
     "Times in your time zone (%@)" : {
@@ -3246,6 +3843,18 @@
       "comment" : "The title of a text field that lets the user rename a conversation.",
       "isCommentAutoGenerated" : true
     },
+    "To" : {
+
+    },
+    "To do" : {
+
+    },
+    "Today" : {
+
+    },
+    "Tomorrow morning" : {
+
+    },
     "Tools" : {
       "comment" : "Section title for settings related to tools.",
       "isCommentAutoGenerated" : true
@@ -3254,11 +3863,32 @@
       "comment" : "The name of the total size of the data.",
       "isCommentAutoGenerated" : true
     },
+    "Totaling your screen time" : {
+
+    },
+    "Transcribing" : {
+
+    },
+    "Transcript" : {
+
+    },
     "Try again" : {
       "comment" : "A button that lets the user try again.",
       "isCommentAutoGenerated" : true
     },
+    "Try another day, or turn Time Travel off and on in Settings." : {
+
+    },
     "Try it" : {
+
+    },
+    "Trying again: %@" : {
+
+    },
+    "Turn on" : {
+
+    },
+    "Turn on Push to talk above to use hands free." : {
 
     },
     "Turn on Voice first." : {
@@ -3271,6 +3901,9 @@
       "comment" : "The text that appears in the footnote for the voice toggle.",
       "isCommentAutoGenerated" : true
     },
+    "Types it into Rick's chat and opens the notch, instead of answering here." : {
+
+    },
     "Typing" : {
       "comment" : "Text describing the action of typing.",
       "isCommentAutoGenerated" : true
@@ -3279,6 +3912,9 @@
       "comment" : "A description of an action that is being performed in a context where the user is interacting with a Mac application. The argument is the name of the application.",
       "isCommentAutoGenerated" : true
     },
+    "Typing is not recorded. Allow Rick in System Settings, Privacy, Input Monitoring to include it." : {
+
+    },
     "Undo" : {
       "comment" : "A button that undoes a memory deletion.",
       "isCommentAutoGenerated" : true
@@ -3286,6 +3922,12 @@
     "Undo copies" : {
       "comment" : "A category of data that is not part of the app.",
       "isCommentAutoGenerated" : true
+    },
+    "Until" : {
+
+    },
+    "Upcoming" : {
+
     },
     "Updates" : {
       "comment" : "Section in Settings: Updates.",
@@ -3306,6 +3948,9 @@
     "Use command/args/env for stdio, or url/headers for Streamable HTTP. protocolVersion defaults to 2025-11-25; 2026-07-28 is also supported. Values are saved in ~/.rick/mcp.json, not encrypted. Use ${ENV_VAR} references for secrets available in Rick’s launch environment. OAuth sign-in, resources, prompts, and elicitation are not supported yet." : {
 
     },
+    "Use real mouse and keyboard when needed" : {
+
+    },
     "Used memory" : {
       "comment" : "A label for a list of memories used in a reply",
       "isCommentAutoGenerated" : true
@@ -3313,6 +3958,12 @@
     "Uses the Calendar access Rick already has. Without it the check stays quiet." : {
       "comment" : "A description of a routine that uses the user's calendar.",
       "isCommentAutoGenerated" : true
+    },
+    "Using %@. %@" : {
+
+    },
+    "Using Chrome" : {
+
     },
     "Using the browser" : {
       "comment" : "Text describing a tool used in the browser.",
@@ -3347,9 +3998,15 @@
       "comment" : "A routine's last run: what happened, then when.",
       "isCommentAutoGenerated" : true
     },
+    "Waiting for the first look." : {
+
+    },
     "Waiting for your approval" : {
       "comment" : "A label describing a task that is waiting for the user's approval.",
       "isCommentAutoGenerated" : true
+    },
+    "Waiting for your approval: %@" : {
+
     },
     "Waiting for your voice %lld s" : {
       "comment" : "A countdown timer that counts down the time left for the user to speak. The argument is the number of seconds left to speak.",
@@ -3366,9 +4023,27 @@
       "comment" : "Text for the button that opens the onboarding flow.",
       "isCommentAutoGenerated" : true
     },
+    "Want me to check on this tomorrow?" : {
+
+    },
+    "Wants to reach a new website" : {
+
+    },
+    "Weekdays only" : {
+
+    },
     "What can you help me with on this Mac? Keep it short." : {
       "comment" : "A prompt for the user to enter a message to send to Rick.",
       "isCommentAutoGenerated" : true
+    },
+    "What do you want to ask Rick?" : {
+
+    },
+    "What do you want to find on your past screens?" : {
+
+    },
+    "What Rick may suggest" : {
+
     },
     "What Rick remembers" : {
       "comment" : "Title of the memory settings view.",
@@ -3378,6 +4053,24 @@
       "comment" : "A label for the text field where the user can enter a description of what Rick should do.",
       "isCommentAutoGenerated" : true
     },
+    "What to expect" : {
+
+    },
+    "When a call starts in a call app, Rick asks if you want it recorded. It never records without a yes." : {
+
+    },
+    "When a call starts in Zoom, Teams, FaceTime, Meet and similar apps, Rick asks before it records, every time. It records your microphone and the call app's sound, then writes a transcript, a summary and action items on this Mac. macOS asks for Microphone access now and for System Audio Recording the first time a meeting records." : {
+
+    },
+    "When a call starts in Zoom, Teams, FaceTime, Meet or a similar app, Rick asks before it records. It keeps the audio, a transcript, a summary and action items for %lld days, only on this Mac." : {
+
+    },
+    "When Rick answers" : {
+
+    },
+    "When to use it" : {
+
+    },
     "Where Rick lives" : {
       "comment" : "Section title for onboarding settings related to where Rick is displayed.",
       "isCommentAutoGenerated" : true
@@ -3385,11 +4078,17 @@
     "Where Rick thinks" : {
 
     },
+    "While a task, routine or outside program (rick mcp serve) runs without you watching, Rick asks before its web pages, browser, MCP servers and shell commands reach a website you have not allowed. A run started unattended cannot ask, so it is declined. Normal chat is not interrupted." : {
+
+    },
     "Windows" : {
       "comment" : "Mention list group"
     },
     "Working" : {
       "comment" : "Background task status"
+    },
+    "Working with a task" : {
+
     },
     "Working with files" : {
       "comment" : "Title of a working status when Rick is working with files.",
@@ -3401,8 +4100,35 @@
     "Working with messages" : {
 
     },
+    "Worth remembering" : {
+
+    },
     "Writing answer" : {
       "comment" : "Working status while the answer streams"
+    },
+    "Writing out what was said…" : {
+
+    },
+    "Writing up “%@”" : {
+
+    },
+    "Writing up your meeting" : {
+      "comment" : "Pill: a recorded meeting is being transcribed and summarized"
+    },
+    "Yes" : {
+
+    },
+    "Yes, Not now and Never for this work the way they do on a real one." : {
+
+    },
+    "Yesterday" : {
+
+    },
+    "You added: %@" : {
+
+    },
+    "You have control" : {
+
     },
     "You said: “%@”" : {
       "comment" : "A footnote below a memory entry that shows the text that the user originally said.",
@@ -3415,6 +4141,9 @@
     "Your first message" : {
       "comment" : "Section in the onboarding that shows the user their first message to Rick.",
       "isCommentAutoGenerated" : true
+    },
+    "Your follow-up: %@" : {
+
     },
     "Your key" : {
       "comment" : "Label for the \"Your key\" option in the Models pane.",
@@ -3451,498 +4180,6 @@
     "Your voice" : {
       "comment" : "Title of a fact in the onboarding that explains how to use voice input.",
       "isCommentAutoGenerated" : true
-    },
-    "%@ by %@" : {
-
-    },
-    "%@, updated every couple of seconds while this is open." : {
-
-    },
-    "A website covers its subdomains too." : {
-
-    },
-    "All turns" : {
-
-    },
-    "Allow this domain" : {
-
-    },
-    "Also run it on a schedule" : {
-
-    },
-    "Always allowed" : {
-
-    },
-    "Always blocked" : {
-
-    },
-    "Approvals are on Auto, so Sentinel only refuses blocked websites and does not ask about new ones. Unattended runs still decline new websites." : {
-
-    },
-    "Ask Rick" : {
-
-    },
-    "Ask Rick to start a task and carry on. It shows up here, and only interrupts you for a decision or when it is done." : {
-
-    },
-    "Asked to allow %@: %@" : {
-
-    },
-    "Asked you: %@" : {
-
-    },
-    "Asking you: %@" : {
-
-    },
-    "Asks Rick a question or a quick request and gives back its answer. Anything that needs your approval is declined, since nobody is watching." : {
-
-    },
-    "Asks to allow %@ %@" : {
-
-    },
-    "Asks you" : {
-
-    },
-    "Attempt %lld" : {
-
-    },
-    "Attempt %lld started" : {
-
-    },
-    "Back to the task list" : {
-
-    },
-    "Demo: %@" : {
-
-    },
-    "Description" : {
-
-    },
-    "Discard" : {
-
-    },
-    "Ends the recording and drafts a skill" : {
-
-    },
-    "Enter a website such as example.com." : {
-
-    },
-    "example.com" : {
-
-    },
-    "Found %lld matches. The best one is in %@, %@." : {
-
-    },
-    "Give Rick a Task" : {
-
-    },
-    "Give Rick something to do." : {
-
-    },
-    "Goal" : {
-
-    },
-    "Hand back" : {
-
-    },
-    "Helper %@: %@" : {
-
-    },
-    "In progress" : {
-
-    },
-    "It had nothing to say." : {
-
-    },
-    "It was stopped." : {
-
-    },
-    "Keep the request under 6,000 characters." : {
-
-    },
-    "Live view" : {
-
-    },
-    "Live view of %@" : {
-
-    },
-    "Lowercase words joined by hyphens." : {
-
-    },
-    "Mac" : {
-
-    },
-    "Needs you" : {
-
-    },
-    "Nothing allowed yet. Allow this domain on a card adds it here." : {
-
-    },
-    "Nothing blocked." : {
-
-    },
-    "Nothing delegated yet" : {
-
-    },
-    "Nothing on your timeline matches." : {
-
-    },
-    "Nothing was recorded." : {
-
-    },
-    "Nothing yet." : {
-
-    },
-    "Opens Rick's notch on the screen under the pointer." : {
-
-    },
-    "Opens Rick's Time Travel tab, where you scroll back and search your past screens." : {
-
-    },
-    "Pauses this task so you can use the Mac yourself" : {
-
-    },
-    "Pausing after this step" : {
-
-    },
-    "Plan" : {
-
-    },
-    "Recording a demo · %lld steps" : {
-
-    },
-    "Remember: %@?" : {
-
-    },
-    "Request" : {
-
-    },
-    "Result" : {
-
-    },
-    "Review what Rick learned" : {
-
-    },
-    "Rick asks before any reply, task or routine reaches a website you have not allowed." : {
-
-    },
-    "Rick could not finish: %@" : {
-
-    },
-    "Rick does not check which websites a request reaches." : {
-
-    },
-    "Rick does nothing until you hand it back." : {
-
-    },
-    "Rick has no model to answer with right now. %@" : {
-
-    },
-    "Rick is busy with another reply, or has no model ready." : {
-
-    },
-    "Rick is recording a demo" : {
-
-    },
-    "Rick is still starting. Try again in a moment." : {
-
-    },
-    "Rick keeps the latest tasks only." : {
-
-    },
-    "Rick looks at the screen again, then carries on" : {
-
-    },
-    "Rick saw your keyboard or mouse and stopped." : {
-
-    },
-    "Rick wrote down your steps as a skill. Read it, change anything, then save. Passwords and codes were never recorded." : {
-
-    },
-    "Running: %@%@" : {
-
-    },
-    "Sandbox" : {
-
-    },
-    "Save skill" : {
-
-    },
-    "Search for" : {
-
-    },
-    "Search Time Travel" : {
-
-    },
-    "Searches what was on your screen in the past, using the Time Travel history on this Mac. The search runs locally. The matches go only to the shortcut that asked." : {
-
-    },
-    "Sent to Rick." : {
-
-    },
-    "Sentinel" : {
-
-    },
-    "Show in the notch" : {
-
-    },
-    "Show Rick How…" : {
-
-    },
-    "Shows the plan, timeline and result" : {
-
-    },
-    "Started" : {
-
-    },
-    "Started a helper: %@" : {
-
-    },
-    "Started: %@" : {
-
-    },
-    "Starts a background task in Rick and returns its ID. Rick reports back when it is done, and asks in the notch before anything risky." : {
-
-    },
-    "Starts again from a fresh look at where it left off" : {
-
-    },
-    "Steps" : {
-
-    },
-    "Stop Everything in Rick" : {
-
-    },
-    "Stop Showing Rick" : {
-
-    },
-    "Stopped everything." : {
-
-    },
-    "Stops Rick's reply, speech, background tasks, agents and browser. Time Travel capture stays as it was." : {
-
-    },
-    "Stops this task" : {
-
-    },
-    "Take over" : {
-
-    },
-    "That is as many steps as one demo holds. Stop to review it." : {
-
-    },
-    "That took too long for a quick answer. Ask again as a task, so Rick can keep working in the background." : {
-
-    },
-    "The skill is saved, but the routine was not: %@" : {
-
-    },
-    "This task has not opened an app window yet." : {
-
-    },
-    "This task is gone" : {
-
-    },
-    "Throws the recording away" : {
-
-    },
-    "Time" : {
-
-    },
-    "Time Travel is off. Turn it on in Rick first." : {
-
-    },
-    "To do" : {
-
-    },
-    "Trying again: %@" : {
-
-    },
-    "Types it into Rick's chat and opens the notch, instead of answering here." : {
-
-    },
-    "Typing is not recorded. Allow Rick in System Settings, Privacy, Input Monitoring to include it." : {
-
-    },
-    "Using %@. %@" : {
-
-    },
-    "Waiting for the first look." : {
-
-    },
-    "Waiting for your approval: %@" : {
-
-    },
-    "Wants to reach a new website" : {
-
-    },
-    "Weekdays only" : {
-
-    },
-    "What do you want to ask Rick?" : {
-
-    },
-    "What do you want to find on your past screens?" : {
-
-    },
-    "When to use it" : {
-
-    },
-    "While a task, routine or outside program (rick mcp serve) runs without you watching, Rick asks before its web pages, browser, MCP servers and shell commands reach a website you have not allowed. A run started unattended cannot ask, so it is declined. Normal chat is not interrupted." : {
-
-    },
-    "You added: %@" : {
-
-    },
-    "You have control" : {
-
-    },
-    "Help" : {
-
-    },
-    "+%lld more" : {
-
-    },
-    "Due today" : {
-
-    },
-    "Loose ends from yesterday" : {
-
-    },
-    "Follow-ups today" : {
-
-    },
-    "Rick noticed" : {
-
-    },
-    "Yesterday" : {
-
-    },
-    "Left" : {
-
-    },
-    "Good morning: 1 thing" : {
-
-    },
-    "Good morning: %lld things" : {
-
-    },
-    "Good afternoon: 1 thing" : {
-
-    },
-    "Good afternoon: %lld things" : {
-
-    },
-    "Your day: 1 thing" : {
-
-    },
-    "Your day: %lld things" : {
-
-    },
-    "All day" : {
-
-    },
-    "Overdue" : {
-
-    },
-    "Review" : {
-
-    },
-    "1 meeting" : {
-
-    },
-    "%lld meetings" : {
-
-    },
-    "%lldh %lldm" : {
-
-    },
-    "%lldh" : {
-
-    },
-    "%lldm" : {
-
-    },
-    "Remind me tomorrow" : {
-
-    },
-    "From your brief" : {
-
-    },
-    "Last time: %@" : {
-
-    },
-    "Rick works best with a cloud model you choose. Add a provider and key, or stay on this Mac. You can change this any time in Settings." : {
-
-    },
-    "Cloud model (recommended)" : {
-
-    },
-    "This Mac only" : {
-
-    },
-    "A smaller model that is less capable on hard tasks. Private, and it works offline. Nothing leaves this Mac." : {
-
-    },
-    "This Mac still handles private side jobs, like Time Travel summaries and memory suggestions. If you skip, Rick answers on this Mac until you add a provider." : {
-
-    },
-    "Screen reading, desktop tasks and their checks need a model that reads images, so they follow the chat." : {
-
-    },
-    "Rick cannot start a task right now." : {
-
-    },
-    "Blocked, needs approval" : {
-
-    },
-    "Started “%@” with you here. Anything it needs approval for asks you." : {
-
-    },
-    "Run now with me" : {
-
-    },
-    "“%@” runs on its own with nobody watching, so anything that asks for your approval is blocked. Run it once now with you here to see what it needs." : {
-
-    },
-    "Run once now with me" : {
-
-    },
-    "Run it once now with me after saving, to see what it needs" : {
-
-    },
-    "Looking at a past screen" : {
-
-    },
-    "Totaling your screen time" : {
-
-    },
-    "Looking around a past moment" : {
-
-    },
-    "Searching your timeline" : {
-
-    },
-    "Searching your past chats" : {
-
-    },
-    "Gathering your day" : {
-
-    },
-    "Using Chrome" : {
-
-    },
-    "Scheduling" : {
-
-    },
-    "Handing off a task" : {
-
-    },
-    "Working with a task" : {
-
-    },
-    "Making a card" : {
-
     }
   },
   "version" : "1.1"

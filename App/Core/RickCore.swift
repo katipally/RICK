@@ -99,7 +99,8 @@ final class RickCore {
     /// What `chat_search` reads, set once the conversation store exists.
     @ObservationIgnored var chatSearch: (any ChatSearching)?
     var voiceEnabled: Bool { settingsFile.value.voiceEnabled }
-    var naturalVoiceEnabled: Bool { settingsFile.value.naturalVoice }
+    /// Voice is on and Rick's voice is installed, so a reply can be spoken. Otherwise replies show as text.
+    var voiceReady: Bool { voiceEnabled && voiceModel.state == .installed }
     var autoOpenOnAnswer: Bool { settingsFile.value.autoOpenOnAnswer }
     var notifyTaskUpdates: Bool { settingsFile.value.notifyTaskUpdates }
     var memorySuggestions: Bool { settingsFile.value.memorySuggestions }
@@ -413,7 +414,15 @@ final class RickCore {
         onVoiceChange?()
     }
 
-    func setNaturalVoice(_ enabled: Bool) throws { try settingsFile.update { $0.naturalVoice = enabled } }
+    /// Installs Rick's voice when voice is on and it is not there, or could not start. Nothing downloads while voice is off.
+    func prepareVoice() {
+        guard voiceEnabled else { return }
+        switch voiceModel.state {
+        case .missing, .failed: voiceModel.download()
+        case .downloading, .installed: break
+        }
+    }
+
     func setAutoOpenOnAnswer(_ enabled: Bool) throws { try settingsFile.update { $0.autoOpenOnAnswer = enabled } }
     func setNotifyTaskUpdates(_ enabled: Bool) throws { try settingsFile.update { $0.notifyTaskUpdates = enabled } }
     func setMemorySuggestions(_ enabled: Bool) throws { try settingsFile.update { $0.memorySuggestions = enabled } }
