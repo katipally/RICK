@@ -30,6 +30,8 @@ enum NotchMetrics {
     /// Corner radii: (top, bottom) for the closed notch and the open panel.
     static let cornerClosed: (top: CGFloat, bottom: CGFloat) = (6, 14)
     static let cornerOpen: (top: CGFloat, bottom: CGFloat) = (20, 26)
+    /// Radius of a scrolling surface's clip: the open panel's bottom radius less how far the content sits inside the panel's straight side.
+    static let scrollRadius = cornerOpen.bottom - (bodyInset - cornerOpen.top)
     /// The least height of a status pill.
     static let pillHeight: CGFloat = 44
     /// The composer's one-line height, which its circular buttons share, so the row reads a step taller than the pill it morphs into.
@@ -247,11 +249,13 @@ enum RickSize {
     /// The smallest comfortable pointer target.
     static let hitTarget: CGFloat = 44
     /// The height of a scrolling list's faded top and bottom edge.
-    static let fadeEdge: CGFloat = 12
+    static let fadeEdge: CGFloat = 18
     /// Settings tab: its height and the width of an unselected one.
     static let tab: CGFloat = 36
     /// Gap between a tab bar's cells, and between the bar and its pill.
     static let tabGap: CGFloat = 2
+    /// An in-content segmented picker: the height of one cell.
+    static let segment: CGFloat = 28
     /// Diameter of the problem dot on a tab icon.
     static let dot: CGFloat = 7
     static let switchTrack = CGSize(width: 40, height: 24)
@@ -287,13 +291,6 @@ enum RickGlassLook {
                                             .init(color: Color.rickNotch.opacity(0.52), location: 0.58), .init(color: Color.rickNotch.opacity(0.12), location: 1)]
 }
 
-extension LinearGradient {
-    /// A mask for the edge of a scrolling list: opaque at `1`, clear at `0`, fading from the top value to the bottom one.
-    static func rickFade(from top: Double, to bottom: Double) -> LinearGradient {
-        LinearGradient(colors: [.black.opacity(top), .black.opacity(bottom)], startPoint: .top, endPoint: .bottom)
-    }
-}
-
 /// Liquid-glass geometry, in points: shapes inside one container within `mergeDistance`
 /// share a neck. Separate actions rest `apartGap` apart so they only merge while one buds out of another.
 enum RickLiquid {
@@ -314,7 +311,7 @@ extension View {
         let shape = RoundedRectangle(cornerRadius: radius, style: .continuous)
         return self.padding(padding)
             .frame(maxWidth: style == .tile ? .infinity : nil, alignment: .leading)
-            .background { if style == .tile { shape.fill(Color.rickSurface).strokeBorder(Color.rickStroke, lineWidth: 1) } else { shape.fill(Color.rickSurface) } }
+            .background { if style == .tile { shape.fill(Color.rickSurface).strokeBorder(Color.rickStroke, lineWidth: RickSize.hairline) } else { shape.fill(Color.rickSurface) } }
     }
 }
 

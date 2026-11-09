@@ -148,12 +148,9 @@ struct ChoicePart: View {
     // MARK: segments
 
     private var segments: some View {
-        Picker(node.text ?? "Choice", selection: Binding(get: { picked.first.map { items[$0].title } ?? "" }, set: { title in items.firstIndex { $0.title == title }.map(toggle) })) {
-            ForEach(Array(items.enumerated()), id: \.offset) { _, item in Text(item.title).tag(item.title) }
-        }
-        .pickerStyle(.segmented)
-        .labelsHidden()
-        .fixedSize(horizontal: true, vertical: false)
+        RickTabs(items.indices.map { RickTabItem($0, items[$0].title) },
+                 selection: Binding(get: { picked.first ?? -1 }, set: toggle), style: .segment)
+            .fixedSize(horizontal: true, vertical: false)
     }
 
     // MARK: swatch

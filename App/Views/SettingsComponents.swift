@@ -35,8 +35,8 @@ extension View {
     /// A text field in the house look, for use where `.roundedBorder` would bring the system's.
     func rickField() -> some View {
         textFieldStyle(.plain).padding(RickSpacing.sm)
-            .background(RoundedRectangle(cornerRadius: RickRadius.control).fill(Color.rickSurface)
-                .overlay(RoundedRectangle(cornerRadius: RickRadius.control).strokeBorder(Color.rickStroke)))
+            .background(RoundedRectangle(cornerRadius: RickRadius.control, style: .continuous).fill(Color.rickSurface)
+                .overlay(RoundedRectangle(cornerRadius: RickRadius.control, style: .continuous).strokeBorder(Color.rickStroke)))
     }
 }
 
@@ -66,6 +66,7 @@ struct SettingsPage<Content: View>: View {
                 .font(.rickBody).frame(maxWidth: .infinity, alignment: .leading).padding(.vertical, RickSpacing.xs)
         }
         .scrollBounceBehavior(.basedOnSize)
+        .rickScrollEdges()
         .toggleStyle(RickToggleStyle())
     }
 }
@@ -167,36 +168,18 @@ struct SettingsDisclosure<Content: View>: View {
 
 // MARK: Controls
 
-/// A pill track with one pill under the chosen option.
+/// A track of equal options with one glass pill under the chosen one.
 struct RickSegmented<Value: Hashable>: View {
     /// What the group chooses, read by VoiceOver before the options.
     let label: LocalizedStringKey
     let options: [Value]
     @Binding var selection: Value
     let title: (Value) -> String
-    @Namespace private var pill
 
     var body: some View {
-        HStack(spacing: RickSize.tabGap) {
-            ForEach(options, id: \.self) { option in
-                let selected = option == selection
-                Button { selection = option } label: {
-                    Text(title(option)).font(.rickRow).lineLimit(1)
-                        .foregroundStyle(selected ? Color.rickTextPrimary : Color.rickTextSecondary)
-                        .padding(.vertical, RickSpacing.xs).padding(.horizontal, RickSpacing.sm)
-                        .frame(maxWidth: .infinity)
-                        .background { if selected { Capsule().fill(Color.rickSurfaceActive).matchedGeometryEffect(id: "pill", in: pill) } }
-                        .contentShape(Capsule())
-                }
-                .buttonStyle(.plain)
-                .accessibilityAddTraits(selected ? .isSelected : [])
-            }
-        }
-        .padding(RickSize.tabGap)
-        .background(Capsule().fill(Color.rickSurface).overlay(Capsule().strokeBorder(Color.rickStroke)))
-        .rickAnimation(.morph, value: selection)
-        .accessibilityElement(children: .contain)
-        .accessibilityLabel(label)
+        RickTabs(options.map { RickTabItem($0, title($0)) }, selection: $selection, style: .segment)
+            .accessibilityElement(children: .contain)
+            .accessibilityLabel(label)
     }
 }
 

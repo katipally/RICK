@@ -43,6 +43,7 @@ struct MeetingDetailView: View {
                     .padding(.vertical, RickSpacing.xs)
                 }
                 .scrollBounceBehavior(.basedOnSize)
+                .rickScrollEdges()
             } else if model.loaded {
                 RickEmptyState(symbol: "person.2.slash", title: "This meeting is gone", message: "It was deleted, or kept longer than your retention allows.")
             } else {

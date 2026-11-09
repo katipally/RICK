@@ -6,7 +6,7 @@ struct FramePreview: View {
 
     var body: some View {
         ZStack {
-            RoundedRectangle(cornerRadius: RickRadius.inset).fill(Color.rickWell)
+            RoundedRectangle(cornerRadius: RickRadius.inset, style: .continuous).fill(Color.rickWell)
             if let image = model.image {
                 Image(decorative: image, scale: 1)
                     .resizable()
@@ -16,8 +16,8 @@ struct FramePreview: View {
             overlay
         }
         .frame(maxWidth: .infinity, maxHeight: .infinity)
-        .clipShape(RoundedRectangle(cornerRadius: RickRadius.inset))
-        .overlay(RoundedRectangle(cornerRadius: RickRadius.inset).strokeBorder(Color.rickStroke))
+        .clipShape(RoundedRectangle(cornerRadius: RickRadius.inset, style: .continuous))
+        .overlay(RoundedRectangle(cornerRadius: RickRadius.inset, style: .continuous).strokeBorder(Color.rickStroke))
         .rickAnimation(.reveal, value: model.picture)
     }
 
@@ -35,6 +35,7 @@ struct FramePreview: View {
                 if let text = model.loadedDetail?.text, !text.isEmpty {
                     ScrollView { Text(text).font(.rickMono).foregroundStyle(Color.rickTextTertiary).textSelection(.enabled).frame(maxWidth: .infinity, alignment: .leading) }
                         .scrollBounceBehavior(.basedOnSize)
+                        .rickScrollEdges()
                 }
             }
             .padding(RickSpacing.md)

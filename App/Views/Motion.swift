@@ -1,16 +1,31 @@
 import SwiftUI
 
 enum RickMotion {
+    // Tiers: five springs, measured from rest. Roles and names below pick one; call sites never build their own spring.
+    /// No overshoot, 90% in about 90ms. A press arriving under the pointer, and the edge of a moving shape that leads.
+    static var tight: Spring { Spring(duration: 0.14, bounce: 0) }
+    /// About 3% overshoot. Snapping to a segment, tab or page, and the edge of a moving shape that trails.
+    static var responsive: Spring { Spring(duration: 0.32, bounce: 0.25) }
+    /// About 8% overshoot. Visible give: a release springing back through rest.
+    static var elastic: Spring { Spring(duration: 0.42, bounce: 0.38) }
+    /// About 15% overshoot. A resolved action landing, at most once per interaction.
+    static var expressive: Spring { Spring(duration: 0.48, bounce: 0.48) }
+    /// Unhurried. Opening large surfaces and ambient change.
+    static var calm: Spring { Spring(duration: 0.5, bounce: 0.2) }
+    private static var morphSpring: Spring { Spring(duration: 0.4, bounce: 0.2) }
+    private static var valueSpring: Spring { Spring(duration: 0.35, bounce: 0) }
+
+    // Names with call sites of their own, each pointed at a tier.
     /// Notch open, close and tab-driven resize. One curve so shape, header pill and tray agree.
-    static let panel = Animation.smooth(duration: 0.36)
-    /// Opacity changes should settle without the velocity of a resize spring.
-    static let content = Animation.easeInOut(duration: 0.22)
+    static let panel = Animation.spring(morphSpring)
+    /// Opacity and color changes settle without overshoot.
+    static let content = Animation.spring(valueSpring)
     /// Hover and small toggles.
-    static let micro = Animation.snappy(duration: 0.16)
+    static let micro = Animation.spring(tight)
     /// A carousel or calendar scrolling to a page.
-    static let page = Animation.smooth
+    static let page = Animation.spring(responsive)
     /// A flashcard turning over.
-    static let flip = Animation.smooth(duration: 0.45)
+    static let flip = Animation.spring(morphSpring)
     /// One step of a countdown ring.
     static let tick = Animation.linear(duration: 1)
     /// Reduce Motion replaces a movement with a cross-fade of this length.
@@ -20,19 +35,28 @@ enum RickMotion {
     /// A streamed word coming into focus, like the status label: how long it fades in, and the blur in points it starts from.
     static let wordFadeDuration: TimeInterval = 0.18
     static let wordFadeBlur: CGFloat = 6
-    /// How long a moving pill's trailing edge waits for its leading edge, so the pill stretches in transit.
-    static let edgeLag: TimeInterval = 0.06
+    /// A tab body arriving through `rickSwap`: the blur in points and the slide in points it starts from.
+    static let swapBlur: CGFloat = 6
+    static let swapSlide: CGFloat = 16
 
     /// What just happened, not how it looks. Every role has a Reduce Motion substitute.
     enum Role {
-        /// Touch-down, release and snap-to-place: a micro scale.
-        case press, release, snap
+        /// Touch-down: starts at once and never bounces under the pointer.
+        case press
+        /// The pointer lifts off a pressed control, which springs back through rest.
+        case release
+        /// Lands on a segment, tab or place.
+        case snap
         /// A card changes size or form.
         case morph
+        /// A number or value people read moves to its new value, and never overshoots it.
+        case value
         /// Stage swap in: waits for the outgoing stage to clear.
         case reveal
         /// Stage swap out.
         case dismiss
+        /// A resolved action lands.
+        case success
         /// A bubble leaves its parent slowly enough for the liquid neck to read.
         case budOut
         /// A bubble returns without bounce, which would carry it through its parent.
@@ -41,16 +65,32 @@ enum RickMotion {
 
     static func animation(_ role: Role, reduceMotion: Bool) -> Animation {
         switch role {
-        case .press, .release, .snap: reduceMotion ? reduced : micro
-        case .morph: reduceMotion ? reduced : .spring(duration: 0.4, bounce: 0.2)
-        case .reveal: (reduceMotion ? reduced : .spring(duration: 0.5, bounce: 0.2)).delay(0.14)
-        case .dismiss: reduceMotion ? reduced : .spring(duration: 0.3, bounce: 0.08)
-        case .budOut: reduceMotion ? reduced : .spring(duration: 0.62, bounce: 0.22)
-        case .budHome: reduceMotion ? reduced : .spring(duration: 0.5, bounce: 0)
+        case .press: .spring(tight)
+        case .release: reduceMotion ? still : .spring(elastic)
+        case .snap: reduceMotion ? still : .spring(responsive)
+        case .morph: reduceMotion ? still : .spring(morphSpring)
+        case .value: reduceMotion ? still : .spring(valueSpring)
+        case .reveal: (reduceMotion ? Animation.easeOut(duration: 0.2) : .spring(calm)).delay(0.14)
+        case .dismiss: reduceMotion ? .easeIn(duration: 0.18) : .spring(duration: 0.3, bounce: 0.08)
+        case .success: reduceMotion ? .easeOut(duration: 0.24) : .spring(expressive)
+        case .budOut: reduceMotion ? .easeOut(duration: 0.2) : .spring(duration: 0.62, bounce: 0.22)
+        case .budHome: reduceMotion ? .easeIn(duration: 0.18) : .spring(duration: 0.5, bounce: 0)
         }
     }
 
-    private static let reduced = Animation.easeOut(duration: 0.2)
+    /// One edge of a shape that stretches as it moves: the edge toward the target leads on the tight tier and the other trails on the
+    /// responsive one, so the shape reaches across and then gathers in. Under Reduce Motion both edges share one spring and it slides.
+    static func edge(leading: Bool, reduceMotion: Bool) -> Animation {
+        reduceMotion ? still : .spring(leading ? tight : responsive)
+    }
+
+    /// Content replaced inside a container that stays put: the old blurs out as the new sharpens in. A fade under Reduce Motion.
+    @MainActor static func swap(reduceMotion: Bool) -> AnyTransition {
+        reduceMotion ? .opacity : AnyTransition(.blurReplace)
+    }
+
+    /// Reduce Motion: a settle is a short spring with no overshoot.
+    private static let still = Animation.spring(duration: 0.25, bounce: 0)
 
     /// The one clock for every pill state change and the attach sheet, from the change at t=0: content fades out for `fadeOut`,
     /// then shape and buttons morph together for `morph`, and content fades back in during the last `fadeIn` of that, so all of it lands at `total`.

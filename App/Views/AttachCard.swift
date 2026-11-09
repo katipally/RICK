@@ -177,6 +177,7 @@ struct AttachCardView: View {
                 .allowsHitTesting(revealed)
         }
         .scrollBounceBehavior(.basedOnSize)
+        .rickScrollEdges()
         .frame(width: shownWidth, height: shownHeight, alignment: .topLeading)
         .clipShape(shape)
         .overlay(alignment: .topLeading) {

@@ -29,6 +29,7 @@ struct TimeTravelOffView: View {
             .padding(.vertical, RickSpacing.md)
         }
         .scrollBounceBehavior(.basedOnSize)
+        .rickScrollEdges()
     }
 }
 

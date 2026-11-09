@@ -75,6 +75,7 @@ private struct MeetingsOffView: View {
             .padding(.vertical, RickSpacing.md)
         }
         .scrollBounceBehavior(.basedOnSize)
+        .rickScrollEdges()
     }
 }
 
@@ -107,6 +108,7 @@ private struct MeetingListView: View {
                     .padding(.vertical, RickSpacing.xs)
                 }
                 .scrollBounceBehavior(.basedOnSize)
+                .rickScrollEdges()
             }
         }
         .task(id: controller.state) { await list.reload() }

@@ -1,7 +1,7 @@
 import SwiftUI
 
-/// A label with a liquid glass switch at its trailing end. The thumb's leading edge snaps across and the trailing
-/// edge follows on a softer spring, so the thumb stretches during travel and gathers in as it lands.
+/// A label with a liquid glass switch at its trailing end. The thumb's leading edge crosses on the tight tier and the trailing
+/// edge follows on the responsive one, so the thumb stretches during travel and gathers in as it lands.
 struct RickToggleStyle: ToggleStyle {
     func makeBody(configuration: Configuration) -> some View {
         Button { configuration.isOn.toggle() } label: {
@@ -22,6 +22,7 @@ private struct RickSwitch: View {
     @State private var upper: CGFloat
     @State private var movingUp = true
     @Environment(\.isEnabled) private var isEnabled
+    @Environment(\.accessibilityReduceMotion) private var reduceMotion
 
     private static let thumb = RickSize.switchTrack.height - 2 * RickSize.switchInset
 
@@ -40,8 +41,8 @@ private struct RickSwitch: View {
             RickEdge(value: lower) { lo in
                 RickEdge(value: upper) { hi in
                     Capsule().fill(Color.rickOnAccent).frame(width: max(hi - lo, 0), height: Self.thumb).offset(x: lo)
-                }.rickAnimation(movingUp ? .snap : .morph, value: upper)
-            }.rickAnimation(movingUp ? .morph : .snap, value: lower)
+                }.animation(RickMotion.edge(leading: movingUp, reduceMotion: reduceMotion), value: upper)
+            }.animation(RickMotion.edge(leading: !movingUp, reduceMotion: reduceMotion), value: lower)
         }
         .frame(width: RickSize.switchTrack.width, height: RickSize.switchTrack.height)
         .opacity(isEnabled ? 1 : RickOpacity.disabled)

@@ -50,6 +50,7 @@ struct MentionList: View {
                 .onGeometryChange(for: CGFloat.self) { $0.size.height } action: { contentHeight = $0 }
             }
             .scrollBounceBehavior(.basedOnSize)
+            .rickScrollEdges()
             .frame(height: min(contentHeight, maxHeight))
             .rickGlass(RoundedRectangle(cornerRadius: RickRadius.panel, style: .continuous))
             .onChange(of: highlighted) { _, id in

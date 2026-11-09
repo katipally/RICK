@@ -166,6 +166,7 @@ struct TimeTravelSearchView: View {
                     }
                 }
                 .scrollBounceBehavior(.basedOnSize)
+                .rickScrollEdges()
             }
         }
     }

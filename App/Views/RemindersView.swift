@@ -25,6 +25,7 @@ struct RemindersView: View {
             .padding(.vertical, RickSpacing.xs)
         }
         .scrollBounceBehavior(.basedOnSize)
+        .rickScrollEdges()
         .task(id: hidden) {
             guard !hidden else { return }
             await model.refresh()

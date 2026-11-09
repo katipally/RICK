@@ -104,34 +104,3 @@ private struct RickButtonBody: View {
         }
     }
 }
-
-/// One cell of a tab bar. The selected cell reads primary, and `fillsSelection` also lays a chip behind it for a bar
-/// with no sliding pill of its own. The caller sizes the label and adds `.isSelected` to the button.
-struct RickTabStyle: ButtonStyle {
-    let selected: Bool
-    var fillsSelection = false
-
-    func makeBody(configuration: Configuration) -> some View {
-        RickTabBody(configuration: configuration, selected: selected, fillsSelection: fillsSelection)
-    }
-}
-
-private struct RickTabBody: View {
-    let configuration: ButtonStyleConfiguration
-    let selected: Bool
-    let fillsSelection: Bool
-    @State private var hovering = false
-
-    var body: some View {
-        configuration.label
-            .foregroundStyle(selected || hovering ? Color.rickTextPrimary : Color.rickTextSecondary)
-            .background {
-                if fillsSelection { RoundedRectangle(cornerRadius: RickRadius.chip, style: .continuous).fill(Color.rickSurfaceHover).opacity(selected ? 1 : 0) }
-            }
-            .rickPress(configuration.isPressed)
-            .onHover { hovering = $0 }
-            .rickAnimation(RickMotion.content, value: selected)
-            .rickAnimation(RickMotion.micro, value: hovering)
-            .pointerStyle(.link)
-    }
-}
