@@ -31,6 +31,15 @@ final class SpokenAnnouncerTests: XCTestCase {
         XCTAssertEqual(speech.said, ["Your task Weekly report finished. Sent to alex."])
     }
 
+    func testClearDropsWhatIsWaitingSoNothingIsSpokenLater() async {
+        chatIdle = false
+        announcer.enqueue(notice(.finished(ok: true, summary: "Done.")))
+        announcer.clear()
+        chatIdle = true
+        await quiet()
+        XCTAssertTrue(speech.said.isEmpty)
+    }
+
     func testOnlyAQuestionMarksTheLineAsWaitingForAnAnswer() async {
         announcer.enqueue(notice(.finished(ok: true, summary: "Done.")))
         await eventually { !speech.said.isEmpty }

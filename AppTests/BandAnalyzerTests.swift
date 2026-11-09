@@ -17,6 +17,14 @@ final class BandAnalyzerTests: XCTestCase {
         }
     }
 
+    /// A voiced vowel: harmonics of 120 Hz up to 4 kHz, falling 9 dB an octave, `amplitude` being the fundamental's.
+    private func speech(amplitude: Float, rate: Double, seconds: Double) -> [Float] {
+        let harmonics = (1 ... 33).map { (Double($0) * 120, amplitude / Float(pow(Double($0), 1.5))) }
+        return (0 ..< Int(rate * seconds)).map { n in
+            harmonics.reduce(0) { $0 + $1.1 * Float(sin(2 * .pi * $1.0 * Double(n) / rate)) }
+        }
+    }
+
     private func frames(_ samples: [Float], rate: Double, chunk: Int = 4800, using analyzer: BandAnalyzer? = nil) -> [Bands] {
         let analyzer = analyzer ?? BandAnalyzer(sampleRate: rate)
         var out: [Bands] = []
@@ -69,6 +77,27 @@ final class BandAnalyzerTests: XCTestCase {
         let band = loudestBand(loud)
         XCTAssertGreaterThan(loud[band], quiet[band] + 0.2)
         XCTAssertGreaterThan(loud[band], 0.8)
+    }
+
+    func testSpeechShapeLeadsLowAndNeverPinsTheRow() {
+        let rate = 48_000.0
+        var previous: Float = 0
+        for (name, amplitude, ceiling) in [("quiet", Float(0.002), Float(0.45)), ("normal", 0.008, 0.75), ("loud", 0.03, 0.97)] {
+            let level = settled(speech(amplitude: amplitude, rate: rate, seconds: 0.6), rate: rate)
+            XCTAssertLessThan(level.max(), ceiling, "\(name): \(level)")
+            XCTAssertGreaterThan(level.max(), previous, "\(name) reads above the quieter one")
+            XCTAssertGreaterThan((0 ..< 4).map { level[$0] }.max()!, (4 ..< 8).map { level[$0] }.max()! + 0.1, "\(name) lows lead highs: \(level)")
+            previous = level.max()
+        }
+    }
+
+    func testWordAfterAPauseDoesNotPinTheRow() {
+        let rate = 48_000.0
+        let analyzer = BandAnalyzer(sampleRate: rate)
+        let signal = hiss(rate: rate, seconds: 1) + speech(amplitude: 0.008, rate: rate, seconds: 1) + hiss(rate: rate, seconds: 4) + speech(amplitude: 0.008, rate: rate, seconds: 0.5)
+        let out = frames(signal, rate: rate, using: analyzer)
+        XCTAssertLessThan(out.suffix(out.count / 8).map { $0.max() }.max()!, 0.8)
+        XCTAssertLessThan(out.suffix(out.count / 8).map { $0.sum() / 8 }.max()!, 0.6, "the average bar stays mid height")
     }
 
     func testAnyBufferLengthGivesTheSameFramesAsOneBigBuffer() {

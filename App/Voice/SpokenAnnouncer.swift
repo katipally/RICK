@@ -54,6 +54,12 @@ final class SpokenAnnouncer {
         asking = false
     }
 
+    /// Drops what is waiting to be said.
+    func clear() {
+        queue = []; asking = false
+        polling?.cancel(); polling = nil
+    }
+
     private func poll() async {
         while !Task.isCancelled {
             try? await Task.sleep(for: recheck)

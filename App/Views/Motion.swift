@@ -70,6 +70,12 @@ enum RickMotion {
         static let spring = Animation.spring(duration: morph, bounce: 0.18)
         /// A size change inside one state, like a new label widening the pill: longer and calmer than a change of state.
         static let resize = Animation.spring(duration: 0.4, bounce: 0.1)
+        /// Stop coming and going under the pointer: the pill's width, the label's padding and the button, on one spring.
+        static let hover = Animation.spring(duration: 0.3, bounce: 0.1)
+        /// How long the pointer may be off the pill before Stop leaves, so overshooting its edge on the way to Stop does not undo it.
+        static let hoverHold = Duration.milliseconds(120)
+        /// A width change this soon after the pointer moved is the pointer's own, so the pill follows it at once instead of waiting out `settle`.
+        static let hoverFollow = Duration.milliseconds(100)
         /// The spring as it starts when a change begins at t=0 and nothing has waited yet.
         static let shape = spring.delay(fadeOut)
         /// Fade in, as it starts at t=0, for the last `fadeIn` of the clock.
@@ -135,6 +141,11 @@ enum RickMotion {
         /// A bar's width as a share of the pitch, and how narrow its dot is drawn against its height.
         static let barWidthShare = 0.6
         static let barSqueeze = 0.7
+        /// How much of the middle bar's height the outermost bar loses (the row falls off linearly between), the share of a bar's height its own bands can take away,
+        /// and the seconds each step outward adds to a bar's attack and release, so the voice reads as a ripple leaving the middle.
+        static let barFalloff: Float = 0.6
+        static let barVariation: Float = 0.3
+        static let rippleLagSeconds = 0.03
         /// The quiet ripple: how far it lifts a bar, in dot radii, and its period in seconds.
         static let rippleReach = 0.6
         static let ripplePeriod = 1.8
@@ -144,12 +155,13 @@ enum RickMotion {
         /// Working halos, lit at rest and more as the pulse passes.
         static let workingGlow = 0.6
         static let workingGlowPulse = 1.6
-        /// Exponent on a band's level before it sets a bar's height. Below 1 it lifts quiet bands, so ordinary speech fills the upper half of the travel.
-        static let audioCurve = 0.6
+        /// Exponent on a band's level before it sets a bar's height. A little below 1 keeps quiet speech visible without lifting ordinary speech to the top.
+        static let audioCurve = 0.85
         static let breathGrowth = 0.05
         /// The dimmest a dot gets while another leads.
         static let dimmest = 0.35
-        /// Seconds between frames. A breath or a check moves too slowly to show more than 30 a second; a voice shapes each bar and working's swell sweeps the ring, which need 60.
+        /// Seconds between frames. A breath moves too slowly to show more than 15 a second and a check more than 30; a voice shapes each bar and working's swell sweeps the ring, which need 60.
+        static let idleFrameInterval = 1.0 / 15
         static let calmFrameInterval = 1.0 / 30
         static let voiceFrameInterval = 1.0 / 60
     }

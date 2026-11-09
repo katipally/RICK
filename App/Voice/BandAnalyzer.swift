@@ -15,14 +15,11 @@ final class BandAnalyzer {
 
     /// The fewest FFT bins a band sums. Fewer swing with each noise burst, so room hiss would flicker the lowest bars.
     private static let minBins = 3
-    /// Below this many dB above a band's own noise floor a bar stays at rest, which hides room noise and mic hiss.
-    private static let gate: Float = 12
-    /// Speech is weaker up high, so each band's excess over the gate is scaled up by `1 + tilt * band`.
-    private static let tilt: Float = 0.1
-    /// The loudest excess maps to full height, but never less than this, so silence is not amplified into a full-height wiggle.
-    private static let minRange: Float = 24
-    private static let topAttack: Float = 0.04
-    private static let topDecayPerSecond: Float = 4
+    /// Below this many dB above the noise floor a bar stays at rest, which hides room noise and mic hiss.
+    private static let gate: Float = 15
+    /// The dB over the gate at which a bar reaches 76% (tanh 1). Heights are measured in absolute dB, so speech keeps its own tilt (lows lead, highs stay calm),
+    /// and the curve never reaches 1, so a loud word or one right after a pause cannot pin the row.
+    private static let span: Float = 36
     private static let floorFall: Float = 0.3
     private static let floorRisePerSecond: Float = 1.5
     /// The floor follows the room both ways for this long after the first sound, since a mic's first moments are not its steady level.
@@ -46,7 +43,6 @@ final class BandAnalyzer {
     private var floors = [Float](repeating: floorLimits.lowerBound, count: Bands.scalarCount)
     private var started = false
     private var settling: Int
-    private var top = minRange * 2
 
     /// The loudest band of the last window in dB below full scale, before any gating, so a caller can compare it with what it expects to hear. Read it from inside `process`'s `emit`.
     private(set) var loudness = silence
@@ -118,21 +114,21 @@ final class BandAnalyzer {
         // A mic opens on digital silence; learning that as the noise floor would pin every bar at full height until it rose.
         guard decibels.max() > Self.silence else { return .zero }
 
-        var excess = Bands()
-        var loudest: Float = 0
         for band in 0 ..< Bands.scalarCount {
             if settling > 0 { floors[band] = (floors[band] + (decibels[band] - floors[band]) * (started ? Self.floorFall : 1)).clamped(to: Self.floorLimits) }
             else if decibels[band] < floors[band] { floors[band] += (decibels[band] - floors[band]) * Self.floorFall }
             else { floors[band] = min(floors[band] + Self.floorRisePerSecond * hopSeconds, Self.floorLimits.upperBound) }
-            let above = max(0, decibels[band] - floors[band] - Self.gate) * (1 + Self.tilt * Float(band))
-            excess[band] = above
-            loudest = max(loudest, above)
         }
         started = true
         settling = max(0, settling - 1)
-        top += loudest > top ? (loudest - top) * Self.topAttack : -Self.topDecayPerSecond * hopSeconds
-        top = max(top, Self.minRange)
-        return (excess / top).clamped(lowerBound: .zero, upperBound: Bands(repeating: 1))
+        // A band measures against its own floor only when that is above the average one: flooring every band at its own level would make a quiet band as tall as a loud one.
+        let shared = floors.reduce(0, +) / Float(floors.count)
+        var levels = Bands()
+        for band in 0 ..< Bands.scalarCount {
+            let above = max(0, decibels[band] - max(floors[band], shared) - Self.gate)
+            levels[band] = tanhf(above / Self.span)
+        }
+        return levels
     }
 }
 

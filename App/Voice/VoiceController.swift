@@ -173,7 +173,7 @@ final class VoiceController {
     }
 
     /// A notice with an action stays four times as long, so there is time to reach its button.
-    private func show(_ message: String, action: NoticeAction? = nil) {
+    func show(_ message: String, action: NoticeAction? = nil) {
         (finalized, partial, prefix, modelProgress) = ("", "", "", nil)
         queued.removeAll()
         notice = message

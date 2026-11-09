@@ -4,7 +4,7 @@ import SwiftUI
 
 enum RickMarkState: Equatable {
     case idle
-    /// One level (0...1) per band. Any count is reduced to the dot count, each dot taking the loudest band it spans.
+    /// One level (0...1) per band. Any count becomes a row of the dot count that peaks at the middle dot or pair of dots.
     case listening(bands: [Float])
     case working
     case speaking(level: Float)
@@ -33,6 +33,29 @@ enum RickMarkState: Equatable {
         default: .rickAccent
         }
     }
+
+    /// How many dots from the middle (the two middle dots of an even count share distance 0).
+    static func distance(of dot: Int, dots: Int) -> Int { abs(2 * dot - (dots - 1)) / 2 }
+
+    /// One value per dot, tallest in the middle and falling off toward the edges whatever the voice's pitch: the overall loudness (the RMS of the bands) sets the middle,
+    /// each step outward keeps less of it, and a distance's own bands (low to high, one slice per distance, lowest at the middle) can pull it down a little further.
+    /// No dot ever exceeds the one nearer the middle, and silence is flat. O(bands + dots).
+    static func centerOut(_ bands: [Float], dots: Int) -> [Float] {
+        let groups = (dots + 1) / 2
+        let levels = bands.map { min(max($0, 0), 1) }
+        let loudness = (levels.reduce(0) { $0 + $1 * $1 } / Float(max(levels.count, 1))).squareRoot()
+        let loudest = levels.max() ?? 0
+        var cap = loudness
+        let ring = (0 ..< groups).map { group -> Float in
+            let lower = group * levels.count / groups, upper = max(lower + 1, (group + 1) * levels.count / groups)
+            let mean = lower < levels.count ? levels[lower ..< min(upper, levels.count)].reduce(0, +) / Float(min(upper, levels.count) - lower) : 0
+            let falloff = 1 - RickMotion.Mark.barFalloff * Float(group) / Float(max(groups - 1, 1))
+            let share = group == 0 || loudest == 0 ? 1 : 1 - RickMotion.Mark.barVariation + RickMotion.Mark.barVariation * mean / loudest
+            cap = min(cap, loudness * falloff * share)
+            return cap
+        }
+        return (0 ..< dots).map { ring[distance(of: $0, dots: dots)] }
+    }
 }
 
 /// Rick's mark and his presence indicator: six dots that gather into a shape for each state, sized from whatever square the view is given.
@@ -51,7 +74,7 @@ struct RickMark: View {
     @State private var pose = RickMarkPose()
 
     /// The part of the design square the canvas shows: the ring and every shape, with room for the glow.
-    fileprivate static let span = 80.0
+    fileprivate nonisolated static let span = 80.0
     private static let glowStrength = 1.5
     /// Blur radius in design units and the opacity each halo adds at full glow: a broad faint one under a small bright one.
     private static let halos: [(blur: CGFloat, opacity: Double)] = [(6, 0.15), (2.3, 0.35)]
@@ -61,7 +84,11 @@ struct RickMark: View {
         self.state = { state }
         aspect = 1
         isStill = state.kind == .idle || state.kind == .complete || state.kind == .error
-        frameInterval = state.kind == .listening || state.kind == .speaking || state.kind == .working ? RickMotion.Mark.voiceFrameInterval : RickMotion.Mark.calmFrameInterval
+        frameInterval = switch state.kind {
+        case .idle: RickMotion.Mark.idleFrameInterval
+        case .listening, .speaking, .working: RickMotion.Mark.voiceFrameInterval
+        case .complete, .error: RickMotion.Mark.calmFrameInterval
+        }
         self.color = color
     }
 
@@ -153,8 +180,9 @@ private final class RickMarkPose {
         kind = state.kind
 
         let aim = Self.audio(for: state)
+        let lag = state.kind == .listening ? RickMotion.Mark.rippleLagSeconds : 0
         for dot in 0 ..< Self.count {
-            let seconds = aim[dot] > levels[dot] ? RickMotion.Mark.attackSeconds : RickMotion.Mark.releaseSeconds
+            let seconds = (aim[dot] > levels[dot] ? RickMotion.Mark.attackSeconds : RickMotion.Mark.releaseSeconds) + lag * Double(RickMarkState.distance(of: dot, dots: Self.count))
             levels[dot] += (aim[dot] - levels[dot]) * (reduceMotion ? 1 : 1 - exp(-elapsed / seconds))
         }
 
@@ -167,7 +195,7 @@ private final class RickMarkPose {
     /// The level each dot is driven by: nothing but listening and speaking carry any.
     private static func audio(for state: RickMarkState) -> [Double] {
         switch state {
-        case .listening(let bands): resample(bands).map(Double.init)
+        case .listening(let bands): RickMarkState.centerOut(bands, dots: count).map(Double.init)
         case .speaking(let level): [Double](repeating: Double(min(max(level, 0), 1)), count: count)
         default: silence
         }
@@ -222,8 +250,8 @@ private final class RickMarkPose {
                 radius = RickMotion.Mark.barWidthShare * pitch / (2 * RickMotion.Mark.barSqueeze)
                 (x, y) = (50 + (i - Double(count - 1) / 2) * pitch, 50)
                 sx = RickMotion.Mark.barSqueeze
-                // Quiet bars breathe in a travelling ripple that gives way to the voice as it rises, so the row is never dead.
-                let ripple = still ? 0 : RickMotion.Mark.rippleReach * (0.5 + 0.5 * sin(2 * Double.pi * time / RickMotion.Mark.ripplePeriod - i * 0.9)) * max(0, 1 - 3 * level)
+                // Quiet bars breathe in a ripple travelling out from the middle that gives way to the voice as it rises, so the row is never dead.
+                let ripple = still ? 0 : RickMotion.Mark.rippleReach * (0.5 + 0.5 * sin(2 * Double.pi * time / RickMotion.Mark.ripplePeriod - abs(i - Double(count - 1) / 2) * 0.9)) * max(0, 1 - 3 * level)
                 let peak = RickMotion.Mark.barPeakHeight / (2 * radius) - 1
                 reach = RickMotion.Mark.barRest + ripple + (peak - RickMotion.Mark.barRest) * pow(level, RickMotion.Mark.audioCurve)
                 glow = RickMotion.Mark.listeningGlow + RickMotion.Mark.listeningGlowLevel * level
@@ -249,16 +277,6 @@ private final class RickMarkPose {
             }
             if onRing { (x, y) = (50 + ring * cos(angle), 50 + ring * sin(angle)) }
             return MarkDot(x: x, y: y, radius: radius, sx: sx, sy: sy, sxy: sxy, reach: reach, opacity: opacity, glow: glow)
-        }
-    }
-
-    /// The loudest of the bands each dot spans, one value per dot: O(n). Averaging would blunt a single strong band into a bar that barely moves.
-    private static func resample(_ bands: [Float]) -> [Float] {
-        (0 ..< count).map { dot in
-            let lower = dot * bands.count / count, upper = max(lower + 1, (dot + 1) * bands.count / count)
-            guard lower < bands.count else { return 0 }
-            let slice = bands[lower ..< min(upper, bands.count)]
-            return min(max(slice.max() ?? 0, 0), 1)
         }
     }
 }

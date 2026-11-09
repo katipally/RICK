@@ -410,3 +410,13 @@ final class RollingAudioTests: XCTestCase {
         XCTAssertEqual(ring.last(ring.written - mark), [8, 9])
     }
 }
+
+final class SystemPresenceTests: XCTestCase {
+    /// Quit waits on code that reads presence while the main thread is parked, so the read must not need the main thread.
+    func testPresenceReadsFromAnotherThreadWhileTheMainThreadIsBlocked() {
+        let presence = SystemPresence()
+        let done = DispatchSemaphore(value: 0)
+        Thread.detachNewThread { _ = presence.reason; done.signal() }
+        XCTAssertEqual(done.wait(timeout: .now() + 5), .success)
+    }
+}

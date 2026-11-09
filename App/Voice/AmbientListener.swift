@@ -3,6 +3,7 @@ import AVFoundation
 import Observation
 import RHome
 import Speech
+import os
 
 /// Keeps the microphone open between requests so Rick can be called by name ("Hey Rick") and spoken over. Each is its own opt-in, and with both off the microphone is never opened here.
 /// Everything stays on this Mac. Speech bands feed a `VoiceActivity`; only once someone speaks does a short transcription of the last two seconds run, and only to look for the wake phrase.
@@ -274,12 +275,15 @@ final class AmbientListener {
 }
 
 /// Whether this Mac is asleep or this login session is in the background, from the system's own notices.
-@MainActor
-final class SystemPresence {
-    private var asleep = false
-    private var inactive = false
-    private var lockChecked: (at: ContinuousClock.Instant, locked: Bool)?
-    private var observers: [NSObjectProtocol] = []
+/// Readable from any thread without a hop to the main actor, which a quit in progress never serves.
+final class SystemPresence: Sendable {
+    private struct State {
+        var asleep = false
+        var inactive = false
+        var lockChecked: (at: ContinuousClock.Instant, locked: Bool)?
+    }
+
+    private let state = OSAllocatedUnfairLock(initialState: State())
 
     init() {
         watch(NSWorkspace.willSleepNotification) { $0.asleep = true }
@@ -292,21 +296,19 @@ final class SystemPresence {
 
     /// Why the Mac is not in use, or nil. The lock screen is read from the session, since it posts no public notice; the read is repeated at most every few seconds because callers poll.
     var reason: String? {
-        if asleep { return String(localized: "Paused while this Mac sleeps.") }
-        return screenIsLocked || inactive ? String(localized: "Paused while the screen is locked.") : nil
+        if state.withLock(\.asleep) { return String(localized: "Paused while this Mac sleeps.") }
+        return screenIsLocked || state.withLock(\.inactive) ? String(localized: "Paused while the screen is locked.") : nil
     }
 
     private var screenIsLocked: Bool {
         let now = ContinuousClock.now
-        if let lockChecked, now - lockChecked.at < .seconds(5) { return lockChecked.locked }
+        if let checked = state.withLock(\.lockChecked), now - checked.at < .seconds(5) { return checked.locked }
         let locked = (CGSessionCopyCurrentDictionary() as? [String: Any])?["CGSSessionScreenIsLocked"] as? Bool == true
-        lockChecked = (now, locked)
+        state.withLock { $0.lockChecked = (now, locked) }
         return locked
     }
 
-    private func watch(_ name: Notification.Name, _ change: @escaping @MainActor (SystemPresence) -> Void) {
-        observers.append(NSWorkspace.shared.notificationCenter.addObserver(forName: name, object: nil, queue: .main) { [weak self] _ in
-            MainActor.assumeIsolated { if let self { change(self) } }
-        })
+    private func watch(_ name: Notification.Name, _ change: @escaping @Sendable (inout State) -> Void) {
+        NSWorkspace.shared.notificationCenter.addObserver(forName: name, object: nil, queue: nil) { [state] _ in state.withLock(change) }
     }
 }
