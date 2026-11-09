@@ -25,6 +25,14 @@ public struct AgentCatalog: Sendable {
         return catalog
     }
 
+    /// Why `kind` cannot start now, or nil. A CLI that will not say whether it is signed in gets the benefit of the doubt.
+    func problem(_ kind: AgentKind) async -> String? {
+        guard let adapter = adapters[kind] else { return "\(kind.title) is not available in this build." }
+        let probe = await adapter.probe()
+        guard probe.installed else { return AgentError.notInstalled(kind).localizedDescription }
+        return probe.loggedIn == false ? AgentError.notLoggedIn(kind).localizedDescription : nil
+    }
+
     func checks() async -> [DoctorCheck] {
         await withTaskGroup(of: (AgentKind, AgentProbe).self) { group in
             for (kind, adapter) in adapters { group.addTask { (kind, await adapter.probe()) } }

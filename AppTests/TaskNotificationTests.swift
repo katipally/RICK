@@ -26,6 +26,14 @@ final class TaskNotificationTests: XCTestCase {
         XCTAssertTrue(decide(ended(.completed))?.body.contains("Sent to alex.") == true)
     }
 
+    func testARoutineThatWasRefusedAnApprovalNotifiesAsNotFinishedAndNamesTheAction() {
+        let blocked = BlockedRun.note(["Send mail to Bob"]) ?? ""
+        let note = decide(ended(.completed, outcome: .completed, summary: blocked))
+        XCTAssertEqual(note?.kind, .failed)
+        XCTAssertTrue(note?.body.hasPrefix("Blocked, needs approval: Send mail to Bob") == true && note?.body.contains("Routines cannot approve on their own") == true)
+        XCTAssertEqual(decide(ended(.completed, summary: "Done. Blocked, needs approval is not at the start."))?.kind, .finished)
+    }
+
     func testAStopTheUserMadeAndWorkInProgressNeverNotify() {
         for status in [TaskStatus.cancelled, .running, .queued, .waiting, .paused] { XCTAssertNil(decide(ended(status)), "\(status)") }
     }

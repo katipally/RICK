@@ -347,22 +347,36 @@ private let work = FileManager.default.temporaryDirectory
     }
 }
 
-@Test func anAgentLeftByAKilledRickIsReapedAtTheNextLaunchButAReusedPidIsNot() async throws {
-    let home = RickHome(root: URL(fileURLWithPath: NSTemporaryDirectory()).appendingPathComponent("lg" + UUID().uuidString.prefix(8)))
-    defer { try? FileManager.default.removeItem(at: home.root) }
-    let ledger = AgentLedger(home: home)
-    let process = try AgentProcess(AgentCommand(executable: URL(fileURLWithPath: "/bin/sleep"), arguments: ["300"], environment: [:], directory: work), ledger: ledger)
-    #expect(alive(process.pid))
-    #expect(await AgentLedger(home: home).reapStale(grace: .milliseconds(300)) == 1)
-    let status = await process.waitForExit()
-    #expect(status == 143, "status \(status)")
-    #expect(await AgentLedger(home: home).reapStale(grace: .milliseconds(10)) == 0)
-    // A ledger entry whose pid now belongs to something else (wrong start time) is left alone.
-    let bystander = try AgentProcess(AgentCommand(executable: URL(fileURLWithPath: "/bin/sleep"), arguments: ["300"], environment: [:], directory: work))
-    try """
-    [{"pid": \(bystander.pid), "started": 1}]
-    """.write(to: home.run.appendingPathComponent("agents.json"), atomically: true, encoding: .utf8)
-    #expect(await AgentLedger(home: home).reapStale(grace: .milliseconds(10)) == 0)
-    #expect(alive(bystander.pid))
-    await bystander.stop()
+// killAll ends every ledgered agent in the process, so tests that register agents must not overlap.
+@Suite(.serialized) struct AgentLedgerTests {
+    @Test func anAgentLeftByAKilledRickIsReapedAtTheNextLaunchButAReusedPidIsNot() async throws {
+        let home = RickHome(root: URL(fileURLWithPath: NSTemporaryDirectory()).appendingPathComponent("lg" + UUID().uuidString.prefix(8)))
+        defer { try? FileManager.default.removeItem(at: home.root) }
+        let ledger = AgentLedger(home: home)
+        let process = try AgentProcess(AgentCommand(executable: URL(fileURLWithPath: "/bin/sleep"), arguments: ["300"], environment: [:], directory: work), ledger: ledger)
+        #expect(alive(process.pid))
+        #expect(await AgentLedger(home: home).reapStale(grace: .milliseconds(300)) == 1)
+        let status = await process.waitForExit()
+        #expect(status == 143, "status \(status)")
+        #expect(await AgentLedger(home: home).reapStale(grace: .milliseconds(10)) == 0)
+        // A ledger entry whose pid now belongs to something else (wrong start time) is left alone.
+        let bystander = try AgentProcess(AgentCommand(executable: URL(fileURLWithPath: "/bin/sleep"), arguments: ["300"], environment: [:], directory: work))
+        try """
+        [{"pid": \(bystander.pid), "started": 1}]
+        """.write(to: home.run.appendingPathComponent("agents.json"), atomically: true, encoding: .utf8)
+        #expect(await AgentLedger(home: home).reapStale(grace: .milliseconds(10)) == 0)
+        #expect(alive(bystander.pid))
+        await bystander.stop()
+    }
+
+    @Test func killAllEndsEveryLiveAgentGroupAtOnce() async throws {
+        let home = RickHome(root: URL(fileURLWithPath: NSTemporaryDirectory()).appendingPathComponent("kl" + UUID().uuidString.prefix(8)))
+        defer { try? FileManager.default.removeItem(at: home.root) }
+        let ledger = AgentLedger(home: home)
+        let agents = try (0..<2).map { _ in try AgentProcess(AgentCommand(executable: URL(fileURLWithPath: "/bin/sleep"), arguments: ["300"], environment: [:], directory: work), ledger: ledger) }
+        #expect(agents.allSatisfy { alive($0.pid) })
+        AgentLedger.killAll()
+        for agent in agents { #expect(await agent.waitForExit() == 137) }
+        AgentLedger.killAll()
+    }
 }

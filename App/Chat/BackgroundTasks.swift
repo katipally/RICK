@@ -23,6 +23,8 @@ final class BackgroundTasks {
     private(set) var unseenFinished = 0
     /// The newest task that finished unseen, for the closed notch to name.
     private(set) var lastFinishedTitle: String?
+    /// Some task has not ended: it is working, waiting, queued or paused.
+    var hasActive: Bool { items.contains(where: \.isActive) }
     /// The oldest task still waiting on an answer.
     var activeQuestion: Question? {
         items.last { $0.status == .needsInput && $0.question != nil && !dismissed.contains($0.id) }.map { Question(id: $0.id, title: $0.title, text: $0.question ?? "", options: options[$0.id] ?? []) }
@@ -36,6 +38,8 @@ final class BackgroundTasks {
     @ObservationIgnored var onNotice: ((BackgroundNotice) -> Void)?
     /// Called when a task ends or parks and none is left working, so what they held open (the browser) can close.
     @ObservationIgnored var onAllSettled: (() -> Void)?
+    /// Called when the person starts a background task or first opens the Tasks inbox, so a first ask for notification permission lands while they are looking. A routine run never calls it.
+    @ObservationIgnored var onStarted: (() -> Void)?
 
     static let limit = 50
     @ObservationIgnored private let store: TaskStore
@@ -87,6 +91,7 @@ final class BackgroundTasks {
             guard Self.reports(origin) else { return }
             seen[id] = envelope.seq
             upsert(BackgroundSummary(id: id, title: BackgroundSummary.title(of: goal), status: .running, progress: String(localized: "Starting"), updatedAt: envelope.at))
+            if TurnSource(origin: origin) != .routine { onStarted?() }
             return
         }
         guard let last = seen[id], envelope.seq > last else { return }
@@ -118,7 +123,7 @@ final class BackgroundTasks {
             guard told[id] != status, let item = items.first(where: { $0.id == id }) else { return }
             told[id] = status
             let summary = status == .cancelled ? (expired.remove(id) != nil ? String(localized: "No answer came, so it was stopped") : String(localized: "Stopped")) : String((item.report.isEmpty ? item.progress : item.report).prefix(300))
-            notify(id, .finished(ok: status == .completed, summary: summary))
+            notify(id, .finished(ok: status == .completed && !summary.hasPrefix(BlockedRun.lead), summary: summary))
             guard status != .cancelled, status != .needsInput else { return }
             unseenFinished += 1
             lastFinishedTitle = item.title

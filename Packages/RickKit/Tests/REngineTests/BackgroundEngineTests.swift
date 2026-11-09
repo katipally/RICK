@@ -201,3 +201,90 @@ private func finalStatus(_ rig: Rig, _ id: TaskID, is status: TaskStatus) async 
     #expect(await finalStatus(rig, asking.id, is: .completed))
     for id in ids.dropFirst() { _ = try await rig.engine.perform(.stop(task: id)) }
 }
+
+/// One record of each kind of task that is not running but would come back: queued, deferred behind full slots, waiting on a wait, and asking the person.
+@MainActor private func idleTasks(_ rig: Rig) async throws -> [TaskID] {
+    var ids: [TaskID] = []
+    for (id, status, origin) in [("queued1", TaskStatus.queued, TaskRecord.backgroundOrigin), ("queued2", .queued, TaskRecord.backgroundOrigin), ("waiting1", .waiting, "cli:old"), ("asking1", .needsInput, TaskRecord.backgroundOrigin)] {
+        var record = TaskRecord(id: id, origin: origin, goal: "hang " + id)
+        record.status = status
+        _ = try await rig.store.create(record, events: [])
+        ids.append(id)
+    }
+    return ids
+}
+
+@MainActor @Test func stopAllEndsRunningQueuedDeferredAndParkedTasksForGoodAndNoneResumes() async throws {
+    let rig = try Rig(time: TestTime(Date(timeIntervalSince1970: 1_800_000_000)))
+    defer { Task { await rig.stop() } }
+    rig.script("hang", partialThenHang)
+    var running: [TaskID] = []
+    for n in 1...Engine.maxBackground { running.append(try await rig.engine.startBackground(BackgroundJob(brief: "hang \(n)", userWords: "go")).id) }
+    let idle = try await idleTasks(rig)
+    await rig.engine.resumeQueued()
+    #expect(rig.engine.liveBackground.withLock { $0 } == Set(running) && rig.book.prompts.count == running.count)
+    await rig.engine.stopAll()
+    for id in running + idle {
+        let record = try await rig.store.task(id)
+        #expect(record?.status == .cancelled && record?.outcome == .cancelled, "\(id)")
+    }
+    #expect(rig.engine.liveBackground.withLock { $0.isEmpty })
+    #expect(await rig.engine.info().running == 0)
+    try await rig.store.recoverInterrupted()
+    await rig.engine.resumeQueued()
+    #expect(try await rig.store.queued().isEmpty)
+    #expect(rig.book.prompts.count == running.count, "nothing started again")
+    await rig.engine.stopAll()
+}
+
+@MainActor @Test func stopAllLeavesFinishedTasksAndRoutineSchedulesAlone() async throws {
+    let rig = try Rig(time: TestTime(Date(timeIntervalSince1970: 1_800_000_000)))
+    defer { Task { await rig.stop() } }
+    let done = try await rig.engine.startBackground(BackgroundJob(brief: "quick one", userWords: "go"))
+    #expect(await finalStatus(rig, done.id, is: .completed))
+    let routines = try #require(rig.host.routines)
+    let routine = try await routines.add(RoutineDraft(name: "Daily", prompt: "hang daily", schedule: try .interval("1h")), now: Date(timeIntervalSince1970: 1_800_000_000), system: .gmt)
+    await rig.engine.stopAll()
+    #expect(try await rig.store.task(done.id)?.status == .completed)
+    let kept = try await routines.list()
+    #expect(kept.map(\.id) == [routine.id] && kept.first?.enabled == true)
+}
+
+@MainActor @Test func stoppingASingleQueuedTaskCancelsIt() async throws {
+    let rig = try Rig()
+    defer { Task { await rig.stop() } }
+    var queued = TaskRecord(id: "q1", origin: TaskRecord.backgroundOrigin, goal: "later")
+    queued.status = .queued
+    _ = try await rig.store.create(queued, events: [])
+    _ = try await rig.engine.perform(.stop(task: "q1"))
+    #expect(try await rig.store.task("q1")?.status == .cancelled)
+}
+
+@MainActor @Test func stopAllGoesThroughTheHostsStopEverythingWhenItHasOne() async throws {
+    let called = OSAllocatedUnfairLock(initialState: 0)
+    let rig = try Rig(adjust: { $0.stopEverything = { called.withLock { $0 += 1 } } })
+    defer { Task { await rig.stop() } }
+    var queued = TaskRecord(id: "q1", origin: TaskRecord.backgroundOrigin, goal: "later")
+    queued.status = .queued
+    _ = try await rig.store.create(queued, events: [])
+    _ = try await rig.engine.perform(.stopAll)
+    #expect(called.withLock { $0 } == 1)
+    #expect(try await rig.store.task("q1")?.status == .queued, "the app's hook owns the stop, and calls stopAll itself")
+}
+
+@MainActor @Test func quittingReturnsWithinTheBoundWhenARunIgnoresCancellationAndKeepsTheTaskResumable() async throws {
+    let rig = try Rig()
+    let release = OSAllocatedUnfairLock(initialState: false)
+    defer { release.withLock { $0 = true }; Task { await rig.stop() } }
+    rig.script("stuck") { _, _, c in
+        c.yield(.textSnapshot("partial"))
+        await Task.detached { while !release.withLock({ $0 }) { try? await Task.sleep(for: .milliseconds(20)) } }.value
+    }
+    let record = try await rig.engine.startBackground(BackgroundJob(brief: "stuck forever", userWords: "go"))
+    let began = ContinuousClock.now
+    await rig.engine.shutdown()
+    #expect(ContinuousClock.now - began < .seconds(4.5))
+    #expect(try await rig.store.task(record.id)?.status == .running, "a quit leaves it for the next launch to resume")
+    try await rig.store.recoverInterrupted()
+    #expect(try await rig.store.task(record.id)?.status == .queued)
+}

@@ -155,6 +155,11 @@ public actor TaskStore: TaskStoring {
         try await writer.shieldedRead { db in try Row.fetchAll(db, sql: "SELECT * FROM tasks WHERE status = 'queued' ORDER BY created_at, id").compactMap { try? Self.record($0) } }
     }
 
+    /// Tasks paused on a wait or on the person's answer, oldest first. Scans the retained tasks, which retention bounds.
+    public func parked() async throws -> [TaskRecord] {
+        try await writer.shieldedRead { db in try Row.fetchAll(db, sql: "SELECT * FROM tasks WHERE status IN ('waiting', 'needsInput') ORDER BY created_at, id").compactMap { try? Self.record($0) } }
+    }
+
     /// O(k log n) for k running tasks, via the partial indexes `tasks_running` and `tasks_approving`. A running row that cannot be read is failed as interrupted.
     public func recoverInterrupted() async throws {
         await takeTurn()
@@ -192,6 +197,11 @@ public actor TaskStore: TaskStoring {
     /// Events of `id` with `seq > since`, oldest first, at most `limit`. O(log n + limit) on the `(task_id, seq)` key.
     public func events(of id: TaskID, since: UInt64 = 0, limit: Int = 500) async throws -> EventPage {
         try await writer.shieldedRead { db in try Self.page(db, task: id, since: since, limit: limit) }
+    }
+
+    /// The last `limit` events of `id`, oldest first. O(log n + limit).
+    public func newestEvents(of id: TaskID, limit: Int = 200) async throws -> EventPage {
+        try await writer.shieldedRead { db in try Self.page(db, task: id, since: 0, limit: limit, newest: true) }
     }
 
     /// Events of every task with `seq > since`, oldest first, at most `limit`. O(log n + limit) on `task_events_seq`.
@@ -260,9 +270,9 @@ public actor TaskStore: TaskStoring {
                                           record.pendingTool, record.outwardAt, verification, Int64(record.lastSeq), record.updatedAt, envelopes.count, record.id]
         if inserting {
             try db.execute(sql: """
-                INSERT INTO tasks (status, outcome, progress, report, attempts, restarts, pending_tool, outward_at, verification_json, last_seq, updated_at, event_count, id, origin, goal, created_at, parent_id, root_id, conversation)
-                VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?)
-                """, arguments: values + [record.origin, record.goal, record.createdAt, record.parentID, record.rootID, record.conversation])
+                INSERT INTO tasks (status, outcome, progress, report, attempts, restarts, pending_tool, outward_at, verification_json, last_seq, updated_at, event_count, id, origin, goal, created_at, parent_id, root_id, conversation, target)
+                VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?)
+                """, arguments: values + [record.origin, record.goal, record.createdAt, record.parentID, record.rootID, record.conversation, record.target])
         } else {
             try db.execute(sql: """
                 UPDATE tasks SET status = ?, outcome = ?, progress = ?, report = ?, attempts = ?, restarts = ?, pending_tool = ?, outward_at = ?,
@@ -295,7 +305,7 @@ public actor TaskStore: TaskStoring {
                           attempts: row["attempts"], restarts: row["restarts"], pendingTool: row["pending_tool"], outwardAt: row["outward_at"],
                           verification: (row["verification_json"] as String?).flatMap { try? JSONDecoder().decode(AgentTaskVerification.self, from: Data($0.utf8)) },
                           lastSeq: UInt64(clamping: row["last_seq"] as Int64), createdAt: row["created_at"], updatedAt: row["updated_at"],
-                          parentID: row["parent_id"], rootID: row["root_id"], conversation: row["conversation"])
+                          parentID: row["parent_id"], rootID: row["root_id"], conversation: row["conversation"], target: row["target"])
     }
 }
 

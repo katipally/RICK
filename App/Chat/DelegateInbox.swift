@@ -1,0 +1,194 @@
+import Foundation
+import Observation
+import RChat
+import RSandbox
+import RStore
+
+/// What the Tasks inbox shows and does. It follows the task store and the approver, sorts delegated work into what needs the person, what runs and what ended, and carries the person's
+/// answers back: approvals to the approver, answers and stops to the engine, a hold or hand-back to `TaskControl`.
+@MainActor @Observable
+final class DelegateInbox {
+    enum Section: CaseIterable { case needsYou, running, done }
+
+    struct PlanItem: Identifiable, Equatable {
+        enum State { case pending, active, done }
+        let id: Int
+        let text: String
+        let state: State
+    }
+
+    /// What a row needs beyond its record, read from the task's events.
+    struct Digest: Equatable {
+        var cursor: UInt64 = 0
+        var plan: [PlanItem] = []
+        var target = TaskTarget.mac
+        var options: [String] = []
+    }
+
+    static let limit = 50
+    private static let armingSeconds = Double(Risk.armingDelay.components.seconds) + Double(Risk.armingDelay.components.attoseconds) / 1e18
+
+    private(set) var records: [TaskRecord] = []
+    private(set) var digests: [TaskID: Digest] = [:]
+    private(set) var approvals: [PendingApproval] = []
+    private(set) var holds: [TaskID: TaskControl.Hold] = [:]
+    /// Running tasks that have looked at an app window, so Take over means something.
+    private(set) var controllable: Set<TaskID> = []
+    /// The task whose detail is open.
+    var opened: TaskID?
+
+    @ObservationIgnored private weak var core: RickCore?
+    @ObservationIgnored private let store: TaskStore
+    @ObservationIgnored private let journal: AgentTaskJournal
+    /// When each approval card first appeared on screen, which is when its arming delay starts.
+    @ObservationIgnored private var shownAt: [String: Date] = [:]
+
+    init(core: RickCore) {
+        self.core = core
+        store = core.taskStore
+        journal = core.taskJournal
+        core.approver.observe { [weak self] _ in self?.syncApprovals() }
+        TaskControl.shared.observe { [weak self] in Task { @MainActor in self?.syncControl() } }
+        syncApprovals()
+        core.backgroundTasks.onStarted?()
+    }
+
+    // MARK: Sorting
+
+    func section(of record: TaskRecord) -> Section {
+        if !approvals(for: record.id).isEmpty || question(of: record) != nil || holds[record.id]?.reason == .hand { return .needsYou }
+        switch record.status {
+        case .queued, .running, .waiting, .needsApproval, .paused: return .running
+        case .needsInput, .completed, .failed, .cancelled: return .done
+        }
+    }
+
+    func rows(_ section: Section) -> [TaskRecord] { records.filter { self.section(of: $0) == section } }
+
+    func approvals(for id: TaskID) -> [PendingApproval] { approvals.filter { ($0.request.parentTaskID ?? $0.request.taskID) == id } }
+
+    func question(of record: TaskRecord) -> String? { BackgroundSummary(record).question }
+
+    func digest(_ id: TaskID) -> Digest { digests[id] ?? Digest() }
+
+    /// The stored route, or for a task recorded before routes were stored, the notice its journal carries.
+    func target(of record: TaskRecord) -> TaskTarget { record.target.flatMap(TaskTarget.init(rawValue:)) ?? digest(record.id).target }
+
+    func isActive(_ record: TaskRecord) -> Bool { section(of: record) != .done }
+
+    /// Whether Resume applies: the task is not working and did not complete. A parked wait continues by itself.
+    func canResume(_ record: TaskRecord) -> Bool { !record.status.isWorking && record.status != .completed && record.status != .waiting }
+
+    /// The approval's Approve button stays off for a moment on a high-stakes card, as on every other surface.
+    func armed(_ approval: PendingApproval, now: Date = .now) -> Bool {
+        !approval.request.risk.isHighStakes || now.timeIntervalSince(shownAt[approval.id] ?? now) >= Self.armingSeconds
+    }
+
+    func markShown(_ approval: PendingApproval) { shownAt[approval.id] = shownAt[approval.id] ?? .now }
+
+    /// A PNG of the VM this task holds, or nil when it has none yet.
+    func sandboxScreen(of id: TaskID) async throws -> Data? { try await core?.sandbox.current(for: id)?.screenshot() }
+
+    // MARK: Loading
+
+    /// One pass: the records, then the events of each task that has new ones. O(records + new events).
+    func refresh() async {
+        guard let latest = try? await journal.list(limit: Self.limit), !Task.isCancelled else { return }
+        if records != latest { records = latest }
+        syncControl()
+        syncApprovals()
+        for record in latest where digests[record.id]?.cursor ?? 0 < record.lastSeq {
+            var digest = digests[record.id] ?? Digest()
+            while !Task.isCancelled, let page = try? await store.events(of: record.id, since: digest.cursor, limit: 500), !page.events.isEmpty {
+                Self.apply(page.events, to: &digest)
+                if page.events.count < 500 { break }
+            }
+            digests[record.id] = digest
+        }
+        let ids = Set(latest.map(\.id))
+        if !digests.keys.allSatisfy(ids.contains) { digests = digests.filter { ids.contains($0.key) } }
+    }
+
+    /// The task's newest events, oldest first, for the detail view: the last `limit` when `since` is nil, else only those after it.
+    func events(of id: TaskID, since: UInt64? = nil, limit: Int = 200) async -> [EventEnvelope] {
+        let page = if let since { try? await store.events(of: id, since: since, limit: limit) } else { try? await store.newestEvents(of: id, limit: limit) }
+        return page?.events ?? []
+    }
+
+    private static func apply(_ events: [EventEnvelope], to digest: inout Digest) {
+        for envelope in events {
+            digest.cursor = max(digest.cursor, envelope.seq)
+            switch envelope.event {
+            case .toolDetail(_, let name, _, let result) where name == UpdatePlanArguments.toolName:
+                let steps = planItems(result)
+                if !steps.isEmpty { digest.plan = steps }
+            case .notice(let text) where text.hasPrefix("Runs in a sandbox VM"):
+                digest.target = .sandbox
+            case .question(_, _, let choices):
+                digest.options = choices
+            default: break
+            }
+        }
+    }
+
+    /// The model's checklist from the `update_plan` result: `[x]` done, `[>]` in progress, `[ ]` to do.
+    static func planItems(_ result: String) -> [PlanItem] {
+        result.split(whereSeparator: \.isNewline).compactMap { line -> (PlanItem.State, String)? in
+            let text = line.trimmingCharacters(in: .whitespaces)
+            for (mark, state) in [("[x]", PlanItem.State.done), ("[>]", .active), ("[ ]", .pending)] where text.hasPrefix(mark) {
+                return (state, text.dropFirst(mark.count).trimmingCharacters(in: .whitespaces))
+            }
+            return nil
+        }.enumerated().map { PlanItem(id: $0.offset, text: $0.element.1, state: $0.element.0) }
+    }
+
+    private func syncApprovals() {
+        guard let core else { return }
+        let waiting = core.approver.pending
+        shownAt = shownAt.filter { key, _ in waiting.contains { $0.id == key } }
+        if approvals != waiting { approvals = waiting }
+    }
+
+    private func syncControl() {
+        var latest: [TaskID: TaskControl.Hold] = [:], able: Set<TaskID> = []
+        for record in records where record.status.isWorking {
+            if let hold = TaskControl.shared.hold(for: record.id) { latest[record.id] = hold }
+            if TaskControl.shared.canHold(record.id) { able.insert(record.id) }
+        }
+        for (id, hold) in latest where holds[id] == nil {
+            note(id, hold.reason == .person ? "You took control. Rick pauses after its current step." : "You used the keyboard or mouse, so Rick paused.")
+        }
+        for id in holds.keys where latest[id] == nil && TaskControl.shared.hold(for: id) == nil && records.first(where: { $0.id == id })?.status.isWorking == true {
+            note(id, "Control handed back. Rick looks again before it acts.")
+        }
+        if holds != latest { holds = latest }
+        if controllable != able { controllable = able }
+    }
+
+    private func note(_ id: TaskID, _ text: String) {
+        Task { [store] in _ = try? await store.update(id) { _ in [.notice(text: text)] } }
+    }
+
+    // MARK: Actions
+
+    func answer(_ approval: PendingApproval, _ decision: ApprovalDecision) {
+        core?.approver.answer(approval.id, decision, by: .notch)
+    }
+
+    func reply(_ id: TaskID, _ text: String) { core?.backgroundTasks.answer(id, text: text) }
+
+    func stop(_ id: TaskID) async throws {
+        guard let delegate = core?.delegate else { throw ChatError.unavailable(String(localized: "Rick is still starting. Try again in a moment.")) }
+        try await delegate.stop(id)
+        await refresh()
+    }
+
+    func resume(_ id: TaskID) async throws {
+        guard let delegate = core?.delegate else { throw ChatError.unavailable(String(localized: "Rick is still starting. Try again in a moment.")) }
+        try await delegate.resume(id)
+        await refresh()
+    }
+
+    func takeOver(_ id: TaskID) { TaskControl.shared.pause(id, .person) }
+    func handBack(_ id: TaskID) { TaskControl.shared.release(id) }
+}

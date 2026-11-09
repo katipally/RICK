@@ -297,3 +297,19 @@ private func taskID(_ rig: Rig) async throws -> String { try #require(try await 
     #expect(adapter.sessions[0].scene.turn.resume == nil && adapter.sessions[1].scene.turn.resume == "s1" && adapter.sessions[1].scene.turn.prompt == "two")
     await rig.stop()
 }
+
+@Test @MainActor func stopAllCancelsARunningAgentTaskForGood() async throws {
+    let adapter = ScriptedAdapter(script: hangs)
+    let rig = try Rig(agents: .fake([.codex: adapter]))
+    let running = Task { await cli(rig, ["run", "--agent", "codex", "--cwd", folder(), "go"]) }
+    #expect(await waitUntil { adapter.sessions.first != nil })
+    await rig.engine.stopAll()
+    let id = try #require(try await rig.store.recent(limit: 5, excluding: nil).first?.id)
+    #expect(try await rig.store.task(id)?.status == .cancelled)
+    #expect(adapter.sessions.first?.scene.closed.withLock { $0 } == true)
+    try await rig.store.recoverInterrupted()
+    #expect(try await rig.store.queued().isEmpty)
+    #expect(try await rig.store.task(id)?.status == .cancelled)
+    _ = await running.value
+    await rig.stop()
+}

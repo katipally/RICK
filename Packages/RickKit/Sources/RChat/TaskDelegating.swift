@@ -1,4 +1,5 @@
 import Foundation
+import FoundationModels
 
 /// What the chat and its tools know of a background task.
 public struct BackgroundSummary: Sendable, Equatable, Identifiable {
@@ -37,15 +38,42 @@ public struct BackgroundSummary: Sendable, Equatable, Identifiable {
     public var isActive: Bool { status != .completed && status != .failed && status != .cancelled }
 }
 
+/// Where a delegated task runs. `auto` lets Rick pick: quick work that needs the person's own logins stays on this Mac, long, risky or parallel work goes to a throwaway VM.
+@Generable public enum TaskTarget: String, Codable, Sendable { case auto, mac, sandbox }
+
+/// Who does a delegated task: Rick's own model, or an installed coding agent that works in a folder on this Mac.
+@Generable public enum TaskAgent: String, Codable, Sendable {
+    case rick, claude, codex
+
+    public var title: String { switch self { case .rick: "Rick"; case .claude: "Claude Code"; case .codex: "Codex" } }
+}
+
 /// How the chat hands work to the engine. RTools cannot see the engine, so the app supplies this seam.
 public protocol TaskDelegating: Sendable {
     /// Background tasks with a live run. A Stop in the chat must leave their approvals alone.
     var running: Set<TaskID> { get }
     /// Returns as soon as the task is running. `from` is the chat turn that handed it off.
     func start(brief: String, userWords: String, history: [NeutralMessage], from: TaskID?) async throws -> BackgroundSummary
+    /// The same, run where `target` says. A delegate that has no sandbox runs it on this Mac.
+    func start(brief: String, userWords: String, history: [NeutralMessage], target: TaskTarget, from: TaskID?) async throws -> BackgroundSummary
+    /// The same, done by `agent`. Claude Code and Codex need `directory`, the absolute folder they work in, and run on this Mac.
+    func start(brief: String, userWords: String, history: [NeutralMessage], target: TaskTarget, agent: TaskAgent, directory: String?, from: TaskID?) async throws -> BackgroundSummary
     /// Background tasks that are not finished, newest first.
     func list() async -> [BackgroundSummary]
     func summary(_ id: TaskID) async -> BackgroundSummary?
     func steer(_ id: TaskID, _ text: String) async throws
     func stop(_ id: TaskID) async throws
+    /// Runs a task that ended, was interrupted or never finished again, starting from a fresh look at where it left off.
+    func resume(_ id: TaskID) async throws
+}
+
+extension TaskDelegating {
+    public func resume(_ id: TaskID) async throws { throw SoftFailure("This build cannot resume a task from here.") }
+    public func start(brief: String, userWords: String, history: [NeutralMessage], target: TaskTarget, from: TaskID?) async throws -> BackgroundSummary {
+        try await start(brief: brief, userWords: userWords, history: history, from: from)
+    }
+    public func start(brief: String, userWords: String, history: [NeutralMessage], target: TaskTarget, agent: TaskAgent, directory: String?, from: TaskID?) async throws -> BackgroundSummary {
+        guard agent == .rick else { throw SoftFailure("This build cannot hand a task to \(agent.title).") }
+        return try await start(brief: brief, userWords: userWords, history: history, target: target, from: from)
+    }
 }

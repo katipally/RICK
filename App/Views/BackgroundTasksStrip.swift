@@ -5,6 +5,7 @@ import SwiftUI
 struct BackgroundTasksStrip: View {
     let tasks: BackgroundTasks
     var onOpen: () -> Void = {}
+    var onStopAll: () -> Void = {}
 
     private static let keepFinished: TimeInterval = 300
     private static let rows = 3
@@ -20,6 +21,12 @@ struct BackgroundTasksStrip: View {
         let rows = shown
         if !rows.isEmpty {
             VStack(spacing: RickSpacing.xs) {
+                if tasks.hasActive {
+                    HStack {
+                        Spacer(minLength: 0)
+                        Button("Stop all", action: onStopAll).controlSize(.small).accessibilityHint("Stops every background task and everything else Rick is doing")
+                    }
+                }
                 ForEach(rows) { row($0) }
             }
             .accessibilityElement(children: .contain)

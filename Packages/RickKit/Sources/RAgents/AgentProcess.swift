@@ -63,12 +63,26 @@ public enum AgentLocator {
 public struct AgentLedger: Sendable {
     private struct Entry: Codable { var pid: Int32; var started: Int }
     private static let lock = OSAllocatedUnfairLock()
+    /// Agents this process started and has not seen end, with their start times, so `killAll` needs no file read.
+    private static let live = OSAllocatedUnfairLock(initialState: [pid_t: Int]())
     private let file: URL
 
     public init(home: RickHome) { file = home.run.appendingPathComponent("agents.json") }
 
-    func add(_ pid: pid_t) { Self.lock.withLock { write(read() + [Entry(pid: pid, started: Self.startTime(pid) ?? 0)]) } }
-    func remove(_ pid: pid_t) { Self.lock.withLock { write(read().filter { $0.pid != pid }) } }
+    func add(_ pid: pid_t) {
+        let started = Self.startTime(pid) ?? 0
+        Self.live.withLock { $0[pid] = started }
+        Self.lock.withLock { write(read() + [Entry(pid: pid, started: started)]) }
+    }
+    func remove(_ pid: pid_t) {
+        Self.live.withLock { $0[pid] = nil }
+        Self.lock.withLock { write(read().filter { $0.pid != pid }) }
+    }
+
+    /// SIGKILLs the process group of every agent this process still runs, without waiting. For a quit that ran out of time. A pid counts only if its start time matches. O(agents).
+    public static func killAll() {
+        for (pid, started) in live.withLock({ $0 }) where started != 0 && startTime(pid) == started { killpg(pid, SIGKILL) }
+    }
 
     /// Kills agents a dead Rick left behind. A pid counts only if its start time matches, so a reused pid is never touched. Returns how many were stopped.
     @discardableResult

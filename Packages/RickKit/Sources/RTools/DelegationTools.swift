@@ -4,23 +4,32 @@ import os
 import RChat
 import RHome
 
-@Generable public struct StartTaskArguments: Sendable {
-    @Guide(description: "Self-contained brief: goal, exact names, constraints, success test. The task cannot see this chat.") public var brief: String
+@Generable public enum TaskOp: String, Sendable { case start, list, status, steer, stop, result }
+
+@Generable public struct TaskArguments: Sendable {
+    public var op: TaskOp
+    @Guide(description: "start: self-contained brief: goal, exact names, constraints, success test. The task cannot see this chat.") public var brief: String?
+    @Guide(description: "start: auto (default), mac (their Mac) or sandbox (a VM). Only if asked.") public var target: TaskTarget?
+    @Guide(description: "start: claude or codex if asked; else rick.") public var agent: TaskAgent?
+    @Guide(description: "start: absolute folder for claude or codex.") public var directory: String?
+    @Guide(description: "Omit if one is active.") public var id: String?
+    @Guide(description: "steer: the message, or the user's answer") public var text: String?
 }
 
-/// Hands a long job to a background task. Launching is reversible and the task asks for its own approvals, so the launch itself shows no card.
-public struct StartTaskTool: Tool {
-    public static let maxBrief = 1500, historyMessages = 6, historyCharacters = 600
-    public let name = "start_task"
-    public let description = "Hand a long job to a background task and keep chatting. Returns the id at once."
+/// Starts and follows background tasks. Launching is reversible and the task asks for its own approvals, so the launch itself shows no card.
+/// The other ops only read tasks or act on one the person already started, so none of them asks.
+public struct TaskTool: Tool {
+    public static let maxBrief = 1500, historyMessages = 6, historyCharacters = 600, maxReport = 1500
+    public let name = "task"
+    public let description = "Background tasks: start one and keep chatting, or list, status, steer, stop, result."
     let gate: ToolGate
     let delegate: any TaskDelegating
     let messages: [NeutralMessage]
     /// The user's latest message, which is all the task may treat as the person's own words. The brief is the model's, so it is not.
     let userWords: String
 
-    public init(delegate: any TaskDelegating, approver: Approver, trace: ToolTrace, messages: [NeutralMessage], userWords: String, taskID: TaskID?, caller: String) {
-        gate = ToolGate(approver: approver, trace: trace, taskID: taskID, caller: caller)
+    public init(delegate: any TaskDelegating, approver: Approver, trace: ToolTrace, messages: [NeutralMessage], userWords: String, readOnly: Bool = false, taskID: TaskID?, caller: String) {
+        gate = ToolGate(approver: approver, trace: trace, readOnly: readOnly, taskID: taskID, caller: caller)
         self.delegate = delegate; self.messages = messages; self.userWords = userWords
     }
 
@@ -33,34 +42,9 @@ public struct StartTaskTool: Tool {
         }
     }
 
-    public func call(arguments a: StartTaskArguments) async throws -> String {
-        try await gate.run(name, "start", Page.clip(a.brief, 60), ask: { nil }) {
-            guard let brief = a.brief.nonEmpty, brief.count <= Self.maxBrief else { throw ChatError.invalidRequest("Give a brief of 1 to \(Self.maxBrief) characters.") }
-            let started = try await delegate.start(brief: brief, userWords: userWords, history: Self.history(messages), from: gate.taskID)
-            return "Started task \(started.id). Tell the user, and carry on."
-        }
-    }
-}
-
-@Generable public enum TaskOp: String, Sendable { case list, status, steer, stop, result }
-
-@Generable public struct TasksArguments: Sendable {
-    public var op: TaskOp
-    @Guide(description: "Task id. Omit it when only one task is active.") public var id: String?
-    @Guide(description: "steer: the message for the task, or the user's answer to its question") public var text: String?
-}
-
-/// Follows background tasks. It only reads them or acts on a task the person already started, so no op asks.
-public struct TasksTool: Tool {
-    public static let maxReport = 1500
-    public let name = "tasks"
-    public let description = "List, check, steer, stop or read the result of background tasks. Omit id when only one is active."
-    let gate: ToolGate
-    let delegate: any TaskDelegating
-
-    public init(delegate: any TaskDelegating, approver: Approver, trace: ToolTrace, taskID: TaskID?, caller: String) {
-        gate = ToolGate(approver: approver, trace: trace, taskID: taskID, caller: caller)
-        self.delegate = delegate
+    private static func validBrief(_ text: String) throws -> String {
+        guard let brief = text.nonEmpty, brief.count <= maxBrief else { throw ChatError.invalidRequest("Give a brief of 1 to \(maxBrief) characters.") }
+        return brief
     }
 
     static func line(_ s: BackgroundSummary) -> String {
@@ -69,7 +53,7 @@ public struct TasksTool: Tool {
     }
 
     /// The id given, else the only active task, else for `result` the newest task.
-    private func target(_ a: TasksArguments) async throws -> BackgroundSummary {
+    private func target(_ a: TaskArguments) async throws -> BackgroundSummary {
         if let id = a.id.nonEmpty {
             guard let found = await delegate.summary(id) else { throw ChatError.invalidRequest("No background task \(id).") }
             return found
@@ -80,9 +64,25 @@ public struct TasksTool: Tool {
         throw ChatError.invalidRequest(active.isEmpty ? "No background task is active." : "Several tasks are active. Call again with an id:\n" + active.map(Self.line).joined(separator: "\n"))
     }
 
-    public func call(arguments a: TasksArguments) async throws -> String {
-        try await gate.run(name, a.op.rawValue, a.id ?? "", ask: { nil }) {
+    public func call(arguments a: TaskArguments) async throws -> String {
+        let agent = a.agent ?? .rick
+        var approved: String?
+        return try await gate.run(name, a.op.rawValue, a.op == .start ? Page.clip(a.brief ?? "", 60) : a.id ?? "", ask: {
+            if gate.readOnly, [.start, .steer, .stop].contains(a.op) { return .init("Task \(a.op.rawValue)", .reversibleWrite) }
+            guard a.op == .start else { return nil }
+            let brief = try Self.validBrief(a.brief ?? "")
+            guard agent != .rick else { return nil }
+            let folder = try AgentFolder.resolve(a.directory)
+            approved = folder
+            // Codex edits its folder without asking and Claude Code follows its own allow rules, so unlike Rick's own tasks these launches ask first.
+            // The card carries the whole brief and the real folder: the approval card scrolls, so nothing the agent receives is hidden.
+            return .init("Hand this task to \(agent.title) in \(folder). It receives exactly this brief:\n\n" + brief, .system, askEveryTime: true)
+        }) {
             switch a.op {
+            case .start:
+                let brief = try Self.validBrief(a.brief ?? "")
+                let started = try await delegate.start(brief: brief, userWords: userWords, history: Self.history(messages), target: a.target ?? .auto, agent: agent, directory: agent == .rick ? a.directory : approved, from: gate.taskID)
+                return "Started task \(started.id). Tell the user, and carry on."
             case .list:
                 let all = await delegate.list()
                 return all.isEmpty ? "No background tasks." : all.prefix(10).map(Self.line).joined(separator: "\n")
@@ -129,7 +129,7 @@ public final class QuestionBox: Sendable {
 public struct AskUserTool: Tool {
     public static let maxQuestion = 300, maxOptions = 4, maxOption = 60
     public let name = "ask_user"
-    public let description = "Ask the user one question when you cannot go on. Then end your reply; the answer resumes you."
+    public let description = "Ask the user one question when stuck. End your reply; the answer resumes you."
     let gate: ToolGate
     let box: QuestionBox
 

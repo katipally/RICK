@@ -2,11 +2,13 @@ import Foundation
 import RChat
 import RCore
 import RHome
+import RMeetings
+import RStore
 import UserNotifications
 
 /// What one notification about a background task says and offers.
 struct TaskNotification: Equatable {
-    enum Kind: Equatable { case finished, failed, limitReached, question, approval }
+    enum Kind: Equatable { case finished, failed, limitReached, question, approval, paused }
     var kind: Kind
     var taskID: TaskID
     var title: String
@@ -24,6 +26,7 @@ enum TaskEvent: Equatable {
     case ended(taskID: TaskID, title: String, status: TaskStatus, outcome: TaskOutcome?, summary: String)
     case question(taskID: TaskID, title: String, text: String)
     case approval(id: String, request: ApprovalRequest, taskID: TaskID, title: String)
+    case paused(taskID: TaskID, title: String)
 }
 
 enum TaskNotificationPolicy {
@@ -34,6 +37,7 @@ enum TaskNotificationPolicy {
         guard enabled, !notchOpen else { return nil }
         switch event {
         case .ended(let id, let title, let status, let outcome, let summary):
+            if summary.hasPrefix(BlockedRun.lead) { return make(.failed, id, title, clip(summary)) }
             switch status {
             case .completed: return make(.finished, id, title, String(localized: "Finished. \(clip(summary))"))
             case .failed where outcome == .limitReached: return make(.limitReached, id, title, String(localized: "Stopped at its limit. \(clip(summary))"))
@@ -43,17 +47,22 @@ enum TaskNotificationPolicy {
             }
         case .question(let id, let title, let text): return make(.question, id, title, String(localized: "Asks: \(clip(text))"))
         case .approval(let approvalID, let request, let id, let title):
-            var note = make(.approval, id, title, String(localized: "Needs your approval: \(clip(request.headline))"))
+            let shown = String(localized: "Needs your approval: \(clip(request.headline))")
+            var note = make(.approval, id, title, fitsBanner(request) ? shown : shown + " " + String(localized: "Open to review the full command."))
             note.approvalID = approvalID
             note.canDecide = mayDecideFromNotification(request)
             return note
+        case .paused(let id, let title): return make(.paused, id, title, String(localized: "Paused because you used the mouse or keyboard. Hand back?"))
         }
     }
 
     /// A banner is easy to hit by accident and says little, so it never allows what a person should read first:
     /// high-stakes actions and anything marked ask-every-time (destructive shell, sensitive apps) are Open only.
     /// What a banner allows is allow-once; "always allow" is never offered.
-    static func mayDecideFromNotification(_ request: ApprovalRequest) -> Bool { !request.risk.isHighStakes && !request.askEveryTime }
+    /// A banner also never approves what it cannot show whole: only a one-line request within the banner's length.
+    static func mayDecideFromNotification(_ request: ApprovalRequest) -> Bool { !request.risk.isHighStakes && !request.askEveryTime && fitsBanner(request) }
+
+    private static func fitsBanner(_ request: ApprovalRequest) -> Bool { request.detail.isEmpty && request.headline.count <= bodyLimit }
 
     private static func make(_ kind: TaskNotification.Kind, _ id: TaskID, _ title: String, _ body: String) -> TaskNotification {
         TaskNotification(kind: kind, taskID: id, title: title.isEmpty ? "Rick" : title, body: Redaction.redact(body).trimmingCharacters(in: .whitespaces))
@@ -74,13 +83,27 @@ final class TaskNotifier: NSObject, UNUserNotificationCenterDelegate {
     private enum Action {
         static let open = "task.open", approve = "task.approve", deny = "task.deny", reply = "task.reply"
         static let taskCategory = "task", approvalCategory = "task.approval", questionCategory = "task.question"
+        static let record = "meeting.record", notNow = "meeting.notnow", meetingCategory = "meeting"
+        static let handBack = "task.handback", pausedCategory = "task.paused"
+        static let suggestionYes = "suggestion.yes", suggestionNotNow = "suggestion.notnow", suggestionCategory = "suggestion"
     }
+
+    /// What a person did with a suggestion's notification.
+    enum SuggestionResponse { case yes, notNow, open }
 
     private let tasks: BackgroundTasks
     private let approver: Approver
     private let enabled: () -> Bool
     private let notchOpen: () -> Bool
     private let open: (TaskID) -> Void
+    /// Tasks held by the person's own hands that already got a banner, so one pause says it once.
+    private var handHeld: Set<TaskID> = []
+    /// Set by the app: the person answered a meeting offer from its notification. True is Record.
+    var onMeetingAnswer: ((UUID, Bool) -> Void)?
+    /// Set by the app: the person tapped a reminder's notification.
+    var onReminder: (() -> Void)?
+    /// Set by the app: the person answered a suggestion's notification.
+    var onSuggestionResponse: ((String, SuggestionResponse) -> Void)?
 
     init(tasks: BackgroundTasks, approver: Approver, enabled: @escaping () -> Bool, notchOpen: @escaping () -> Bool, open: @escaping (TaskID) -> Void) {
         self.tasks = tasks; self.approver = approver; self.enabled = enabled; self.notchOpen = notchOpen; self.open = open
@@ -99,7 +122,16 @@ final class TaskNotifier: NSObject, UNUserNotificationCenterDelegate {
         center.setNotificationCategories([
             UNNotificationCategory(identifier: Action.taskCategory, actions: [open], intentIdentifiers: []),
             UNNotificationCategory(identifier: Action.questionCategory, actions: [open, reply], intentIdentifiers: []),
-            UNNotificationCategory(identifier: Action.approvalCategory, actions: [open, approve, deny], intentIdentifiers: [])
+            UNNotificationCategory(identifier: Action.approvalCategory, actions: [open, approve, deny], intentIdentifiers: []),
+            UNNotificationCategory(identifier: Action.pausedCategory, actions: [open, UNNotificationAction(identifier: Action.handBack, title: String(localized: "Hand back"), options: [.authenticationRequired])], intentIdentifiers: []),
+            UNNotificationCategory(identifier: Action.meetingCategory, actions: [
+                UNNotificationAction(identifier: Action.record, title: String(localized: "Record"), options: [.authenticationRequired]),
+                UNNotificationAction(identifier: Action.notNow, title: String(localized: "Not now"), options: [])
+            ], intentIdentifiers: []),
+            UNNotificationCategory(identifier: Action.suggestionCategory, actions: [
+                UNNotificationAction(identifier: Action.suggestionYes, title: String(localized: "Yes"), options: [.authenticationRequired]),
+                UNNotificationAction(identifier: Action.suggestionNotNow, title: String(localized: "Not now"), options: [])
+            ], intentIdentifiers: [])
         ])
         approver.observe { [weak self] change in
             switch change {
@@ -107,6 +139,21 @@ final class TaskNotifier: NSObject, UNUserNotificationCenterDelegate {
             case .resolved(let id): UNUserNotificationCenter.current().removeDeliveredNotifications(withIdentifiers: [Self.identifier(approval: id)])
             }
         }
+        TaskControl.shared.observe { [weak self] in Task { @MainActor in self?.holdsChanged() } }
+    }
+
+    private func holdsChanged() {
+        let held = Set(tasks.items.map(\.id).filter { TaskControl.shared.hold(for: $0)?.reason == .hand })
+        for item in tasks.items where held.contains(item.id) && !handHeld.contains(item.id) { deliver(.paused(taskID: item.id, title: item.title)) }
+        let lifted = handHeld.subtracting(held).map(Self.identifier(pause:))
+        if !lifted.isEmpty { UNUserNotificationCenter.current().removeDeliveredNotifications(withIdentifiers: lifted) }
+        handHeld = held
+    }
+
+    /// Asks for permission when the first background task begins, while the person is still looking, so a later decision or finish can reach them.
+    func requestAccess() {
+        guard enabled() else { return }
+        Task { _ = await authorized(UNUserNotificationCenter.current()) }
     }
 
     func consider(_ notice: BackgroundNotice) {
@@ -133,18 +180,97 @@ final class TaskNotifier: NSObject, UNUserNotificationCenterDelegate {
     /// `asked` is the question a Reply answers; only its digest rides along. Without one the banner offers Open only.
     private func post(_ note: TaskNotification, asked: String?) async {
         let center = UNUserNotificationCenter.current()
-        guard await authorized(center) else { return }
+        guard await authorized(center), stillPending(note) else { return }
         let content = UNMutableNotificationContent()
         content.title = note.title
         content.body = note.body
         content.sound = .default
         content.threadIdentifier = note.taskID
         content.interruptionLevel = note.isUrgent ? .timeSensitive : .active
-        content.categoryIdentifier = note.canDecide ? Action.approvalCategory : asked == nil ? Action.taskCategory : Action.questionCategory
+        content.categoryIdentifier = note.kind == .paused ? Action.pausedCategory : note.canDecide ? Action.approvalCategory : asked == nil ? Action.taskCategory : Action.questionCategory
         content.userInfo = ["task": note.taskID, "approval": note.approvalID ?? "", "question": asked.map(BackgroundTasks.digest) ?? ""]
-        let id = note.approvalID.map(Self.identifier(approval:)) ?? "task." + note.taskID
+        let id = note.approvalID.map(Self.identifier(approval:)) ?? (note.kind == .paused ? Self.identifier(pause: note.taskID) : "task." + note.taskID)
         do { try await center.add(UNNotificationRequest(identifier: id, content: content, trigger: nil)) }
         catch { RickLog.error("Could not post a task notification: \(error.localizedDescription)") }
+        if !stillPending(note) { center.removeDeliveredNotifications(withIdentifiers: [id]) }
+    }
+
+    /// An approval answered, or a hold lifted, while the banner was being posted must not leave a stale banner behind.
+    private func stillPending(_ note: TaskNotification) -> Bool {
+        if let approval = note.approvalID { return approver.pending.contains { $0.id == approval } }
+        return note.kind != .paused || handHeld.contains(note.taskID)
+    }
+
+    /// Offers to record a call as a notification, for when no notch is out to show the pill. The offer asks again every time, and answering or withdrawing it takes the banner down.
+    func offer(_ prompt: MeetingPrompt) {
+        Task {
+            let center = UNUserNotificationCenter.current()
+            guard await authorized(center) else {
+                RickLog.info("A meeting offer has no notification: notifications are off for Rick")
+                return
+            }
+            let content = UNMutableNotificationContent()
+            content.title = String(localized: "Record “\(prompt.title)”?")
+            content.body = String(localized: "Rick found a call in \(prompt.appName). It records only if you say yes.")
+            content.sound = .default
+            content.categoryIdentifier = Action.meetingCategory
+            content.userInfo = ["meeting": prompt.id.uuidString]
+            do { try await center.add(UNNotificationRequest(identifier: Self.identifier(meeting: prompt.id), content: content, trigger: nil)) }
+            catch { RickLog.error("Could not post a meeting offer: \(error.localizedDescription)") }
+        }
+    }
+
+    /// Posts a banner for reminders that came due. A reminder the person cannot be told of (notifications are off) stays in History > Reminders as due.
+    func remind(_ due: [Reminder], at now: Date) async {
+        let center = UNUserNotificationCenter.current()
+        guard await authorized(center) else {
+            RickLog.info("\(due.count) reminders came due with no notification: notifications are off for Rick")
+            return
+        }
+        for notice in ReminderNotices.make(due, at: now) {
+            let content = UNMutableNotificationContent()
+            content.title = notice.title
+            content.body = notice.body
+            content.sound = .default
+            content.threadIdentifier = "reminders"
+            content.categoryIdentifier = Action.taskCategory
+            content.userInfo = ["reminder": notice.reminderID ?? ""]
+            do { try await center.add(UNNotificationRequest(identifier: "reminder." + (notice.reminderID ?? UUID().uuidString), content: content, trigger: nil)) }
+            catch { RickLog.error("Could not post a reminder notification: \(error.localizedDescription)") }
+        }
+    }
+
+    func withdraw(_ prompt: UUID) {
+        let center = UNUserNotificationCenter.current(), id = Self.identifier(meeting: prompt)
+        center.removeDeliveredNotifications(withIdentifiers: [id])
+        center.removePendingNotificationRequests(withIdentifiers: [id])
+    }
+
+    /// Posts a suggestion the engine chose to notify about. It never asks for permission: without it the pill is all there is.
+    /// A banner has room for two buttons, so Yes (the suggestion's primary action) and Not now; Never for this stays on the card.
+    func offer(_ suggestion: Suggestion) {
+        Task {
+            let center = UNUserNotificationCenter.current()
+            switch await center.notificationSettings().authorizationStatus {
+            case .authorized, .provisional: break
+            default: return
+            }
+            let content = UNMutableNotificationContent()
+            content.title = Redaction.redact(suggestion.title)
+            content.body = Redaction.redact(String((suggestion.detail ?? "").prefix(200)))
+            content.sound = .default
+            content.interruptionLevel = suggestion.urgency == .urgent ? .timeSensitive : .active
+            if suggestion.primary != nil { content.categoryIdentifier = Action.suggestionCategory }
+            content.userInfo = ["suggestion": suggestion.id]
+            do { try await center.add(UNNotificationRequest(identifier: Self.identifier(suggestion: suggestion.id), content: content, trigger: nil)) }
+            catch { RickLog.error("Could not post a suggestion: \(error.localizedDescription)") }
+        }
+    }
+
+    func withdraw(suggestion id: String) {
+        let center = UNUserNotificationCenter.current(), request = Self.identifier(suggestion: id)
+        center.removeDeliveredNotifications(withIdentifiers: [request])
+        center.removePendingNotificationRequests(withIdentifiers: [request])
     }
 
     private func authorized(_ center: UNUserNotificationCenter) async -> Bool {
@@ -156,11 +282,34 @@ final class TaskNotifier: NSObject, UNUserNotificationCenterDelegate {
     }
 
     private static func identifier(approval id: String) -> String { "approval." + id }
+    private static func identifier(pause id: TaskID) -> String { "pause." + id }
+    private static func identifier(meeting id: UUID) -> String { "meeting." + id.uuidString }
+    private static func identifier(suggestion id: String) -> String { "suggestion." + id }
 
     nonisolated func userNotificationCenter(_ center: UNUserNotificationCenter, willPresent notification: UNNotification) async -> UNNotificationPresentationOptions { [.banner, .sound] }
 
     nonisolated func userNotificationCenter(_ center: UNUserNotificationCenter, didReceive response: UNNotificationResponse) async {
         let info = response.notification.request.content.userInfo
+        if let offer = (info["meeting"] as? String).flatMap(UUID.init(uuidString:)) {
+            let action = response.actionIdentifier
+            await MainActor.run { if action == Action.record || action == Action.notNow { self.onMeetingAnswer?(offer, action == Action.record) } }
+            return
+        }
+        if let id = info["suggestion"] as? String {
+            let action = response.actionIdentifier
+            let answer: SuggestionResponse? = switch action {
+            case Action.suggestionYes: .yes
+            case Action.suggestionNotNow: .notNow
+            case UNNotificationDefaultActionIdentifier: .open
+            default: nil
+            }
+            if let answer { await MainActor.run { self.onSuggestionResponse?(id, answer) } }
+            return
+        }
+        if info["reminder"] != nil {
+            await MainActor.run { self.onReminder?() }
+            return
+        }
         let task = info["task"] as? String ?? "", approval = info["approval"] as? String ?? "", asked = info["question"] as? String ?? ""
         let text = (response as? UNTextInputNotificationResponse)?.userText ?? ""
         await self.respond(response.actionIdentifier, task: task, approval: approval, asked: asked, text: text)
@@ -177,6 +326,8 @@ final class TaskNotifier: NSObject, UNUserNotificationCenterDelegate {
             approver.answer(approval, .deny, by: .notification)
         case Action.reply:
             if !tasks.answer(task, to: asked, text: text) { open(task) }
+        case Action.handBack:
+            if !task.isEmpty { TaskControl.shared.release(task) }
         default:
             if !task.isEmpty { open(task) }
         }
