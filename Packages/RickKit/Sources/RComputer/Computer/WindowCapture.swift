@@ -39,6 +39,8 @@ enum WindowCapture {
         config.width = Int(size.width)
         config.height = Int(size.height)
         config.showsCursor = false
+        // Without it the image includes the window's drop shadow, so its pixels would not map linearly onto the window's frame.
+        config.ignoreShadowsSingleWindow = true
         var image = try await SCScreenshotManager.captureImage(contentFilter: filter, configuration: config)
         try Task.checkCancellation()
         while true {

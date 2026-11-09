@@ -11,7 +11,9 @@ public final class ComputerTurn {
     private let instructions: String
     private let maxTokens: Int
     private let stop: @MainActor @Sendable () -> Void
+    private let status: ComputerUseStatus
     private let consent: AppConsent
+    private let realPointer: @Sendable () async -> Bool
     private let budget = ComputerBudget()
     private let access: ComputerUseSession
     private let screen: ScreenContextSession
@@ -25,13 +27,12 @@ public final class ComputerTurn {
     private var overlay: DesktopOverlay?
     private var appControl: AppControl?
     private var windowDOM: WindowDOMSession?
-    private var emergencyStop: ComputerEmergencyStop?
     private var ended = false
     private let ownership = ComputerOwnership()
 
     private func sharedOverlay() -> DesktopOverlay {
         if let overlay { return overlay }
-        let created = DesktopOverlay(stop: stop)
+        let created = DesktopOverlay(stop: stop, status: status)
         overlay = created
         return created
     }
@@ -39,16 +40,16 @@ public final class ComputerTurn {
     private func driverClient() throws -> RickComputerDriver {
         guard !ended else { throw CancellationError() }
         if let cua { return cua }
-        let client = RickComputerDriver.native(cursor: OverlayComputerCursor(sharedOverlay()))
+        let cursor = OverlayComputerCursor(sharedOverlay())
+        let client = RickComputerDriver.native(cursor: cursor, motion: cursor, realPointer: realPointer)
         cua = client
-        emergencyStop = ComputerEmergencyStop(stop: stop)
         return client
     }
 
     private func control() throws -> AppControl {
         if let appControl { return appControl }
         let created = AppControl(client: try driverClient(), consent: consent, budget: budget, trace: trace, results: ResultBudget(contextTokens: backend.contextSize),
-                                 overlay: sharedOverlay())
+                                 realPointer: realPointer, seesImages: { [backend] in await backend().supportsImages }, overlay: sharedOverlay())
         appControl = created
         return created
     }
@@ -94,20 +95,21 @@ public final class ComputerTurn {
 
     public convenience init(backend: LocalBackend, approver: Approver, trace: ToolTrace, instructions: String, maxTokens: Int,
                 journal: AgentTaskJournal? = nil, parentTaskID: TaskID? = nil, caller: String = "chat", skillLibrary: SkillLibrary? = nil, skills: [RickSkill] = [], readOnly: Bool = false,
-                intent: TurnIntent = .desktop, stop: @escaping @MainActor @Sendable () -> Void) {
+                intent: TurnIntent = .desktop, status: ComputerUseStatus = ComputerUseStatus(), grants: AppGrants = AppGrants(), stop: @escaping @MainActor @Sendable () -> Void) {
         self.init(backend: DeferredBackend(backend), approver: approver, trace: trace, instructions: instructions, maxTokens: maxTokens, journal: journal,
-                  parentTaskID: parentTaskID, caller: caller, skillLibrary: skillLibrary, skills: skills, readOnly: readOnly, intent: intent, stop: stop)
+                  parentTaskID: parentTaskID, caller: caller, skillLibrary: skillLibrary, skills: skills, readOnly: readOnly, intent: intent, status: status, grants: grants, stop: stop)
     }
 
     public init(backend: DeferredBackend, approver: Approver, trace: ToolTrace, instructions: String, maxTokens: Int,
                 journal: AgentTaskJournal? = nil, parentTaskID: TaskID? = nil, caller: String = "chat", skillLibrary: SkillLibrary? = nil, skills: [RickSkill] = [], readOnly: Bool = false,
-                intent: TurnIntent = .desktop, stop: @escaping @MainActor @Sendable () -> Void) {
-        self.backend = backend; self.trace = trace; self.instructions = instructions; self.maxTokens = maxTokens; self.stop = stop
+                intent: TurnIntent = .desktop, status: ComputerUseStatus = ComputerUseStatus(), grants: AppGrants = AppGrants(), stop: @escaping @MainActor @Sendable () -> Void) {
+        self.backend = backend; self.trace = trace; self.instructions = instructions; self.maxTokens = maxTokens; self.stop = stop; self.status = status
         consent = AppConsent(approveApp: approver.approval(tool: "computer", action: "app", risk: .system, taskID: parentTaskID, caller: caller),
                              approveAction: approver.approval(tool: "computer", action: "act", risk: .destructive, taskID: parentTaskID, caller: caller),
                              approveSensitive: approver.approval(tool: "computer", action: "sensitive", risk: .system, askEveryTime: true, taskID: parentTaskID, caller: caller),
-                             sensitiveIDs: { approver.sensitiveApps })
+                             sensitiveIDs: { approver.sensitiveApps }, grants: grants)
         consent.claims = .shared
+        realPointer = { await approver.computerRealPointer }
         access = ComputerUseSession(budget: budget, trace: trace)
         screen = ScreenContextSession(backend: backend, trace: trace, intent: intent)
         self.journal = journal; self.parentTaskID = parentTaskID
@@ -122,13 +124,11 @@ public final class ComputerTurn {
                 throw SoftFailure("The delegated worker owns this turn's computer tools. Wait for its report before using them directly.")
             }
         }
-        if readOnly {
-            return [TurnComputerTool(base: ReadOnlyComputerTool(control: controlProvider), validate: validate, ownership: ownership, shared: true),
-                    TurnComputerTool(base: ScreenContextTool(session: screen), validate: validate, ownership: ownership, shared: true)]
-        }
-        return [TurnComputerTool(base: ComputerTool(control: controlProvider), validate: validate, ownership: ownership, shared: true),
-         TurnComputerTool(base: ScreenContextTool(session: screen), validate: validate, ownership: ownership, shared: true),
-         DesktopWorkerTool(session: workerSession())]
+        // The same three tools whether or not the turn is read-only, so the list does not change with the message; a read-only turn refuses input and the worker when they are called.
+        let computer: any Tool = readOnly ? TurnComputerTool(base: ReadOnlyComputerTool(control: controlProvider), validate: validate, ownership: ownership, shared: true)
+            : TurnComputerTool(base: ComputerTool(control: controlProvider), validate: validate, ownership: ownership, shared: true)
+        return [computer, TurnComputerTool(base: ScreenContextTool(session: screen), validate: validate, ownership: ownership, shared: true),
+         DesktopWorkerTool(session: workerSession(), readOnly: readOnly)]
     }
 
     /// False until the turn's first computer call creates the driver, and after the turn ends. Without a driver no element token can resolve.
@@ -152,7 +152,6 @@ public final class ComputerTurn {
         ownership.finish()
         consent.releaseClaims()
         ended = true; worker?.finish(); access.finish(); screen.finish(); windowDOM?.finish()
-        emergencyStop?.finish(); emergencyStop = nil
         overlay?.hide()
         // The control ends its driver sessions first, then closes the driver.
         if let appControl { appControl.finish() } else if let cua { Task { await cua.close() } }

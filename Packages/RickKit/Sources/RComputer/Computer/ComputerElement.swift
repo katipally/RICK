@@ -35,6 +35,11 @@ protocol ComputerElement: Sendable {
     func write(_ attribute: String, text: String) -> ElementOutcome
     func write(_ attribute: String, number: Double) -> ElementOutcome
     func write(_ attribute: String, flag: Bool) -> ElementOutcome
+    /// `AXSelectedTextRange`, for an element that holds text.
+    func textSelection() -> NSRange?
+    func select(_ range: NSRange) -> ElementOutcome
+    /// The fonts of a range of text, in order, from `AXAttributedStringForRange`.
+    func fontRuns(in range: NSRange) -> [FontRun]?
     /// CGWindowID of an AXWindow, when the system can say.
     var windowID: Int? { get }
     func isSame(as other: any ComputerElement) -> Bool
@@ -42,6 +47,9 @@ protocol ComputerElement: Sendable {
 
 extension ComputerElement {
     func children() -> [any ComputerElement] { elements(kAXChildrenAttribute) }
+    func textSelection() -> NSRange? { nil }
+    func select(_ range: NSRange) -> ElementOutcome { .unsupported }
+    func fontRuns(in range: NSRange) -> [FontRun]? { nil }
 }
 
 /// Everything the driver needs from the machine's accessibility service.
@@ -118,6 +126,40 @@ struct AXComputerElement: ComputerElement, @unchecked Sendable {
 
     func write(_ attribute: String, flag: Bool) -> ElementOutcome {
         Self.outcome(AXUIElementSetAttributeValue(element, attribute as CFString, NSNumber(value: flag)))
+    }
+
+    func textSelection() -> NSRange? {
+        guard let value = copy(kAXSelectedTextRangeAttribute), CFGetTypeID(value) == AXValueGetTypeID() else { return nil }
+        var range = CFRange()
+        return AXValueGetValue(unsafeDowncast(value, to: AXValue.self), .cfRange, &range) ? NSRange(location: range.location, length: range.length) : nil
+    }
+
+    func select(_ range: NSRange) -> ElementOutcome {
+        var span = CFRange(location: range.location, length: range.length)
+        guard let value = AXValueCreate(.cfRange, &span) else { return .failed(AXError.illegalArgument.rawValue) }
+        return Self.outcome(AXUIElementSetAttributeValue(element, kAXSelectedTextRangeAttribute as CFString, value))
+    }
+
+    /// One run per change of font; at most `TextStyle.runLimit` are read. O(runs) calls into the app's text.
+    func fontRuns(in range: NSRange) -> [FontRun]? {
+        var span = CFRange(location: range.location, length: range.length)
+        guard span.length > 0, let parameter = AXValueCreate(.cfRange, &span) else { return nil }
+        var result: CFTypeRef?
+        guard AXUIElementCopyParameterizedAttributeValue(element, "AXAttributedStringForRange" as CFString, parameter, &result) == .success,
+              let result, CFGetTypeID(result) == CFAttributedStringGetTypeID() else { return nil }
+        let text = unsafeDowncast(result, to: CFAttributedString.self)
+        let length = CFAttributedStringGetLength(text)
+        var runs: [FontRun] = []
+        var at = 0
+        while at < length, runs.count < TextStyle.runLimit {
+            var effective = CFRange()
+            let attributes = CFAttributedStringGetAttributesAndLongestEffectiveRange(text, at, CFRange(location: 0, length: length), &effective) as? [String: Any]
+            let font = attributes?["AXFont"] as? [String: Any]
+            let name = (font?["AXFontName"] as? String) ?? (font?["AXVisibleName"] as? String) ?? ""
+            runs.append(FontRun(font: name.isEmpty ? "unknown font" : name, size: (font?["AXFontSize"] as? NSNumber)?.doubleValue ?? 0, length: effective.length))
+            at = effective.location + max(effective.length, 1)
+        }
+        return runs
     }
 
     /// `_AXUIElementGetWindow` is the only way to tie an AXWindow to its CGWindowID. Nil when the symbol is gone, which callers treat as unknown.

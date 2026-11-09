@@ -32,7 +32,7 @@ public struct ComputerAppIdentity: Sendable {
     }
     public var signingSummary: String {
         switch adHoc {
-        case true: "Ad-hoc signed; rebuilding can invalidate saved privacy grants."
+        case true: "Ad-hoc signed; rebuilding can invalidate saved privacy grants. Run scripts/configure-signing.sh and rebuild."
         case false: "Certificate signed" + (teamID.isEmpty ? "." : " (team \(teamID)).")
         case nil: "Signing identity could not be inspected."
         }
@@ -69,6 +69,14 @@ public struct ComputerPermissions: Sendable, Equatable {
 
     public static let accessibilitySettings = URL(string: "x-apple.systempreferences:com.apple.preference.security?Privacy_Accessibility")!
     public static let screenRecordingSettings = URL(string: "x-apple.systempreferences:com.apple.preference.security?Privacy_ScreenCapture")!
+
+    public static let inputMonitoringSettings = URL(string: "x-apple.systempreferences:com.apple.preference.security?Privacy_ListenEvent")!
+
+    /// Optional: Rick watches the keyboard only while it drives an app with the user's own mouse and keyboard, to stop when the user takes over. Without it
+    /// the mouse still takes over, by where the pointer is. Reads the grant without asking.
+    public static var inputMonitoring: Bool { CGPreflightListenEventAccess() }
+
+    public static func requestInputMonitoring() { _ = CGRequestListenEventAccess() }
 
     /// Shows the system prompt once; a previously denied grant needs the Settings pane.
     public static func requestAccessibility() {

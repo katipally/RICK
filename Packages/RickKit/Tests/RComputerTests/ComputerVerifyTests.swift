@@ -1,3 +1,4 @@
+import ApplicationServices
 import CoreGraphics
 import Foundation
 import Testing
@@ -149,4 +150,28 @@ private func verify(_ driver: RickComputerDriver, _ extra: [String: JSONValue]) 
     #expect(try await verify(verifier([]), ["expect": .array([])])["isError"] == .bool(true))
     #expect(try await verify(verifier([]), ["expect": .array(Array(repeating: one, count: 9))])["isError"] == .bool(true))
     #expect(try await verify(verifier([]), ["expect": .array([one]), "timeout_ms": .number(20_000)])["isError"] == .bool(true))
+}
+
+@Test func boldAndItalicAreCheckedAgainstTheFontAttributesAndAMixedTextIsUnknown() {
+    let heavy = element("AXTextArea", "Body", index: 0, extra: ["bold": .bool(true), "italic": .bool(false)])
+    #expect(status(predicate(role: "AXTextArea", ["bold": .bool(true)]), observation([heavy])).0 == .satisfied)
+    #expect(status(predicate(role: "AXTextArea", ["bold": .bool(true), "italic": .bool(false)]), observation([heavy])).0 == .satisfied)
+    #expect(status(predicate(role: "AXTextArea", ["bold": .bool(false)]), observation([heavy])).0 == .unsatisfied)
+    #expect(status(predicate(role: "AXTextArea", ["italic": .bool(true)]), observation([heavy])).0 == .unsatisfied)
+    let mixed = element("AXTextArea", "Body", index: 0)
+    #expect(status(predicate(role: "AXTextArea", ["bold": .bool(true)]), observation([mixed])) == (.unknown, .unsupportedPredicate), "no uniform font to compare")
+}
+
+@Test func theDriverVerifiesBoldFromTheTextAreasOwnAttributes() async throws {
+    func area(_ font: String) -> FakeComputerElement {
+        let area = FakeComputerElement("AXTextArea", "Body", value: "Rick test line")
+        area.setSettable([kAXValueAttribute])
+        area.setText(selection: NSRange(location: 0, length: 14), fonts: [FontRun(font: font, size: 12, length: 14)])
+        return area
+    }
+    func expect(bold: Bool) -> JSONValue { .array([.object(["element": .object(["selector": .object(["role": .string("AXTextArea")]), "bold": .bool(bold)])])]) }
+    let heavy = ActionReport(try await verify(verifier([area("Helvetica-Bold")]), ["expect": expect(bold: true), "timeout_ms": .number(0)]))
+    #expect(heavy.verified == "true")
+    let light = ActionReport(try await verify(verifier([area("Helvetica")]), ["expect": expect(bold: true), "timeout_ms": .number(0)]))
+    #expect(light.verified == "false", "regular Helvetica is not bold, however the text looks")
 }

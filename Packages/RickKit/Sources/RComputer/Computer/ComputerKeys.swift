@@ -17,8 +17,8 @@ struct ComputerKeyError: Error, Equatable, Sendable {
     let message: String
 }
 
-/// Key names as the driver's `press_key` and `hotkey` accept them. US layout key codes: the codes are positions, so the name of a letter key
-/// is where it sits on a US keyboard.
+/// Key names as the driver's `press_key` and `hotkey` accept them. Named keys (return, arrows, F-keys) have fixed codes. A letter, digit or symbol
+/// follows the keyboard layout when one is given, and otherwise sits where it does on a US keyboard.
 enum ComputerKeys {
     static func modifier(_ name: String) -> ComputerModifier? {
         switch name.lowercased() {
@@ -31,31 +31,45 @@ enum ComputerKeys {
         }
     }
 
-    /// `+` is shift and `=`, the way a US keyboard types it.
-    static func chord(key: String, modifiers names: [String]) throws -> ComputerKeyChord {
+    /// Without a layout, `+` is shift and `=`, the way a US keyboard types it. With one, a letter or symbol uses the key with the fewest modifiers and Shift or Option is
+    /// added only when the layout needs it to type that character.
+    static func chord(key: String, modifiers names: [String], layout: KeyboardKeymap? = nil) throws -> ComputerKeyChord {
         var held = try names.map { name in
             guard let modifier = modifier(name) else { throw ComputerKeyError(message: "Unknown modifier \"\(name)\". Use cmd, shift, option, ctrl or fn.") }
             return modifier
         }
-        var name = key
-        if key == "+" || key.lowercased() == "plus" {
-            name = "="
-            held.append(.init(code: 56, flag: .maskShift))
+        let plus = key == "+" || key.lowercased() == "plus"
+        let folded = canonical(key)
+        let single: Character? = plus ? "+" : folded.count == 1 ? folded.first : nil
+        let code: CGKeyCode
+        // Command and Control shortcuts on a digit follow the number row's position on every layout, so cmd+1 stays cmd+1 where the digit needs Shift (AZERTY).
+        let positional = single.map { $0.isASCII && $0.isNumber } == true && held.contains { $0.flag == .maskCommand || $0.flag == .maskControl }
+        if let single, !positional, let stroke = layout?.stroke(for: single) {
+            code = stroke.code
+            if stroke.shift { held.append(.init(code: KeyboardKeymap.shiftCode, flag: .maskShift)) }
+            if stroke.option { held.append(.init(code: KeyboardKeymap.optionCode, flag: .maskAlternate)) }
+        } else {
+            var name = key
+            if plus {
+                name = "="
+                held.append(.init(code: 56, flag: .maskShift))
+            }
+            guard let fixed = Self.code(for: name) else { throw ComputerKeyError(message: unknownKeyMessage(key)) }
+            code = fixed
         }
-        guard let code = code(for: name) else { throw ComputerKeyError(message: unknownKeyMessage(key)) }
         var seen = Set<CGKeyCode>()
         held = held.filter { seen.insert($0.code).inserted }
         return ComputerKeyChord(code: code, flags: held.reduce(into: CGEventFlags()) { $0.insert($1.flag) }, modifiers: held)
     }
 
     /// The last non-modifier entry is the key and every modifier entry before it is held.
-    static func chord(keys: [String]) throws -> ComputerKeyChord {
+    static func chord(keys: [String], layout: KeyboardKeymap? = nil) throws -> ComputerKeyChord {
         let names = keys.map { $0.trimmingCharacters(in: .whitespaces) }.filter { !$0.isEmpty }
         let plain = names.filter { modifier($0) == nil }
         guard names.count >= 2, let key = plain.last else {
             throw ComputerKeyError(message: "hotkey.keys needs at least one modifier and one key, such as [\"cmd\", \"l\"].")
         }
-        return try chord(key: key, modifiers: names.filter { modifier($0) != nil })
+        return try chord(key: key, modifiers: names.filter { modifier($0) != nil }, layout: layout)
     }
 
     static func code(for name: String) -> CGKeyCode? { table[canonical(name)] }

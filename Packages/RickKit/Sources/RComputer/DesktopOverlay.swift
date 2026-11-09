@@ -1,10 +1,19 @@
 import AppKit
+import QuartzCore
 import RCore
 
 /// Screen math for the cursor and Stop panel. Quartz points have a top-left origin on the primary display;
 /// AppKit's have a bottom-left origin. Other displays can sit at negative coordinates in both.
 enum OverlayGeometry {
     static func cocoaPoint(_ point: CGPoint, primaryHeight: CGFloat) -> CGPoint { CGPoint(x: point.x, y: primaryHeight - point.y) }
+
+    /// Where the cursor window goes so its tip lands on the Quartz point `tip`, kept on a display. AppKit's global space is anchored at the primary
+    /// display's bottom-left whatever the other displays' heights, so one flip serves them all. Nil when there are no displays.
+    static func windowOrigin(forTip tip: CGPoint, tipInWindow: CGPoint, screens: [CGRect]) -> CGPoint? {
+        guard let primary = screens.first else { return nil }
+        let target = clamped(cocoaPoint(tip, primaryHeight: primary.height), to: screens)
+        return CGPoint(x: target.x - tipInWindow.x, y: target.y - tipInWindow.y)
+    }
 
     /// The point itself when a display holds it, otherwise the nearest point on the nearest display.
     static func clamped(_ point: CGPoint, to screens: [CGRect]) -> CGPoint {
@@ -54,24 +63,46 @@ enum OverlayLook {
     static let haloRest: CGFloat = 0.06, haloPressed: CGFloat = 0.20
 }
 
-/// A separate, click-through agent cursor. It identifies Rick's actions; the
-/// underlying public CGEvent driver still uses the shared foreground desktop.
+/// Rick's agent cursor, a click-through panel. It identifies Rick's actions and, in the background, is the only thing that moves. While Rick uses the real pointer
+/// the arrow is hidden and only the chip rides beside the user's own pointer. What else the
+/// person needs to know while Rick works in an app (which app, whose input, how to stop) goes to `ComputerUseStatus`, which the notch pill shows.
 @MainActor
 final class DesktopOverlay: NSObject {
+    /// Just above the normal windows, for when the cursor cannot sit directly above its target.
+    private static let floatingLevel = NSWindow.Level(rawValue: NSWindow.Level.normal.rawValue + 1)
+    /// How often the cursor re-asserts its place in the stack while it moves, and re-reads the displays.
+    private static let restackInterval: TimeInterval = 0.1, refitInterval: TimeInterval = 0.5
+
     private let cursor: NSPanel
     private let controls: NSPanel
     private let label = NSTextField(labelWithString: String(localized: "Rick is using this app", bundle: .module, comment: "Floating control shown while Rick works in an app"))
-    private let cursorView = RickCursorView(frame: NSRect(origin: .zero, size: RickCursorView.size))
+    private let hint = NSTextField(labelWithString: "")
+    private let cursorView = AgentCursorView(frame: NSRect(origin: .zero, size: AgentCursorView.surface.size))
+    private let player = MotionPlayer(clock: { CACurrentMediaTime() })
     private let stop: @MainActor @Sendable () -> Void
+    private let status: ComputerUseStatus
+    private let pointer: @MainActor () -> CGPoint
+    private var link: CADisplayLink?
     private var visible = false
     private var finished = false
     private var lastPoint: CGPoint?
     private var screenWatcher: NSObjectProtocol?
+    private var screenFrames = NSScreen.screens.map(\.frame)
+    private var effects = CursorEffects.policy(reduceMotion: false)
+    private var stacking = CursorStacking.floating
+    private var target: Int?
+    private var activities: Set<CursorActivity> = []
+    private var history: [(t: TimeInterval, point: CGPoint)] = []
+    private var idle: Task<Void, Never>?
+    private var dimmed = false
+    private var lastRestack = 0.0, lastRefit = 0.0
     private let labelCap: NSLayoutConstraint
 
-    init(stop: @escaping @MainActor @Sendable () -> Void) {
+    init(stop: @escaping @MainActor @Sendable () -> Void, status: ComputerUseStatus, pointer: @escaping @MainActor () -> CGPoint = { CGEvent(source: nil)?.location ?? .zero }) {
         self.stop = stop
-        cursor = NSPanel(contentRect: NSRect(origin: .zero, size: RickCursorView.size),
+        self.status = status
+        self.pointer = pointer
+        cursor = NSPanel(contentRect: NSRect(origin: .zero, size: AgentCursorView.surface.size),
                          styleMask: [.borderless, .nonactivatingPanel], backing: .buffered, defer: false)
         controls = NSPanel(contentRect: .zero,
                            styleMask: [.borderless, .nonactivatingPanel], backing: .buffered, defer: false)
@@ -83,10 +114,13 @@ final class DesktopOverlay: NSObject {
             panel.collectionBehavior = [.canJoinAllSpaces, .fullScreenAuxiliary]
             panel.isReleasedWhenClosed = false
             panel.hidesOnDeactivate = false
+            // Rick's own screenshots must never show either panel: window captures are of one window and display captures drop Rick's own windows.
             panel.sharingType = .none
             panel.isOpaque = false
             panel.backgroundColor = .clear
         }
+        cursor.level = Self.floatingLevel
+        cursor.collectionBehavior.insert(.stationary)
         cursor.ignoresMouseEvents = true
         cursor.hasShadow = false
         cursor.contentView = cursorView
@@ -103,7 +137,7 @@ final class DesktopOverlay: NSObject {
         label.font = OverlayLook.font(.callout, weight: .semibold)
         label.lineBreakMode = .byTruncatingTail
         label.setContentCompressionResistancePriority(.defaultLow, for: .horizontal)
-        let hint = NSTextField(labelWithString: String(localized: "Move mouse to take over · ⌃⌥Esc to stop", bundle: .module, comment: "Floating control shown while Rick works in an app"))
+        hint.stringValue = Self.hintText(realInput: false, keyboard: ComputerPermissions.inputMonitoring)
         hint.font = OverlayLook.font(.footnote)
         hint.textColor = .secondaryLabelColor
         let text = NSStackView(views: [label, hint])
@@ -125,15 +159,19 @@ final class DesktopOverlay: NSObject {
         ])
     }
 
+    /// What pausing Rick means right now. A key press is only seen with Input Monitoring; the mouse is caught either way, by where the pointer is.
+    /// In the background nothing of the user's is used, so there is nothing to pause.
+    static func hintText(realInput: Bool, keyboard: Bool) -> String {
+        guard realInput else { return String(localized: "Background first, your cursor only if needed", bundle: .module, comment: "Floating control shown while Rick works in an app in the background") }
+        return keyboard ? String(localized: "Move the mouse or press a key to pause", bundle: .module, comment: "Floating control shown while Rick uses the real mouse and keyboard, with Input Monitoring allowed")
+                        : String(localized: "Move the mouse to pause", bundle: .module, comment: "Floating control shown while Rick works in an app")
+    }
+
     func show(app: String) {
         finished = false
-        label.stringValue = String(localized: "Rick · \(app)", bundle: .module, comment: "Floating control shown while Rick works in an app; the argument is the app name")
-        let width = (NSScreen.screens.first(where: { $0.frame.contains(NSEvent.mouseLocation) }) ?? NSScreen.screens.first)?.visibleFrame.width
-        labelCap.constant = width.map { $0 * OverlayLook.controlsWidthShare } ?? .greatestFiniteMagnitude
-        controls.setContentSize(controls.contentView?.fittingSize ?? .zero)
+        status.start(app: app)
+        refreshStatus()
         if !visible {
-            placeControls()
-            controls.orderFrontRegardless()
             visible = true
             screenWatcher = NotificationCenter.default.addObserver(forName: NSApplication.didChangeScreenParametersNotification, object: nil, queue: .main) { [weak self] _ in
                 MainActor.assumeIsolated { self?.screensChanged() }
@@ -141,52 +179,195 @@ final class DesktopOverlay: NSObject {
         }
     }
 
+    /// Puts the cursor at `point` at once. Where it sits in the stack is whatever the last motion decided.
     func move(to point: CGPoint) {
         guard !finished else { return }
+        wake()
+        cursorView.setFloating(false)
         lastPoint = point
         placeCursor(point)
+        settle()
+    }
+
+    /// Plays `plan` by the clock, one frame per display refresh, and returns when the cursor is on its end or the task is cancelled.
+    /// `window` is the window being acted on: the cursor stacks directly above it. With no window, or while Rick uses the real pointer, it stacks above every normal window.
+    func follow(_ plan: MotionPlan, window: Int?) async {
+        guard !finished else { return }
+        wake()
+        cursorView.setFloating(false)
+        refreshScreens()
+        target = window
+        updateStacking()
+        history.removeAll()
+        placeCursor(plan.start)
+        startLink()
+        await player.play(plan) { [weak self] point, now in self?.show(point, at: now) }
+        guard !finished else { return }
+        if !Task.isCancelled { show(plan.end, at: CACurrentMediaTime()) }
+        cursorView.setFloating(effects.float)
+        settle()
+    }
+
+    func begin(_ activity: CursorActivity) {
+        guard !finished else { return }
+        wake()
+        activities.insert(activity)
+        activitiesChanged(activity)
+    }
+
+    func end(_ activity: CursorActivity) {
+        activities.remove(activity)
+        activitiesChanged(activity)
+        settle()
+    }
+
+    private func activitiesChanged(_ activity: CursorActivity) {
+        cursorView.setChip(CursorChip.shown(realInput: activities.contains(.realInput), typing: activities.contains(.typing)), effects: effects)
+        guard activity == .realInput else { return }
+        if activities.contains(.realInput) {
+            cursorView.setArrowHidden(true)
+            placeCursor(pointer())
+            startLink()
+        }
+        updateStacking()
+        refreshStatus()
+    }
+
+    private func show(_ point: CGPoint, at now: TimeInterval) {
+        if now - lastRefit > Self.refitInterval { refreshScreens(); lastRefit = now }
+        lastPoint = point
+        placeCursor(point)
+        if now - lastRestack > Self.restackInterval { restack(); lastRestack = now }
+        guard effects.trail else { return }
+        if let fresh = history.firstIndex(where: { now - $0.t <= MotionTail.span }) { history.removeFirst(fresh) }
+        history.append((now, point))
+        cursorView.setTail(MotionTail.offsets(history, now: now))
     }
 
     private func placeCursor(_ point: CGPoint) {
-        let frames = NSScreen.screens.map(\.frame)
-        guard let primary = frames.first else { return }
-        let cocoa = OverlayGeometry.clamped(OverlayGeometry.cocoaPoint(point, primaryHeight: primary.height), to: frames)
-        // Align the exact arrow tip to the actual input point; decoration never
-        // changes the action coordinate or intercepts clicks.
-        cursor.setFrameOrigin(NSPoint(x: cocoa.x - RickCursorView.tip.x, y: cocoa.y - RickCursorView.tip.y))
-        cursor.orderFrontRegardless()
+        // The exact arrow tip is on the action's point; the rest of the window never changes where an action lands or intercepts a click.
+        guard let origin = OverlayGeometry.windowOrigin(forTip: point, tipInWindow: AgentCursorView.surface.tip, screens: screenFrames) else { return }
+        cursor.setFrameOrigin(origin)
+        if !cursor.isVisible { restack() }
     }
 
-    private func placeControls() {
-        if let origin = OverlayGeometry.controlsOrigin(size: controls.frame.size, mouse: NSEvent.mouseLocation,
-                                                        visibleFrames: NSScreen.screens.map(\.visibleFrame), margin: OverlayLook.inset) {
-            controls.setFrameOrigin(origin)
+    private func refreshScreens() { screenFrames = NSScreen.screens.map(\.frame) }
+
+    private func updateStacking() {
+        let real = activities.contains(.realInput)
+        var windows: [StackEntry] = []
+        if !real, target != nil {
+            windows = WindowCatalog.all(onScreenOnly: true).sorted { $0.zIndex > $1.zIndex }.filter { $0.windowID != cursor.windowNumber }.map { StackEntry(id: $0.windowID, layer: $0.layer) }
         }
+        stacking = .decide(realPointer: real, target: target, windows: windows)
+        restack()
+    }
+
+    private func restack() {
+        switch stacking {
+        case .floating:
+            cursor.level = Self.floatingLevel
+            cursor.orderFrontRegardless()
+        case .above(let window, let level, let raise):
+            cursor.level = NSWindow.Level(rawValue: level)
+            if raise { cursor.orderFrontRegardless() } else { cursor.order(.above, relativeTo: window) }
+        }
+    }
+
+    private func startLink() {
+        if link == nil {
+            let created = cursorView.displayLink(target: self, selector: #selector(frame(_:)))
+            created.add(to: .main, forMode: .common)
+            link = created
+        }
+        link?.isPaused = false
+    }
+
+    @objc private func frame(_ link: CADisplayLink) {
+        if activities.contains(.realInput) {
+            let here = pointer()
+            lastPoint = here
+            placeCursor(here)
+            return
+        }
+        let now = link.targetTimestamp
+        player.tick(now)
+        guard !player.isPlaying else { return }
+        if let last = history.last, now - last.t < MotionTail.span {
+            cursorView.setTail(MotionTail.offsets(history, now: now))
+        } else {
+            cursorView.setTail([])
+            history.removeAll()
+            link.isPaused = true
+        }
+    }
+
+    /// Back from idle: reads the motion setting afresh, shows the cursor again if it faded and keeps it from fading while there is work.
+    private func wake() {
+        effects = .policy(reduceMotion: NSWorkspace.shared.accessibilityDisplayShouldReduceMotion)
+        idle?.cancel()
+        idle = nil
+        if !activities.contains(.realInput) { cursorView.setArrowHidden(false) }
+        guard dimmed else { return }
+        dimmed = false
+        cursorView.restyle()
+        cursorView.setShown(true, duration: effects.fadeIn)
+        if lastPoint != nil { restack() }
+    }
+
+    private func settle() {
+        idle?.cancel()
+        guard activities.isEmpty, !finished else { return }
+        idle = Task { [weak self] in
+            try? await Task.sleep(for: CursorLook.idleDelay)
+            guard let self, !Task.isCancelled else { return }
+            dimmed = true
+            cursorView.setFloating(false)
+            cursorView.setShown(false, duration: effects.fadeOut)
+            try? await Task.sleep(for: .seconds(effects.fadeOut))
+            if !Task.isCancelled { cursor.orderOut(nil) }
+        }
+    }
+
+    private func refreshStatus() {
+        status.input(real: activities.contains(.realInput), keyboard: ComputerPermissions.inputMonitoring)
     }
 
     private func screensChanged() {
         guard visible else { return }
-        placeControls()
+        refreshScreens()
         if let lastPoint { placeCursor(lastPoint) }
+        restack()
     }
 
     func pulse() {
-        cursorView.clicked = true
-        cursorView.needsDisplay = true
-        Task { @MainActor [weak self] in
-            try? await Task.sleep(for: OverlayLook.pulse)
-            self?.cursorView.clicked = false
-            self?.cursorView.needsDisplay = true
-        }
+        guard !finished else { return }
+        wake()
+        cursorView.setFloating(false)
+        cursorView.click(effects)
+        settle()
     }
 
     func hide() {
         finished = true
+        player.stop()
+        link?.invalidate()
+        link = nil
+        idle?.cancel()
+        idle = nil
         if let screenWatcher { NotificationCenter.default.removeObserver(screenWatcher) }
         screenWatcher = nil
         lastPoint = nil
+        target = nil
+        activities.removeAll()
+        history.removeAll()
+        dimmed = false
+        cursorView.setShown(true, duration: 0)
+        cursorView.setChip(nil, effects: effects)
+        cursorView.setTail([])
+        cursorView.setArrowHidden(false)
         cursor.orderOut(nil)
-        controls.orderOut(nil)
+        status.end()
         visible = false
     }
 

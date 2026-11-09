@@ -35,7 +35,7 @@ public enum ScreenLocator {
     /// The best visible match. Exact beats prefix beats contains; then the frontmost window; then the nearest to the mouse.
     /// A miss throws, naming the matches that are covered or off screen so the model can choose without another read.
     /// O(apps with windows x nodes read) for the walks, which run in parallel and are time-bounded, then O(matches^2) to merge nested duplicates.
-    /// The pixel fallback is one display capture and one Vision pass.
+    /// The pixel fallback is one capture and one Vision pass per display.
     public static func find(_ label: String) async throws -> ScreenMatch {
         let needle = label.folded
         guard !needle.isEmpty else { throw ChatError.invalidRequest("text: needs the visible label, such as text:Safari.") }
@@ -48,7 +48,7 @@ public enum ScreenLocator {
             if let match { return match }
             hidden = others
         }
-        if permissions.screenRecording, let match = await within(ocrSeconds, { await ocrMatch(needle, cursor: cursor) }) { return match }
+        if permissions.screenRecording, let match = await within(ocrSeconds * Double(displayCount), { await ocrMatch(needle, cursor: cursor) }) { return match }
         let covered = hidden.isEmpty ? "" : " Matches that are not drawn on: \(hidden.joined(separator: "; "))."
         throw ChatError.invalidRequest("No visible element or text matching '\(label.brief(40))' on any display.\(covered) Use the label as it is written on screen, a token from computer look, or at: cursor or screen.")
     }
@@ -149,24 +149,33 @@ public enum ScreenLocator {
 
     // MARK: Pixels
 
+    private static var displayCount: Int {
+        var count: UInt32 = 0
+        CGGetActiveDisplayList(0, nil, &count)
+        return max(Int(count), 1)
+    }
+
+    /// One capture and one Vision pass per display, the display holding the mouse first so ties go to it. O(displays x pass), and `find` gives each display `ocrSeconds`.
     private static func ocrMatch(_ needle: String, cursor: CGPoint) async -> ScreenMatch? {
         let ownPID = ProcessInfo.processInfo.processIdentifier
-        guard let content = try? await SCShareableContent.excludingDesktopWindows(false, onScreenWindowsOnly: true),
-              let display = content.displays.first(where: { CGDisplayBounds($0.displayID).contains(cursor) }) ?? content.displays.first else { return nil }
-        let bounds = CGDisplayBounds(display.displayID)
+        guard let content = try? await SCShareableContent.excludingDesktopWindows(false, onScreenWindowsOnly: true) else { return nil }
         let hidden = content.applications.filter { $0.processID == ownPID || MacScreenContextReader.sensitiveApps.contains($0.bundleIdentifier.lowercased()) }
-        let filter = SCContentFilter(display: display, excludingApplications: hidden, exceptingWindows: [])
-        let scale = CGFloat(filter.pointPixelScale)
-        let size = WindowCapture.fit(CGSize(width: bounds.width * scale, height: bounds.height * scale), maxEdge: ocrEdge)
-        let config = SCStreamConfiguration()
-        config.width = Int(size.width)
-        config.height = Int(size.height)
-        config.showsCursor = false
-        guard let image = try? await SCScreenshotManager.captureImage(contentFilter: filter, configuration: config), !Task.isCancelled else { return nil }
-        let lines = await DesktopOCR.recognize(image, size: bounds.size, limit: 500, substring: needle)
-        let order = lines.compactMap { line -> (quality: Int, frame: CGRect, text: String)? in
-            best([line.text], for: needle).map { ($0.0, line.rect.offsetBy(dx: bounds.minX, dy: bounds.minY), $0.1) }
-        }.sorted { a, b in a.quality != b.quality ? a.quality > b.quality : distance(a.frame, cursor) < distance(b.frame, cursor) }
+        let underCursor = { (display: SCDisplay) in CGDisplayBounds(display.displayID).contains(cursor) }
+        var found: [(quality: Int, frame: CGRect, text: String)] = []
+        for display in content.displays.filter(underCursor) + content.displays.filter({ !underCursor($0) }) {
+            let bounds = CGDisplayBounds(display.displayID)
+            let filter = SCContentFilter(display: display, excludingApplications: hidden, exceptingWindows: [])
+            let scale = CGFloat(filter.pointPixelScale)
+            let size = WindowCapture.fit(CGSize(width: bounds.width * scale, height: bounds.height * scale), maxEdge: ocrEdge)
+            let config = SCStreamConfiguration()
+            config.width = Int(size.width)
+            config.height = Int(size.height)
+            config.showsCursor = false
+            guard let image = try? await SCScreenshotManager.captureImage(contentFilter: filter, configuration: config), !Task.isCancelled else { continue }
+            let lines = await DesktopOCR.recognize(image, size: bounds.size, limit: 500, substring: needle)
+            found += lines.compactMap { line in best([line.text], for: needle).map { ($0.0, line.rect.offsetBy(dx: bounds.minX, dy: bounds.minY), $0.1) } }
+        }
+        let order = found.sorted { a, b in a.quality != b.quality ? a.quality > b.quality : distance(a.frame, cursor) < distance(b.frame, cursor) }
         guard let first = order.first else { return nil }
         return ScreenMatch(frame: first.frame, note: describe(first.text, kind: "screen text", app: "", quality: first.quality, matches: order.prefix { $0.quality == first.quality }.count))
     }

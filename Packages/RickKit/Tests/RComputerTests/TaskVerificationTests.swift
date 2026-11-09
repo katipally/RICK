@@ -137,11 +137,11 @@ private struct UnavailableScreenTool: Tool {
     let budget = WorkerToolBudget()
     budget.record(receipt()); budget.requiresObservation = true
     let tool = WorkerTool(base: UnavailableScreenTool(), budget: budget)
-    let result = try await tool.call(arguments: ComputerAction(operation: "read"))
+    let result = try await tool.call(arguments: ComputerAction(operation: .look))
     #expect(result.contains("Read unavailable") && result.contains("no completion evidence"))
     #expect(budget.requiresObservation && budget.freshEvidence().isEmpty)
     let denied = WorkerTool(base: UnavailableScreenTool(denied: true), budget: budget)
-    do { _ = try await denied.call(arguments: ComputerAction(operation: "read")); Issue.record("Denial cannot become a retry hint") }
+    do { _ = try await denied.call(arguments: ComputerAction(operation: .look)); Issue.record("Denial cannot become a retry hint") }
     catch { #expect(error is ChatError) }
 }
 
@@ -149,7 +149,7 @@ private struct UnavailableScreenTool: Tool {
     let budget = WorkerToolBudget()
     budget.requiresObservation = true
     let read = WorkerTool(base: FailedReadTool(), budget: budget)
-    _ = try await read.call(arguments: ComputerAction(operation: "look", app: "fixture.app"))
+    _ = try await read.call(arguments: ComputerAction(operation: .look, app: "fixture.app"))
     #expect(budget.requiresObservation)
     do { try await budget.before("computer_use", observation: false); Issue.record("Compound visual tool must not bypass recovery") }
     catch { #expect(error.localizedDescription.contains("Read current")) }

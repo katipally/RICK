@@ -11,16 +11,20 @@ enum ComputerSafety {
         "losch", "entfern", "absenden", "bezahl", "kauf", "beend",
         "cancella", "rimuov", "invia", "paga", "acquist", "esci",
         "excluir", "sair", "verwijder", "verzend", "betaal", "koop", "afsluit",
-        "discard", "uninstall", "overwrit", "empty", "shut", "restart"
+        "discard", "uninstall", "overwrit", "empty", "shut", "restart",
+        "sell", "transfer", "checkout", "subscrib"
     ]
     private static let scriptStems = ["削除", "删除", "刪除", "送信", "发送", "發送", "購入", "购买", "支払", "支付", "終了", "退出", "삭제", "보내기", "결제",
                                       "ゴミ箱", "废纸篓", "廢紙簍", "휴지통", "移除", "消去", "破棄", "丢弃", "捨棄", "清空"]
-    private static let phrases = ["don't save", "don’t save", "dont save", "do not save"]
+    private static let phrases = ["don't save", "don’t save", "dont save", "do not save", "place order", "place your order", "complete order", "order now",
+                                 "accept terms", "i agree", "agree and", "accept and"]
     private static let shellApps: Set<String> = [
         "com.apple.terminal", "com.googlecode.iterm2", "com.mitchellh.ghostty", "net.kovidgoyal.kitty", "org.alacritty",
         "io.alacritty", "co.zeit.hyper", "com.github.wez.wezterm", "com.raphaelamorim.rio", "org.tabby",
         "com.apple.scripteditor2", "com.apple.automator"
     ]
+    /// Apps whose links come from other people, so a click is a decision for the user.
+    private static let linkGuardedApps: Set<String> = ["com.apple.mail", "com.apple.mobilesms", "com.apple.preview", "com.microsoft.outlook"]
     private static let passwordWords = ["password", "passcode", "passwort", "contrasena", "mot de passe", "senha", "wachtwoord", "パスワード", "密码", "密碼", "비밀번호"]
 
     static func isDestructive(_ texts: String...) -> Bool { isDestructive(texts) }
@@ -32,6 +36,11 @@ enum ComputerSafety {
             let words = folded.split { !$0.isLetter && !$0.isNumber }
             return words.contains { word in stems.contains { word.hasPrefix($0) } }
         }
+    }
+
+    /// A link in Mail, Messages or a PDF viewer can be phishing, so Rick shows the address and the user decides.
+    static func isGuardedLink(bundleID: String, role: String) -> Bool {
+        role == "AXLink" && linkGuardedApps.contains(bundleID.lowercased())
     }
 
     /// A field a person would call a password, even if the app did not mark it secure.
@@ -90,13 +99,20 @@ public final class ComputerBudget {
     }
 }
 
+/// The apps a person approved, kept by whoever outlives one consent, such as a conversation, so its next turn does not ask again.
+@MainActor
+public final class AppGrants {
+    fileprivate var bundleIDs: Set<String> = []
+    public init() {}
+}
+
 /// Per-task, per-app permission. The first action in an app asks once; later actions in that app during
-/// the same task do not. Destructive actions ask every time. The `Approver` behind the closures remembers an
+/// the same task, or while the same `AppGrants` is passed in, do not. Destructive actions ask every time. The `Approver` behind the closures remembers an
 /// "Always allow" per app (`computer.app#system@<bundle ID>`, `computer.act#destructive@<bundle ID>`), so a new task does not ask again.
 /// A refusal denies that action only. An app on `SensitiveAppList` asks on every call through `approveSensitive` instead, and nothing about it is remembered.
 @MainActor
 public final class AppConsent {
-    private var allowed: Set<String> = []
+    private let grants: AppGrants
     private var inFlight: [String: Task<Void, any Error>] = [:]
     /// Set where tasks must not share an app. Without it any number of consents may use the same app.
     var claims: AppClaims?
@@ -107,11 +123,12 @@ public final class AppConsent {
 
     /// `approveSensitive` must not remember its answer; without one the action approval stands in. `sensitiveIDs` is read at each call, so a change in Settings applies at once.
     public init(approveApp: @escaping ApprovalPrompt, approveAction: @escaping ApprovalPrompt, approveSensitive: ApprovalPrompt? = nil,
-                sensitiveIDs: @escaping @MainActor @Sendable () -> [String] = { [] }) {
+                sensitiveIDs: @escaping @MainActor @Sendable () -> [String] = { [] }, grants: AppGrants = AppGrants()) {
+        self.grants = grants
         self.approveApp = approveApp; self.approveAction = approveAction; self.approveSensitive = approveSensitive ?? approveAction; self.sensitiveIDs = sensitiveIDs
     }
 
-    func isAllowed(_ bundleID: String) -> Bool { allowed.contains(bundleID) }
+    func isAllowed(_ bundleID: String) -> Bool { grants.bundleIDs.contains(bundleID) }
 
     /// The task is over, so another may use its apps.
     func releaseClaims() { claims?.release(by: self) }
@@ -125,10 +142,16 @@ public final class AppConsent {
         }
         if let target = destructiveTarget {
             try await ask(approveAction, String(localized: "Rick wants to \(action) in \(appName).\n\nTarget: \(target)\n\nThis looks destructive or irreversible, or can run commands.", bundle: .module, comment: "Approval prompt shown before Rick acts in an app") + extra, scope: bundleID)
-        } else if !allowed.contains(bundleID) {
+        } else if !grants.bundleIDs.contains(bundleID) {
             try await ask(approveApp, String(localized: "Allow Rick to control \(appName) for this task?\n\nFirst action: \(action).\(extra)\n\nRick may click, type and use shortcuts in this app until the task ends. Use Stop to cancel.", bundle: .module, comment: "Approval prompt shown before Rick acts in an app; the third argument is optional detail"), scope: bundleID)
-            allowed.insert(bundleID)
+            grants.bundleIDs.insert(bundleID)
         }
+    }
+
+    /// An app launched by name was approved under that name; its bundle ID is the same decision.
+    func remember(bundleID: String) {
+        guard !SensitiveAppList(extra: sensitiveIDs()).covers(bundleID: bundleID, name: "") else { return }
+        grants.bundleIDs.insert(bundleID)
     }
 
     /// Like `authorize` for the first use of an app, but concurrent first uses share one prompt.
@@ -137,7 +160,7 @@ public final class AppConsent {
         if SensitiveAppList(extra: sensitiveIDs()).covers(bundleID: bundleID, name: appName) {
             return try await askSensitive(appName, action: action, detail: "", scope: bundleID)
         }
-        guard !allowed.contains(bundleID) else { return }
+        guard !grants.bundleIDs.contains(bundleID) else { return }
         if let pending = inFlight[bundleID] {
             do { return try await pending.value }
             catch is CancellationError {
@@ -148,8 +171,8 @@ public final class AppConsent {
             }
         }
         let prompt = Task { @MainActor in
-            try await ask(approveApp, String(localized: "Use \(appName)?\n\nFirst action: \(action).\n\nRick works in the background, without taking your mouse, keyboard or front app, until the task ends. Use Stop to cancel.", bundle: .module, comment: "Approval prompt shown before Rick acts in an app"), scope: bundleID)
-            allowed.insert(bundleID)
+            try await ask(approveApp, String(localized: "Use \(appName)?\n\nFirst action: \(action).\n\nRick works in the background first and checks the result. If an app ignores that, and Settings allows it, Rick may bring the app to the front and use your mouse and keyboard, and it stops if you touch them. Use Stop to cancel.", bundle: .module, comment: "Approval prompt shown before Rick acts in an app"), scope: bundleID)
+            grants.bundleIDs.insert(bundleID)
         }
         inFlight[bundleID] = prompt
         defer { inFlight[bundleID] = nil }
@@ -165,11 +188,6 @@ public final class AppConsent {
 
     private func askSensitive(_ name: String, action: String, detail: String, scope: String) async throws {
         try await ask(approveSensitive, String(localized: "Sensitive app: \(name)\n\nRick wants to \(action).\(detail)\n\nThis can expose passwords, move money or change what Rick may control, so Rick asks every time. Use Stop to cancel.", bundle: .module, comment: "Approval prompt shown before Rick acts in an app; the third argument is optional detail"), scope: scope)
-    }
-
-    /// Bringing an app forward takes the user's screen, so it asks every time unless the user chose "Always allow" for that app. Its own scope keeps that answer from standing in for background use of the app.
-    func authorizeForeground(app: String, action: String) async throws {
-        try await ask(approveApp, String(localized: "Bring \(app) to the front?\n\nRick wants to \(action). The background route did not work or was not enough. The app will come forward for this one action and your front app returns after.", bundle: .module, comment: "Approval prompt shown before Rick acts in an app"), scope: "front:" + app)
     }
 
     private func ask(_ approve: ApprovalPrompt, _ message: String, scope: String) async throws {

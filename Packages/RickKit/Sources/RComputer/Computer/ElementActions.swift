@@ -221,6 +221,18 @@ enum MenuPath {
         return .invoked
     }
 
+    /// What a menu holds, read without opening it: the title of each item, and `(off)` for one that is disabled. Separators have no title and are left out.
+    /// Nil when the menu bar has no such top-level menu. O(items).
+    static func listing(app: any ComputerElement, menu: String) -> [String]? {
+        guard let bar = app.element(kAXMenuBarAttribute) else { return nil }
+        let tops = semanticChildren(of: bar)
+        guard case .one(let index) = pick(tops.map { $0.node().title }, menu) else { return nil }
+        return semanticChildren(of: tops[index]).map { item -> String in
+            let node = item.node()
+            return node.title.isEmpty ? "" : node.enabled ? node.title : node.title + " (off)"
+        }.filter { !$0.isEmpty }
+    }
+
     enum Match: Equatable { case one(Int), ambiguous, absent }
 
     /// An exact title first, then one that differs only in case; looser guesses would run a different command.
@@ -250,8 +262,21 @@ enum MenuPath {
         return "no menu item \"\(segment)\" \(where_). Items there: \(listed.isEmpty ? "none" : listed)\(shown.count > listedTitles ? ", and \(shown.count - listedTitles) more" : "")"
     }
 
+    /// The frame of the enabled item `path` leads to, read from the live menu bar and not pressed. Nil when a segment is missing, ambiguous or disabled, or has no frame.
+    static func frame(app: any ComputerElement, path: [String]) -> CGRect? {
+        var current = app.element(kAXMenuBarAttribute)
+        for segment in path {
+            guard let level = current else { return nil }
+            let children = semanticChildren(of: level)
+            guard case .one(let index) = pick(children.map { $0.node().title }, segment) else { return nil }
+            current = children[index]
+        }
+        guard let node = current?.node(), node.enabled else { return nil }
+        return node.frame
+    }
+
     /// Closes what a failed path opened, so the app is not left tracking a menu that swallows the next command.
-    private static func dismiss(_ app: any ComputerElement, top: String) -> Bool {
+    static func dismiss(_ app: any ComputerElement, top: String) -> Bool {
         guard let bar = app.element(kAXMenuBarAttribute),
               let item = semanticChildren(of: bar).first(where: { key($0.node().title) == key(top) }) else { return false }
         let menu = item.children().first { $0.node().role == "AXMenu" } ?? item

@@ -43,6 +43,7 @@ final class FakeElement: UIElementRef, @unchecked Sendable {
     private var _state: UINode
     private var _kids: [FakeElement]
     var links: [String: FakeElement] = [:]
+    var attributes: [String: String] = [:]
 
     init(_ role: String, title: String = "", value: String = "", desc: String = "", subrole: String = "", enabled: Bool = true, _ kids: [FakeElement] = []) {
         _state = UINode(role: role, subrole: subrole, title: title, value: value, desc: desc, enabled: enabled)
@@ -54,6 +55,7 @@ final class FakeElement: UIElementRef, @unchecked Sendable {
     func node() -> UINode { state }
     func children() -> [any UIElementRef] { kids }
     func related(_ attribute: String) -> (any UIElementRef)? { lock.withLock { links[attribute] } }
+    func attribute(_ name: String) -> String? { lock.withLock { attributes[name] } }
 
     func firstMatching(_ test: (FakeElement) -> Bool) -> FakeElement? {
         if test(self) { return self }
@@ -98,6 +100,17 @@ final class FakeBackend: ComputerBackend, @unchecked Sendable {
     #expect(!ComputerSafety.isDestructiveChord("q"))
     #expect(ComputerSafety.isPasswordLike(UINode(role: kAXTextFieldRole, title: "Mot de passe")))
     #expect(!ComputerSafety.isPasswordLike(UINode(role: kAXTextFieldRole, title: "Name")))
+}
+
+@Test func ordersMoneyAndTermsAskWhileOrdinaryWordsDoNot() {
+    for title in ["Place Order", "Place your order", "Complete Order", "Order Now", "Checkout", "Sell", "Transfer funds", "Subscribe", "Accept Terms", "I Agree", "Agree and Continue", "Accept and Close"] {
+        #expect(ComputerSafety.isDestructive(title), "\(title) should ask")
+    }
+    for title in ["Select", "Selection", "Order by name", "Accept", "Agree", "Reorder Tabs", "Terms"] {
+        #expect(!ComputerSafety.isDestructive(title), "\(title) should not ask")
+    }
+    #expect(ComputerSafety.isGuardedLink(bundleID: "com.apple.mail", role: "AXLink") && ComputerSafety.isGuardedLink(bundleID: "com.apple.MobilesMS", role: "AXLink") && ComputerSafety.isGuardedLink(bundleID: "com.apple.Preview", role: "AXLink"))
+    #expect(!ComputerSafety.isGuardedLink(bundleID: "com.apple.mail", role: "AXButton") && !ComputerSafety.isGuardedLink(bundleID: "com.google.Chrome", role: "AXLink"))
 }
 
 @Test func moreDestructiveWordsAndPlaceholderPasswords() {

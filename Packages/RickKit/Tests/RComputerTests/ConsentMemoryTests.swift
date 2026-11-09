@@ -36,3 +36,37 @@ struct ApproverPolicyTests {
         #expect(presenter.asked.map(\.key) == ["computer.app#system@com.t.alpha", "computer.act#destructive@com.t.alpha", "computer.app#system@com.t.beta"])
     }
 }
+
+@MainActor
+struct AppGrantsTests {
+    private func consent(_ asked: AskCounter, _ grants: AppGrants) -> AppConsent {
+        AppConsent(approveApp: { _ in asked.count += 1; return true }, approveAction: { _ in asked.count += 1; return true },
+                   approveSensitive: { _ in asked.count += 1; return true }, sensitiveIDs: { ["com.t.bank"] }, grants: grants)
+    }
+
+    @MainActor final class AskCounter { var count = 0 }
+
+    @Test func appsApprovedInOneTurnAreNotAskedAgainByAnotherTurnSharingTheGrants() async throws {
+        let asked = AskCounter(), grants = AppGrants()
+        try await consent(asked, grants).authorizeApp(bundleID: "com.t.alpha", appName: "Alpha", action: "click")
+        try await consent(asked, grants).authorizeApp(bundleID: "com.t.alpha", appName: "Alpha", action: "click")
+        try await consent(asked, grants).authorize(bundleID: "com.t.alpha", appName: "Alpha", action: "click")
+        #expect(asked.count == 1)
+        try await consent(asked, grants).authorizeApp(bundleID: "com.t.beta", appName: "Beta", action: "click")
+        #expect(asked.count == 2, "another app still asks")
+    }
+
+    @Test func destructiveAndSensitiveActionsStillAskEveryTimeWithSharedGrants() async throws {
+        let asked = AskCounter(), grants = AppGrants()
+        for _ in 0..<2 { try await consent(asked, grants).authorize(bundleID: "com.t.alpha", appName: "Alpha", action: "click Delete", destructiveTarget: "Delete") }
+        for _ in 0..<2 { try await consent(asked, grants).authorizeApp(bundleID: "com.t.bank", appName: "Bank", action: "click") }
+        #expect(asked.count == 4)
+    }
+
+    @Test func turnsWithoutSharedGrantsAskAgain() async throws {
+        let asked = AskCounter()
+        try await consent(asked, AppGrants()).authorizeApp(bundleID: "com.t.alpha", appName: "Alpha", action: "click")
+        try await consent(asked, AppGrants()).authorizeApp(bundleID: "com.t.alpha", appName: "Alpha", action: "click")
+        #expect(asked.count == 2)
+    }
+}

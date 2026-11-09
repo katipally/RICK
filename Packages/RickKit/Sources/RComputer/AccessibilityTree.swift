@@ -26,6 +26,12 @@ protocol UIElementRef: Sendable {
     func node() -> UINode
     func children() -> [any UIElementRef]
     func related(_ attribute: String) -> (any UIElementRef)?
+    /// A string attribute, or the address of a URL one. Nil when the element has none.
+    func attribute(_ name: String) -> String?
+}
+
+extension UIElementRef {
+    func attribute(_ name: String) -> String? { nil }
 }
 
 /// Wall-clock and node limits for one walk. AX calls are IPC to another process, so every walk is bounded.

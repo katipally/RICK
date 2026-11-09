@@ -1,3 +1,4 @@
+import CoreGraphics
 import Foundation
 import RChat
 
@@ -32,6 +33,9 @@ actor RickComputerDriver: CUACalling {
         "click", "type_text", "set_value", "press_key", "hotkey", "invoke_menu", "scroll", "drag", "move_cursor", "verify_state", "end_session", "page",
         "get_browser_state", "browser_prepare", "browser_click", "browser_navigate"]
 
+    /// The calls that act on an app, as opposed to reading it.
+    private static let acts: Set<String> = ["click", "type_text", "set_value", "press_key", "hotkey", "invoke_menu", "scroll", "drag"]
+
     let ax: any ComputerAX
     nonisolated let input: any RickComputerInput
     nonisolated let dom: any RickWindowDOM
@@ -39,6 +43,8 @@ actor RickComputerDriver: CUACalling {
     nonisolated let keyFocus: any KeyFocusGuarding
     var store = ComputerSessionStore()
     private var closed = false
+    /// Whether this session paused the chat turn, which the end of the session lets go: unlike a delegated task, no later run would lift it.
+    private var heldChat = false
 
     init(ax: any ComputerAX = SystemComputerAX(), input: any RickComputerInput = UnavailableComputerInput(), dom: any RickWindowDOM = UnavailableWindowDOM(),
          host: ComputerHost = .live, keyFocus: any KeyFocusGuarding = NoKeyFocusGuard()) {
@@ -49,13 +55,36 @@ actor RickComputerDriver: CUACalling {
         guard Self.allowed.contains(name) else { throw SoftFailure("This driver operation is not exposed by Rick.") }
         try Task.checkCancellation()
         guard !closed else { throw SoftFailure("Background computer session ended. Start a new turn.") }
-        do { return try await dispatch(name, ComputerArguments(arguments)) }
-        catch let refusal as ComputerRefusal { return refusal.reply }
+        let args = ComputerArguments(arguments)
+        TaskControl.shared.note(window: args.int("window_id"), pid: args.pid, for: TaskControl.task)
+        let reply: JSONValue
+        do { reply = try await dispatch(name, args) }
+        catch let refusal as ComputerRefusal { reply = refusal.reply }
+        if Self.acts.contains(name), reply["structuredContent"]?["delivery"]?["mode"]?.string == "background" { await input.backgroundActDone() }
+        // The person's own hands are on the controls: a delegated task or the chat turn holds still instead of fighting them, and its next call waits for the hand-back.
+        guard ComputerRefusal(reply: reply).tookOver, case let task = TaskControl.shared.holdKey(TaskControl.task), TaskControl.shared.pause(task, .hand) else { return reply }
+        heldChat = heldChat || task == TaskControl.chat
+        Self.resumeWhenQuiet(task)
+        let typed = ["delivered_chars", "requested_chars"].compactMap { key in reply["structuredContent"]?[key].map { (key, $0) } }
+        return ComputerReply.refusal("user_took_over", "The user used the keyboard or mouse, so this task is paused and nothing more was sent. Do not stop or ask: make your next call (look at the window) and it continues when the user hands control back.",
+                                     next: "get_window_state", Dictionary(typed, uniquingKeysWith: { $1 }).merging(["reason": .string("user_took_over")]) { $1 })
+    }
+
+    /// Lifts a hold made by the person's hands once they have been off the keyboard and mouse for `TaskControl.handQuiet`. A Take over in the meantime upgrades the hold and ends this.
+    private static func resumeWhenQuiet(_ task: TaskID) {
+        Task.detached {
+            while TaskControl.shared.hold(for: task)?.reason == .hand {
+                try? await Task.sleep(for: .seconds(2))
+                if HandIdle.current >= TaskControl.handQuiet, TaskControl.shared.hold(for: task)?.reason == .hand { TaskControl.shared.release(task) }
+            }
+        }
     }
 
     func close() async {
         closed = true
         store = ComputerSessionStore()
+        if heldChat { TaskControl.shared.release(TaskControl.chat) }
+        await input.finish()
     }
 
     private func dispatch(_ name: String, _ args: ComputerArguments) async throws -> JSONValue {
@@ -74,8 +103,12 @@ actor RickComputerDriver: CUACalling {
         case "type_text": return try await typeText(args)
         case "invoke_menu": return try await invokeMenu(args)
         case "press_key": return try await input.pressKey(try request(name, args))
-        case "hotkey": return try await input.hotkey(try request(name, args))
-        case "scroll": return try await input.scroll(try request(name, args))
+        case "hotkey":
+            if let reply = try await selectAllText(args) { return reply }
+            return try await input.hotkey(try request(name, args))
+        case "scroll":
+            if let reply = try await revealElement(args) { return reply }
+            return try await input.scroll(try request(name, args))
         case "drag": return try await input.drag(try request(name, args))
         case "move_cursor": return try await input.moveCursor(try request(name, args))
         case "get_browser_state": return try await dom.browserState(try request(name, args))
@@ -120,8 +153,8 @@ extension RickComputerDriver {
     }
 
     /// The in-process driver with every route filled: pid-addressed input, DevTools for Rick's own browser, and key-focus protection.
-    /// `cursor` is Rick's overlay cursor (`OverlayComputerCursor`); without one nothing is drawn but every action still lands.
-    static func native(cursor: any ComputerCursor = NoComputerCursor()) -> RickComputerDriver {
-        RickComputerDriver(input: NativeComputerInput(cursor: cursor), dom: NativeWindowDOM(), keyFocus: KeyFocusGuard.shared)
+    /// `cursor` is Rick's overlay cursor (`OverlayComputerCursor`, which is also its `motion`); without one nothing is drawn but every action still lands.
+    static func native(cursor: any ComputerCursor = NoComputerCursor(), motion: (any ComputerMotion)? = nil, realPointer: @escaping @Sendable () async -> Bool = { ComputerPointerSetting.enabled() }) -> RickComputerDriver {
+        RickComputerDriver(input: NativeComputerInput(cursor: cursor, realPointer: realPointer, motion: motion), dom: NativeWindowDOM(), keyFocus: KeyFocusGuard.shared)
     }
 }

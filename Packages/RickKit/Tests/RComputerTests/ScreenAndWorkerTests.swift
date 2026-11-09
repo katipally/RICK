@@ -96,6 +96,19 @@ private struct WorkerModel: ChatModel {
     catch { #expect(error.localizedDescription.contains("session ended")) }
 }
 
+@Test @MainActor func aReadOnlyTurnListsTheWorkerButNeverStartsOne() async throws {
+    var factories = 0
+    let session = DesktopWorkerSession(trace: ToolTrace(), stopComputer: {}) { _ in
+        factories += 1
+        return WorkerModel()
+    }
+    let tool = DesktopWorkerTool(session: session, readOnly: true)
+    do { _ = try await tool.call(arguments: DesktopWorkerArguments(task: "Type hello into Notes", checkpointID: nil, listCheckpoints: nil)); Issue.record("Expected a refusal") }
+    catch { #expect(error.localizedDescription.contains("read_only_boundary")) }
+    #expect(factories == 0)
+    #expect(try await tool.call(arguments: DesktopWorkerArguments(task: "", checkpointID: nil, listCheckpoints: true)).contains("unavailable"))
+}
+
 @Test @MainActor func timedOutWorkerEndsComputerControlAndCannotBeRestarted() async throws {
     var stopped = false
     let session = DesktopWorkerSession(trace: ToolTrace(), timeout: .milliseconds(30), stopComputer: { stopped = true }) { _ in WorkerModel(hangs: true) }
@@ -224,4 +237,12 @@ private func window(_ id: Int, pid: pid_t, layer: Int = 0, width: Double = 800, 
 @Test func screenTargetRanksWindowsMissingFromTheOrderLast() {
     let windows = [window(1, pid: 10), window(2, pid: 10)]
     #expect(ScreenTarget.pick(windows, frontToBack: [2], preferring: [10], excluding: []) == window(2, pid: 10))
+}
+
+@Test func screenTargetFindsTheOnScreenPanelsOfTheWindowsAppOnly() {
+    let main = window(1, pid: 10)
+    let windows = [main, window(2, pid: 10, layer: 3), window(3, pid: 10, layer: 8), window(4, pid: 20, layer: 3), window(5, pid: 10, layer: 25),
+                   window(6, pid: 10, layer: 3, width: 30), window(7, pid: 10)]
+    #expect(ScreenTarget.panels(of: main, among: windows).map(\.id) == [2, 3])
+    #expect(ScreenTarget.panels(of: main, among: [main]).isEmpty)
 }

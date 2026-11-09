@@ -12,6 +12,7 @@ struct WindowRecord: Sendable, Equatable {
     /// Larger is nearer the front; WindowServer lists windows front to back.
     var zIndex: Int
     var isOnScreen: Bool
+    var alpha: Double = 1
 
     /// The shape `list_windows` and `launch_app` return. Space membership needs a private API, so those fields are null.
     var json: JSONValue {
@@ -29,6 +30,9 @@ enum WindowOwner: Sendable, Equatable {
 }
 
 enum WindowCatalog {
+    /// Floating panels (the Fonts panel, inspectors), utility windows and modal panels sit between the normal level and the Dock's (20).
+    static let panelLayers = 1...19
+
     /// One WindowServer read, O(windows). Without Screen Recording the system hides other apps' titles; the ids and bounds stay.
     /// `desktopElements` keeps the windows below the apps, such as Finder's desktop icons and the wallpaper.
     static func all(onScreenOnly: Bool = false, desktopElements: Bool = false) -> [WindowRecord] {
@@ -82,6 +86,6 @@ enum WindowCatalog {
         return WindowRecord(windowID: id, pid: pid_t(pid), appName: entry[kCGWindowOwnerName as String] as? String ?? "",
                             title: entry[kCGWindowName as String] as? String ?? "", bounds: bounds,
                             layer: entry[kCGWindowLayer as String] as? Int ?? 0, zIndex: rank,
-                            isOnScreen: entry[kCGWindowIsOnscreen as String] as? Bool ?? false)
+                            isOnScreen: entry[kCGWindowIsOnscreen as String] as? Bool ?? false, alpha: entry[kCGWindowAlpha as String] as? Double ?? 1)
     }
 }

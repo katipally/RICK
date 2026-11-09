@@ -140,7 +140,8 @@ enum StateVerifier {
         }
         let trusted = matches.filter { !inWebArea($0, byIndex) }
         guard !trusted.isEmpty else { return (.unknown, .untrustedSource, .object(["matches": .int(matches.count)])) }
-        let checks: [(field: String, wanted: JSONValue?)] = [("value", predicate["value_equals"]), ("enabled", predicate["enabled"]), ("selected", predicate["selected"])]
+        let checks: [(field: String, wanted: JSONValue?)] = [("value", predicate["value_equals"]), ("enabled", predicate["enabled"]), ("selected", predicate["selected"]),
+                                                              ("bold", predicate["bold"]), ("italic", predicate["italic"])]
         let asked = checks.filter { $0.wanted != nil }
         if trusted.count > 1 { return asked.isEmpty ? (.satisfied, nil, .object(["matches": .int(trusted.count)])) : (.unknown, .multiMatch, .object(["matches": .int(trusted.count)])) }
         let element = trusted[0]
@@ -176,7 +177,7 @@ enum StateVerifier {
     }
 
     private static func projection(_ element: JSONValue) -> JSONValue {
-        let keys = ["element_index", "role", "label", "value", "enabled", "selected", "display_only", "frame"]
+        let keys = ["element_index", "role", "label", "value", "enabled", "selected", "format", "display_only", "frame"]
         return .object(Dictionary(uniqueKeysWithValues: keys.compactMap { key in element[key].map { (key, $0) } }))
     }
 

@@ -14,12 +14,14 @@ struct SnapshotRow: Sendable, Equatable {
     let focused: Bool
     let index: Int
     let parent: Int?
+    /// The font of a text field's selection or text, when the app reports it.
+    let format: String
 
     var snapshot: String { String(token.prefix { $0 != ":" }) }
 
-    init(token: String, role: String, label: String, value: String = "", frame: CGRect? = nil, enabled: Bool = true, focused: Bool = false, index: Int = 0, parent: Int? = nil) {
+    init(token: String, role: String, label: String, value: String = "", frame: CGRect? = nil, enabled: Bool = true, focused: Bool = false, index: Int = 0, parent: Int? = nil, format: String = "") {
         self.token = token; self.role = role; self.label = label; self.value = value; self.frame = frame
-        self.enabled = enabled; self.focused = focused; self.index = index; self.parent = parent
+        self.enabled = enabled; self.focused = focused; self.index = index; self.parent = parent; self.format = format
     }
 
     init?(_ json: JSONValue) {
@@ -28,7 +30,7 @@ struct SnapshotRow: Sendable, Equatable {
         switch json["value"] { case .string(let text)?: value = text; case .number(let number)?: value = String(number); default: value = "" }
         self.init(token: token, role: json["role"]?.string ?? "", label: json["label"]?.string ?? json["title"]?.string ?? json["description"]?.string ?? "",
                   value: value, frame: CUADesktopDriver.frame(json["frame"]), enabled: json["enabled"] != .bool(false), focused: json["focused"] == .bool(true),
-                  index: json["element_index"]?.integer ?? 0, parent: json["parent_index"]?.integer)
+                  index: json["element_index"]?.integer ?? 0, parent: json["parent_index"]?.integer, format: json["format"]?.string ?? "")
     }
 
     static func isToken(_ text: String) -> Bool {
@@ -38,7 +40,7 @@ struct SnapshotRow: Sendable, Equatable {
     }
 
     func retokenized(_ snapshot: String) -> SnapshotRow {
-        SnapshotRow(token: "\(snapshot):\(index)", role: role, label: label, value: value, frame: frame, enabled: enabled, focused: focused, index: index, parent: parent)
+        SnapshotRow(token: "\(snapshot):\(index)", role: role, label: label, value: value, frame: frame, enabled: enabled, focused: focused, index: index, parent: parent, format: format)
     }
 
     /// Most characters of the focused row's value a read shows; other rows are cut at 40.
@@ -49,7 +51,7 @@ struct SnapshotRow: Sendable, Equatable {
         let hidden = role.localizedCaseInsensitiveContains("secure") || ComputerSafety.isPasswordLike(text: label)
         let kind = role.hasPrefix("AX") ? role.dropFirst(2).lowercased() : role.lowercased()
         let flags = [enabled ? nil : "disabled", focused ? "focused" : nil, hidden ? "secure" : nil].compactMap { $0 }.joined(separator: " ")
-        var parts = [token, kind, label.brief(60), hidden ? "" : value.brief(focused ? Self.focusedValueLimit : 40), flags]
+        var parts = [token, kind, label.brief(60), hidden ? "" : value.brief(focused ? Self.focusedValueLimit : 40), flags, format]
         while parts.last?.isEmpty == true { parts.removeLast() }
         return parts.joined(separator: " | ")
     }
@@ -131,6 +133,8 @@ struct LookSnapshot: Sendable {
 struct Capture: Sendable, Equatable {
     let id: String
     let size: CGSize
+    /// What the window looked like in this screenshot, to compare with a later one.
+    var signature: PixelSignature?
 }
 
 /// Everything remembered about one app process. Different pids never share any of it.
@@ -138,8 +142,12 @@ struct PidState: Sendable {
     let session: String
     private(set) var recent: [LookSnapshot] = []
     var current: [Int: String] = [:]
+    /// The title each window had when last used, which finds it again under a new id.
+    var titles: [Int: String] = [:]
     var view: [Int: ReadView] = [:]
     var capture: [Int: Capture] = [:]
+    /// Size of the last screenshot the model was shown of each window, which is what the x and y it aims with are in.
+    var seen: [Int: CGSize] = [:]
     /// Snapshot to the snapshot a diff read made from it with every unchanged row at the same index.
     private(set) var successor: [String: String] = [:]
 
@@ -204,6 +212,6 @@ struct WindowRead {
             decoded = CGImageSourceCreateImageAtIndex(source, 0, nil)
         }
         image = decoded
-        capture = data["capture_id"]?.string.flatMap { id in decoded.map { Capture(id: id, size: CGSize(width: $0.width, height: $0.height)) } }
+        capture = data["capture_id"]?.string.flatMap { id in decoded.map { Capture(id: id, size: CGSize(width: $0.width, height: $0.height), signature: PixelSignature($0)) } }
     }
 }

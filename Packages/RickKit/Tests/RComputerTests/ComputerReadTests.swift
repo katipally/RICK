@@ -1,3 +1,4 @@
+import ApplicationServices
 import CoreGraphics
 import Foundation
 import Testing
@@ -125,4 +126,77 @@ private func read(_ driver: RickComputerDriver, _ extra: [String: JSONValue] = [
     func ids(_ reply: JSONValue) -> [Int] { (reply["structuredContent"]?["windows"]?.array ?? []).compactMap { $0["window_id"]?.integer } }
     #expect(ids(try await driver.call("list_windows", [:])) == [1])
     #expect(ids(try await driver.call("list_windows", ["pid": .number(Double(appPID))])) == [1, 2])
+}
+
+// MARK: Text style
+
+private func styled(_ runs: [FontRun], selection: NSRange = NSRange(location: 0, length: 0), role: String = "AXTextArea", subrole: String = "") -> FakeComputerElement {
+    let area = FakeComputerElement(role, "Body", value: "Rick test line", subrole: subrole)
+    area.setSettable([kAXValueAttribute])
+    area.setText(selection: selection, fonts: runs)
+    return area
+}
+
+private let regular = FontRun(font: "Helvetica", size: 12, length: 14)
+private let heavy = FontRun(font: "Helvetica-Bold", size: 12, length: 14)
+
+@Test func aFontNameCarriesItsWeightAndSlant() {
+    #expect(!regular.bold && !regular.italic)
+    #expect(heavy.bold && !heavy.italic)
+    #expect(FontRun(font: "Helvetica-BoldOblique", size: 12, length: 1).italic)
+    #expect(FontRun(font: ".AppleSystemUIFontHeavy", size: 12, length: 1).bold)
+    #expect(FontRun(font: "TimesNewRomanPS-ItalicMT", size: 12, length: 1).italic)
+}
+
+@Test func theStyleOfASelectionOrOfTheWholeTextSaysWhichItIsAndWhetherItIsUniform() throws {
+    let caret = try #require(styled([regular], selection: NSRange(location: 14, length: 0)).textStyle())
+    #expect(caret.bold == false && caret.italic == false && !caret.isSelection)
+    #expect(caret.summary == "text 14 chars, caret 14: regular, Helvetica 12pt")
+    let selected = try #require(styled([heavy], selection: NSRange(location: 0, length: 14)).textStyle())
+    #expect(selected.bold == true && selected.summary == "selection chars 0-14: bold, Helvetica-Bold 12pt")
+    let mixed = try #require(styled([regular, heavy]).textStyle())
+    #expect(mixed.bold == nil && mixed.summary.contains("mixed, Helvetica 12pt | Helvetica-Bold 12pt"))
+}
+
+@Test func anEmptyTextOrOneWithoutFontsHasNoStyle() {
+    #expect(styled([]).textStyle() == nil)
+    let empty = FakeComputerElement("AXTextArea", "Body")
+    empty.setText(selection: NSRange(location: 0, length: 0), fonts: [])
+    #expect(empty.textStyle() == nil)
+    #expect(FakeComputerElement("AXTextArea", "Body", value: "x").textStyle() == nil, "an element that reports no selection")
+}
+
+@Test func aTextAreaRowCarriesItsFormatAndAWebOrSecureFieldDoesNot() {
+    let area = styled([heavy], selection: NSRange(location: 0, length: 14))
+    let secret = styled([regular], role: "AXTextField", subrole: kAXSecureTextFieldSubrole)
+    let web = FakeComputerElement("AXWebArea", "Page", [styled([regular])])
+    let walk = TreeWalker.walk(application: FakeComputerElement("AXApplication", "", [window([area, secret, web])]), window: windowID, options: TreeOptions())
+    let areaRow = walk.markdown.split(separator: "\n").first { $0.contains("AXTextArea") && $0.contains("format=") }
+    #expect(areaRow?.contains("format=\"selection chars 0-14: bold, Helvetica-Bold 12pt\"") == true, "\(walk.markdown)")
+    #expect(walk.markdown.components(separatedBy: "format=").count == 2, "only the native text area")
+}
+
+@Test func aChangedSelectionOrFontIsAChangeOfTheRowsTheDiffSees() {
+    let area = styled([regular], selection: NSRange(location: 14, length: 0))
+    func rows() -> [MarkdownRow] {
+        MarkdownRow.parse(TreeWalker.walk(application: FakeComputerElement("AXApplication", "", [window([area])]), window: windowID, options: TreeOptions()).markdown)
+    }
+    let before = rows()
+    #expect(TreeDiff.compare(old: before, new: rows()).isEmpty)
+    area.setText(selection: NSRange(location: 0, length: 14), fonts: [regular])
+    let selected = TreeDiff.compare(old: before, new: rows())
+    #expect(selected.changed.count == 1 && selected.changed[0].text.contains("selection chars 0-14"))
+    area.setText(selection: NSRange(location: 0, length: 14), fonts: [heavy])
+    #expect(TreeDiff.compare(old: rows(), new: before).changed.count == 1)
+}
+
+@Test func theElementsReadCarriesTheFormatAndWhetherItIsUniformlyBold() async throws {
+    let area = styled([heavy], selection: NSRange(location: 0, length: 14))
+    let reply = try await read(makeDriver([area]), ["tree_format": .string("elements")])
+    let entry = try #require(reply["structuredContent"]?["elements"]?.array?.first { $0["role"]?.string == "AXTextArea" })
+    #expect(entry["format"]?.string == "selection chars 0-14: bold, Helvetica-Bold 12pt" && entry["bold"] == .bool(true) && entry["italic"] == .bool(false))
+    let mixed = try await read(makeDriver([styled([regular, heavy])]), ["tree_format": .string("elements")])
+    let row = try #require(mixed["structuredContent"]?["elements"]?.array?.first { $0["role"]?.string == "AXTextArea" })
+    #expect(row["format"]?.string?.contains("mixed") == true && row["bold"] == nil)
+    #expect(SnapshotRow(entry)?.line.hasSuffix("| selection chars 0-14: bold, Helvetica-Bold 12pt") == true)
 }

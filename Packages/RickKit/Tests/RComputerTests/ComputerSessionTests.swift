@@ -246,5 +246,5 @@ final class LockedBox<Value: Sendable>: @unchecked Sendable {
     for case let file as URL in files where file.pathExtension == "swift" {
         if try String(contentsOf: file, encoding: .utf8).contains(".cghidEventTap") { posting.append(file.lastPathComponent) }
     }
-    #expect(posting.isEmpty)
+    #expect(posting == ["RealPointer.swift"], "only the real-pointer host posts to the HID tap")
 }

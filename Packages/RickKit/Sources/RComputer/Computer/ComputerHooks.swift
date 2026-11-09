@@ -37,6 +37,10 @@ protocol RickComputerInput: Sendable {
     func scroll(_ request: ComputerInputRequest) async throws -> JSONValue
     func drag(_ request: ComputerInputRequest) async throws -> JSONValue
     func moveCursor(_ request: ComputerInputRequest) async throws -> JSONValue
+    /// An act finished on the background route, so Rick no longer holds the real pointer and keyboard: the takeover watch, which guards only those, is let go.
+    func backgroundActDone() async
+    /// The session ended: anything held for its length, such as the takeover watch, is let go.
+    func finish() async
 }
 
 /// Page-level browser access: DOM state, preparation of a browser, DOM clicks and navigation. Same contract as `RickComputerInput`,
@@ -59,6 +63,8 @@ extension RickComputerInput {
     func scroll(_ request: ComputerInputRequest) async throws -> JSONValue { Self.unavailable(request) }
     func drag(_ request: ComputerInputRequest) async throws -> JSONValue { Self.unavailable(request) }
     func moveCursor(_ request: ComputerInputRequest) async throws -> JSONValue { Self.unavailable(request) }
+    func backgroundActDone() async {}
+    func finish() async {}
 
     private static func unavailable(_ request: ComputerInputRequest) -> JSONValue {
         ComputerReply.refusal("background_unavailable", "Rick's computer driver has no background route for \(request.tool) yet, so nothing was sent.")

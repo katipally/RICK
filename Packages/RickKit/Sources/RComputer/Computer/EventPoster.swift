@@ -3,6 +3,8 @@ import Foundation
 import RChat
 
 /// Builds the events of one call, stamps each for its window and process, and hands it to the sink, which can only reach that one process.
+/// With a `real` host, pointer and key events skip the stamping and go to the system HID tap instead, moving the user's own pointer and typing on their keyboard.
+/// Each real event is tagged as Rick's own and is only posted while the user has not taken over.
 /// One poster belongs to one call, so its state needs no lock.
 final class EventPoster {
     let pid: pid_t
@@ -14,21 +16,29 @@ final class EventPoster {
     private let sink: any PidEventSink
     private let skyLight: SkyLightSymbols
     private let source: CGEventSource
+    private let real: (any RealPointerHost)?
     private var publicRoute = false
+    /// Set while a real action runs; every real event asks it first.
+    var takeover: TakeoverCheck?
+    /// Key codes of Command, Shift, Caps Lock, Option, Control and Function, whose presses the hardware reports as flag changes.
+    private static let modifierCodes: Set<CGKeyCode> = [54, 55, 56, 57, 58, 59, 60, 61, 62, 63]
 
     /// Throws a refusal when the system will not make an event source, which leaves nothing to send.
-    init(sink: any PidEventSink, skyLight: SkyLightSymbols, pid: pid_t, window: Int) throws {
+    init(sink: any PidEventSink, skyLight: SkyLightSymbols, pid: pid_t, window: Int, real: (any RealPointerHost)? = nil) throws {
         guard let source = CGEventSource(stateID: .hidSystemState) else {
             throw ComputerRefusal("background_unavailable", "The system would not create an event source, so nothing was sent.")
         }
-        self.sink = sink; self.skyLight = skyLight; self.source = source; self.pid = pid; self.window = window
+        self.sink = sink; self.skyLight = skyLight; self.source = source; self.pid = pid; self.window = window; self.real = real
         gesture = Int64(DispatchTime.now().uptimeNanoseconds & 0x3FFF_FFFF)
     }
 
     /// How the events travelled, for the reply.
-    var evidence: [String: JSONValue] { ["event_route": .string(publicRoute ? "public_per_pid" : "skylight_per_pid")] }
+    var evidence: [String: JSONValue] { ["event_route": .string(real != nil ? "hid_tap" : publicRoute ? "public_per_pid" : "skylight_per_pid")] }
 
-    func mouse(_ step: PointerStep) throws {
+    var isReal: Bool { real != nil }
+
+    /// `checked` false is for releasing what an aborted action holds, which must go out even after the user took over.
+    func mouse(_ step: PointerStep, checked: Bool = true) throws {
         let type: CGEventType
         switch step.kind {
         case .move: type = .mouseMoved
@@ -36,8 +46,19 @@ final class EventPoster {
         case .up: type = .leftMouseUp
         case .drag: type = .leftMouseDragged
         }
-        guard let event = CGEvent(mouseEventSource: source, mouseType: type, mouseCursorPosition: step.point, mouseButton: .left) else {
+        // The user's pointer stops at the edge of the displays, so the takeover check compares against where it will be, not where the plan aimed.
+        let landing = real?.onScreen(step.point) ?? step.point
+        guard let event = CGEvent(mouseEventSource: source, mouseType: type, mouseCursorPosition: landing, mouseButton: .left) else {
             throw ComputerRefusal("background_unavailable", "A mouse event could not be created, so the gesture was not completed.")
+        }
+        if let real {
+            if checked { try takeover?.check() }
+            event.setIntegerValueField(.mouseEventClickState, value: step.clickState)
+            event.setIntegerValueField(.eventSourceUserData, value: RickInputTag.value)
+            event.flags = flags
+            real.post(event)
+            takeover?.posted(landing)
+            return
         }
         // Phase, click state, button, subtype, the target pid (Chromium's synthetic-event filter), the window routing triple and the gesture id.
         skyLight.stamp(event, fields: routing([(0, step.phase), (1, step.clickState), (3, 0), (7, step.subtype)]), windowLocation: step.point)
@@ -51,12 +72,18 @@ final class EventPoster {
         }
         // The renderer hit-tests the wheel at the event's own location.
         event.location = point
-        skyLight.stamp(event, fields: routing([]), windowLocation: point)
         event.flags = flags
+        if let real {
+            try takeover?.check()
+            event.setIntegerValueField(.eventSourceUserData, value: RickInputTag.value)
+            real.post(event)
+            return
+        }
+        skyLight.stamp(event, fields: routing([]), windowLocation: point)
         post(event, authenticated: false)
     }
 
-    func key(_ code: CGKeyCode, down: Bool, flags: CGEventFlags, text: String?) throws {
+    func key(_ code: CGKeyCode, down: Bool, flags: CGEventFlags, text: String?, checked: Bool = true) throws {
         guard let event = CGEvent(keyboardEventSource: source, virtualKey: code, keyDown: down) else {
             throw ComputerRefusal("background_unavailable", "A key event could not be created, so nothing was sent.")
         }
@@ -65,6 +92,13 @@ final class EventPoster {
             event.keyboardSetUnicodeString(stringLength: units.count, unicodeString: units)
         }
         event.flags = flags
+        if let real {
+            if checked { try takeover?.check() }
+            if Self.modifierCodes.contains(code) { event.type = .flagsChanged }
+            event.setIntegerValueField(.eventSourceUserData, value: RickInputTag.value)
+            real.post(event)
+            return
+        }
         post(event, authenticated: true)
     }
 

@@ -56,7 +56,7 @@ public final class ScreenContextMonitor {
 
 public struct ScreenContextTool: Tool {
     public let name = "screen_context"
-    public let description = "Describes the front app window, or the display, from a screenshot read by a vision model. It is slow (seconds to a minute) and returns prose with no coordinates or element tokens; it cannot see Rick's own overlays (board ink, panels, the cursor). Use computer look for element positions and exact text. Empty bundleID: front app window, else display. Needs Screen Recording."
+    public let description = "Describes the front app window, or the display, from a screenshot read by a vision model. Slow (up to a minute), prose only with no coordinates or tokens, and blind to Rick's own overlays. Use computer look, not this, for positions and exact text. Empty bundleID: front window, else display. Needs Screen Recording."
     let session: ScreenContextSession
     public func call(arguments: ScreenContextArguments) async throws -> String {
         try await session.read(question: arguments.question, bundleID: arguments.bundleID)
@@ -82,6 +82,8 @@ struct ScreenWindow: Equatable, Sendable {
     let layer: Int
     let width: Double
     let height: Double
+    var origin = CGPoint.zero
+    var frame: CGRect { CGRect(origin: origin, size: CGSize(width: width, height: height)) }
 }
 
 enum ScreenTarget {
@@ -94,11 +96,26 @@ enum ScreenTarget {
         for pid in preferred { if let window = front(eligible.filter { $0.pid == pid }) { return window } }
         return front(eligible)
     }
+
+    /// The panels of `window`'s app that a capture of the window alone leaves out. `windows` are on screen. O(n).
+    static func panels(of window: ScreenWindow, among windows: [ScreenWindow]) -> [ScreenWindow] {
+        windows.filter { $0.pid == window.pid && $0.id != window.id && WindowCatalog.panelLayers.contains($0.layer) && $0.width > 40 && $0.height > 40 }
+    }
 }
 
 /// Apps whose windows Rick never captures or offers.
 public enum SensitiveApps {
     public static func contains(bundleID: String) -> Bool { MacScreenContextReader.sensitiveApps.contains(bundleID.lowercased()) }
+
+    /// The built-in list, its name markers (banks, brokerages, crypto) and `extra` bundle IDs the user added.
+    public static func covers(bundleID: String, name: String, extra: [String]) -> Bool {
+        SensitiveAppList(extra: extra).covers(bundleID: bundleID, name: name)
+    }
+
+    /// A System Settings window to cut out of a capture even when unfocused: a privacy pane, or any window whose title cannot be read.
+    public static func hidesWindow(bundleID: String, title: String?) -> Bool {
+        SensitiveAppList().hidesWindow(bundleID: bundleID, title: title)
+    }
 }
 
 struct MacScreenContextReader: ScreenContextReading {
@@ -128,7 +145,7 @@ struct MacScreenContextReader: ScreenContextReading {
             $0.processID == ownPID || Self.sensitiveApps.contains($0.bundleIdentifier.lowercased())
         }
         let windows = content.windows.compactMap { window in
-            window.owningApplication.map { ScreenWindow(id: Int(window.windowID), pid: $0.processID, layer: window.windowLayer, width: window.frame.width, height: window.frame.height) }
+            window.owningApplication.map { ScreenWindow(id: Int(window.windowID), pid: $0.processID, layer: window.windowLayer, width: window.frame.width, height: window.frame.height, origin: window.frame.origin) }
         }
         // The WindowServer order, unlike a window ID sort, identifies an app's front window.
         let order = (CGWindowListCopyWindowInfo(.optionOnScreenOnly, kCGNullWindowID) as? [[String: Any]] ?? [])
@@ -137,14 +154,31 @@ struct MacScreenContextReader: ScreenContextReading {
                                        preferring: recent.map(\.processIdentifier), excluding: Set(hidden.map(\.processID)))
         guard let picked, let window = content.windows.first(where: { Int($0.windowID) == picked.id }),
               let app = NSRunningApplication(processIdentifier: picked.pid), let id = app.bundleIdentifier else {
-            if let named { throw SoftFailure("\(named.localizedName ?? "That app") has no visible window on this Space. Ask the user to bring it to this Space, or omit bundleID to read the display.") }
+            if let named {
+                let name = named.localizedName ?? "That app"
+                throw SoftFailure("\(name) has no visible window on this Space. Run apps open \(name) to bring it here, then try again. Rick does not read a different app in its place.")
+            }
             return try await display(of: content, excluding: hidden, watching: leading, maxPixels: maxPixels)
         }
         try await rejectSecureFocus(app)
-        let filter = SCContentFilter(desktopIndependentWindow: window)
-        let image = try await snapshot(filter, points: window.frame.size, maxPixels: maxPixels)
+        let panels = ScreenTarget.panels(of: picked, among: windows).compactMap { panel in content.windows.first { Int($0.windowID) == panel.id } }
+        let image: CGImage
+        if let display = panels.isEmpty ? nil : Self.display(of: window, in: content) {
+            // A window-only filter leaves out the app's floating panels, so the window and its panels are captured together, cropped to what they cover.
+            let shown = [window] + panels.filter { $0.frame.intersects(display.frame) }
+            let area = shown.dropFirst().reduce(window.frame) { $0.union($1.frame) }.intersection(display.frame)
+            let crop = area.offsetBy(dx: -display.frame.minX, dy: -display.frame.minY)
+            image = try await snapshot(SCContentFilter(display: display, including: shown), points: area.size, maxPixels: maxPixels, sourceRect: crop)
+        } else {
+            image = try await snapshot(SCContentFilter(desktopIndependentWindow: window), points: window.frame.size, maxPixels: maxPixels)
+        }
         guard !app.isTerminated else { throw SoftFailure("The selected app closed during capture. Observe again.") }
         return ScreenContextCapture(app: id, title: window.title ?? "", image: image)
+    }
+
+    private static func display(of window: SCWindow, in content: SCShareableContent) -> SCDisplay? {
+        let middle = CGPoint(x: window.frame.midX, y: window.frame.midY)
+        return content.displays.first { $0.frame.contains(middle) }
     }
 
     /// Last resort when no app window qualifies: the display under the pointer, without Rick or password managers.
@@ -168,8 +202,9 @@ struct MacScreenContextReader: ScreenContextReading {
         guard secure == false else { throw SoftFailure("Screen capture stopped: a secure field is focused or its state could not be checked.") }
     }
 
-    private func snapshot(_ filter: SCContentFilter, points: CGSize, maxPixels: Int) async throws -> CGImage {
+    private func snapshot(_ filter: SCContentFilter, points: CGSize, maxPixels: Int, sourceRect: CGRect? = nil) async throws -> CGImage {
         let config = SCStreamConfiguration()
+        if let sourceRect { config.sourceRect = sourceRect }
         let scale = CGFloat(filter.pointPixelScale)
         let size = ImageBudget.fit(width: max(1, Int(points.width * scale)), height: max(1, Int(points.height * scale)), maxPixels: maxPixels)
         config.width = size.width; config.height = size.height

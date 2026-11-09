@@ -33,15 +33,18 @@ enum PointerPlans {
     static let maxClickPairs = 2
     static let maxDragSteps = 200
 
+    private static let primers = [
+        PointerStep(kind: .down, point: primerPoint, phase: 1, clickState: 1, primer: true, delayAfter: .milliseconds(1)),
+        PointerStep(kind: .up, point: primerPoint, phase: 2, clickState: 1, primer: true, delayAfter: primerSettle)
+    ]
+
     /// The background click recipe: a stamped move to prime hit-testing, an off-screen click that satisfies Chromium's user-activation gate, then the real
-    /// down and up pairs. Every event is posted once. O(count).
-    static func click(at point: CGPoint, count: Int) -> [PointerStep] {
+    /// down and up pairs. Every event is posted once. `primed` false is for the real pointer, which needs neither primer and must not be sent off-screen.
+    /// O(count).
+    static func click(at point: CGPoint, count: Int, primed: Bool = true) -> [PointerStep] {
         let pairs = min(max(count, 1), maxClickPairs)
-        var steps = [
-            PointerStep(kind: .move, point: point, phase: 2, clickState: 0, delayAfter: moveSettle),
-            PointerStep(kind: .down, point: primerPoint, phase: 1, clickState: 1, primer: true, delayAfter: .milliseconds(1)),
-            PointerStep(kind: .up, point: primerPoint, phase: 2, clickState: 1, primer: true, delayAfter: primerSettle)
-        ]
+        var steps = [PointerStep(kind: .move, point: point, phase: 2, clickState: 0, delayAfter: moveSettle)]
+        if primed { steps += primers }
         for pair in 1...pairs {
             steps.append(PointerStep(kind: .down, point: point, phase: 3, clickState: Int64(pair), delayAfter: .milliseconds(1)))
             steps.append(PointerStep(kind: .up, point: point, phase: 3, clickState: Int64(pair), delayAfter: pair < pairs ? doubleClickGap : .zero))
@@ -49,16 +52,22 @@ enum PointerPlans {
         return steps
     }
 
-    /// The same priming, then one down, `steps` linearly interpolated drags and one up. O(steps).
-    static func drag(from start: CGPoint, to end: CGPoint, steps: Int, duration: Duration) -> [PointerStep] {
+    /// The real pointer's clicks, with the pointer already on `point`: each press is held for its own time and the next press follows its gap. O(count).
+    static func realClick(at point: CGPoint, count: Int, timing: ClickTiming) -> [PointerStep] {
+        let pairs = min(max(count, 1), maxClickPairs, timing.holds.count)
+        return (0..<pairs).flatMap { index in
+            [PointerStep(kind: .down, point: point, phase: 3, clickState: Int64(index + 1), delayAfter: timing.holds[index]),
+             PointerStep(kind: .up, point: point, phase: 3, clickState: Int64(index + 1), delayAfter: index + 1 < pairs ? timing.gaps[index] : .zero)]
+        }
+    }
+
+    /// The same priming (unless not `primed`), then one down, `steps` linearly interpolated drags and one up. O(steps).
+    static func drag(from start: CGPoint, to end: CGPoint, steps: Int, duration: Duration, primed: Bool = true) -> [PointerStep] {
         let count = min(max(steps, 1), maxDragSteps)
         let stepDelay = duration / count
-        var plan = [
-            PointerStep(kind: .move, point: start, phase: 2, clickState: 0, delayAfter: moveSettle),
-            PointerStep(kind: .down, point: primerPoint, phase: 1, clickState: 1, primer: true, delayAfter: .milliseconds(1)),
-            PointerStep(kind: .up, point: primerPoint, phase: 2, clickState: 1, primer: true, delayAfter: primerSettle),
-            PointerStep(kind: .down, point: start, phase: 3, clickState: 1, subtype: 0, delayAfter: dragArm)
-        ]
+        var plan = [PointerStep(kind: .move, point: start, phase: 2, clickState: 0, delayAfter: moveSettle)]
+        if primed { plan += primers }
+        plan.append(PointerStep(kind: .down, point: start, phase: 3, clickState: 1, subtype: 0, delayAfter: dragArm))
         for index in 1...count {
             let t = CGFloat(index) / CGFloat(count)
             let point = CGPoint(x: start.x + (end.x - start.x) * t, y: start.y + (end.y - start.y) * t)

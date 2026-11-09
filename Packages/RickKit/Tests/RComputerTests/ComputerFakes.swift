@@ -24,6 +24,11 @@ final class FakeComputerElement: ComputerElement, @unchecked Sendable {
         var writes: [String: String] = [:]
         var onPerform: (@Sendable (String) -> Void)?
         var insertsText = false
+        var selection: NSRange?
+        var fonts: [FontRun]?
+        /// Whether a write to the selection sticks, as a native text view's does.
+        var keepsSelection = true
+        var selected: [NSRange] = []
     }
 
     private let state = OSAllocatedUnfairLock(initialState: State())
@@ -50,6 +55,11 @@ final class FakeComputerElement: ComputerElement, @unchecked Sendable {
     func setWriteResult(_ outcome: ElementOutcome) { state.withLock { $0.writeResult = outcome } }
     /// Makes a write to `AXSelectedText` land in `AXValue`, as a native text field does.
     func setInsertsText(_ on: Bool) { state.withLock { $0.insertsText = on } }
+    /// A text view: its selection and the fonts it reports, which `setSettable([kAXSelectedTextRangeAttribute])` lets a write change.
+    func setText(selection: NSRange, fonts: [FontRun], keepsSelection: Bool = true) {
+        state.withLock { $0.selection = selection; $0.fonts = fonts; $0.keepsSelection = keepsSelection; $0.attributes["AXNumberOfCharacters"] = String(fonts.reduce(0) { $0 + $1.length }) }
+    }
+    var selected: [NSRange] { state.withLock { $0.selected } }
     func onPerform(_ hook: @escaping @Sendable (String) -> Void) { state.withLock { $0.onPerform = hook } }
     var performed: [String] { state.withLock { $0.performed } }
     var writes: [String: String] { state.withLock { $0.writes } }
@@ -90,6 +100,16 @@ final class FakeComputerElement: ComputerElement, @unchecked Sendable {
     func write(_ attribute: String, number: Double) -> ElementOutcome { write(attribute, text: number == number.rounded() ? String(Int(number)) : String(number)) }
     func write(_ attribute: String, flag: Bool) -> ElementOutcome { write(attribute, text: flag ? "1" : "0") }
     var windowID: Int? { state.withLock { $0.window } }
+    func textSelection() -> NSRange? { state.withLock { $0.selection } }
+    func fontRuns(in range: NSRange) -> [FontRun]? { state.withLock { $0.fonts } }
+    func select(_ range: NSRange) -> ElementOutcome {
+        state.withLock { state in
+            guard state.writeResult == .done else { return state.writeResult }
+            state.selected.append(range)
+            if state.keepsSelection { state.selection = range }
+            return .done
+        }
+    }
     func isSame(as other: any ComputerElement) -> Bool { (other as? FakeComputerElement) === self }
 }
 

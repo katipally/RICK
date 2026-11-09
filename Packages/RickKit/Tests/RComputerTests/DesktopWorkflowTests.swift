@@ -44,3 +44,19 @@ import Testing
     #expect(!DesktopRequestPolicy.requiresReadOnly("Make report.txt read only"))
     #expect(!DesktopRequestPolicy.requiresReadOnly("What is the weather in Paris?"))
 }
+
+@Test func guidanceLeavesTheRouteToTheHostAndHasOneRuleForOpeningApps() {
+    let text = DesktopWorkflows.guidance
+    #expect(!text.contains("foreground"))
+    #expect(text.contains("Rick picks the route, never you") && text.contains("use computer launch") && !text.contains("never use apps open"))
+    #expect(TurnIntent.appNote.contains("computer launch"))
+}
+
+@Test func guidanceCarriesTheBatchAndSafetyRules() {
+    let text = DesktopWorkflows.guidance
+    for phrase in ["as steps (up to 8", "never by reading an app's or page's source with shell", "never call a move before it", "Never click a link in Mail, Messages or a PDF",
+                   "Never place an order, send money or trade", "Passwords, one-time codes and MFA stay with the user", "Partially typed and retry=unsafe mean some input may have landed"] {
+        #expect(text.contains(phrase), "\(phrase)")
+    }
+    #expect(!text.contains("\u{2014}"))
+}

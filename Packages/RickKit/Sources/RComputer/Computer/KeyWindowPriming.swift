@@ -13,6 +13,12 @@ protocol ComputerWindows: Sendable {
     func frame(of window: Int) -> ComputerWindowFrame?
     /// Windows of `pid` at the dragging level, where AppKit draws the image of a live drag-and-drop session.
     func draggingWindows(of pid: pid_t) -> Set<Int>
+    /// The frontmost visible normal window holding `point`, Rick's own windows included. Nil when unknown, which does not stop a gesture.
+    func topmost(at point: CGPoint) -> (window: Int, pid: pid_t)?
+}
+
+extension ComputerWindows {
+    func topmost(at point: CGPoint) -> (window: Int, pid: pid_t)? { nil }
 }
 
 struct SystemComputerWindows: ComputerWindows {
@@ -25,6 +31,16 @@ struct SystemComputerWindows: ComputerWindows {
 
     func draggingWindows(of pid: pid_t) -> Set<Int> {
         Set(WindowCatalog.all(onScreenOnly: true).filter { $0.pid == pid && $0.layer == Self.draggingLayer }.map(\.windowID))
+    }
+
+    /// Windows this small or fainter hold nothing a person could see or click, such as an app's invisible drag handles. Rick's overlay and notch sit above layer 0.
+    static let minimumVisibleSide: CGFloat = 2
+
+    /// WindowServer lists windows front to back. O(windows).
+    func topmost(at point: CGPoint) -> (window: Int, pid: pid_t)? {
+        WindowCatalog.all(onScreenOnly: true).first {
+            $0.layer == 0 && $0.alpha > 0 && $0.bounds.width > Self.minimumVisibleSide && $0.bounds.height > Self.minimumVisibleSide && $0.bounds.contains(point)
+        }.map { ($0.windowID, $0.pid) }
     }
 }
 

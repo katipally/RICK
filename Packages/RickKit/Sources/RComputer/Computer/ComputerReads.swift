@@ -136,7 +136,9 @@ extension RickComputerDriver {
             walk = done
         }
         let shot = await screenshot
-        let record = records.first { $0.windowID == request.windowID }
+        // The bounds a pixel call maps onto must be from after the capture: a window that moved or resized while it was taken would skew every click.
+        let settled = request.wantScreenshot ? host.windows() : records
+        let record = settled.first { $0.windowID == request.windowID } ?? records.first { $0.windowID == request.windowID }
         return try await composeWindowState(request, walk: walk, shot: shot, window: record)
     }
 

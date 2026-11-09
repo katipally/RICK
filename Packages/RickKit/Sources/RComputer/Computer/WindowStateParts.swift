@@ -77,7 +77,7 @@ extension RickComputerDriver {
         if case .axUnresolved(let count)? = walk.scope {
             reason = "ax_window_unresolved: the window exists, but none of the \(count) AXWindow element(s) under that pid reports its CGWindowID. The tree is returned empty on purpose: the elements reachable under this pid belong to other surfaces, not to the requested window."
             recommended = "foreground"
-            advice = "observation only: re-snapshot after the app settles, or act with delivery_mode:\"foreground\"."
+            advice = "observation only: re-snapshot after the app settles; Rick falls back to the real mouse and keyboard on its own when Settings allows."
         } else if walk.addressable.isEmpty {
             reason = "ax_tree_empty: the walk returned no actionable elements. The window may be a non-AX surface (canvas, WebGL, custom drawn) or its accessibility tree was not ready (Chromium and Electron build theirs on request). Re-snapshot if the app just launched, otherwise switch to the visual path."
         } else {
@@ -114,6 +114,11 @@ extension RickComputerDriver {
         if node.index != nil { entry["enabled"] = .bool(node.node.enabled) }
         if node.node.focused { entry["focused"] = .bool(true) }
         if let selected = selected(node) { entry["selected"] = .bool(selected) }
+        if let style = node.style {
+            entry["format"] = .string(style.summary)
+            if let bold = style.bold { entry["bold"] = .bool(bold) }
+            if let italic = style.italic { entry["italic"] = .bool(italic) }
+        }
         if !node.actions.isEmpty { entry["actions"] = .array(node.actions.map { .string($0) }) }
         if node.inWebContent { entry["in_web_content"] = .bool(true) }
         if let frame = node.frame {

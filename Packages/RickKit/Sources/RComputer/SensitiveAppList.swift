@@ -21,7 +21,7 @@ struct SensitiveAppList: Sendable {
     /// Sidebar identifiers (lowercased) of the System Settings sections that grant Rick or another app control of the Mac. They do not change with the display language.
     private static let paneIdentifiers: Set<String> = ["com.apple.settings.privacyandsecurity", "com.apple.settings.accessibility"]
     /// English titles of the same panes, for when the sidebar cannot be read. macOS 27 titles the Accessibility permission pane "Device Control and Data Access".
-    private static let panes: [[String]] = ["privacy", "security", "full disk access", "accessibility", "input monitoring", "screen recording", "device control and data access"].map(Self.words)
+    private static let panes: [[String]] = ["privacy", "security", "full disk access", "accessibility", "input monitoring", "screen recording", "device control and data access", "password", "passwords"].map(Self.words)
 
     func covers(bundleID: String, name: String) -> Bool {
         let id = bundleID.lowercased()
@@ -34,6 +34,11 @@ struct SensitiveAppList: Sendable {
     /// `sidebarIDs` (see `SettingsPane`) decide in any language; the English title is the fallback when they could not be read.
     func coversPane(bundleID: String, title: String, sidebarIDs: [String] = []) -> Bool {
         Self.isSettings(bundleID) && (sidebarIDs.contains { Self.paneIdentifiers.contains($0.lowercased()) } || Self.matches(Self.panes, in: title))
+    }
+
+    /// A window the capture cuts out wherever it sits: System Settings showing a privacy pane, or whose title is unreadable (fail closed).
+    func hidesWindow(bundleID: String, title: String?) -> Bool {
+        Self.isSettings(bundleID) && title.map { coversPane(bundleID: bundleID, title: $0) } != false
     }
 
     private static func words(_ text: String) -> [String] { text.folded.split { !$0.isLetter && !$0.isNumber }.map(String.init) }

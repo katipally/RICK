@@ -130,6 +130,8 @@ struct WalkedNode: Sendable {
     let parentIndex: Int?
     let inWebContent: Bool
     let element: any ComputerElement
+    /// The font of a native text field's selection or text.
+    var style: TextStyle?
 
     var frame: CGRect? { node.frame }
     /// What a person would call this element.
@@ -154,6 +156,7 @@ struct TreeWalk: Sendable {
 enum TreeWalker {
     private static let valueRoles: Set<String> = ["AXTextField", "AXTextArea", "AXComboBox", "AXSlider", "AXStepper", "AXCheckBox", "AXRadioButton"]
     private static let layoutRoles: Set<String> = ["AXScrollArea", "AXGroup"]
+    private static let styledRoles: Set<String> = ["AXTextArea", "AXTextField"]
     /// Every web element advertises these; listing them on each row would cost a third of a web tree's text.
     private static let unlistedActions: Set<String> = ["AXShowMenu", "AXScrollToVisible"]
     static let collapsedMenuNote = "(menus collapsed: run an item with invoke_menu path, or pass query to search menu items)"
@@ -220,9 +223,10 @@ enum TreeWalker {
             if addressable { next += 1 }
             var shown = info
             shown.role = role
-            let walked = WalkedNode(index: index, node: shown, title: title, value: value, description: description, actions: actions,
+            var walked = WalkedNode(index: index, node: shown, title: title, value: value, description: description, actions: actions,
                                     help: addressable ? item.element.help() : "", control: control(of: item.element, addressable: addressable, secure: info.isSecure),
                                     depth: item.depth, parentIndex: item.parent, inWebContent: web, element: item.element)
+            if addressable, !web, !info.isSecure, styledRoles.contains(role) { walked.style = item.element.textStyle() }
             var text = line(walked)
             if role == "AXMenuBar", options.collapseMenus { text += " " + collapsedMenuNote }
             lines.append((item.depth, text))
@@ -267,6 +271,7 @@ enum TreeWalker {
         var attributes: [String] = []
         if !node.node.identifier.trimmingCharacters(in: .whitespaces).isEmpty { attributes.append("id=\(node.node.identifier)") }
         if !node.help.isEmpty { attributes.append("help=\"\(node.help)\"") }
+        if let style = node.style { attributes.append("format=\"\(style.summary)\"") }
         let shown = node.actions.filter { !unlistedActions.contains($0) }.map { ($0.hasPrefix("AX") ? String($0.dropFirst(2)) : $0).lowercased() }
         if !shown.isEmpty { attributes.append("actions=[\(shown.joined(separator: ","))]") }
         return attributes.isEmpty ? text : text + " [" + attributes.joined(separator: " ") + "]"
