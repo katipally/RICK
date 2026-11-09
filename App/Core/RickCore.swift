@@ -204,7 +204,7 @@ final class RickCore {
     /// Warms Apple's on-device session when the panel opens, with the instructions and tools the next message will most likely get.
     /// A route that starts elsewhere and a turn already running are left alone. One warm-up at a time.
     func prewarmSession() {
-        guard canChat, sessionWarmTask == nil, !FoundationChatModel.isRunning, !FoundationChatModel.isUnderMemoryPressure else { return }
+        guard canChat, sessionWarmTask == nil, !FoundationChatModel.isRunning, OnDeviceGate.shared.isOpen else { return }
         sessionWarmTask = Task {
             defer { sessionWarmTask = nil }
             let local = deferredModel()

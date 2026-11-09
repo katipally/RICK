@@ -252,9 +252,11 @@ public final class ScreenMemoryProducer {
 
     /// Apple's on-device model, when it is ready and no chat turn needs it.
     @Sendable public static func shorten(_ text: String) async -> String? {
-        guard AppleSystemModel.status.isAvailable, !FoundationChatModel.isRunning, !FoundationChatModel.isUnderMemoryPressure else { return nil }
+        guard AppleSystemModel.status.isAvailable, !FoundationChatModel.isRunning, OnDeviceGate.shared.isOpen else { return nil }
         let session = LanguageModelSession(model: SystemLanguageModel.default, instructions: "Rewrite the text as one short sentence stating the lasting fact in it. Use only words from the text. Never add anything, and write nothing for a secret.")
-        let fact = try? await session.respond(to: text, generating: DurableFact.self, options: GenerationOptions(maximumResponseTokens: 80)).content.fact
-        return fact.flatMap { $0.isEmpty ? nil : $0 }
+        do {
+            let fact = try await session.respond(to: text, generating: DurableFact.self, options: GenerationOptions(maximumResponseTokens: 80)).content.fact
+            return fact.isEmpty ? nil : fact
+        } catch { OnDeviceGate.shared.failed(error); return nil }
     }
 }

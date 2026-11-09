@@ -267,7 +267,7 @@ public final class DigestService: Sendable {
             if let reason = blocker() { return .blocked(reason) }
             do { reads.append((try await model.read(chunk.text, window: span), chunk)) } catch is CancellationError { throw CancellationError() } catch {
                 RickLog.error("Screen digest read failed: \(error.localizedDescription)")
-                return .failed
+                return blocker().map(Outcome.blocked) ?? .failed
             }
         }
         let items = grounded(reads, in: read.segments, window: window)

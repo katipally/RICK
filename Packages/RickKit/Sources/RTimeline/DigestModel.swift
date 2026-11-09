@@ -94,11 +94,27 @@ struct AppleDigestModel: DigestModel {
 
     var seesImages: Bool { AppleSystemModel.supportsImages }
 
-    var isBusy: Bool { FoundationChatModel.isRunning || FoundationChatModel.isUnderMemoryPressure }
+    var isBusy: Bool { FoundationChatModel.isRunning || !OnDeviceGate.shared.isOpen }
 
     var chunkCharacters: Int { max(Int(Double(AppleSystemModel.contextSize / 2) * Self.charactersPerToken), Self.floorCharacters) }
 
+    /// A failure closes the shared gate, which holds every side job off the model for a doubling wait.
+    private func guarded<T>(_ work: () async throws -> T) async throws -> T {
+        do {
+            let result = try await work()
+            OnDeviceGate.shared.succeeded()
+            return result
+        } catch {
+            OnDeviceGate.shared.failed(error)
+            throw error
+        }
+    }
+
     func read(_ chunk: String, window: DateInterval) async throws -> DigestRead {
+        try await guarded { try await respond(to: chunk, window: window) }
+    }
+
+    private func respond(to chunk: String, window: DateInterval) async throws -> DigestRead {
         let session = LanguageModelSession(model: SystemLanguageModel.default, instructions: Self.instructions)
         let prompt = "Screen text from \(window.start.formatted(date: .abbreviated, time: .shortened)) to \(window.end.formatted(date: .omitted, time: .shortened)).\n\(chunk)"
         let result = try await session.respond(to: prompt, generating: ChunkDigest.self, options: GenerationOptions(maximumResponseTokens: Self.replyTokens)).content
@@ -108,12 +124,20 @@ struct AppleDigestModel: DigestModel {
     }
 
     func merge(_ summaries: [String]) async throws -> String {
+        try await guarded { try await combine(summaries) }
+    }
+
+    private func combine(_ summaries: [String]) async throws -> String {
         let session = LanguageModelSession(model: SystemLanguageModel.default, instructions: "Combine these summaries of consecutive parts of one hour of screen time into a single summary. Keep what mattered.")
         return try await session.respond(to: summaries.joined(separator: "\n"), generating: MergedDigest.self, options: GenerationOptions(maximumResponseTokens: Self.replyTokens)).content.summary
     }
 
     /// Describing someone's own screen transforms untrusted text, which Apple's permissive mode covers. A refusal is an empty caption, not an error.
     func caption(_ image: CGImage, app: String, title: String) async throws -> String {
+        try await guarded { try await describe(image, app: app, title: title) }
+    }
+
+    private func describe(_ image: CGImage, app: String, title: String) async throws -> String {
         let session = LanguageModelSession(model: SystemLanguageModel(guardrails: .permissiveContentTransformations), instructions: Self.captionInstructions)
         let picture = ImageBudget.downscale(image, maxPixels: ImageBudget.maxPixels(contextSize: AppleSystemModel.contextSize))
         do {

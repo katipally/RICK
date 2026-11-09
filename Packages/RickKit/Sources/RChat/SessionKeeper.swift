@@ -16,6 +16,8 @@ final class SessionKeeper: Sendable {
     }()
 
     private static let unknownDensity = 0.5
+    /// A warm-up is a hint, so a caller that asks every few moments gets one per this long, however often the tools or system text change.
+    private static let warmSpacing = Duration.seconds(60)
 
     struct Key: Hashable, @unchecked Sendable {
         var model: AnyHashable
@@ -34,6 +36,14 @@ final class SessionKeeper: Sendable {
 
     private enum Pressure { case normal, warning, critical }
 
+    private static let normalLevel: Int32 = 1
+
+    /// `kern.memorystatus_vm_pressure_level`: 1 normal, 2 warning, 4 critical.
+    private static func systemLevel() -> Int32 {
+        var level = normalLevel, size = MemoryLayout<Int32>.size
+        return sysctlbyname("kern.memorystatus_vm_pressure_level", &level, &size, nil, 0) == 0 ? level : normalLevel
+    }
+
     private struct State {
         var parked: (key: Key, session: LanguageModelSession, density: Double)?
         var running = 0
@@ -42,6 +52,7 @@ final class SessionKeeper: Sendable {
         var generation = 0
         var source: (any DispatchSourceMemoryPressure)?
         var pressure = Pressure.normal
+        var warmedAt: ContinuousClock.Instant?
     }
     private let state = OSAllocatedUnfairLock(initialState: State())
 
@@ -117,7 +128,8 @@ final class SessionKeeper: Sendable {
     var isRunning: Bool { state.withLock { $0.running > 0 } }
     var holdsSession: Bool { state.withLock { $0.parked != nil } }
     /// True from a memory warning until the system reports normal again. The system refuses new work to the model while it lasts.
-    var isUnderPressure: Bool { state.withLock { $0.pressure != .normal } }
+    /// The system's own level is read as well as the last event, because a source reports changes, not the level it starts at.
+    var isUnderPressure: Bool { state.withLock { $0.pressure != .normal } || Self.systemLevel() > Self.normalLevel }
     var isCritical: Bool { state.withLock { $0.pressure == .critical } }
 
     func lease(model: some LanguageModel, tools: [any Tool]) -> Lease { Lease(self, model: model, tools: tools) }
@@ -176,14 +188,17 @@ final class SessionKeeper: Sendable {
     }
 
     /// Warms the session the next turn takes, which pays off when the turn starts a second or two later. Does nothing while a turn runs,
-    /// while the system is short of memory (it refuses the request), or when the parked session is already warm: one that prewarm made
-    /// was warmed then, and one a turn parked has run.
+    /// while the system is short of memory (it refuses the request), when the parked session is already warm (one that prewarm made was warmed then, and one a turn parked has run), when the gate is closed,
+    /// or within a minute of the last warm-up.
     /// Without a prompt prefix the warmed cache cut the first token of a reply from about 1 s to about 0.45 s; with one it did not.
     func prewarm(model: some LanguageModel, system: String, tools: [any Tool]) {
+        guard OnDeviceGate.shared.isOpen else { return }
         let key = Key(model, tools)
         let session = state.withLock { state -> LanguageModelSession? in
             guard state.running == 0, state.pressure == .normal else { return nil }
             if let parked = state.parked, parked.key == key { return nil }
+            if let warmedAt = state.warmedAt, warmedAt.duration(to: .now) < Self.warmSpacing { return nil }
+            state.warmedAt = .now
             let instructions = Transcript.Entry.instructions(.init(segments: [.text(.init(content: system))], toolDefinitions: []))
             let made = TurnLoop.session(model, tools.map { YieldShim(base: $0) }, [instructions])
             park(&state, key, made, Self.unknownDensity)

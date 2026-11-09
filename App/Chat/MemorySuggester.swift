@@ -74,9 +74,9 @@ final class MemorySuggester {
 
     /// Nil when Apple's model cannot answer now, so the caller falls back to patterns. An empty list means the model found nothing.
     private static func extract(from words: String) async -> [String]? {
-        guard AppleSystemModel.status.isAvailable, !FoundationChatModel.isRunning, !FoundationChatModel.isUnderMemoryPressure else { return nil }
+        guard AppleSystemModel.status.isAvailable, !FoundationChatModel.isRunning, OnDeviceGate.shared.isOpen else { return nil }
         let session = LanguageModelSession(model: SystemLanguageModel.default, instructions: instructions)
         do { return try await session.respond(to: words, generating: StatedFacts.self, options: GenerationOptions(maximumResponseTokens: 200)).content.facts }
-        catch { return nil }
+        catch { OnDeviceGate.shared.failed(error); return nil }
     }
 }

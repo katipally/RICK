@@ -56,12 +56,12 @@ enum PromiseSpotter {
 
     /// Nil when Apple's model cannot answer now, so the caller falls back to patterns. An empty list means the model found nothing.
     static func extract(from words: String) async -> [Found]? {
-        guard AppleSystemModel.status.isAvailable, !FoundationChatModel.isRunning, !FoundationChatModel.isUnderMemoryPressure else { return nil }
+        guard AppleSystemModel.status.isAvailable, !FoundationChatModel.isRunning, OnDeviceGate.shared.isOpen else { return nil }
         let session = LanguageModelSession(model: SystemLanguageModel.default, instructions: instructions)
         do {
             let found = try await session.respond(to: String(words.prefix(maxCharacters)), generating: StatedCommitments.self, options: GenerationOptions(maximumResponseTokens: 300)).content
             return found.commitments.map { Found(task: $0.task, when: $0.when, quote: $0.quote) }
-        } catch { return nil }
+        } catch { OnDeviceGate.shared.failed(error); return nil }
     }
 
     /// What survives checking against the words: the quote is really there, the task rests on them, nothing looks like a secret and the time is one `PromiseTime` can read. O(F * length).

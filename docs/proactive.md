@@ -26,7 +26,7 @@ A pass runs only when all of these hold, checked before every model call:
 
 - `timeline_enabled` and `timeline_digest` are on (the digest follows Time Travel; `timeline_digest` defaults to true).
 - Apple's model is available (`AppleSystemModel.status`). If it is not, the pass stores nothing and the cursor does not move.
-- No chat turn is running and the system is not short of memory (`FoundationChatModel.isRunning`, `isUnderMemoryPressure`). A turn that starts mid-pass stops the pass at the next chunk, and the hour is read again next time.
+- No chat turn is running and the on-device gate is open (`FoundationChatModel.isRunning`, `OnDeviceGate.shared.isOpen`, which stays closed under memory pressure and during failure backoff). A turn that starts mid-pass stops the pass at the next chunk, and the hour is read again next time.
 - The resolved power profile is not `saver` (Low Power Mode, a nearly empty battery or a hot Mac all resolve to it) and the thermal state is below serious.
 
 Work is capped per pass: 2 hours, 6 model calls, at most 3 chunks per hour (the longest segments are read first, so a busy hour is sampled, never skipped). A pass runs 60 s after start, then every 10 minutes. Stopping the service cancels it with the rest of maintenance, inside the bounded stop.

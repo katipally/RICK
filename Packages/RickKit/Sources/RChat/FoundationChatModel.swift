@@ -187,9 +187,6 @@ public struct FoundationChatModel: ChatModel {
     /// True while a turn is running on any model, when warming a session would only compete with it.
     public static var isRunning: Bool { SessionKeeper.shared.isRunning }
 
-    /// True while the system is short of memory, when it refuses the on-device model new work and a warm-up would only be refused too.
-    public static var isUnderMemoryPressure: Bool { SessionKeeper.shared.isUnderPressure }
-
     /// The model rewrites a digest of the folded conversation; a failure here leaves the digest itself as the summary.
     private static func summary(of digest: String, using backend: LocalBackend) async throws -> String {
         let session = LanguageModelSession(model: backend.model, instructions: "Rewrite the notes as a shorter summary of the conversation. Keep what the user asked for, what was done, and what is still pending. Reply with the summary only.")
