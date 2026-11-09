@@ -10,7 +10,7 @@ enum NotchMetrics {
     /// Notch size on displays without a physical notch.
     static let fallbackClosedSize = CGSize(width: 185, height: 32)
     /// Central void reserved for the camera in the open tab header.
-    static let headerCameraReserve: CGFloat = 28
+    static let headerCameraReserve: CGFloat = 8
     /// Slack around the content inside the fixed window, enough for the glass shadow's radius plus its drop.
     static let shadowPadding: CGFloat = 40
     /// The floating glass tray (composer / Back-to-latest / Stop / Continue)
