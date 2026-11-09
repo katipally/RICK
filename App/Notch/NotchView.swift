@@ -54,13 +54,13 @@ struct NotchView: View {
     private var peeking: Bool { runBusy || closedPill.target != nil }
     /// What Rick is saying aloud is a finished reply that fits the pill: its text. Rick's own panel opening for the answer keeps today's Done.
     private var glanceReply: String? {
-        guard !isOpen, vm.isSpeaking, chat?.phase == .idle, chat?.endedWithAnswer == true, chat?.replyPace() != nil, core?.autoOpenOnAnswer != true,
+        guard !isOpen, vm.isSpeaking, chat?.phase == .idle, chat?.endedWithAnswer == true, chat?.replyPace() != nil, chat?.answerOpensNotch != true,
               let reply = chat?.latestAssistant?.reply, case .reply(let text)? = PillReply.state(for: reply, maxWidth: trayWidth) else { return nil }
         return text
     }
     /// What a reply that ends cleanly holds in the pill, or nil for Done.
     private var finishedReply: PillState? {
-        guard core?.autoOpenOnAnswer != true, let reply = chat?.latestAssistant?.reply else { return nil }
+        guard chat?.answerOpensNotch != true, let reply = chat?.latestAssistant?.reply else { return nil }
         return PillReply.state(for: reply, maxWidth: trayWidth)
     }
     /// The finished-task chip is out under the closed notch now, as opposed to merely owed while an approval, question, voice or reply holds the pill.

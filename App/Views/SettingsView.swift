@@ -112,7 +112,7 @@ private struct GeneralSettingsView: View {
             Text("When Rick answers").font(.rickBody).foregroundStyle(Color.rickTextPrimary)
             RickSegmented(label: "When Rick answers", options: [false, true], selection: Binding(get: { core.autoOpenOnAnswer }, set: { value in report.attempt { try core.setAutoOpenOnAnswer(value) } }),
                           title: { $0 ? String(localized: "Open panel") : String(localized: "Pill first") })
-            Text("Pill first shows the answer in the pill under the notch. Open panel also opens the notch, without taking the keyboard, once Rick has finished an answer, and closes it again if you leave it alone. While Rick works, only the pill shows it.").settingsFootnote()
+            Text("Pill first shows the answer in the pill under the notch. Open panel also opens the notch, without taking the keyboard, once Rick has finished an answer to something you typed (or an answer with a card or picture), and closes it again if you leave it alone. Answers to your voice always come in the pill. While Rick works, only the pill shows it.").settingsFootnote()
         }
     }
 

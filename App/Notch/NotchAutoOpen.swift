@@ -1,4 +1,5 @@
 /// When a closed notch may open itself for an answer, and when a notch it opened may close again.
+/// Only a typed turn, or a reply with a card or picture, asks (see `ChatStore.answerOpensNotch`); a spoken turn is answered in the pill.
 /// Nothing else opens it: approvals, failures and tool activity show in the pill below the closed notch.
 struct NotchAutoOpen {
     /// The run that already had its one expansion.

@@ -282,7 +282,7 @@ final class NotchScreenManager {
     private func requestOpen(run: Int) {
         guard let panel = preferredPanel else { return }
         let listening = voice.map { $0.isActive && $0.displayID == panel.vm.displayID } ?? false
-        guard autoOpen.shouldOpen(run: run, isOpen: panel.vm.state == .open, enabled: core?.autoOpenOnAnswer ?? false,
+        guard autoOpen.shouldOpen(run: run, isOpen: panel.vm.state == .open, enabled: chat?.answerOpensNotch ?? false,
                                   isCompactHandle: panel.vm.isCompactResting, isListening: listening) else { return }
         panel.vm.open(on: .chats, automatic: true)
         // Starts the close watch; the pointer may never move.

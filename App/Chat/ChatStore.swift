@@ -192,6 +192,11 @@ final class ChatStore {
     }
     /// The newest reply ended with text to read: cleanly, or at its limit.
     var endedWithAnswer: Bool { (endedCleanly || endedAtLimit) && latestAssistant?.hasText == true }
+    /// The finished answer opens the notch by itself: the setting is on and the person typed, or the reply holds a card or picture that the pill cannot show. A spoken turn is answered in the pill.
+    var answerOpensNotch: Bool {
+        guard core.autoOpenOnAnswer else { return false }
+        return lastSource != .voice || latestAssistant?.reply.parts.contains { switch $0 { case .widget, .image: true; default: false } } == true
+    }
     /// The run ended without an answer: a reply that failed, or an error before one began. The pill offers Retry (unless the message was never saved) until it is dismissed or another run starts.
     var showsFailure: Bool {
         dismissedRun != runID && (unsentRun == runID || canRetry && (newestReplyFailed || (messages.last?.role == .user && errorText != nil)))
