@@ -25,16 +25,21 @@ final class NotchComposerTests: XCTestCase {
         }
     }
 
-    func testTheNeckIsThickWhileTheDropHangsThenThinsAndLetsGoBeforeTheBlackFades() {
-        // What drops from a closed notch is a status pill; the taller composer only rides out of the open panel.
-        for height in [NotchMetrics.pillHeight, RickSize.pillMark + 2 * RickSpacing.sm] {
-            let necks = stride(from: 0.0, through: 1, by: 0.01).map { DropPose(progress: $0).neck(height: height) }
-            XCTAssertEqual(necks.first, 1)
-            XCTAssertEqual(necks.last, 0)
-            XCTAssertEqual(zip(necks, necks.dropFirst()).filter { $1 > $0 + 1e-9 }.count, 0, "it only ever thins")
-            XCTAssertLessThan(DropPose(progress: DropPose.snapped).neck(height: height), 0.35, "\(height)")
+    func testThePillIsStillBlackWhenTheStrandLetsGo() {
+        XCTAssertEqual(DropPose(progress: DropPose.snapped).black, 1)
+    }
+
+    func testTheStrandStaysWhileThePillIsInsideTheNotchThinsAsTheGapOpensAndLetsGoAtTheReach() {
+        let rest = CGSize(width: 420, height: NotchMetrics.pillHeight), notch: CGFloat = 185
+        let strands = stride(from: 0.0, through: 1, by: 0.01).map { DropPose(progress: $0).strand(rest: rest, notch: notch) }
+        XCTAssertEqual(strands.first, 1)
+        XCTAssertEqual(strands.last, 0)
+        XCTAssertEqual(zip(strands, strands.dropFirst()).filter { $1 > $0 + 1e-9 }.count, 0, "it only ever thins")
+        for progress in stride(from: 0.0, through: 1, by: 0.01) {
+            let pose = DropPose(progress: progress), gap = pose.edge(rest: rest, notch: notch)
+            if gap <= 0 { XCTAssertEqual(pose.strand(rest: rest, notch: notch), 1) }
+            if gap >= RickMotion.Dictation.gooReach { XCTAssertEqual(pose.strand(rest: rest, notch: notch), 0) }
         }
-        XCTAssertEqual(DropPose(progress: DropPose.snapped).black, 1, "the pill is still black when the neck lets go")
     }
 
     func testTheBlackFadesToGlassFromTheSnapToTheLandingAndTheContentWaitsForGlass() {
@@ -65,6 +70,25 @@ final class NotchComposerTests: XCTestCase {
         XCTAssertLessThan(DropPose(progress: 1.03).scale(height: height).y, 1)
         XCTAssertGreaterThan(DropPose(progress: 1.03).scale(height: height).x, 1)
         XCTAssertLessThan(DropPose(progress: 0.6).scale(height: 200).y, 1.05, "a tall card stretches by a few points, not a fifth of its height")
+    }
+
+    func testTheGooIsBlackOnATransparentCanvasAndDrawsNothingAtRest() throws {
+        func render(_ progress: Double) -> CGImage? {
+            let renderer = ImageRenderer(content: DropGoo(progress: progress, notch: CGSize(width: 185, height: 32), pill: CGSize(width: 420, height: 36)))
+            renderer.scale = 1
+            return renderer.cgImage
+        }
+        let mid = NSBitmapImageRep(cgImage: try XCTUnwrap(render(0.6)))
+        let corners = [(0, 0), (mid.pixelsWide - 1, 0), (0, mid.pixelsHigh - 1), (mid.pixelsWide - 1, mid.pixelsHigh - 1)]
+        for (x, y) in corners { XCTAssertEqual(mid.colorAt(x: x, y: y)?.alphaComponent ?? 1, 0, "outside the liquid the canvas stays clear") }
+        var opaque = 0
+        for x in stride(from: 0, to: mid.pixelsWide, by: 2) { for y in stride(from: 0, to: mid.pixelsHigh, by: 2) {
+            guard let color = mid.colorAt(x: x, y: y), color.alphaComponent > 0.01 else { continue }
+            XCTAssertLessThan(color.usingColorSpace(.sRGB)?.brightnessComponent ?? 1, 0.01, "the liquid is pure black")
+            if color.alphaComponent > 0.99 { opaque += 1 }
+        } }
+        XCTAssertGreaterThan(opaque, 200)
+        XCTAssertNil(render(1), "nothing is mounted at rest")
     }
 
     private func walker() -> ComposerDetach { ComposerDetach() }

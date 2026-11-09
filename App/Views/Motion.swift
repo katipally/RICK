@@ -218,6 +218,13 @@ enum RickMotion {
         static let budAnimation = Animation.spring(RickMotion.tight)
         /// How far the pill is scaled where it starts, tucked inside the notch.
         static let emerge: CGFloat = 0.72
+        /// The liquid between the notch and the pill follows the shape's progress, not a clock of its own: the blur that fuses the shapes, the strand's width where it leaves the notch,
+        /// and how far below the notch's bottom edge the pill's top is when the strand lets go.
+        static let gooBlur: CGFloat = 10
+        static let gooStrand: CGFloat = 40
+        static let gooReach: CGFloat = 18
+        /// The pill's fused mass is this share of the notch's width where the strand is about to let go.
+        static let gooPinch: CGFloat = 0.25
     }
 }
 

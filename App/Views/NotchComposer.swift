@@ -146,7 +146,7 @@ struct NotchComposer: View {
             .modifier(DropFollow(progress: drop))
         }
         .overlay(alignment: .top) {
-            if inked { DropInk(progress: drop, notch: notch, pill: layout.size, radius: radius) }
+            if inked { DropGoo(progress: drop, notch: notch, pill: layout.size, radius: radius) }
         }
         .overlay(alignment: .topLeading) {
             Group {
@@ -470,12 +470,12 @@ struct NotchComposer: View {
 // MARK: - Detach
 
 /// Where the drop is, from one progress value that a spring carries: 0 is the pill tucked behind the notch's bottom edge, 1 is at rest, and the spring's overshoot is the pill's.
-/// The neck and the black turning to glass are functions of the same value, so an interruption continues from where it is and the close is the same poses backwards.
+/// The strand and the black turning to glass are functions of the same value, so an interruption continues from where it is and the close is the same poses backwards.
 nonisolated struct DropPose {
     let progress: Double
     /// How far the tucked pill's bottom edge sits behind the notch's bottom edge.
     static let tuck: CGFloat = 16
-    /// The progress where the neck has thinned to nothing and the pill is on its own, about 45% of the way through the spring's time, and where the black has fully turned to glass.
+    /// The progress where the strand has thinned to nothing and the pill is on its own, about 45% of the way through the spring's time, and where the black has fully turned to glass.
     static let snapped = 0.7, landed = 0.95
 
     private func ramp(_ from: Double, _ to: Double) -> Double {
@@ -488,8 +488,13 @@ nonisolated struct DropPose {
     /// The pill's top edge below the notch's bottom edge. At rest it is `dropGap`; the host places the pill there and the view applies only the difference.
     func top(height: CGFloat) -> CGFloat { -(height + Self.tuck) + travel * (height + Self.tuck + NotchMetrics.dropGap) }
 
-    /// 1 while the neck is thick, thinning from the moment the pill clears the notch's bottom edge, 0 once it has let go.
-    func neck(height: CGFloat) -> CGFloat { 1 - ramp(0.45, Self.snapped) }
+    /// The pill's top edge below the notch's bottom edge as drawn, negative while it is still inside the notch.
+    func edge(rest: CGSize, notch: CGFloat) -> CGFloat { top(height: rest.height) + (rest.height - size(rest: rest, notch: notch).height) / 2 }
+
+    /// 1 while the pill's top is inside the notch, thinning as the gap between them opens and 0 once it reaches `gooReach`: the strand that stretches between them and lets go.
+    func strand(rest: CGSize, notch: CGFloat) -> CGFloat {
+        pow(1 - min(max(edge(rest: rest, notch: notch) / RickMotion.Dictation.gooReach, 0), 1), 1.5)
+    }
     /// How much of the pill is still black.
     var black: Double { 1 - ramp(Self.snapped, Self.landed) }
     /// The content waits until the pill is mostly glass.
@@ -571,58 +576,80 @@ nonisolated struct DropContent: ViewModifier, Animatable {
     }
 }
 
-/// The black the pill is made of while it is still the notch's, drawn over the glass at the same rect: its outline and a neck that stretches between the notch and the pill,
-/// thins and lets go as the pill clears the notch. Plain shapes with no filter; the black fades to glass once the neck has let go.
-nonisolated struct DropInk: View, Animatable {
+/// The black the pill is made of while it is still the notch's, drawn over the glass at the same rect: the notch's bottom edge, a strand that stretches between it and the pill, and the pill's
+/// fused mass, as one layer blurred and cut at a threshold so they flow together like liquid, thin and let go by themselves as the pill clears the notch, and meet and merge on the way home.
+/// It is opaque black on a clear canvas, so it reads over any wallpaper, and the notch it hangs from is the real one. The crisp pill drawn on top keeps the exact outline the glass has while the
+/// black fades to glass. Only shapes pass through the filter, never the pill's content, and the canvas exists only while there is black to draw.
+nonisolated struct DropGoo: View, Animatable {
     var progress: Double
     let notch: CGSize
     let pill: CGSize
     var radius = NotchMetrics.composerRadius
+
+    private static let blur = RickMotion.Dictation.gooBlur
+    /// The canvas reaches this far past the shapes so the blur is never clipped.
+    private static let margin = 3 * blur
 
     var animatableData: Double {
         get { progress }
         set { progress = newValue }
     }
 
-    /// Wide where it leaves the notch and where it meets the pill, pinched between, so it reads as stretched ink.
-    private struct Neck: Shape {
-        let thick: CGFloat
-        let flare: CGFloat
-
-        func path(in rect: CGRect) -> Path {
-            var path = Path()
-            path.move(to: CGPoint(x: rect.midX - thick / 2, y: rect.minY))
-            path.addLine(to: CGPoint(x: rect.midX + thick / 2, y: rect.minY))
-            path.addQuadCurve(to: CGPoint(x: rect.midX + flare, y: rect.maxY), control: CGPoint(x: rect.midX + thick / 4, y: rect.midY))
-            path.addLine(to: CGPoint(x: rect.midX - flare, y: rect.maxY))
-            path.addQuadCurve(to: CGPoint(x: rect.midX - thick / 2, y: rect.minY), control: CGPoint(x: rect.midX - thick / 4, y: rect.midY))
-            path.closeSubpath()
-            return path
-        }
+    /// Straight where it leaves the notch, then flaring into the pill's top, so the blur rounds the join into a curve instead of a corner.
+    private static func strand(thick: CGFloat, from top: CGFloat, to pillTop: CGFloat, pillWidth: CGFloat) -> Path {
+        let flare = min(thick * 1.8, pillWidth) / 2
+        var path = Path()
+        path.move(to: CGPoint(x: -thick / 2, y: top))
+        path.addLine(to: CGPoint(x: thick / 2, y: top))
+        path.addQuadCurve(to: CGPoint(x: flare, y: pillTop + blur / 2), control: CGPoint(x: thick / 2, y: pillTop))
+        path.addLine(to: CGPoint(x: -flare, y: pillTop + blur / 2))
+        path.addQuadCurve(to: CGPoint(x: -thick / 2, y: top), control: CGPoint(x: -thick / 2, y: pillTop))
+        path.closeSubpath()
+        return path
     }
 
     var body: some View {
         let pose = DropPose(progress: progress)
+        let above = notch.height + NotchMetrics.dropGap + Self.margin
         if pose.black > 0, pill.width > 0 {
-            let size = pose.size(rest: pill, notch: notch.width)
-            let top = pose.top(height: pill.height) - NotchMetrics.dropGap + (pill.height - size.height) / 2
-            // From the notch's bottom edge, which is `dropGap` above the pill's resting top, to a little inside the pill so the two fuse.
-            let neck = top + NotchMetrics.dropGap + radius
-            let thick = notch.width * 0.3 * pose.neck(height: pill.height)
-            ZStack(alignment: .top) {
-                if thick > 0, neck > 0 {
-                    Neck(thick: thick, flare: min(thick * 1.6, size.width / 2))
-                        .fill(Color.rickNotch)
-                        .frame(width: size.width, height: neck)
-                        .offset(y: -NotchMetrics.dropGap)
+            Canvas { context, canvas in
+                context.translateBy(x: canvas.width / 2, y: above)
+                let size = pose.size(rest: pill, notch: notch.width)
+                let top = pose.top(height: pill.height) - NotchMetrics.dropGap + (pill.height - size.height) / 2
+                let outline = { (width: CGFloat, height: CGFloat) in
+                    RoundedRectangle(cornerRadius: radius, style: .continuous)
+                        .path(in: CGRect(x: -width / 2, y: top, width: width, height: height))
                 }
-                RoundedRectangle(cornerRadius: radius, style: .continuous)
-                    .fill(Color.rickNotch)
-                    .frame(width: size.width, height: size.height)
-                    .offset(y: top)
-                    .opacity(pose.black)
+                let edge = -NotchMetrics.dropGap
+                let (topCorner, bottomCorner) = NotchMetrics.cornerClosed
+
+                // Filters on the context cut the layer as a whole; added inside it they would cut each shape alone.
+                var liquid = context
+                liquid.addFilter(.alphaThreshold(min: 0.5, color: .rickNotch))
+                liquid.addFilter(.blur(radius: Self.blur))
+                liquid.drawLayer { goo in
+                    goo.fill(NotchShape(topCornerRadius: topCorner, bottomCornerRadius: bottomCorner)
+                        .path(in: CGRect(x: -notch.width / 2, y: edge - notch.height, width: notch.width, height: notch.height)), with: .color(.rickNotch))
+                    let held = pose.strand(rest: pill, notch: notch.width)
+                    let thick = RickMotion.Dictation.gooStrand * held
+                    if thick > 0 {
+                        goo.fill(Self.strand(thick: thick, from: edge - Self.blur, to: top, pillWidth: size.width), with: .color(.rickNotch))
+                        // As the gap opens the pill's fused mass pinches to the strand and hangs from the top edge, so the join thins instead of showing a wide web.
+                        let pinch = min(size.width, RickMotion.Dictation.gooPinch * notch.width)
+                        goo.fill(outline(pinch + (size.width - pinch) * held, size.height * held), with: .color(.rickNotch))
+                    }
+                }
+                // The fused mass under the pill would show through the glass as the black fades, so once the black fades the pill's own rect is cleared and refilled at the black's opacity.
+                let pillPath = outline(size.width, size.height)
+                if pose.black < 1 {
+                    var clear = context
+                    clear.blendMode = .destinationOut
+                    clear.fill(pillPath, with: .color(.black))
+                }
+                context.fill(pillPath, with: .color(.rickNotch.opacity(pose.black)))
             }
-            .frame(width: pill.width, height: pill.height, alignment: .top)
+            .frame(width: max(pill.width, notch.width) + 2 * Self.margin, height: above + pill.height * 1.3 + Self.margin)
+            .offset(y: -above)
             .allowsHitTesting(false)
             .accessibilityHidden(true)
         }
