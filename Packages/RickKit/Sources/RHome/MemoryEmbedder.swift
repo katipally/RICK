@@ -25,8 +25,10 @@ public struct MemoryEmbedder: Sendable {
     }
 }
 
-/// `NLEmbedding` is not documented as thread safe, so one lock serializes every call. One model per language is shared by every embedder, so that lock covers the memory store and the timeline together.
+/// `NLEmbedding` is not documented as thread safe and its first use runs a one-time Apple initializer that crashes when two threads race it, so every load and vector call runs on one serial queue. One model per language is shared by every embedder, so that queue covers the memory store and the timeline together.
+/// A caller waits its turn on its own thread: no lock is held across the call, and nothing on the queue calls back into it, so it cannot deadlock.
 private final class SentenceModel: @unchecked Sendable {
+    private static let queue = DispatchQueue(label: "com.rick.sentence-embedding", qos: .utility)
     private static let models = OSAllocatedUnfairLock(initialState: [NLLanguage: SentenceModel]())
 
     static func shared(_ language: NLLanguage) -> SentenceModel {
@@ -39,14 +41,13 @@ private final class SentenceModel: @unchecked Sendable {
     }
 
     private let language: NLLanguage
-    private let lock = NSLock()
     private var loaded = false
     private var embedding: NLEmbedding?
 
     init(_ language: NLLanguage) { self.language = language }
 
     func vector(for text: String) -> [Double]? {
-        lock.withLock {
+        Self.queue.sync {
             if !loaded { embedding = NLEmbedding.sentenceEmbedding(for: language); loaded = true }
             return embedding?.vector(for: text)
         }
