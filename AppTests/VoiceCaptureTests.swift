@@ -147,7 +147,7 @@ final class VoiceRoutingTests: XCTestCase {
         await eventually { approvals.waitingID != nil }
         let approval = try XCTUnwrap(VoiceController.Capture.answering(approvals: approvals, tasks: tasks))
         XCTAssertNil(approval.heard("confirm"))
-        try await asked.value
+        _ = try await asked.value
         XCTAssertEqual(steered.texts, ["bg1:Docs"], "the approval took the words, the question did not")
     }
 }

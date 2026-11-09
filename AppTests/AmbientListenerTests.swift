@@ -290,7 +290,7 @@ final class SystemPresenceTests: XCTestCase {
     func testPresenceReadsFromAnotherThreadWhileTheMainThreadIsBlocked() {
         let presence = SystemPresence()
         let done = DispatchSemaphore(value: 0)
-        Thread.detachNewThread { _ = presence.reason; done.signal() }
+        DispatchQueue.global(qos: .userInteractive).async { _ = presence.reason; done.signal() }
         XCTAssertEqual(done.wait(timeout: .now() + 5), .success)
     }
 }

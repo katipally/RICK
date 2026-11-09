@@ -580,7 +580,7 @@ private func reason(_ reply: JSONValue) -> String? { reply["structuredContent"]?
     let real = Real()
     _ = try await real.type(String(repeating: "a", count: NativeComputerInput.pasteThreshold - 1))
     #expect(real.rig.host.frontChecks >= 3)
-    var losing = Real()
+    let losing = Real()
     losing.rig.host.losesFront = true
     let reply = try await losing.type("hello")
     #expect(reply["structuredContent"]?["code"]?.string == "foreground_unavailable" && reason(reply) == "activation_lost" && losing.rig.host.posted.isEmpty)

@@ -67,7 +67,7 @@ struct BackgroundTasksStrip: View {
         return text.split(whereSeparator: \.isNewline).first.map(String.init)
     }
 
-    static func status(_ status: TaskStatus, outcome: TaskOutcome? = nil) -> String {
+    nonisolated static func status(_ status: TaskStatus, outcome: TaskOutcome? = nil) -> String {
         if status == .failed, outcome == .limitReached { return String(localized: "Stopped at its limit", comment: "Background task status") }
         return switch status {
         case .queued: String(localized: "Queued", comment: "Background task status")

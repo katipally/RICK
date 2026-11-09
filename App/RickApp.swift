@@ -190,7 +190,8 @@ final class AppDelegate: NSObject, NSApplicationDelegate, NSMenuDelegate, Observ
                     let service = TimelineService(store: timeline, home: home, settings: { settings.withLock { $0 } },
                                                   away: { presence.reason })
                     core.onTimelineChange = { [unowned core] in
-                        settings.withLock { $0 = core.settingsFile.value }
+                        let latest = core.settingsFile.value
+                        settings.withLock { $0 = latest }
                         service.apply()
                         core.purgeScreenMemory()
                     }
@@ -219,7 +220,8 @@ final class AppDelegate: NSObject, NSApplicationDelegate, NSMenuDelegate, Observ
                     controller.onWithdrawn = { notifier.withdraw($0) }
                     notifier.onMeetingAnswer = { [weak controller] id, record in if record { controller?.accept(id) } else { controller?.decline(id) } }
                     core.onMeetingsChange = { [unowned core] in
-                        settings.withLock { $0 = core.settingsFile.value }
+                        let latest = core.settingsFile.value
+                        settings.withLock { $0 = latest }
                         service.apply()
                     }
                     core.onQuiesce { await controller.shutdown() }

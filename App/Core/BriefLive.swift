@@ -145,15 +145,15 @@ final class BriefLive {
         guard let core else { return BriefActivity() }
         var result = BriefActivity()
         let policy = FrameAttachPolicy(settings: core.settingsFile.value, ownBundleID: Bundle.main.bundleIdentifier)
-        if let store = await core.timelineStore, let found = try? await store.activity(from: interval.start, to: interval.end, app: nil, visible: { policy.shows(bundleID: $0, app: $1, windowTitle: $2) }) {
+        if let store = core.timelineStore, let found = try? await store.activity(from: interval.start, to: interval.end, app: nil, visible: { policy.shows(bundleID: $0, app: $1, windowTitle: $2) }) {
             result.apps = found.apps.map { .init(name: $0.app, seconds: $0.seconds) }
         }
-        if let digest = await core.timelineService?.digest, let hours = try? await digest.digests(in: interval) {
+        if let digest = core.timelineService?.digest, let hours = try? await digest.digests(in: interval) {
             var tally: [String: Int] = [:]
             for topic in hours.flatMap(\.topics) { tally[topic, default: 0] += 1 }
             result.topics = tally.sorted { ($1.value, $0.key) < ($0.value, $1.key) }.prefix(3).map(\.key)
         }
-        if let store = await core.meetings?.store {
+        if let store = core.meetings?.store {
             result.meetings = ((try? await store.meetings(limit: readLimit)) ?? []).filter { interval.contains($0.started) && $0.state == .done }.count
         }
         return result
