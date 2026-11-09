@@ -174,7 +174,7 @@ struct NotchComposer: View {
                 .hidden()
                 .allowsHitTesting(false)
                 .accessibilityHidden(true)
-                .onGeometryChange(for: CGSize.self) { $0.size } action: { ideal = $0 }
+                .onGeometryChange(for: CGSize.self) { CGSize(width: $0.size.width.rounded(.up), height: $0.size.height.rounded(.up)) } action: { ideal = $0 }
         }
         .onAppear {
             shown = state
@@ -255,7 +255,9 @@ struct NotchComposer: View {
 
     /// A new label, a new tab width or Stop coming under the pointer: the pill follows on the same spring as a change of state, at once.
     private func refit() {
-        withAnimation(morphAnimation) { layout = fit(displayed) }
+        let next = fit(displayed)
+        guard next != layout else { return }
+        withAnimation(morphAnimation) { layout = next }
     }
 
     // MARK: - Pill

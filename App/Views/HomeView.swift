@@ -123,7 +123,7 @@ struct HomeView: View {
                         }
                         // Measure the exchange BEFORE adding trailing space. History
                         // and the viewport filler must never drive panel height.
-                        .onGeometryChange(for: CGSize.self) { $0.size } action: { size in
+                        .onGeometryChange(for: CGSize.self) { CGSize(width: $0.size.width.rounded(.up), height: $0.size.height.rounded(.up)) } action: { size in
                             currentTurnWidth = size.width
                             currentTurnHeight = size.height
                             reportBodySize()
