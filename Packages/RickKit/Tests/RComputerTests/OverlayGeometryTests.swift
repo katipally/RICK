@@ -11,11 +11,4 @@ import Testing
     #expect(OverlayGeometry.clamped(CGPoint(x: -500, y: 300), to: [primary]) == CGPoint(x: 0, y: 300))
     #expect(OverlayGeometry.clamped(CGPoint(x: 5000, y: 5000), to: [primary]) == CGPoint(x: 1439, y: 899))
     #expect(OverlayGeometry.clamped(CGPoint(x: 1, y: 1), to: []) == CGPoint(x: 1, y: 1))
-    let size = CGSize(width: 300, height: 60)
-    #expect(OverlayGeometry.controlsOrigin(size: size, mouse: CGPoint(x: -900, y: 400), visibleFrames: [primary, left], margin: 16) == CGPoint(x: -316, y: 904))
-    #expect(OverlayGeometry.controlsOrigin(size: size, mouse: CGPoint(x: 5, y: 5), visibleFrames: [primary, left], margin: 16) == CGPoint(x: 1124, y: 824))
-    #expect(OverlayGeometry.controlsOrigin(size: size, mouse: CGPoint(x: 9999, y: 9999), visibleFrames: [primary], margin: 16) == CGPoint(x: 1124, y: 824))
-    let tiny = CGRect(x: 0, y: 0, width: 200, height: 40)
-    #expect(OverlayGeometry.controlsOrigin(size: size, mouse: .zero, visibleFrames: [tiny], margin: 16) == CGPoint(x: 0, y: 0))
-    #expect(OverlayGeometry.controlsOrigin(size: size, mouse: .zero, visibleFrames: [], margin: 16) == nil)
 }

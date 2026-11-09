@@ -2,7 +2,7 @@ import AppKit
 import QuartzCore
 import RCore
 
-/// Screen math for the cursor and Stop panel. Quartz points have a top-left origin on the primary display;
+/// Screen math for the cursor. Quartz points have a top-left origin on the primary display;
 /// AppKit's have a bottom-left origin. Other displays can sit at negative coordinates in both.
 enum OverlayGeometry {
     static func cocoaPoint(_ point: CGPoint, primaryHeight: CGFloat) -> CGPoint { CGPoint(x: point.x, y: primaryHeight - point.y) }
@@ -23,35 +23,11 @@ enum OverlayGeometry {
         }
         return screens.map(nearest).min { hypot($0.x - point.x, $0.y - point.y) < hypot($1.x - point.x, $1.y - point.y) } ?? point
     }
-
-    /// Top-right of the visible area of the display holding `mouse` (the first display if none does), kept fully on that display.
-    static func controlsOrigin(size: CGSize, mouse: CGPoint, visibleFrames: [CGRect], margin: CGFloat) -> CGPoint? {
-        guard let area = visibleFrames.first(where: { $0.contains(mouse) }) ?? visibleFrames.first else { return nil }
-        return CGPoint(x: max(area.minX, area.maxX - size.width - margin), y: max(area.minY, area.maxY - size.height - margin))
-    }
 }
 
 /// The overlay's look, as AppKit values. The app's Theme.swift cannot be imported here, so the few roles the overlay needs are mirrored
 /// in this one place: change them together with the Rick tokens they name.
 enum OverlayLook {
-    /// RickSpacing.xs, .md and .lg.
-    static let tight: CGFloat = 6, gap: CGFloat = 12, inset: CGFloat = 16
-    /// RickRadius.card.
-    static let controlsRadius: CGFloat = 12
-    /// The Stop and status panel never grows wider than this share of the display, so a long app name truncates.
-    static let controlsWidthShare: CGFloat = 0.3
-    static let pulse = Duration.milliseconds(160)
-
-    /// A system text style at `weight`, so the overlay follows the text size like the Rick fonts it mirrors.
-    static func font(_ style: NSFont.TextStyle, weight: NSFont.Weight = .regular) -> NSFont {
-        .systemFont(ofSize: NSFont.preferredFont(forTextStyle: style).pointSize, weight: weight)
-    }
-
-    /// Color.rickError: light and dark values of one role.
-    static let error = NSColor(name: nil) {
-        $0.bestMatch(from: [.darkAqua, .aqua]) == .darkAqua ? NSColor(srgbRed: 1, green: 0.45, blue: 0.45, alpha: 1) : NSColor(srgbRed: 0.78, green: 0.12, blue: 0.12, alpha: 1)
-    }
-
     /// The cursor's name badge is dark in both appearances, like the notch it belongs to, because it sits over any app.
     static let badge = NSColor(white: 0.09, alpha: 0.94)
     static let badgeText = NSColor(white: 1, alpha: 0.92)
@@ -74,12 +50,8 @@ final class DesktopOverlay: NSObject {
     private static let restackInterval: TimeInterval = 0.1, refitInterval: TimeInterval = 0.5
 
     private let cursor: NSPanel
-    private let controls: NSPanel
-    private let label = NSTextField(labelWithString: String(localized: "Rick is using this app", bundle: .module, comment: "Floating control shown while Rick works in an app"))
-    private let hint = NSTextField(labelWithString: "")
     private let cursorView = AgentCursorView(frame: NSRect(origin: .zero, size: AgentCursorView.surface.size))
     private let player = MotionPlayer(clock: { CACurrentMediaTime() })
-    private let stop: @MainActor @Sendable () -> Void
     private let status: ComputerUseStatus
     private let pointer: @MainActor () -> CGPoint
     private var link: CADisplayLink?
@@ -96,75 +68,25 @@ final class DesktopOverlay: NSObject {
     private var idle: Task<Void, Never>?
     private var dimmed = false
     private var lastRestack = 0.0, lastRefit = 0.0
-    private let labelCap: NSLayoutConstraint
 
-    init(stop: @escaping @MainActor @Sendable () -> Void, status: ComputerUseStatus, pointer: @escaping @MainActor () -> CGPoint = { CGEvent(source: nil)?.location ?? .zero }) {
-        self.stop = stop
+    init(status: ComputerUseStatus, pointer: @escaping @MainActor () -> CGPoint = { CGEvent(source: nil)?.location ?? .zero }) {
         self.status = status
         self.pointer = pointer
         cursor = NSPanel(contentRect: NSRect(origin: .zero, size: AgentCursorView.surface.size),
                          styleMask: [.borderless, .nonactivatingPanel], backing: .buffered, defer: false)
-        controls = NSPanel(contentRect: .zero,
-                           styleMask: [.borderless, .nonactivatingPanel], backing: .buffered, defer: false)
-        labelCap = label.widthAnchor.constraint(lessThanOrEqualToConstant: .greatestFiniteMagnitude)
         super.init()
-        labelCap.isActive = true
-        for panel in [cursor, controls] {
-            panel.level = .statusBar
-            panel.collectionBehavior = [.canJoinAllSpaces, .fullScreenAuxiliary]
-            panel.isReleasedWhenClosed = false
-            panel.hidesOnDeactivate = false
-            // Rick's own screenshots must never show either panel: window captures are of one window and display captures drop Rick's own windows.
-            panel.sharingType = .none
-            panel.isOpaque = false
-            panel.backgroundColor = .clear
-        }
         cursor.level = Self.floatingLevel
-        cursor.collectionBehavior.insert(.stationary)
+        cursor.collectionBehavior = [.canJoinAllSpaces, .fullScreenAuxiliary, .stationary]
+        cursor.isReleasedWhenClosed = false
+        cursor.hidesOnDeactivate = false
+        // Rick's own screenshots must never show the cursor: window captures are of one window and display captures drop Rick's own windows.
+        cursor.sharingType = .none
+        cursor.isOpaque = false
+        cursor.backgroundColor = .clear
         cursor.ignoresMouseEvents = true
         cursor.hasShadow = false
         cursor.contentView = cursorView
         cursorView.setAccessibilityElement(false)
-
-        let background = NSVisualEffectView()
-        background.material = .hudWindow
-        background.blendingMode = .behindWindow
-        background.state = .active
-        background.wantsLayer = true
-        background.layer?.cornerRadius = OverlayLook.controlsRadius
-        background.layer?.masksToBounds = true
-        controls.contentView = background
-        label.font = OverlayLook.font(.callout, weight: .semibold)
-        label.lineBreakMode = .byTruncatingTail
-        label.setContentCompressionResistancePriority(.defaultLow, for: .horizontal)
-        hint.stringValue = Self.hintText(realInput: false, keyboard: ComputerPermissions.inputMonitoring)
-        hint.font = OverlayLook.font(.footnote)
-        hint.textColor = .secondaryLabelColor
-        let text = NSStackView(views: [label, hint])
-        text.orientation = .vertical
-        text.alignment = .leading
-        text.spacing = OverlayLook.tight
-        let button = NSButton(title: String(localized: "Stop", bundle: .module, comment: "Button on the control shown while Rick works in an app"), target: self, action: #selector(stopClicked))
-        button.bezelStyle = .rounded
-        button.contentTintColor = OverlayLook.error
-        let row = NSStackView(views: [text, button])
-        row.spacing = OverlayLook.gap
-        row.translatesAutoresizingMaskIntoConstraints = false
-        background.addSubview(row)
-        NSLayoutConstraint.activate([
-            row.leadingAnchor.constraint(equalTo: background.leadingAnchor, constant: OverlayLook.inset),
-            row.trailingAnchor.constraint(equalTo: background.trailingAnchor, constant: -OverlayLook.inset),
-            row.topAnchor.constraint(equalTo: background.topAnchor, constant: OverlayLook.gap),
-            row.bottomAnchor.constraint(equalTo: background.bottomAnchor, constant: -OverlayLook.gap)
-        ])
-    }
-
-    /// What pausing Rick means right now. A key press is only seen with Input Monitoring; the mouse is caught either way, by where the pointer is.
-    /// In the background nothing of the user's is used, so there is nothing to pause.
-    static func hintText(realInput: Bool, keyboard: Bool) -> String {
-        guard realInput else { return String(localized: "Background first, your cursor only if needed", bundle: .module, comment: "Floating control shown while Rick works in an app in the background") }
-        return keyboard ? String(localized: "Move the mouse or press a key to pause", bundle: .module, comment: "Floating control shown while Rick uses the real mouse and keyboard, with Input Monitoring allowed")
-                        : String(localized: "Move the mouse to pause", bundle: .module, comment: "Floating control shown while Rick works in an app")
     }
 
     func show(app: String) {
@@ -370,8 +292,6 @@ final class DesktopOverlay: NSObject {
         status.end()
         visible = false
     }
-
-    @objc private func stopClicked() { hide(); stop() }
 }
 
 @MainActor

@@ -1655,7 +1655,7 @@ private func modes(_ world: World, _ tool: String) async -> [String] { await wor
 
 @Test @MainActor func anActAfterTheTurnEndedDoesNotBringTheOverlayBack() async throws {
     let status = ComputerUseStatus()
-    let overlay = DesktopOverlay(stop: {}, status: status)
+    let overlay = DesktopOverlay(status: status)
     let box = ControlBox()
     let control = AppControl(client: World(saveButton), consent: consent(ConsentLog()), budget: ComputerBudget(), trace: ToolTrace(), locks: AppLocks(), running: { [alpha] }, probe: { _, _ in FieldFacts(textual: true) },
                              realPointer: { await box.control?.finish(); return false }, overlay: overlay)

@@ -280,7 +280,7 @@ private actor Gates {
 
 @Test @MainActor func theOverlayReportsTheAppAndWhoseInputToTheStatusAndClearsItOnHide() {
     let status = ComputerUseStatus()
-    let overlay = DesktopOverlay(stop: {}, status: status)
+    let overlay = DesktopOverlay(status: status)
     overlay.show(app: "Safari")
     #expect(status.app == "Safari" && !status.realInput)
     overlay.begin(.realInput)

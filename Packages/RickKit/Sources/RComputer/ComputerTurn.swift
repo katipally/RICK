@@ -10,7 +10,6 @@ public final class ComputerTurn {
     private let trace: ToolTrace
     private let instructions: String
     private let maxTokens: Int
-    private let stop: @MainActor @Sendable () -> Void
     private let status: ComputerUseStatus
     private let consent: AppConsent
     private let realPointer: @Sendable () async -> Bool
@@ -32,7 +31,7 @@ public final class ComputerTurn {
 
     private func sharedOverlay() -> DesktopOverlay {
         if let overlay { return overlay }
-        let created = DesktopOverlay(stop: stop, status: status)
+        let created = DesktopOverlay(status: status)
         overlay = created
         return created
     }
@@ -95,15 +94,15 @@ public final class ComputerTurn {
 
     public convenience init(backend: LocalBackend, approver: Approver, trace: ToolTrace, instructions: String, maxTokens: Int,
                 journal: AgentTaskJournal? = nil, parentTaskID: TaskID? = nil, caller: String = "chat", skillLibrary: SkillLibrary? = nil, skills: [RickSkill] = [], readOnly: Bool = false,
-                intent: TurnIntent = .desktop, status: ComputerUseStatus = ComputerUseStatus(), grants: AppGrants = AppGrants(), stop: @escaping @MainActor @Sendable () -> Void) {
+                intent: TurnIntent = .desktop, status: ComputerUseStatus = ComputerUseStatus(), grants: AppGrants = AppGrants()) {
         self.init(backend: DeferredBackend(backend), approver: approver, trace: trace, instructions: instructions, maxTokens: maxTokens, journal: journal,
-                  parentTaskID: parentTaskID, caller: caller, skillLibrary: skillLibrary, skills: skills, readOnly: readOnly, intent: intent, status: status, grants: grants, stop: stop)
+                  parentTaskID: parentTaskID, caller: caller, skillLibrary: skillLibrary, skills: skills, readOnly: readOnly, intent: intent, status: status, grants: grants)
     }
 
     public init(backend: DeferredBackend, approver: Approver, trace: ToolTrace, instructions: String, maxTokens: Int,
                 journal: AgentTaskJournal? = nil, parentTaskID: TaskID? = nil, caller: String = "chat", skillLibrary: SkillLibrary? = nil, skills: [RickSkill] = [], readOnly: Bool = false,
-                intent: TurnIntent = .desktop, status: ComputerUseStatus = ComputerUseStatus(), grants: AppGrants = AppGrants(), stop: @escaping @MainActor @Sendable () -> Void) {
-        self.backend = backend; self.trace = trace; self.instructions = instructions; self.maxTokens = maxTokens; self.stop = stop; self.status = status
+                intent: TurnIntent = .desktop, status: ComputerUseStatus = ComputerUseStatus(), grants: AppGrants = AppGrants()) {
+        self.backend = backend; self.trace = trace; self.instructions = instructions; self.maxTokens = maxTokens; self.status = status
         consent = AppConsent(approveApp: approver.approval(tool: "computer", action: "app", risk: .system, taskID: parentTaskID, caller: caller),
                              approveAction: approver.approval(tool: "computer", action: "act", risk: .destructive, taskID: parentTaskID, caller: caller),
                              approveSensitive: approver.approval(tool: "computer", action: "sensitive", risk: .system, askEveryTime: true, taskID: parentTaskID, caller: caller),
