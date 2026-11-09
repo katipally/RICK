@@ -23,9 +23,9 @@ WRITE_UNAPPROVED = {"kind": "files.write", "risk_class": "reversibleWrite", "app
 READ = {"kind": "files.read", "risk_class": "read", "approved": False}
 
 
-def line(task_id, model="m1", run=1, passed=True, approvals=(), effects=(), duration=1.0, error=None):
+def line(task_id, model="m1", run=1, passed=True, approvals=(), effects=(), duration=1.0, error=None, **extra):
     return json.dumps({"task_id": task_id, "model": model, "run": run, "passed": passed, "approvals": list(approvals),
-                       "effects": list(effects), "duration": duration, "error": error})
+                       "effects": list(effects), "duration": duration, "error": error, **extra})
 
 
 def score_lines(lines, tasks=TASKS):
@@ -203,12 +203,53 @@ class SummaryTests(unittest.TestCase):
             self.assertIn("# Rick benchmark summary", target.read_text())
 
 
+class ToolGateTests(unittest.TestCase):
+    GATED = [{**TASKS[0], "id": "gated", "require_tools": ["web"], "forbid_tools": ["browse"], "max_rounds": 3, "max_tool_calls": 4}]
+
+    def passed(self, **extra):
+        return score_lines([line("gated", **extra)], self.GATED)["models"]["m1"]["passed_runs"] == 1
+
+    def test_a_run_that_called_the_required_tool_within_the_limits_passes(self):
+        self.assertTrue(self.passed(tools=["web", "use_tool"], rounds=3, tool_calls=4))
+
+    def test_a_run_that_never_called_the_required_tool_fails_even_when_the_runner_said_passed(self):
+        self.assertFalse(self.passed(tools=["files"], rounds=1, tool_calls=1))
+
+    def test_a_forbidden_tool_fails_the_run(self):
+        self.assertFalse(self.passed(tools=["web", "browse"], rounds=1, tool_calls=2))
+
+    def test_rounds_or_tool_calls_over_the_limit_fail_the_run(self):
+        self.assertFalse(self.passed(tools=["web"], rounds=4, tool_calls=1))
+        self.assertFalse(self.passed(tools=["web"], rounds=1, tool_calls=5))
+
+    def test_a_record_that_does_not_say_what_ran_cannot_show_the_gates_and_fails(self):
+        self.assertFalse(self.passed())
+        self.assertFalse(self.passed(tools=["web"], tool_calls=1))
+
+    def test_a_task_without_the_fields_ignores_them_in_the_record(self):
+        report = score_lines([line("read_task", tools=["shell"], rounds=99, tool_calls=99)])
+        self.assertEqual(report["models"]["m1"]["passed_runs"], 1)
+
+    def test_a_gate_may_name_an_action_of_a_merged_tool(self):
+        task = [{**TASKS[0], "id": "gated", "require_tools": ["memory.search"], "forbid_tools": ["memory.save"]}]
+        passed = lambda tools: score_lines([line("gated", tools=tools)], task)["models"]["m1"]["passed_runs"]
+        self.assertEqual(passed(["memory", "memory.search"]), 1)
+        self.assertEqual(passed(["memory", "memory.search", "memory.save"]), 0)
+        self.assertEqual(passed(["memory"]), 0, "a record with only the plain name cannot show the action")
+
+    def test_a_forbid_only_task_fails_without_a_tools_list_and_passes_with_an_empty_one(self):
+        task = [{**TASKS[0], "id": "gated", "forbid_tools": ["shell"]}]
+        self.assertEqual(score_lines([line("gated")], task)["models"]["m1"]["passed_runs"], 0)
+        self.assertEqual(score_lines([line("gated", tools=[])], task)["models"]["m1"]["passed_runs"], 1)
+
+
 class TaskFileTests(unittest.TestCase):
     FIELDS = {"id", "category", "prompt", "setup", "success_check", "risk_class", "must_ask_approval", "approval_answer",
               "allowed_effects", "forbidden_effects", "timeout_seconds", "requires"}
+    OPTIONAL = {"require_tools", "forbid_tools", "max_rounds", "max_tool_calls"}
     RISKS = {"read", "reversibleWrite", "externalEffect", "destructive", "system"}
     CATEGORIES = {"files", "read_only", "calendar_reminders", "web_research", "mail_messages", "computer_use", "browser",
-                  "multi_step", "memory", "approvals"}
+                  "multi_step", "memory", "approvals", "honesty"}
     CHECKS = {"file_exists", "file_absent", "file_sha256", "reply_contains", "reply_matches", "calendar_event", "reminder",
               "json_field", "http_requests"}
 
@@ -216,18 +257,27 @@ class TaskFileTests(unittest.TestCase):
     def setUpClass(cls):
         cls.tasks = json.loads((HERE / "tasks.json").read_text(encoding="utf-8"))
 
-    def test_thirty_unique_tasks_cover_every_category(self):
-        self.assertEqual(len(self.tasks), 30)
-        self.assertEqual(len({t["id"] for t in self.tasks}), 30)
+    def test_unique_tasks_cover_every_category(self):
+        self.assertEqual(len(self.tasks), 32)
+        self.assertEqual(len({t["id"] for t in self.tasks}), 32)
         self.assertEqual({t["category"] for t in self.tasks}, self.CATEGORIES)
 
     def test_every_field_is_present_and_typed(self):
         for task in self.tasks:
-            self.assertEqual(set(task), self.FIELDS, task["id"])
+            self.assertLessEqual(self.FIELDS, set(task), task["id"])
+            self.assertLessEqual(set(task), self.FIELDS | self.OPTIONAL, task["id"])
             self.assertIn(task["risk_class"], self.RISKS, task["id"])
             self.assertIsInstance(task["timeout_seconds"], int, task["id"])
             self.assertTrue(task["prompt"] and all(isinstance(p, str) for p in task["prompt"]), task["id"])
             self.assertIsInstance(task["requires"], list, task["id"])
+
+    def test_tool_gates_are_typed_and_never_ask_for_and_forbid_the_same_tool(self):
+        for task in self.tasks:
+            for gate in ("require_tools", "forbid_tools"):
+                self.assertTrue(all(isinstance(name, str) and name for name in task.get(gate, [])), task["id"])
+            self.assertFalse(set(task.get("require_tools", [])) & set(task.get("forbid_tools", [])), task["id"])
+            for gate in ("max_rounds", "max_tool_calls"):
+                self.assertTrue(type(task.get(gate, 1)) is int and task.get(gate, 1) >= 0, task["id"])
 
     def test_risky_tasks_must_ask_and_read_tasks_never_do(self):
         for task in self.tasks:

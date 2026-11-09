@@ -33,6 +33,8 @@ GRACE = 15
 MAX_LINE = 1 << 20
 MAX_REPLY = 1 << 18
 CLIP = 300
+ACTION_KEY = re.compile(r"""["']?\b(?:action|operation|op)\b["']?\s*[:=]\s*["']?\.?(\w+)""")
+ACTION_WORD = re.compile(r"\s*([A-Za-z]\w*)\b")
 SUPPORTED_OPS = {"write_file", "make_dir", "serve_site"}
 SUPPORTED_CHECKS = {"reply_contains", "reply_matches", "file_sha256", "file_exists", "file_absent", "http_requests"}
 
@@ -47,6 +49,22 @@ def fill(value, values):
     if isinstance(value, dict):
         return {key: fill(item, values) for key, item in value.items()}
     return value
+
+
+def called(name, argument):
+    """The names a dispatched step counts as: the tool, and `tool.action` for one action of a merged tool such as memory.save.
+    The step's argument is a trace string, an action word then its detail ("save My sister is Ana"), or an `action`, `operation` or `op` key; anything else is name-only."""
+    argument = argument if isinstance(argument, str) else ""
+    found = ACTION_KEY.search(argument) or ACTION_WORD.match(argument)
+    return [name, name + "." + found.group(1)] if found else [name]
+
+
+def tool_failures(task, tools, rounds, calls):
+    """Gates on how the work was done: tools that must run, tools that must not, and the most rounds and tool calls."""
+    wrong = ["require_tools:" + name for name in task.get("require_tools", []) if name not in tools]
+    wrong += ["forbid_tools:" + name for name in task.get("forbid_tools", []) if name in tools]
+    wrong += [gate for gate, used in (("max_rounds", rounds), ("max_tool_calls", calls)) if used > task.get(gate, used)]
+    return wrong
 
 
 def unsupported(task):
@@ -165,6 +183,7 @@ class Watch:
         self.task_ids = []
         self.reply = ""
         self.tool_calls = self.rounds = self.turns = 0
+        self.tools = set()
         self.limit = None
         self.failures = []
         self.approvals = {}
@@ -188,7 +207,11 @@ class Watch:
         elif case == "turnStarted":
             self.reply = ""
         elif case == "toolStarted":
+            # Only a dispatched call starts a step, and a tool that use_tool runs starts its own, so use_tool needs no parsing.
+            # toolDetail is skipped: it is also sent for calls that never ran ("Not run: ...", a rejected use_tool).
             self.tool_calls += 1
+            if isinstance(body.get("name"), str):
+                self.tools.update(called(body["name"], body.get("argument")))
         elif case == "turnStats":
             self.rounds += body.get("rounds") or 0
             self.limit = body.get("limit") or self.limit
@@ -306,9 +329,9 @@ def run_case(rick, task, run, model, budget, pinned, build="unknown"):
         except (RuntimeError, ValueError, KeyError, OSError, subprocess.TimeoutExpired) as error:
             problems.append("effects unknown: " + clip(error))
         record["approvals"] = list(watch.approvals.values())
-        wrong = failed_checks(task, watch.reply, site)
+        wrong = failed_checks(task, watch.reply, site) + tool_failures(task, watch.tools, watch.rounds, watch.tool_calls)
         record.update(error="; ".join(problems) or None, exit=proc.returncode, rounds=watch.rounds, tool_calls=watch.tool_calls,
-                      limit=watch.limit, failed_checks=wrong, reply=clip(watch.reply[-CLIP:]))
+                      tools=sorted(watch.tools), limit=watch.limit, failed_checks=wrong, reply=clip(watch.reply[-CLIP:]))
         record["passed"] = not problems and not wrong
     except Exception as error:
         record["error"] = "runner error: " + clip(error)

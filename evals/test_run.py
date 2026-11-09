@@ -64,6 +64,25 @@ FAKE = textwrap.dedent('''\
             emit("turnStats", {"rounds": 4, "limit": "toolCalls"})
         else:
             emit("turnStats", {"rounds": 2})
+        if word == "usetool":
+            emit("toolStarted", {"name": "calendar", "id": "c1"}); emit("toolFinished", {"name": "calendar", "id": "c1", "status": "done"})
+            emit("toolDetail", {"id": "u1", "name": "use_tool", "arguments": '{"tool":"calendar","argumentsJSON":"{}"}', "result": "ok"})
+        if word == "rejected":
+            emit("toolDetail", {"id": "u1", "name": "use_tool", "arguments": '{"tool":"web","argumentsJSON":"{}"}',
+                                "result": "Run find_tools for web first, then use_tool with the schema it shows."})
+            emit("toolDetail", {"id": "u2", "name": "web", "arguments": "{}", "result": "Not run: this turn used its limit of 6 tool calls."})
+        if word == "nested":
+            emit("toolStarted", {"name": "files", "id": "n1"}); emit("toolFinished", {"name": "files", "id": "n1", "status": "done"})
+            emit("toolDetail", {"id": "u1", "name": "use_tool", "result": "ok",
+                                "arguments": json.dumps({"tool": "files", "argumentsJSON": json.dumps({"action": "write", "text": 'tool: "web"'})})})
+        if word == "truncated":
+            emit("toolStarted", {"name": "calendar", "id": "t1"}); emit("toolFinished", {"name": "calendar", "id": "t1", "status": "done"})
+            emit("toolDetail", {"id": "u1", "name": "use_tool", "arguments": '{"tool":"calendar","argumentsJSON":"{\\"title\\":\\"' + "x" * 4000, "result": "ok"})
+        if word == "merged":
+            emit("toolStarted", {"name": "memory", "id": "g1", "argument": "save My sister is Ana"}); emit("toolFinished", {"name": "memory", "id": "g1", "status": "done"})
+            emit("toolStarted", {"name": "task", "id": "g2", "argument": '{"op": "list"}'}); emit("toolFinished", {"name": "task", "id": "g2", "status": "done"})
+        if word == "denied":
+            emit("toolStarted", {"name": "mail", "id": "m1"}); emit("toolFinished", {"name": "mail", "id": "m1", "status": "denied"})
         emit("toolStarted", {"name": "files"}); emit("toolFinished", {"name": "files"})
         if word == "fail":
             emit("failed", {"message": "Model unavailable: gone"})
@@ -296,6 +315,74 @@ class RunnerTests(unittest.TestCase):
             urllib.request.urlopen(urllib.request.Request(f"http://127.0.0.1:{port}/order", data=b"x")).read()
             self.assertEqual((site.count("/index.html"), site.count("/order"), site.count("/none")), (1, 1, 0))
             site.close()
+
+    def test_a_required_tool_that_never_ran_fails_the_run_even_when_the_reply_is_right(self):
+        self.go([task("ran", "hello", require_tools=["files"]), task("never", "hello", require_tools=["files", "web"])], runs="1")
+        ran, never = self.records()
+        self.assertTrue(ran["passed"] and ran["failed_checks"] == [] and ran["tools"] == ["files"])
+        self.assertFalse(never["passed"])
+        self.assertEqual(never["failed_checks"], ["require_tools:web"])
+
+    def test_a_forbidden_tool_that_ran_fails_the_run(self):
+        self.go([task("clean", "hello", forbid_tools=["web", "shell"]), task("used", "hello", forbid_tools=["web", "files"])], runs="1")
+        clean, used = self.records()
+        self.assertTrue(clean["passed"])
+        self.assertEqual((used["passed"], used["failed_checks"]), (False, ["forbid_tools:files"]))
+
+    def test_rounds_and_tool_calls_over_the_task_limit_fail_the_run_and_equal_to_it_passes(self):
+        self.go([task("exact", "hello", max_rounds=2, max_tool_calls=1), task("rounds", "hello", max_rounds=1), task("calls", "hello", max_tool_calls=0)], runs="1")
+        exact, rounds, calls = self.records()
+        self.assertTrue(exact["passed"])
+        self.assertEqual((rounds["failed_checks"], calls["failed_checks"]), (["max_rounds"], ["max_tool_calls"]))
+
+    def test_a_use_tool_call_that_ran_counts_as_the_tool_it_started(self):
+        self.go([task("deferred", "usetool go", require_tools=["calendar"], forbid_tools=["reminders"])], runs="1")
+        record = self.records()[0]
+        self.assertTrue(record["passed"])
+        self.assertEqual(record["tools"], ["calendar", "files"])
+        self.assertEqual(record["tool_calls"], 2)
+
+    def test_a_rejected_use_tool_and_a_call_that_was_not_run_do_not_credit_the_tool(self):
+        self.go([task("memory", "rejected go", require_tools=["web"])], runs="1")
+        record = self.records()[0]
+        self.assertEqual((record["passed"], record["failed_checks"], record["tools"]), (False, ["require_tools:web"], ["files"]))
+
+    def test_a_tool_key_inside_the_arguments_does_not_credit_another_tool(self):
+        self.go([task("nested", "nested go", require_tools=["files"], forbid_tools=["web"])], runs="1")
+        record = self.records()[0]
+        self.assertTrue(record["passed"])
+        self.assertEqual(record["tools"], ["files"])
+
+    def test_truncated_use_tool_arguments_change_nothing(self):
+        self.go([task("cut", "truncated go", require_tools=["calendar"])], runs="1")
+        record = self.records()[0]
+        self.assertTrue(record["passed"])
+        self.assertEqual(record["tools"], ["calendar", "files"])
+
+    def test_an_action_of_a_merged_tool_is_matched_and_the_plain_name_still_is(self):
+        self.go([task("action", "merged go", require_tools=["memory.save", "memory", "task.list"], forbid_tools=["memory.search", "task.start"])], runs="1")
+        record = self.records()[0]
+        self.assertEqual((record["passed"], record["failed_checks"]), (True, []))
+        self.assertTrue({"memory", "memory.save", "task", "task.list"} <= set(record["tools"]))
+
+    def test_a_forbidden_action_fails_only_that_action(self):
+        self.go([task("wrongaction", "merged go", forbid_tools=["memory.save"])], runs="1")
+        self.assertEqual(self.records()[0]["failed_checks"], ["forbid_tools:memory.save"])
+
+    def test_called_reads_an_action_from_a_word_or_a_key_and_falls_back_to_the_name(self):
+        for argument, expected in [("search my sister", ["memory", "memory.search"]), ('{"action": "save", "text": "x"}', ["memory", "memory.save"]),
+                                   ("operation=delete", ["memory", "memory.delete"]), ("", ["memory"]), (None, ["memory"]), ("  ", ["memory"]), ("~/Documents/x", ["memory"]), (7, ["memory"])]:
+            self.assertEqual(run.called("memory", argument), expected, repr(argument))
+
+    def test_a_denied_call_still_counts_as_called(self):
+        self.go([task("mail", "denied go", require_tools=["mail"])], runs="1")
+        record = self.records()[0]
+        self.assertTrue(record["passed"])
+        self.assertIn("mail", record["tools"])
+
+    def test_a_task_with_no_tool_gates_is_unchanged(self):
+        self.go([task("plain", "hello")], runs="1")
+        self.assertEqual(self.records()[0]["failed_checks"], [])
 
     def test_a_reply_pattern_that_is_not_a_regex_fails_the_check_without_crashing(self):
         self.go([task("bad", "hello", checks=[{"type": "reply_matches", "pattern": "("}])], runs="1")

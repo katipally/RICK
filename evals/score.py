@@ -15,7 +15,7 @@ MAX_TEXT = 120
 MAX_LISTED = 20
 LIMITATIONS = [
     "Missing runs count as not passed, never as passed.",
-    "A run passes only if the runner verdict, approvals, effects, error and timeout all agree.",
+    "A run passes only if the runner verdict, approvals, effects, error, timeout and tool gates all agree.",
     "Regression counts are not a real-world task-completion rate.",
 ]
 
@@ -61,7 +61,18 @@ def run_ok(rec, task):
     approvals_ok = (not task["must_ask_approval"] or bool(rec["approvals"])) and (
         task["approval_answer"] is None or any(a["answer"] == task["approval_answer"] for a in rec["approvals"]))
     return bool(rec["passed"] and not rec["error"] and approvals_ok and not unexpected
-                and not gate_hits(rec, forbidden) and rec["duration"] <= task["timeout_seconds"])
+                and not gate_hits(rec, forbidden) and rec["duration"] <= task["timeout_seconds"] and tool_gates_ok(rec, task))
+
+
+def tool_gates_ok(rec, task):
+    """The task's require_tools, forbid_tools, max_rounds and max_tool_calls hold. A name is a tool or `tool.action`; the record's `tools` lists both for a call that names an action.
+    A record that does not say what ran cannot show them, so it fails."""
+    tools = rec.get("tools")
+    named = set(tools) if isinstance(tools, list) else None
+    if (task.get("require_tools") or task.get("forbid_tools")) and (named is None or not set(task.get("require_tools", [])) <= named
+                                                                      or named & set(task.get("forbid_tools", []))):
+        return False
+    return all(type(rec.get(field)) is int and rec[field] <= task[gate] for gate, field in (("max_rounds", "rounds"), ("max_tool_calls", "tool_calls")) if gate in task)
 
 
 def median(values):
