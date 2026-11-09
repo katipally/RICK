@@ -32,6 +32,10 @@ final class VoiceController {
     @ObservationIgnored private var session: Task<Void, Never>?
     @ObservationIgnored private var noticeTask: Task<Void, Never>?
     @ObservationIgnored private var engine: (any TranscriberEngine)?
+    /// The engine a key press opened the microphone on, waiting to learn whether the press is a hold.
+    @ObservationIgnored private var armed: (any TranscriberEngine)?
+    /// The session's engine was listening before `begin`, so a release while it is still starting has audio to transcribe.
+    @ObservationIgnored private var heardAhead = false
     @ObservationIgnored private var capture: Capture?
     @ObservationIgnored private var endpointer: Endpointer?
     @ObservationIgnored private var endpointTask: Task<Void, Never>?
@@ -49,6 +53,9 @@ final class VoiceController {
     }
 
     var isActive: Bool { phase != .idle }
+
+    /// What the pill shows: preparing only while the speech model downloads, listening only once audio is arriving. Until then the pill keeps its resting look.
+    var pillPhase: Phase { phase == .preparing && modelProgress == nil ? .idle : phase }
     var transcript: String { finalized + partial }
 
     /// The loudest per band among the band values due by `now`, or nil when none is. A tap buffer brings several at once; they are
@@ -61,9 +68,23 @@ final class VoiceController {
         return loudest
     }
 
+    /// A key press that may become a hold opens the microphone, so the first words are kept. Only `begin(source: .hold)` takes that audio into a session; `discardAhead` throws it away unheard.
+    func listenAhead() {
+        guard armed == nil, phase == .idle || phase == .notice else { return }
+        let engine = makeEngine()
+        engine.listenAhead()
+        armed = engine
+    }
+
+    func discardAhead() {
+        guard let engine = armed else { return }
+        armed = nil
+        Task { await engine.discard() }
+    }
+
     /// With `endpointing` the session ends by itself: it sends when the transcript has stayed quiet long enough, and closes silently when nothing is said.
     func begin(source: Source = .click, endpointing: Endpointer? = nil) {
-        guard phase == .idle || phase == .notice else { return }
+        guard phase == .idle || phase == .notice else { return discardAhead() }
         noticeTask?.cancel()
         self.source = source
         endpointer = endpointing
@@ -72,7 +93,9 @@ final class VoiceController {
         (finalized, partial, modelProgress, notice, noticeAction) = ("", "", nil, nil, nil)
         queued.removeAll()
         phase = .preparing
-        let engine = makeEngine()
+        let engine: any TranscriberEngine
+        if source == .hold, let armed { engine = armed; heardAhead = true } else { discardAhead(); engine = makeEngine(); heardAhead = false }
+        armed = nil
         self.engine = engine
         session = Task { [weak self] in
             for await event in engine.start(locale: .current) {
@@ -101,10 +124,10 @@ final class VoiceController {
         }
     }
 
-    /// Sends what was heard. Releasing before the microphone is live just cancels.
+    /// Sends what was heard. Releasing before the microphone is live just cancels, unless it was already listening ahead of the hold and the speech model is ready: then what it kept is sent.
     func finish() {
         switch phase {
-        case .preparing: return cancel()
+        case .preparing: guard heardAhead, modelProgress == nil else { return cancel() }
         case .listening: break
         default: return
         }
@@ -163,7 +186,7 @@ final class VoiceController {
         session?.cancel()
         let engine = engine
         self.engine = nil
-        Task { await engine?.stop() }
+        Task { await engine?.discard() }
     }
 
     /// A notice with an action stays four times as long, so there is time to reach its button.

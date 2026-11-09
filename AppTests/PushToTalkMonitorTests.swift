@@ -51,6 +51,68 @@ final class PushToTalkMonitorTests: XCTestCase {
         monitor.flagsChanged(keyCode: 58, flags: [])
     }
 
+    func testTheMicrophoneOpensOnTheBarePressAndAHoldKeepsThatEngine() async {
+        monitor.flagsChanged(keyCode: 58, flags: .option)
+        XCTAssertEqual(engine.aheads, 1, "listening starts before the hold delay passes")
+        XCTAssertEqual(engine.starts, 0)
+        XCTAssertEqual(voice.phase, .idle)
+        gate.open()
+        await eventually { voice.phase == .preparing }
+        XCTAssertEqual(engine.starts, 1)
+        XCTAssertEqual(engine.discards, 0, "a confirmed hold keeps what was heard from the press")
+        engine.emit(.listening)
+        await eventually { voice.phase == .listening }
+        monitor.flagsChanged(keyCode: 58, flags: [])
+        await eventually { sent == ["hello"] }
+    }
+
+    func testATapDiscardsWhatWasHeardAndNeverStartsATurn() async {
+        var taps = 0
+        monitor.onTap = { taps += 1 }
+        monitor.flagsChanged(keyCode: 58, flags: .option)
+        monitor.flagsChanged(keyCode: 58, flags: [])
+        await eventually { engine.discards == 1 }
+        gate.open()
+        await settle()
+        XCTAssertEqual(engine.starts, 0)
+        XCTAssertEqual(voice.phase, .idle)
+        XCTAssertTrue(sent.isEmpty)
+        XCTAssertEqual(taps, 1, "the tap still reaches hands-free")
+    }
+
+    func testAnotherKeyWithTheOptionKeyDownDiscardsAtOnce() async {
+        monitor.flagsChanged(keyCode: 58, flags: .option)
+        monitor.keyDown(keyCode: 0)
+        await eventually { engine.discards == 1 }
+        gate.open()
+        await settle()
+        XCTAssertEqual(engine.starts, 0)
+        XCTAssertEqual(voice.phase, .idle)
+        monitor.flagsChanged(keyCode: 58, flags: [])
+        XCTAssertEqual(engine.discards, 1, "the release has nothing left to discard")
+    }
+
+    func testAnotherModifierJoiningDiscardsAtOnce() async {
+        monitor.flagsChanged(keyCode: 58, flags: .option)
+        monitor.flagsChanged(keyCode: 55, flags: [.option, .command])
+        await eventually { engine.discards == 1 }
+        gate.open()
+        await settle()
+        XCTAssertEqual(engine.starts, 0)
+        XCTAssertTrue(sent.isEmpty)
+    }
+
+    func testPressingWhileASessionRunsOpensNoMicrophone() async {
+        voice.begin(source: .click)
+        engine.emit(.listening)
+        await eventually { voice.phase == .listening }
+        let before = engine.aheads
+        monitor.flagsChanged(keyCode: 58, flags: .option)
+        monitor.flagsChanged(keyCode: 58, flags: [])
+        XCTAssertEqual(engine.aheads, before)
+        voice.cancel()
+    }
+
     func testTheKeyStartsAHoldSession() async {
         await holdUntilListening()
         XCTAssertEqual(voice.source, .hold)
@@ -73,6 +135,8 @@ final class PushToTalkMonitorTests: XCTestCase {
         monitor.flagsChanged(keyCode: 58, flags: [])
         XCTAssertEqual(taps, 1)
         XCTAssertEqual(voice.phase, .idle)
+        await eventually { engine.discards == 1 }
+        engine = FakeEngine(heard: "hello")
 
         await holdUntilListening()
         monitor.flagsChanged(keyCode: 58, flags: [])

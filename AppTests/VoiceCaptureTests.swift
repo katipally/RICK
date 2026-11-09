@@ -1,4 +1,5 @@
 @testable import Rick
+@preconcurrency import AVFoundation
 import Foundation
 import RChat
 import RHome
@@ -98,6 +99,67 @@ final class VoiceCaptureTests: XCTestCase {
         await eventually { voice.phase == .idle }
         XCTAssertEqual(heard, [""], "an answer needs a final transcript, so \"yes\" cut off mid-word is unclear")
         XCTAssertTrue(sent.isEmpty)
+    }
+}
+
+final class PreRollTests: XCTestCase {
+    private let format = AVAudioFormat(standardFormatWithSampleRate: 1_000, channels: 1)!
+    private let time = AVAudioTime(hostTime: 0)
+
+    /// A buffer of `frames` samples, all equal to `value`, so its place in the stream can be told from what comes out.
+    private func buffer(_ value: Float, frames: Int = 100) -> AVAudioPCMBuffer {
+        let buffer = AVAudioPCMBuffer(pcmFormat: format, frameCapacity: AVAudioFrameCount(max(frames, 1)))!
+        buffer.frameLength = AVAudioFrameCount(frames)
+        buffer.floatChannelData![0].update(repeating: value, count: frames)
+        return buffer
+    }
+
+    private final class Sink: @unchecked Sendable {
+        private let lock = NSLock()
+        private var values: [Float] = []
+        var heard: [Float] { lock.withLock { values } }
+        func take(_ buffer: AVAudioPCMBuffer, _ time: AVAudioTime) { lock.withLock { values.append(buffer.floatChannelData![0][0]) } }
+    }
+
+    func testWhatWasHeardBeforeTheAnalyzerIsReadyIsHandedOverInOrderThenLiveBuffersFollow() {
+        let preRoll = PreRoll()
+        let first = buffer(1)
+        preRoll.receive(first, time)
+        first.floatChannelData![0].update(repeating: 9, count: 100)
+        preRoll.receive(buffer(2), time)
+        let sink = Sink()
+        preRoll.attach(sink.take)
+        XCTAssertEqual(sink.heard, [1, 2], "the first words are kept, and the audio thread's reused buffer was copied")
+        preRoll.receive(buffer(3), time)
+        XCTAssertEqual(sink.heard, [1, 2, 3])
+    }
+
+    func testOnlyTheLastSecondsAreHeldWhenTheWaitIsLong() {
+        let preRoll = PreRoll(limit: 0.35)
+        for value in 1...6 { preRoll.receive(buffer(Float(value)), time) }
+        let sink = Sink()
+        preRoll.attach(sink.take)
+        XCTAssertEqual(sink.heard, [4, 5, 6], "each buffer is a tenth of a second")
+    }
+
+    func testClearingDropsEverythingUnheard() {
+        let preRoll = PreRoll()
+        preRoll.receive(buffer(1), time)
+        preRoll.clear()
+        let sink = Sink()
+        preRoll.attach(sink.take)
+        XCTAssertTrue(sink.heard.isEmpty, "a discarded press hands nothing to anyone")
+        preRoll.clear()
+        preRoll.receive(buffer(2), time)
+        XCTAssertEqual(sink.heard, [], "nothing is passed on after a clear")
+    }
+
+    func testEmptyBuffersAreNotKept() {
+        let preRoll = PreRoll()
+        preRoll.receive(buffer(1, frames: 0), time)
+        let sink = Sink()
+        preRoll.attach(sink.take)
+        XCTAssertTrue(sink.heard.isEmpty)
     }
 }
 

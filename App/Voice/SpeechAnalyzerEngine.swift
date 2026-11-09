@@ -3,8 +3,60 @@ import Foundation
 import os
 import Speech
 
+/// The microphone's buffers, kept in memory until the transcriber takes over and handed on in order, then passed straight through. At most `limit` seconds are held, oldest dropped first.
+/// The audio thread feeds it while another thread attaches, so every call runs under one lock and a live handler runs inside it.
+final class PreRoll: @unchecked Sendable {
+    /// The hold threshold plus a cold engine start, with room to spare.
+    static let limit = 5.0
+
+    private let lock = NSLock()
+    private let limit: Double
+    private var held: [(buffer: AVAudioPCMBuffer, time: AVAudioTime)] = []
+    private var heldSeconds = 0.0
+    private var live: InputHandler?
+
+    init(limit: Double = PreRoll.limit) { self.limit = limit }
+
+    func receive(_ buffer: AVAudioPCMBuffer, _ time: AVAudioTime) {
+        lock.withLock {
+            if let live { return live(buffer, time) }
+            guard buffer.frameLength > 0, let copy = buffer.copied() else { return }
+            held.append((copy, time))
+            heldSeconds += copy.seconds
+            while heldSeconds > limit, held.count > 1 { heldSeconds -= held.removeFirst().buffer.seconds }
+        }
+    }
+
+    /// Gives `live` everything held, then every buffer after it.
+    func attach(_ live: @escaping InputHandler) {
+        lock.withLock {
+            for item in held { live(item.buffer, item.time) }
+            held = []
+            heldSeconds = 0
+            self.live = live
+        }
+    }
+
+    /// Drops what is held and stops passing buffers on.
+    func clear() {
+        lock.withLock { held = []; heldSeconds = 0; live = nil }
+    }
+}
+
+private extension AVAudioPCMBuffer {
+    var seconds: Double { Double(frameLength) / format.sampleRate }
+
+    func copied() -> AVAudioPCMBuffer? {
+        guard let copy = AVAudioPCMBuffer(pcmFormat: format, frameCapacity: frameLength), let source = floatChannelData, let target = copy.floatChannelData else { return nil }
+        copy.frameLength = frameLength
+        for channel in 0..<Int(format.channelCount) { target[channel].update(from: source[channel], count: Int(frameLength)) }
+        return copy
+    }
+}
+
 /// On-device dictation with `SpeechAnalyzer` and `SpeechTranscriber`.
 /// The microphone is the shared engine's tap, which runs on an audio thread, so its handler captures locals only. Shared state sits behind `lock`.
+/// `listenAhead` opens the microphone into `preRoll` on a bare key press; nothing is converted or transcribed until `start` attaches the analyzer, and `discard` drops it unheard.
 final class SpeechAnalyzerEngine: TranscriberEngine, @unchecked Sendable {
     private let audio: VoiceAudioEngine
     private let lock = NSLock()
@@ -12,23 +64,37 @@ final class SpeechAnalyzerEngine: TranscriberEngine, @unchecked Sendable {
     private var analyzer: SpeechAnalyzer?
     private var input: AsyncStream<AnalyzerInput>.Continuation?
     private var lease: AudioLease?
+    private var microphone: Task<Void, any Error>?
+    private let session = OSAllocatedUnfairLock<AsyncStream<TranscriptEvent>.Continuation?>(initialState: nil)
+    /// The microphone was already open when this session asked for it, so letting go of it early leaves the warm engine alone.
+    private var wasWarm = false
     private var stopped = false
+    private var discarded = false
+    private var analyzerStarted = false
+    private var analyzerEnded = false
+    private let preRoll = PreRoll()
+    private let formats = OSAllocatedUnfairLock(initialState: 0)
     private var finalized = ""
     private var volatile = ""
     private static let stopGrace = Duration.seconds(1)
+    /// Locales whose model this run has seen installed, so a hold does not ask the system again. Cleared for a locale when the analyzer fails to start.
+    private static let installed = OSAllocatedUnfairLock(initialState: Set<String>())
 
     init(audio: VoiceAudioEngine) { self.audio = audio }
 
     func start(locale: Locale) -> AsyncStream<TranscriptEvent> {
         let (events, out) = AsyncStream<TranscriptEvent>.makeStream()
+        session.withLock { $0 = out }
         let run = Task {
             do { try await run(locale: locale, out: out) }
             catch is CancellationError {}
             catch {
                 teardownCapture()
-                let (analyzer, input) = lock.withLock { (self.analyzer, self.input) }
+                preRoll.clear()
+                Self.installed.withLock { $0.removeAll() }
+                let input = lock.withLock { self.input }
                 input?.finish()
-                await analyzer?.cancelAndFinishNow()
+                await cancelAnalyzer()
                 out.yield(.failure(of: error))
             }
             out.finish()
@@ -39,48 +105,85 @@ final class SpeechAnalyzerEngine: TranscriberEngine, @unchecked Sendable {
 
     @discardableResult
     func stop() async -> String {
-        let (task, analyzer, input) = lock.withLock { stopped = true; return (self.task, self.analyzer, self.input) }
+        let (task, analyzer, input, started) = lock.withLock { stopped = true; return (self.task, self.analyzer, self.input, analyzerStarted) }
         teardownCapture()
         input?.finish()
-        if analyzer == nil { task?.cancel() }
+        // An analyzer still starting finalizes itself once it is up, so a release during a cold start still transcribes what was heard.
         // Finishing before any audio arrived leaves the results stream open forever, so the wait for it is bounded.
         await bounded(by: Self.stopGrace, fallback: ()) {
-            try? await analyzer?.finalizeAndFinishThroughEndOfInput()
+            if started { do { try await analyzer?.finalizeAndFinishThroughEndOfInput(); self.lock.withLock { self.analyzerEnded = true } } catch {} }
             await task?.value
         }
         task?.cancel()
-        await analyzer?.cancelAndFinishNow()
+        await cancelAnalyzer()
+        preRoll.clear()
         return lock.withLock { finalized + volatile }
+    }
+
+    func discard() async {
+        let (task, input, neverStarted, warm) = lock.withLock { stopped = true; discarded = true; return (self.task, self.input, self.task == nil, wasWarm) }
+        teardownCapture()
+        preRoll.clear()
+        input?.finish()
+        task?.cancel()
+        await cancelAnalyzer()
+        if neverStarted, !warm { await audio.coolDown() }
+    }
+
+    func listenAhead() {
+        guard AVCaptureDevice.authorizationStatus(for: .audio) == .authorized else { return }
+        _ = openMicrophone()
+    }
+
+    /// Opens the microphone once. Its buffers go to `preRoll`, which holds them until the analyzer is ready.
+    private func openMicrophone() -> Task<Void, any Error> {
+        lock.withLock {
+            if let microphone { return microphone }
+            let opening = Task {
+                let warm = await audio.hasMicrophone
+                guard lock.withLock({ wasWarm = warm; return !stopped }) else { return }
+                let capture = try await audio.listen { [preRoll, formats, session] format in
+                    // The handler is made again if the input format changes, which the converter cannot follow.
+                    if formats.withLock({ $0 += 1; return $0 > 1 }) { session.withLock { $0 }?.yield(.failed(VoiceError.deviceChanged.localizedDescription)) }
+                    return { buffer, time in preRoll.receive(buffer, time) }
+                }
+                lock.withLock { lease = capture }
+                // stop() may have run while setup was still awaiting; it could not release a lease that did not exist yet.
+                if lock.withLock({ stopped }) { teardownCapture() }
+            }
+            microphone = opening
+            return opening
+        }
     }
 
     private func run(locale: Locale, out: AsyncStream<TranscriptEvent>.Continuation) async throws {
         try await Self.authorize()
         guard let supported = await SpeechTranscriber.supportedLocale(equivalentTo: locale) else { throw VoiceError.unsupportedLocale }
         let transcriber = SpeechTranscriber(locale: supported, transcriptionOptions: [], reportingOptions: [.volatileResults], attributeOptions: [])
-        try await Self.installModel(for: transcriber, out: out)
+        try await Self.installModel(for: transcriber, locale: supported, out: out)
         try Task.checkCancellation()
 
         let analyzer = SpeechAnalyzer(modules: [transcriber])
         let converter = try await AnalyzerInputConverter.converter(compatibleWith: [transcriber])
         let (inputs, builder) = AsyncStream<AnalyzerInput>.makeStream()
         lock.withLock { self.analyzer = analyzer; input = builder }
-        try await analyzer.start(inputSequence: inputs)
 
-        // The handler is made again if the input format changes, which the converter cannot follow.
-        let formats = OSAllocatedUnfairLock(initialState: 0)
-        let capture = try await audio.listen { format in
-            let bands = BandAnalyzer(sampleRate: format.sampleRate)
-            if formats.withLock({ $0 += 1; return $0 > 1 }) { out.yield(.failed(VoiceError.deviceChanged.localizedDescription)) }
-            // The mic delivers about 100 ms per call whatever size is asked for, so `bands` windows each call finer.
-            return { buffer, time in
-                for item in (try? converter.convert(buffer, at: time)) ?? [] { builder.yield(item) }
-                if let samples = buffer.floatChannelData?[0] { bands.process(samples, count: Int(buffer.frameLength)) { out.yield(.bands($0)) } }
+        // The microphone may already be open from `listenAhead`; otherwise it starts now, while the analyzer loads its model. What it hears waits in `preRoll` until the analyzer takes it.
+        let microphone = openMicrophone()
+        if formats.withLock({ $0 }) > 1 { throw VoiceError.deviceChanged }
+        preRoll.attach(Self.feed(converter: converter, into: builder, out: out))
+        try await analyzer.start(inputSequence: inputs)
+        try await microphone.value
+        let (discarded, finishing) = lock.withLock { analyzerStarted = true; return (discarded, stopped) }
+        // stop() may have run while setup was still awaiting; it could not finalize an analyzer that was not up yet.
+        if discarded { teardownCapture(); await cancelAnalyzer(); throw CancellationError() }
+        if finishing {
+            builder.finish()
+            Task {
+                try? await analyzer.finalizeAndFinishThroughEndOfInput()
+                lock.withLock { analyzerEnded = true }
             }
         }
-        lock.withLock { lease = capture }
-        // stop() may have run while setup was still awaiting; it could not release a lease that did not exist yet.
-        if lock.withLock({ stopped }) { teardownCapture(); throw CancellationError() }
-        out.yield(.listening)
 
         for try await result in transcriber.results {
             let text = String(result.text.characters)
@@ -92,6 +195,31 @@ final class SpeechAnalyzerEngine: TranscriberEngine, @unchecked Sendable {
                 out.yield(.partial(text))
             }
         }
+    }
+
+    /// The live handler: converts each buffer for the analyzer, feeds the waveform, and says the microphone is delivering when the first one arrives.
+    private static func feed(converter: AnalyzerInputConverter, into builder: AsyncStream<AnalyzerInput>.Continuation, out: AsyncStream<TranscriptEvent>.Continuation) -> InputHandler {
+        var bands: BandAnalyzer?
+        var delivering = false
+        return { buffer, time in
+            guard buffer.frameLength > 0 else { return }
+            if !delivering { delivering = true; out.yield(.listening) }
+            for item in (try? converter.convert(buffer, at: time)) ?? [] { builder.yield(item) }
+            // The mic delivers about 100 ms per call whatever size is asked for, so `bands` windows each call finer.
+            let analyzer = bands ?? BandAnalyzer(sampleRate: buffer.format.sampleRate)
+            bands = analyzer
+            if let samples = buffer.floatChannelData?[0] { analyzer.process(samples, count: Int(buffer.frameLength)) { out.yield(.bands($0)) } }
+        }
+    }
+
+    /// Cancels the analyzer once, and not at all after it finished by itself: cancelling a finished analyzer is a logged misuse.
+    private func cancelAnalyzer() async {
+        let analyzer = lock.withLock { () -> SpeechAnalyzer? in
+            guard !analyzerEnded, let analyzer = self.analyzer else { return nil }
+            analyzerEnded = true
+            return analyzer
+        }
+        await analyzer?.cancelAndFinishNow()
     }
 
     private func teardownCapture() {
@@ -108,9 +236,10 @@ final class SpeechAnalyzerEngine: TranscriberEngine, @unchecked Sendable {
         }
     }
 
-    private static func installModel(for transcriber: SpeechTranscriber, out: AsyncStream<TranscriptEvent>.Continuation) async throws {
-        guard await AssetInventory.status(forModules: [transcriber]) != .installed,
-              let request = try await AssetInventory.assetInstallationRequest(supporting: [transcriber]) else { return }
+    private static func installModel(for transcriber: SpeechTranscriber, locale: Locale, out: AsyncStream<TranscriptEvent>.Continuation) async throws {
+        if installed.withLock({ $0.contains(locale.identifier) }) { return }
+        if await AssetInventory.status(forModules: [transcriber]) == .installed { installed.withLock { _ = $0.insert(locale.identifier) }; return }
+        guard let request = try await AssetInventory.assetInstallationRequest(supporting: [transcriber]) else { return }
         let progress = Task {
             while !Task.isCancelled {
                 out.yield(.preparing(request.progress.fractionCompleted))
@@ -119,5 +248,6 @@ final class SpeechAnalyzerEngine: TranscriberEngine, @unchecked Sendable {
         }
         defer { progress.cancel() }
         try await request.downloadAndInstall()
+        installed.withLock { _ = $0.insert(locale.identifier) }
     }
 }

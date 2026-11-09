@@ -181,7 +181,7 @@ final class AppDelegate: NSObject, NSApplicationDelegate, NSMenuDelegate, Observ
                 self.pushToTalk = pushToTalk
                 core.onVoiceChange = { [unowned core] in
                     pushToTalk.apply(enabled: core.voiceEnabled, key: core.voiceKey)
-                    if !core.voiceEnabled { speech.unload(); replies.cutOff(); voice.cancel() }
+                    if !core.voiceEnabled { speech.unload(); replies.cutOff(); voice.cancel(); audio.coolDown() }
                     ambient.apply()
                     core.prepareVoice()
                 }

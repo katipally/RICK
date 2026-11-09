@@ -18,6 +18,7 @@ enum PushToTalkKey: String, CaseIterable, Identifiable {
 }
 
 /// Hold the chosen modifier alone for `holdDelay` to start listening, release to send, Esc to cancel.
+/// The microphone opens on the bare press so the first words are kept, and it is let go, with what it heard thrown away unheard, the moment the press turns out to be a tap or a shortcut.
 /// Any other key during the hold abandons it, so Option+letter shortcuts keep working.
 /// A release before `holdDelay` with no other key is a tap, reported through `onTap` even while a session is already running.
 /// The global monitor needs Accessibility; without it the gesture works only while Rick is frontmost.
@@ -76,6 +77,7 @@ final class PushToTalkMonitor {
         let idle = voice.phase == .idle || voice.phase == .notice
         guard !holding, idle || onTap != nil else { return }
         holding = true
+        if idle { voice.listenAhead() }
         holdTask = Task { [weak self, holdDelay, sleep] in
             try? await sleep(holdDelay)
             guard let self, !Task.isCancelled, holding else { return }
@@ -94,6 +96,7 @@ final class PushToTalkMonitor {
         let (wasListening, wasHolding) = (listeningByHold, holding)
         (holding, listeningByHold) = (false, false)
         guard wasListening else {
+            voice.discardAhead()
             if send, wasHolding { onTap?() }
             return
         }

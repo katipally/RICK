@@ -77,10 +77,13 @@ final class AudioLease: Sendable {
 
 /// The one audio engine in the app. Speech plays through its player node, and the microphone is tapped once and shared, so with voice processing on
 /// the system knows everything Rick plays and takes it out of what the microphone hears.
-/// It runs only while a lease is held, and stops a moment after the last is released so the microphone indicator goes out. When voice processing cannot start it runs without it (`echo` is `.basic`).
+/// It runs while a lease is held and stays warm for `warmWindow` after the last is released, so the next press or reply starts at once; then it stops and the microphone indicator goes out.
+/// When voice processing cannot start it runs without it (`echo` is `.basic`).
 /// When the system reconfigures the audio hardware the engine rebuilds itself, and speech that was still waiting to play goes on from where its buffer began.
 @MainActor @Observable
 final class VoiceAudioEngine {
+    /// How long the engine, and the microphone if it had one, keeps running after its last lease is released.
+    static let warmWindow = Duration.seconds(10)
     /// Phonon's rate. Every voice is converted to it, so one player node serves them all.
     static let playbackRate = 24_000.0
     static let playbackFormat = AVAudioFormat(commonFormat: .pcmFormatFloat32, sampleRate: playbackRate, channels: 1, interleaved: false)!
@@ -99,6 +102,8 @@ final class VoiceAudioEngine {
     /// Why the last start failed, until the next one succeeds.
     private(set) var failure: (any Error)?
     var isRunning: Bool { running != nil }
+    /// The microphone is open now, so a lease taken for it starts nothing.
+    var hasMicrophone: Bool { running?.input == true }
 
     private struct Running {
         let input: Bool
@@ -138,6 +143,8 @@ final class VoiceAudioEngine {
     @ObservationIgnored private var settling: Task<Void, Never>?
     @ObservationIgnored private var idle: Task<Void, Never>?
     @ObservationIgnored private var idleDue = false
+    /// Set by `coolDown` while a lease still holds the engine: the engine stops the moment the last one goes.
+    @ObservationIgnored private var coolWhenFree = false
     @ObservationIgnored private var nextID = 0
     @ObservationIgnored private var nextToken: UInt64 = 0
     @ObservationIgnored private var epoch = 0
@@ -147,7 +154,7 @@ final class VoiceAudioEngine {
     @ObservationIgnored private var volume: Float = 1
 
     /// `listensWhileSpeaking` says whether the microphone must be on while Rick speaks (speaking over Rick), so speech starts on the engine that will also listen.
-    init(graph: (any AudioGraph)? = nil, idleGrace: Duration = .milliseconds(1500), listensWhileSpeaking: @escaping () -> Bool = { false }) {
+    init(graph: (any AudioGraph)? = nil, idleGrace: Duration = VoiceAudioEngine.warmWindow, listensWhileSpeaking: @escaping () -> Bool = { false }) {
         self.graph = graph ?? AudioHardware(playbackFormat: Self.playbackFormat)
         self.idleGrace = idleGrace
         self.listensWhileSpeaking = listensWhileSpeaking
@@ -178,6 +185,15 @@ final class VoiceAudioEngine {
 
     /// Returns once the engine has finished starting, or failed to.
     func settled() async { await settling?.value }
+
+    /// Stops as soon as nothing holds the engine, instead of waiting out the warm window. A lease taken later cancels it.
+    func coolDown() {
+        coolWhenFree = true
+        guard wanted.isEmpty else { return }
+        coolWhenFree = false
+        idleDue = true
+        reconcile()
+    }
 
     // MARK: Playback
 
@@ -217,6 +233,7 @@ final class VoiceAudioEngine {
         needs[id] = need
         if let make { subscribers[id] = Subscriber(make: make) }
         tried = nil
+        coolWhenFree = false
         resetIdle()
         reconcile()
         return AudioLease(id: id) { [weak self, fanOut] id in
@@ -230,6 +247,7 @@ final class VoiceAudioEngine {
         subscribers[id] = nil
         tried = nil
         resetIdle()
+        if coolWhenFree, wanted.isEmpty { coolWhenFree = false; idleDue = true }
         reconcile()
     }
 

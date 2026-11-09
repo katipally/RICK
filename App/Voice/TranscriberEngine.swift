@@ -3,7 +3,7 @@ import Foundation
 enum TranscriptEvent: Sendable, Equatable {
     /// The on-device speech model is downloading; the value is 0...1.
     case preparing(Double)
-    /// The microphone is live.
+    /// Audio is arriving from the microphone.
     case listening
     /// The current unfinished guess, replacing the previous one.
     case partial(String)
@@ -37,8 +37,17 @@ struct NoticeAction: Sendable, Equatable {
 protocol TranscriberEngine: Sendable {
     /// Returns at once; setup, permission and model download report through the stream, which ends with the session.
     func start(locale: Locale) -> AsyncStream<TranscriptEvent>
-    /// Releases the microphone first, then finalizes. Safe to call before `start` finished, and more than once.
+    /// Releases the microphone first, then finalizes what was heard, including what `listenAhead` kept. Safe to call before `start` finished, and more than once.
     @discardableResult func stop() async -> String
+    /// Opens the microphone before `start` and keeps what it hears in memory, so words said while the session starts are not lost. Nothing is transcribed until `start`.
+    func listenAhead()
+    /// Releases the microphone and throws away everything heard, transcribed or not.
+    func discard() async
+}
+
+extension TranscriberEngine {
+    func listenAhead() {}
+    func discard() async { await stop() }
 }
 
 /// `work`'s result, or `fallback` once `limit` passes. Work that ignores cancellation is abandoned, never awaited.
