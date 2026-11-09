@@ -46,14 +46,6 @@ final class HandsFreeController {
         open(noSpeech: settings().conversationWindow, allowed: { [weak self] in self?.settings().bargeIn == true })
     }
 
-    /// "Hey Rick" was heard. `saying` is whatever followed it, which starts the request.
-    func woke(saying seed: String) {
-        guard settings().wakeWord else { return }
-        if replies.isSpeaking { cut() }
-        spokeAt = nil
-        open(noSpeech: settings().conversationWindow, seed: seed, allowed: { [weak self] in self?.settings().wakeWord == true })
-    }
-
     /// A message was sent, so the question it may have answered is no longer waiting.
     func userSent() { disarm(); opening?.cancel() }
 
@@ -88,7 +80,7 @@ final class HandsFreeController {
 
     /// Opens the microphone once it is allowed; a window passed in closes quietly when nothing is said in it.
     /// `allowed` replaces the check that a tap or a spoken question makes, for a caller with its own setting.
-    private func open(noSpeech: Duration?, seed: String = "", allowed: (() -> Bool)? = nil) {
+    private func open(noSpeech: Duration?, allowed: (() -> Bool)? = nil) {
         opening?.cancel()
         let wait = spokeAt.map { Self.settle - (now() - $0) } ?? .zero
         opening = Task { [weak self] in
@@ -96,7 +88,7 @@ final class HandsFreeController {
             guard let self, !Task.isCancelled, canOpenMic, canHear(), voice.phase == .idle || voice.phase == .notice,
                   allowed?() ?? (settings().enabled && (noSpeech == nil || chatIdle())) else { return }
             let endpoint = settings().endpoint
-            voice.begin(source: .click, endpointing: noSpeech.map { Endpointer(quiet: endpoint, noSpeech: $0) } ?? Endpointer(quiet: endpoint), seed: seed)
+            voice.begin(source: .click, endpointing: noSpeech.map { Endpointer(quiet: endpoint, noSpeech: $0) } ?? Endpointer(quiet: endpoint))
         }
     }
 }

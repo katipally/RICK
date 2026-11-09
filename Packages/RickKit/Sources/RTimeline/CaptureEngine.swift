@@ -31,8 +31,6 @@ actor CaptureEngine {
     private let onPermission: @Sendable (Bool) -> Void
     /// Told the address (redacted) of the window in front at each capture, nil when it has none, so the meeting detector can read it without a query.
     private let onFocus: @Sendable (String?) -> Void
-    /// Handed each frame's redacted text once it is stored, for the stuck signal. Must not wait.
-    private let onText: @Sendable (FrameObservation) -> Void
 
     private var debouncer: TriggerDebouncer
     private var open: [CGDirectDisplayID: OpenSegment] = [:]
@@ -60,7 +58,7 @@ actor CaptureEngine {
 
     init(store: TimelineStore, sources: CaptureSources, settings: @escaping @Sendable () -> RickSettings, away: @escaping @Sendable () -> String?,
          cadence: CaptureCadence = .standard, ownBundleID: String? = Bundle.main.bundleIdentifier, onPermission: @escaping @Sendable (Bool) -> Void = { _ in },
-         onFocus: @escaping @Sendable (String?) -> Void = { _ in }, onText: @escaping @Sendable (FrameObservation) -> Void = { _ in }, retuned: (@Sendable () -> CaptureCadence)? = nil) {
+         onFocus: @escaping @Sendable (String?) -> Void = { _ in }, retuned: (@Sendable () -> CaptureCadence)? = nil) {
         self.store = store
         self.sources = sources
         self.settings = settings
@@ -70,7 +68,6 @@ actor CaptureEngine {
         self.ownBundleID = ownBundleID
         self.onPermission = onPermission
         self.onFocus = onFocus
-        self.onText = onText
         debouncer = TriggerDebouncer(cadence: cadence)
         probeWait = cadence.probeInterval
         lastTick = sources.now()
@@ -300,9 +297,8 @@ actor CaptureEngine {
         let stored = unchanged ? nil : segment.text.add(clean)
         let frameSource = unchanged ? segment.source : source
         open[display] = segment
-        let frameID = try await store.insertFrame(NewFrame(time: now, segmentID: segment.id, trigger: trigger.rawValue, text: stored, textSource: frameSource, width: image.width, height: image.height, still: relative))
+        _ = try await store.insertFrame(NewFrame(time: now, segmentID: segment.id, trigger: trigger.rawValue, text: stored, textSource: frameSource, width: image.width, height: image.height, still: relative))
         kept = true
-        if !clean.isEmpty { onText(FrameObservation(segmentID: segment.id, frameID: frameID, bundleID: app.bundleID, appName: app.name, text: clean, time: now)) }
         if open[display]?.id == segment.id { open[display]?.signature = ocrDeferred ? nil : signature; open[display]?.source = frameSource }
         lastCapture[display] = now
     }

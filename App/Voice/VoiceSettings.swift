@@ -6,7 +6,6 @@ struct HandsFreeSettings: Equatable {
     var trigger = "tap"
     var endpoint = Duration.milliseconds(850)
     var conversationWindow = Duration.seconds(6)
-    var wakeWord = false
     var bargeIn = false
 }
 
@@ -14,8 +13,7 @@ extension RickCore {
     var handsFree: HandsFreeSettings {
         let settings = settingsFile.value
         return HandsFreeSettings(enabled: settings.handsFreeEnabled, trigger: settings.handsFreeTrigger, endpoint: .milliseconds(settings.endpointMs),
-                                 conversationWindow: .seconds(settings.conversationWindowSeconds),
-                                 wakeWord: settings.wakeWordEnabled, bargeIn: settings.bargeInEnabled)
+                                 conversationWindow: .seconds(settings.conversationWindowSeconds), bargeIn: settings.bargeInEnabled)
     }
     var spokenProgress: Bool { settingsFile.value.spokenProgress }
     var speakTaskResults: Bool { settingsFile.value.speakTaskResults }

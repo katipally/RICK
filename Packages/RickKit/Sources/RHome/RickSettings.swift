@@ -9,7 +9,6 @@ public enum TimelinePowerProfile: String, Codable, Sendable, CaseIterable { case
 /// Contents of `settings.json`. Missing keys take defaults; unknown top-level keys are kept when the file is rewritten.
 public struct RickSettings: Codable, Sendable, Equatable {
     public var sessionGapMinutes = 30
-    public var localReplyTokens = 512
     public var customInstructions = ""
     public var disabledSkills: [String] = []
     /// `tool.action` keys the user chose to stop being asked about.
@@ -18,8 +17,6 @@ public struct RickSettings: Codable, Sendable, Equatable {
     public var sensitiveApps: [String] = []
     /// `askOnce` (the default) prompts for an action that is not remembered. `auto` never prompts, so Settings says plainly what it risks.
     public var approvalMode = ApprovalMode.askOnce
-    /// Idle time after which the session kept for the next turn is released.
-    public var modelIdleMinutes = 10
     /// Hold-to-talk. Off until chosen so no event monitor or microphone prompt appears unasked.
     public var voiceEnabled = false
     /// `PushToTalkKey` raw value; an unknown one selects Option.
@@ -72,8 +69,6 @@ public struct RickSettings: Codable, Sendable, Equatable {
     public var speakTaskResults = true
     /// A background task that ends, fails or needs you posts a notification while the notch is closed.
     public var notifyTaskUpdates = true
-    /// Saying "Hey Rick" starts listening. The microphone stays open on this Mac, and nothing is transcribed until someone speaks.
-    public var wakeWordEnabled = false
     /// Speaking over Rick cuts it off and starts listening. Only applies with conversation mode on.
     public var bargeInEnabled = false
     /// First-run setup has been finished or closed, so it does not open again by itself.
@@ -120,15 +115,14 @@ public struct RickSettings: Codable, Sendable, Equatable {
     private var unknown: [String: Data] = [:]
 
     private enum CodingKeys: String, CodingKey, CaseIterable {
-        case sessionGapMinutes, localReplyTokens, customInstructions, disabledSkills, alwaysAllow, sensitiveApps, approvalMode, modelIdleMinutes, voiceEnabled, voiceKey, naturalVoice, autoOpenOnAnswer, browserUseRealProfile, browserConsent, route, cloudConsent, cloudModels, helperModel, fallbackToLocal, reasoningEffort, imageRoute, imageOutput, imageOutputModels, scriptsMayAnswerApprovals, shellSandbox, computerRealPointer, searchInsideFiles, handsFreeEnabled, handsFreeTrigger, endpointMs, conversationWindowSeconds, spokenProgress, speakTaskResults, notifyTaskUpdates, wakeWordEnabled, bargeInEnabled, onboardingCompleted, auditRetentionDays, undoRetentionDays, timelineEnabled, timelinePaused, timelineRetentionDays, timelineExcludedApps, timelineRedactEmails, timelinePowerProfile, timelineCloudAccess, timelineSiteIcons, timelineDigest, timelineCaptions, spotlightIndex, memorySuggestions, meetingsEnabled, meetingsRetentionDays
-        case sandboxEnabled, sandboxImage, sandboxSharedFolder
+        case sessionGapMinutes, customInstructions, disabledSkills, alwaysAllow, sensitiveApps, approvalMode, voiceEnabled, voiceKey, naturalVoice, autoOpenOnAnswer, browserUseRealProfile, browserConsent, route, cloudConsent, cloudModels, helperModel, fallbackToLocal, reasoningEffort, imageRoute, imageOutput, imageOutputModels, scriptsMayAnswerApprovals, computerRealPointer, searchInsideFiles, handsFreeEnabled, handsFreeTrigger, endpointMs, conversationWindowSeconds, spokenProgress, speakTaskResults, notifyTaskUpdates, bargeInEnabled, onboardingCompleted, auditRetentionDays, undoRetentionDays, timelineEnabled, timelinePaused, timelineRetentionDays, timelineExcludedApps, timelineRedactEmails, timelinePowerProfile, timelineCloudAccess, timelineSiteIcons, timelineDigest, timelineCaptions, memorySuggestions, meetingsEnabled, meetingsRetentionDays
         case sentinelMode, sentinelAllow, sentinelBlock
     case proactive
         /// Spelled the way `convertFromSnakeCase` reads `cloud_base_urls`, which would not match `URLs`.
         case cloudBaseURLs = "cloudBaseUrls"
     }
     /// Switches that no longer exist; a rewrite drops them.
-    private static let retiredKeys: Set<String> = ["computerUseEnabled", "visualComputerUseEnabled", "deepMode", "model", "contextTokens", "semanticSearch", "contentFolders", "indexOnBattery", "voiceBargeIn", "screenContextEnabled", "voiceLogEnabled", "askHotkey", "askHotkeyEnabled"]
+    private static let retiredKeys: Set<String> = ["computerUseEnabled", "visualComputerUseEnabled", "deepMode", "model", "contextTokens", "semanticSearch", "contentFolders", "indexOnBattery", "voiceBargeIn", "screenContextEnabled", "voiceLogEnabled", "askHotkey", "askHotkeyEnabled", "shellSandbox", "spotlightIndex", "sandboxEnabled", "sandboxImage", "sandboxMaxVms", "sandboxKeepVms", "sandboxLumeUrl", "sandboxSharedFolder", "localReplyTokens", "modelIdleMinutes", "wakeWordEnabled"]
 
     public init() {}
 
@@ -136,13 +130,11 @@ public struct RickSettings: Codable, Sendable, Equatable {
     public init(from decoder: any Decoder) throws {
         let c = try decoder.container(keyedBy: CodingKeys.self)
         try c.fill(&sessionGapMinutes, .sessionGapMinutes)
-        try c.fill(&localReplyTokens, .localReplyTokens)
         try c.fill(&customInstructions, .customInstructions)
         try c.fill(&disabledSkills, .disabledSkills)
         try c.fill(&alwaysAllow, .alwaysAllow)
         try c.fill(&sensitiveApps, .sensitiveApps)
         if let mode = try c.decodeIfPresent(String.self, forKey: .approvalMode).flatMap(ApprovalMode.init) { approvalMode = mode }
-        try c.fill(&modelIdleMinutes, .modelIdleMinutes)
         try c.fill(&voiceEnabled, .voiceEnabled)
         try c.fill(&voiceKey, .voiceKey)
         try c.fill(&naturalVoice, .naturalVoice)
@@ -171,7 +163,6 @@ public struct RickSettings: Codable, Sendable, Equatable {
         try c.fill(&spokenProgress, .spokenProgress)
         try c.fill(&speakTaskResults, .speakTaskResults)
         try c.fill(&notifyTaskUpdates, .notifyTaskUpdates)
-        try c.fill(&wakeWordEnabled, .wakeWordEnabled)
         try c.fill(&bargeInEnabled, .bargeInEnabled)
         try c.fill(&onboardingCompleted, .onboardingCompleted)
         try c.fill(&auditRetentionDays, .auditRetentionDays)

@@ -21,7 +21,7 @@ private func makeLegacy(in root: URL) async throws -> (directory: URL, database:
         try MessageRecord(segmentId: segment.id, seq: 0, role: .user, status: .complete, contentJson: "from the wal").insert(db)
         try db.execute(sql: "CREATE TABLE setting (key TEXT PRIMARY KEY, value_json TEXT NOT NULL)")
         try db.execute(sql: "DELETE FROM grdb_migrations WHERE identifier = 'v3_drop_setting'")
-        for (key, json) in [("session_gap_minutes", "60"), ("local_reply_tokens", "1024"), ("custom_instructions", "\"be brief\""),
+        for (key, json) in [("session_gap_minutes", "60"), ("custom_instructions", "\"be brief\""),
                             ("computer_use_enabled", "true"), ("disabled_skills", "[\"old\"]"), ("unknown_key", "1"),
                             ("mcp_servers", String(decoding: try JSONEncoder().encode(legacyServers), as: UTF8.self))] {
             try db.execute(sql: "INSERT INTO setting VALUES (?, ?)", arguments: [key, json])
@@ -57,12 +57,11 @@ private func mainFileMessageCount(of url: URL) throws -> Int {
 
     let settings = try RickSettings.decode(Data(contentsOf: home.settings))
     #expect(settings.sessionGapMinutes == 60)
-    #expect(settings.localReplyTokens == 1024)
     #expect(settings.customInstructions == "be brief")
     #expect(settings.disabledSkills == ["old"])
     #expect(try MCPServerConfig.decodeFile(Data(contentsOf: home.mcp)) == legacyServers.sorted { $0.name < $1.name })
 
-    #expect(try await legacy.database.reader.read { try Int.fetchOne($0, sql: "SELECT COUNT(*) FROM setting") } == 7)
+    #expect(try await legacy.database.reader.read { try Int.fetchOne($0, sql: "SELECT COUNT(*) FROM setting") } == 6)
     #expect(try await migrated.reader.read { try !$0.tableExists("setting") })
     #expect(try await legacy.database.reader.read { try MessageRecord.fetchCount($0) } == 1)
 
@@ -123,7 +122,7 @@ private func mainFileMessageCount(of url: URL) throws -> Int {
     #expect(try await database.reader.read { try MessageRecord.fetchOne($0)?.contentJson } == "from the wal")
     #expect(!FileManager.default.fileExists(atPath: home.database.path))
     #expect(try RickSettings.decode(Data(contentsOf: home.settings)).sessionGapMinutes == 60)
-    #expect(try await database.reader.read { try Int.fetchOne($0, sql: "SELECT COUNT(*) FROM setting") } == 7)
+    #expect(try await database.reader.read { try Int.fetchOne($0, sql: "SELECT COUNT(*) FROM setting") } == 6)
 }
 
 @Test func freshInstallCreatesNoSettingsFilesAndAnEmptyDatabase() async throws {

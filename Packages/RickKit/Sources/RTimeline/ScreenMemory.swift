@@ -167,7 +167,7 @@ public final class ScreenMemoryProducer {
     /// Shortens one long item to a one-line fact; nil when the model cannot or will not.
     public typealias Rewrite = @Sendable (String) async -> String?
 
-    /// The kinds that describe something lasting. Deadlines, promises and open loops belong to the nudges for them, and errors to the stuck helper.
+    /// The kinds that describe something lasting. Deadlines, promises and open loops belong to the nudges for them.
     public static let kinds: Set<DigestItem.Kind> = [.person, .project, .other]
     public static let minimumConfidence = 0.6
     /// An item longer than this is shortened before it is offered.

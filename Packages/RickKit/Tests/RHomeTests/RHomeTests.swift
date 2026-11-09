@@ -81,15 +81,14 @@ private func settingsFile(_ home: RickHome) -> ConfigFile<RickSettings> {
     #expect(try RickSettings.decode(data) == chosen)
 }
 
-@Test func wakeWordAndBargeInDefaultOffAndRoundTripAsSnakeCase() throws {
+@Test func bargeInDefaultsOffAndRoundTripsAsSnakeCase() throws {
     let old = try RickSettings.decode(Data(#"{"voice_enabled": true}"#.utf8))
-    #expect(!old.wakeWordEnabled && !old.bargeInEnabled)
+    #expect(!old.bargeInEnabled)
     var chosen = RickSettings()
-    chosen.wakeWordEnabled = true
     chosen.bargeInEnabled = true
     let data = try chosen.encoded()
     let text = String(decoding: data, as: UTF8.self)
-    #expect(text.contains("\"wake_word_enabled\" : true") && text.contains("\"barge_in_enabled\" : true"))
+    #expect(text.contains("\"barge_in_enabled\" : true"))
     #expect(try RickSettings.decode(data) == chosen)
 }
 
@@ -238,13 +237,11 @@ private func settingsFile(_ home: RickHome) -> ConfigFile<RickSettings> {
     #expect(try RickSettings.decode(Data(contentsOf: home.settings)).sessionGapMinutes == 7)
 }
 
-@Test func modelSettingsDecodeWithDefaultsAndOverrides() throws {
-    let defaults = try RickSettings.decode(Data("{}".utf8))
-    #expect(defaults.modelIdleMinutes == 10)
-    let custom = try RickSettings.decode(Data(#"{"model": "old-model", "context_tokens": 8192, "model_idle_minutes": 3}"#.utf8))
-    #expect(custom.modelIdleMinutes == 3)
+@Test func retiredModelAndVoiceKeysAreDroppedOnRewrite() throws {
+    let custom = try RickSettings.decode(Data(#"{"model": "old-model", "context_tokens": 8192, "model_idle_minutes": 3, "local_reply_tokens": 256, "wake_word_enabled": true, "session_gap_minutes": 5}"#.utf8))
     let text = String(decoding: try custom.encoded(), as: UTF8.self)
-    #expect(text.contains("\"model_idle_minutes\"") && !text.contains("\"model\"") && !text.contains("\"context_tokens\""))
+    for key in ["model", "context_tokens", "model_idle_minutes", "local_reply_tokens", "wake_word_enabled"] { #expect(!text.contains("\"\(key)\"")) }
+    #expect(text.contains("\"session_gap_minutes\" : 5"))
     #expect(try RickSettings.decode(Data(text.utf8)) == custom)
 }
 
@@ -272,7 +269,7 @@ private func settingsFile(_ home: RickHome) -> ConfigFile<RickSettings> {
     let home = tempHome()
     defer { try? FileManager.default.removeItem(at: home.root) }
     try home.prepare()
-    let hand = #"{"session_gap_minutes": 5, "context_tokens": 4096, "my_note": "keep me", "future": {"a": [1, 2.5, null], "b": true}, "localReplyTokens": 300, "deep_mode": true, "computer_use_enabled": true}"#
+    let hand = #"{"session_gap_minutes": 5, "context_tokens": 4096, "my_note": "keep me", "future": {"a": [1, 2.5, null], "b": true}, "customInstructions": "hi", "deep_mode": true, "computer_use_enabled": true}"#
     try hand.write(to: home.settings, atomically: true, encoding: .utf8)
     let file = settingsFile(home)
     file.start()
@@ -284,8 +281,8 @@ private func settingsFile(_ home: RickHome) -> ConfigFile<RickSettings> {
     #expect(((written["future"] as? [String: Any])?["a"] as? [Any])?.count == 3)
     #expect(written["session_gap_minutes"] as? Int == 9)
     // A camelCase spelling is not kept beside its snake_case one, and retired keys are dropped.
-    #expect(written["context_tokens"] == nil && written["localReplyTokens"] == nil && written["computer_use_enabled"] == nil && written["deep_mode"] == nil)
-    #expect(written["local_reply_tokens"] as? Int == 300)
+    #expect(written["context_tokens"] == nil && written["customInstructions"] == nil && written["computer_use_enabled"] == nil && written["deep_mode"] == nil)
+    #expect(written["custom_instructions"] as? String == "hi")
 
     try file.update { $0.voiceEnabled = true }
     #expect((try JSONSerialization.jsonObject(with: Data(contentsOf: home.settings)) as? [String: Any])?["my_note"] as? String == "keep me")

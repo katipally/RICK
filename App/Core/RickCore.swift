@@ -49,7 +49,7 @@ final class RickCore {
     @ObservationIgnored var screenHint: @MainActor () -> String = { ScreenContextMonitor.shared.targetHint }
     /// Set once the app has built it, so the approval card can show the spoken exchange.
     var voiceApprovals: VoiceApprovals?
-    /// Set once the app has built it, so Settings can say what the wake word and speaking over Rick are doing.
+    /// Set once the app has built it, so Settings can say what speaking over Rick is doing.
     var ambient: AmbientListener?
     let audit: AuditStore
     let voiceModel: NeuralVoiceModel
@@ -72,7 +72,8 @@ final class RickCore {
     private(set) var supportsImages = false
     private(set) var contextSize: Int?
     var sessionGapMinutes: Int { settingsFile.value.sessionGapMinutes }
-    var maxReplyTokens: Int { min(max(settingsFile.value.localReplyTokens, 128), 2048) }
+    static let maxReplyTokens = 512
+    static let parkedModelIdle = Duration.seconds(10 * 60)
     var customInstructions: String { settingsFile.value.customInstructions }
     var disabledSkills: [String] { settingsFile.value.disabledSkills }
     var mcpServers: [MCPServerConfig] { mcpFile.value }
@@ -150,7 +151,6 @@ final class RickCore {
             onMeetingsChange?()
             proactive.tick()
             if !settings.browserUseRealProfile { Task { do { try await toolSystem.browser?.revokeRealProfile() } catch { RickLog.error("Browser login copy: \(error.localizedDescription)") } } }
-            keepParkedSession(settings)
             applyRetention(settings)
         }
         mcpFile.onChange = { [unowned self] _ in Task { await mcp.configure(mcpServers); await refreshDependencyStatus() } }
@@ -172,7 +172,7 @@ final class RickCore {
         applyRetention(settingsFile.value)
         pruneUnusedAttachments()
         FileSearch.apply(settingsFile.value)
-        keepParkedSession(settingsFile.value)
+        FoundationChatModel.keepParkedSession(for: Self.parkedModelIdle)
         keyedProviders = Set(CloudProvider.allCases.filter { (try? CloudProvider.keychain.read($0.rawValue)) != nil })
         mcpFile.start()
         await mcp.configure(mcpServers)
@@ -193,10 +193,6 @@ final class RickCore {
             supportsImages = status.isAvailable && AppleSystemModel.supportsImages
         }
         if status != modelStatus { modelStatus = status }
-    }
-
-    private func keepParkedSession(_ settings: RickSettings) {
-        FoundationChatModel.keepParkedSession(for: .seconds(min(max(settings.modelIdleMinutes, 1), 10_080) * 60))
     }
 
     /// What a reply on this Mac would use: Apple's on-device model, whose window is known without loading anything.
@@ -480,8 +476,6 @@ final class RickCore {
         try settingsFile.update { $0.sessionGapMinutes = minutes }
         onSessionGapChange?(minutes)
     }
-    func setReplyTokens(_ tokens: Int) async throws { try settingsFile.update { $0.localReplyTokens = min(max(tokens, 128), 2048) } }
-    func setModelIdleMinutes(_ minutes: Int) async throws { try settingsFile.update { $0.modelIdleMinutes = min(max(minutes, 1), 10_080) } }
     func setAuditRetentionDays(_ days: Int) async throws {
         try settingsFile.update { $0.auditRetentionDays = min(max(days, 1), 3650) }
         applyRetention(settingsFile.value)

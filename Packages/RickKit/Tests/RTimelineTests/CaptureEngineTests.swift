@@ -379,25 +379,6 @@ private func ms(_ seconds: TimeInterval) -> Int64 { Int64((t0 + seconds).timeInt
     #expect(rig.stillFiles().count == 1)
 }
 
-@Test func theStuckHookGetsOnlyRedactedTextOfStoredFrames() async throws {
-    let rig = try Rig()
-    let world = rig.world
-    let seen = Mutex<[FrameObservation]>([])
-    let engine = CaptureEngine(store: rig.store, sources: world.sources, settings: { world.fields.withLock(\.settings) }, away: { nil }, ownBundleID: "com.test.rick", onText: { frame in seen.withLock { $0.append(frame) } })
-    world.set { $0.text = "card 4111 1111 1111 1111\nerror: boom" }
-    world.advance(5)
-    await engine.capture(.app)
-    let first = try #require(seen.withLock { $0.first })
-    #expect(first.text.contains("[redacted]") && !first.text.contains("4111") && first.text.contains("error: boom"))
-    #expect(first.bundleID == "com.apple.notes" && first.appName == "Notes" && first.time == t0 + 5)
-    let stored = try await rig.store.database.writer.read { try Int64.fetchOne($0, sql: "SELECT id FROM frames") }
-    #expect(first.frameID == stored)
-    world.set { $0.settings.timelineExcludedApps = ["com.apple.notes"] }
-    world.advance(5)
-    await engine.capture(.app)
-    #expect(seen.withLock { $0.count } == 1)
-}
-
 // MARK: Idle cost
 
 @Test func probesBackOffWhileTheScreenIsStillAndSnapBackOnAnyTrigger() async throws {

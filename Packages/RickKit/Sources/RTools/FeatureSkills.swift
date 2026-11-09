@@ -161,7 +161,7 @@ public enum FeatureSkills {
         Voice turns:
         - Voice is off until the user turns it on in Settings > Voice. Dictation runs on this Mac.
         - Push to talk: hold the chosen key alone (Option unless changed), speak, release to send. Esc cancels. Tap to talk is optional.
-        - "Hey Rick" or "OK Rick" starts a request only if the user turned on the wake word. It is off by default. Speak over Rick is a separate option.
+        - Speak over Rick is an option: talking while Rick speaks cuts it off and starts listening.
         - A spoken reply is read aloud. Keep it short and plain: no tables, markdown, cards or drawings unless asked.
         - Rick can say progress on long tasks and say when background tasks finish; both are options in Settings > Voice.
 
@@ -172,12 +172,12 @@ public enum FeatureSkills {
         - Evening gathers today's screen time, what is left open, tomorrow's events and reminders, and anything held.
 
         Nudges:
-        - Rick may offer a reminder, a promise it saw, a follow-up, a stuck-help hint or a memory to save, within the volume the user set. Urgent items, such as a reminder coming due, still arrive. Quiet hours hold the rest for the brief, and a Focus holds them too.
+        - Rick may offer a reminder, a promise it saw, a follow-up or a memory to save, within the volume the user set. Urgent items, such as a reminder coming due, still arrive. Quiet hours hold the rest for the brief, and a Focus holds them too.
         - A suggested memory is saved only if the user says Yes.
 
         From chat you cannot change voice or brief settings or post a brief. Point to the setting. For "what is on my day", call brief (which is morning, evening or now). It reads the same lists on demand, shows 5 rows a section then a "+N more" row, and changes nothing. On a cloud model it leaves out screen history and meeting items, and says so, unless Settings > Privacy > Time Travel allows cloud models; then each read asks. Use the calendar and reminders tools for more.
 
-        Do not say you turned voice, the wake word or a brief on or off. Do not promise a brief time you did not read from the user's settings.
+        Do not say you turned voice or a brief on or off. Do not promise a brief time you did not read from the user's settings.
         """, directory: nil, mcp: []),
         RickSkill(name: "about-rick", description: "Use when the user asks what Rick can do, where a setting lives or how to extend it.", instructions: """
         What Rick is:

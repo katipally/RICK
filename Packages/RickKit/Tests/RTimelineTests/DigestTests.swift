@@ -80,9 +80,9 @@ private final class Rig: Sendable {
         store = TimelineStore(database: try .inMemory(), directory: directory, embedder: embedder)
     }
 
-    func service(_ model: FakeModel, limits: DigestLimits = DigestLimits(), stuck: StuckDetector.Limits = StuckDetector.Limits()) -> DigestService {
+    func service(_ model: FakeModel, limits: DigestLimits = DigestLimits()) -> DigestService {
         DigestService(store: store, model: model, settings: { [self] in settings.withLock { $0 } }, power: { [self] in power.withLock { $0 } }, now: { [self] in clock.withLock { $0 } },
-                      limits: limits, stuck: stuck, ownBundleID: "com.rick.app")
+                      limits: limits, ownBundleID: "com.rick.app")
     }
 
     /// A closed segment with one frame per text, a minute apart from `start`. Returns the segment and its frame ids.
@@ -594,50 +594,6 @@ private func caption(_ rig: Rig, _ id: Int64) async throws -> String? {
     #expect(try matches("harbor") == 0)
 }
 
-// MARK: Stuck signal
-
-private let t0 = Date(timeIntervalSince1970: 1_800_000_000)
-
-@Test func theSameErrorSeenAgainSignalsOnceWithItsCount() {
-    var detector = StuckDetector(limits: .init(repeats: 3, window: 600, spacing: 30, cooldown: 900))
-    let error = "error: cannot find 'widget' in scope at line 41"
-    #expect(detector.observe("main.swift\n\(error)", bundleID: "com.apple.dt.Xcode", appName: "Xcode", at: t0).isEmpty)
-    #expect(detector.observe("main.swift\n" + error.replacingOccurrences(of: "41", with: "58"), bundleID: "com.apple.dt.Xcode", appName: "Xcode", at: t0 + 60).isEmpty)
-    let signals = detector.observe(error, bundleID: "com.apple.dt.Xcode", appName: "Xcode", at: t0 + 120)
-    #expect(signals.count == 1 && signals[0].count == 3 && signals[0].first == t0 && signals[0].appName == "Xcode")
-    #expect(signals[0].quote == error)
-    #expect(detector.observe(error, bundleID: "com.apple.dt.Xcode", appName: "Xcode", at: t0 + 180).isEmpty)
-    #expect(detector.observe(error, bundleID: "com.apple.dt.Xcode", appName: "Xcode", at: t0 + 1_000).isEmpty)
-    #expect(detector.observe(error, bundleID: "com.apple.dt.Xcode", appName: "Xcode", at: t0 + 1_040).isEmpty)
-    #expect(detector.observe(error, bundleID: "com.apple.dt.Xcode", appName: "Xcode", at: t0 + 1_080).count == 1)
-}
-
-@Test func sightingsOutsideTheWindowTooCloseOrInAnotherAppDoNotAdd() {
-    var detector = StuckDetector(limits: .init(repeats: 3, window: 600, spacing: 30, cooldown: 900))
-    let error = "Permission denied while writing /tmp/out"
-    for offset in [0.0, 5, 10, 15] { #expect(detector.observe(error, bundleID: "a", appName: "A", at: t0 + offset).isEmpty) }
-    #expect(detector.observe(error, bundleID: "b", appName: "B", at: t0 + 60).isEmpty)
-    #expect(detector.observe(error, bundleID: "a", appName: "A", at: t0 + 700).isEmpty)
-    #expect(detector.observe(error, bundleID: "a", appName: "A", at: t0 + 800).isEmpty)
-    #expect(detector.observe(error, bundleID: "a", appName: "A", at: t0 + 900).count == 1)
-}
-
-@Test func httpErrorsKeepTheirStatusAndCleanRunsAreNotErrors() {
-    #expect(StuckDetector.errorLines(in: "GET /api/items HTTP 503 Service Unavailable\nResponse 404 Not Found\nstatus: 200 OK", limit: 8).count == 2)
-    #expect(StuckDetector.signature(of: "HTTP 503 Service Unavailable at 12:01") == "http 503")
-    #expect(StuckDetector.signature(of: "Error: timed out after 30s") == StuckDetector.signature(of: "error: timed out after 45s"))
-    #expect(StuckDetector.errorLines(in: "Build succeeded with 0 errors\nNo errors found\nerrors: 0\nWelcome to the error handling guide", limit: 8).isEmpty)
-    #expect(StuckDetector.errorLines(in: "Process finished with exit code 1\nexit code 0", limit: 8) == ["Process finished with exit code 1"])
-    #expect(StuckDetector.errorLines(in: "bash: foo: command not found", limit: 8).count == 1)
-}
-
-@Test func theTrackedErrorsStayBounded() {
-    var detector = StuckDetector(limits: .init(repeats: 3, window: 600, spacing: 30, cooldown: 900, tracked: 8, perFrame: 8))
-    for index in 0..<200 { _ = detector.observe("error: unique failure kind \(String(repeating: "x", count: index % 7 + 1)) \(index)abc", bundleID: "a", appName: "A", at: t0 + Double(index)) }
-    for index in 0..<200 { _ = detector.observe("error: variant \(Character(UnicodeScalar(97 + index % 26)!))\(Character(UnicodeScalar(97 + index / 26 % 26)!)) failed", bundleID: "a", appName: "A", at: t0 + 300 + Double(index)) }
-    #expect(detector.trackedCount <= 8 + 8)
-}
-
 @Test func whatAnAppExcludedSinceTheHourWasReadLeftBehindIsNeverHandedOn() async throws {
     let rig = try Rig()
     let model = FakeModel { _ in DigestRead(summary: "Planned the budget.", topics: ["budget"], items: [candidate(.deadline, "Budget review is due", quote: "Budget review is due Friday", due: "2026-12-01")]) }
@@ -655,42 +611,4 @@ private let t0 = Date(timeIntervalSince1970: 1_800_000_000)
     #expect(try await service.items(since: hour0).isEmpty)
     rig.settings.withLock { $0.sensitiveApps = [] }
     #expect(try await service.items(since: hour0).count == 1)
-}
-
-@Test func aStuckErrorInAnExcludedAppIsNotStreamed() async throws {
-    let rig = try Rig()
-    let service = rig.service(FakeModel(), stuck: .init(repeats: 2, window: 600, spacing: 10, cooldown: 900))
-    let stream = service.newItems()
-    let got = Mutex<[DigestItem]>([])
-    let reader = Task { for await batch in stream { got.withLock { $0 += batch }; break } }
-    func frame(_ bundle: String, _ at: TimeInterval) -> FrameObservation {
-        FrameObservation(segmentID: 3, frameID: 9, bundleID: bundle, appName: "App", text: "npm ERR! build failed\nok", time: t0 + at)
-    }
-    rig.settings.withLock { $0.timelineExcludedApps = ["com.apple.Terminal"] }
-    service.observe(frame("com.apple.Terminal", 0)); service.observe(frame("com.apple.Terminal", 20))
-    service.observe(frame("com.apple.Xcode", 40)); service.observe(frame("com.apple.Xcode", 60))
-    await reader.value
-    #expect(got.withLock { $0.map(\.bundleID) } == ["com.apple.Xcode"])
-}
-
-@Test func theServiceStreamsAStuckErrorWithoutAModelAndRespectsTheSetting() async throws {
-    let rig = try Rig()
-    let model = FakeModel()
-    let service = rig.service(model, stuck: .init(repeats: 2, window: 600, spacing: 10, cooldown: 900))
-    let stream = service.newItems()
-    let got = Mutex<[DigestItem]>([])
-    let reader = Task { for await batch in stream { got.withLock { $0 += batch }; break } }
-    func frame(_ at: TimeInterval) -> FrameObservation {
-        FrameObservation(segmentID: 3, frameID: 9, bundleID: "com.apple.Terminal", appName: "Terminal", text: "npm ERR! build failed\nok", time: t0 + at)
-    }
-    rig.settings.withLock { $0.timelineDigest = false }
-    service.observe(frame(0)); service.observe(frame(20))
-    rig.settings.withLock { $0.timelineDigest = true }
-    service.observe(frame(40))
-    service.observe(frame(60))
-    await reader.value
-    let item = try #require(got.withLock { $0.first })
-    #expect(item.kind == .error && item.count == 2 && item.appName == "Terminal" && item.segmentID == 3 && item.frameID == 9 && item.id.hasPrefix("stuck-"))
-    #expect(item.quote == "npm ERR! build failed")
-    #expect(model.reads.isEmpty)
 }

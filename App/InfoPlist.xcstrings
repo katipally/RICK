@@ -75,7 +75,7 @@
         "en" : {
           "stringUnit" : {
             "state" : "translated",
-            "value" : "Rick listens through the microphone when you hold the talk key, click the mic, or turn on Hey Rick, and sends what you say as a message."
+            "value" : "Rick listens through the microphone when you hold the talk key, click the mic, or turn on Speak over Rick, and sends what you say as a message."
           }
         }
       }

@@ -1,12 +1,12 @@
 import Foundation
 
-/// Something worth Rick's attention that the screen showed. The same type carries the on-device model's finds and the deterministic stuck signal.
+/// Something worth Rick's attention that the screen showed.
 public struct DigestItem: Sendable, Equatable, Hashable, Identifiable {
     public enum Kind: String, Sendable, CaseIterable {
         case person, project, deadline, promise, openLoop, error, other
     }
 
-    /// Stable for the same find, so a consumer can dedupe: a digest item's id is a hash of its hour, kind and text, a stuck signal's of its app, error and first sighting.
+    /// Stable for the same find, so a consumer can dedupe: a digest item's id is a hash of its hour, kind and text.
     public let id: String
     public var kind: Kind
     public var text: String
@@ -22,10 +22,8 @@ public struct DigestItem: Sendable, Equatable, Hashable, Identifiable {
     public var appName: String
     /// When the quote was on screen.
     public var time: Date
-    /// How many times a stuck error was seen; nil for what the model found.
-    public var count: Int?
 
-    public init(id: String, kind: Kind, text: String, quote: String, confidence: Double, due: Date? = nil, segmentID: Int64, frameID: Int64?, bundleID: String, appName: String, time: Date, count: Int? = nil) {
+    public init(id: String, kind: Kind, text: String, quote: String, confidence: Double, due: Date? = nil, segmentID: Int64, frameID: Int64?, bundleID: String, appName: String, time: Date) {
         self.id = id
         self.kind = kind
         self.text = text
@@ -37,7 +35,6 @@ public struct DigestItem: Sendable, Equatable, Hashable, Identifiable {
         self.bundleID = bundleID
         self.appName = appName
         self.time = time
-        self.count = count
     }
 }
 

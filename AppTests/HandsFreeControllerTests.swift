@@ -209,39 +209,4 @@ final class HandsFreeControllerTests: XCTestCase {
         await settle()
         XCTAssertTrue(engines.isEmpty)
     }
-
-    func testHeyRickListensWithTheWordsAfterItLeadingTheRequestOnlyWhenTheWakeWordIsOn() async {
-        handsFree.woke(saying: "open mail")
-        await settle()
-        XCTAssertTrue(engines.isEmpty)
-
-        settings.wakeWord = true
-        handsFree.woke(saying: "open mail")
-        await eventually { voice.phase == .preparing }
-        XCTAssertEqual(voice.transcript, "open mail")
-        engines[0].heard = "and reply"
-        engines[0].emit(.listening)
-        await eventually { voice.phase == .listening }
-        engines[0].emit(.partial("and reply"))
-        await eventually { sent == ["open mail and reply"] }
-    }
-
-    func testHeyRickWithNothingMoreSaidSendsTheWordsItWasGivenOnceTheTranscriptGoesQuiet() async {
-        settings.wakeWord = true
-        handsFree.woke(saying: "open mail")
-        await eventually { voice.phase == .preparing }
-        engines[0].heard = ""
-        engines[0].emit(.listening)
-        await eventually { sent == ["open mail"] }
-    }
-
-    func testHeyRickCutsWhateverRickIsSayingFirst() async {
-        settings.wakeWord = true
-        speech.holdOpen = true
-        replies.announce("A long announcement.")
-        await eventually { replies.isSpeaking }
-        handsFree.woke(saying: "")
-        XCTAssertEqual(speech.stops, 1)
-        await eventually { voice.phase == .preparing }
-    }
 }

@@ -48,7 +48,7 @@ public final class TimelineService: Sendable {
     private let power: PowerMonitor?
     private let state = Mutex(State())
     private let focus = Mutex<(url: URL, at: Date)?>(nil)
-    /// The screen digest and the stuck signal: what wave-two consumers read and subscribe to.
+    /// The screen digest: what wave-two consumers read and subscribe to.
     public let digest: DigestService
 
     /// `home` is the app's data home; the store already knows its folder, so it is kept only for the contract. `away` answers why the Mac is
@@ -85,7 +85,7 @@ public final class TimelineService: Sendable {
                 self?.state.withLock { $0.lapsed = lapsed }
             }, onFocus: { [weak self] address in
                 self?.focus.withLock { $0 = address.flatMap(URL.init(string:)).map { ($0, Date()) } }
-            }, onText: { [weak self] frame in self?.digest.observe(frame) }, retuned: { [weak self] in self?.state.withLock(\.tuned) ?? tuned })
+            }, retuned: { [weak self] in self?.state.withLock(\.tuned) ?? tuned })
             let previous = state.last, since = state.pausedSince
             state.pausedSince = nil
             let task = Task {
@@ -117,7 +117,6 @@ public final class TimelineService: Sendable {
             state.digesting = nil
             return (state.last, maintenance, digesting)
         }
-        digest.resetStuck()
         if !(await Self.finish([last, maintenance, digesting].compactMap { $0 }, within: cadence.stopLimit)) {
             RickLog.error("Time Travel did not stop within \(cadence.stopLimit) seconds; the rest is left to end with the process")
         }

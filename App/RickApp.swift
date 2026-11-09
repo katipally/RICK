@@ -52,7 +52,6 @@ final class AppDelegate: NSObject, NSApplicationDelegate, NSMenuDelegate, Observ
     private var demoItem: NSMenuItem?
     private var engine: AppEngine?
     private var timelineService: TimelineService?
-    private var stuckHelper: StuckHelper?
     private var briefs: BriefLive?
     private var meetingService: MeetingService?
     /// True once the engine, Keychain, probes, voice and file index have been started. XCTest hosts this app and must never start them.
@@ -170,7 +169,6 @@ final class AppDelegate: NSObject, NSApplicationDelegate, NSMenuDelegate, Observ
                 self.handsFree = handsFree
                 handsFree.interrupt = interrupt
                 chat.onStopLeftWork = { replies.announce(String(localized: "Say stop everything to stop the background tasks.")) }
-                ambient.onWake = { handsFree.woke(saying: $0) }
                 ambient.onBargeIn = { handsFree.bargedIn() }
                 core.ambient = ambient
                 pushToTalk.onTap = { handsFree.tapped() }
@@ -194,7 +192,6 @@ final class AppDelegate: NSObject, NSApplicationDelegate, NSMenuDelegate, Observ
                     core.onTimelineChange = { [unowned core] in
                         settings.withLock { $0 = core.settingsFile.value }
                         service.apply()
-                        self.stuckHelper?.apply(enabled: core.timelineCaptures)
                         core.purgeScreenMemory()
                     }
                     core.onQuiesce { await service.shutdown() }
@@ -245,14 +242,6 @@ final class AppDelegate: NSObject, NSApplicationDelegate, NSMenuDelegate, Observ
                     }
                 }
                 core.onQuiesce { proactive.stop(); proactive.clearPending() }
-                let stuck = StuckHelper(center: proactive, items: { [weak core] in core?.timelineService?.digest.newItems() },
-                                        onHelp: { [weak core, weak chat, weak manager] help in
-                                            guard let core, let chat else { return }
-                                            await StuckHelper.ask(help, core: core, chat: chat) { manager?.openChat() }
-                                        })
-                stuckHelper = stuck
-                core.onQuiesce { stuck.stop() }
-                stuck.apply(enabled: core.timelineCaptures)
                 proactive.start()
                 let briefs = BriefLive(core: core, presence: presence)
                 self.briefs = briefs
@@ -414,7 +403,6 @@ final class AppDelegate: NSObject, NSApplicationDelegate, NSMenuDelegate, Observ
             chat.interrupt()
             chat.core.approvals.cancelAll()
             voice?.cancel()
-            stuckHelper?.stop()
             pushToTalk?.apply(enabled: false, key: .option)
             stopHotKey?.unregister()
             let (engine, timelineService, meetingService, manager) = (engine, timelineService, meetingService, manager)

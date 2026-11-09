@@ -11,7 +11,6 @@ public struct ProactiveSettings: Codable, Sendable, Equatable {
     public var reminders = true
     public var promises = true
     public var followUps = true
-    public var stuckHelper = true
     public var screenMemory = true
     public var brief = true
     public var morningBrief = true
@@ -34,7 +33,6 @@ public struct ProactiveSettings: Codable, Sendable, Equatable {
         try c.fill(&reminders, .reminders)
         try c.fill(&promises, .promises)
         try c.fill(&followUps, .followUps)
-        try c.fill(&stuckHelper, .stuckHelper)
         try c.fill(&screenMemory, .screenMemory)
         try c.fill(&brief, .brief)
         try c.fill(&morningBrief, .morningBrief)
@@ -49,7 +47,7 @@ public struct ProactiveSettings: Codable, Sendable, Equatable {
     }
 
     private enum CodingKeys: String, CodingKey {
-        case enabled, volume, reminders, promises, followUps, stuckHelper, screenMemory, brief, morningBrief, morningBriefMinute, eveningBrief, eveningBriefMinute, quietHours, quietStartMinute, quietEndMinute, respectFocus
+        case enabled, volume, reminders, promises, followUps, screenMemory, brief, morningBrief, morningBriefMinute, eveningBrief, eveningBriefMinute, quietHours, quietStartMinute, quietEndMinute, respectFocus
     }
 
     /// Whether the person turned this kind's source on. Meetings and other follow their own switches elsewhere.
@@ -58,7 +56,6 @@ public struct ProactiveSettings: Codable, Sendable, Equatable {
         case .reminder: reminders
         case .promise: promises
         case .followUp: followUps
-        case .stuck: stuckHelper
         case .memory: screenMemory
         case .brief: brief
         case .meeting, .other: true

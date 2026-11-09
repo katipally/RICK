@@ -559,12 +559,15 @@ private func suggestion(_ id: String = "s1", kind: Suggestion.Kind = .promise, u
     #expect(defaults.morningBriefMinute == 360 && defaults.eveningBriefMinute == 1_080 && !defaults.quietHours)
     var chosen = RickSettings()
     chosen.proactive.volume = .low
-    chosen.proactive.stuckHelper = false
+    chosen.proactive.followUps = false
     chosen.proactive.morningBriefMinute = 450
     let data = try chosen.encoded()
     let text = String(decoding: data, as: UTF8.self)
-    #expect(text.contains("\"stuck_helper\" : false") && text.contains("\"morning_brief_minute\" : 450") && text.contains("\"volume\" : \"low\""))
+    #expect(text.contains("\"follow_ups\" : false") && text.contains("\"morning_brief_minute\" : 450") && text.contains("\"volume\" : \"low\""))
     #expect(try RickSettings.decode(data) == chosen)
     let loose = try RickSettings.decode(Data(#"{"proactive": {"volume": "loud", "quiet_start_minute": 99999, "enabled": false}}"#.utf8)).proactive
     #expect(loose.volume == .normal && loose.quietStartMinute == 1_439 && !loose.enabled && loose.reminders)
+    let retired = try RickSettings.decode(Data(#"{"proactive": {"stuck_helper": false, "reminders": false}}"#.utf8))
+    let encoded = String(decoding: try retired.encoded(), as: UTF8.self)
+    #expect(!retired.proactive.reminders && !encoded.contains("stuck_helper"))
 }

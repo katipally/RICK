@@ -7,7 +7,6 @@ extension Suggestion.Kind {
         case .reminder: "bell.fill"
         case .promise: "text.bubble.fill"
         case .followUp: "arrowshape.turn.up.left.fill"
-        case .stuck: "lifepreserver.fill"
         case .memory: "brain.head.profile"
         case .brief: "sun.max.fill"
         case .meeting: "person.2.fill"

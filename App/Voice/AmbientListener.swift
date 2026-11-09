@@ -5,9 +5,9 @@ import RHome
 import Speech
 import os
 
-/// Keeps the microphone open between requests so Rick can be called by name ("Hey Rick") and spoken over. Each is its own opt-in, and with both off the microphone is never opened here.
-/// Everything stays on this Mac. Speech bands feed a `VoiceActivity`; only once someone speaks does a short transcription of the last two seconds run, and only to look for the wake phrase.
-/// While Rick speaks the microphone is only used for speaking over it, and it is released whenever voice is off, a capture is running, the Mac sleeps or the screen is locked.
+/// Opens the microphone while Rick speaks so it can be spoken over. With Speak over Rick off the microphone is never opened here.
+/// Everything stays on this Mac. Speech bands are all that is analyzed; no audio is kept or transcribed.
+/// The microphone is released whenever Rick is not speaking, voice is off, a capture is running, the Mac sleeps or the screen is locked.
 @MainActor @Observable
 final class AmbientListener {
     enum Status: Equatable {
@@ -17,15 +17,6 @@ final class AmbientListener {
         case unavailable(String)
     }
 
-    private enum Mode { case wake, bargeIn }
-
-    /// Voice must last this long before the wake phrase is looked for, and be gone this long before it counts as over.
-    static let wakeOnset = 0.12
-    static let wakeQuiet = 0.6
-    /// Without the phrase this long into speech, the transcription stops and waits for the next pause.
-    static let matchWindow = 4.0
-    /// After the phrase, the rest of the request is awaited until a pause, but never longer than this.
-    static let maxDeferral = 8.0
     static let cooldown = 1.5
     /// Speaking over Rick must last this long to cut it off, and for `duckOnset` of it the voice already drops.
     static let bargeOnset = 0.25
@@ -35,13 +26,7 @@ final class AmbientListener {
     static let voiceLevel: Float = 0.15
 
     private(set) var status = Status.off
-    /// Times the phrase was heard today, and speech that woke the transcriber without it. Both start again each day and when Rick quits.
-    private(set) var wakes = 0
-    private(set) var falseTriggers = 0
-    var wokeToday: Int { Calendar.current.isDate(tallyDay, inSameDayAs: now()) ? wakes : 0 }
 
-    /// What followed "Hey Rick", which starts the request.
-    @ObservationIgnored var onWake: ((String) -> Void)?
     @ObservationIgnored var onBargeIn: (() -> Void)?
 
     @ObservationIgnored private let makeSource: () -> any AmbientAudio
@@ -54,42 +39,31 @@ final class AmbientListener {
     @ObservationIgnored private let echoMode: () -> EchoMode?
     @ObservationIgnored private let duck: (Bool) -> Void
     @ObservationIgnored private let away: () -> String?
-    @ObservationIgnored private let now: () -> Date
     @ObservationIgnored private let retry: Duration
     @ObservationIgnored private let poll: Duration
     @ObservationIgnored private var source: (any AmbientAudio)?
-    @ObservationIgnored private var mode: Mode?
     @ObservationIgnored private var consumer: Task<Void, Never>?
     @ObservationIgnored private var ticker: Task<Void, Never>?
     @ObservationIgnored private var retryAt: ContinuousClock.Instant?
-    /// The switches and the voice problem the last `apply` saw, so a settings write that changes none of them keeps the retry delay.
-    @ObservationIgnored private var applied = (wakeWord: false, bargeIn: false, usable: false)
+    /// The switch and the voice problem the last `apply` saw, so a settings write that changes neither keeps the retry delay.
+    @ObservationIgnored private var applied = (bargeIn: false, usable: false)
     @ObservationIgnored private var failure = ""
-    @ObservationIgnored private var tallyDay: Date
-    @ObservationIgnored private var activity = AmbientListener.wakeActivity
     @ObservationIgnored private var ducker = AmbientListener.duckActivity
     @ObservationIgnored private var barge = AmbientListener.bargeActivity
     @ObservationIgnored private var echo = EchoGate()
-    @ObservationIgnored private var transcribing = false
     @ObservationIgnored private var ducked = false
-    @ObservationIgnored private var heardAt = 0.0
-    @ObservationIgnored private var matchedAt: Double?
-    @ObservationIgnored private var remainder = ""
-    @ObservationIgnored private var lastFrame = 0.0
-    /// Frame time before which speech does not set off another wake or barge-in, so the words that just did are not heard twice while the capture opens.
+    /// Frame time before which speech does not set off another barge-in, so the words that just did are not heard twice while the capture opens.
     @ObservationIgnored private var cooldownUntil = 0.0
 
-    private static var wakeActivity: VoiceActivity { VoiceActivity(onset: wakeOnset, quiet: wakeQuiet) }
     private static var duckActivity: VoiceActivity { VoiceActivity(onset: duckOnset, quiet: duckRelease) }
     private static var bargeActivity: VoiceActivity { VoiceActivity(onset: bargeOnset, quiet: 0) }
 
     /// `problem` is why listening cannot work right now, or nil. `away` is why this Mac is not in use, or nil. Both are read often, so they must be cheap.
     init(makeSource: @escaping () -> any AmbientAudio, settings: @escaping () -> HandsFreeSettings, problem: @escaping () -> String?,
          voiceIdle: @escaping () -> Bool, speaking: @escaping () -> Bool, speakerLevel: @escaping () -> Float, duck: @escaping (Bool) -> Void,
-         speakerMeasured: @escaping () -> Bool = { true }, echoMode: @escaping () -> EchoMode? = { nil }, away: @escaping () -> String? = { nil }, now: @escaping () -> Date = { .now }, retry: Duration = .seconds(30), poll: Duration = .milliseconds(500)) {
+         speakerMeasured: @escaping () -> Bool = { true }, echoMode: @escaping () -> EchoMode? = { nil }, away: @escaping () -> String? = { nil }, retry: Duration = .seconds(30), poll: Duration = .milliseconds(500)) {
         self.makeSource = makeSource; self.settings = settings; self.problem = problem; self.voiceIdle = voiceIdle; self.speaking = speaking
-        self.speakerLevel = speakerLevel; self.speakerMeasured = speakerMeasured; self.echoMode = echoMode; self.duck = duck; self.away = away; self.now = now; self.retry = retry; self.poll = poll
-        tallyDay = Calendar.current.startOfDay(for: now())
+        self.speakerLevel = speakerLevel; self.speakerMeasured = speakerMeasured; self.echoMode = echoMode; self.duck = duck; self.away = away; self.retry = retry; self.poll = poll
     }
 
     /// How speaking over Rick is told from Rick's own voice, once the microphone has opened at least once.
@@ -106,12 +80,12 @@ final class AmbientListener {
         return SpeechTranscriber.isAvailable ? nil : String(localized: "On-device dictation is not available on this Mac.")
     }
 
-    /// Applies the settings now, and keeps checking while either feature is on, so a change in what is playing, who is talking, or whether the Mac is in use takes effect within `poll`.
+    /// Applies the settings now, and keeps checking while Speak over Rick is on, so a change in what is playing, who is talking, or whether the Mac is in use takes effect within `poll`.
     func apply() {
         let current = settings()
-        let wanted = (wakeWord: current.wakeWord, bargeIn: current.bargeIn, usable: problem() == nil)
+        let wanted = (bargeIn: current.bargeIn, usable: problem() == nil)
         if wanted != applied { retryAt = nil; applied = wanted }
-        if current.wakeWord || current.bargeIn {
+        if current.bargeIn {
             if ticker == nil {
                 ticker = Task { [weak self, poll] in
                     while !Task.isCancelled {
@@ -128,23 +102,16 @@ final class AmbientListener {
         reconcile()
     }
 
-    /// Opens, switches or releases the microphone to match what is wanted and allowed right now.
+    /// Opens or releases the microphone to match what is wanted and allowed right now.
     func reconcile() {
         let current = settings()
-        guard current.wakeWord || current.bargeIn else { return hold(.off) }
+        guard current.bargeIn else { return hold(.off) }
         if let problem = problem() { return hold(.unavailable(problem)) }
         if let retryAt, ContinuousClock.now < retryAt { return hold(.unavailable(failure)) }
         if let reason = away() { return hold(.paused(reason)) }
         if !voiceIdle() { return hold(.paused(String(localized: "Paused while you talk."))) }
-        let next: Mode
-        if speaking() {
-            guard current.bargeIn else { return hold(.paused(String(localized: "Paused while Rick speaks."))) }
-            next = .bargeIn
-        } else {
-            guard current.wakeWord else { return hold(.paused(String(localized: "Listens while Rick speaks."))) }
-            next = .wake
-        }
-        if source == nil { open(next) } else if mode != next { switchMode(to: next) }
+        guard speaking() else { return hold(.paused(String(localized: "Listens while Rick speaks."))) }
+        if source == nil { open() }
         setStatus(.listening)
     }
 
@@ -155,12 +122,11 @@ final class AmbientListener {
 
     private func setStatus(_ next: Status) { if status != next { status = next } }
 
-    private func open(_ next: Mode) {
+    private func open() {
         let fresh = makeSource()
         source = fresh
         resetDetectors()
-        (lastFrame, cooldownUntil) = (0, 0)
-        mode = next
+        cooldownUntil = 0
         let events = fresh.start()
         consumer = Task { [weak self] in
             for await event in events {
@@ -170,15 +136,9 @@ final class AmbientListener {
         }
     }
 
-    private func switchMode(to next: Mode) {
-        resetDetectors()
-        mode = next
-    }
-
     private func release() {
         consumer?.cancel()
         consumer = nil
-        mode = nil
         resetDetectors()
         guard let old = source else { return }
         source = nil
@@ -186,8 +146,7 @@ final class AmbientListener {
     }
 
     private func resetDetectors() {
-        endTranscription()
-        (activity, ducker, barge) = (Self.wakeActivity, Self.duckActivity, Self.bargeActivity)
+        (ducker, barge) = (Self.duckActivity, Self.bargeActivity)
         echo.reset()
         if ducked { ducked = false; duck(false) }
     }
@@ -195,39 +154,12 @@ final class AmbientListener {
     private func handle(_ event: AmbientEvent) {
         switch event {
         case .frame(let bands, let loudness, let time):
-            lastFrame = time
-            let voiceLike = bands.max() > Self.voiceLevel
-            switch mode {
-            case .wake: listenForWake(voiceLike: voiceLike, at: time)
-            case .bargeIn: listenForBargeIn(voiceLike: voiceLike, loudness: loudness, at: time)
-            case nil: break
-            }
-        case .heard(let text):
-            guard transcribing, let rest = WakePhrase.match(in: text) else { return }
-            matchedAt = matchedAt ?? lastFrame
-            remainder = rest
+            listenForBargeIn(voiceLike: bands.max() > Self.voiceLevel, loudness: loudness, at: time)
         case .failed(let message):
-            RickLog.error("Listening for the wake word stopped: \(message)")
+            RickLog.error("Listening for speech over Rick stopped: \(message)")
             failure = message
             retryAt = ContinuousClock.now + retry
             reconcile()
-        }
-    }
-
-    private func listenForWake(voiceLike: Bool, at time: Double) {
-        let event = activity.feed(active: voiceLike, at: time)
-        if event == .began, !transcribing, time >= cooldownUntil {
-            (transcribing, heardAt) = (true, time)
-            source?.beginTranscribing()
-        }
-        guard transcribing else { return }
-        if let matchedAt {
-            if event == .ended || time - matchedAt >= Self.maxDeferral { woke() }
-        } else if event == .ended || time - heardAt >= Self.matchWindow {
-            endTranscription()
-            countDay()
-            falseTriggers += 1
-            RickLog.info("Wake word: speech without the phrase, \(falseTriggers) today")
         }
     }
 
@@ -246,31 +178,6 @@ final class AmbientListener {
         ducked = false
         resetDetectors()
         reconcile()
-    }
-
-    private func woke() {
-        let request = remainder
-        endTranscription()
-        activity.reset()
-        cooldownUntil = lastFrame + Self.cooldown
-        countDay()
-        wakes += 1
-        RickLog.info("Wake word heard, \(wakes) today")
-        onWake?(request)
-        reconcile()
-    }
-
-    private func endTranscription() {
-        guard transcribing else { return }
-        (transcribing, matchedAt, remainder) = (false, nil, "")
-        source?.endTranscribing()
-    }
-
-    /// Starts the tallies over on a new day.
-    private func countDay() {
-        let today = Calendar.current.startOfDay(for: now())
-        guard today != tallyDay else { return }
-        (tallyDay, wakes, falseTriggers) = (today, 0, 0)
     }
 }
 

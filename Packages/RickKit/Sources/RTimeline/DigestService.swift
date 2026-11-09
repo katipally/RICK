@@ -36,17 +36,7 @@ struct DigestLimits: Sendable, Equatable {
     var attempts = 3
 }
 
-/// A frame's redacted text, as the capture stored it, handed on for the stuck signal.
-struct FrameObservation: Sendable, Equatable {
-    var segmentID: Int64
-    var frameID: Int64
-    var bundleID: String
-    var appName: String
-    var text: String
-    var time: Date
-}
-
-/// Reads each closed hour of the screen with the on-device model and keeps what it finds, and watches live frames for the same error coming back.
+/// Reads each closed hour of the screen with the on-device model and keeps what it finds.
 /// Everything stays on this Mac: only text the capture already redacted is read, and the occasional picture of a segment with little text is described, both only by Apple's local model.
 ///
 /// A pass runs while Time Travel and the digest setting are on, the model is available and idle, the power profile is not the saver and the Mac is not hot.
@@ -64,7 +54,6 @@ public final class DigestService: Sendable {
         var running = false
         var failures: [Int64: Int] = [:]
         var subscribers: [UUID: AsyncStream<[DigestItem]>.Continuation] = [:]
-        var stuck = StuckDetector()
     }
 
     private let store: TimelineStore
@@ -77,7 +66,7 @@ public final class DigestService: Sendable {
     private let state: Mutex<State>
 
     init(store: TimelineStore, model: any DigestModel, settings: @escaping @Sendable () -> RickSettings, power: @escaping @Sendable () -> PowerState = { PowerState() },
-         now: @escaping @Sendable () -> Date = { Date() }, limits: DigestLimits = .standard, stuck: StuckDetector.Limits = StuckDetector.Limits(), ownBundleID: String? = Bundle.main.bundleIdentifier) {
+         now: @escaping @Sendable () -> Date = { Date() }, limits: DigestLimits = .standard, ownBundleID: String? = Bundle.main.bundleIdentifier) {
         self.store = store
         self.model = model
         self.settings = settings
@@ -85,7 +74,7 @@ public final class DigestService: Sendable {
         self.now = now
         self.limits = limits
         self.ownBundleID = ownBundleID
-        state = Mutex(State(stuck: StuckDetector(limits: stuck)))
+        state = Mutex(State())
     }
 
     // MARK: Reading
@@ -113,7 +102,7 @@ public final class DigestService: Sendable {
         return items.filter { allowed($0.bundleID, $0.appName) }
     }
 
-    /// Each batch of items as it is found: a finished hour's items, or a stuck error with its count. Every call is its own stream, which ends when the consumer stops
+    /// Each batch of items as it is found: a finished hour's items. Every call is its own stream, which ends when the consumer stops
     /// iterating. Only items found after the call arrive; read what came before with `items(since:)`. A slow consumer loses the oldest batches past eight.
     public func newItems() -> AsyncStream<[DigestItem]> {
         let id = UUID()
@@ -138,23 +127,6 @@ public final class DigestService: Sendable {
         }
         subscribers.forEach { $0.finish() }
     }
-
-    // MARK: Stuck signal
-
-    /// Looks at one frame's text for an error seen again. Cheap and model-free, so the capture may call it per frame. Does nothing while the digest is off.
-    func observe(_ frame: FrameObservation) {
-        let s = settings()
-        guard s.timelineEnabled, s.timelineDigest else { return }
-        let signals = state.withLock { $0.stuck.observe(frame.text, bundleID: frame.bundleID, appName: frame.appName, at: frame.time) }
-        publish(signals.map { signal in
-            DigestItem(id: "stuck-" + TimelineStore.itemID(window: TimelineStore.millis(signal.first), kind: .error, text: signal.bundleID + signal.signature), kind: .error,
-                       text: "The same error showed up \(signal.count) times in \(signal.appName).", quote: signal.quote, confidence: 0.8, segmentID: frame.segmentID, frameID: frame.frameID,
-                       bundleID: signal.bundleID, appName: signal.appName, time: signal.last, count: signal.count)
-        })
-    }
-
-    /// Forgets the errors seen so far, as when capture stops.
-    func resetStuck() { state.withLock { $0.stuck.reset() } }
 
     // MARK: Passes
 

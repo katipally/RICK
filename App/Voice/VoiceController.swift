@@ -28,8 +28,6 @@ final class VoiceController {
     private(set) var displayID = CGMainDisplayID()
     private var finalized = ""
     private var partial = ""
-    /// Words already heard when the session began, such as what followed "Hey Rick". They lead the transcript and what is sent.
-    private var prefix = ""
     @ObservationIgnored private var queued: [(due: Double, bands: Bands)] = []
     @ObservationIgnored private var session: Task<Void, Never>?
     @ObservationIgnored private var noticeTask: Task<Void, Never>?
@@ -51,7 +49,7 @@ final class VoiceController {
     }
 
     var isActive: Bool { phase != .idle }
-    var transcript: String { spoken(finalized + partial) }
+    var transcript: String { finalized + partial }
 
     /// The loudest per band among the band values due by `now`, or nil when none is. A tap buffer brings several at once; they are
     /// spaced out so the waveform plays them as they were heard. Not observed, so reading it never invalidates a view.
@@ -64,8 +62,7 @@ final class VoiceController {
     }
 
     /// With `endpointing` the session ends by itself: it sends when the transcript has stayed quiet long enough, and closes silently when nothing is said.
-    /// `seed` is words the person already said, which start the request.
-    func begin(source: Source = .click, endpointing: Endpointer? = nil, seed: String = "") {
+    func begin(source: Source = .click, endpointing: Endpointer? = nil) {
         guard phase == .idle || phase == .notice else { return }
         noticeTask?.cancel()
         self.source = source
@@ -73,7 +70,6 @@ final class VoiceController {
         displayID = Self.displayUnderMouse()
         capture = makeCapture()
         (finalized, partial, modelProgress, notice, noticeAction) = ("", "", nil, nil, nil)
-        prefix = seed.trimmingCharacters(in: .whitespacesAndNewlines)
         queued.removeAll()
         phase = .preparing
         let engine = makeEngine()
@@ -122,10 +118,10 @@ final class VoiceController {
             let heard = await bounded(by: stopLimit, fallback: "") { await engine?.stop() ?? "" }
             guard let self, !Task.isCancelled else { return }
             let final = heard.trimmingCharacters(in: .whitespacesAndNewlines)
-            let text = (final.isEmpty ? transcript : spoken(final)).trimmingCharacters(in: .whitespacesAndNewlines)
+            let text = (final.isEmpty ? transcript : final).trimmingCharacters(in: .whitespacesAndNewlines)
             // A transcript that never finalized may end mid-word ("yes..."), so it is good enough to send but never to answer a question.
             if text.isEmpty { show(String(localized: "Didn't catch that.")) }
-            else if let capture = takeCapture() { if let line = capture.heard(spoken(final)) { show(line) } else { reset() } }
+            else if let capture = takeCapture() { if let line = capture.heard(final) { show(line) } else { reset() } }
             else if send(text) { reset() }
             else { show(String(localized: "Couldn't send. Your words are in the composer.")) }
         }
@@ -156,8 +152,6 @@ final class VoiceController {
         show(message, action: action)
     }
 
-    private func spoken(_ words: String) -> String { prefix.isEmpty ? words : words.isEmpty ? prefix : prefix + " " + words }
-
     private func takeCapture() -> Capture? {
         defer { capture = nil }
         return capture
@@ -174,7 +168,7 @@ final class VoiceController {
 
     /// A notice with an action stays four times as long, so there is time to reach its button.
     func show(_ message: String, action: NoticeAction? = nil) {
-        (finalized, partial, prefix, modelProgress) = ("", "", "", nil)
+        (finalized, partial, modelProgress) = ("", "", nil)
         queued.removeAll()
         notice = message
         noticeAction = action
@@ -190,7 +184,7 @@ final class VoiceController {
     private func reset() {
         endpointTask?.cancel()
         noticeTask?.cancel()
-        (finalized, partial, prefix, modelProgress, notice, noticeAction) = ("", "", "", nil, nil, nil)
+        (finalized, partial, modelProgress, notice, noticeAction) = ("", "", nil, nil, nil)
         queued.removeAll()
         phase = .idle
     }

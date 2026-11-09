@@ -72,7 +72,6 @@ public enum ProactivePolicy {
         case .reminder: 600
         case .promise, .followUp, .other: 1_800
         case .memory: 2_700
-        case .stuck: 3_600
         case .meeting, .brief: 0
         }
     }
