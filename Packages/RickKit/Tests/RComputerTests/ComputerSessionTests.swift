@@ -240,11 +240,14 @@ final class LockedBox<Value: Sendable>: @unchecked Sendable {
 }
 
 @Test func nothingPostsToTheGlobalHIDTap() throws {
-    let sources = URL(fileURLWithPath: #filePath).deletingLastPathComponent().deletingLastPathComponent().deletingLastPathComponent().appendingPathComponent("Sources")
+    let sources = Bundle.module.resourceURL!.appendingPathComponent("Sources")
     let files = try #require(FileManager.default.enumerator(at: sources, includingPropertiesForKeys: nil))
     var posting: [String] = []
+    var scanned = 0
     for case let file as URL in files where file.pathExtension == "swift" {
+        scanned += 1
         if try String(contentsOf: file, encoding: .utf8).contains(".cghidEventTap") { posting.append(file.lastPathComponent) }
     }
+    #expect(scanned > 100, "the scan found only \(scanned) source files")
     #expect(posting == ["RealPointer.swift"], "only the real-pointer host posts to the HID tap")
 }

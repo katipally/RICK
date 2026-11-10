@@ -443,8 +443,7 @@ private func isError(_ reply: JSONValue) -> Bool { reply["isError"] == .bool(tru
 }
 
 @Test func nothingInTheComputerSourcesReachesTheGlobalEventQueue() throws {
-    let folder = URL(fileURLWithPath: #filePath).deletingLastPathComponent().deletingLastPathComponent().deletingLastPathComponent()
-        .appendingPathComponent("Sources/RComputer/Computer")
+    let folder = Bundle.module.resourceURL!.appendingPathComponent("Sources/RComputer/Computer")
     let files = try FileManager.default.contentsOfDirectory(at: folder, includingPropertiesForKeys: nil).filter { $0.pathExtension == "swift" }
     #expect(!files.isEmpty)
     for file in files {

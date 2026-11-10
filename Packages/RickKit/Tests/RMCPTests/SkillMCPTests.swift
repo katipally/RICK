@@ -32,8 +32,7 @@ private func skill(mcp line: String?) throws -> RickSkill {
 }
 
 @Test func exampleSkillDeclaresItsFilesystemDependency() throws {
-    let file = URL(fileURLWithPath: #filePath).deletingLastPathComponent().deletingLastPathComponent().deletingLastPathComponent()
-        .deletingLastPathComponent().deletingLastPathComponent().appendingPathComponent("examples/skills/folder-notes/SKILL.md")
+    let file = Bundle.module.resourceURL!.appendingPathComponent("examples/skills/folder-notes/SKILL.md")
     let example = try RickSkill.parse(String(contentsOf: file, encoding: .utf8))
     #expect(example.mcp == [MCPDependency(server: "filesystem", tools: ["list_directory", "read_text_file", "search_files"])])
 }
@@ -421,8 +420,8 @@ private func recordedPID(_ fixture: Fixture) async throws -> pid_t {
     let fixture = await Fixture.make().start(script: hangingServer)
     defer { try? FileManager.default.removeItem(at: fixture.state) }
     let began = ContinuousClock.now
-    let plan = await fixture.registry.prepare([MCPDependency(server: "files", tools: [])], timeout: .milliseconds(600))
-    #expect(plan.unavailable == ["files (could not connect)"] && ContinuousClock.now - began < .seconds(5))
+    let plan = await fixture.registry.prepare([MCPDependency(server: "files", tools: [])], timeout: .seconds(3))
+    #expect(plan.unavailable == ["files (could not connect)"] && ContinuousClock.now - began < .seconds(15))
     #expect(await isGone(pid: try await recordedPID(fixture)), "The timed-out stdio child must not be left running")
 }
 

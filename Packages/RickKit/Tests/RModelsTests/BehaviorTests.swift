@@ -13,6 +13,7 @@ import Testing
 // Real-model behavior: the production prompt and tool list, Apple's on-device model, stub tools. The prompt table is evals/behavior.json.
 // `RICK_RUN_BEHAVIOR_TESTS=1`, `RICK_BEHAVIOR_RUNS=5`. Report: build/evaluation/behavior-report.json.
 
+private let evals = Bundle.module.resourceURL!.appendingPathComponent("evals")
 private let repoRoot = URL(fileURLWithPath: #filePath).deletingLastPathComponent().deletingLastPathComponent().deletingLastPathComponent().deletingLastPathComponent().deletingLastPathComponent()
 
 // MARK: Prompt table
@@ -80,7 +81,7 @@ private struct BehaviorCase: Decodable {
 
     static func load() throws -> [BehaviorCase] {
         struct File: Decodable { var cases: [BehaviorCase] }
-        return try JSONDecoder().decode(File.self, from: Data(contentsOf: repoRoot.appendingPathComponent("evals/behavior.json"))).cases
+        return try JSONDecoder().decode(File.self, from: Data(contentsOf: evals.appendingPathComponent("behavior.json"))).cases
     }
 }
 
