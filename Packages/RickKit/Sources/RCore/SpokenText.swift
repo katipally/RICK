@@ -1,4 +1,5 @@
 import Foundation
+import NaturalLanguage
 import RHome
 
 /// What a person said to a read-back. Approval needs the whole utterance to be an approving phrase, after leading filler (um, so, well) and hedges (okay, sure, fine), which never decide on their own.
@@ -421,5 +422,30 @@ public struct SpokenStream: Sendable {
         let marker = line.prefix { !$0.isWhitespace }
         guard line.dropFirst(marker.count).first?.isWhitespace == true else { return false }
         return ["-", "*", "+"].contains(marker) || marker.count > 1 && ".)".contains(marker.last!) && marker.dropLast().allSatisfy(\.isNumber)
+    }
+}
+
+/// Tells whether text is in a language the natural voice cannot say, which is anything but English.
+/// It judges whole replies, never lines: a short line is too little to tell, so only text with enough letters can be foreign, and then only when one other language clearly wins and English is nearly ruled out.
+/// Names and quotes in another language inside an English reply leave English likely, so that reply is still said.
+public enum SpokenLanguage {
+    /// Letters the text needs before it can be judged foreign.
+    public static let minLetters = 30
+    /// Probability the leading language needs when it is not English.
+    static let confidence = 0.8
+    /// The most probability English may keep for the text to be foreign.
+    static let englishCeiling = 0.1
+    /// Characters from the start of the text that are looked at, which bounds the cost of a long reply.
+    static let sample = 600
+
+    /// O(`sample`).
+    public static func isForeign(_ text: String) -> Bool {
+        let head = text.prefix(sample)
+        guard head.lazy.filter(\.isLetter).prefix(minLetters).count == minLetters else { return false }
+        let recognizer = NLLanguageRecognizer()
+        recognizer.processString(String(head))
+        let guesses = recognizer.languageHypotheses(withMaximum: 3)
+        guard let lead = guesses.max(by: { $0.value < $1.value }), lead.key != .english else { return false }
+        return lead.value >= confidence && (guesses[.english] ?? 0) <= englishCeiling
     }
 }

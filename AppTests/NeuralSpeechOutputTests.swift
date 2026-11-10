@@ -136,3 +136,74 @@ private final class FakeVoice: NeuralVoiceEngine, @unchecked Sendable {
         XCTAssertEqual(voice.unloads, 1)
     }
 }
+
+@MainActor final class ReplyLanguageTests: XCTestCase {
+    private let spanish = "Hola, he terminado de organizar tus archivos. Ahora puedes encontrar todo en la carpeta de documentos, ordenado por fecha y por tipo."
+    private let hindi = "मैंने आपकी सभी फ़ाइलें व्यवस्थित कर दी हैं और अब आप उन्हें दस्तावेज़ फ़ोल्डर में पा सकते हैं। सब कुछ तारीख़ और प्रकार के अनुसार रखा गया है।"
+    private let japanese = "ファイルの整理が完了しました。すべてのファイルはドキュメントフォルダにあります。日付と種類ごとに並べてありますので、必要なときにすぐ見つかります。"
+
+    private func run(_ reply: String, stream: Bool = false) -> (SpokenReplies, RecordingSpeech) {
+        let speech = RecordingSpeech()
+        let replies = SpokenReplies(speech: speech, enabled: { true })
+        replies.sentByVoice(during: 1)
+        if stream { replies.feed(run: 1, event: .textSnapshot(text: reply)) }
+        replies.settled(run: 1, reply: reply)
+        return (replies, speech)
+    }
+
+    func testShortEnglishLinesAreAlwaysSpoken() {
+        for line in ["OK.", "Sure!", "Done, 3 files.", "Yes.", "No problem."] {
+            let (replies, speech) = run(line)
+            XCTAssertEqual(speech.said, [line], line)
+            XCTAssertNotNil(replies.voice, line)
+        }
+    }
+
+    func testAForeignReplyIsNotSpokenAndTheTextKeepsItsOwnPace() {
+        for text in [spanish, hindi, japanese] {
+            for streamed in [false, true] {
+                let (replies, speech) = run(text, stream: streamed)
+                XCTAssertEqual(speech.said, [], text)
+                XCTAssertNil(replies.voice, text)
+                XCTAssertFalse(replies.isSpeaking, text)
+                XCTAssertFalse(replies.replied, text)
+            }
+        }
+    }
+
+    func testAnEnglishReplyWithAFrenchNameIsSpoken() {
+        let (_, speech) = run("I moved the report to the Café de Flore folder and renamed it Étienne Lefèvre's résumé.")
+        XCTAssertFalse(speech.said.isEmpty)
+    }
+
+    func testStreamingEnglishIsSpokenBeforeTheReplyEnds() {
+        let speech = RecordingSpeech()
+        let replies = SpokenReplies(speech: speech, enabled: { true })
+        replies.sentByVoice(during: 1)
+        replies.feed(run: 1, event: .textSnapshot(text: "I looked through the folder and sorted every file by date. Then I checked the names. "))
+        XCTAssertFalse(speech.said.isEmpty)
+        XCTAssertNotNil(replies.voice)
+    }
+
+    func testAReplyThatTurnsForeignAfterItStartedStopsCleanly() {
+        let speech = RecordingSpeech()
+        let replies = SpokenReplies(speech: speech, enabled: { true })
+        replies.sentByVoice(during: 1)
+        let opening = "Hola, ya esta. Listo ahora. "
+        replies.feed(run: 1, event: .textSnapshot(text: opening))
+        XCTAssertTrue(replies.isSpeaking)
+        replies.feed(run: 1, event: .textSnapshot(text: opening + spanish))
+        XCTAssertFalse(replies.isSpeaking)
+        XCTAssertNil(replies.voice)
+        XCTAssertEqual(speech.stops, 1)
+    }
+
+    func testAnnouncementsInAnotherLanguageStayOnScreen() {
+        let speech = RecordingSpeech()
+        let replies = SpokenReplies(speech: speech, enabled: { true })
+        replies.announce(spanish)
+        XCTAssertEqual(speech.said, [])
+        replies.announce("Your task Weekly report finished.")
+        XCTAssertEqual(speech.said, ["Your task Weekly report finished."])
+    }
+}

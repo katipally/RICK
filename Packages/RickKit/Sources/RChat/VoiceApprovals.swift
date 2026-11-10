@@ -177,7 +177,7 @@ public final class VoiceApprovals {
     private func run(_ pending: PendingApproval) async {
         let line = SpokenText.readBack(tool: pending.request.tool, action: pending.request.action, summary: pending.request.summary, key: keyLabel())
         exchange = (pending.request, line.text, nil)
-        let said = await speech.speak(line.text)
+        let said = if SpokenLanguage.isForeign(line.text) { false } else { await speech.speak(line.text) }
         guard !Task.isCancelled, current == pending.id else { return }
         guard said else { current = nil; status = .idle; return next() }
         mayApprove = line.complete
@@ -188,7 +188,7 @@ public final class VoiceApprovals {
     }
 }
 
-/// Speaks a reply as it is written, when the message that caused it was spoken. A new message, the hold key, or turning voice off cuts it off.
+/// Speaks a reply as it is written, when the message that caused it was spoken. A new message, the hold key, or turning voice off cuts it off, and so does a reply that turns out not to be English, which stays on screen.
 /// Each piece goes straight to the speech output's queue, which makes the next while the last plays; one consumer waits for that queue to run dry.
 @MainActor
 public final class SpokenReplies {
@@ -202,6 +202,8 @@ public final class SpokenReplies {
     private let tick: Duration
     private var voiceRun: Int?
     private var stream = SpokenStream()
+    /// UTF-8 bytes of the run's text at which its language is judged next, growing by half each time so a long reply is judged O(log length) times.
+    private var nextLanguageCheck = SpokenLanguage.minLetters
     private var progress = SpokenProgress()
     private var started = ContinuousClock.Instant.now
     private var tool = ""
@@ -249,6 +251,7 @@ public final class SpokenReplies {
         endFirstSentenceTiming(queued: false)
         voiceRun = run
         stream = SpokenStream()
+        nextLanguageCheck = SpokenLanguage.minLetters
         (said, placed) = ([], 0)
         progress = SpokenProgress()
         started = now()
@@ -272,6 +275,10 @@ public final class SpokenReplies {
         case .textSnapshot(let text):
             latest = (run, text)
             guard voiceRun == run else { return }
+            if text.utf8.count >= nextLanguageCheck {
+                nextLanguageCheck = text.utf8.count * 3 / 2
+                if SpokenLanguage.isForeign(text) { return cutOff() }
+            }
             if firstToken == nil, !stream.hasSpoken, !text.isEmpty {
                 firstToken = (now(), Self.signposter.beginInterval("firstSentence"))
                 if enabled() { speech.prewarm() }
@@ -292,13 +299,16 @@ public final class SpokenReplies {
         guard voiceRun == run else { return }
         voiceRun = nil
         ticker?.cancel()
-        guard let reply else { return cutOff() }
+        guard let reply, !SpokenLanguage.isForeign(reply) else { return cutOff() }
         enqueue(stream.settle(with: reply, at: now()))
         endFirstSentenceTiming(queued: false)
     }
 
     /// Says a line that is not a reply, in turn with the replies, never over them. `asking` marks a question that waits for an answer.
-    public func announce(_ line: String, asking: Bool = false) { enqueue([line], reply: false, asking: asking) }
+    public func announce(_ line: String, asking: Bool = false) {
+        guard !SpokenLanguage.isForeign(line) else { return }
+        enqueue([line], reply: false, asking: asking)
+    }
 
     /// The microphone was opened for what `replied` and `asked` stand for, so the next spoken line does not open it again.
     public func consumeFollowUp() { (replied, asked) = (false, false) }
