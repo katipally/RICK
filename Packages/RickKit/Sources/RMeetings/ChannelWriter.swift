@@ -86,6 +86,9 @@ final class ChannelWriter: @unchecked Sendable {
         }
     }
 
+    /// Returns once every buffer appended before the call has been written.
+    func drained() async { await withCheckedContinuation { continuation in queue.async { continuation.resume() } } }
+
     /// Takes no more buffers, writes those already queued and closes the file.
     func finish() async {
         closed.withLock { $0 = true }

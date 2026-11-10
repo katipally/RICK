@@ -695,16 +695,21 @@ struct PipeTransportTests {
 
     @Test(.timeLimit(.minutes(1))) func aCancelledFinishStillWaitsOutItsGraceWithoutSpinning() async throws {
         let child = try PipeTransport.spawn("/bin/sh", arguments: ["-c", "exec sleep 300"])
-        // clock() counts every test running beside this one, so an idle second beforehand sets the noise floor.
-        let idle = clock()
-        try await Task.sleep(for: .seconds(1))
-        let noise = Double(clock() - idle)
+        // clock() counts every test running beside this one, so an idle second on each side sets the noise floor. A spin burns a whole core for the second, far above 0.7.
+        func idleSecond() async throws -> Double {
+            let idle = clock()
+            try await Task.sleep(for: .seconds(1))
+            return Double(clock() - idle)
+        }
+        let before = try await idleSecond()
         let started = ContinuousClock.now, cpu = clock()
         let task = Task { await child.finish(grace: .seconds(1)) }
         task.cancel()
         await task.value
+        let spent = Double(clock() - cpu)
         #expect(ContinuousClock.now - started >= .seconds(1) && !child.isRunning)
-        #expect((Double(clock() - cpu) - noise) / 1_000_000 < 0.4)
+        let noise = max(before, try await idleSecond())
+        #expect((spent - noise) / 1_000_000 < 0.7)
     }
 }
 

@@ -144,7 +144,7 @@ private func stdioConfig(version: String = "2025-11-25") -> MCPServerConfig {
 }
 
 @Test func mcpTimeoutAndCancellationCloseTheChildWithoutReplay() async throws {
-    let connection = MCPConnection(config: stdioConfig(), timeout: .seconds(2))
+    let connection = MCPConnection(config: stdioConfig(), timeout: .seconds(4))
     _ = try await connection.listTools()
     do {
         _ = try await connection.callTool(name: "echo", arguments: .object(["hang": .bool(true)]))

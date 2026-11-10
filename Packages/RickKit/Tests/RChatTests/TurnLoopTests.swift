@@ -19,13 +19,20 @@ private final class RequestLog: Hashable, @unchecked Sendable {
     func tag(_ tag: TurnTag?) { lock.withLock { tagged.append(tag) } }
     /// The turn and round the work was labeled with when each request arrived.
     var tags: [TurnTag?] { lock.withLock { tagged } }
+    private var pausedRequests: Set<Int> = []
+    func paused(request: Int) { lock.withLock { _ = pausedRequests.insert(request) } }
+    /// Returns once the model's `request`th request has streamed everything before its pause and is holding open.
+    func pause(of request: Int) async {
+        let deadline = ContinuousClock.now + .seconds(30)
+        while !lock.withLock({ pausedRequests.contains(request) }), ContinuousClock.now < deadline { try? await Task.sleep(for: .milliseconds(5)) }
+    }
     func executorMade() { lock.withLock { made += 1 } }
     /// Sessions the model has served, since a session makes its executor once.
     var executors: Int { lock.withLock { made } }
     var all: [[Transcript.Entry]] { lock.withLock { requests } }
     /// Returns once the model has been asked `count` times, so a test can act while a request is in flight.
     func requests(reaching count: Int) async {
-        let deadline = ContinuousClock.now + .seconds(5)
+        let deadline = ContinuousClock.now + .seconds(30)
         while all.count < count, ContinuousClock.now < deadline { try? await Task.sleep(for: .milliseconds(5)) }
     }
     static func == (a: RequestLog, b: RequestLog) -> Bool { a === b }
@@ -84,7 +91,7 @@ private struct ToolScriptModel: LanguageModel {
                 switch move {
                 case .read(let tokens): await channel.send(.response(entryID: responseID, action: .updateUsage(input: .init(totalTokenCount: tokens, cachedTokenCount: 0), output: .init(totalTokenCount: 0, reasoningTokenCount: 0))))
                 case .used(let input, let cached, let output): await channel.send(.response(entryID: responseID, action: .updateUsage(input: .init(totalTokenCount: input, cachedTokenCount: cached), output: .init(totalTokenCount: output, reasoningTokenCount: 0))))
-                case .pause(let span): try await Task.sleep(for: span)
+                case .pause(let span): configuration.log.paused(request: seen); try await Task.sleep(for: span)
                 case .fail(let status): throw HTTPFailure(status: status)
                 case .startCall(let id, let tool, let json):
                     await channel.send(.toolCalls(entryID: callsID, action: .toolCall(id: id, name: tool, action: .appendArguments(String(json.prefix(json.count / 2)), tokenCount: 1))))
@@ -1372,7 +1379,7 @@ private let promptEntry = Transcript.Entry.prompt(.init(segments: [.text(.init(c
 
     /// Sends `text` once the model's `request`th request has had time to stream, as a person would: while the round waits for more.
     private func message(_ text: String, into steer: SteerQueue, during request: Int, of model: ToolScriptModel, after settle: Duration = .milliseconds(300)) async {
-        await model.log.requests(reaching: request)
+        await model.log.pause(of: request)
         try? await Task.sleep(for: settle)
         steer.push(text)
     }

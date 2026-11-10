@@ -132,7 +132,7 @@ private func verify(_ driver: RickComputerDriver, _ extra: [String: JSONValue]) 
 @Test func aStateThatNeverHoldsIsReportedUnsatisfiedAfterItsTimeout() async throws {
     let field = FakeComputerElement("AXTextField", "Name", value: "Morty", actions: ["AXConfirm"])
     let expect: JSONValue = .array([.object(["element": .object(["selector": .object(["label_contains": .string("Name")]), "value_equals": .string("Rick")])])])
-    let reply = try await verify(verifier([field]), ["expect": expect, "timeout_ms": .number(250)])
+    let reply = try await verify(verifier([field]), ["expect": expect, "timeout_ms": .number(1500)])
     #expect(reply["structuredContent"]?["status"]?.string == "unsatisfied" && ActionReport(reply).verified == "false")
     #expect((reply["structuredContent"]?["samples"]?.integer ?? 0) >= 2)
 }

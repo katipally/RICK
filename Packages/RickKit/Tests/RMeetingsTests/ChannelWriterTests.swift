@@ -48,7 +48,7 @@ private func seconds(of file: URL) throws -> Double {
     let writer = ChannelWriter(channel: .me, folder: directory, origin: 0, device: { nil }, opened: { file in opened.withLock { $0.append(file) } })
     writer.append(tone(seconds: 1, amplitude: 0.3), hostSeconds: 0)
     writer.append(tone(seconds: 1, amplitude: 0.3), hostSeconds: 1)
-    try await Task.sleep(for: .milliseconds(500))
+    await writer.drained()
     writer.requestRotation()
     writer.append(tone(seconds: 1, amplitude: 0.3), hostSeconds: 2)
     writer.append(tone(seconds: 1, amplitude: 0.3, format: AVAudioFormat(commonFormat: .pcmFormatFloat32, sampleRate: 24_000, channels: 1, interleaved: false)), hostSeconds: 3)
