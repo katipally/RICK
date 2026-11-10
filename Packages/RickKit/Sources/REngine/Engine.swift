@@ -142,6 +142,7 @@ public actor Engine: EngineBackend {
     private static let backgroundFull = EngineError(.usage, "\(maxBackground) background tasks are already running. Wait for one to finish or stop one.")
     /// Background tasks that came due while every slot was taken: queued after a restart, or ended wait. The next slot to free starts the first.
     private var deferred: [(id: TaskID, note: String?)] = []
+    private var unwindingWaits: [TaskID: String] = [:]
     private var shuttingDown = false
     private var scheduler: Scheduler?
     private var schedulerRun: Task<Void, Never>?
@@ -686,8 +687,10 @@ public actor Engine: EngineBackend {
     }
 
     /// Continues a task parked by `wait_until` once its wait has ended. A task that is no longer waiting, because it was stopped, is left alone.
+    /// A wait that ends while the run that set it is still unwinding resumes when that run finishes.
     private func resumeAfterWait(_ id: TaskID, _ note: String) async {
         guard !shuttingDown, let record = try? await host.store.task(id), record.status == .waiting else { return }
+        guard runs[id] == nil else { unwindingWaits[id] = note; return }
         await restartOrDefer(id, surface: record.origin, afterWait: note)
     }
 
@@ -709,6 +712,7 @@ public actor Engine: EngineBackend {
     private func cancel(_ id: TaskID) { runs[id]?.cancel() }
     private func finished(_ id: TaskID) {
         runs[id] = nil; steers[id] = nil; liveBackground.withLock { _ = $0.remove(id) }; TaskControl.shared.end(id)
+        if let note = unwindingWaits.removeValue(forKey: id) { Task { await resumeAfterWait(id, note) } }
         if !deferred.isEmpty { Task { await startDeferred() } }
     }
 

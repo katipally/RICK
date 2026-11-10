@@ -437,6 +437,28 @@ private func waitFor(_ json: String, _ store: WaitStore?, now: @escaping @Sendab
     await rig.stop()
 }
 
+@Test @MainActor func aWaitThatEndsWhileTheFirstRunIsStillUnwindingStillResumesTheTask() async throws {
+    let file = FileManager.default.temporaryDirectory.appendingPathComponent("rick-wait-\(UUID().uuidString).txt")
+    defer { try? FileManager.default.removeItem(at: file) }
+    try Data("here".utf8).write(to: file)
+    let time = TestTime(start)
+    let rig = try await scheduled(time)
+    rig.script("wait for it", waitFor(#"{"kind": "file_exists", "path": "\#(file.path)"}"#, rig.host.waits, now: time.clock))
+    let events = try await rig.store.subscribe().events
+    let ticker = Task { @MainActor in
+        for await envelope in events {
+            guard case .taskStatus(.waiting, _) = envelope.event else { continue }
+            time.advance(6)
+            await rig.engine.tick()
+        }
+    }
+    defer { ticker.cancel() }
+    guard case .task(let record) = try await rig.engine.perform(.run(goal: "wait for it", options: RunOptions(surface: "cli:test"))) else { throw EngineError(.internalError, "no task") }
+    #expect(await waitUntil { (try? await rig.store.task(record.id)?.status) == .completed })
+    #expect(rig.book.prompts.last?.contains("[The wait you set for") == true)
+    await rig.stop()
+}
+
 @Test @MainActor func aWaitSurvivesTheEngineRestartingBecauseItLivesInTheDatabase() async throws {
     let file = FileManager.default.temporaryDirectory.appendingPathComponent("rick-wait-\(UUID().uuidString).txt")
     defer { try? FileManager.default.removeItem(at: file) }
