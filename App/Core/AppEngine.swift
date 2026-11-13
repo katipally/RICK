@@ -35,6 +35,13 @@ final class AppEngine {
         host.reminders = core.reminderStore
         host.fireReminders = { due, now in await core.fireReminders(due, now) }
         host.followUpResumed = { id, note in await core.followUpResumed(id, note) }
+        host.routineBlocked = { routine, asked in await core.routineBlocked(routine, asked) }
+        host.fanOutLimit = { await core.fanOutLimit }
+        host.home = core.home
+        host.longJobMinutes = { await core.settingsFile.value.longJobMinutes }
+        AgentProfiles.open(home: core.home)
+        host.crewModel = { role in await core.crewModel(for: role) }
+        host.crewBackend = { await core.crewBackend() }
         host.waitProbe = WaitProbe(fetcher: core.toolSystem.fetcher)
         host.tools = tools
         host.agents = AgentCatalog.live(home: core.home, rick: CommandLineTool.helper)
@@ -103,6 +110,27 @@ final class AppEngine {
         await engine.stopAll()
     }
 
+    /// Names each step of the model chain and whether its provider has a key. The key itself is never read here: `keyedProviders` only records that one exists.
+    private static func routeCheck(_ core: RickCore) -> DoctorCheck {
+        let steps = core.modelChain.map { entry -> DoctorCheck in
+            switch entry.route {
+            case .local: return DoctorCheck("route", .ok, "local: Apple on-device model")
+            case .pcc: return DoctorCheck("route", .ok, "Apple Private Cloud Compute")
+            case .auto:
+                let keyed = core.keyedProviders.map(\.rawValue).sorted()
+                return DoctorCheck("route", .ok, "auto: cloud keys: " + (keyed.isEmpty ? "none" : keyed.joined(separator: ", ")))
+            case .cloud(let provider):
+                let model = entry.model ?? core.cloudModel(for: provider)
+                let label = "\(provider.rawValue) \(model.isEmpty ? "(no model chosen)" : model)"
+                guard provider.keyRequired else { return DoctorCheck("route", core.isConfigured(provider) ? .ok : .warn, "\(label): no key needed, server address \(core.isConfigured(provider) ? "set" : "missing")") }
+                return DoctorCheck("route", core.keyedProviders.contains(provider) ? .ok : .fail, "\(label): API key \(core.keyedProviders.contains(provider) ? "present" : "missing")")
+            }
+        }
+        guard !steps.isEmpty else { return DoctorCheck("route", .fail, "model chain: no entry names a model") }
+        let levels = steps.map(\.level)
+        return DoctorCheck("route", levels.contains(.fail) ? .fail : levels.contains(.warn) ? .warn : .ok, steps.map(\.detail).joined(separator: " > "))
+    }
+
     private static func checks(_ core: RickCore) async -> [DoctorCheck] {
         let model = core.modelStatus
         let permissions = ComputerPermissions.current
@@ -122,6 +150,7 @@ final class AppEngine {
         let driverProbe = await ComputerDriverDiagnostics.check()
         return [
             DoctorCheck("model", core.canChat ? .ok : .fail, core.canChat ? core.modelName : model.detail),
+            routeCheck(core),
             DoctorCheck("accessibility", permissions.accessibility ? .ok : .warn, permissions.accessibility ? "granted to Rick" : "not granted: computer control is off"),
             DoctorCheck("screen", permissions.screenRecording ? .ok : .warn, permissions.screenRecording ? "granted to Rick" : "not granted: screen reading is off"),
             DoctorCheck("signing", identity.adHoc == false ? .ok : .warn, "\(identity.signingSummary) Running copy: \(identity.path)"),

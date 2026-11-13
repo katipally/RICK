@@ -7,10 +7,11 @@ import SwiftUI
 import RHome
 import RStore
 import RAgents
+import RCore
 import RChat
 import REngine
 import RMeetings
-import RTimeline
+import RSources
 import os
 
 @main
@@ -41,6 +42,7 @@ final class AppDelegate: NSObject, NSApplicationDelegate, NSMenuDelegate, Observ
     private var chat: ChatStore?
     private var voice: VoiceController?
     private var pushToTalk: PushToTalkMonitor?
+    private var dictation: DictationController?
     /// Where background task notices are spoken, through `BackgroundTasks.onNotice`.
     private var announcer: SpokenAnnouncer?
     private var handsFree: HandsFreeController?
@@ -50,12 +52,15 @@ final class AppDelegate: NSObject, NSApplicationDelegate, NSMenuDelegate, Observ
     private var notifier: TaskNotifier?
     private var item: NSStatusItem?
     private var demoItem: NSMenuItem?
+    private var freeModeItem: NSMenuItem?
     private var engine: AppEngine?
-    private var timelineService: TimelineService?
-    private var briefs: BriefLive?
+    private var handoff: ChatHandoff?
     private var meetingService: MeetingService?
     /// True once the engine, Keychain, probes, voice and file index have been started. XCTest hosts this app and must never start them.
     private(set) static var startedServices = false
+    /// Work nothing waits for starts here, after the notch is up.
+    private let afterLaunch = AfterLaunch()
+    private var launchSpan: Perf.Token?
     /// The mark's share of the menu bar's height: the dots span most of their square, so it matches the system icons beside it.
     private static let menuBarMarkShare: CGFloat = 0.8
 
@@ -63,7 +68,8 @@ final class AppDelegate: NSObject, NSApplicationDelegate, NSMenuDelegate, Observ
         guard !TestRun.isActive else { return }
         guard !Self.olderInstanceRunning else { NSApp.terminate(nil); return }
         Self.startedServices = true
-        Updater.shared.start()
+        launchSpan = Perf.begin(.launchTotal)
+        afterLaunch.run { Updater.shared.start() }
         ScreenContextMonitor.shared.start()
         NSApp.setActivationPolicy(.accessory)
         let status = NSStatusBar.system.statusItem(withLength: NSStatusItem.variableLength)
@@ -71,13 +77,14 @@ final class AppDelegate: NSObject, NSApplicationDelegate, NSMenuDelegate, Observ
         status.button?.setAccessibilityLabel("Rick")
         let menu = NSMenu()
         menu.addItem(withTitle: String(localized: "Open Rick"), action: #selector(openRick), keyEquivalent: "")
-        menu.addItem(withTitle: String(localized: "Open Time Travel"), action: #selector(openTimeTravel), keyEquivalent: "")
         menu.addItem(withTitle: String(localized: "Settings…"), action: #selector(openSettings), keyEquivalent: ",")
         menu.addItem(withTitle: String(localized: "Set Up Rick…"), action: #selector(setUpRick), keyEquivalent: "")
         demoItem = menu.addItem(withTitle: String(localized: "Show Rick How…"), action: #selector(showRickHow), keyEquivalent: "")
         menu.addItem(.separator())
         let stop = menu.addItem(withTitle: String(localized: "Stop Everything"), action: #selector(stopEverythingNow), keyEquivalent: "\u{1B}")
         stop.keyEquivalentModifierMask = .command
+        let freeMode = menu.addItem(withTitle: String(localized: "End Free Mode"), action: #selector(endFreeMode), keyEquivalent: "")
+        freeMode.isHidden = true; freeModeItem = freeMode
         menu.addItem(withTitle: String(localized: "Quit Rick"), action: #selector(quit), keyEquivalent: "q")
         for entry in menu.items { entry.target = self }
         if let update = Updater.shared.menuItem() { menu.insertItem(update, at: 4) }
@@ -89,18 +96,14 @@ final class AppDelegate: NSObject, NSApplicationDelegate, NSMenuDelegate, Observ
             guard let self else { return }
             do {
                 let home = RickHome.resolved()
-                try home.prepare()
+                try await Perf.measure(.launchHomePrepare) { try home.prepare() }
                 RickLog.use(file: home.logFile)
                 Diagnostics.start(home: home)
-                let database = try await RickMigration.run(home: home)
-                // A timeline that will not open costs only Time Travel, never the rest of Rick.
-                var timeline: TimelineStore?
-                do { timeline = TimelineStore(database: try await TimelineDatabase.open(directory: home.timeline), directory: home.timeline) }
-                catch { RickLog.error("Time Travel could not open its store: \(error.localizedDescription)") }
+                let database = try await Perf.measure(.launchMigrate) { try await RickMigration.run(home: home) }
                 var meetingStore: MeetingStore?
                 do { meetingStore = MeetingStore(database: try await MeetingDatabase.open(directory: home.meetings), directory: home.meetings) }
                 catch { RickLog.error("Meetings could not open its store: \(error.localizedDescription)") }
-                let core = RickCore(database: database, home: home, timeline: timeline, meetings: meetingStore)
+                let core = RickCore(database: database, home: home, meetings: meetingStore)
                 let attachments = AttachmentStore(directory: home.attachments)
                 // A database Rick fell back to is not the one ~/.rick/history may describe.
                 let history = database.isLegacyFallback ? nil : HistoryMirror(database: database, home: home)
@@ -111,14 +114,17 @@ final class AppDelegate: NSObject, NSApplicationDelegate, NSMenuDelegate, Observ
                     await history?.reconcile()
                 }
                 core.chatSearch = sessions
-                core.onSessionGapChange = { minutes in Task { await sessions.setIdleGap(Double(minutes) * 60) } }
-                try await core.load()
+                core.onSessionGapChange = { minutes, hour in Task { await sessions.setDayStart(hour: hour); await sessions.setIdleGap(Double(minutes) * 60) } }
+                try await Perf.measure(.launchCoreLoad) { try await core.load() }
                 self.core = core
                 core.stopEverything = { [weak self] in await self?.stopEverything() }
-                Task { await core.prefetchModels() }
-                core.watchNetwork()
                 let memory = core.toolSystem.memory
-                Task.detached(priority: .utility) { await memory?.warm() }
+                afterLaunch.run {
+                    Task { await Perf.measure(.launchPrefetchModels) { await core.prefetchModels() } }
+                    core.watchNetwork()
+                    core.warmMemory()
+                    Task.detached(priority: .utility) { _ = LoginShellPath.directories }
+                }
                 try await sessions.recoverOrphanedSegments()
                 let chat = ChatStore(core: core, sessions: sessions)
                 self.chat = chat
@@ -127,7 +133,7 @@ final class AppDelegate: NSObject, NSApplicationDelegate, NSMenuDelegate, Observ
                 let speech = NeuralSpeechOutput(model: core.voiceModel, audio: audio, busy: { chat.phase != .idle || (self.voice?.phase ?? .idle) != .idle })
                 let canHear = { core.voiceEnabled && AVCaptureDevice.authorizationStatus(for: .audio) == .authorized && SpeechTranscriber.isAvailable }
                 let approvals = VoiceApprovals(approver: core.approver, speech: speech, canHear: canHear,
-                                         micFree: { [weak self] in (self?.voice?.phase ?? .idle) == .idle }, keyLabel: { core.voiceKey.label })
+                                         micFree: { [weak self] in (self?.voice?.phase ?? .idle) == .idle }, isSpoken: { $0.caller == "chat" && chat.lastTurnWasSpoken }, keyLabel: { core.voiceKey.label })
                 let replies = SpokenReplies(speech: speech, enabled: { core.voiceReady && approvals.status == .idle }, progress: { core.spokenProgress }, turn: { chat.turnID })
                 approvals.start()
                 core.voiceApprovals = approvals
@@ -135,21 +141,23 @@ final class AppDelegate: NSObject, NSApplicationDelegate, NSMenuDelegate, Observ
                 chat.onReplyEvent = { replies.feed(run: $0, event: $1) }
                 chat.replyPace = { replies.voice }
                 let interrupt = { if chat.phase == .responding || chat.isRevealing, approvals.status == .idle { chat.interrupt() } else { replies.cutOff() } }
-                let voice = VoiceController(makeEngine: { SpeechAnalyzerEngine(audio: audio) }, send: { text in
+                let voice = VoiceController(makeEngine: { SpeechAnalyzerEngine(audio: audio, vocabulary: core.dictation.dictionary) }, dictionary: { core.dictation.dictionary }, send: { text in
                     if SpokenStop.everything(text) { self.stopEverythingNow(); return true }
                     let sent = chat.sendDictation(text)
                     if sent, chat.phase == .responding, !chat.isInterruptedByVoice { replies.sentByVoice(during: chat.runID) }
                     return sent
                 }, capture: {
-                    interrupt()
                     approvals.interruptReading()
                     if core.voiceEnabled { core.prepareVoice(); speech.prewarm() }
-                    return .answering(approvals: approvals, tasks: core.backgroundTasks)
-                })
+                    let answering = VoiceController.Capture.answering(approvals: approvals, tasks: core.backgroundTasks)
+                    if answering == nil { chat.beginGlance() } else { chat.dropGlance() }
+                    return answering
+                }, interrupt: interrupt)
+                voice.onCancel = { chat.dropGlance() }
                 let pushToTalk = PushToTalkMonitor(voice: voice)
                 let handsFree = HandsFreeController(voice: voice, replies: replies, settings: { core.handsFree }, approvalsIdle: { approvals.status == .idle },
                                                     chatIdle: { chat.phase == .idle }, canHear: canHear)
-                let announcer = SpokenAnnouncer(replies: replies, enabled: { core.voiceReady && core.speakTaskResults }, chatIdle: { chat.phase == .idle },
+                let announcer = SpokenAnnouncer(replies: replies, enabled: { core.voiceReady }, taskResults: { core.speakTaskResults }, chatIdle: { chat.phase == .idle },
                                                 voiceIdle: { voice.phase == .idle }, approvalsIdle: { approvals.status == .idle })
                 self.announcer = announcer
                 let notifier = TaskNotifier(tasks: core.backgroundTasks, approver: core.approver, enabled: { core.notifyTaskUpdates },
@@ -160,7 +168,8 @@ final class AppDelegate: NSObject, NSApplicationDelegate, NSMenuDelegate, Observ
                 let pills = ReminderPills(center: core.proactive, store: core.reminderStore)
                 pills.start()
                 core.onQuiesce { pills.stop() }
-                core.fireReminders = { [weak self] due, now in ReminderFiring.fire(due, at: now, center: core.proactive, store: core.reminderStore, pills: pills, openList: { self?.manager?.openReminders() }) }
+                core.fireReminders = { [weak self] due, now in ReminderFiring.fire(due, at: now, center: core.proactive, store: core.reminderStore, pills: pills, notify: { due, now in Task { await notifier.remind(due, at: now) } }, openList: { self?.manager?.openReminders() }) }
+                core.proactive.onShown = { if let line = SpokenProactive.line(for: $0), core.speakProactive || SpokenProactive.isTimer($0) { announcer.say(line) } }
                 core.backgroundTasks.onNotice = { announcer.enqueue($0); notifier.consider($0) }
                 core.backgroundTasks.onStarted = { notifier.requestAccess() }
                 let presence = SystemPresence()
@@ -173,50 +182,44 @@ final class AppDelegate: NSObject, NSApplicationDelegate, NSMenuDelegate, Observ
                 ambient.onBargeIn = { handsFree.bargedIn() }
                 core.ambient = ambient
                 pushToTalk.onTap = { handsFree.tapped() }
+                pushToTalk.onPress = { core.warmMemory(); if core.voiceReady { speech.prewarm() } }
                 chat.onUserSend = { replies.cutOff(); handsFree.userSent() }
                 chat.onInterrupt = { replies.cutOff() }
                 replies.onIdle = { handsFree.finishedSpeaking(); announcer.flush() }
                 watchReplies(of: chat, through: replies) { handsFree.chatBecameIdle(); announcer.flush() }
+                let dictation = DictationController(settings: { core.dictation }, busy: {
+                    (voice.phase != .idle && voice.phase != .notice) || replies.isSpeaking || speech.isSpeaking
+                }, sensitive: { SensitiveApps.covers(bundleID: $0.bundleID, name: $0.appName, extra: core.settingsFile.value.sensitiveApps) },
+                                                    makeEngine: { SpeechAnalyzerEngine(audio: audio, vocabulary: $0) }, notify: { voice.show($0) },
+                                                    suggest: { words in core.dictationSuggestions = Array((core.dictationSuggestions + words.filter { !core.dictationSuggestions.contains($0) }).suffix(6)) })
+                core.speakStep = { text in
+                    guard core.voiceReady, !dictation.isRecording else { return }
+                    _ = await speech.speak(text)
+                }
+                core.stopSpeakingStep = { speech.stop() }
                 self.voice = voice
                 self.pushToTalk = pushToTalk
+                self.dictation = dictation
                 core.onVoiceChange = { [unowned core] in
                     pushToTalk.apply(enabled: core.voiceEnabled, key: core.voiceKey)
+                    dictation.apply()
                     if !core.voiceEnabled { speech.unload(); replies.cutOff(); voice.cancel(); audio.coolDown() }
                     ambient.apply()
-                    core.prepareVoice()
                 }
                 core.onVoiceChange?()
-                if let timeline {
-                    // The service reads settings and presence from its own threads, so it gets a locked copy of the settings and a presence that answers from any thread. Neither may hop to the main actor: quit waits on the service while the main thread is not serving it.
-                    let settings = OSAllocatedUnfairLock(initialState: core.settingsFile.value)
-                    let service = TimelineService(store: timeline, home: home, settings: { settings.withLock { $0 } },
-                                                  away: { presence.reason })
-                    core.onTimelineChange = { [unowned core] in
-                        let latest = core.settingsFile.value
-                        settings.withLock { $0 = latest }
-                        service.apply()
-                        core.purgeScreenMemory()
-                    }
-                    core.onQuiesce { await service.shutdown() }
-                    core.timelineStore = timeline
-                    core.timelineService = service
-                    service.start()
-                    timelineService = service
-                }
                 let manager = NotchScreenManager()
                 self.manager = manager
                 if let meetingStore {
-                    // Like the timeline, the service reads settings from its own threads, so it gets a locked copy and nothing here hops to the main actor.
+                    // The service reads settings from its own threads, so it gets a locked copy and nothing here hops to the main actor.
                     let settings = OSAllocatedUnfairLock(initialState: core.settingsFile.value)
                     let events = core.toolSystem.events
-                    let capture = timelineService
-                    // Polling must never raise the Calendar prompt, so events are read only once the person has allowed it.
+                    // Reading events must never raise the Calendar prompt, so events are read only once the person has allowed it.
                     let service = MeetingService(store: meetingStore, home: home, settings: { settings.withLock { $0 } }, calendar: {
                         guard SystemAccess.calendar.status == .allowed else { return [] }
                         let now = Date()
-                        let found = (try? await events.events(from: now.addingTimeInterval(-3_600), to: now.addingTimeInterval(900))) ?? []
+                        let found = (try? await events.events(from: now.addingTimeInterval(-3_600), to: now.addingTimeInterval(86_400))) ?? []
                         return found.map { UpcomingEvent(id: $0.id, title: $0.title, start: $0.start, end: $0.end, allDay: $0.allDay, location: $0.location, notes: $0.notes) }
-                    }, focusedURL: { capture?.focusedURL() }, summarize: { try await MeetingSummarizer.summarize($0) })
+                    }, summarize: { try await MeetingSummarizer.summarize($0) })
                     let controller = MeetingController(service: service, audio: audio)
                     controller.onOffer = { [weak manager] offer in if manager?.needsBanner ?? true { notifier.offer(offer) } }
                     controller.onWithdrawn = { notifier.withdraw($0) }
@@ -234,6 +237,13 @@ final class AppDelegate: NSObject, NSApplicationDelegate, NSMenuDelegate, Observ
                 }
                 manager.start(core: core, chat: chat, voice: voice)
                 manager.speechLevel = { speech.level }
+                if let launchSpan {
+                    let ready = Int(-Self.processStart.timeIntervalSinceNow * 1_000)
+                    Perf.end(launchSpan, "since_process_start_ms=\(ready)")
+                    RickLog.info("launch ready \(ready) ms")
+                    self.launchSpan = nil
+                }
+                afterLaunch.begin()
                 let proactive = core.proactive
                 proactive.environment = ProactiveLive.environment(core: core, chat: chat, voice: voice, manager: manager)
                 proactive.onNotify = { notifier.offer($0) }
@@ -247,24 +257,15 @@ final class AppDelegate: NSObject, NSApplicationDelegate, NSMenuDelegate, Observ
                 }
                 core.onQuiesce { proactive.stop(); proactive.clearPending() }
                 proactive.start()
-                let briefs = BriefLive(core: core, presence: presence)
-                self.briefs = briefs
-                core.onQuiesce { briefs.stop() }
-                briefs.start()
-                if let digest = timelineService?.digest {
-                    let producer = ScreenMemoryProducer(inbox: core.screenMemory, proactive: proactive, memory: core.toolSystem.memory,
-                                                        isOn: { [unowned core] in core.settingsFile.value.proactive.enabled && core.settingsFile.value.proactive.screenMemory },
-                                                        open: { [weak manager] in manager?.openMemory() })
-                    producer.start(digest: digest)
-                    core.purgeScreenMemory()
-                    core.onQuiesce { [unowned core] in producer.stop(); core.screenMemory.clear() }
-                }
+                Task { await LegacyTimelineOffer.present(home: home, center: proactive) }
                 let promises = PromiseWatcher(center: proactive, reminders: core.reminderStore, isOn: { [unowned core] in core.settingsFile.value.proactive.enabled && core.settingsFile.value.proactive.promises },
                                               openReminders: { [weak manager] in manager?.openReminders() })
-                promises.start(items: timelineService?.digest.newItems(), recent: { [weak self] in
-                    (try? await self?.timelineService?.digest.items(since: Date().addingTimeInterval(-86_400), kinds: [.promise, .deadline], minConfidence: Promises.minConfidence)) ?? []
-                })
-                chat.onUserWords = { [weak promises] words, chatID in promises?.considerChat(words: words, chatID: chatID) }
+                let sideChats = SideChatOffer(center: proactive, sessions: chat.sessions, tasks: core.taskStore, isOn: { [unowned core] in core.settingsFile.value.proactive.enabled && core.settingsFile.value.proactive.sideChats },
+                                              move: { [weak chat] topic, keywords, chatID in await chat?.moveTopic(topic, keywords: keywords, from: chatID) })
+                chat.onUserWords = { [weak promises] words, chatID in
+                    promises?.considerChat(words: words, chatID: chatID)
+                    Task { await sideChats.consider(words: words, chatID: chatID) }
+                }
                 if let meetings = core.meetings {
                     meetings.onFinished = { [weak promises, weak meetings] id in
                         Task {
@@ -274,18 +275,30 @@ final class AppDelegate: NSObject, NSApplicationDelegate, NSMenuDelegate, Observ
                     }
                 }
                 core.onQuiesce { promises.stop() }
-                let followUps = FollowUps(center: proactive, tasks: core.taskStore, isOn: { [unowned core] in core.settingsFile.value.proactive.enabled && core.settingsFile.value.proactive.followUps },
-                                          schedule: { [unowned core] goal, note, when in try await FollowUps.park(goal: goal, note: note, when: when, core: core) },
+                let followUps = FollowUps(center: proactive, tasks: core.taskStore,
                                           open: { [weak chat, weak manager] target in
                                               switch target {
                                               case .mail(let url): NSWorkspace.shared.open(url)
-                                              case .composer(let text): manager?.openChat(); chat?.startConversation(asking: text, about: nil)
+                                              case .composer(let text): manager?.openChat(); chat?.startConversation(asking: text)
                                               }
                                           })
-                followUps.start(items: timelineService?.digest.newItems())
+                followUps.start()
                 core.followUpResumed = { [weak followUps] id, note in followUps?.expect(task: id, note: note) }
                 core.onQuiesce { followUps.stop() }
+                // Each source starts only when its switch is on; with all of them off the service only waits.
+                let opened = await Perf.measure(.launchSources) { await SourcesLive.start(core: core, home: home, meetings: meetingStore) }
+                if let personal = opened {
+                    let habits = HabitSuggester(center: proactive, sources: personal, routines: core.routineStore, isOn: { [unowned core] in core.settingsFile.value.sources.habits })
+                    habits.start()
+                    core.onQuiesce { habits.stop() }
+                }
                 watchSpeaking(of: speech) { manager.isSpeaking = $0 }
+                let companion = CursorCompanion()
+                Board.shared.onPoint = { companion.fly(to: $0) }
+                let companionWatch = Task {
+                    for await state in Observations({ CompanionState.resolve(voiceReady: core.voiceReady && core.cursorCompanion, voice: voice.phase, responding: chat.phase == .responding, spokenTurn: chat.lastTurnWasSpoken, speaking: speech.isSpeaking) }) { companion.show(state) }
+                }
+                core.onQuiesce { companionWatch.cancel(); Board.shared.onPoint = nil; companion.show(nil) }
                 let engine = try AppEngine(core: core)
                 self.engine = engine
                 do {
@@ -300,8 +313,20 @@ final class AppDelegate: NSObject, NSApplicationDelegate, NSMenuDelegate, Observ
                 } catch {
                     RickLog.error("The engine socket did not start: \(error.localizedDescription)")
                 }
-                RickRuntime.shared.publish(.init(core: core, engine: engine.engine, chat: chat, manager: manager, stopEverything: { [weak self] in await self?.stopEverything() }))
-                await presentSetupIfFirstRun(core: core, chat: chat, sessions: sessions)
+                let spotlight = SpotlightSync(sessions: sessions, memory: memory, routines: core.routineStore)
+                let handoff = ChatHandoff()
+                self.handoff = handoff
+                handoff.follow(chat, in: manager)
+                core.onQuiesce { await spotlight.stop(); handoff.stop() }
+                Task.detached(priority: .utility) { await spotlight.start() }
+                let appIndexing = Task {
+                    await afterLaunch.ready()
+                    await core.appConnector.reload()
+                    for await maps in Observations({ core.appConnector.maps }) { await spotlight.appsChanged(maps) }
+                }
+                core.onQuiesce { appIndexing.cancel() }
+                RickRuntime.shared.publish(.init(core: core, engine: engine.engine, chat: chat, manager: manager, spotlight: spotlight, stopEverything: { [weak self] in await self?.stopEverything() }))
+                await presentSetupIfFirstRun(core: core, sessions: sessions)
             } catch {
                 RickLog.error("Rick could not start: \(error.localizedDescription)")
                 let alert = NSAlert()
@@ -311,6 +336,15 @@ final class AppDelegate: NSObject, NSApplicationDelegate, NSMenuDelegate, Observ
             }
         }
     }
+    /// When this process started, from the kernel, so launch time counts what ran before the app's own code.
+    private static let processStart: Date = {
+        var info = kinfo_proc()
+        var size = MemoryLayout<kinfo_proc>.stride
+        var query: [Int32] = [CTL_KERN, KERN_PROC, KERN_PROC_PID, getpid()]
+        guard sysctl(&query, UInt32(query.count), &info, &size, nil, 0) == 0 else { return Date() }
+        let started = info.kp_proc.p_un.__p_starttime
+        return Date(timeIntervalSince1970: TimeInterval(started.tv_sec) + TimeInterval(started.tv_usec) / 1e6)
+    }()
     /// Checked before the core loads: loading marks the live instance's running tasks interrupted. Of two instances started together, only the younger yields.
     private static var olderInstanceRunning: Bool {
         guard let id = Bundle.main.bundleIdentifier else { return false }
@@ -323,22 +357,29 @@ final class AppDelegate: NSObject, NSApplicationDelegate, NSMenuDelegate, Observ
     func application(_ application: NSApplication, open urls: [URL]) {
         for link in urls.compactMap(DeepLink.init(url:)) { Task { await link.show() } }
     }
+    func application(_ application: NSApplication, continue userActivity: NSUserActivity, restorationHandler: @escaping ([any NSUserActivityRestoring]) -> Void) -> Bool {
+        guard let link = DeepLink(activity: userActivity) else { return false }
+        Task { await link.show() }
+        return true
+    }
     @objc fileprivate func openRick() { manager?.openChat() }
     @objc fileprivate func openSettings() { manager?.openSettings() }
-    @objc fileprivate func openTimeTravel() { manager?.openTimeTravel() }
-    @objc fileprivate func setUpRick() { OnboardingWindow.shared.show() }
+    @objc fileprivate func setUpRick() { OnboardingLauncher.shared.show() }
     @objc fileprivate func showRickHow() { if let core { DemoSession.shared.toggle(core: core) } }
 
     func menuNeedsUpdate(_ menu: NSMenu) {
+        freeModeItem?.isHidden = core?.approver.sessionPass != .granted
         demoItem?.title = DemoSession.shared.isRecording ? String(localized: "Stop Showing Rick") : String(localized: "Show Rick How…")
     }
 
     /// A fresh install opens setup. Anyone already using Rick is marked finished, so deleting their chats later does not bring it back.
-    private func presentSetupIfFirstRun(core: RickCore, chat: ChatStore, sessions: SessionManager) async {
-        OnboardingWindow.shared.attach(core: core, chat: chat, openRick: { [weak self] in self?.openRick() })
-        let hasSessions = (try? await sessions.segments(limit: 1))?.items.isEmpty != true
+    private func presentSetupIfFirstRun(core: RickCore, sessions: SessionManager) async {
+        OnboardingLauncher.shared.attach { [weak self] in self?.manager?.openOnboarding() }
+        // An unreadable history is unknown, not empty: decide next launch rather than show setup or mark it finished.
+        guard let recent = try? await sessions.segments(limit: 1) else { return }
+        let hasSessions = !recent.items.isEmpty
         if OnboardingPolicy.shouldShow(settings: core.settingsFile.value, hasKey: !core.keyedProviders.isEmpty, hasSessions: hasSessions) {
-            OnboardingWindow.shared.show()
+            OnboardingLauncher.shared.show()
         } else if !core.onboardingCompleted {
             do { try core.completeOnboarding() } catch { RickLog.error("Could not save that setup is finished: \(error.localizedDescription)") }
         }
@@ -353,9 +394,10 @@ final class AppDelegate: NSObject, NSApplicationDelegate, NSMenuDelegate, Observ
         }
     }
     @objc private func quit() { NSApp.terminate(nil) }
+    @objc private func endFreeMode() { core?.approver.endSessionPass() }
     @objc fileprivate func stopEverythingNow() { Task { await stopEverything() } }
 
-    /// Ends all of Rick's activity: the chat reply, speech, tasks, agents, tool servers, the browser, stay-awake and a meeting being recorded. Time Travel capture stays as it was set.
+    /// Ends all of Rick's activity: the chat reply, speech, tasks, agents, tool servers, the browser, stay-awake and a meeting being recorded.
     /// Safe when idle, and a second call while one runs does nothing.
     func stopEverything() async {
         guard let chat, !stopping else { return }
@@ -365,15 +407,18 @@ final class AppDelegate: NSObject, NSApplicationDelegate, NSMenuDelegate, Observ
         voice?.cancel()
         announcer?.clear()
         handsFree?.userSent()
+        dictation?.cancel()
+        WalkthroughRunner.stopActive()
         DemoSession.shared.cancel()
         let engineStop = Task { [engine] in await engine?.stopAll() }
         chat.core.approvals.cancelAll()
+        chat.core.approver.endSessionPass()
         chat.core.proactive.clearPending()
         chat.core.skillReviewer.cancel()
-        let (meeting, mcp, browser) = (meetingService, chat.core.mcp, chat.core.toolSystem.browser)
+        let (meeting, mcp, tools) = (meetingService, chat.core.mcp, chat.core.toolSystem)
         await bounded(by: Self.stopStepDeadline, fallback: ()) { await meeting?.stopRecording() }
         await bounded(by: Self.stopStepDeadline, fallback: ()) { await mcp.closeAll() }
-        await bounded(by: Self.stopStepDeadline, fallback: ()) { await browser?.close() }
+        await bounded(by: Self.stopStepDeadline, fallback: ()) { await tools.closeBrowsers() }
         Board.shared.clear()
         voice?.show(String(localized: "Stopped everything"))
         await bounded(by: Self.stopStepDeadline, fallback: ()) { await engineStop.value }
@@ -409,7 +454,7 @@ final class AppDelegate: NSObject, NSApplicationDelegate, NSMenuDelegate, Observ
             voice?.cancel()
             pushToTalk?.apply(enabled: false, key: .option)
             stopHotKey?.unregister()
-            let (engine, timelineService, meetingService, manager) = (engine, timelineService, meetingService, manager)
+            let (engine, meetingService, manager) = (engine, meetingService, manager)
             Task {
                 let began = ContinuousClock.now
                 let durable = await Self.runQuitSteps(within: Self.quitDeadline, [
@@ -419,10 +464,9 @@ final class AppDelegate: NSObject, NSApplicationDelegate, NSMenuDelegate, Observ
                 ])
                 let teardown: [(name: String, run: @Sendable () async -> Void)] = [
                     ("engine", { await engine?.stop() }),
-                    ("timeline", { await timelineService?.stop() }),
                     ("meetings", { await meetingService?.stop() }),
                     ("mcp", { await chat.core.mcp.closeAll() }),
-                    ("browser", { await chat.core.toolSystem.browser?.close() }),
+                    ("browser", { await chat.core.toolSystem.closeBrowsers() }),
                     ("notch", { await manager?.stop() })
                 ]
                 let running = OSAllocatedUnfairLock(initialState: Set(teardown.map(\.name)))
@@ -469,4 +513,38 @@ struct QuitGate {
         }
     }
     mutating func shutdownEnded() { phase = .readyToQuit }
+}
+
+/// The one point where work that nothing waits for starts: once the notch is up and the launch has had a moment to settle, so none of it competes with the first paint or the first answer.
+@MainActor
+final class AfterLaunch {
+    /// How long after the notch is up the deferred work starts. Measured: no.
+    static let settle = Duration.seconds(2)
+    private var jobs: [@MainActor () -> Void] = []
+    private var waiting: [CheckedContinuation<Void, Never>] = []
+    private var isReady = false
+
+    /// Runs `job` once the launch has settled, or now when it already has. Jobs start their own tasks, so one slow job holds up none.
+    func run(_ job: @escaping @MainActor () -> Void) {
+        if isReady { job() } else { jobs.append(job) }
+    }
+
+    /// Returns once the launch has settled.
+    func ready() async {
+        if isReady { return }
+        await withCheckedContinuation { waiting.append($0) }
+    }
+
+    /// The notch is up: the settle starts.
+    func begin() {
+        Task { [self] in
+            try? await Task.sleep(for: Self.settle)
+            isReady = true
+            let due = jobs
+            jobs = []
+            for job in due { job() }
+            for waiter in waiting { waiter.resume() }
+            waiting = []
+        }
+    }
 }

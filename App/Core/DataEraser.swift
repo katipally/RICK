@@ -16,6 +16,7 @@ extension RickCore {
         do { try await database.close() } catch { RickLog.error("Could not close the database before deleting it: \(error.localizedDescription)") }
         let folder = home, legacy = RickHome.legacyDirectory
         var problems = try await Task.detached(priority: .userInitiated) { try DataWipe.erase(folder, legacy: legacy).failures }.value
+        do { try await SpotlightIndex.shared.removeAll() } catch { problems.append(String(localized: "Spotlight: \(error.localizedDescription)")) }
         if includingKeys {
             do { try CloudProvider.forgetAllKeys() } catch { problems.append(String(localized: "API keys: \(error.localizedDescription)")) }
         }

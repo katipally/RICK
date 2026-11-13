@@ -27,6 +27,9 @@ targets:
     sources:
       - path: App
       - path: Shared/Cards
+      - path: Extension
+        type: folder
+        buildPhase: resources
       - path: Config/LaunchAgents/com.rick.app.engine.plist
         buildPhase:
           copyFiles:
@@ -34,7 +37,7 @@ targets:
             subpath: Contents/Library/LaunchAgents
     dependencies:
       - package: RickKit
-        products: [RChat, RComputer, RCore, REngine, RHome, RMCP, RMeetings, RModels, RStore, RTimeline, RTools]
+        products: [RApps, RChat, RComputer, RCore, REngine, RHome, RMCP, RMeetings, RModels, RSources, RStore, RTools]
       - target: RickCLI
         embed: true
         codeSign: true
@@ -55,16 +58,21 @@ targets:
         CFBundleURLTypes:
           - CFBundleURLName: com.rick.app
             CFBundleURLSchemes: [rick]
+        NSUserActivityTypes: [com.rick.app.chat]
         # Xcode has no INFOPLIST_KEY_ build setting for this key, so it is written to the plist directly.
-        NSScreenCaptureUsageDescription: Rick looks at an app's window when you ask it to, and when Time Travel is on, keeps screenshots and their text on this Mac so you can scroll back and search.
+        NSScreenCaptureUsageDescription: Rick looks at an app's window when you ask it to, so it can see what you see.
         NSAudioCaptureUsageDescription: When you say yes to recording a meeting, Rick records the sound your Mac plays from the call app, so it can transcribe what the other people said. The audio stays on this Mac.
         NSFocusStatusUsageDescription: Rick checks whether a Focus is on so it can stay quiet and not interrupt you while it is.
+        NSLocationUsageDescription: When you turn on Location in Privacy, Rick notes the places you stay at, only on this Mac, so it can answer questions about where you have been.
+        NSLocationAlwaysAndWhenInUseUsageDescription: When you turn on Location in Privacy, Rick notes the places you stay at, only on this Mac, so it can answer questions about where you have been.
+        NSHealthShareUsageDescription: When you turn on Health in Privacy, Rick reads daily steps, sleep and workouts into a summary that stays on this Mac.
     entitlements:
       path: App/Rick.entitlements
       properties:
         com.apple.security.personal-information.calendars: true
         com.apple.security.personal-information.addressbook: true
         com.apple.security.personal-information.photos-library: true
+        com.apple.security.personal-information.location: true
         com.apple.security.automation.apple-events: true
         com.apple.security.device.audio-input: true
     settings:
@@ -153,8 +161,8 @@ schemes:
         - package: RickKit/RChatTests
         - package: RickKit/RComputerTests
         - package: RickKit/RMCPTests
-        - package: RickKit/RTimelineTests
         - package: RickKit/RToolsTests
+        - package: RickKit/RAppsTests
         - package: RickKit/RModelsTests
         - package: RickKit/RStoreTests
         - package: RickKit/RAgentsTests

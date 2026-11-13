@@ -1,18 +1,32 @@
 import Foundation
 import Observation
+import RApps
 import RChat
 import RComputer
 import REngine
 import RHome
 import RMCP
 import RModels
+import RSources
 import RStore
-import RTimeline
 import RTools
 import os
 
+/// The slices of settings that the sources and meetings services act on, so a write to anything else leaves them alone.
+struct ServiceSettings: Equatable {
+    let sources: SourcesSettings
+    let meetings: [Int]
+
+    init(_ settings: RickSettings) {
+        sources = settings.sources
+        meetings = [settings.meetingsEnabled ? 1 : 0, settings.meetingsRetentionDays]
+    }
+}
+
 @MainActor @Observable
 final class RickCore {
+    /// `SensitiveApps` reads the user's list from any thread, so it gets a copy that needs no main-actor hop.
+    private nonisolated static let sensitiveMirror = OSAllocatedUnfairLock<[String]>(initialState: [])
     let database: RickDatabase
     let home: RickHome
     let settingsFile: ConfigFile<RickSettings>
@@ -20,13 +34,11 @@ final class RickCore {
     let skillLibrary: SkillLibrary
     let approver: Approver
     let approvals = InlineApprovalPresenter()
+    let cancelWindow = CancelWindow()
     let computerUse = ComputerUseStatus()
-    /// The apps approved for computer use in each conversation, so its next turn does not ask again. Dropped whole past `appGrantsLimit` conversations; the cost is one more question.
-    @ObservationIgnored var appGrants: [String: AppGrants] = [:]
-    static let appGrantsLimit = 64
     let toolSystem: ToolSystem
     let cardSources: CardSources
-    let mcp = MCPRegistry()
+    let mcp: MCPRegistry
     let taskJournal: AgentTaskJournal
     let taskStore: TaskStore
     let waitStore: WaitStore
@@ -37,26 +49,38 @@ final class RickCore {
     let backgroundTasks: BackgroundTasks
     /// What History > Tasks shows: delegated work sorted by what needs the person. Built on first use.
     @ObservationIgnored private(set) lazy var inbox = DelegateInbox(core: self)
-    /// What History > Reminders shows: Rick's own reminders, a page at a time. Built on first use.
+    /// What Routines > One-time shows: Rick's own reminders, a page at a time. Built on first use.
     @ObservationIgnored private(set) lazy var reminders = RemindersModel(store: reminderStore)
     /// The one owner of unprompted nudges; the notch, Settings and the notification fallback only draw and drive it.
     let proactive: ProactiveCenter
-    /// What Memory > Suggestions lists: facts the screen suggested, saved only when the person approves.
-    let screenMemory: ScreenMemoryInbox
     /// The memory block each turn read, until the chat takes it to show which memories shaped the reply.
     let turnMemory = TurnMemoryLog()
+    /// What Memory > Lessons lists: rules kept from the person's corrections, one file each in `memory/lessons`.
+    /// Counts what Rick learned or unlearned, so the Memory lists reload.
+    var memoryChanges = 0
+    @ObservationIgnored private(set) lazy var lessons = MemoryStore(directory: home.memory.appendingPathComponent(Lessons.folderName, isDirectory: true))
     /// The app the person used before Rick, for a turn about the desktop. A test replaces it, since the front app of the machine running it is no part of what a turn builds.
     @ObservationIgnored var screenHint: @MainActor () -> String = { ScreenContextMonitor.shared.targetHint }
     /// Set once the app has built it, so the approval card can show the spoken exchange.
     var voiceApprovals: VoiceApprovals?
     /// Set once the app has built it, so Settings can say what speaking over Rick is doing.
     var ambient: AmbientListener?
+    /// Words the person corrected by hand after a dictation, offered in Settings to add to the dictionary.
+    var dictationSuggestions: [String] = []
+    /// Rick's voice for a walkthrough step, and its stop. Set once the app has built the speech output; nil until then.
+    @ObservationIgnored var speakStep: (@MainActor @Sendable (String) async -> Void)?
+    @ObservationIgnored var stopSpeakingStep: (@MainActor @Sendable () -> Void)?
     let audit: AuditStore
     let voiceModel: NeuralVoiceModel
     private(set) var skillCatalog: [RickSkill] = []
     /// Runs a turn for every surface, so a conversation continued from the Notch or the command line sees the other's messages.
-    @ObservationIgnored private(set) lazy var runner = TurnRunner(store: taskStore, waits: waitStore) { [unowned self] job in try await self.prepareTurn(job) }
+    @ObservationIgnored private(set) lazy var runner: TurnRunner = {
+        let made = TurnRunner(store: taskStore, waits: waitStore) { [unowned self] job in try await self.prepareTurn(job) }
+        made.whenTaskEnds { [approver] id in await approver.endTask(id) }
+        return made
+    }()
     @ObservationIgnored private(set) lazy var skillReviewer = SkillReviewer(library: skillLibrary) { [unowned self] in await refreshSkills() }
+    @ObservationIgnored private(set) lazy var appConnector = AppConnector(store: AppMapStore(directory: home.apps)) { [unowned self] url, progress in try await designAppCLI(at: url, progress: progress) }
     private(set) var mcpStatus: [String: MCPTestStatus] = [:]
     private(set) var dependencyStatus: [String: MCPDependencyStatus] = [:]
     var extensionError: String?
@@ -72,13 +96,14 @@ final class RickCore {
     private(set) var supportsImages = false
     private(set) var contextSize: Int?
     var sessionGapMinutes: Int { settingsFile.value.sessionGapMinutes }
+    var dayStartHour: Int { settingsFile.value.dayStartHour }
     static let maxReplyTokens = 512
     static let parkedModelIdle = Duration.seconds(10 * 60)
     var customInstructions: String { settingsFile.value.customInstructions }
     var disabledSkills: [String] { settingsFile.value.disabledSkills }
     var mcpServers: [MCPServerConfig] { mcpFile.value }
-    var configError: String? { settingsFile.error ?? mcpFile.error }
-    var onSessionGapChange: ((Int) -> Void)?
+    var configError: String? { settingsFile.error ?? mcpFile.error ?? settingsFile.warning }
+    var onSessionGapChange: ((_ minutes: Int, _ dayStartHour: Int) -> Void)?
     /// Work that has to finish before the data folder is erased, registered by whatever else writes into it: the engine, the chat.
     @ObservationIgnored private(set) var quiescers: [@MainActor () async -> Void] = []
     func onQuiesce(_ work: @escaping @MainActor () async -> Void) { quiescers.append(work) }
@@ -87,15 +112,15 @@ final class RickCore {
     @ObservationIgnored var fireReminders: @MainActor @Sendable ([Reminder], Date) async -> Void = { _, _ in }
     /// A follow-up's time came and its task is about to continue with its note, set by the app so it can offer a draft when that turn ends.
     @ObservationIgnored var followUpResumed: @MainActor @Sendable (TaskID, String) async -> Void = { _, _ in }
-    /// Stops everything Rick is doing, set by the app. Time Travel capture is left as the person set it.
+    /// Stops everything Rick is doing, set by the app.
     @ObservationIgnored var stopEverything: (@MainActor () async -> Void)?
-    var onTimelineChange: (() -> Void)?
-    /// What the Time Travel tab reads and asks, set by the app once they exist. Nil when the timeline could not be opened.
-    @ObservationIgnored var timelineStore: TimelineStore?
-    @ObservationIgnored var timelineService: TimelineService?
+    /// The personal sources and the graph built from them, set by the app once their index opens. Nil when it could not.
+    @ObservationIgnored var sources: SourcesService?
+    var onSourcesChange: (() -> Void)?
     /// Set by the app once the meetings store opens; nil when it could not. Settings changes reach the service through `onMeetingsChange`.
     @ObservationIgnored var meetings: MeetingController?
     @ObservationIgnored var onMeetingsChange: (() -> Void)?
+    @ObservationIgnored private var servicesSeen = ServiceSettings(RickSettings())
     /// What `chat_search` reads, set once the conversation store exists.
     @ObservationIgnored var chatSearch: (any ChatSearching)?
     var voiceEnabled: Bool { settingsFile.value.voiceEnabled }
@@ -104,13 +129,14 @@ final class RickCore {
     var autoOpenOnAnswer: Bool { settingsFile.value.autoOpenOnAnswer }
     var notifyTaskUpdates: Bool { settingsFile.value.notifyTaskUpdates }
     var memorySuggestions: Bool { settingsFile.value.memorySuggestions }
+    var learnAutomatically: Bool { settingsFile.value.learnAutomatically }
     var voiceKey: PushToTalkKey { PushToTalkKey(rawValue: settingsFile.value.voiceKey) ?? .option }
+    var dictation: DictationSettings { settingsFile.value.dictation }
+    var dictationKey: PushToTalkKey { PushToTalkKey(rawValue: dictation.key) ?? .control }
     var canChat: Bool { modelStatus.isAvailable }
     var onboardingCompleted: Bool { settingsFile.value.onboardingCompleted }
-    /// Time Travel is on and not paused, so frames are being read.
-    var timelineCaptures: Bool { settingsFile.value.timelineEnabled && !settingsFile.value.timelinePaused }
 
-    init(database: RickDatabase, home: RickHome, timeline: (any TimelineSearching)? = nil, meetings: (any MeetingSearching)? = nil) {
+    init(database: RickDatabase, home: RickHome, meetings: (any MeetingSearching)? = nil) {
         self.database = database
         self.home = home
         voiceModel = NeuralVoiceModel(folder: home.models.appendingPathComponent("phonon", isDirectory: true))
@@ -123,33 +149,39 @@ final class RickCore {
         audit = AuditStore(database: database)
         let settings = ConfigFile(url: home.settings, fallback: RickSettings(), decode: RickSettings.decode, encode: { try $0.encoded() })
         settingsFile = settings
+        let initialSensitive = settings.value.sensitiveApps
+        Self.sensitiveMirror.withLock { $0 = initialSensitive }
+        SensitiveApps.useExtra { RickCore.sensitiveMirror.withLock { $0 } }
         proactive = ProactiveCenter(home: home, settings: { settings.value.proactive })
+        mcp = MCPRegistry(browser: { await MCPWebAuth.session() }, elicit: { [approvals] request in await Self.answer(request, via: approvals) })
         approver = Approver(settings: settings, presenter: approvals, audit: audit, tasks: tasks)
+        approver.cancelWindow = cancelWindow
+        approver.keepGrants(in: home.data.appendingPathComponent("approval-grants.json"))
         var system = ToolSystem.live(rickHome: home, searchInsideFiles: { await MainActor.run { settings.value.searchInsideFiles } }, useRealProfile: { await MainActor.run { settings.value.browserUseRealProfile } },
                             allowedBrowsers: { await MainActor.run { settings.value.browserConsent.map(Set.init) } },
                             agreeToDownload: { [approver] card in try await approver.authorize(ApprovalRequest(tool: "browse", action: "download", summary: card, risk: .system, caller: "browser")) })
-        system.timeline = timeline
         system.cancelScheduled = { id in
             try await ScheduleService(reminders: reminders, waits: waits, routines: routines, tasks: tasks, taskID: nil).undo(id)
         }
-        system.timelineEnabled = { await MainActor.run { settings.value.timelineEnabled } }
-        system.frameAllowed = { frame in await MainActor.run { FrameAttachPolicy(settings: settings.value, ownBundleID: Bundle.main.bundleIdentifier).allows(frame) } }
-        system.timelineVisible = { await MainActor.run { let policy = FrameAttachPolicy(settings: settings.value, ownBundleID: Bundle.main.bundleIdentifier); return { policy.shows(bundleID: $0, app: $1, windowTitle: $2) } } }
+        system.scheduler = ScheduleService(reminders: reminders, waits: waits, routines: routines, tasks: tasks, taskID: nil)
+        system.extensionAllowed = { await MainActor.run { Set(settings.value.browserExtension) } }
+        system.agreeToExtension = { [approver] card in try await approver.authorize(ApprovalRequest(tool: "browse", action: "own browser", summary: card, risk: .system, caller: "browser")) }
         system.meetings = meetings
         system.meetingsEnabled = { await MainActor.run { settings.value.meetingsEnabled } }
         toolSystem = system
-        screenMemory = ScreenMemoryInbox(url: home.proactive.appendingPathComponent("screen-memory.json"), memory: system.memory)
+        do { try system.extensionBridge?.start() } catch { RickLog.error("Browser extension link: \(error.localizedDescription)") }
         cardSources = CardSources(system, tasks: tasks)
         mcpFile = ConfigFile(url: home.mcp, fallback: [], decode: MCPServerConfig.decodeFile, encode: MCPServerConfig.fileData)
         skillLibrary = SkillLibrary(directory: home.skills, builtins: DesktopWorkflows.skills + FeatureSkills.all)
         consent.replace(with: settings.value.cloudConsent)
+        servicesSeen = ServiceSettings(settings.value)
         settingsFile.onChange = { [unowned self] settings in
             consent.replace(with: settings.cloudConsent)
+            Self.sensitiveMirror.withLock { $0 = settings.sensitiveApps }
             FileSearch.apply(settings)
-            onSessionGapChange?(settings.sessionGapMinutes)
+            onSessionGapChange?(settings.sessionGapMinutes, settings.dayStartHour)
             onVoiceChange?()
-            onTimelineChange?()
-            onMeetingsChange?()
+            reachServices(settings)
             proactive.tick()
             if !settings.browserUseRealProfile { Task { do { try await toolSystem.browser?.revokeRealProfile() } catch { RickLog.error("Browser login copy: \(error.localizedDescription)") } } }
             applyRetention(settings)
@@ -179,13 +211,12 @@ final class RickCore {
         await mcp.configure(mcpServers)
         Task { _ = await probes.refresh() }
         await refreshSkills()
-        onSessionGapChange?(sessionGapMinutes)
+        onSessionGapChange?(sessionGapMinutes, dayStartHour)
         refreshModelStatus()
     }
-    private static let signposter = OSSignposter(subsystem: RickLog.subsystem, category: "perf")
     func refreshModelStatus() {
-        let interval = Self.signposter.beginInterval("refreshModelStatus")
-        defer { Self.signposter.endInterval("refreshModelStatus", interval) }
+        let span = Perf.begin(.modelStatus)
+        defer { Perf.end(span) }
         let status = AppleSystemModel.status
         // Reading the context size and name takes about 13 ms each on the main actor, and they change only with availability.
         if status != modelStatus || status.isAvailable && contextSize == nil {
@@ -202,6 +233,12 @@ final class RickCore {
         (DeferredBackend(.apple), supportsImages)
     }
 
+    /// Loads the memory's embedding model and vectors ahead of the first turn. Call it whenever the person signals they are about to ask; after the first call it costs nothing.
+    func warmMemory() {
+        guard let memory = toolSystem.memory else { return }
+        Task.detached(priority: .utility) { await memory.warm() }
+    }
+
     /// Warms Apple's on-device session when the panel opens, with the instructions and tools the next message will most likely get.
     /// A route that starts elsewhere and a turn already running are left alone. One warm-up at a time.
     func prewarmSession() {
@@ -216,23 +253,23 @@ final class RickCore {
         }
     }
 
-    var routePreference: RoutePreference { RoutePreference(setting: settingsFile.value.route) }
-    func setRoute(_ preference: RoutePreference) throws {
-        try settingsFile.update { $0.route = preference.setting }
+    /// The lines of the model chain that parse; one that names nothing is ignored.
+    var modelChain: [ChainEntry] { settingsFile.value.modelChain.compactMap(ChainEntry.init(setting:)) }
+    func setModelChain(_ chain: [ChainEntry]) throws {
+        try settingsFile.update { $0.modelChain = chain.map(\.setting) }
         Task { await prefetchModels() }
     }
+    /// Where a kind of side job runs; `same` when nothing is chosen.
+    func auxChoice(_ slot: AuxSlot) -> HelperChoice { HelperChoice(setting: settingsFile.value.auxModels[slot.rawValue] ?? "same") }
+    func setAux(_ slot: AuxSlot, _ choice: HelperChoice) throws { try settingsFile.update { $0.auxModels[slot.rawValue] = choice == .same ? nil : choice.setting } }
     func cloudModel(for provider: CloudProvider) -> String { settingsFile.value.cloudModels[provider.rawValue] ?? provider.defaultModel }
-    func setCloudModel(_ id: String, for provider: CloudProvider) throws { try settingsFile.update { $0.cloudModels[provider.rawValue] = id } }
-    var helperChoice: HelperChoice { HelperChoice(setting: settingsFile.value.helperModel) }
-    func setHelperChoice(_ choice: HelperChoice) throws { try settingsFile.update { $0.helperModel = choice.setting } }
-    var fallbackToLocal: Bool { settingsFile.value.fallbackToLocal }
-    func setFallbackToLocal(_ on: Bool) throws { try settingsFile.update { $0.fallbackToLocal = on } }
+    func setCloudModel(_ id: String, for provider: CloudProvider) throws {
+        try settingsFile.update { $0.cloudModels[provider.rawValue] = id }
+        routeHealth.reset(.cloud(provider))
+    }
     /// The thinking level for a provider's `rawValue`, or `local`.
     func reasoningEffort(for key: String) -> Effort { settingsFile.value.reasoningEffort[key].flatMap(Effort.init(rawValue:)) ?? .default }
     func setReasoningEffort(_ effort: Effort, for key: String) throws { try settingsFile.update { $0.reasoningEffort[key] = effort == .default ? nil : effort.rawValue } }
-    /// `same`, `apple`, or a cloud provider's `rawValue`.
-    var imageRoute: String { settingsFile.value.imageRoute }
-    func setImageRoute(_ route: String) throws { try settingsFile.update { $0.imageRoute = route } }
     /// `off`, `openai`, `google`, `openrouter` or `apple`.
     var imageOutput: String { settingsFile.value.imageOutput }
     func setImageOutput(_ output: String) throws { try settingsFile.update { $0.imageOutput = output } }
@@ -281,7 +318,7 @@ final class RickCore {
     /// Whether the provider's chosen model reads images, which is what lets it take the image input.
     func seesImages(_ provider: CloudProvider) -> Bool { router(choice: nil).seesImages(provider) }
     /// Whether the Helpers choice reads images, so the jobs that need them can use it.
-    func helperReadsImages() -> Bool { router(choice: nil).helperReadsImages(helperChoice) }
+    func helperReadsImages() -> Bool { router(choice: nil).helperReadsImages(auxChoice(.fast)) }
     func hasConsent(_ provider: CloudProvider) -> Bool { settingsFile.value.cloudConsent.contains(provider.rawValue) }
     /// Records the user's agreement, or withdraws it. Nothing goes to a provider while it is withdrawn.
     func setConsent(_ provider: CloudProvider, granted: Bool) throws { try setConsent(named: provider.rawValue, granted: granted) }
@@ -313,14 +350,16 @@ final class RickCore {
 
     /// The model for one turn: the first target the route allows, with the rest as honest fallbacks. Cloud targets get the larger reply
     /// budget a cloud model can use; the request is returned with it.
-    /// `choice` is a `--model` from the command line: it replaces the Settings route for this turn and can name a provider's model, but consent and keys still apply.
+    /// `choice` is a `--model` from the command line: it goes first in the Settings chain for this turn and can name a provider's model, but consent and keys still apply.
+    /// `slot` is `.voice` for a spoken turn, which puts that slot's model first. `machinePaced` is a turn no one waits on between rounds.
     func routed(_ request: ModelRequest, local: LocalBackend, choice: ModelArgument? = nil, build: @escaping @Sendable (LocalBackend) -> any ChatModel) async -> (model: RoutedChatModel, request: ModelRequest) {
         await routed(request, local: DeferredBackend(local), localSeesImages: local.supportsImages, choice: choice, build: build)
     }
 
-    func routed(_ request: ModelRequest, local: DeferredBackend, localSeesImages: Bool, choice: ModelArgument? = nil, adapt: @escaping @Sendable (Int, ModelRequest) -> ModelRequest = { $1 },
+    func routed(_ request: ModelRequest, local: DeferredBackend, localSeesImages: Bool, choice: ModelArgument? = nil, slot: AuxSlot? = nil, machinePaced: Bool = false, adapt: @escaping @Sendable (Int, ModelRequest) -> ModelRequest = { $1 },
                 build: @escaping @Sendable (LocalBackend) -> any ChatModel) async -> (model: RoutedChatModel, request: ModelRequest) {
-        let router = self.router(choice: choice)
+        var router = self.router(choice: choice, slot: slot)
+        router.machinePaced = machinePaced
         let plan = router.plan(.init(request), localWindow: local.contextSize, localSeesImages: localSeesImages)
         let made = await RoutedChatModel.make(plan: plan, router: router, local: local, adapt: adapt, build: build)
         var request = request
@@ -328,17 +367,17 @@ final class RickCore {
         return (made.model, request)
     }
 
-    /// The Helpers choice for one side job: its own backend, or nil when the job follows the chat's route. Read at each use, so a target that has gone down is skipped.
+    /// A slot's choice for one side job: its own backend, or nil when the job follows the chat's route. Read at each use, so a target that has gone down is skipped.
     /// `images` says the job reads pictures, which only a target that reads them may take.
-    func helpers(local: DeferredBackend, localSeesImages: Bool, choice: ModelArgument?) -> @Sendable (_ images: Bool) async -> LocalBackend? {
-        let router = router(choice: choice), helper = helperChoice
+    func helpers(slot: AuxSlot = .fast, local: DeferredBackend, localSeesImages: Bool, choice: ModelArgument?) -> @Sendable (_ images: Bool) async -> LocalBackend? {
+        let router = router(choice: choice), helper = auxChoice(slot)
         return { await router.helperBackend(helper, images: $0, localWindow: local.contextSize, localSeesImages: localSeesImages) }
     }
 
     /// The tool results a fold of this turn's chat must leave out for the Helpers choice: those the chat route could not have sent to the helper's target.
-    func summaryWithheld(_ request: ModelRequest, local: DeferredBackend, localSeesImages: Bool, choice: ModelArgument?) -> Set<String> {
-        let offMac = router(choice: choice).plan(.init(request), localWindow: local.contextSize, localSeesImages: localSeesImages).targets.filter(\.leavesMac).map(\.name)
-        return helperChoice.summaryWithheld(chatOffMac: offMac, timelineCloudAccess: settingsFile.value.timelineCloudAccess)
+    func summaryWithheld(_ request: ModelRequest, local: DeferredBackend, localSeesImages: Bool, choice: ModelArgument?, slot: AuxSlot? = nil) -> Set<String> {
+        let offMac = router(choice: choice, slot: slot).plan(.init(request), localWindow: local.contextSize, localSeesImages: localSeesImages).targets.filter(\.leavesMac).map(\.name)
+        return auxChoice(.fast).summaryWithheld(chatOffMac: offMac)
     }
 
     /// Where the desktop worker, its checker, the screen reader and the skill review run: on the Helpers choice when it can take the job, else on the chat's route, read at each use so a target that has gone down moves the next one along.
@@ -349,9 +388,12 @@ final class RickCore {
             if let backend = await helped(false) { return backend }
             return await router.remoteBackend(need(), localWindow: local.contextSize, localSeesImages: localSeesImages)
         }
-        // The desktop worker and screen reader look at screenshots, so they follow the image route even when the chat message holds none.
+        // The desktop worker and screen reader look at screenshots, so they follow the vision slot even when the chat message holds none, then the fast slot if it reads images.
+        // A vision slot of `local` is Apple Intelligence, which only the chat route's image handling reaches.
+        let seen = helpers(slot: .vision, local: local, localSeesImages: localSeesImages, choice: choice), visionLocal = auxChoice(.vision) == .local
         let screen: @Sendable () async -> LocalBackend? = {
-            if let backend = await helped(true) { return backend }
+            if let backend = await seen(true) { return backend }
+            if !visionLocal, let backend = await helped(true) { return backend }
             var sized = need()
             sized.images = true
             return await router.remoteBackend(sized, localWindow: local.contextSize, localSeesImages: localSeesImages)
@@ -365,14 +407,21 @@ final class RickCore {
         return local.wasUsed ? await local() : nil
     }
 
-    private func router(choice: ModelArgument?) -> ModelRouter {
-        var models = settingsFile.value.cloudModels
-        if let choice, let id = choice.model { models[choice.route] = id }
-        var router = ModelRouter(preference: choice.map { RoutePreference(setting: $0.route) } ?? routePreference, consent: consent, health: routeHealth, models: models, baseURLs: settingsFile.value.cloudBaseURLs)
-        router.fallbackToLocal = settingsFile.value.fallbackToLocal
+    private func router(choice: ModelArgument?, slot: AuxSlot? = nil) -> ModelRouter {
+        var chain = modelChain
+        if let choice, let entry = ChainEntry(setting: choice.route + (choice.model.map { ":" + $0 } ?? "")) { chain.insert(entry, at: 0) }
+        if let entry = slot.flatMap({ auxChoice($0).entry }) { chain.insert(entry, at: 0) }
+        var router = ModelRouter(chain: chain, consent: consent, health: routeHealth, models: settingsFile.value.cloudModels, baseURLs: settingsFile.value.cloudBaseURLs)
         router.efforts = settingsFile.value.reasoningEffort
-        router.imageRoute = settingsFile.value.imageRoute
+        router.auxModels = settingsFile.value.auxModels
         return router
+    }
+
+    /// Whether adding the pictures `request` holds would leave its route as it is, so a picture nobody asked for never moves a turn to another model.
+    func pictureKeepsRoute(_ request: ModelRequest, local: DeferredBackend, localSeesImages: Bool, choice: ModelArgument?, slot: AuxSlot? = nil) -> Bool {
+        let router = router(choice: choice, slot: slot), need = ModelRouter.Need(request)
+        let seen = router.plan(need, localWindow: local.contextSize, localSeesImages: localSeesImages)
+        return seen.refusal.isEmpty && seen.hops == router.plan(.init(tokens: need.tokens, images: false), localWindow: local.contextSize, localSeesImages: localSeesImages).hops
     }
 
     func startsOnDevice(_ request: ModelRequest, local: DeferredBackend, localSeesImages: Bool) -> Bool {
@@ -381,23 +430,30 @@ final class RickCore {
 
     /// The window of every target a turn could land on, the first target first, so each gets the tools and results sized for it.
     /// `offMac` names the targets, a fallback included, that answer off this Mac; empty when none do.
-    func routeWindows(_ request: ModelRequest, local: DeferredBackend, localSeesImages: Bool, choice: ModelArgument? = nil) async -> (windows: [Int], offMac: [String]) {
-        let router = router(choice: choice)
+    func routeWindows(_ request: ModelRequest, local: DeferredBackend, localSeesImages: Bool, choice: ModelArgument? = nil, slot: AuxSlot? = nil) async -> (windows: [Int], offMac: [String]) {
+        let router = router(choice: choice, slot: slot)
         let plan = router.plan(.init(request), localWindow: local.contextSize, localSeesImages: localSeesImages)
         // Each cloud target may read its provider's model list, so they are read together and returned in the plan's order.
         let windows = await withTaskGroup(of: (Int, Int).self) { group in
-            for (index, target) in plan.targets.enumerated() { group.addTask { (index, await router.window(of: target, local: local.contextSize)) } }
-            var windows = [Int](repeating: 0, count: plan.targets.count)
+            for (index, hop) in plan.hops.enumerated() { group.addTask { (index, await router.window(of: hop, local: local.contextSize)) } }
+            var windows = [Int](repeating: 0, count: plan.hops.count)
             for await (index, window) in group { windows[index] = window }
             return windows
         }
         return (windows, plan.targets.filter(\.leavesMac).map(\.name))
     }
 
-    /// Reads the model list of the provider the route is set to, so `routeWindows` finds it remembered instead of waiting on the network after the prompt is built.
-    func warmWindow(choice: ModelArgument?, local: DeferredBackend) async {
-        let router = router(choice: choice)
-        if case .cloud(let provider) = router.preference { _ = await router.window(of: .cloud(provider), local: local.contextSize) }
+    /// The context window of the route's first target before the request exists, so what is sized to the window (memory) follows the model that will answer, not this Mac's.
+    func primaryWindow(local: DeferredBackend, localSeesImages: Bool, choice: ModelArgument? = nil, slot: AuxSlot? = nil) async -> Int {
+        let router = router(choice: choice, slot: slot)
+        guard let first = router.plan(.init(tokens: 0, images: false), localWindow: local.contextSize, localSeesImages: localSeesImages).hops.first else { return local.contextSize }
+        return await router.window(of: first, local: local.contextSize)
+    }
+
+    /// Reads the model list of the provider the chain starts with, so `routeWindows` finds it remembered instead of waiting on the network after the prompt is built.
+    func warmWindow(choice: ModelArgument?, local: DeferredBackend, slot: AuxSlot? = nil) async {
+        let router = router(choice: choice, slot: slot)
+        if let entry = router.chain.first, case .cloud(let provider) = entry.route { _ = await router.window(of: Hop(.cloud(provider), model: entry.model), local: local.contextSize) }
     }
 
     /// What answered a turn: the routed model's current target, or the local model once it has been used. Nil while nothing has started.
@@ -410,11 +466,21 @@ final class RickCore {
     }
 
     func setVoice(enabled: Bool, key: PushToTalkKey) throws {
+        if key.conflicts(with: dictationKey) { throw KeyConflict(key: key) }
         try settingsFile.update { $0.voiceEnabled = enabled; $0.voiceKey = key.rawValue }
         onVoiceChange?()
     }
 
-    /// Installs Rick's voice when voice is on and it is not there, or could not start. Nothing downloads while voice is off.
+    /// Changes dictation settings. A key that matches the voice key is refused, so the two never fight over one press.
+    func setDictation(_ change: (inout DictationSettings) -> Void) throws {
+        var next = dictation
+        change(&next)
+        if (PushToTalkKey(rawValue: next.key) ?? .control).conflicts(with: voiceKey) { throw KeyConflict(key: PushToTalkKey(rawValue: next.key) ?? .control) }
+        try settingsFile.update { $0.dictation = next }
+        onVoiceChange?()
+    }
+
+    /// Installs Rick's voice when voice is on and it is not there, or could not start. Called at the first press of the voice key, so nothing downloads at launch or while voice is off.
     func prepareVoice() {
         guard voiceEnabled else { return }
         switch voiceModel.state {
@@ -426,42 +492,42 @@ final class RickCore {
     func setAutoOpenOnAnswer(_ enabled: Bool) throws { try settingsFile.update { $0.autoOpenOnAnswer = enabled } }
     func setNotifyTaskUpdates(_ enabled: Bool) throws { try settingsFile.update { $0.notifyTaskUpdates = enabled } }
     func setMemorySuggestions(_ enabled: Bool) throws { try settingsFile.update { $0.memorySuggestions = enabled } }
+    func setLearnAutomatically(_ enabled: Bool) throws { try settingsFile.update { $0.learnAutomatically = enabled } }
     func completeOnboarding() throws { try settingsFile.update { $0.onboardingCompleted = true } }
     func setApprovalMode(_ mode: ApprovalMode) throws { try settingsFile.update { $0.approvalMode = mode } }
-    func setTimelineEnabled(_ enabled: Bool) throws { try updateTimeline { $0.timelineEnabled = enabled } }
-    func setTimelinePaused(_ paused: Bool) throws { try updateTimeline { $0.timelinePaused = paused } }
-    func setTimelineRedactEmails(_ redact: Bool) throws { try updateTimeline { $0.timelineRedactEmails = redact } }
-    func setTimelinePowerProfile(_ profile: TimelinePowerProfile) throws { try updateTimeline { $0.timelinePowerProfile = profile } }
-    func setTimelineCloudAccess(_ allowed: Bool) throws { try settingsFile.update { $0.timelineCloudAccess = allowed } }
-    func setTimelineSiteIcons(_ allowed: Bool) throws { try settingsFile.update { $0.timelineSiteIcons = allowed } }
-    /// Drops screen memory suggestions of an app the capture rules now hide, and those older than the retention, which no frame backs any more.
-    func purgeScreenMemory() {
-        let policy = FrameAttachPolicy(settings: settingsFile.value, ownBundleID: Bundle.main.bundleIdentifier)
-        let cutoff = Date.now.addingTimeInterval(-Double(settingsFile.value.timelineRetentionDays) * 86_400)
-        screenMemory.purge { $0.time < cutoff || !policy.shows(bundleID: $0.bundleID, app: $0.appName, windowTitle: "") }
+    func setSource(_ source: PersonalSource, on: Bool) throws { try settingsFile.update { $0.sources.set(source, on: on) } }
+    func setSources(_ change: (inout SourcesSettings) -> Void) throws {
+        try settingsFile.update { change(&$0.sources) }
+        reachServices(settingsFile.value)
     }
-    func setTimelineDigest(_ on: Bool) throws { try updateTimeline { $0.timelineDigest = on } }
-    func setTimelineCaptions(_ on: Bool) throws { try settingsFile.update { $0.timelineCaptions = on } }
-    func setTimelineRetentionDays(_ days: Int) throws { try updateTimeline { $0.timelineRetentionDays = min(max(days, 1), 365) } }
-    func excludeFromTimeline(_ bundleID: String) throws { try updateTimeline { if !$0.timelineExcludedApps.contains(bundleID) { $0.timelineExcludedApps.append(bundleID) } } }
-    func includeInTimeline(_ bundleID: String) throws { try updateTimeline { $0.timelineExcludedApps.removeAll { $0 == bundleID } } }
-    private func updateTimeline(_ change: (inout RickSettings) -> Void) throws {
-        try settingsFile.update(change)
-        onTimelineChange?()
+    /// Tells the sources and meetings services only about what they act on changing.
+    private func reachServices(_ latest: RickSettings) {
+        let next = ServiceSettings(latest)
+        let before = servicesSeen
+        servicesSeen = next
+        if next.sources != before.sources { onSourcesChange?() }
+        if next.meetings != before.meetings { onMeetingsChange?() }
     }
     func setMeetingsEnabled(_ enabled: Bool) throws { try updateMeetings { $0.meetingsEnabled = enabled } }
     func setMeetingsRetentionDays(_ days: Int) throws { try updateMeetings { $0.meetingsRetentionDays = min(max(days, 1), 365) } }
     private func updateMeetings(_ change: (inout RickSettings) -> Void) throws {
         try settingsFile.update(change)
-        onMeetingsChange?()
+        reachServices(settingsFile.value)
     }
     func setProactive(_ change: (inout ProactiveSettings) -> Void) throws {
         try settingsFile.update { change(&$0.proactive) }
         proactive.tick()
     }
-    func setComputerRealPointer(_ enabled: Bool) throws { try settingsFile.update { $0.computerRealPointer = enabled } }
-    func forgetPermission(_ key: String) throws { try settingsFile.update { $0.alwaysAllow.removeAll { $0 == key } } }
-    func forgetAllPermissions() throws { try settingsFile.update { $0.alwaysAllow = [] } }
+    func setAppControl(_ on: Bool) throws { try settingsFile.update { $0.appControl = on } }
+    func setCancelWindow(_ on: Bool) throws { try settingsFile.update { $0.cancelWindow = on } }
+    func setFrontContext(_ on: Bool) throws { try settingsFile.update { $0.frontContext = on } }
+    func setSensitiveApps(_ ids: [String]) throws {
+        try settingsFile.update { $0.sensitiveApps = ids }
+        let ids = settingsFile.value.sensitiveApps
+        Self.sensitiveMirror.withLock { $0 = ids }
+    }
+    func forgetPermission(_ key: String) throws { try settingsFile.update { $0.alwaysAllow.removeAll { $0 == key }; $0.neverAllow.removeAll { $0 == key } } }
+    func forgetAllPermissions() throws { try settingsFile.update { $0.alwaysAllow = []; $0.neverAllow = [] } }
     func setSearchInsideFiles(_ enabled: Bool) throws { try settingsFile.update { $0.searchInsideFiles = enabled }; FileSearch.apply(settingsFile.value) }
     /// Consent to start Rick's browser from a copy of the user's browser logins. Turning it off deletes the copy.
     func setBrowserUseRealProfile(_ enabled: Bool) async throws {
@@ -481,9 +547,21 @@ final class RickCore {
         if !granted { try await toolSystem.browser?.revokeRealProfile() }
     }
 
+    /// Lets Rick drive one browser's own window through its extension. Turning it off ends a session already on that browser.
+    func setBrowserExtension(_ browser: String, allowed: Bool) async throws {
+        try settingsFile.update { settings in
+            settings.browserExtension.removeAll { $0 == browser }
+            if allowed { settings.browserExtension.append(browser) }
+        }
+    }
+
     func setSessionGap(_ minutes: Int) async throws {
         try settingsFile.update { $0.sessionGapMinutes = minutes }
-        onSessionGapChange?(minutes)
+        onSessionGapChange?(minutes, dayStartHour)
+    }
+    func setDayStartHour(_ hour: Int) async throws {
+        try settingsFile.update { $0.dayStartHour = hour }
+        onSessionGapChange?(sessionGapMinutes, dayStartHour)
     }
     func setAuditRetentionDays(_ days: Int) async throws {
         try settingsFile.update { $0.auditRetentionDays = min(max(days, 1), 3650) }
@@ -539,6 +617,22 @@ final class RickCore {
     func setSkillEnabled(_ name: String, _ enabled: Bool) async throws {
         try settingsFile.update { $0.disabledSkills = $0.disabledSkills.filter { $0 != name } + (enabled ? [] : [name]) }
     }
+    /// An MCP server's question as a card: what the person submits goes back checked, and closing it is a decline or a cancel.
+    private static func answer(_ request: MCPElicitation, via approvals: InlineApprovalPresenter) async -> MCPElicitReply {
+        switch await approvals.ask(request.prompt, check: { request.problem(with: $0) }) {
+        case .submit(let values): (try? request.content(from: values)).map { .accept($0) } ?? .decline
+        case .decline: .decline
+        case .cancel: .cancel
+        }
+    }
+    /// Sets the OAuth client the person registered by hand, or clears it with an empty ID. The secret is the Keychain name of one saved in Settings.
+    func setMCPClient(_ name: String, id: String, secretName: String) async throws {
+        guard var server = mcpServers.first(where: { $0.name == name }) else { return }
+        server.clientID = id.trimmingCharacters(in: .whitespaces)
+        server.clientSecret = server.clientID.isEmpty || secretName.isEmpty ? "" : "keychain:" + secretName.trimmingCharacters(in: .whitespaces)
+        try server.validate()
+        try await saveMCPs { servers in servers = servers.map { $0.name == name ? server : $0 } }
+    }
     func addMCPs(_ json: String) async throws {
         let imported = try MCPServerConfig.importJSON(json)
         guard imported.allSatisfy({ server in !mcpServers.contains(where: { $0.name == server.name }) }) else {
@@ -561,6 +655,13 @@ final class RickCore {
             for index in servers.indices where servers[index].name == name { servers[index].enabled = enabled }
         }
     }
+    var mcpLiteralSecrets: [String] { MCPSecrets.literals(in: mcpServers) }
+    /// Runs only from a button the person pressed, since it rewrites mcp.json.
+    func moveMCPSecretsToKeychain() async throws {
+        let migrated = try MCPSecrets.migrate(mcpServers)
+        try await saveMCPs { servers in servers = servers.map { server in migrated.first { $0.name == server.name } ?? server } }
+    }
+    func signOutMCP(_ name: String) async throws { try await mcp.signOut(name); mcpStatus.removeValue(forKey: name) }
     func removeMCP(_ name: String) async throws { try await saveMCPs { $0.removeAll { $0.name == name } }; mcpStatus.removeValue(forKey: name) }
     /// The change runs on the file's freshly reloaded value, so a hand edit made since the last read is kept.
     private func saveMCPs(_ change: (inout [MCPServerConfig]) -> Void) async throws {

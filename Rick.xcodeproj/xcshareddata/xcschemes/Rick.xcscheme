@@ -110,9 +110,9 @@
             parallelizable = "NO">
             <BuildableReference
                BuildableIdentifier = "primary"
-               BlueprintIdentifier = "RTimelineTests"
-               BuildableName = "RTimelineTests"
-               BlueprintName = "RTimelineTests"
+               BlueprintIdentifier = "RToolsTests"
+               BuildableName = "RToolsTests"
+               BlueprintName = "RToolsTests"
                ReferencedContainer = "container:Packages/RickKit">
             </BuildableReference>
          </TestableReference>
@@ -121,9 +121,9 @@
             parallelizable = "NO">
             <BuildableReference
                BuildableIdentifier = "primary"
-               BlueprintIdentifier = "RToolsTests"
-               BuildableName = "RToolsTests"
-               BlueprintName = "RToolsTests"
+               BlueprintIdentifier = "RAppsTests"
+               BuildableName = "RAppsTests"
+               BlueprintName = "RAppsTests"
                ReferencedContainer = "container:Packages/RickKit">
             </BuildableReference>
          </TestableReference>

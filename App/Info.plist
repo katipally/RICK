@@ -33,8 +33,18 @@
 	<string>When you say yes to recording a meeting, Rick records the sound your Mac plays from the call app, so it can transcribe what the other people said. The audio stays on this Mac.</string>
 	<key>NSFocusStatusUsageDescription</key>
 	<string>Rick checks whether a Focus is on so it can stay quiet and not interrupt you while it is.</string>
+	<key>NSHealthShareUsageDescription</key>
+	<string>When you turn on Health in Privacy, Rick reads daily steps, sleep and workouts into a summary that stays on this Mac.</string>
+	<key>NSLocationAlwaysAndWhenInUseUsageDescription</key>
+	<string>When you turn on Location in Privacy, Rick notes the places you stay at, only on this Mac, so it can answer questions about where you have been.</string>
+	<key>NSLocationUsageDescription</key>
+	<string>When you turn on Location in Privacy, Rick notes the places you stay at, only on this Mac, so it can answer questions about where you have been.</string>
 	<key>NSScreenCaptureUsageDescription</key>
-	<string>Rick looks at an app's window when you ask it to, and when Time Travel is on, keeps screenshots and their text on this Mac so you can scroll back and search.</string>
+	<string>Rick looks at an app's window when you ask it to, so it can see what you see.</string>
+	<key>NSUserActivityTypes</key>
+	<array>
+		<string>com.rick.app.chat</string>
+	</array>
 	<key>SUFeedURL</key>
 	<string>$(RICK_APPCAST_URL)</string>
 	<key>SUPublicEDKey</key>
