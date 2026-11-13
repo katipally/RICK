@@ -9,6 +9,7 @@ final class RickRuntime {
         let engine: Engine
         let chat: ChatStore
         let manager: NotchScreenManager
+        let spotlight: SpotlightSync
         let stopEverything: () async -> Void
     }
 
@@ -29,7 +30,7 @@ final class RickRuntime {
 
 /// What an intent says when it cannot do what it was asked. Shortcuts and Siri show these words.
 enum RickIntentError: Error, CustomLocalizedStringResourceConvertible {
-    case notReady, noModel(String), emptyRequest, timedOut, failed(String), timelineOff
+    case notReady, noModel(String), emptyRequest, timedOut, failed(String)
 
     var localizedStringResource: LocalizedStringResource {
         switch self {
@@ -38,7 +39,6 @@ enum RickIntentError: Error, CustomLocalizedStringResourceConvertible {
         case .emptyRequest: "Give Rick something to do."
         case .timedOut: "That took too long for a quick answer. Ask again as a task, so Rick can keep working in the background."
         case .failed(let reason): "Rick could not finish: \(reason)"
-        case .timelineOff: "Time Travel is off. Turn it on in Rick first."
         }
     }
 }
