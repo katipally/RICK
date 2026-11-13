@@ -1,5 +1,6 @@
 import Foundation
 import RChat
+import RHome
 
 /// What a shell command can do, from the least to the most. A line is as risky as the worst command inside it.
 enum ShellClass: Int, Comparable, Sendable {
@@ -7,10 +8,10 @@ enum ShellClass: Int, Comparable, Sendable {
 
     static func < (a: Self, b: Self) -> Bool { a.rawValue < b.rawValue }
 
-    /// Every shell command asks as a high-stakes action, even one that only reads, until the classifier has evidence from evals; the class still shows on the card.
     var risk: Risk {
         switch self {
-        case .readOnly, .write, .unknown, .sensitive, .privilege: .system
+        case .readOnly: .read
+        case .write, .unknown, .sensitive, .privilege: .system
         case .network: .externalEffect
         case .execution, .destructive: .destructive
         }
@@ -248,7 +249,7 @@ struct ShellClassifier: Sendable {
         switch name {
         case "find":
             v.add(.readOnly)
-            if has("-exec", "-execdir", "-ok", "-okdir") { v.add(.execution) }
+            v.merge(execs(in: args))
             if has("-delete") { v.add(.destructive) }
             if long("-fprint") || has("-fls") { v.add(.write) }
         case "fd", "fdfind", "rg":
@@ -274,6 +275,19 @@ struct ShellClassifier: Sendable {
             if Self.downloads.contains(name) { v.add(.network) }
         }
         return scripts
+    }
+
+    /// What a find's `-exec` commands do, each read as a command of its own. One that never ends in `;` or `+` cannot be read.
+    private func execs(in args: ArraySlice<String>) -> ShellVerdict {
+        var verdict = ShellVerdict()
+        var rest = args
+        while let arg = rest.popFirst() {
+            guard ["-exec", "-execdir", "-ok", "-okdir"].contains(arg) else { continue }
+            let body = rest.prefix { $0 != ";" && $0 != "+" }
+            rest = rest.dropFirst(body.count)
+            if rest.popFirst() == nil || body.isEmpty { verdict.add(.execution) } else { verdict.merge(classify(ShellParser.Command(words: Array(body)))) }
+        }
+        return verdict
     }
 
     private func git(_ args: ArraySlice<String>, into v: inout ShellVerdict) {
@@ -353,7 +367,7 @@ struct ShellClassifier: Sendable {
             }
         }
         if scripts.isEmpty, let script = words.first { scripts = [script] }
-        for script in scripts where script.range(of: sedExecutes, options: .regularExpression) != nil { return (.execution, scripts) }
+        for script in scripts where sedExecutesPattern.hasMatch(in: script) { return (.execution, scripts) }
         if !sedTargets(in: scripts).isEmpty { worst = max(worst, .write) }
         return (worst, scripts)
     }
@@ -361,9 +375,9 @@ struct ShellClassifier: Sendable {
     /// The files a script's `w` commands and `s///w` flags name, each running to the end of its line.
     private static func sedTargets(in scripts: [String]) -> [String] {
         scripts.flatMap { script in
-            (try? NSRegularExpression(pattern: sedWrites))?.matches(in: script, range: NSRange(script.startIndex..., in: script)).compactMap { match in
+            sedWritesPattern.matches(in: script, range: NSRange(script.startIndex..., in: script)).compactMap { match in
                 Range(match.range(at: 2), in: script).map { String(script[$0]) }
-            } ?? []
+            }
         }
     }
 
@@ -373,6 +387,9 @@ struct ShellClassifier: Sendable {
     private static let sedExecutes = sedCommand + #"(?:e|s(.)(?:\\.|(?!\1).)*\1(?:\\.|(?!\1).)*\1[0-9gpiImM]*e)"#
     /// `w` and `W`, or an `s` command with the `w` flag, then the file name.
     private static let sedWrites = sedCommand + #"(?:[wW]|s(.)(?:\\.|(?!\1).)*\1(?:\\.|(?!\1).)*\1[0-9gpiImMe]*w)\s*([^\n]*)"#
+
+    private static let sedExecutesPattern = NSRegularExpression.constant(sedExecutes)
+    private static let sedWritesPattern = NSRegularExpression.constant(sedWrites)
 
     /// A file the shell would replace. Anything it cannot resolve until it runs counts as replacing.
     private func overwrites(_ operands: [String]) -> Bool {

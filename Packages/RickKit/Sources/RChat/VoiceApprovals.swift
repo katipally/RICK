@@ -83,6 +83,7 @@ public final class VoiceApprovals {
     private let speech: any SpeechOutput
     private let canHear: () -> Bool
     private let micFree: () -> Bool
+    private let isSpoken: (ApprovalRequest) -> Bool
     private let keyLabel: () -> String
     private let window: Duration
     private let recheck: Duration
@@ -95,10 +96,11 @@ public final class VoiceApprovals {
 
     /// `canHear` is true only when voice is on and the microphone and speech recognition can work, so nothing is read when no answer could come back.
     /// `micFree` is false while a session is listening, so a read-back never plays into it. A read-back that cannot start yet waits, checked every `recheck`.
+    /// `isSpoken` says whether a request belongs to a voice conversation; one that does not is never read aloud and shows no voice line.
     /// Listening for a request stops `window` after its read-back; the request itself stays open for the other surfaces until they answer or it expires.
-    public init(approver: Approver, speech: any SpeechOutput, canHear: @escaping () -> Bool, micFree: @escaping () -> Bool = { true }, keyLabel: @escaping () -> String,
+    public init(approver: Approver, speech: any SpeechOutput, canHear: @escaping () -> Bool, micFree: @escaping () -> Bool = { true }, isSpoken: @escaping (ApprovalRequest) -> Bool = { _ in true }, keyLabel: @escaping () -> String,
                 window: Duration = .seconds(25), recheck: Duration = .milliseconds(250)) {
-        self.approver = approver; self.speech = speech; self.canHear = canHear; self.micFree = micFree; self.keyLabel = keyLabel
+        self.approver = approver; self.speech = speech; self.canHear = canHear; self.micFree = micFree; self.isSpoken = isSpoken; self.keyLabel = keyLabel
         self.window = window; self.recheck = recheck
     }
 
@@ -143,6 +145,7 @@ public final class VoiceApprovals {
     private func change(_ change: Approver.Change) {
         switch change {
         case .requested(let pending):
+            guard isSpoken(pending.request) else { return }
             queue.append(pending)
             next()
         case .resolved(let id):

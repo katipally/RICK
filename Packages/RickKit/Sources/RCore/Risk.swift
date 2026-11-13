@@ -1,7 +1,7 @@
 import Foundation
 
 /// What an action can do to the user's world. These are classes of risk, not autonomy levels: the policy below them is fixed.
-public enum Risk: String, Codable, Sendable, CaseIterable {
+public enum Risk: String, Codable, Sendable, CaseIterable, Comparable {
     /// Looks only.
     case read
     /// A change Rick can undo from its journal.
@@ -12,6 +12,9 @@ public enum Risk: String, Codable, Sendable, CaseIterable {
     case destructive
     /// Settings, login items, permissions, startup files, shell, installs, control of another app.
     case system
+
+    /// In declaration order, so `.read` is the least and `.system` the most.
+    public static func < (a: Self, b: Self) -> Bool { allCases.firstIndex(of: a)! < allCases.firstIndex(of: b)! }
 
     /// Needs a deliberate answer: a new card waits out the arming delay and is never auto-allowed.
     public var isHighStakes: Bool { self != .read && self != .reversibleWrite }
@@ -31,4 +34,5 @@ public struct Surface: RawRepresentable, Codable, Sendable, Hashable {
     public static let policy = Surface(rawValue: "policy")
     public static let auto = Surface(rawValue: "auto")
     public static let timeout = Surface(rawValue: "timeout")
+    public static let sessionPass = Surface(rawValue: "session pass")
 }

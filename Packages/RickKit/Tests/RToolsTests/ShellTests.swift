@@ -6,17 +6,25 @@ import Testing
 
 @MainActor
 struct ShellToolTests {
-    @Test func alwaysAsksShowingTheExactCommandAndFolder() async throws {
-        let h = Harness([.allowOnce])
+    @Test func aCommandThatOnlyReadsRunsWithoutACard() async throws {
+        let h = Harness()
         defer { h.cleanUp() }
         h.process.reply { _ in ProcessResult(output: "a.txt\nb.txt\n") }
-        let result = try await h.shellTool.call(arguments: .init(command: "ls ~/Desktop | head -5"))
-        #expect(result == "exit 0\na.txt\nb.txt\n")
-        let request = try #require(h.presenter.asked.first)
-        #expect(request.key == "shell.run#system" && request.risk == .system && request.summary.hasSuffix("\nls ~/Desktop | head -5") && request.summary.contains(h.home.path))
-        #expect(request.headline == "Run in \(h.home.path). Risk: Only reads and prints." && request.detail == "ls ~/Desktop | head -5")
+        #expect(try await h.shellTool.call(arguments: .init(command: "ls ~/Desktop | head -5")) == "exit 0\na.txt\nb.txt\n")
+        _ = try await h.shellTool.call(arguments: .init(command: "find . -name '*.log' -exec stat -f %z {} \\;"))
+        #expect(h.presenter.asked.isEmpty && h.process.specs.count == 2)
         let spec = try #require(h.process.specs.first)
         #expect(spec.executable == "/bin/zsh" && spec.arguments == ["-lc", "ls ~/Desktop | head -5"] && spec.directory == h.home && spec.timeout == .seconds(30))
+    }
+
+    @Test func aCommandThatChangesThingsAsksShowingTheExactCommandAndFolder() async throws {
+        let h = Harness([.allowOnce])
+        defer { h.cleanUp() }
+        _ = try await h.shellTool.call(arguments: .init(command: "touch notes.txt"))
+        let request = try #require(h.presenter.asked.first)
+        #expect(request.key == "shell.run#system" && request.risk == .system && request.summary.hasSuffix("\ntouch notes.txt") && request.summary.contains(h.home.path))
+        #expect(request.headline == "Run in \(h.home.path). Risk: Creates or changes files in this folder." && request.detail == "touch notes.txt")
+        #expect(request.shownRisk == nil && request.badge == .system && request.risk.isHighStakes && request.isGrantable)
     }
 
     @Test func theCardNamesTheRiskAndShowsTheWholeCommandWithHiddenCharactersMadeVisible() async throws {
@@ -25,21 +33,22 @@ struct ShellToolTests {
         let long = "rm -rf build \\\n  --one-file-system && echo " + String(repeating: "x", count: 1500)
         _ = try await h.shellTool.call(arguments: .init(command: long))
         let rm = try #require(h.presenter.asked.first)
+        #expect(rm.shownRisk == nil && rm.badge == .destructive)
         #expect(rm.risk == .destructive && rm.headline.contains("Risk: Can delete or overwrite files for good."))
         #expect(rm.detail == long.nonEmpty && rm.summary.count > 1500)
-        _ = try await h.shellTool.call(arguments: .init(command: "echo safe\u{202E}evil\u{200B}"))
-        #expect(h.presenter.asked[1].detail == "echo safe\\u{202E}evil\\u{200B}")
-        #expect(h.process.specs[1].arguments == ["-lc", "echo safe\u{202E}evil\u{200B}"])
+        _ = try await h.shellTool.call(arguments: .init(command: "touch safe\u{202E}evil\u{200B}"))
+        #expect(h.presenter.asked[1].detail == "touch safe\\u{202E}evil\\u{200B}")
+        #expect(h.process.specs[1].arguments == ["-lc", "touch safe\u{202E}evil\u{200B}"])
     }
 
     @Test func clampsTimeoutAndValidatesFolder() async throws {
-        let h = Harness([.allowOnce])
+        let h = Harness()
         defer { h.cleanUp() }
         _ = try await h.shellTool.call(arguments: .init(command: "true", timeout: 9999))
         #expect(h.process.specs[0].timeout == .seconds(300))
         #expect(try await h.shellTool.call(arguments: .init(command: "true", directory: "~/nope")).contains("Working folder not found"))
         #expect(try await h.shellTool.call(arguments: .init(command: "  ")).contains("command"))
-        #expect(h.presenter.asked.count == 1)
+        #expect(h.presenter.asked.isEmpty)
     }
 
     @Test func commandsTooLongToReviewAreRefusedBeforeAsking() async throws {
@@ -50,12 +59,20 @@ struct ShellToolTests {
         #expect(h.presenter.asked.isEmpty && h.process.specs.isEmpty)
     }
 
+    @Test func longOutputKeepsItsHeadAndItsEnd() {
+        let result = ProcessResult(output: "HEAD" + String(repeating: "x", count: 1_000) + "mid", droppedBytes: 4_000, tail: String(repeating: "y", count: 500) + "error: build failed")
+        let shown = ShellTool.windowed(result, characters: 100)
+        #expect(shown.hasPrefix("HEAD") && shown.hasSuffix("error: build failed") && shown.contains("bytes omitted"))
+        #expect(shown.count < 100 + 80)
+        #expect(ShellTool.windowed(ProcessResult(output: "short"), characters: 100) == "short")
+    }
+
     @Test func truncatesLongOutputWithAHint() async throws {
         let h = Harness([.allowOnce, .allowOnce])
         defer { h.cleanUp() }
         h.process.reply { _ in ProcessResult(output: String(repeating: "x", count: 20_000), droppedBytes: 5_000) }
         let result = try await h.shellTool.call(arguments: .init(command: "yes"))
-        #expect(result.count < Page.characters + 200 && result.contains("[output truncated: 19000 more bytes. Narrow it with grep, head or tail]"))
+        #expect(result.count < Page.characters + 200 && result.contains("[... 19000 bytes omitted. Narrow it with grep, head or tail ...]"))
         h.process.reply { _ in ProcessResult(status: 2, output: "boom") }
         #expect(try await h.shellTool.call(arguments: .init(command: "false")) == "exit 2\nboom")
     }

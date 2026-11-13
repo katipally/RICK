@@ -11,7 +11,7 @@ import RHome
 
 public struct ShellTool: Tool {
     public let name = "shell"
-    public let description = "Run a zsh command. Not for app UI (use computer) or plain file ops (use files). Always asks first. Output is truncated."
+    public let description = "Run a zsh command. Not for app UI (use computer) or file ops (use files). Asks first unless it only reads. Output is truncated."
     let gate: ToolGate
     let paths: FilePaths
     let process: any ProcessRunning
@@ -22,16 +22,26 @@ public struct ShellTool: Tool {
         let planned = Result { try self.prepare(a) }
         return try await gate.run(name, "run", a.command, ask: {
             let plan = try planned.get()
+            guard plan.verdict.worst != .readOnly else { return nil }
             return Ask("Run in \(plan.directory.path). Risk: \(plan.verdict.line)\n\(Self.visible(a.command))", plan.verdict.risk, destinations: Sentinel.destinations(inShell: a.command))
         }) {
             let plan = try planned.get()
             let seconds = min(max(a.timeout ?? 30, 1), 300)
-            let result = try await process.run(ProcessSpec("/bin/zsh", ["-lc", a.command], directory: plan.directory, timeout: .seconds(seconds), maxBytes: 4 * gate.window))
-            let shown = String(result.output.prefix(gate.window))
-            let omitted = result.droppedBytes + max(result.output.utf8.count - shown.utf8.count, 0)
-            return (result.timedOut ? "Timed out after \(seconds)s and was killed.\n" : "exit \(result.status)\n") + shown
-                + (omitted > 0 ? "\n[output truncated: \(omitted) more bytes. Narrow it with grep, head or tail]" : "")
+            let result = try await process.run(ProcessSpec("/bin/zsh", ["-lc", a.command], directory: plan.directory, timeout: .seconds(seconds), maxBytes: 4 * gate.window, tailBytes: 4 * gate.window))
+            return (result.timedOut ? "Timed out after \(seconds)s and was killed.\n" : "exit \(result.status)\n") + Self.windowed(result, characters: gate.window)
         }
+    }
+
+    /// Where the head ends in a window: a build prints its cause first and its verdict last, so the tail gets the larger share.
+    static let headShare = 0.4
+
+    /// The output within `characters`: all of it when it fits, else its head and its end around a count of what lies between.
+    static func windowed(_ result: ProcessResult, characters: Int) -> String {
+        guard result.droppedBytes > 0 || result.output.count > characters else { return result.output }
+        let head = String(result.output.prefix(Int(Double(characters) * headShare)))
+        let tail = String((result.tail.isEmpty ? result.output : result.tail).suffix(characters - head.count))
+        let omitted = result.output.utf8.count + result.droppedBytes - head.utf8.count - tail.utf8.count
+        return head + "\n[... \(max(omitted, 0)) bytes omitted. Narrow it with grep, head or tail ...]\n" + tail
     }
 
     private struct Plan { var directory: URL; var verdict: ShellVerdict }
