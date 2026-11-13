@@ -8,18 +8,15 @@ public struct ImageSource: Sendable, Codable, Equatable {
     public var file: String?
     /// What the person called it when attaching, shown on its chip. Rows saved before chips existed have none.
     public var name: String?
-    /// The Time Travel frame this picture is a copy of. It keeps the picture under Time Travel's cloud rule for as long as it stays in a conversation, and lets the timeline tools find the frame.
-    public var timelineFrame: Int64?
 
-    public init(mediaType: String, base64Data: String = "", file: String? = nil, name: String? = nil, timelineFrame: Int64? = nil) {
+    public init(mediaType: String, base64Data: String = "", file: String? = nil, name: String? = nil) {
         self.mediaType = mediaType
         self.base64Data = base64Data
         self.file = file
         self.name = name
-        self.timelineFrame = timelineFrame
     }
 
-    private enum CodingKeys: String, CodingKey { case mediaType, base64Data, file, name, timelineFrame }
+    private enum CodingKeys: String, CodingKey { case mediaType, base64Data, file, name }
 
     public init(from decoder: Decoder) throws {
         let values = try decoder.container(keyedBy: CodingKeys.self)
@@ -27,7 +24,6 @@ public struct ImageSource: Sendable, Codable, Equatable {
         base64Data = try values.decodeIfPresent(String.self, forKey: .base64Data) ?? ""
         file = try values.decodeIfPresent(String.self, forKey: .file)
         name = try values.decodeIfPresent(String.self, forKey: .name)
-        timelineFrame = try values.decodeIfPresent(Int64.self, forKey: .timelineFrame)
     }
 
     public func encode(to encoder: Encoder) throws {
@@ -36,7 +32,6 @@ public struct ImageSource: Sendable, Codable, Equatable {
         if file == nil { try values.encode(base64Data, forKey: .base64Data) }
         try values.encodeIfPresent(file, forKey: .file)
         try values.encodeIfPresent(name, forKey: .name)
-        try values.encodeIfPresent(timelineFrame, forKey: .timelineFrame)
     }
 }
 
@@ -80,6 +75,12 @@ public enum AttachedFile {
 }
 
 extension Array where Element == ContentBlock {
+    /// A durable note that a background task ended or asked something, kept in the chat that started it. It is for the person, never the model.
+    public var isTaskReport: Bool {
+        guard count == 1, case .tool(let step) = self[0] else { return false }
+        return step.isTaskReport
+    }
+
     /// What the person wrote or chose, in order: no attached file text and no card data. Mentions count because picking a skill or an app is a request.
     public var typedWords: String {
         compactMap {

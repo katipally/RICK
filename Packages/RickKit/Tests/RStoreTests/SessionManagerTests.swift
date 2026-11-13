@@ -1,6 +1,7 @@
 import Foundation
 import GRDB
 import RChat
+import RHome
 import Testing
 @testable import RStore
 
@@ -202,4 +203,25 @@ private func segmentID(_ database: RickDatabase) async throws -> String {
     let stored = await sessions.messages(inSegment: segment)
     #expect(stored.first { $0.id == id }?.reply.ranOn == "On device")
     #expect(stored.first { $0.id == old }?.reply.ranOn == nil, "a row saved before the provider was recorded shows nothing")
+}
+
+@MainActor @Test func anAgentHasOneThreadKeyedByItsIdThatFollowsRenameAndOutlivesDeletion() async throws {
+    let home = RickHome(root: FileManager.default.temporaryDirectory.appendingPathComponent("rick-agent-thread-\(UUID().uuidString)", isDirectory: true))
+    try home.prepare()
+    let file = AgentProfiles.open(home: home)
+    try AgentProfiles.update(file) { try _ = AgentProfiles.add(&$0, name: "Scout", baseRoleID: "researcher", prompt: "", toolAllowlist: [], home: home) }
+    let sessions = SessionManager(database: try RickDatabase.inMemory())
+
+    let thread = try await sessions.agentThread(id: "scout")
+    #expect(try await sessions.agentThread(id: "scout") == thread)
+    #expect(try await sessions.agentThread(id: "other") != thread)
+    #expect(try await sessions.sideChats().first { $0.id == thread }?.title == "Scout")
+
+    try AgentProfiles.update(file) { try AgentProfiles.rename(&$0, "scout", to: "Finder") }
+    #expect(try await sessions.agentThread(id: "scout") == thread)
+    #expect(try await sessions.sideChats().first { $0.id == thread }?.title == "Finder")
+
+    try AgentProfiles.update(file) { try _ = AgentProfiles.remove(&$0, "scout") }
+    #expect(try await sessions.sideChats().first { $0.id == thread }?.title?.contains("scout") == false)
+    #expect(try await sessions.sideChats().first { $0.id == thread }?.title?.contains("deleted") == true)
 }

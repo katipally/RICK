@@ -50,7 +50,7 @@ public enum ProactivePolicy {
         switch volume { case .off, .low: 2; case .normal: 1; case .high: 0.5 }
     }
 
-    /// Below this a suggestion is not worth even a line in the brief.
+    /// Below this a suggestion is not worth even a line in "brief me".
     static let briefFloor = 0.4
     /// A low-urgency suggestion has to be this much surer.
     static let lowUrgencyPenalty = 0.15
@@ -70,9 +70,9 @@ public enum ProactivePolicy {
     static func cooldown(_ kind: Suggestion.Kind) -> TimeInterval {
         switch kind {
         case .reminder: 600
-        case .promise, .followUp, .other: 1_800
+        case .promise, .followUp, .sideChat, .routine, .other: 1_800
         case .memory: 2_700
-        case .meeting, .brief: 0
+        case .meeting: 0
         }
     }
 
@@ -114,11 +114,6 @@ public enum ProactivePolicy {
             return blocker.map { .deferred($0.reason) } ?? .pill(.urgent, notify: true)
         }
         let quiet = settings.isQuiet(at: n.now, calendar: n.calendar)
-        if s.kind == .brief {
-            if let blocker { return .deferred(blocker.reason) }
-            if n.sinceLaunch < bootHold { return .deferred(.boot) }
-            return quiet ? .deferred(.quiet) : .pill()
-        }
         let score = s.confidence - (s.urgency == .low ? lowUrgencyPenalty : 0)
         guard score >= briefFloor else { return .silent(.lowConfidence) }
         if s.audience == .fyi { return .briefOnly(.fyi) }

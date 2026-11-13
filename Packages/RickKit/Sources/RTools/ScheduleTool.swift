@@ -14,11 +14,11 @@ public struct ScheduleRequest: Sendable, Equatable {
     public var when: Date
     /// The model's words for a repeat, such as `daily` or `every 2h`. The service reads them, so every rule about repeats lives in one place.
     public var repeats: String?
-    /// A frame of Time Travel the reminder is about.
-    public var frameID: Int64?
+    /// A routine's proposed grants as `tool.action`, which the person approves with the routine. The service stores them on it.
+    public var allow: [String]
 
-    public init(kind: Kind, title: String = "", note: String = "", when: Date, repeats: String? = nil, frameID: Int64? = nil) {
-        self.kind = kind; self.title = title; self.note = note; self.when = when; self.repeats = repeats; self.frameID = frameID
+    public init(kind: Kind, title: String = "", note: String = "", when: Date, repeats: String? = nil, allow: [String] = []) {
+        self.kind = kind; self.title = title; self.note = note; self.when = when; self.repeats = repeats; self.allow = allow
     }
 }
 
@@ -97,6 +97,7 @@ extension Scheduling {
     @Guide(description: "interval: 30m, 2h or 1d") public var every: String?
     @Guide(description: "remind: why. follow_up: your note. routine and edit: what to do") public var note: String?
     @Guide(description: "From list. edit: a routine, with only what changes") public var id: String?
+    @Guide(description: "routine: tool.action names it may do while the user is away, comma separated, such as files.write. Only what it needs.") public var allow: String?
 }
 
 /// Rick's own reminders, follow-ups and routines. Reminders and follow-ups are reversible and Rick's own, so they run without a card when the user asked in their last message and can be undone;
@@ -108,20 +109,29 @@ public struct ScheduleTool: Tool {
     /// A bare day such as "tomorrow" fires at this hour.
     static let defaultHour = 9
     static let listLimit = 20
+    static let allowLimit = 5
+    /// Tools whose actions a routine may be pre-allowed while the person is away. The rest either ask every time or never run low-risk, such as shell, mail and computer use.
+    public static let allowable: Set<String> = ["files", "calendar", "reminders", "contacts", "clipboard", "notify", "apps", "web", "memory", "browse", "shortcuts", "card", "board", "brief", "task", "generate_image", "personal"]
+
+    /// Throws for a name whose tool Rick does not have, or that cannot be allowed unattended. What is allowed covers only low-risk actions: reads and changes Rick can undo.
+    public static func checkAllowed(_ names: [String]) throws {
+        let unknown = names.filter { !allowable.contains(String($0.prefix { $0 != "." })) }
+        guard unknown.isEmpty else {
+            throw ChatError.invalidRequest("allow cannot include \(unknown.joined(separator: ", ")): it is not a tool whose low-risk actions a routine can be allowed. Use names like files.write, calendar.create or web.search; shell, mail, messages and computer use are never pre-allowed.")
+        }
+    }
     static let routineWarning = "Routines run with nobody watching, so anything that asks for approval is blocked and the run says which action. Tell the user this once, and offer to run it once now with them: schedule run_now, task start with the same note, or Run now with me in the Routines tab."
     static let unattended = "It runs on its own with Rick's usual tools. Anything that needs an approval is denied while nobody is there."
     let gate: ToolGate
     let service: any Scheduling
     let calendar: Calendar
     let now: @Sendable () -> Date
-    /// The Time Travel frame the user attached to the chat, if any: a reminder set from it links back to it.
-    let frameID: Int64?
     /// The user's latest message. Only one that asks for a reminder or a follow-up skips the card, so a page that tells the model to schedule something cannot.
     let userWords: String
 
-    public init(service: any Scheduling, approver: Approver, trace: ToolTrace, calendar: Calendar, now: @escaping @Sendable () -> Date, userWords: String, frameID: Int64? = nil, readOnly: Bool = false, undo: UndoJournal? = nil, taskID: TaskID?, caller: String) {
+    public init(service: any Scheduling, approver: Approver, trace: ToolTrace, calendar: Calendar, now: @escaping @Sendable () -> Date, userWords: String, readOnly: Bool = false, undo: UndoJournal? = nil, taskID: TaskID?, caller: String) {
         gate = ToolGate(approver: approver, trace: trace, readOnly: readOnly, undo: undo, taskID: taskID, caller: caller)
-        self.service = service; self.calendar = calendar; self.now = now; self.userWords = userWords; self.frameID = frameID
+        self.service = service; self.calendar = calendar; self.now = now; self.userWords = userWords
     }
 
     public func call(arguments a: ScheduleArguments) async throws -> String {
@@ -168,7 +178,9 @@ public struct ScheduleTool: Tool {
             return Ask((a.action == .remind ? "Remind you: \(Page.clip(planned.title, 120))" : "Follow up in this chat") + "\n" + whenText(planned), .reversibleWrite, workspace: wanted)
         case .routine:
             let planned = try service.plan(try request(a))
-            return Ask("Add routine “\(planned.title)”\n\(whenText(planned))\nPrompt:\n\(a.note.nonEmpty ?? "")\n\n\(Self.unattended)", .system, askEveryTime: true)
+            let allowed = try allowances(a)
+            let away = allowed.isEmpty ? "" : "\nAllowed while you are away: \(allowed.joined(separator: ", ")). Only low-risk actions are covered.\n"
+            return Ask("Add routine “\(planned.title)”\n\(whenText(planned))\nPrompt:\n\(a.note.nonEmpty ?? "")\n\(away)\n\(Self.unattended)", .system, askEveryTime: true)
         case .cancel:
             let found = try await item(a)
             return Ask("Cancel \(found.kind == .routine ? "routine" : found.kind == .remind ? "reminder" : "follow-up") “\(Page.clip(found.title, 120))”", found.kind == .routine ? .destructive : .reversibleWrite)
@@ -185,7 +197,17 @@ public struct ScheduleTool: Tool {
         case .followUp: guard !note.isEmpty else { throw ChatError.invalidRequest("Give note, what to do when you continue.") }
         case .routine: guard a.title.nonEmpty != nil, !note.isEmpty else { throw ChatError.invalidRequest("Give title and note: the routine's name and what to do each time.") }
         }
-        return ScheduleRequest(kind: kind, title: a.title.nonEmpty ?? "", note: note, when: try moment(a.when), repeats: try repetition(a), frameID: kind == .remind ? frameID : nil)
+        return ScheduleRequest(kind: kind, title: a.title.nonEmpty ?? "", note: note, when: try moment(a.when), repeats: try repetition(a), allow: kind == .routine ? try allowances(a) : [])
+    }
+
+    /// The `tool.action` names the model proposed, checked so what the card shows is what is stored.
+    private func allowances(_ a: ScheduleArguments) throws -> [String] {
+        let names = (a.allow.nonEmpty ?? "").split(separator: ",").map { $0.trimmingCharacters(in: .whitespaces).lowercased() }.filter { !$0.isEmpty }
+        guard names.count <= Self.allowLimit, names.allSatisfy({ $0.wholeMatch(of: /[a-z0-9_]+\.[a-z0-9_]+/) != nil }) else {
+            throw ChatError.invalidRequest("allow takes up to \(Self.allowLimit) names like files.write, separated by commas.")
+        }
+        try Self.checkAllowed(names)
+        return names
     }
 
     /// The words `ScheduleService` reads for a repeat.

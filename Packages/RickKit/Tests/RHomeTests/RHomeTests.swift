@@ -16,11 +16,10 @@ private func settingsFile(_ home: RickHome) -> ConfigFile<RickSettings> {
     defer { try? FileManager.default.removeItem(at: home.root) }
     try home.prepare()
     try home.prepare()
-    for folder in [home.skills, home.memory, home.models, home.logs, home.data, home.attachments, home.history, home.timeline, home.meetings] {
+    for folder in [home.skills, home.memory, home.models, home.logs, home.data, home.attachments, home.history, home.meetings] {
         var isDirectory: ObjCBool = false
         #expect(FileManager.default.fileExists(atPath: folder.path, isDirectory: &isDirectory) && isDirectory.boolValue)
     }
-    #expect(try FileManager.default.attributesOfItem(atPath: home.timeline.path)[.posixPermissions] as? Int == 0o700)
     #expect(try FileManager.default.attributesOfItem(atPath: home.meetings.path)[.posixPermissions] as? Int == 0o700)
     #expect(RickHome.resolved(environment: ["RICK_HOME": home.root.path]) == home)
     #expect(RickHome.resolved(environment: [:]).root.path == NSHomeDirectory() + "/.rick")
@@ -35,25 +34,96 @@ private func settingsFile(_ home: RickHome) -> ConfigFile<RickSettings> {
     expected.sessionGapMinutes = 5
     #expect(partial == expected)
     #expect(try RickSettings.decode(Data("{}".utf8)) == RickSettings())
-    #expect(throws: DecodingError.self) { try RickSettings.decode(Data(#"{"session_gap_minutes": "soon"}"#.utf8)) }
+    #expect(throws: DecodingError.self) { try RickSettings.decode(Data("[]".utf8)) }
 }
 
-@Test func theRealPointerSettingDefaultsOnReadsBothSpellingsAndRoundTripsAsSnakeCase() throws {
-    #expect(try RickSettings.decode(Data("{}".utf8)).computerRealPointer)
-    #expect(try !RickSettings.decode(Data(#"{"computer_real_pointer": false}"#.utf8)).computerRealPointer)
-    #expect(try !RickSettings.decode(Data(#"{"computerRealPointer": false}"#.utf8)).computerRealPointer)
+@Test func aKeyOfTheWrongTypeOrOutOfRangeOnlyAffectsItself() throws {
+    let s = try RickSettings.decode(Data(#"{"session_gap_minutes":"soon","voice_enabled":false,"approval_mode":7,"model_chain":"x","proactive":{"enabled":"no","quiet_hours":true},"fan_out_limit":0,"long_job_minutes":999999}"#.utf8))
+    #expect(s.sessionGapMinutes == 0 && !s.voiceEnabled && s.approvalMode == .askOnce && s.modelChain == ["local"])
+    #expect(s.proactive.enabled && s.proactive.quietHours)
+    #expect(s.fanOutLimit == 1 && s.longJobMinutes == 1440)
+}
+
+@Test func frontContextDefaultsOnAndRoundTripsAsSnakeCase() throws {
+    #expect(try RickSettings.decode(Data("{}".utf8)).frontContext)
+    #expect(try !RickSettings.decode(Data(#"{"front_context": false}"#.utf8)).frontContext)
     var off = RickSettings()
-    off.computerRealPointer = false
+    off.frontContext = false
     let data = try off.encoded()
-    #expect(String(decoding: data, as: UTF8.self).contains("\"computer_real_pointer\" : false"))
-    #expect(try !RickSettings.decode(data).computerRealPointer)
+    #expect(String(decoding: data, as: UTF8.self).contains("\"front_context\" : false"))
+    #expect(try !RickSettings.decode(data).frontContext)
 }
 
-@Test func voiceSettingsDefaultOffAndRoundTripAsSnakeCase() throws {
+@Test func cancelWindowDefaultsOnAndRoundTripsAsSnakeCase() throws {
+    #expect(try RickSettings.decode(Data("{}".utf8)).cancelWindow)
+    var off = RickSettings()
+    off.cancelWindow = false
+    let data = try off.encoded()
+    #expect(String(decoding: data, as: UTF8.self).contains("\"cancel_window\" : false"))
+    #expect(try !RickSettings.decode(data).cancelWindow)
+}
+
+@Test(arguments: [
+    (#"{"route":"local"}"#, ["local"]),
+    (#"{"route":"local","fallback_to_local":false}"#, ["local"]),
+    (#"{"route":"pcc"}"#, ["pcc", "local"]),
+    (#"{"route":"pcc","fallback_to_local":true}"#, ["pcc", "local"]),
+    (#"{"route":"pcc","fallback_to_local":false}"#, ["pcc"]),
+    (#"{"route":"anthropic"}"#, ["anthropic", "local"]),
+    (#"{"route":"anthropic","fallback_to_local":false}"#, ["anthropic"]),
+    (#"{"route":"auto"}"#, ["auto", "local"]),
+    (#"{"route":"auto","fallback_to_local":false}"#, ["auto"]),
+    (#"{"fallback_to_local":false}"#, ["local"]),
+    ("{}", ["local"]),
+])
+func anOldRouteBecomesAModelChain(json: String, chain: [String]) throws {
+    #expect(try RickSettings.decode(Data(json.utf8)).modelChain == chain)
+}
+
+@Test(arguments: [
+    (#"{"helper_model":"same"}"#, [String: String]()),
+    (#"{"helper_model":"local"}"#, ["fast": "local"]),
+    (#"{"helper_model":"anthropic:claude-haiku-5-5"}"#, ["fast": "anthropic:claude-haiku-5-5"]),
+    (#"{"image_route":"same"}"#, [:]),
+    (#"{"image_route":"apple"}"#, ["vision": "local"]),
+    (#"{"image_route":"google"}"#, ["vision": "google"]),
+    (#"{"helper_model":"pcc","image_route":"openrouter"}"#, ["fast": "pcc", "vision": "openrouter"]),
+])
+func anOldHelperAndImageRouteBecomeAuxModels(json: String, aux: [String: String]) throws {
+    #expect(try RickSettings.decode(Data(json.utf8)).auxModels == aux)
+}
+
+@Test func theRoutingMigrationRunsOnlyWithoutAChainAndNeverWritesTheOldKeysBack() throws {
+    let current = try RickSettings.decode(Data(#"{"model_chain":["google:gemini-3.8-flash"],"route":"anthropic","fallback_to_local":true,"image_route":"apple","my_note":1}"#.utf8))
+    #expect(current.modelChain == ["google:gemini-3.8-flash"] && current.auxModels.isEmpty)
+    let migrated = try RickSettings.decode(Data(#"{"route":"anthropic","helper_model":"local","image_route":"apple","fallback_to_local":true,"my_note":1}"#.utf8))
+    let text = String(decoding: try migrated.encoded(), as: UTF8.self)
+    for key in ["\"route\"", "fallback_to_local", "helper_model", "image_route"] { #expect(!text.contains(key), "\(key)") }
+    #expect(text.contains("model_chain") && text.contains("aux_models") && text.contains("my_note"), "unknown keys are kept")
+    #expect(try RickSettings.decode(migrated.encoded()) == migrated)
+    #expect(try RickSettings.decode(Data(#"{"route":"anthropic"}"#.utf8)).modelChain == ["anthropic", "local"] && RickSettings().modelChain == ["local"])
+}
+
+@Test func appControlDefaultsOnIgnoresTheOldRealPointerValueAndRoundTripsAsSnakeCase() throws {
+    #expect(try RickSettings.decode(Data("{}".utf8)).appControl)
+    #expect(try !RickSettings.decode(Data(#"{"app_control": false}"#.utf8)).appControl)
+    #expect(try RickSettings.decode(Data(#"{"computer_real_pointer": false}"#.utf8)).appControl)
+    #expect(try RickSettings.decode(Data(#"{"computerRealPointer": false}"#.utf8)).appControl)
+    #expect(try !RickSettings.decode(Data(#"{"computer_real_pointer": true, "app_control": false}"#.utf8)).appControl)
+    var off = RickSettings()
+    off.appControl = false
+    let data = try off.encoded()
+    let text = String(decoding: data, as: UTF8.self)
+    #expect(text.contains("\"app_control\" : false") && !text.contains("computer_real_pointer"))
+    #expect(try !RickSettings.decode(data).appControl)
+    #expect(try !String(decoding: RickSettings.decode(Data(#"{"computer_real_pointer": true}"#.utf8)).encoded(), as: UTF8.self).contains("computer_real_pointer"))
+}
+
+@Test func voiceSettingsDefaultOnAndRoundTripAsSnakeCase() throws {
     let defaults = try RickSettings.decode(Data("{}".utf8))
-    #expect(!defaults.voiceEnabled && defaults.voiceKey == "option")
+    #expect(defaults.voiceEnabled && defaults.voiceKey == "option")
     var chosen = RickSettings()
-    chosen.voiceEnabled = true
+    chosen.voiceEnabled = false
     chosen.voiceKey = "fn"
     let data = try chosen.encoded()
     #expect(String(decoding: data, as: UTF8.self).contains("\"voice_key\" : \"fn\""))
@@ -62,15 +132,15 @@ private func settingsFile(_ home: RickHome) -> ConfigFile<RickSettings> {
 
 @Test func handsFreeVoiceSettingsDefaultClampAndRoundTripFromAnOldFile() throws {
     let old = try RickSettings.decode(Data(#"{"voice_enabled": true, "future_key": 1}"#.utf8))
-    #expect(!old.handsFreeEnabled && old.handsFreeTrigger == "tap" && old.endpointMs == 850)
-    #expect(old.conversationWindowSeconds == 6 && old.spokenProgress && old.speakTaskResults)
+    #expect(old.handsFreeEnabled && old.handsFreeTrigger == "tap" && old.endpointMs == 850)
+    #expect(old.conversationWindowSeconds == 8 && old.spokenProgress && old.speakTaskResults)
     #expect(String(decoding: try old.encoded(), as: UTF8.self).contains("\"future_key\" : 1"))
     let extremes = try RickSettings.decode(Data(#"{"endpoint_ms": 5, "conversation_window_seconds": 99}"#.utf8))
     #expect(extremes.endpointMs == 500 && extremes.conversationWindowSeconds == 15)
     let low = try RickSettings.decode(Data(#"{"endpoint_ms": 9000, "conversation_window_seconds": 0}"#.utf8))
     #expect(low.endpointMs == 2000 && low.conversationWindowSeconds == 3)
     var chosen = RickSettings()
-    chosen.handsFreeEnabled = true
+    chosen.handsFreeEnabled = false
     chosen.handsFreeTrigger = "ctrl+opt+space"
     chosen.endpointMs = 1200
     chosen.conversationWindowSeconds = 10
@@ -81,14 +151,26 @@ private func settingsFile(_ home: RickHome) -> ConfigFile<RickSettings> {
     #expect(try RickSettings.decode(data) == chosen)
 }
 
-@Test func bargeInDefaultsOffAndRoundTripsAsSnakeCase() throws {
+@Test func bargeInDefaultsOnAndRoundTripsAsSnakeCase() throws {
     let old = try RickSettings.decode(Data(#"{"voice_enabled": true}"#.utf8))
-    #expect(!old.bargeInEnabled)
+    #expect(old.bargeInEnabled)
     var chosen = RickSettings()
-    chosen.bargeInEnabled = true
+    chosen.bargeInEnabled = false
     let data = try chosen.encoded()
     let text = String(decoding: data, as: UTF8.self)
-    #expect(text.contains("\"barge_in_enabled\" : true"))
+    #expect(text.contains("\"barge_in_enabled\" : false"))
+    #expect(try RickSettings.decode(data) == chosen)
+}
+
+@Test func presenceTogglesDefaultOnAndRoundTripAsSnakeCase() throws {
+    let old = try RickSettings.decode(Data(#"{"voice_enabled": true}"#.utf8))
+    #expect(old.cursorCompanion && old.speakProactive)
+    var chosen = RickSettings()
+    chosen.cursorCompanion = false
+    chosen.speakProactive = false
+    let data = try chosen.encoded()
+    let text = String(decoding: data, as: UTF8.self)
+    #expect(text.contains("\"cursor_companion\" : false") && text.contains("\"speak_proactive\" : false"))
     #expect(try RickSettings.decode(data) == chosen)
 }
 
@@ -154,7 +236,7 @@ private func settingsFile(_ home: RickHome) -> ConfigFile<RickSettings> {
     #expect(reopened.value.customInstructions == "be brief")
     let text = try String(contentsOf: home.settings, encoding: .utf8)
     #expect(text.contains("\n  \"custom_instructions\" : \"be brief\""))
-    #expect(try FileManager.default.contentsOfDirectory(atPath: home.root.path).filter { $0.hasPrefix("settings.json") } == ["settings.json"])
+    #expect(try FileManager.default.contentsOfDirectory(atPath: home.root.path).filter { $0.hasPrefix("settings.json") && !$0.hasSuffix(".lock") } == ["settings.json"])
 }
 
 @MainActor @Test func invalidJSONKeepsLastGoodValueAndLeavesTheFileAlone() throws {
@@ -202,11 +284,36 @@ private func settingsFile(_ home: RickHome) -> ConfigFile<RickSettings> {
     defer { try? FileManager.default.removeItem(at: folder) }
     try FileManager.default.createDirectory(at: folder, withIntermediateDirectories: true)
     let log = folder.appendingPathComponent("rick.log")
-    RickLog.append("first\n", to: log, limit: 10)
-    RickLog.append("second\n", to: log, limit: 10)
-    RickLog.append("third\n", to: log, limit: 10)
-    #expect(try String(contentsOf: log, encoding: .utf8) == "third\n")
-    #expect(try String(contentsOf: folder.appendingPathComponent("rick.log.1"), encoding: .utf8) == "first\nsecond\n")
+    let sink = RickLog.Sink(url: log, limit: 50)
+    for word in ["first", "second", "third"] { sink.appendNow("INFO", word, at: .now) }
+    let current = try String(contentsOf: log, encoding: .utf8).split(separator: "\n")
+    #expect(current.count == 1 && current[0].hasSuffix(" INFO third"))
+    #expect(try String(contentsOf: folder.appendingPathComponent("rick.log.1"), encoding: .utf8).split(separator: "\n").map { $0.split(separator: " ").last } == ["first", "second"])
+}
+
+@Test func logReopensWhenAnotherProcessRotatedIt() throws {
+    let folder = FileManager.default.temporaryDirectory.appendingPathComponent("rick-log-\(UUID().uuidString)", isDirectory: true)
+    defer { try? FileManager.default.removeItem(at: folder) }
+    try FileManager.default.createDirectory(at: folder, withIntermediateDirectories: true)
+    let log = folder.appendingPathComponent("rick.log")
+    let sink = RickLog.Sink(url: log, limit: 1_000_000)
+    sink.appendNow("INFO", "before", at: .now)
+    try FileManager.default.moveItem(at: log, to: folder.appendingPathComponent("rick.log.1"))
+    sink.appendNow("INFO", "after", at: .now)
+    #expect(try String(contentsOf: log, encoding: .utf8).hasSuffix(" INFO after\n"))
+    #expect(try String(contentsOf: folder.appendingPathComponent("rick.log.1"), encoding: .utf8).hasSuffix(" INFO before\n"))
+}
+
+@Test func batchedLinesReachTheFileOnFlushInOrder() throws {
+    let folder = FileManager.default.temporaryDirectory.appendingPathComponent("rick-log-\(UUID().uuidString)", isDirectory: true)
+    defer { try? FileManager.default.removeItem(at: folder) }
+    try FileManager.default.createDirectory(at: folder, withIntermediateDirectories: true)
+    let log = folder.appendingPathComponent("rick.log")
+    let sink = RickLog.Sink(url: log, limit: 1_000_000)
+    for n in 0..<5 { sink.append("INFO", "n\(n)", at: .now) }
+    sink.flush()
+    #expect(try String(contentsOf: log, encoding: .utf8).split(separator: "\n").map { $0.split(separator: " ").last } == ["n0", "n1", "n2", "n3", "n4"])
+    #expect((try FileManager.default.attributesOfItem(atPath: log.path)[.posixPermissions] as? Int) == 0o600)
 }
 
 @Test func concurrentLoggingLosesNoLines() async throws {
@@ -218,6 +325,7 @@ private func settingsFile(_ home: RickHome) -> ConfigFile<RickSettings> {
     await withTaskGroup(of: Void.self) { group in
         for worker in 0..<8 { group.addTask { for n in 0..<200 { RickLog.info("w\(worker) n\(n)") } } }
     }
+    RickLog.flush()
     #expect(try String(contentsOf: log, encoding: .utf8).split(separator: "\n").filter { $0.contains(" INFO w") }.count == 1600)
 }
 
@@ -319,24 +427,86 @@ private func settingsFile(_ home: RickHome) -> ConfigFile<RickSettings> {
     #expect(try RickSettings.decode(changed.encoded()).auditRetentionDays == 180)
 }
 
-@Test func timelineSettingsDefaultOffClampAndRoundTrip() throws {
-    let defaults = RickSettings()
-    #expect(!defaults.timelineEnabled && !defaults.timelinePaused && !defaults.timelineRedactEmails && !defaults.timelineCloudAccess && defaults.timelineSiteIcons && defaults.timelineDigest)
-    #expect(defaults.timelineRetentionDays == 14 && defaults.timelineExcludedApps.isEmpty)
-    let odd = try RickSettings.decode(Data(#"{"timeline_retention_days": 0}"#.utf8))
-    #expect(odd.timelineRetentionDays == 1)
-    #expect(try RickSettings.decode(Data(#"{"timeline_retention_days": 9999}"#.utf8)).timelineRetentionDays == 365)
-    var changed = RickSettings()
-    changed.timelineEnabled = true
-    changed.timelinePaused = true
-    changed.timelineRetentionDays = 30
-    changed.timelineExcludedApps = ["com.example.private"]
-    changed.timelineRedactEmails = true
-    changed.timelineCloudAccess = true
-    changed.timelineSiteIcons = false
-    changed.timelineDigest = false
-    let data = try changed.encoded()
-    let keys = Set((try JSONSerialization.jsonObject(with: data) as? [String: Any] ?? [:]).keys)
-    #expect(keys.isSuperset(of: ["timeline_enabled", "timeline_paused", "timeline_retention_days", "timeline_excluded_apps", "timeline_redact_emails", "timeline_cloud_access", "timeline_site_icons", "timeline_digest"]))
-    #expect(try RickSettings.decode(data) == changed)
+@Test func retiredTimelineKeysDecodeAndAreDroppedOnRewrite() throws {
+    let old = Data(#"{"timeline_enabled": true, "timeline_retention_days": 30, "timeline_power_profile": "saver", "meetings_enabled": true, "proactive": {"screen_memory": false}}"#.utf8)
+    let settings = try RickSettings.decode(old)
+    #expect(settings.meetingsEnabled)
+    let keys = Set((try JSONSerialization.jsonObject(with: settings.encoded()) as? [String: Any] ?? [:]).keys)
+    #expect(keys.isDisjoint(with: ["timeline_enabled", "timeline_retention_days", "timeline_power_profile"]))
+}
+
+@MainActor @Test func wrongTypedKeysAreResetAndReportedAsAWarningWithoutDiscardingTheFile() throws {
+    let home = tempHome()
+    defer { try? FileManager.default.removeItem(at: home.root) }
+    try home.prepare()
+    try #"{"session_gap_minutes":"soon","voice_enabled":false,"approval_mode":7,"proactive":{"enabled":"no","quiet_hours":true}}"#.write(to: home.settings, atomically: true, encoding: .utf8)
+    let file = settingsFile(home)
+    file.reload()
+    #expect(file.error == nil)
+    #expect(!file.value.voiceEnabled && file.value.proactive.quietHours)
+    #expect(file.warning == "Ignored invalid values for: session_gap_minutes, approval_mode, proactive.enabled; using defaults.")
+    try #"{"voice_enabled":false}"#.write(to: home.settings, atomically: true, encoding: .utf8)
+    file.reload()
+    #expect(file.warning == nil)
+}
+
+@MainActor @Test func anUpdateClearsTheWarningBecauseTheRewriteRepairsTheKeys() throws {
+    let home = tempHome()
+    defer { try? FileManager.default.removeItem(at: home.root) }
+    try home.prepare()
+    try #"{"fan_out_limit":"many"}"#.write(to: home.settings, atomically: true, encoding: .utf8)
+    let file = settingsFile(home)
+    file.reload()
+    #expect(file.warning != nil)
+    try file.update { $0.customInstructions = "x" }
+    #expect(file.warning == nil)
+    file.reload()
+    #expect(file.warning == nil)
+}
+
+@MainActor @Test func anUpdateStillWritesWhenAnotherProcessHoldsTheLockPastTheTimeout() throws {
+    let home = tempHome()
+    defer { try? FileManager.default.removeItem(at: home.root) }
+    try home.prepare()
+    let file = settingsFile(home)
+    file.start()
+    file.lockTimeout = .milliseconds(50)
+    let fd = open(home.settings.path + ".lock", O_RDWR | O_CREAT, 0o600)
+    defer { close(fd) }
+    #expect(flock(fd, LOCK_EX | LOCK_NB) == 0)
+    try file.update { $0.customInstructions = "held" }
+    #expect(try RickSettings.decode(Data(contentsOf: home.settings)).customInstructions == "held")
+}
+
+@MainActor @Test func anUpdateTakesALockThatIsReleasedWhileItWaits() throws {
+    let home = tempHome()
+    defer { try? FileManager.default.removeItem(at: home.root) }
+    try home.prepare()
+    let file = settingsFile(home)
+    file.start()
+    let fd = open(home.settings.path + ".lock", O_RDWR | O_CREAT, 0o600)
+    #expect(flock(fd, LOCK_EX | LOCK_NB) == 0)
+    DispatchQueue.global().asyncAfter(deadline: .now() + .milliseconds(30)) { close(fd) }
+    try file.update { $0.customInstructions = "waited" }
+    #expect(try RickSettings.decode(Data(contentsOf: home.settings)).customInstructions == "waited")
+}
+
+@MainActor @Test func anUpdateTakesAndReleasesTheLock() throws {
+    let home = tempHome()
+    defer { try? FileManager.default.removeItem(at: home.root) }
+    try home.prepare()
+    let file = settingsFile(home)
+    file.start()
+    try file.update { $0.customInstructions = "a" }
+    let fd = open(home.settings.path + ".lock", O_RDWR)
+    defer { close(fd) }
+    #expect(flock(fd, LOCK_EX | LOCK_NB) == 0)
+}
+
+@Test func outOfSpaceErrorsBecomeAReadableMessage() {
+    let posix = NSError(domain: NSPOSIXErrorDomain, code: Int(ENOSPC))
+    let cocoa = NSError(domain: NSCocoaErrorDomain, code: NSFileWriteOutOfSpaceError, userInfo: [NSUnderlyingErrorKey: posix])
+    #expect(DiskFull.matches(posix) && DiskFull.matches(cocoa))
+    #expect(!DiskFull.matches(NSError(domain: NSPOSIXErrorDomain, code: Int(EACCES))))
+    #expect((DiskFull.mapped(cocoa, saving: "settings.json") as? DiskFullError)?.errorDescription == "Disk is full: Rick couldn't save settings.json. Free some space and try again.")
 }

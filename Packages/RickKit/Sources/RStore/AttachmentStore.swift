@@ -17,11 +17,11 @@ public struct AttachmentStore: Sendable {
         let url = directory.appendingPathComponent(name)
         if !FileManager.default.fileExists(atPath: url.path) {
             try FileManager.default.createDirectory(at: directory, withIntermediateDirectories: true)
-            try data.write(to: url, options: .atomic)
+            do { try data.write(to: url, options: .atomic) } catch { throw DiskFull.mapped(error, saving: "this image") }
         } else {
             try? FileManager.default.setAttributes([.modificationDate: Date()], ofItemAtPath: url.path)
         }
-        return ImageSource(mediaType: source.mediaType, file: name, name: source.name, timelineFrame: source.timelineFrame)
+        return ImageSource(mediaType: source.mediaType, file: name, name: source.name)
     }
 
     /// Nil for inline images and for names that are not ones this store wrote.
@@ -69,7 +69,7 @@ public struct AttachmentStore: Sendable {
             return unused
         }
         guard !unused.isEmpty else { return 0 }
-        return try await database.writer.write { db in
+        return try await database.writer.mappedWrite { db in
             var removed = 0
             for url in unused {
                 let name = url.lastPathComponent
@@ -126,7 +126,7 @@ public struct AttachmentStore: Sendable {
         // database. The freed pages are reused by later writes instead of returned to the disk.
         if moved > 0 { RickLog.notice("Moved images of \(moved) messages to \(directory.path)") }
         if moved == ids.count {
-            try await database.writer.write { try $0.execute(sql: "INSERT OR IGNORE INTO maintenance (name) VALUES (?)", arguments: [Self.movedMarker]) }
+            try await database.writer.mappedWrite { try $0.execute(sql: "INSERT OR IGNORE INTO maintenance (name) VALUES (?)", arguments: [Self.movedMarker]) }
         }
         return moved
     }
@@ -146,7 +146,7 @@ public struct AttachmentStore: Sendable {
         }
         guard !files.isEmpty else { return false }
         let moved = encodeContent(blocks), attached = files
-        return try await database.writer.write { db in
+        return try await database.writer.mappedWrite { db in
             guard try String.fetchOne(db, sql: "SELECT content_json FROM message WHERE id = ?", arguments: [id]) == json else { return false }
             try db.execute(sql: "UPDATE message SET content_json = ? WHERE id = ?", arguments: [moved, id])
             for file in attached { try db.execute(sql: "INSERT OR IGNORE INTO attachment_ref (message_id, file) VALUES (?, ?)", arguments: [id, file]) }

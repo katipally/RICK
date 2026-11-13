@@ -37,7 +37,7 @@ public struct ChatSearchTool: Tool, ConcurrentRead {
             let page = try await chats.search(query, from: from, to: to, excluding: current, limit: Self.limit, offset: offset)
             guard !page.hits.isEmpty else { return offset > 0 ? "No more chats match." : "No past chat matches." }
             let rows = page.hits.map { hit in
-                ["chat \(hit.id)", calendar.compact(hit.started), Page.clip(TimelineTool.plain(hit.title).nonEmpty ?? "Untitled", 80), "\(hit.messages) messages", Page.clip(TimelineTool.plain(hit.snippet), 200)].joined(separator: " | ")
+                ["chat \(hit.id)", calendar.compact(hit.started), Page.clip(plain(hit.title).nonEmpty ?? "Untitled", 80), "\(hit.messages) messages", Page.clip(plain(hit.snippet), 200)].joined(separator: " | ")
             }
             return chatNote + "\n" + rows.joined(separator: "\n") + (page.more ? "\n(More follow: call again with offset \(offset + page.hits.count).)" : "")
         }
@@ -47,8 +47,8 @@ public struct ChatSearchTool: Tool, ConcurrentRead {
     private func open(_ id: String) async throws -> String {
         guard let found = try await chats.excerpt(of: id, excluding: current, radius: Self.radius) else { return "No past chat \(Page.clip(id, 60)). It may be deleted, or it is this chat." }
         let share = min(max(gate.window / (2 * Self.radius + 1), 150), 800)
-        let lines = found.lines.map { "\($0.isMatch ? "* " : "")\($0.fromUser ? "Me" : "Rick"): " + Page.clip(TimelineTool.plain($0.text), share) }
-        return ([chatNote, "\(Page.clip(TimelineTool.plain(found.title).nonEmpty ?? "Untitled", 80)) | \(calendar.compact(found.started)) | * marks the match"] + lines).joined(separator: "\n")
+        let lines = found.lines.map { "\($0.isMatch ? "* " : "")\($0.fromUser ? "Me" : "Rick"): " + Page.clip(plain($0.text), share) }
+        return ([chatNote, "\(Page.clip(plain(found.title).nonEmpty ?? "Untitled", 80)) | \(calendar.compact(found.started)) | * marks the match"] + lines).joined(separator: "\n")
     }
 
     private func range(_ a: ChatSearchArguments, _ dates: DateParser) throws -> (Date?, Date?) {
@@ -58,5 +58,10 @@ public struct ChatSearchTool: Tool, ConcurrentRead {
         case (let start?, nil): return (try dates.parse(start).start, nil)
         case (let start?, _): let window = try dates.window(start: start, end: a.to); return (window.from, window.to)
         }
+    }
+
+    /// The search wraps matched words in U+0001 and U+0002; a model has no use for them.
+    private func plain(_ snippet: String) -> String {
+        snippet.filter { $0 != "\u{1}" && $0 != "\u{2}" }.split(whereSeparator: \.isWhitespace).joined(separator: " ")
     }
 }

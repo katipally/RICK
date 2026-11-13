@@ -62,6 +62,8 @@ public struct ProactiveLogEntry: Codable, Sendable, Equatable, Identifiable {
     /// Set on the line that records the person's answer, or what ended the suggestion.
     public var response: String?
     public var id: String { "\(at.timeIntervalSince1970)|\(suggestion)|\(decision ?? response ?? "")" }
+    /// The line records the person turning the suggestion down: Never, or a dismiss action. `ProactiveCenter` writes these two responses.
+    public var declined: Bool { response == "never" || response?.hasPrefix("dismissed") == true }
 }
 
 /// A capped JSON-lines log, newest last. O(1) per append; trimmed to `cap` lines once it grows a quarter past it.

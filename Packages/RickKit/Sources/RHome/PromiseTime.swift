@@ -61,7 +61,7 @@ public enum PromiseTime {
         return clockTime.flatMap { rolled(calendar.date(bySettingHour: $0.0, minute: $0.1, second: 0, of: today, matchingPolicy: .nextTime)) }
     }
 
-    /// A date alone, such as a digest item's due day, as a moment: 10:00 that day, or 17:00 when today's 10:00 has passed. Nil once the day is over.
+    /// A date alone, such as a due day alone, as a moment: 10:00 that day, or 17:00 when today's 10:00 has passed. Nil once the day is over.
     public static func moment(on day: Date, now: Date, calendar: Calendar) -> Date? {
         let start = calendar.startOfDay(for: day)
         return [10, 17].lazy.compactMap { calendar.date(bySettingHour: $0, minute: 0, second: 0, of: start, matchingPolicy: .nextTime) }.first { $0 > now }

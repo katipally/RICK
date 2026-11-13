@@ -17,10 +17,10 @@ private func skipUnlessAppleModelCountsTokens() async throws {
 /// Tool definitions ride in every request, so their size comes straight out of a 16K context.
 @MainActor
 struct SchemaBudgetTests {
-    static let charBudget = 7_000
-    static let appleTokenBudget = 1_900
-    static let fullSetTokenBudget = 3_480
-    static let screenAndScheduleTokenBudget = 760
+    static let charBudget = 8_000
+    static let appleTokenBudget = 2_250
+    static let fullSetTokenBudget = 3_920
+    static let scheduleTokenBudget = 760
 
     func definition(_ tool: any Tool) -> String {
         let schema = (try? JSONEncoder().encode(tool.parameters)).flatMap { String(data: $0, encoding: .utf8) } ?? ""
@@ -40,10 +40,10 @@ struct SchemaBudgetTests {
         return [TaskTool(delegate: Idle(), approver: h.approver, trace: h.trace, messages: [], userWords: "", taskID: nil, caller: "chat")]
     }
 
-    @Test func twelveToolsOneDomainEach() {
+    @Test func thirteenToolsOneDomainEach() {
         let h = Harness()
         defer { h.cleanUp() }
-        #expect(h.tools.map(\.name) == ["calendar", "reminders", "contacts", "files", "shell", "web", "clipboard", "notify", "apps", "shortcuts", "mail", "messages"])
+        #expect(h.tools.map(\.name) == ["calendar", "reminders", "contacts", "files", "shell", "web", "clipboard", "notify", "apps", "shortcuts", "system", "mail", "messages"])
     }
 
     @Test func definitionsAreShortAndImperative() {
@@ -105,11 +105,9 @@ struct SchemaBudgetTests {
         #expect(full < Self.fullSetTokenBudget)
     }
 
-    /// A tool set the turn adds when Time Travel is on and the model may schedule: `timeline` and `schedule`. Idle stand-ins, since only the definitions are measured.
-    static func screenAndSchedule(_ h: Harness) -> [any Tool] {
-        struct Idle: TimelineSearching, Scheduling {
-            func search(_ query: String, from: Date?, to: Date?, app: String?, limit: Int) async throws -> TimelineSearchResult { TimelineSearchResult(hits: [], keywordOnly: false) }
-            func frame(id: Int64) async throws -> TimelineFrame? { nil }
+    /// The tool the turn adds when the model may schedule. An idle stand-in, since only the definition is measured.
+    static func schedule(_ h: Harness) -> [any Tool] {
+        struct Idle: Scheduling {
             func plan(_ request: ScheduleRequest) throws -> ScheduleEntry { ScheduleEntry(id: "", kind: .remind, title: "", summary: "", next: []) }
             func add(_ request: ScheduleRequest) async throws -> ScheduleEntry { try plan(request) }
             func list() async throws -> [ScheduleEntry] { [] }
@@ -118,33 +116,30 @@ struct SchemaBudgetTests {
             func runs(of id: String) async throws -> [ScheduleRun]? { nil }
             func setEnabled(_ id: String, _ enabled: Bool) async throws -> ScheduleEntry? { nil }
         }
-        var system = h.system
-        system.timeline = Idle()
-        let screen = RickTools.make(system, approver: h.approver, trace: h.trace).filter { $0.name == "timeline" }
-        return screen + [ScheduleTool(service: Idle(), approver: h.approver, trace: h.trace, calendar: system.calendar, now: system.now, userWords: "", taskID: nil, caller: "chat")]
+        return [ScheduleTool(service: Idle(), approver: h.approver, trace: h.trace, calendar: h.system.calendar, now: h.system.now, userWords: "", taskID: nil, caller: "chat")]
     }
 
-    @Test func screenAndScheduleDefinitionsAreShortAndImperative() {
+    @Test func scheduleDefinitionIsShortAndImperative() {
         let h = Harness()
         defer { h.cleanUp() }
-        let tools = Self.screenAndSchedule(h)
-        #expect(tools.map(\.name) == ["timeline", "schedule"])
+        let tools = Self.schedule(h)
+        #expect(tools.map(\.name) == ["schedule"])
         for tool in tools {
             #expect(tool.description.count <= 140, "\(tool.name) description is \(tool.description.count) characters")
             #expect(!tool.description.contains("\u{2014}"))
         }
     }
 
-    /// These are deferred on a small window and pinned only once a conversation is about the past or about later, so the two together must stay a small share of an 8K window's one eighth.
-    @Test func screenAndScheduleToolsStayWithinTheirShareOfTheAppleWindow() async throws {
+    /// It is deferred on a small window and pinned only once a conversation is about later, so it must stay a small share of an 8K window's one eighth.
+    @Test func scheduleToolStaysWithinItsShareOfTheAppleWindow() async throws {
         try await skipUnlessAppleModelCountsTokens()
         let h = Harness()
         defer { h.cleanUp() }
-        let tools = Self.screenAndSchedule(h)
+        let tools = Self.schedule(h)
         var parts: [String] = []
         for tool in tools { parts.append("\(tool.name)=\(try await SystemLanguageModel.default.tokenCount(for: [tool]))") }
         let total = try await SystemLanguageModel.default.tokenCount(for: tools)
-        print("SCREEN AND SCHEDULE TOKENS (Apple)", parts.joined(separator: " "), "total=\(total)")
-        #expect(total < Self.screenAndScheduleTokenBudget)
+        print("SCHEDULE TOKENS (Apple)", parts.joined(separator: " "), "total=\(total)")
+        #expect(total < Self.scheduleTokenBudget)
     }
 }

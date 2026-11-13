@@ -19,7 +19,7 @@ public final class ToolGate: Sendable {
     let caller: String
     /// Set for a call that comes from a script or another program, not the person's chat: its reads of data Rick's grants hold ask first.
     let askReads: Bool
-    static let grantHeld: Set<String> = ["calendar", "reminders", "contacts", "mail", "messages", "timeline", "meeting_search", "chat_search", "brief"]
+    static let grantHeld: Set<String> = ["app", "calendar", "reminders", "contacts", "mail", "messages", "meeting_search", "chat_search", "brief", "personal"]
     private let calls = OSAllocatedUnfairLock(initialState: 0)
 
     public init(approver: Approver, trace: ToolTrace, results: ResultBudget = .fallback, readOnly: Bool = false, undo: UndoJournal? = nil, taskID: TaskID? = nil, caller: String = "chat", askReads: Bool = false) {
@@ -53,16 +53,31 @@ public final class ToolGate: Sendable {
     }
 
     /// What the user is shown and how risky the call is. `workspace` marks a change inside the user's workspace; it skips the prompt only when the journal can undo it.
-    struct Ask {
+    public struct Ask {
         var summary: String
         var risk: Risk
+        /// What the card labels the risk as, when the call's own classifier finds it safer than `risk` asks for.
+        var shownRisk: Risk?
         var workspace: Bool
         /// No "always allow" and no auto mode: every call is asked about.
         var askEveryTime: Bool
         /// Where the call sends a request. Sentinel checks each once the read-only refusal has passed, so a refused change never raises a card.
         var destinations: [String]
-        init(_ summary: String, _ risk: Risk, workspace: Bool = false, askEveryTime: Bool = false, destinations: [String] = []) {
-            self.summary = summary; self.risk = risk; self.workspace = workspace; self.askEveryTime = askEveryTime; self.destinations = destinations
+        public init(_ summary: String, _ risk: Risk, workspace: Bool = false, askEveryTime: Bool = false, destinations: [String] = [], shownRisk: Risk? = nil) {
+            self.summary = summary; self.risk = risk; self.shownRisk = shownRisk; self.workspace = workspace; self.askEveryTime = askEveryTime; self.destinations = destinations
+        }
+    }
+
+    /// Audits a change that another gate has already approved, so it gets no second prompt: the decision is logged before `body` runs and its result after.
+    public func audited(_ tool: String, _ action: String, _ ask: Ask, _ body: () async throws -> String) async throws -> String {
+        let authorization = try await approver.note(ApprovalRequest(tool: tool, action: action, summary: ask.summary, risk: ask.risk, taskID: taskID, caller: caller))
+        do {
+            let result = try await body()
+            await approver.finish(authorization, error: nil, undo: ask.risk.isHighStakes ? "none" : nil)
+            return result
+        } catch {
+            await approver.finish(authorization, error: error.localizedDescription, undo: nil)
+            throw error
         }
     }
 
@@ -80,10 +95,11 @@ public final class ToolGate: Sendable {
     }
 
     /// `ask` returns what to show the user, or nil when this call only reads. A tool that passes no `ask` is unclassified and gets the strictest prompt.
-    /// `scope`, read after `ask`, limits what "always allow" covers.
-    nonisolated(nonsending) func run(_ tool: String, _ action: String, _ detail: String = "",
+    /// `scope`, read after `ask`, limits what "always allow" covers. `reads` false marks a call that does more than read and has its own gates, so an external caller's read card does not stand in for them.
+    public nonisolated(nonsending) func run(_ tool: String, _ action: String, _ detail: String = "",
              ask: (() async throws -> Ask?)? = nil,
              scope: () -> String? = { nil },
+             reads: Bool = true,
              _ body: () async throws -> String) async throws -> String {
         do {
             return try await trace.run(tool, [action, detail].filter { !$0.isEmpty }.joined(separator: " "), summary: { $0 }) {
@@ -92,12 +108,12 @@ public final class ToolGate: Sendable {
                     throw ChatError.invalidRequest("Tool call limit for this turn reached. Summarize progress for the user.")
                 }
                 var asked = try await ask?() ?? (ask == nil ? Ask("Run \(tool) \(action) \(detail)", .system) : nil)
-                if asked == nil, askReads, Self.grantHeld.contains(tool) { asked = Ask("Read your \(tool) data: \(action) \(detail)", .read) }
+                if asked == nil, askReads, reads, Self.grantHeld.contains(tool) { asked = Ask("Read your \(tool) data: \(action) \(detail)", .read) }
                 guard let asked else { return results.cap(try await body()) }
                 if readOnly, asked.risk != .read { throw ChatError.invalidRequest("The user asked for no changes this turn, so nothing was changed. Describe the change in chat instead.") }
                 for destination in asked.destinations { try await sentinel(destination, via: tool) }
                 let authorization = try await approver.authorize(ApprovalRequest(tool: tool, action: action, summary: asked.summary, risk: asked.risk,
-                                                                                 inWorkspace: asked.workspace && undo != nil, scope: scope(), askEveryTime: asked.askEveryTime, taskID: taskID, caller: caller))
+                                                                                 inWorkspace: asked.workspace && undo != nil, scope: scope(), askEveryTime: asked.askEveryTime, taskID: taskID, caller: caller, shownRisk: asked.shownRisk))
                 let note = Note()
                 let result: String
                 do { result = try await Self.$note.withValue(note, operation: { try await body() }) }

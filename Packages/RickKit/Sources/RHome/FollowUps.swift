@@ -14,7 +14,6 @@ public enum FollowUpReply {
     }
 
     static let draftLimit = 1_000
-    private static let waiting = NSRegularExpression.constant(#"(?i)\b(?:wait(?:ing)?\s+(?:for|on)|await(?:ing)?|no\s+(?:reply|response|answer)|(?:hasn't|has not|haven't|have not|yet to)\s+(?:replied|responded|answered|heard|gotten back)|follow(?:ing)?\s+up|get(?:ting)?\s+back\s+to\s+me|hear(?:ing)?\s+back)\b"#)
 
     /// The last `Draft:` line of a reply and everything after it, with the statement before it. Nil when the reply holds no draft.
     public static func parse(_ reply: String) -> Parsed? {
@@ -26,9 +25,6 @@ public enum FollowUpReply {
         let statement = lines[..<at].map(strip).first { !$0.isEmpty }
         return Parsed(statement: statement, draft: String(draft.prefix(draftLimit)))
     }
-
-    /// Whether a digest item reads as waiting on someone else, which is what a follow-up can check on. O(length).
-    public static func isWaiting(_ text: String) -> Bool { waiting.hasMatch(in: text) }
 
     private static func strip(_ line: String) -> String {
         line.trimmingCharacters(in: CharacterSet.whitespacesAndNewlines.union(CharacterSet(charactersIn: "*_#>-"))).replacingOccurrences(of: "**", with: "")

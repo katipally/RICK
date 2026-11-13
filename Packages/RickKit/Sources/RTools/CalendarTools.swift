@@ -26,6 +26,8 @@ public struct CalendarTool: Tool, ConcurrentRead {
     let calendar: Calendar
     let now: @Sendable () -> Date
 
+    static func moreNote(_ more: Int) -> String { more > 0 ? "\n(\(more) more, narrow the range)" : "" }
+
     public func call(arguments a: CalendarArguments) async throws -> String {
         let action = a.action.rawValue
         return try await gate.run(name, action, a.query ?? a.title ?? a.start ?? "", ask: { try await approval(a) }) {
@@ -33,14 +35,16 @@ public struct CalendarTool: Tool, ConcurrentRead {
             switch a.action {
             case .list:
                 let range = try dates.window(start: a.start, end: a.end)
-                return Page.lines(try await store.events(from: range.from, to: range.to).map(line), offset: a.offset, empty: "No events in that range.", limit: gate.window)
+                let page = try await store.eventPage(from: range.from, to: range.to)
+                return Page.lines(page.items.map(line), offset: a.offset, empty: "No events in that range.", limit: gate.window) + Self.moreNote(page.more)
             case .search:
                 guard let query = a.query.nonEmpty else { throw ChatError.invalidRequest("Provide query.") }
                 let range = a.start.nonEmpty == nil ? (from: now().addingTimeInterval(-30 * 86_400), to: now().addingTimeInterval(365 * 86_400)) : try dates.window(start: a.start, end: a.end)
-                let found = try await store.events(from: range.from, to: range.to).filter {
+                let page = try await store.eventPage(from: range.from, to: range.to)
+                let found = page.items.filter {
                     [$0.title, $0.location, $0.notes].contains { $0.localizedCaseInsensitiveContains(query) }
                 }
-                return Page.lines(found.map(line), offset: a.offset, empty: "No matching events.", limit: gate.window)
+                return Page.lines(found.map(line), offset: a.offset, empty: "No matching events.", limit: gate.window) + Self.moreNote(page.more)
             case .create:
                 let added = try await store.addEvent(try createChange(a, dates))
                 try? await gate.journal(name, "Create event “\(added.title)”", .removeEvent(id: added.id))
@@ -70,11 +74,11 @@ public struct CalendarTool: Tool, ConcurrentRead {
         case .list, .search: return nil
         case .create:
             let change = try createChange(a, dates)
-            return Ask("Create event “\(change.title!)” on \(calendar.compact(change.start!, time: change.allDay != true))" + (a.location.nonEmpty.map { " at \($0)" } ?? ""), .reversibleWrite, workspace: true)
+            return Ask("Create event “\(change.title!)” on \(calendar.compact(change.start!, time: change.allDay != true))" + (a.location.nonEmpty.map { " at \($0)" } ?? ""), .reversibleWrite)
         case .update:
             let current = try await store.event(id: try id(a))
             _ = try updateChange(a, current, dates)
-            return Ask("Change event “\(current.title)” on \(calendar.compact(current.start)): " + changes(a), .reversibleWrite, workspace: true)
+            return Ask("Change event “\(current.title)” on \(calendar.compact(current.start)): " + changes(a), .reversibleWrite)
         case .delete:
             let current = try await store.event(id: try id(a))
             return Ask("Delete event “\(current.title)” on \(calendar.compact(current.start))", .destructive)
@@ -188,12 +192,12 @@ public struct RemindersTool: Tool, ConcurrentRead {
         case .list, .search: return nil
         case .create:
             let new = try create(a, dates)
-            return Ask("Add reminder “\(new.title!)”" + (new.due.map { " due \(calendar.compact($0, time: new.dueHasTime == true))" } ?? ""), .reversibleWrite, workspace: true)
+            return Ask("Add reminder “\(new.title!)”" + (new.due.map { " due \(calendar.compact($0, time: new.dueHasTime == true))" } ?? ""), .reversibleWrite)
         case .update:
             let current = try await store.reminder(id: try id(a))
             _ = try update(a, dates)
             let edits = [a.title.nonEmpty.map { "title “\($0)”" }, a.due.nonEmpty.map { "due \($0)" }, a.notes.map { _ in "notes" }, a.list.nonEmpty.map { "list \($0)" }, a.done.map { $0 ? "mark done" : "mark not done" }]
-            return Ask("Change reminder “\(current.title)”: " + edits.compactMap { $0 }.joined(separator: ", "), .reversibleWrite, workspace: true)
+            return Ask("Change reminder “\(current.title)”: " + edits.compactMap { $0 }.joined(separator: ", "), .reversibleWrite)
         case .delete:
             return Ask("Delete reminder “\(try await store.reminder(id: try id(a)).title)”", .destructive)
         }

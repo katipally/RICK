@@ -61,7 +61,7 @@ struct ConcurrentReadTests {
         let tool = FilesTool(gate: external, paths: h.paths, process: h.process, workspace: h.workspace)
         let arguments = FilesArguments(action: .list, path: "/var/log")
         #expect(await tool.runsUnasked(arguments) == false)
-        try h.settings.update { $0.alwaysAllow = ["files.list#read"] }
+        try h.settings.update { $0.alwaysAllow = ["files.list#read@/var/log"] }
         #expect(await tool.runsUnasked(arguments))
     }
 

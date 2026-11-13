@@ -6,11 +6,15 @@ public struct ProcessSpec: Sendable, Equatable {
     public var executable: String
     public var arguments: [String]
     public var directory: URL?
+    /// The child's whole environment; nil inherits this process's.
+    public var environment: [String: String]?
     public var timeout: Duration
     /// Output beyond this many bytes is dropped (and counted), never buffered.
     public var maxBytes: Int
-    public init(_ executable: String, _ arguments: [String] = [], directory: URL? = nil, timeout: Duration = .seconds(30), maxBytes: Int = 64 * 1024) {
-        self.executable = executable; self.arguments = arguments; self.directory = directory; self.timeout = timeout; self.maxBytes = maxBytes
+    /// With a value, the result also carries the last this many bytes of output, kept in a rolling window, so what a failing command printed last survives `maxBytes`.
+    public var tailBytes: Int
+    public init(_ executable: String, _ arguments: [String] = [], directory: URL? = nil, environment: [String: String]? = nil, timeout: Duration = .seconds(30), maxBytes: Int = 64 * 1024, tailBytes: Int = 0) {
+        self.executable = executable; self.arguments = arguments; self.directory = directory; self.environment = environment; self.timeout = timeout; self.maxBytes = maxBytes; self.tailBytes = tailBytes
     }
 }
 
@@ -19,8 +23,10 @@ public struct ProcessResult: Sendable, Equatable {
     public var output: String
     public var droppedBytes: Int
     public var timedOut: Bool
-    public init(status: Int32 = 0, output: String = "", droppedBytes: Int = 0, timedOut: Bool = false) {
-        self.status = status; self.output = output; self.droppedBytes = droppedBytes; self.timedOut = timedOut
+    /// The end of the output when the spec asked for `tailBytes`, else empty.
+    public var tail: String
+    public init(status: Int32 = 0, output: String = "", droppedBytes: Int = 0, timedOut: Bool = false, tail: String = "") {
+        self.status = status; self.output = output; self.droppedBytes = droppedBytes; self.timedOut = timedOut; self.tail = tail
     }
 }
 
@@ -78,12 +84,18 @@ public protocol Workspacing: Sendable {
     func runningApps() -> [AppInfo]
     /// Launches or activates the app with this name or bundle id. Returns its display name.
     func launch(_ nameOrBundleID: String) async throws -> String
+    /// The bundle id of the app that `launch` would start for this name or bundle id, or nil when there is none.
+    func bundleID(of nameOrBundleID: String) -> String?
     func terminate(pid: Int32) -> Bool
     /// Opens a URL or file in its default app.
     func open(_ url: URL) async throws
     /// Moves items to the Trash and returns where each one went. Never deletes.
     func trash(_ urls: [URL]) async throws -> [URL: URL]
     func reveal(_ url: URL)
+}
+
+extension Workspacing {
+    public func bundleID(of nameOrBundleID: String) -> String? { nil }
 }
 
 public protocol Notifying: Sendable {
@@ -134,8 +146,16 @@ public struct ReminderChange: Sendable, Equatable {
     }
 }
 
+/// The events of a range in start order, cut at a store's cap; `more` counts what the cap left out.
+public struct EventPage: Sendable, Equatable {
+    public var items: [EventItem]
+    public var more: Int
+    public init(items: [EventItem], more: Int = 0) { self.items = items; self.more = more }
+}
+
 public protocol EventStoring: Sendable {
     func events(from: Date, to: Date) async throws -> [EventItem]
+    func eventPage(from: Date, to: Date) async throws -> EventPage
     func addEvent(_ change: EventChange) async throws -> EventItem
     func editEvent(id: String, _ change: EventChange) async throws -> EventItem
     func event(id: String) async throws -> EventItem
@@ -160,4 +180,21 @@ public struct ContactItem: Sendable, Equatable {
 
 public protocol ContactSearching: Sendable {
     func search(_ query: String, limit: Int) async throws -> [ContactItem]
+}
+
+public enum SystemKey: Sendable, Equatable { case brightnessUp, brightnessDown, playPause, next, previous, lock }
+
+/// The Mac's output volume and the system keys. Needs no process, so tests replace it.
+public protocol SystemControlling: Sendable {
+    /// The default output device's volume, 0 to 100. Nil when there is no device or it has no volume control.
+    func volume() -> Int?
+    func setVolume(_ percent: Int) -> Bool
+    func muted() -> Bool?
+    func setMuted(_ on: Bool) -> Bool
+    /// Presses a system key `times` times. Throws when Rick may not post key events.
+    func press(_ key: SystemKey, times: Int) throws
+}
+
+public extension EventStoring {
+    func eventPage(from: Date, to: Date) async throws -> EventPage { EventPage(items: try await events(from: from, to: to)) }
 }

@@ -13,6 +13,8 @@ public struct TaskRecord: Codable, Sendable, Identifiable, Equatable {
     public static let chatOrigin = "chat"
     /// Origin of a task the chat handed off with `task start`. It runs beside the chat and reports back to it.
     public static let backgroundOrigin = "notch-task"
+    /// Origin of a crew: the root task of helpers the chat launched together for one goal. It runs no turn; its report is the helpers' reports combined.
+    public static let crewOrigin = "crew"
     public let id: TaskID
     public let origin: String
     /// Set on a sub-agent's task. `rootID` is the chat or task at the top of the tree, so cancelling or auditing a tree is one lookup.
@@ -20,6 +22,8 @@ public struct TaskRecord: Codable, Sendable, Identifiable, Equatable {
     public let rootID: TaskID?
     /// The conversation whose messages this task's turn is part of, for a task a person started from the command line or the Notch. Nil for the rest.
     public let conversation: String?
+    /// The `WorkerRole` id of a crew helper. Nil for every other task.
+    public let role: String?
     public let goal: String
     public var status: TaskStatus
     public var outcome: TaskOutcome?
@@ -38,8 +42,8 @@ public struct TaskRecord: Codable, Sendable, Identifiable, Equatable {
 
     public init(id: TaskID = UUID().uuidString, origin: String = "subagent", goal: String, status: TaskStatus = .running, outcome: TaskOutcome? = nil,
                 progress: String = "No action dispatched yet.", report: String = "", attempts: Int = 1, restarts: Int = 0, pendingTool: String? = nil,
-                outwardAt: Date? = nil, verification: AgentTaskVerification? = nil, lastSeq: UInt64 = 0, createdAt: Date = .now, updatedAt: Date = .now, parentID: TaskID? = nil, rootID: TaskID? = nil, conversation: String? = nil) {
-        self.id = id; self.origin = origin; self.parentID = parentID; self.rootID = rootID; self.conversation = conversation; self.goal = goal; self.status = status; self.outcome = outcome; self.progress = progress; self.report = report
+                outwardAt: Date? = nil, verification: AgentTaskVerification? = nil, lastSeq: UInt64 = 0, createdAt: Date = .now, updatedAt: Date = .now, parentID: TaskID? = nil, rootID: TaskID? = nil, conversation: String? = nil, role: String? = nil) {
+        self.id = id; self.origin = origin; self.parentID = parentID; self.rootID = rootID; self.conversation = conversation; self.role = role; self.goal = goal; self.status = status; self.outcome = outcome; self.progress = progress; self.report = report
         self.attempts = attempts; self.restarts = restarts; self.pendingTool = pendingTool; self.outwardAt = outwardAt; self.verification = verification
         self.lastSeq = lastSeq; self.createdAt = createdAt; self.updatedAt = updatedAt
     }

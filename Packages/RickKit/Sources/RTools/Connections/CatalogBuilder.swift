@@ -16,11 +16,14 @@ extension CapabilityCatalog {
     /// Plain words a request uses for a tool that its name and description do not hold, so find_tools reaches it from "what meetings do I have tomorrow".
     private static let synonyms: [String: [String]] = [
         "calendar": ["meeting", "event", "schedule", "appointment", "agenda", "tomorrow", "today"],
-        "reminders": ["remind", "todo", "task", "deadline"],
+        "reminders": ["todo", "deadline", "checklist"],
+        "system": ["volume", "mute", "louder", "quieter", "brightness", "dark mode", "light mode", "appearance", "pause", "play", "music", "song", "track", "do not disturb", "focus", "timer", "lock", "sleep", "display"],
+        "schedule": ["remind", "reminder", "timer", "alarm", "alert", "routine", "recurring", "every", "later"],
+        "task": ["claude", "codex", "background", "delegate", "crew", "helper", "long"],
         "files": ["file", "folder", "pdf", "document", "move", "find", "copy", "rename", "archive"],
         "web": ["search", "look up", "news", "weather", "website", "internet", "online"],
         "mail": ["email", "inbox", "send"],
-        "messages": ["text", "imessage", "sms", "chat"],
+        "messages": ["imessage", "sms", "send", "message"],
         "contacts": ["person", "phone", "number", "address"],
         "shell": ["terminal", "command", "script", "run"],
         "clipboard": ["copy", "paste", "copied"],
@@ -28,9 +31,9 @@ extension CapabilityCatalog {
         "apps": ["open", "launch", "quit", "application"],
         "notify": ["notification", "alert"],
         "memory": ["memory", "note", "save", "preference", "remember", "forget", "remember what", "what do you know about me", "look up memory"],
-        "timeline": ["screen history", "time travel", "earlier", "yesterday", "saw", "was on my screen", "looked at", "past screen", "screenshot", "open frame", "screen time", "how long", "time spent", "what did i do", "recap", "summary of my day", "which apps", "around", "at that time", "what was i doing", "just before", "just after"],
-        "meeting_search": ["meeting", "call", "transcript", "discussed", "said in", "action items", "standup"],
-        "chat_search": ["past chat", "earlier chat", "we talked", "we discussed", "you said", "last time", "conversation history"],
+        "personal": ["who is", "my friend", "my history", "browsed", "visited", "websites", "messages from", "text", "texted", "emailed", "read", "article", "history", "browser", "yesterday", "emailed", "where was i", "steps", "sleep", "workout", "habit", "people i", "places i"],
+        "meeting_search": ["meeting", "call", "transcript", "discussed", "said in", "action items", "standup", "decide", "decided"],
+        "chat_search": ["past chat", "earlier chat", "talked", "you said", "last time", "conversation history"],
         "brief": ["my day", "agenda", "schedule today", "morning brief", "evening brief", "what is on today", "loose ends"],
         "computer": ["click", "type", "write", "enter", "field", "menu", "button", "window", "app"],
         "screen_context": ["screen", "viewing", "looking", "visible", "window"],
@@ -39,7 +42,7 @@ extension CapabilityCatalog {
 
     /// The catalog for one turn. Without a `snapshot` nothing has been probed, so tools count as ready, as they did before probes existed;
     /// with one, a tool is ready only when what it needs was seen to work, and is never called missing on the strength of a probe that did not finish.
-    public init(tools: [any Tool], skills: [RickSkill], servers: [String: MCPDependencyStatus], snapshot: ProbeSnapshot?, commands: [KnownCommand] = KnownCommand.standard) {
+    public init(tools: [any Tool], skills: [RickSkill], servers: [String: MCPDependencyStatus], snapshot: ProbeSnapshot?, commands: [KnownCommand] = KnownCommand.standard, appCLIs: [Capability] = []) {
         let probed = Set(commands.map(\.name))
         var entries = tools.map { tool in
             Capability(kind: .tool, name: tool.name, summary: tool.description, keywords: Self.synonyms[tool.name] ?? [], status: snapshot.map { Self.status(of: Self.needs[tool.name] ?? [], $0, probed: probed) } ?? .ready)
@@ -70,7 +73,7 @@ extension CapabilityCatalog {
                 return Capability(kind: .cli, name: command.name, summary: command.summary + (found.version.map { " (\($0))" } ?? "") + ". Run it with the shell tool.")
             }
         }
-        self.init(entries)
+        self.init(entries + appCLIs)
     }
 
     private static func status(of needs: [Need], _ snapshot: ProbeSnapshot, probed: Set<String>) -> Capability.Status {

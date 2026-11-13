@@ -22,7 +22,14 @@ public struct RickHome: Sendable, Equatable {
     public var settings: URL { root.appendingPathComponent("settings.json") }
     public var mcp: URL { root.appendingPathComponent("mcp.json") }
     public var skills: URL { root.appendingPathComponent("skills", isDirectory: true) }
+    /// One `<bundle id>.json` command map per app that has a generated CLI.
+    public var apps: URL { root.appendingPathComponent("apps", isDirectory: true) }
     public var memory: URL { root.appendingPathComponent("memory", isDirectory: true) }
+    /// One folder per named agent, `agents/<id>`, which is also where its files live. `agents.json` lists them.
+    public var agents: URL { root.appendingPathComponent("agents", isDirectory: true) }
+    public var agentProfiles: URL { root.appendingPathComponent("agents.json") }
+    /// One folder per long job, `jobs/<task id>`: its goal note, progress notes and chain state.
+    public var jobs: URL { root.appendingPathComponent("jobs", isDirectory: true) }
     public var models: URL { root.appendingPathComponent("models", isDirectory: true) }
     public var logs: URL { root.appendingPathComponent("logs", isDirectory: true) }
     public var data: URL { root.appendingPathComponent("data", isDirectory: true) }
@@ -34,13 +41,15 @@ public struct RickHome: Sendable, Equatable {
     public var undo: URL { root.appendingPathComponent("undo", isDirectory: true) }
     /// The engine socket and its endpoint file. Owner-only.
     public var run: URL { root.appendingPathComponent("run", isDirectory: true) }
+    /// The socket and token the browser extension's host connects to. Owner-only.
+    public var extensionBridge: URL { run.appendingPathComponent("browser", isDirectory: true) }
     /// Crash and hang reports MetricKit hands to Rick. They stay on this Mac.
-    /// Screen stills, compacted video chunks and `timeline.sqlite`. Holds what was on screen, so it is owner-only and stays out of backups.
-    public var timeline: URL { root.appendingPathComponent("timeline", isDirectory: true) }
     /// Meeting audio, one folder per meeting. Owner-only.
     public var meetings: URL { root.appendingPathComponent("meetings", isDirectory: true) }
     /// What the nudge engine remembers: what was declined, what was shown, and a capped log of its decisions.
     public var proactive: URL { root.appendingPathComponent("proactive", isDirectory: true) }
+    /// The local indexes of personal sources and the graph built from them. Holds messages, mail and browsing, so it is owner-only and stays out of backups.
+    public var sources: URL { root.appendingPathComponent("sources", isDirectory: true) }
     public var diagnostics: URL { logs.appendingPathComponent("diagnostics", isDirectory: true) }
     public var logFile: URL { logs.appendingPathComponent("rick.log") }
     public var database: URL { data.appendingPathComponent(Self.databaseName) }
@@ -54,8 +63,13 @@ public struct RickHome: Sendable, Equatable {
         for folder in [root, skills, memory, models, logs, data, attachments, history] {
             try FileManager.default.createDirectory(at: folder, withIntermediateDirectories: true)
         }
-        for folder in [timeline, meetings] {
-            try FileManager.default.createDirectory(at: folder, withIntermediateDirectories: true, attributes: [.posixPermissions: 0o700])
-        }
+        try FileManager.default.createDirectory(at: meetings, withIntermediateDirectories: true, attributes: [.posixPermissions: 0o700])
+    }
+
+    /// Renames a database that cannot be read, with its journal files, so the caller can open a fresh one and the old file stays recoverable.
+    public static func setAsideCorruptDatabase(atPath path: String) {
+        let aside = "\(path).corrupt-\(Int(Date.now.timeIntervalSince1970))"
+        RickLog.error("\((path as NSString).lastPathComponent) is unreadable; moved it aside as \((aside as NSString).lastPathComponent) and started a new one.")
+        for suffix in ["", "-wal", "-shm"] { try? FileManager.default.moveItem(atPath: path + suffix, toPath: aside + suffix) }
     }
 }

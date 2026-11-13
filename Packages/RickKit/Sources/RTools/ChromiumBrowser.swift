@@ -1,5 +1,6 @@
 import AppKit
 import Foundation
+import RHome
 import os
 import RChat
 
@@ -282,6 +283,7 @@ public actor ChromiumBrowser: BrowserDriving {
         let arguments = ["--remote-debugging-pipe", "--user-data-dir=" + profile.path, "--profile-directory=Default", "--no-first-run",
                          "--no-default-browser-check", "--disable-sync", "--disable-features=Translate", "--deny-permission-prompts"] + extraArguments + ["about:blank"]
         let previous = NSWorkspace.shared.frontmostApplication
+        ComputerTrace.focus("ChromiumBrowser.start spawn", detail: install.name)
         let transport = try PipeTransport.spawn(install.executable.path, arguments: arguments)
         launching = transport
         newest.withLock { $0 = transport }
@@ -315,7 +317,7 @@ public actor ChromiumBrowser: BrowserDriving {
         running = Running(transport: transport, connection: connection)
         await place(connection)
         // The browser raises itself while starting; hand the foreground back to whatever the user was in.
-        if NSWorkspace.shared.frontmostApplication?.processIdentifier == transport.pid { previous?.activate() }
+        if NSWorkspace.shared.frontmostApplication?.processIdentifier == transport.pid { ComputerTrace.focus("ChromiumBrowser.start restore previous", target: previous?.processIdentifier); previous?.activate() }
     }
 
     private func place(_ connection: CDPConnection) async {

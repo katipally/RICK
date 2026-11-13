@@ -90,18 +90,41 @@ struct MemoryToolTests {
         #expect(await store.facts().count == 2)
     }
 
-    @Test func forgetListsCandidatesWhenAmbiguousAndSaysWhenNothingMatches() async throws {
-        let (h, store) = memoryHarness()
+    @Test func forgetAsksAboutTheBestMatchAndSaysWhenNothingMatches() async throws {
+        let (h, store) = memoryHarness([.allowOnce])
         defer { h.cleanUp() }
-        let a = try await store.remember("The user's cat is Pixel.", source: "q")
-        try await store.remember("The user's cat food is fish.", source: "q")
+        try await store.remember("The user's cat is Pixel.", source: "q")
+        let food = try await store.remember("The user's cat food is fish.", source: "q")
         let tool = MemoryTool(gate: h.gate, store: store, userWords: "")
-        let ambiguous = try await tool.call(arguments: .init(action: .delete, text: "cat"))
-        #expect(ambiguous.contains("Several") && ambiguous.contains(a.id))
         #expect(try await tool.call(arguments: .init(action: .delete, text: "zebra")).contains("No saved fact"))
         #expect(h.presenter.asked.isEmpty)
-        #expect(await store.facts().count == 2)
-        #expect(try await tool.call(arguments: .init(action: .delete, text: a.id)).hasPrefix("Forgot"))
+        #expect(try await tool.call(arguments: .init(action: .delete, text: "cat food")).hasPrefix("Forgot"))
+        #expect(h.presenter.asked.first?.summary.contains(food.text) == true)
+        #expect(await store.facts().map(\.text) == ["The user's cat is Pixel."])
+    }
+
+    @Test func forgetWithSeveralEqualMatchesDeletesNothingAndListsTheIdsUntilOneIsGiven() async throws {
+        let (h, store) = memoryHarness([.allowOnce])
+        defer { h.cleanUp() }
+        try await store.remember("The user's cat is named Pixel.", source: "my cat is Pixel")
+        let orange = try await store.remember("The user's cat is orange.", source: "my cat is orange")
+        let tool = MemoryTool(gate: h.gate, store: store, userWords: "")
+        let said = try await tool.call(arguments: .init(action: .delete, text: "cat"))
+        #expect(said.contains("Several saved facts match") && said.contains("\(orange.id): The user's cat is orange."))
+        #expect(await store.facts().count == 2 && h.presenter.asked.isEmpty)
+        #expect(try await tool.call(arguments: .init(action: .delete, text: orange.id)).hasPrefix("Forgot"))
+        #expect(await store.facts().map(\.text) == ["The user's cat is named Pixel."] && h.presenter.asked.map(\.key) == ["memory.delete#destructive"])
+    }
+
+    @Test func profileLinesReplaceBySameLabelAndStayOutOfTheFacts() async throws {
+        let (h, store) = memoryHarness([.allowOnce, .allowOnce])
+        defer { h.cleanUp() }
+        let tool = MemoryTool(gate: h.gate, store: store, userWords: "")
+        _ = try await tool.call(arguments: .init(action: .profile, text: "Name: Sam"))
+        _ = try await tool.call(arguments: .init(action: .profile, text: "name: Samantha"))
+        #expect(await store.profileLines() == ["name: Samantha"])
+        #expect(await store.facts().isEmpty)
+        #expect(await store.snapshot(matching: "", characters: 4_000).contains("[profile] name: Samantha"))
     }
 
     @Test func theToolAppearsOnlyWithAStore() {

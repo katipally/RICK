@@ -11,7 +11,7 @@ struct InlineApprovalTraceTests {
         let h = Harness()
         defer { h.cleanUp() }
         let presenter = InlineApprovalPresenter(armingDelay: .zero)
-        let gate = ToolGate(approver: Approver(settings: h.settings, presenter: presenter), trace: h.trace)
+        let gate = ToolGate(approver: Approver(settings: h.settings, presenter: presenter, sessionPass: .declined), trace: h.trace)
         let task = Task { @MainActor in
             (try? await gate.run("calendar", "create", "x", ask: { Ask("Add x", .reversibleWrite) }) { "created" }) ?? "cancelled"
         }

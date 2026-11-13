@@ -40,7 +40,6 @@ struct ReadOnlyTests {
         replies["files move"] = try await files.call(arguments: .init(action: .move, path: "a.txt", dest: "b.txt"))
         replies["files trash"] = try await files.call(arguments: .init(action: .trash, path: "a.txt"))
         replies["shell write"] = try await shell.call(arguments: .init(command: "touch made.txt"))
-        replies["shell read"] = try await shell.call(arguments: .init(command: "ls"))
         replies["mail send"] = try await mail.call(arguments: .init(action: .send, to: "ana@example.com", subject: "Hi", body: "Hello"))
         replies["messages send"] = try await messages.call(arguments: .init(to: "+15551234567", text: "Hi"))
         replies["memory save"] = try await memory.call(arguments: .init(action: .save, text: "Likes tea."))
@@ -72,6 +71,8 @@ struct ReadOnlyTests {
         #expect(try await files.call(arguments: .init(action: .read, path: "a.txt")).contains("hello there"))
         #expect(try await clipboard.call(arguments: .init(action: .read)).contains("on the clipboard"))
         #expect(try await memory.call(arguments: .init(action: .search, text: "cat")).contains("Pixel"))
+        let shell = try #require(tools["shell"] as? ShellTool)
+        #expect(try await shell.call(arguments: .init(command: "ls | sort")).hasPrefix("exit 0"))
         #expect(h.presenter.asked.isEmpty)
     }
 

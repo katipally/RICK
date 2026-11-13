@@ -4,17 +4,15 @@ public enum BriefKind: String, Codable, Sendable, CaseIterable { case morning, e
 
 /// What a brief row's button does. The id travels through `Suggestion.Action.id`, so the app maps it back with `init(id:)`.
 public enum BriefAction: Equatable, Sendable {
-    case openReminders, openMemory, openTimeTravel, remindTomorrow
-    case openChat(String), openFrame(Int64), openTask(String), done(reminder: String)
+    case openReminders, openMemory, remindTomorrow
+    case openChat(String), openTask(String), done(reminder: String)
 
     public var id: String {
         switch self {
         case .openReminders: "reminders"
         case .openMemory: "memory"
-        case .openTimeTravel: "time-travel"
         case .remindTomorrow: "tomorrow"
         case .openChat(let id): "chat:\(id)"
-        case .openFrame(let id): "frame:\(id)"
         case .openTask(let id): "task:\(id)"
         case .done(let id): "done:\(id)"
         }
@@ -26,10 +24,8 @@ public enum BriefAction: Equatable, Sendable {
         switch head {
         case "reminders" where rest.isEmpty: self = .openReminders
         case "memory" where rest.isEmpty: self = .openMemory
-        case "time-travel" where rest.isEmpty: self = .openTimeTravel
         case "tomorrow" where rest.isEmpty: self = .remindTomorrow
         case "chat" where !rest.isEmpty: self = .openChat(rest)
-        case "frame": guard let frame = Int64(rest) else { return nil }; self = .openFrame(frame)
         case "task" where !rest.isEmpty: self = .openTask(rest)
         case "done" where !rest.isEmpty: self = .done(reminder: rest)
         default: return nil
@@ -56,33 +52,25 @@ public struct BriefReminder: Sendable, Equatable {
     public init(id: String, title: String, due: Date) { self.id = id; self.title = title; self.due = due }
 }
 
-/// Something still open that is not a reminder: a promise or loose end Rick saw on screen, a task that needs the person, a meeting's action item or a follow-up.
+/// Something still open that is not a reminder: a promise Rick noticed, a task that needs the person, a meeting's action item or a follow-up.
 public struct BriefItem: Sendable, Equatable, Identifiable {
-    public enum Source: String, Sendable { case promise, openLoop, task, meeting, followUp }
+    public enum Source: String, Sendable { case promise, task, meeting, followUp }
     public var id: String
     public var source: Source
     public var text: String
     public var due: Date?
-    public var frameID: Int64?
     public var chatID: String?
     public var taskID: String?
     public var meetingID: String?
-    public init(id: String, source: Source, text: String, due: Date? = nil, frameID: Int64? = nil, chatID: String? = nil, taskID: String? = nil, meetingID: String? = nil) {
-        self.id = id; self.source = source; self.text = text; self.due = due; self.frameID = frameID; self.chatID = chatID; self.taskID = taskID; self.meetingID = meetingID
+    public init(id: String, source: Source, text: String, due: Date? = nil, chatID: String? = nil, taskID: String? = nil, meetingID: String? = nil) {
+        self.id = id; self.source = source; self.text = text; self.due = due; self.chatID = chatID; self.taskID = taskID; self.meetingID = meetingID
     }
 }
 
 public struct BriefActivity: Sendable, Equatable {
-    public struct App: Sendable, Equatable {
-        public var name: String
-        public var seconds: Int
-        public init(name: String, seconds: Int) { self.name = name; self.seconds = seconds }
-    }
-    /// Longest first.
-    public var apps: [App]
     public var meetings: Int
     public var topics: [String]
-    public init(apps: [App] = [], meetings: Int = 0, topics: [String] = []) { self.apps = apps; self.meetings = meetings; self.topics = topics }
+    public init(meetings: Int = 0, topics: [String] = []) { self.meetings = meetings; self.topics = topics }
 }
 
 /// Everything a brief reads, as plain values. Each closure answers with nothing when its source is off or fails, so one missing source never blocks the others.
@@ -90,8 +78,6 @@ public struct BriefSources: Sendable {
     public var events: @Sendable (DateInterval) async -> [BriefEvent]
     /// Reminders still to do whose time falls in the interval. A start of `.distantPast` takes in everything overdue.
     public var reminders: @Sendable (DateInterval) async -> [BriefReminder]
-    /// Promises and open loops the screen digest found since the date.
-    public var screenItems: @Sendable (Date) async -> [BriefItem]
     /// Action items from meetings that started since the date and were neither turned into reminders nor dismissed.
     public var meetingItems: @Sendable (Date) async -> [BriefItem]
     /// Tasks waiting on the person.
@@ -102,12 +88,11 @@ public struct BriefSources: Sendable {
 
     public init(events: @escaping @Sendable (DateInterval) async -> [BriefEvent] = { _ in [] },
                 reminders: @escaping @Sendable (DateInterval) async -> [BriefReminder] = { _ in [] },
-                screenItems: @escaping @Sendable (Date) async -> [BriefItem] = { _ in [] },
                 meetingItems: @escaping @Sendable (Date) async -> [BriefItem] = { _ in [] },
                 tasks: @escaping @Sendable () async -> [BriefItem] = { [] },
                 followUps: @escaping @Sendable (DateInterval) async -> [BriefItem] = { _ in [] },
                 activity: @escaping @Sendable (DateInterval) async -> BriefActivity = { _ in BriefActivity() }) {
-        self.events = events; self.reminders = reminders; self.screenItems = screenItems; self.meetingItems = meetingItems
+        self.events = events; self.reminders = reminders; self.meetingItems = meetingItems
         self.tasks = tasks; self.followUps = followUps; self.activity = activity
     }
 }
@@ -139,10 +124,6 @@ public struct Brief: Sendable, Equatable {
 public struct BriefBuilder: Sendable {
     public static let rowCap = 5
     public static let textLimit = 140
-    /// Under this a day's screen time is not worth a line.
-    static let minSummary = 900
-    static let minApp = 300
-
     let sources: BriefSources
     let calendar: Calendar
     let locale: Locale
@@ -151,12 +132,11 @@ public struct BriefBuilder: Sendable {
         self.sources = sources; self.calendar = calendar; self.locale = locale
     }
 
-    /// The same builder minus what came from screen history and meeting transcripts, for a reader that is not on this Mac.
-    public func withoutScreenAndMeetings() -> BriefBuilder {
+    /// The same builder minus what came from meeting transcripts, for a reader that is not on this Mac.
+    public func withoutMeetings() -> BriefBuilder {
         var quiet = sources
         let events = sources.events
         quiet.events = { await events($0).map { var event = $0; event.prep = nil; return event } }
-        quiet.screenItems = { _ in [] }
         quiet.meetingItems = { _ in [] }
         quiet.activity = { _ in BriefActivity() }
         return BriefBuilder(sources: quiet, calendar: calendar, locale: locale)
@@ -173,14 +153,14 @@ public struct BriefBuilder: Sendable {
         case .morning:
             g.events = await sources.events(DateInterval(start: today, end: tomorrow))
             g.reminders = await sources.reminders(DateInterval(start: .distantPast, end: tomorrow))
-            g.items = await sources.screenItems(yesterday) + sources.meetingItems(yesterday) + sources.tasks()
+            g.items = await sources.meetingItems(yesterday) + sources.tasks()
             g.followUps = await sources.followUps(DateInterval(start: today, end: tomorrow))
             g.activity = await sources.activity(DateInterval(start: yesterday, end: today))
         case .evening:
             let dayAfter = calendar.date(byAdding: .day, value: 1, to: tomorrow) ?? tomorrow.addingTimeInterval(86_400)
             g.events = await sources.events(DateInterval(start: tomorrow, end: dayAfter))
             g.reminders = await sources.reminders(DateInterval(start: tomorrow, end: dayAfter))
-            g.items = await sources.screenItems(today) + sources.meetingItems(today) + sources.tasks()
+            g.items = await sources.meetingItems(today) + sources.tasks()
             g.activity = await sources.activity(DateInterval(start: today, end: max(now, today)))
         }
         return g
@@ -209,14 +189,14 @@ public struct BriefBuilder: Sendable {
         let itemRows = items.map(row)
         let reminderRows = g.reminders.sorted { ($0.due, $0.id) < ($1.due, $1.id) }.map { row($0, overdueBefore: calendar.startOfDay(for: g.now)) }
         let summary = summaryRow(g.activity, id: g.kind == .morning ? "yesterday.summary" : "today.summary")
-        let queueRows = queued.filter { $0.kind != .brief }.map(row)
+        let queueRows = queued.map(row)
         let eventRows = g.events.sorted { ($0.allDay ? 0 : 1, $0.start, $0.id) < ($1.allDay ? 0 : 1, $1.start, $1.id) }.map(row)
 
         switch g.kind {
         case .morning:
             add("today", String(localized: "Today"), eventRows)
             add("due", String(localized: "Due today"), reminderRows, more: .openReminders)
-            add("loose", String(localized: "Loose ends from yesterday"), itemRows, more: .openTimeTravel)
+            add("loose", String(localized: "Loose ends from yesterday"), itemRows)
             add("followups", String(localized: "Follow-ups today"), g.followUps.map(row))
             add("noticed", String(localized: "Rick noticed"), queueRows)
             leftovers = items
@@ -262,17 +242,16 @@ public struct BriefBuilder: Sendable {
     }
 
     private func row(_ item: BriefItem) -> SuggestionCard.Row {
-        let target: BriefAction? = item.frameID.map(BriefAction.openFrame) ?? item.taskID.map(BriefAction.openTask) ?? item.chatID.map(BriefAction.openChat)
-        let symbol = switch item.source { case .promise: "checkmark.circle"; case .openLoop: "arrow.uturn.backward.circle"; case .task: "tray.full"; case .meeting: "person.2"; case .followUp: "clock.arrow.circlepath" }
+        let target: BriefAction? = item.taskID.map(BriefAction.openTask) ?? item.chatID.map(BriefAction.openChat)
+        let symbol = switch item.source { case .promise: "checkmark.circle"; case .task: "tray.full"; case .meeting: "person.2"; case .followUp: "clock.arrow.circlepath" }
         return .init(id: "item.\(item.id)", title: Self.clip(item.text), detail: item.due.map { $0.formatted(timeStyle) }, symbol: symbol,
                      actions: target.map { [.init(id: $0.id, label: String(localized: "Open"))] } ?? [])
     }
 
-    /// A held suggestion keeps its own wording. Its buttons are lost with the handler `takeBriefQueue` drops, so the row opens where its links lead.
+    /// A held suggestion keeps its own wording. Its buttons are lost with the handler the queue drops, so the row opens where its links lead.
     private func row(_ held: Suggestion) -> SuggestionCard.Row {
         let target: (BriefAction, String)? = if held.kind == .memory { (.openMemory, String(localized: "Review")) }
         else if held.links.reminderId != nil { (.openReminders, String(localized: "Open")) }
-        else if let id = held.links.frameId.flatMap({ Int64($0) }) { (.openFrame(id), String(localized: "Open")) }
         else if let id = held.links.taskId { (.openTask(id), String(localized: "Open")) }
         else if let id = held.links.chatId { (.openChat(id), String(localized: "Open")) }
         else { nil }
@@ -281,23 +260,15 @@ public struct BriefBuilder: Sendable {
     }
 
     private func summaryRow(_ activity: BriefActivity, id: String) -> SuggestionCard.Row? {
-        var parts = activity.apps.filter { $0.seconds >= Self.minApp }.prefix(3).map { "\(duration($0.seconds)) \($0.name)" }
-        if activity.meetings > 0 { parts.append(activity.meetings == 1 ? String(localized: "1 meeting") : String(localized: "\(activity.meetings) meetings")) }
-        let tracked = activity.apps.reduce(0) { $0 + $1.seconds }
-        guard !parts.isEmpty, tracked >= Self.minSummary || activity.meetings > 0 else { return nil }
+        guard activity.meetings > 0 else { return nil }
         let topics = activity.topics.prefix(3).joined(separator: ", ")
-        return .init(id: id, title: Self.clip(parts.joined(separator: ", ")), detail: topics.isEmpty ? nil : Self.clip(topics), symbol: "chart.bar")
+        let title = activity.meetings == 1 ? String(localized: "1 meeting") : String(localized: "\(activity.meetings) meetings")
+        return .init(id: id, title: title, detail: topics.isEmpty ? nil : Self.clip(topics), symbol: "person.2")
     }
 
     // MARK: - Helpers
 
     private var timeStyle: Date.FormatStyle { Date.FormatStyle(date: .omitted, time: .shortened, locale: locale, calendar: calendar, timeZone: calendar.timeZone) }
-
-    private func duration(_ seconds: Int) -> String {
-        let minutes = (seconds + 30) / 60
-        let (h, m) = (minutes / 60, minutes % 60)
-        return h > 0 && m > 0 ? String(localized: "\(h)h \(m)m") : h > 0 ? String(localized: "\(h)h") : String(localized: "\(m)m")
-    }
 
     /// First of each wording, ignoring case and spacing. O(n).
     static func unique(_ items: [BriefItem]) -> [BriefItem] {

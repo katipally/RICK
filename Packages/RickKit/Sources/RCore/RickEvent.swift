@@ -42,7 +42,7 @@ public enum RickEvent: Codable, Sendable, Equatable {
     /// `id`, `argument`, `status`, `result` and `ms` let a replay rebuild a tool step. `risk` is unknown until the gate classifies the call.
     case toolStarted(name: String, risk: Risk? = nil, id: String? = nil, argument: String? = nil)
     case toolFinished(name: String, id: String? = nil, status: ToolStep.Status? = nil, result: String? = nil, ms: Int? = nil)
-    /// What the model sent to one of its tool calls and what came back, each redacted and cut to a few KB, so a turn can be replayed. `id` is the model's call id.
+    /// What the model sent to one of its tool calls and what came back, each redacted and cut to a few KB, so a turn can be replayed. `id` is the id of the tool step the call made, so the step can keep the call, or the model's call id when the call made no step.
     case toolDetail(id: String, name: String, arguments: String, result: String)
     /// The model stopped at its token limit, so the reply ends mid-thought.
     case cutOff

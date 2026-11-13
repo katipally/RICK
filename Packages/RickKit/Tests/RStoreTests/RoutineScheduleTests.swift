@@ -72,7 +72,7 @@ private func clock(_ date: Date, in zone: TimeZone) -> String {
     #expect(try RoutineSchedule.interval("2h") == .every(seconds: 7200))
     #expect(try RoutineSchedule.interval("1d") == .every(seconds: 86400))
     #expect(try RoutineSchedule.interval("90") == .every(seconds: 90))
-    for bad in ["", "m", "0m", "-5m", "abc", "10s", "1.5h"] { #expect(throws: RoutineError.self) { try RoutineSchedule.interval(bad) } }
+    for bad in ["", "m", "0m", "-5m", "abc", "10s", "1.5h", "9223372036854775807d"] { #expect(throws: RoutineError.self) { try RoutineSchedule.interval(bad) } }
     #expect(try RoutineSchedule.daily(at: "08:00", days: "weekdays") == .daily(hour: 8, minute: 0, weekdays: [2, 3, 4, 5, 6]))
     #expect(try RoutineSchedule.daily(at: "17:30", days: "fri") == .daily(hour: 17, minute: 30, weekdays: [6]))
     #expect(try RoutineSchedule.daily(at: "9:05", days: "Mon,wed,FRI") == .daily(hour: 9, minute: 5, weekdays: [2, 4, 6]))

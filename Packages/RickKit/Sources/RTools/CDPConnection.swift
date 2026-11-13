@@ -65,8 +65,9 @@ actor CDPConnection {
     }
 
     private func receive() async {
+        let decoder = JSONDecoder()
         for await data in link.incoming {
-            guard let message = try? JSONDecoder().decode(JSONValue.self, from: data) else { continue }
+            guard let message = try? decoder.decode(JSONValue.self, from: data) else { continue }
             if case .number(let id)? = message["id"] {
                 if let reason = message["error"]?["message"]?.string { finish(Int(id), .failure(CDPError(message: reason))) }
                 else { finish(Int(id), .success(message["result"] ?? .null)) }
@@ -87,6 +88,8 @@ final class PipeTransport: Sendable {
     private let writer: Int32
     private let reader: FileHandle
     private let alive = OSAllocatedUnfairLock(initialState: true)
+    /// How many times `finish` has re-checked the process: about 20 a second when it sleeps between checks, unbounded if it spins.
+    let polls = OSAllocatedUnfairLock(initialState: 0)
     private let exitWatcher: any DispatchSourceProcess
 
     static func spawn(_ executable: String, arguments: [String]) throws -> PipeTransport {
@@ -179,7 +182,7 @@ final class PipeTransport: Sendable {
 
     private func wait(_ limit: Duration, until done: () -> Bool) async {
         let deadline = ContinuousClock.now + limit
-        while !done(), ContinuousClock.now < deadline { try? await Task.sleep(for: .milliseconds(50)) }
+        while !done(), ContinuousClock.now < deadline { polls.withLock { $0 += 1 }; try? await Task.sleep(for: .milliseconds(50)) }
     }
 }
 

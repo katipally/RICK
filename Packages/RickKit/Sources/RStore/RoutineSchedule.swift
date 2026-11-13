@@ -83,7 +83,8 @@ public enum RoutineSchedule: Codable, Sendable, Equatable {
     public static func interval(_ text: String) throws -> RoutineSchedule {
         let unit = ["s": 1, "m": 60, "h": 3600, "d": 86400][String(text.suffix(1))]
         guard let count = Int(unit == nil ? text : String(text.dropLast())), count > 0 else { throw RoutineError("--every takes a length such as 30m, 2h or 1d.") }
-        let schedule = RoutineSchedule.every(seconds: count * (unit ?? 1))
+        let (seconds, overflow) = count.multipliedReportingOverflow(by: unit ?? 1)
+        let schedule = RoutineSchedule.every(seconds: overflow ? .max : seconds)
         try schedule.validate()
         return schedule
     }

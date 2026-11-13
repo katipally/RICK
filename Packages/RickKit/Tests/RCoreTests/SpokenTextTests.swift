@@ -190,8 +190,8 @@ struct SpokenStreamTests {
     @Test func aHeldSentenceIsReleasedByASecondOneTheEndOrTime() {
         var spoken = SpokenStream()
         #expect(spoken.accept(snapshot: "All done. ", at: t0).isEmpty)
-        #expect(spoken.release(at: t0 + .milliseconds(600)).isEmpty)
-        #expect(spoken.release(at: t0 + .milliseconds(900)) == ["All done."])
+        #expect(spoken.release(at: t0 + .milliseconds(200)).isEmpty)
+        #expect(spoken.release(at: t0 + .milliseconds(400)) == ["All done."])
         #expect(spoken.accept(snapshot: "All done. Next one. ", at: t0 + .seconds(1)) == ["Next one."], "after a release sentences go out as they complete")
 
         var ended = SpokenStream()
@@ -331,5 +331,22 @@ struct SpokenStreamTests {
         _ = spoken.accept(snapshot: "First part. Second part. ", at: t0)
         #expect(spoken.accept(snapshot: "Totally different.", at: t0).isEmpty)
         #expect(spoken.finish().isEmpty)
+    }
+}
+
+struct PhraseListTests {
+    @Test func normalizesCaseAccentsApostrophesAndPunctuation() {
+        #expect(PhraseList.normalize("  Don’t, STOP!  ") == "don't stop")
+        #expect(PhraseList.normalize("Café") == "cafe")
+    }
+
+    @Test func aListIsSplitOnBarsAndDropsEmptyEntries() {
+        #expect(PhraseList.set("Go Ahead||yes please|") == ["go ahead", "yes please"])
+    }
+
+    @Test func approvalStaysWholeUtteranceAfterFillerOnly() {
+        #expect(SpokenAnswer(heard: "Okay, YES.") == .confirm)
+        #expect(SpokenAnswer(heard: "yes but not the second one") == .unclear)
+        #expect(SpokenAnswer(heard: "yes no") == .unclear)
     }
 }

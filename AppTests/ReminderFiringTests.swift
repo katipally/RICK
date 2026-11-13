@@ -18,7 +18,7 @@ final class ReminderFiringTests: XCTestCase {
         let store = ReminderStore(database: try .inMemory())
         var added: [Reminder] = []
         for (offset, title) in titles.enumerated() {
-            added.append(try await store.add(ReminderDraft(title: title, dueAt: Self.now.addingTimeInterval(dueAfter + Double(offset)), why: "You asked", frameID: 9, chatID: "chat1", taskID: "t1"), now: Self.now.addingTimeInterval(-3_600)))
+            added.append(try await store.add(ReminderDraft(title: title, dueAt: Self.now.addingTimeInterval(dueAfter + Double(offset)), why: "You asked", chatID: "chat1", taskID: "t1"), now: Self.now.addingTimeInterval(-3_600)))
         }
         return (store, added)
     }
@@ -36,7 +36,7 @@ final class ReminderFiringTests: XCTestCase {
         XCTAssertEqual(s.expires, Self.now.addingTimeInterval(6 * 3_600))
         XCTAssertEqual(s.actions.map(\.id), ["done", "snooze"])
         XCTAssertEqual(s.primary?.id, "done")
-        XCTAssertEqual(s.links, Suggestion.Links(frameId: "9", chatId: "chat1", taskId: "t1", reminderId: due[0].id))
+        XCTAssertEqual(s.links, Suggestion.Links(chatId: "chat1", taskId: "t1", reminderId: due[0].id))
         _ = store
     }
 
@@ -49,18 +49,23 @@ final class ReminderFiringTests: XCTestCase {
         XCTAssertEqual(c.current?.kind, .reminder, "an urgent reminder is not counted against, or held by, the limits")
     }
 
-    func testTheRemindersSwitchAndTheMasterSwitchSilenceIt() async throws {
+    func testTheRemindersSwitchAndTheMasterSwitchSilenceOnlyThePillAndTheReminderIsNotifiedInstead() async throws {
         let (store, due) = try await store()
         var settings = ProactiveSettings()
         settings.reminders = false
+        var notified: [[String]] = []
         let off = center(settings)
-        fire(due, off, store)
+        ReminderFiring.fire(due, at: Self.now, center: off, store: store, notify: { reminders, _ in notified.append(reminders.map(\.id)) }, openList: {})
         XCTAssertNil(off.current)
         settings = ProactiveSettings()
         settings.enabled = false
         let master = center(settings)
-        fire(due, master, store)
+        ReminderFiring.fire(due, at: Self.now, center: master, store: store, notify: { reminders, _ in notified.append(reminders.map(\.id)) }, openList: {})
         XCTAssertNil(master.current)
+        XCTAssertEqual(notified, [due.map(\.id), due.map(\.id)], "a reminder the person set still reaches them")
+        let shownNormally = center()
+        ReminderFiring.fire(due, at: Self.now, center: shownNormally, store: store, notify: { reminders, _ in notified.append(reminders.map(\.id)) }, openList: {})
+        XCTAssertEqual(notified.count, 2, "no fallback when the pill shows")
         let stillDue = try await store.page(.due, now: Self.now)
         XCTAssertEqual(stillDue.map(\.id), due.map(\.id), "a silenced reminder stays listed as due in History")
     }

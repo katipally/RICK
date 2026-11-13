@@ -53,6 +53,12 @@ protocol BrowserDriving: Sendable {
     func switchTab(_ id: String) async throws -> PageState
     func closeTab(_ id: String) async throws
     func close() async
+    /// Clears the tab to an empty page after a refused address. Best effort.
+    func blank() async
+}
+
+extension BrowserDriving {
+    func blank() async { _ = try? await open(URL(string: "about:blank")!, newTab: false) }
 }
 
 extension Page {
@@ -119,11 +125,34 @@ enum BrowseRisk {
     }
 }
 
-/// Runs inside the page in an isolated world, so page scripts cannot see or alter it. Refs are positions in the list built by the latest `inspect`.
+/// The `[eN] kind "name" ...` lines of a snapshot, keyed by ref number.
+enum RefLines {
+    static func parse(_ lines: [String]) -> [Int: String] {
+        var found: [Int: String] = [:]
+        for line in lines { if let m = line.prefixMatch(of: /\[e(\d{1,5})\]\s/), let n = Int(m.1) { found[n] = line } }
+        return found
+    }
+
+    /// Interactive lines that match `query`, best first: the whole name, then its start, then a part of it, then every word of the query in the name, then in the rest of the line.
+    static func find(_ query: String, in lines: [String], limit: Int) -> [String] {
+        let q = query.trimmingCharacters(in: .whitespacesAndNewlines).lowercased()
+        let words = q.split(whereSeparator: \.isWhitespace).map(String.init)
+        guard !words.isEmpty else { return [] }
+        let scored: [(score: Int, line: String)] = parse(lines).sorted { $0.key < $1.key }.compactMap { _, line in
+            let name = line.firstMatch(of: /"(.*?)"(?: |$)/)?.1.lowercased() ?? "", all = line.lowercased()
+            let score = name == q ? 5 : name.hasPrefix(q) ? 4 : name.contains(q) ? 3 : words.allSatisfy(name.contains) ? 2 : words.allSatisfy(all.contains) ? 1 : 0
+            return score > 0 ? (score, line) : nil
+        }
+        return scored.enumerated().sorted { ($1.element.score, $0.offset) < ($0.element.score, $1.offset) }.prefix(limit).map(\.element.line)
+    }
+}
+
+/// Runs inside the page in an isolated world, so page scripts cannot see or alter it. A ref is stamped on its element as `data-rick-ref` by `inspect`, keeps its number across reads, and is only given to elements that have none.
 enum BrowserScript {
     static let library = """
     (() => {
-      const refs = [];
+      const known = new Map();
+      let next = 1;
       const SKIP = new Set(['SCRIPT','STYLE','NOSCRIPT','TEMPLATE','SVG','HEAD','IFRAME','CANVAS','VIDEO','AUDIO','OBJECT','EMBED','OPTION']);
       const TEXTUAL = new Set(['P','LI','TD','TH','DD','DT','BLOCKQUOTE','PRE','FIGCAPTION','SUMMARY','LABEL','CAPTION','H1','H2','H3','H4','H5','H6']);
       const ROLES = /^(button|link|tab|menuitem|menuitemcheckbox|menuitemradio|checkbox|radio|switch|combobox|textbox|searchbox)$/;
@@ -197,6 +226,13 @@ enum BrowserScript {
         return (placed && (r.right + scrollX <= 0 || r.bottom + scrollY <= 0)) || (clipped && (r.width <= 1 || r.height <= 1)) || /^inset\\((50|100)%/.test(cs.clipPath);
       };
       const inked = cs => cs.visibility !== 'hidden' && parseFloat(cs.fontSize) > 0 && cs.color !== 'rgba(0, 0, 0, 0)' && parseFloat(cs.textIndent) > -500;
+      const stamp = (el, taken) => {
+        let n = +el.getAttribute('data-rick-ref');
+        const other = known.get(n);
+        if (!(n >= 1 && n <= 99999) || taken.has(n) || (other && other !== el && other.isConnected)) { n = next++; el.setAttribute('data-rick-ref', n); }
+        taken.add(n); known.set(n, el);
+        return n;
+      };
       const walk = (root, out, st) => {
         for (const el of root.children || []) {
           if (out.length >= 2000 || st.chars > 80000) { st.cut = true; return; }
@@ -204,7 +240,7 @@ enum BrowserScript {
           const cs = getComputedStyle(el);
           if (cs.display === 'none') continue;
           const k = kind(el);
-          if (k) { if (shown(el)) { refs.push(el); add(out, st, line(el, k, refs.length)); } continue; }
+          if (k) { if (shown(el)) add(out, st, line(el, k, stamp(el, st.taken))); continue; }
           if (unseen(el, cs)) continue;
           if (TEXTUAL.has(el.tagName) && !el.querySelector(INTERACTIVE)) {
             const t = inked(cs) ? clean(el.innerText, 300) : '';
@@ -219,9 +255,13 @@ enum BrowserScript {
       };
       const add = (out, st, text) => { if (out[out.length - 1] !== text) { out.push(text); st.chars += text.length; } };
       const state = () => ({ title: clean(document.title, 120), url: safeURL(location.href) });
-      const at = i => { const el = refs[i - 1]; return el && el.isConnected ? el : null; };
+      const at = i => { const el = known.get(i) || document.querySelector('[data-rick-ref="' + i + '"]'); return el && el.isConnected ? el : null; };
+      const renumber = () => {
+        for (const [n, el] of known) if (!el.isConnected) known.delete(n);
+        for (const el of document.querySelectorAll('[data-rick-ref]')) { const n = +el.getAttribute('data-rick-ref'); if (n <= 99999) next = Math.max(next, n + 1); }
+      };
       return {
-        inspect() { refs.length = 0; const out = [], st = { chars: 0, cut: false }; if (document.body) walk(document.body, out, st); return { ...state(), lines: out, cut: st.cut, handoff: handoff() }; },
+        inspect() { renumber(); const out = [], st = { chars: 0, cut: false, taken: new Set() }; if (document.body) walk(document.body, out, st); return { ...state(), lines: out, cut: st.cut, handoff: handoff() }; },
         state,
         info(i) {
           const el = at(i); if (!el) return null;
@@ -240,6 +280,7 @@ enum BrowserScript {
         focus(i) {
           const el = at(i); if (!el) return false;
           el.focus();
+          if (document.activeElement !== el || secret(el)) return false;
           if (el.isContentEditable) getSelection().selectAllChildren(el); else try { el.select(); } catch (e) {}
           return true;
         },

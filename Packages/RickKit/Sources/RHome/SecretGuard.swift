@@ -7,7 +7,7 @@ public enum SecretGuard {
     /// `credentialNouns` and the forms of password ("passwd", "passphrase", or "pass" before an assignment), as a regex alternation.
     public static let credentialCue = "pass(?:word|code|phrase|wd)?|" + credentialNouns
 
-    /// Fixed shapes a key, token or private key has wherever it appears. Time Travel redaction reuses them.
+    /// Fixed shapes a key, token or private key has wherever it appears. Source redaction reuses them.
     public static let keyShapes = [
         #"\b(?:sk|pk|rk)[-_][A-Za-z0-9_\-]{16,}"#,
         #"\b(?:gh[pousr]_[A-Za-z0-9]{20,}|github_pat_[A-Za-z0-9_]{20,}|glpat-[A-Za-z0-9_\-]{20,}|hf_[A-Za-z0-9]{20,})"#,

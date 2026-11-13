@@ -142,3 +142,15 @@ private func mainFileMessageCount(of url: URL) throws -> Int {
     #expect(try queue.read { try $0.columns(in: "tasks").map(\.name) }.contains("target") == false)
     #expect(try queue.read { try Int.fetchOne($0, sql: "SELECT COUNT(*) FROM tasks") } == 1)
 }
+
+@Test func anUnreadableDatabaseIsSetAsideAndAFreshOneOpens() async throws {
+    let directory = FileManager.default.temporaryDirectory.appendingPathComponent("corrupt-" + UUID().uuidString, isDirectory: true)
+    defer { try? FileManager.default.removeItem(at: directory) }
+    try FileManager.default.createDirectory(at: directory, withIntermediateDirectories: true)
+    let file = directory.appendingPathComponent(RickHome.databaseName)
+    try Data(repeating: 0x41, count: 4096).write(to: file)
+    let database = try await RickDatabase.open(directory: directory)
+    try await database.close()
+    let kept = try FileManager.default.contentsOfDirectory(atPath: directory.path).filter { $0.contains(".corrupt-") }
+    #expect(kept.count == 1)
+}

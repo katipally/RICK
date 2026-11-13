@@ -114,11 +114,12 @@ enum MCPSchema {
 private extension String { var nilIfEmpty: String? { isEmpty ? nil : self } }
 
 /// One MCP tool exposed to the model with its real argument schema, so small models fill fields instead of writing JSON text.
-public struct DirectMCPTool: Tool {
+public struct DirectMCPTool: Tool, SchemaVariant {
     public typealias Arguments = GeneratedContent
     public let name: String
     public let description: String
     public let parameters: GenerationSchema
+    public let schemaVariant: Int
     private let server: String
     private let info: MCPToolInfo
     private let registry: MCPRegistry
@@ -131,7 +132,7 @@ public struct DirectMCPTool: Tool {
     init?(name: String, server: String, info: MCPToolInfo, registry: MCPRegistry, budget: MCPCallBudget,
           approve: @escaping ApprovalPrompt, trace: ToolTrace, results: ResultBudget = .fallback) {
         guard let parameters = try? MCPSchema.generationSchema(name: name, schema: info.schema) else { return nil }
-        self.name = name; self.server = server; self.info = info; self.parameters = parameters
+        self.name = name; self.server = server; self.info = info; self.parameters = parameters; schemaVariant = info.schema.hashValue
         self.description = "[\(server)] " + MCPText.line(info.description, limit: MCPSchema.maxNote)
         self.registry = registry; self.budget = budget; self.approve = approve; self.trace = trace; self.results = results
     }

@@ -13,16 +13,29 @@ public struct MCPServerConfig: Codable, Sendable, Equatable, Identifiable {
     public var headers: [String: String]
     public var protocolVersion: String
     public var enabled: Bool
+    /// Tells two entries for one service apart, such as Work and Personal. Part of the Keychain key for its OAuth tokens. Empty is the default account; importing "default" gives empty.
+    public var account: String
+    /// An OAuth client the person registered with the authorization server by hand. When set, Rick uses it and never registers itself.
+    public var clientID: String
+    /// `keychain:NAME` for the secret of that client, or empty for a public client. Never the secret itself.
+    public var clientSecret: String
 
     public init(name: String, transport: Transport, command: String = "", args: [String] = [],
                 env: [String: String] = [:], url: String = "", headers: [String: String] = [:],
-                protocolVersion: String = "2025-11-25", enabled: Bool = true) {
+                protocolVersion: String = "2025-11-25", enabled: Bool = true, account: String = "", clientID: String = "", clientSecret: String = "") {
         self.name = name; self.transport = transport; self.command = command; self.args = args
-        self.env = env; self.url = url; self.headers = headers; self.protocolVersion = protocolVersion; self.enabled = enabled
+        self.env = env; self.url = url; self.headers = headers; self.protocolVersion = protocolVersion; self.enabled = enabled; self.account = account
+        self.clientID = clientID; self.clientSecret = clientSecret
     }
+
+    var credentialAccount: String { "mcp:\(name):\(account.isEmpty ? "default" : account)" }
 
     public func validate() throws {
         guard name.range(of: "^[A-Za-z0-9_-]{1,64}$", options: .regularExpression) != nil else { throw ChatError.invalidRequest(String(localized: "MCP names use 1–64 letters, numbers, underscores, or hyphens.", bundle: .module, comment: "Error shown when an MCP server configuration is invalid")) }
+        guard account.range(of: "^[A-Za-z0-9 _.@-]{0,64}$", options: .regularExpression) != nil else { throw ChatError.invalidRequest(String(localized: "MCP account labels use up to 64 letters, numbers, spaces, or . _ @ -.", bundle: .module, comment: "Error shown when an MCP server configuration is invalid")) }
+        guard clientID.range(of: "^[\\x21-\\x7E]{0,256}$", options: .regularExpression) != nil, clientSecret.isEmpty || (!clientID.isEmpty && clientSecret.range(of: "^keychain:[A-Za-z0-9_.-]{1,64}$", options: .regularExpression) != nil) else {
+            throw ChatError.invalidRequest(String(localized: "An OAuth client ID is up to 256 characters with no spaces, and a client secret needs a client ID and must be written as keychain:NAME.", bundle: .module, comment: "Error shown when an MCP server configuration is invalid"))
+        }
         guard ["2025-03-26", "2025-06-18", "2025-11-25", "2026-07-28"].contains(protocolVersion) else { throw ChatError.invalidRequest(String(localized: "Unsupported MCP protocol version.", bundle: .module, comment: "Error shown when an MCP server configuration is invalid")) }
         guard env.keys.allSatisfy({ $0.range(of: "^[A-Za-z_][A-Za-z0-9_]*$", options: .regularExpression) != nil }) else { throw ChatError.invalidRequest(String(localized: "MCP environment variable names are invalid.", bundle: .module, comment: "Error shown when an MCP server configuration is invalid")) }
         if transport == .stdio {
@@ -57,7 +70,8 @@ public struct MCPServerConfig: Codable, Sendable, Equatable, Identifiable {
             let server = MCPServerConfig(name: name, transport: command.isEmpty ? .http : .stdio,
                 command: command, args: rawArgs.map { $0.string! }, env: try strings("env"), url: url,
                 headers: try strings("headers"), protocolVersion: entry["protocolVersion"]?.string ?? "2025-11-25",
-                enabled: entry["enabled"] != .bool(false) && entry["disabled"] != .bool(true))
+                enabled: entry["enabled"] != .bool(false) && entry["disabled"] != .bool(true), account: entry["account"]?.string.flatMap { $0 == "default" ? "" : $0 } ?? "",
+                clientID: entry["clientId"]?.string ?? "", clientSecret: entry["clientSecret"]?.string ?? "")
             try server.validate()
             return server
         }
@@ -78,6 +92,9 @@ extension MCPServerConfig {
                 if !server.headers.isEmpty { entry["headers"] = .object(server.headers.mapValues { .string($0) }) }
             }
             if !server.enabled { entry["enabled"] = .bool(false) }
+            if !server.account.isEmpty { entry["account"] = .string(server.account) }
+            if !server.clientID.isEmpty { entry["clientId"] = .string(server.clientID) }
+            if !server.clientSecret.isEmpty { entry["clientSecret"] = .string(server.clientSecret) }
             return (server.name, .object(entry))
         })
         let encoder = JSONEncoder()
@@ -99,11 +116,11 @@ public struct MCPToolInfo: Sendable, Equatable, Identifiable {
 }
 
 enum MCPWire {
-    static func response(_ value: JSONValue, id: String) throws -> JSONValue? {
+    static func response(_ value: JSONValue, id: String, inputAllowed: Bool = false) throws -> JSONValue? {
         guard value["jsonrpc"]?.string == "2.0", value["id"]?.string == id else { return nil }
         if let error = value["error"] { throw ChatError.invalidRequest("MCP error: \(error["message"]?.string ?? "Request failed")") }
         guard let result = value["result"] else { throw ChatError.invalidRequest("MCP response is missing its result.") }
-        guard result["resultType"] == nil || result["resultType"]?.string == "complete" else {
+        guard result["resultType"] == nil || result["resultType"]?.string == "complete" || (inputAllowed && result["resultType"]?.string == "input_required") else {
             throw ChatError.invalidRequest("This MCP needs interactive elicitation or an unsupported result type. Complete that step in the service and retry.")
         }
         return result

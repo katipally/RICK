@@ -11,13 +11,8 @@ public struct ProactiveSettings: Codable, Sendable, Equatable {
     public var reminders = true
     public var promises = true
     public var followUps = true
-    public var screenMemory = true
-    public var brief = true
-    public var morningBrief = true
-    /// Minutes after midnight. The brief comes at the first unlock after this.
-    public var morningBriefMinute = 6 * 60
-    public var eveningBrief = true
-    public var eveningBriefMinute = 18 * 60
+    public var sideChats = true
+    public var routines = true
     public var quietHours = false
     public var quietStartMinute = 22 * 60
     public var quietEndMinute = 8 * 60
@@ -29,25 +24,21 @@ public struct ProactiveSettings: Codable, Sendable, Equatable {
     public init(from decoder: any Decoder) throws {
         let c = try decoder.container(keyedBy: CodingKeys.self)
         try c.fill(&enabled, .enabled)
-        if let raw = try c.decodeIfPresent(String.self, forKey: .volume), let parsed = ProactiveVolume(rawValue: raw) { volume = parsed }
+        c.fillRaw(&volume, .volume)
         try c.fill(&reminders, .reminders)
         try c.fill(&promises, .promises)
         try c.fill(&followUps, .followUps)
-        try c.fill(&screenMemory, .screenMemory)
-        try c.fill(&brief, .brief)
-        try c.fill(&morningBrief, .morningBrief)
-        try c.fill(&morningBriefMinute, .morningBriefMinute)
-        try c.fill(&eveningBrief, .eveningBrief)
-        try c.fill(&eveningBriefMinute, .eveningBriefMinute)
+        try c.fill(&sideChats, .sideChats)
+        try c.fill(&routines, .routines)
         try c.fill(&quietHours, .quietHours)
         try c.fill(&quietStartMinute, .quietStartMinute)
         try c.fill(&quietEndMinute, .quietEndMinute)
         try c.fill(&respectFocus, .respectFocus)
-        for path in [\ProactiveSettings.morningBriefMinute, \.eveningBriefMinute, \.quietStartMinute, \.quietEndMinute] { self[keyPath: path] = min(max(self[keyPath: path], 0), 1439) }
+        for path in [\ProactiveSettings.quietStartMinute, \.quietEndMinute] { self[keyPath: path] = min(max(self[keyPath: path], 0), 1439) }
     }
 
     private enum CodingKeys: String, CodingKey {
-        case enabled, volume, reminders, promises, followUps, screenMemory, brief, morningBrief, morningBriefMinute, eveningBrief, eveningBriefMinute, quietHours, quietStartMinute, quietEndMinute, respectFocus
+        case enabled, volume, reminders, promises, followUps, sideChats, routines, quietHours, quietStartMinute, quietEndMinute, respectFocus
     }
 
     /// Whether the person turned this kind's source on. Meetings and other follow their own switches elsewhere.
@@ -56,9 +47,9 @@ public struct ProactiveSettings: Codable, Sendable, Equatable {
         case .reminder: reminders
         case .promise: promises
         case .followUp: followUps
-        case .memory: screenMemory
-        case .brief: brief
-        case .meeting, .other: true
+        case .sideChat: sideChats
+        case .routine: routines
+        case .memory, .meeting, .other: true
         }
     }
 
@@ -68,11 +59,5 @@ public struct ProactiveSettings: Codable, Sendable, Equatable {
         let parts = calendar.dateComponents([.hour, .minute], from: date)
         let minute = (parts.hour ?? 0) * 60 + (parts.minute ?? 0)
         return quietStartMinute < quietEndMinute ? (quietStartMinute..<quietEndMinute).contains(minute) : minute >= quietStartMinute || minute < quietEndMinute
-    }
-}
-
-private extension KeyedDecodingContainer {
-    func fill<T: Decodable>(_ value: inout T, _ key: Key) throws {
-        if let decoded = try decodeIfPresent(T.self, forKey: key) { value = decoded }
     }
 }

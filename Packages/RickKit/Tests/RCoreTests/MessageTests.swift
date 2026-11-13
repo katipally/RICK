@@ -19,12 +19,11 @@ import RCore
         }
     }
 
-    @Test func aTimelineFrameTagSurvivesSavingAndIsAbsentFromOldRows() throws {
-        let tagged = ImageSource(mediaType: "image/jpeg", base64Data: "aGk=", name: "Safari", timelineFrame: 42)
-        #expect(try JSONDecoder().decode(ImageSource.self, from: JSONEncoder().encode(tagged)) == tagged)
-        let plain = ImageSource(mediaType: "image/jpeg", base64Data: "aGk=")
-        #expect(plain.timelineFrame == nil)
-        #expect(!String(decoding: try JSONEncoder().encode(plain), as: UTF8.self).contains("timelineFrame"))
+    @Test func aRowSavedWithARetiredFrameTagStillDecodes() throws {
+        let old = Data(#"{"mediaType":"image/jpeg","base64Data":"aGk=","name":"Safari","timelineFrame":42}"#.utf8)
+        let image = try JSONDecoder().decode(ImageSource.self, from: old)
+        #expect(image.name == "Safari")
+        #expect(!String(decoding: try JSONEncoder().encode(image), as: UTF8.self).contains("timelineFrame"))
     }
 
     @Test func anImageNameIsOptionalAndOldRowsStillDecode() throws {

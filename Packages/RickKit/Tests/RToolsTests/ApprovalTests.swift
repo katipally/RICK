@@ -91,7 +91,7 @@ struct ApprovalTests {
         #expect(json.contains("\"always_allow\""))
         // A fresh approver reading the same file also skips the prompt.
         let fresh = ScriptedPresenter()
-        try await Approver(settings: h.settings, presenter: fresh).authorize(.init(tool: "calendar", action: "create", summary: "x", risk: .reversibleWrite))
+        try await Approver(settings: h.settings, presenter: fresh, sessionPass: .declined).authorize(.init(tool: "calendar", action: "create", summary: "x", risk: .reversibleWrite))
         #expect(fresh.asked.isEmpty)
     }
 
@@ -117,6 +117,17 @@ struct ApprovalTests {
         #expect(h.presenter.asked.map(\.key) == ["shell.run#system", "messages.send#externalEffect", "mail.send#externalEffect"])
         #expect(h.presenter.asked.allSatisfy { $0.risk.isHighStakes })
         #expect(h.settings.value.alwaysAllow == ["shell.run#system", "messages.send#externalEffect", "mail.send#externalEffect"])
+    }
+
+    @Test func shellReadsRunWithoutACardWhileEverythingElseStillAsks() async throws {
+        let h = Harness([.deny, .deny, .deny, .deny])
+        defer { h.cleanUp() }
+        h.process.reply { _ in ProcessResult(output: "ok") }
+        for line in ["ls -la | sort | head", "cat notes.txt"] { #expect(try await h.shellTool.call(arguments: .init(command: line)).hasPrefix("exit 0")) }
+        #expect(h.presenter.asked.isEmpty)
+        for line in ["touch x", "curl https://example.com", "somethingunknown", "python3 x.py"] { #expect(try await h.shellTool.call(arguments: .init(command: line)).contains("Declined"), "\(line)") }
+        #expect(h.presenter.asked.map(\.risk) == [.system, .externalEffect, .system, .destructive])
+        #expect(h.process.specs.count == 2)
     }
 
     @Test func handEditedKeysWithoutTheRiskCannotUnlockHighRisk() async throws {

@@ -10,13 +10,13 @@ private let utcCalendar: Calendar = {
 private let now = try! Date("2026-11-04T14:00:00Z", strategy: .iso8601)
 private let friday = try! Date("2026-11-06T10:00:00Z", strategy: .iso8601)
 
-private func candidate(_ what: String = "Send the deck to Sam", quote: String = "I'll send the deck to Sam by Friday", due: Date = friday, source: PromiseCandidate.Source = .screen, confidence: Double = 0.8) -> PromiseCandidate {
+private func candidate(_ what: String = "Send the deck to Sam", quote: String = "I'll send the deck to Sam by Friday", due: Date = friday, source: PromiseCandidate.Source = .chat, confidence: Double = 0.8) -> PromiseCandidate {
     PromiseCandidate(what: what, quote: quote, due: due, source: source, confidence: confidence)
 }
 
 @Suite struct PromisesTests {
     @Test func theSameCommitmentFromTwoSourcesIsOneWhateverTheWording() {
-        let found = [candidate(source: .chat), candidate("send deck to Sam by Friday", source: .screen), candidate("Send the SAM deck!", source: .meeting)]
+        let found = [candidate(source: .chat), candidate("send deck to Sam by Friday", source: .meeting), candidate("Send the SAM deck!", source: .meeting)]
         let kept = Promises.unique(found, now: now, calendar: utcCalendar)
         #expect(kept.count == 1 && kept[0].source == .chat, "the first source to offer it wins")
     }
@@ -80,12 +80,5 @@ private func candidate(_ what: String = "Send the deck to Sam", quote: String = 
 
     @Test func aLongDraftIsCut() {
         #expect(FollowUpReply.parse("x\nDraft: " + String(repeating: "a", count: 5_000))?.draft.count == FollowUpReply.draftLimit)
-    }
-
-    @Test func waitingOnSomeoneIsRecognised() {
-        for text in ["waiting for Sam's reply", "Still waiting on legal", "no response from the vendor yet", "Sam hasn't replied", "awaiting approval", "need to follow up with Priya"] {
-            #expect(FollowUpReply.isWaiting(text), "\(text)")
-        }
-        for text in ["Meeting at 3pm", "I replied to Sam", "waited in line"] { #expect(!FollowUpReply.isWaiting(text), "\(text)") }
     }
 }

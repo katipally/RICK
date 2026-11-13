@@ -59,7 +59,7 @@ func testNow(_ calendar: Calendar = testCalendar()) -> Date {
         try? FileManager.default.createDirectory(at: root.appending(path: "home"), withIntermediateDirectories: true)
         presenter = ScriptedPresenter(decisions)
         settings = ConfigFile(url: root.appending(path: "settings.json"), fallback: RickSettings(), decode: RickSettings.decode, encode: { try $0.encoded() })
-        approver = Approver(settings: settings, presenter: presenter)
+        approver = Approver(settings: settings, presenter: presenter, sessionPass: .declined)
         let log = log
         trace.attach { log.append($0) }
         system.search = WebSearch(now: { [clock] in clock.now() }, sleep: { [clock] in clock.sleep($0) })
@@ -95,6 +95,11 @@ actor FakeEvents: EventStoring {
     private var counter = 0
 
     func seed(events: [EventItem] = [], reminders: [ReminderItem] = []) { items = events; todos = reminders }
+
+    /// What a store's cap would leave out of every range.
+    var capped = 0
+    func capLeaving(_ more: Int) { capped = more }
+    func eventPage(from: Date, to: Date) async throws -> RTools.EventPage { RTools.EventPage(items: try await events(from: from, to: to), more: capped) }
 
     func events(from: Date, to: Date) async throws -> [EventItem] {
         calls.append("events"); return items.filter { $0.start < to && $0.end > from }.sorted { $0.start < $1.start }
@@ -213,6 +218,7 @@ final class FakeWorkspace: Workspacing {
     var revealed: [URL] { state.withLock { $0.revealed } }
     func runningApps() -> [AppInfo] { apps }
     func launch(_ target: String) async throws -> String { state.withLock { $0.launched.append(target) }; return target }
+    func bundleID(of target: String) -> String? { apps.first { $0.name.caseInsensitiveCompare(target) == .orderedSame || $0.bundleID.caseInsensitiveCompare(target) == .orderedSame }?.bundleID }
     func terminate(pid: Int32) -> Bool { state.withLock { $0.terminated.append(pid) }; return true }
     func open(_ url: URL) async throws { state.withLock { $0.opened.append(url) } }
     func trash(_ urls: [URL]) async throws -> [URL: URL] { state.withLock { $0.trashed += urls }; return Dictionary(uniqueKeysWithValues: urls.map { ($0, $0) }) }

@@ -26,10 +26,16 @@ public actor LiveEventStore: EventStoring {
 
     // MARK: Events
 
-    public func events(from: Date, to: Date) async throws -> [EventItem] {
+    /// A range of years of busy calendars can hold tens of thousands of occurrences; the model reads a page of them.
+    static let eventCap = 500
+
+    public func events(from: Date, to: Date) async throws -> [EventItem] { try await eventPage(from: from, to: to).items }
+
+    /// EventKit hands over every occurrence at once, so only the conversion to `EventItem` is bounded. O(n log n) for the sort.
+    public func eventPage(from: Date, to: Date) async throws -> EventPage {
         try await authorize(.event)
-        return store.events(matching: store.predicateForEvents(withStart: from, end: to, calendars: nil))
-            .sorted { $0.startDate < $1.startDate }.map(item)
+        let all = store.events(matching: store.predicateForEvents(withStart: from, end: to, calendars: nil)).sorted { $0.startDate < $1.startDate }
+        return EventPage(items: all.prefix(Self.eventCap).map(item), more: max(all.count - Self.eventCap, 0))
     }
 
     public func event(id: String) async throws -> EventItem { item(try await find(id)) }
@@ -68,7 +74,7 @@ public actor LiveEventStore: EventStoring {
     private func find(_ id: String) async throws -> EKEvent {
         try await authorize(.event)
         let found: EKEvent?
-        if let at = id.lastIndex(of: "@"), let seconds = TimeInterval(id[id.index(after: at)...]) {
+        if let at = id.lastIndex(of: "@"), let seconds = TimeInterval(id[id.index(after: at)...]), seconds.isFinite {
             let base = String(id[..<at]), start = Date(timeIntervalSince1970: seconds)
             found = store.events(matching: store.predicateForEvents(withStart: start.addingTimeInterval(-1), end: start.addingTimeInterval(1), calendars: nil))
                 .first { $0.eventIdentifier == base && abs($0.startDate.timeIntervalSince(start)) < 1 }

@@ -8,12 +8,16 @@ public actor MCPRegistry {
     private var connections: [String: MCPConnection] = [:]
     private var catalogs: [String: [MCPToolInfo]] = [:]
     private var failures: [String: String] = [:]
+    private var skipped: [String: [String]] = [:]
     private nonisolated let groups = MCPGroups()
-    public init() {}
+    private let browser: MCPBrowser
+    private let elicit: MCPElicit?
+    /// With `elicit`, servers may ask the person for typed values; without it Rick does not offer that, so a server cannot ask.
+    public init(browser: @escaping MCPBrowser = MCPLoopback.session, elicit: MCPElicit? = nil) { self.browser = browser; self.elicit = elicit }
     public func configure(_ servers: [MCPServerConfig]) async {
         let next = Dictionary(servers.map { ($0.name, $0) }, uniquingKeysWith: { _, last in last })
         for name in Array(connections.keys) where next[name] != configs[name] || next[name]?.enabled != true {
-            await connections.removeValue(forKey: name)?.close(); catalogs.removeValue(forKey: name)
+            await connections.removeValue(forKey: name)?.close(); catalogs.removeValue(forKey: name); skipped.removeValue(forKey: name)
         }
         for name in Array(failures.keys) where next[name] != configs[name] { failures.removeValue(forKey: name) }
         configs = next
@@ -22,12 +26,17 @@ public actor MCPRegistry {
         guard let config = configs[name], config.enabled else { throw ChatError.invalidRequest("MCP server is disabled or unavailable.") }
         return config
     }
+    /// Forgets the OAuth tokens kept for this server and account.
+    public func signOut(_ name: String) async throws {
+        MCPOAuth(server: try configuration(name)).signOut()
+        await disconnect(name)
+    }
     public func disconnect(_ name: String) async {
-        await connections.removeValue(forKey: name)?.close(); catalogs.removeValue(forKey: name); failures.removeValue(forKey: name)
+        await connections.removeValue(forKey: name)?.close(); catalogs.removeValue(forKey: name); failures.removeValue(forKey: name); skipped.removeValue(forKey: name)
     }
     public func closeAll() async {
         for connection in connections.values { await connection.close() }
-        connections.removeAll(); catalogs.removeAll(); failures.removeAll()
+        connections.removeAll(); catalogs.removeAll(); failures.removeAll(); skipped.removeAll()
     }
     /// Kills every stdio server group immediately and synchronously, for a quit that is out of time.
     public nonisolated func killAllNow() { groups.killAll() }
@@ -37,15 +46,22 @@ public actor MCPRegistry {
         if catalogs[server] != nil { return .connected }
         return failures[server].map(MCPDependencyStatus.error) ?? .configured
     }
+    /// One line naming the tools a connected server listed that Rick could not use, or nil when none.
+    public func notice(of server: String) -> String? {
+        guard let names = skipped[server], !names.isEmpty else { return nil }
+        return "Skipped \(names.count) tool\(names.count == 1 ? "" : "s") with no input schema or a repeated name: \(names.prefix(8).joined(separator: ", "))\(names.count > 8 ? ", ..." : "")."
+    }
     public func tools(server: String) async throws -> [MCPToolInfo] {
         let config = try configuration(server)
         if let tools = catalogs[server] { return tools }
-        let connection = connections[server] ?? MCPConnection(config: config, groups: groups)
+        let connection = connections[server] ?? MCPConnection(config: config, groups: groups, oauth: config.transport == .http ? MCPOAuth(server: config, browser: browser) : nil, elicit: elicit)
         connections[server] = connection
         do {
             let tools = try await connection.listTools()
             guard configs[server] == config, connections[server] === connection else { throw ChatError.invalidRequest("MCP configuration changed while connecting.") }
             catalogs[server] = tools; failures.removeValue(forKey: server)
+            skipped[server] = await connection.skippedTools
+            if let note = notice(of: server) { RickLog.error("MCP \(server): \(note)") }
             return tools
         } catch {
             RickLog.error("MCP \(server) failed to list tools: \(error.localizedDescription)")
@@ -107,6 +123,7 @@ public struct MCPFindTool: Tool {
         }
         guard offset >= 0, offset <= tools.count else { throw ChatError.invalidRequest("Invalid tool-list offset.") }
         var output = "\(tools.count) matching tools. Offset \(offset).\n"
+        if let note = await registry.notice(of: arguments.server) { output += note + "\n" }
         var consumed = 0
         let limit = min(16000, results.characters)
         for tool in tools.dropFirst(offset).prefix(5) {
@@ -164,7 +181,7 @@ func callMCP(registry: MCPRegistry, approve: ApprovalPrompt, server: String, too
     guard let info = catalog.first(where: { $0.name == tool }) else { throw ChatError.invalidRequest("Discover the exact tool name first.") }
     try MCPInput.validate(value, schema: info.schema)
     let remote = config.transport == .http ? config.url : nil
-    guard await ApprovalScope.$current.withValue(server, operation: { await Sentinel.$destination.withValue(remote) { await approve("Server: \(server)\nTool: \(tool)\n\nArguments:\n\(display)") } }) else {
+    guard await ApprovalScope.$current.withValue(server, operation: { await Sentinel.$destination.withValue(remote) { await approve("Server: \(server)\(config.account.isEmpty ? "" : " (\(config.account))")\nTool: \(tool)\n\nArguments:\n\(display)") } }) else {
         throw ChatError.declined("MCP tool call declined. No request was sent.")
     }
     try Task.checkCancellation()

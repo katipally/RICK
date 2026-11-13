@@ -16,14 +16,19 @@ public struct LiveProcessRunner: ProcessRunning {
         }
         let result = await withTaskCancellationHandler {
             await withCheckedContinuation { continuation in
-                DispatchQueue.global().async { continuation.resume(returning: child.collect(maxBytes: spec.maxBytes)) }
+                DispatchQueue.global().async { continuation.resume(returning: child.collect(maxBytes: spec.maxBytes, tailBytes: spec.tailBytes)) }
             }
         } onCancel: { child.kill() }
         timer.cancel()
         try Task.checkCancellation()
         return ProcessResult(status: result.status, output: String(decoding: result.output, as: UTF8.self),
-                             droppedBytes: result.dropped, timedOut: timedOut.withLock { $0 })
+                             droppedBytes: result.dropped, timedOut: timedOut.withLock { $0 }, tail: Self.text(result.tail))
     }
+}
+
+extension LiveProcessRunner {
+    /// A window cut at a byte boundary can start inside a character; those continuation bytes are dropped rather than shown as replacement marks.
+    fileprivate static func text(_ window: Data) -> String { String(decoding: window.drop { $0 & 0xC0 == 0x80 }, as: UTF8.self) }
 }
 
 /// A spawned process leading its own group, so killing it also kills what it started.
@@ -51,7 +56,7 @@ private final class Child: Sendable {
         posix_spawnattr_setpgroup(&attributes, 0)
 
         let argv = ([spec.executable] + spec.arguments).map { strdup($0) } + [nil]
-        let envp = ProcessInfo.processInfo.environment.map { strdup("\($0.key)=\($0.value)") } + [nil]
+        let envp = (spec.environment ?? ProcessInfo.processInfo.environment).map { strdup("\($0.key)=\($0.value)") } + [nil]
         defer { argv.forEach { free($0) }; envp.forEach { free($0) } }
         var pid: pid_t = 0
         let code = posix_spawn(&pid, spec.executable, &actions, &attributes, argv, envp)
@@ -68,8 +73,9 @@ private final class Child: Sendable {
     }
 
     /// Blocks until the output closes or the child exits, whichever is first: a daemon that kept the pipe open must not hold the call forever.
-    func collect(maxBytes: Int) -> (status: Int32, output: Data, dropped: Int) {
-        var output = Data(), dropped = 0
+    /// Memory is `maxBytes` plus at most twice `tailBytes`; the tail window is trimmed back to `tailBytes` once it doubles, so O(output) overall.
+    func collect(maxBytes: Int, tailBytes: Int) -> (status: Int32, output: Data, dropped: Int, tail: Data) {
+        var output = Data(), dropped = 0, tail = Data()
         var buffer = [UInt8](repeating: 0, count: 16 * 1024)
         _ = fcntl(readEnd, F_SETFL, fcntl(readEnd, F_GETFL) | O_NONBLOCK)
         var exited = false
@@ -79,6 +85,10 @@ private final class Child: Sendable {
                 let room = max(maxBytes - output.count, 0)
                 output.append(contentsOf: buffer[0..<min(count, room)])
                 dropped += max(count - room, 0)
+                if tailBytes > 0 {
+                    tail.append(contentsOf: buffer[0..<count])
+                    if tail.count > 2 * tailBytes { tail = Data(tail.suffix(tailBytes)) }
+                }
             } else if count == 0 {
                 break
             } else if errno == EAGAIN {
@@ -102,6 +112,6 @@ private final class Child: Sendable {
             return status
         }
         let signal = raw & 0x7f
-        return (signal == 0 ? (raw >> 8) & 0xff : 128 + signal, output, dropped)
+        return (signal == 0 ? (raw >> 8) & 0xff : 128 + signal, output, dropped, Data(tail.suffix(tailBytes)))
     }
 }

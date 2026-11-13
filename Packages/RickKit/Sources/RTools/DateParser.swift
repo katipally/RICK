@@ -16,7 +16,7 @@ struct DateParser: Sendable {
     static let hint = "Use ISO 8601 (2026-10-29T15:00) or words like today, tomorrow, this week, friday 6pm."
 
     func parse(_ raw: String) throws -> Span {
-        guard let span = resolve(raw) else { throw ChatError.invalidRequest("Could not understand date “\(Page.clip(raw, 40))”. \(Self.hint)") }
+        guard let span = resolve(raw) ?? detected(raw) else { throw ChatError.invalidRequest("Could not understand date “\(Page.clip(raw, 40))”. \(Self.hint)") }
         return span
     }
 
@@ -29,6 +29,22 @@ struct DateParser: Sendable {
         let last = try parse(end)
         guard last.end > first.start else { throw ChatError.invalidRequest("The end is before the start.") }
         return (first.start, last.end)
+    }
+
+    /// Any other language or date shape the system's own detector reads, in the person's locale. Only a phrase that is a date from end to end counts, so a sentence with a date in it is not guessed at.
+    /// The detector measures relative words ("demain") from the system clock and reads a time in the system zone, not `now` or `calendar`.
+    private func detected(_ raw: String) -> Span? {
+        let text = raw.trimmingCharacters(in: .whitespacesAndNewlines)
+        // Numeric ISO and clock shapes were judged above; a malformed one stays rejected instead of being reinterpreted.
+        guard !text.isEmpty, !text.contains(/^\d{1,4}[-:]\d/), let detector = try? NSDataDetector(types: NSTextCheckingResult.CheckingType.date.rawValue),
+              let match = detector.firstMatch(in: text, range: NSRange(text.startIndex..., in: text)), match.range.length == (text as NSString).length, let date = match.date else { return nil }
+        // A phrase with no time reads as midnight, or as noon in the system zone, so noon counts as a time only when the words name one.
+        let clock = calendar.dateComponents([.hour, .minute], from: date)
+        guard clock != DateComponents(hour: 0, minute: 0), clock != DateComponents(hour: 12, minute: 0) || text.contains(/[:.]\d|\d\s*[ap]\.?m|noon|midday|midi|mittag|mediod/.ignoresCase()) else {
+            let start = calendar.startOfDay(for: date)
+            return Span(start: start, end: calendar.date(byAdding: .day, value: 1, to: start) ?? start, hasTime: false)
+        }
+        return Span(start: date, end: date, hasTime: true)
     }
 
     private func resolve(_ raw: String) -> Span? {

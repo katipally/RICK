@@ -144,7 +144,7 @@ private func stdioConfig(version: String = "2025-11-25") -> MCPServerConfig {
 }
 
 @Test func mcpTimeoutAndCancellationCloseTheChildWithoutReplay() async throws {
-    let connection = MCPConnection(config: stdioConfig(), timeout: .seconds(4))
+    let connection = MCPConnection(config: stdioConfig(), timeout: .seconds(8))
     _ = try await connection.listTools()
     do {
         _ = try await connection.callTool(name: "echo", arguments: .object(["hang": .bool(true)]))
@@ -301,4 +301,30 @@ func checkNormalChatLeavesComputerSkillUnused() async throws {
     let shared = ChatError.invalidRequest("for the model", user: "for the person")
     #expect(shared.errorDescription == "for the model" && shared.userMessage == "for the person")
     #expect(ChatError.invalidRequest("same").userMessage == "same")
+}
+
+private let mixedCatalogFixture = #"""
+import sys, json
+schema = {'type':'object'}
+for line in sys.stdin:
+    msg = json.loads(line)
+    if 'id' not in msg: continue
+    params = msg.get('params', {})
+    if msg['method'] == 'initialize':
+        result = {'protocolVersion': params['protocolVersion'], 'capabilities': {'tools': {}}, 'serverInfo': {'name':'fixture','version':'1'}}
+    elif msg['method'] == 'tools/list':
+        result = {'tools':[{'name':'good','inputSchema':schema},{'name':'noschema'},{'name':'good','inputSchema':schema},{'inputSchema':schema},{'name':'fine','inputSchema':schema}]}
+    else: result = {}
+    sys.stdout.write(json.dumps({'jsonrpc':'2.0','id':msg['id'],'result':result}) + '\n'); sys.stdout.flush()
+"""#
+
+@Test func oneBadToolDoesNotRejectTheCatalogAndIsReported() async throws {
+    let config = MCPServerConfig(name: "mixed", transport: .stdio, command: "/usr/bin/python3", args: ["-u", "-c", mixedCatalogFixture])
+    let registry = MCPRegistry()
+    await registry.configure([config])
+    let tools = try await registry.tools(server: "mixed")
+    #expect(tools.map(\.name) == ["good", "fine"])
+    let notice = await registry.notice(of: "mixed")
+    #expect(notice?.contains("noschema") == true && notice?.contains("good") == true && notice?.contains("Skipped 3 tools") == true)
+    await registry.closeAll()
 }

@@ -42,7 +42,7 @@ private func args<T: ConvertibleFromGeneratedContent>(_ json: String, as: T.Type
     for tool in tools {
         #expect(tool.description.count <= 130 && !tool.description.contains("\u{2014}"), "\(tool.name) is \(tool.description.count) characters")
         let schema = String(decoding: try JSONEncoder().encode(tool.parameters), as: UTF8.self)
-        #expect(schema.count < 900, "\(tool.name) schema is \(schema.count) characters")
+        #expect(schema.count < 1200, "\(tool.name) schema is \(schema.count) characters")
     }
         let schema = String(decoding: try JSONEncoder().encode(taskTool(h, delegate).parameters), as: UTF8.self)
     #expect(schema.contains("self-contained brief: goal, exact names, constraints, success test. The task cannot see this chat."))
@@ -114,7 +114,7 @@ private func args<T: ConvertibleFromGeneratedContent>(_ json: String, as: T.Type
         #expect(!said.hasPrefix("Started"), "\(directory)")
     }
     let long = String(repeating: "x", count: TaskTool.maxBrief + 1)
-    #expect(try await taskTool(h, delegate).call(arguments: args(#"{"op": "start", "brief": "\#(long)", "agent": "codex", "directory": "\#(h.root.path)"}"#)).contains("1 to 1500"))
+    #expect(try await taskTool(h, delegate).call(arguments: args(#"{"op": "start", "brief": "\#(long)", "agent": "codex", "directory": "\#(h.root.path)"}"#)).contains("Keep it to 1500"))
     #expect(delegate.started.isEmpty && h.presenter.asked.isEmpty)
 }
 
@@ -146,14 +146,23 @@ private func args<T: ConvertibleFromGeneratedContent>(_ json: String, as: T.Type
 @MainActor @Test func startTaskRefusesAnEmptyOrOverlongBriefWithoutStarting() async throws {
     let h = Harness(), delegate = FakeDelegate()
     defer { h.cleanUp() }
-    for brief in ["   ", String(repeating: "x", count: 1501)] {
+    for (brief, problem) in [("   ", "Give a brief"), (String(repeating: "x", count: 1501), "Keep it to 1500")] {
         let said = try await taskTool(h, delegate).call(arguments: TaskArguments(GeneratedContent(properties: ["op": "start", "brief": brief])))
-        #expect(said.contains("1 to 1500"))
+        #expect(said.contains(problem))
     }
     #expect(delegate.started.isEmpty)
     let longest = String(repeating: "x", count: 1500)
     _ = try await taskTool(h, delegate).call(arguments: TaskArguments(GeneratedContent(properties: ["op": "start", "brief": longest])))
     #expect(delegate.started.count == 1)
+}
+
+@MainActor @Test func aCrewNeedsOnlyARoleBriefAndSaysWhatIsWrongOtherwise() async throws {
+    let h = Harness(), delegate = FakeDelegate()
+    defer { h.cleanUp() }
+    let tool = taskTool(h, delegate)
+    #expect(try await tool.call(arguments: args(#"{"op": "crew", "research": "Find three options"}"#)) == "This build cannot start a crew.")
+    #expect(try await tool.call(arguments: args(#"{"op": "crew", "brief": "Plan a trip"}"#)).contains("Give a brief for 1 to"))
+    #expect(try await tool.call(arguments: args(#"{"op": "crew", "mail": "\#(String(repeating: "x", count: 1501))"}"#)).contains("Keep it to 1500"))
 }
 
 @MainActor @Test func aRefusalFromTheEngineReachesTheModelAsTheResult() async throws {

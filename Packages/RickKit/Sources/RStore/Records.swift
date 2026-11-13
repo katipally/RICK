@@ -39,6 +39,13 @@ public struct Segment: Codable, Sendable, Identifiable, FetchableRecord, Persist
     public var lastActivityAt: Date
     /// The surface that opened the conversation: `notch`, `voice` or `cli`. Rows from before it was recorded read `notch`.
     public var source: String
+    /// The local calendar day (with the day-start hour applied) a main chat belongs to, as `yyyy-MM-dd`. Nil for a side chat and for rows from before days were recorded.
+    public var day: String?
+    /// A side chat is a topic of its own: not tied to a day and never split on its own.
+    public var side: Bool
+    /// Short facts the person or Rick pinned to a side chat, which every turn in it reads.
+    public var pinnedFacts: [String]
+    public var archived: Bool
 
     public init(
         id: String = UUID().uuidString,
@@ -51,7 +58,11 @@ public struct Segment: Codable, Sendable, Identifiable, FetchableRecord, Persist
         preview: String = "",
         messageCount: Int = 0,
         lastActivityAt: Date? = nil,
-        source: String = "notch"
+        source: String = "notch",
+        day: String? = nil,
+        side: Bool = false,
+        pinnedFacts: [String] = [],
+        archived: Bool = false
     ) {
         self.id = id
         self.sessionId = sessionId
@@ -64,6 +75,10 @@ public struct Segment: Codable, Sendable, Identifiable, FetchableRecord, Persist
         self.messageCount = messageCount
         self.lastActivityAt = lastActivityAt ?? startedAt
         self.source = source
+        self.day = day
+        self.side = side
+        self.pinnedFacts = pinnedFacts
+        self.archived = archived
     }
 }
 

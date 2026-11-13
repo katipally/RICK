@@ -323,10 +323,10 @@ private func fact(_ id: String, _ text: String) -> MemoryFact { MemoryFact(id: i
     let folder = tempDirectory()
     defer { try? FileManager.default.removeItem(at: folder) }
     try await store(folder).remember("The user's cat is named Pixel.", source: "q")
-    let slow = MemoryStore(directory: folder, now: ticking(), embedder: MemoryEmbedder(revision: "slow") { _ in Thread.sleep(forTimeInterval: 2); return nil })
-    let started = ContinuousClock.now
+    let release = DispatchSemaphore(value: 0)
+    defer { release.signal() }
+    let slow = MemoryStore(directory: folder, now: ticking(), embedder: MemoryEmbedder(revision: "slow") { _ in release.wait(); return nil })
     #expect(await slow.search("what is my cat called", limit: 5).map(\.text) == ["The user's cat is named Pixel."])
-    #expect(ContinuousClock.now - started < .seconds(1.5))
 }
 
 @Test func eachFactIsEmbeddedOnceAndTheCacheFollowsEditsForgetUndoAndTheModel() async throws {
@@ -361,6 +361,7 @@ private func fact(_ id: String, _ text: String) -> MemoryFact { MemoryFact(id: i
     #expect(embedded == 6 && FileManager.default.fileExists(atPath: vectorFile(cat.id).path))
 
     try "My cat is Pixel the great.".write(to: folder.appendingPathComponent(cat.id + ".md"), atomically: true, encoding: .utf8)
+    await memory.refresh()
     #expect(await memory.search("my feline", limit: 5).map(\.id) == [cat.id])
     #expect(embedded == 8)
 
@@ -391,7 +392,7 @@ private func fact(_ id: String, _ text: String) -> MemoryFact { MemoryFact(id: i
     defer { try? FileManager.default.removeItem(at: folder) }
     let calls = OSAllocatedUnfairLock(initialState: 0)
     var embedded: Int { calls.withLock { $0 } }
-    let memory = MemoryStore(directory: folder, now: ticking(), embedder: fakeEmbedder(calls: calls))
+    let memory = MemoryStore(directory: folder, now: ticking(), embedder: fakeEmbedder(calls: calls), embedBudget: .seconds(30))
     let cat = try await memory.remember("My cat is Pixel.", source: "q")
     let file = folder.appendingPathComponent(".vectors/\(cat.id).vec")
     let good = try Data(contentsOf: file)
@@ -404,7 +405,8 @@ private func fact(_ id: String, _ text: String) -> MemoryFact { MemoryFact(id: i
 
     try (header + [UInt8](repeating: 0, count: 8)).write(to: file)
     let before = embedded
-    #expect(await memory.search("my feline", limit: 5).map(\.id) == [cat.id])
+    let reopened = MemoryStore(directory: folder, now: ticking(), embedder: fakeEmbedder(calls: calls), embedBudget: .seconds(30))
+    #expect(await reopened.search("my feline", limit: 5).map(\.id) == [cat.id])
     #expect(embedded == before + 2)
     #expect(try Data(contentsOf: file) == good)
 
@@ -427,5 +429,30 @@ private func fact(_ id: String, _ text: String) -> MemoryFact { MemoryFact(id: i
     #expect(vectors.count == 2)
     let embedded = calls.withLock { $0 }
     await memory.warm()
-    #expect(calls.withLock { $0 } == embedded + 1)
+    #expect(calls.withLock { $0 } == embedded)
+}
+
+@Test func warmingRunsOnceWhenAskedTogether() async throws {
+    let folder = tempDirectory()
+    defer { try? FileManager.default.removeItem(at: folder) }
+    let calls = OSAllocatedUnfairLock(initialState: 0)
+    try await store(folder).remember("The user's cat is named Pixel.", source: "q")
+    let memory = MemoryStore(directory: folder, now: ticking(), embedder: fakeEmbedder(calls: calls))
+    async let first: Void = memory.warm()
+    async let second: Void = memory.warm()
+    _ = await (first, second)
+    #expect(calls.withLock { $0 } == 2)
+}
+
+@Test func chatSavedFactsShowAsLearnedAndUndoRemovesThem() async throws {
+    let folder = tempDirectory()
+    defer { try? FileManager.default.removeItem(at: folder) }
+    let memory = store(folder)
+    let since = Date(timeIntervalSince1970: 1_800_000_000)
+    let tea = try await memory.remember("The user likes green tea.", source: "remember I like green tea", origin: "chat")
+    try await memory.updateProfile("Name: Sam")
+    await memory.refresh()
+    #expect(await memory.learned(since: since).map(\.id) == [tea.id])
+    try await memory.undoChange(to: tea.id)
+    #expect(await memory.learned(since: since).isEmpty)
 }

@@ -502,7 +502,7 @@ private func recordedPID(_ fixture: Fixture) async throws -> pid_t {
     defer { try? FileManager.default.removeItem(at: fixture.state) }
     let settings = ConfigFile(url: FileManager.default.temporaryDirectory.appendingPathComponent("rick-mcp-\(UUID().uuidString).json"), fallback: RickSettings(), decode: RickSettings.decode, encode: { try $0.encoded() })
     let presenter = AlwaysAllowing()
-    let approve = Approver(settings: settings, presenter: presenter).approval(tool: "mcp", action: "call", risk: .system)
+    let approve = Approver(settings: settings, presenter: presenter, sessionPass: .declined).approval(tool: "mcp", action: "call", risk: .system)
     let args = JSONValue.object(["path": .string("/tmp/x")])
     for tool in ["read_file", "list_directory", "read_file"] {
         _ = try await callMCP(registry: fixture.registry, approve: approve, server: "files", tool: tool, arguments: args, display: args.json)
@@ -564,4 +564,13 @@ private func listed(_ names: [String], description: String = "Does the thing") -
     let many = try schema(Set((0..<40).map { "skill-\($0)" }))
     #expect(!many.contains("skill-1\""), "past the choice limit the field is free text")
     #expect(!(try schema(["mail", "calendar"], choosesName: false)).contains("calendar"), "a small window keeps the name as text")
+}
+
+@Test func readSkillSchemaVariantFollowsTheNamesItOffers() {
+    func variant(_ names: Set<String>, choosesName: Bool = true) -> Int {
+        SkillReadTool(library: SkillLibrary(directory: URL(fileURLWithPath: "/tmp/rick-absent-\(UUID().uuidString)")), enabled: names, choosesName: choosesName).schemaVariant
+    }
+    #expect(variant(["mail", "calendar"]) == variant(["calendar", "mail"]))
+    #expect(variant(["mail", "calendar"]) != variant(["mail"]))
+    #expect(variant(["mail", "calendar"], choosesName: false) == variant(["mail"], choosesName: false), "free text is the same schema whatever is enabled")
 }

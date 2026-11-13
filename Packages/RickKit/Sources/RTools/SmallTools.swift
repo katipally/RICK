@@ -1,6 +1,7 @@
 import Foundation
 import FoundationModels
 import RChat
+import RComputer
 import UniformTypeIdentifiers
 
 @Generable public enum ClipboardAction: String, Sendable { case read, write }
@@ -95,7 +96,7 @@ public struct ContactsTool: Tool, ConcurrentRead {
 
 public struct AppsTool: Tool {
     public let name = "apps"
-    public let description = "List, open or quit apps, or open a URL/file; open, quit, URL ask first. Only if that's all; to act in an app, use computer launch."
+    public let description = "List, open or quit apps, or open a URL/file; quit, URL ask first. Only if that's all; to act in an app, use computer launch."
     let gate: ToolGate
     let workspace: any Workspacing
     let paths: FilePaths
@@ -105,6 +106,10 @@ public struct AppsTool: Tool {
         try await gate.run(name, a.action.rawValue, a.target ?? "", ask: {
             guard a.action != .list else { return nil }
             let target = try requireTarget(a)
+            if a.action == .open {
+                let sensitive = SensitiveApps.covers(bundleID: workspace.bundleID(of: target) ?? "", name: target)
+                return gate.readOnly || sensitive ? Ask("Open \(target)", .reversibleWrite, askEveryTime: sensitive) : nil
+            }
             guard a.action == .openURL else { return Ask(a.action == .quit ? "Quit \(target)" : "Open \(target)", .reversibleWrite) }
             let url = try openable(target)
             return Ask("Open \(url.absoluteString) in its default app", url.isFileURL && runsCode(url) ? .system : .reversibleWrite)

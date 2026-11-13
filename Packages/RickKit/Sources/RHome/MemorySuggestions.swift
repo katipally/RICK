@@ -25,6 +25,8 @@ public enum MemorySuggestions {
         #"^i(?:'m| am)\s+(?:a|an|allergic|vegetarian|vegan|from|based|left-handed|right-handed|learning|studying|working)\b"#,
         #"^i\s+(?:live|work|study|grew up|was born|moved|speak|drive|own|have|prefer|usually|always|never|like|love|hate|use|commute)\b"#
     ].map { NSRegularExpression.constant($0, options: .caseInsensitive) }
+    /// Health, money, legal, belief, home location, and private details of other people: a fact like this is never saved without asking, however it was found.
+    private static let sensitiveShape = NSRegularExpression.constant(#"(?i)\b(?:health|medical|medication|medicine|prescri\w*|diagnos\w*|therap\w*|psychiatr\w*|depress\w*|anxi\w*|allerg\w*|cancer|diabet\w*|pregnan\w*|surgery|disabilit\w*|illness|disease|disorder|hiv|salary|income|debt|loan|mortgage|bank|credit|taxes|savings|net worth|lawsuit|lawyer|attorney|court|divorc\w*|custody|arrest\w*|convict\w*|visa|immigra\w*|religio\w*|politic\w*|sexual\w*|gay|lesbian|address|apartment|zip ?code|postcode|ssn|passport|birthday|born|phone|email)\b|\blives? (?:at|in|near)\b|\bhome is\b|\$\s?\d|\b\d{1,5}\s+\w+\s+(?:street|st|avenue|ave|road|rd|lane|ln|drive|dr|blvd)\b"#)
     private static let askedAboutMemory = ["remember", "forget", "memory"]
     private static let fillers: Set<String> = ["the", "user", "users", "said", "that", "this", "with", "from", "have", "they", "their", "which", "also"]
 
@@ -33,6 +35,9 @@ public enum MemorySuggestions {
         let words = String(words.prefix(maxCharacters))
         return !askedAbout(words) && !SecretGuard.looksSecret(words) && personalCue.hasMatch(in: words)
     }
+
+    /// Whether saving this fact needs the person's say, because it touches a category that is not low-stakes. O(length).
+    public static func isSensitive(_ fact: String) -> Bool { sensitiveShape.hasMatch(in: fact) }
 
     /// Facts found by pattern alone, for when no model can read the words. Each quotes the user's sentence.
     public static func heuristic(from words: String) -> [String] {

@@ -5,7 +5,7 @@ import Observation
 @MainActor
 public struct ProactiveEnvironment {
     public var now: @MainActor () -> Date = { .now }
-    public var calendar: Calendar = .current
+    public var calendar: Calendar = .autoupdatingCurrent
     /// A meeting is recording or being offered.
     public var inMeeting: @MainActor () -> Bool = { false }
     public var fullscreen: @MainActor () -> Bool = { false }
@@ -21,7 +21,7 @@ public struct ProactiveEnvironment {
     public init() {}
 }
 
-/// The single owner of Rick's interruption policy. Producers submit `Suggestion`s; this decides whether each is shown, held for the brief, kept for a calmer moment, or dropped,
+/// The single owner of Rick's interruption policy. Producers submit `Suggestion`s; this decides whether each is shown, held for "brief me", kept for a calmer moment, or dropped,
 /// and remembers what the person declined. The notch and the notification fallback only draw what it holds. Rules and numbers: `ProactivePolicy` and docs/proactive.md.
 @MainActor @Observable
 public final class ProactiveCenter {
@@ -39,7 +39,7 @@ public final class ProactiveCenter {
     /// The one suggestion on show, with `queue` behind it.
     public private(set) var current: Suggestion?
     public private(set) var queue: [Suggestion] = []
-    /// Held for the next brief, best first.
+    /// Held for "brief me", best first. Bounded by `briefLimit` and `briefTTL`.
     public private(set) var briefQueue: [Suggestion] = []
     /// The card is open rather than the compact pill.
     public private(set) var isExpanded = false
@@ -48,6 +48,8 @@ public final class ProactiveCenter {
     /// Set by the app: a nudge also goes out as a notification, and a withdrawn one's banner comes down.
     @ObservationIgnored public var onNotify: ((Suggestion) -> Void)?
     @ObservationIgnored public var onRetract: ((String) -> Void)?
+    /// Called once a suggestion has passed the policy and joined the pill or its queue, so a voice can read it out.
+    @ObservationIgnored public var onShown: ((Suggestion) -> Void)?
 
     @ObservationIgnored private let settings: @MainActor () -> ProactiveSettings
     /// Set by the app once the notch, meetings and chat exist.
@@ -57,15 +59,17 @@ public final class ProactiveCenter {
     @ObservationIgnored private var state: ProactiveState
     @ObservationIgnored private var handlers: [String: Handler] = [:]
     @ObservationIgnored private var shownAt: Date?
+    @ObservationIgnored private var queuedAt: [String: Date] = [:]
     @ObservationIgnored private let launched: Date
     @ObservationIgnored private var ticker: Task<Void, Never>?
 
-    /// How long a non-urgent pill stays on the notch unanswered before it goes to the brief.
+    /// How long a non-urgent pill stays on the notch unanswered before it goes to the held list.
     static let displayTTL: TimeInterval = 600
     static let snooze: TimeInterval = 4 * 3_600
     static let urgentSnooze: TimeInterval = 1_200
     static let queueLimit = 5
-    static let briefLimit = 50
+    static let briefLimit = 20
+    static let briefTTL: TimeInterval = 24 * 3_600
     static let deliveredMemory: TimeInterval = 7 * 24 * 3_600
 
     /// `home` nil keeps state and log in memory only.
@@ -102,10 +106,17 @@ public final class ProactiveCenter {
     /// The producer no longer thinks this is worth saying.
     public func withdraw(id: String) { end(id, response: "withdrawn") }
 
-    /// The brief's content: everything held for it, best first. The queue is emptied.
+    /// Everything held, best first, which is dropped with its handlers. Used to discard the queue when nudges are turned off; a brief reads `briefQueue` and calls `release` for what it showed.
     public func takeBriefQueue() -> [Suggestion] {
-        defer { for item in briefQueue { handlers[item.id] = nil }; briefQueue = [] }
+        defer { for item in briefQueue { handlers[item.id] = nil }; (briefQueue, queuedAt) = ([], [:]) }
         return briefQueue
+    }
+
+    /// Drops the held items a brief has shown, and only those: one that arrived while the brief was being built stays. O(n).
+    public func release(_ shown: [Suggestion]) {
+        let ids = Set(shown.map(\.id))
+        briefQueue.removeAll { ids.contains($0.id) }
+        for id in ids { (handlers[id], queuedAt[id]) = (nil, nil) }
     }
 
     // MARK: - The person
@@ -170,19 +181,24 @@ public final class ProactiveCenter {
         save()
     }
 
-    /// Stop Everything: pending pills, parked and waiting items and banners go, the brief queue stays. Nothing is blocked and no dismissal is counted.
+    /// Stop Everything: pending pills, parked and waiting items and banners go. Nothing is blocked and no dismissal is counted.
+    /// A reminder the person set stays, because it is theirs to finish or snooze.
     public func clearPending() {
-        for item in ([current].compactMap { $0 } + queue + held.map(\.suggestion)) { retract(item.id); log.record(item, at: environment.now(), response: "cleared") }
-        (current, queue, held, isExpanded, shownAt) = (nil, [], [], false, nil)
+        let everything = [current].compactMap { $0 } + queue + held.map(\.suggestion)
+        for item in everything where item.kind != .reminder { retract(item.id); handlers[item.id] = nil; log.record(item, at: environment.now(), response: "cleared") }
+        let kept = ([current].compactMap { $0 } + queue).filter { $0.kind == .reminder }
+        if current?.kind != .reminder { (isExpanded, shownAt) = (false, kept.isEmpty ? nil : environment.now()) }
+        (current, queue) = (kept.first, Array(kept.dropFirst()))
+        held.removeAll { $0.suggestion.kind != .reminder }
     }
 
     // MARK: - Time
 
-    /// Re-judges what waits: drops what expired, sends an unanswered pill to the brief, parks what a meeting or fullscreen app pushed off the screen,
+    /// Re-judges what waits: drops what expired, sends an unanswered pill to the held list, parks what a meeting or fullscreen app pushed off the screen,
     /// and shows what the next allowed moment lets through. Called on a timer and whenever the world or the settings change.
     public func tick() {
         guard settings().enabled else {
-            if current != nil || !queue.isEmpty || !held.isEmpty || !briefQueue.isEmpty { clearPending(); briefQueue = [] }
+            if current != nil || !queue.isEmpty || !held.isEmpty || !briefQueue.isEmpty { clearPending(); _ = takeBriefQueue(); sweepExpired(environment.now()) }
             return
         }
         let now = environment.now()
@@ -215,7 +231,7 @@ public final class ProactiveCenter {
         guard ticker == nil else { return }
         ticker = Task { [weak self] in
             while !Task.isCancelled {
-                try? await Task.sleep(for: interval)
+                try? await Task.sleep(for: interval, tolerance: interval / 3)
                 self?.tick()
             }
         }
@@ -241,7 +257,7 @@ public final class ProactiveCenter {
     private func admit(_ s: Suggestion, notify: Bool, counted: Bool = true) {
         let now = environment.now()
         if counted {
-            if s.urgency != .urgent, s.kind != .brief { state.usedToday = used(at: now) + 1; state.usageDay = environment.calendar.startOfDay(for: now) }
+            if s.urgency != .urgent { state.usedToday = used(at: now) + 1; state.usageDay = environment.calendar.startOfDay(for: now) }
             state.shown[s.kind.rawValue] = now
             state.lastShown = now
             state.delivered[s.id] = now
@@ -260,13 +276,15 @@ public final class ProactiveCenter {
         }
         if queue.count > Self.queueLimit, let spilled = queue.popLast() { enqueueForBrief(spilled) }
         if notify { onNotify?(s) }
+        onShown?(s)
     }
 
     private func enqueueForBrief(_ s: Suggestion) {
         briefQueue.removeAll { $0.id == s.id }
         briefQueue.append(s)
+        queuedAt[s.id] = environment.now()
         briefQueue.sort { ($0.urgency, $0.confidence) > ($1.urgency, $1.confidence) }
-        if briefQueue.count > Self.briefLimit, let spilled = briefQueue.popLast() { handlers[spilled.id] = nil }
+        if briefQueue.count > Self.briefLimit, let spilled = briefQueue.popLast() { (handlers[spilled.id], queuedAt[spilled.id]) = (nil, nil) }
     }
 
     private enum Streak { case keep, grow, reset }
@@ -286,6 +304,7 @@ public final class ProactiveCenter {
         retract(id)
         if !keepHandler { handlers[id] = nil }
         briefQueue.removeAll { $0.id == id }
+        queuedAt[id] = nil
         held.removeAll { $0.suggestion.id == id }
         queue.removeAll { $0.id == id }
         if current?.id == id {
@@ -309,7 +328,14 @@ public final class ProactiveCenter {
 
     private func sweepExpired(_ now: Date) {
         let lapsed = ([current].compactMap { $0 } + queue + briefQueue + held.map(\.suggestion)).filter { ($0.expires ?? .distantFuture) <= now }
-        for item in lapsed { end(item.id, response: "expired") }
+        for item in lapsed {
+            end(item.id, response: "expired")
+            if item.kind == .reminder { onNotify?(item) }
+        }
+        for item in briefQueue where queuedAt[item.id].map({ now.timeIntervalSince($0) >= Self.briefTTL }) ?? false {
+            end(item.id, response: "expired")
+            if item.kind == .reminder { onNotify?(item) }
+        }
     }
 
     private func find(_ id: String) -> Suggestion? {

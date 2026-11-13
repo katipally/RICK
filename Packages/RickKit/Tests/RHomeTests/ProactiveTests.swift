@@ -48,6 +48,17 @@ private func suggestion(_ id: String = "s1", kind: Suggestion.Kind = .promise, u
                actions: [.init(id: "yes", label: "Yes", role: .primary), .init(id: "later", label: "Later", role: .secondary), .init(id: "skip", label: "Skip", role: .dismiss)], pattern: pattern)
 }
 
+@MainActor @Test func onlyASuggestionThatPassedThePolicyIsReportedShown() {
+    let world = World()
+    let center = world.center()
+    var shown: [String] = []
+    center.onShown = { shown.append($0.id) }
+    center.submit(suggestion("due", kind: .reminder, urgency: .urgent))
+    world.meeting = true
+    center.submit(suggestion("later", kind: .followUp, urgency: .normal))
+    #expect(shown == ["due"], "a meeting holds back the second one, so it is never read out")
+}
+
 // MARK: - Urgent bypass
 
 @MainActor @Test func anUrgentItemBreaksThroughBootHoldVolumeBudgetAndThreshold() {
@@ -378,23 +389,27 @@ private func suggestion(_ id: String = "s1", kind: Suggestion.Kind = .promise, u
     #expect(center.briefQueue.isEmpty)
 }
 
-@MainActor @Test func theBriefKindShowsAsAPillOutsideTheBudgetButNeverEmpty() {
+@MainActor @Test func sideChatAndRoutineOffersFollowTheirOwnSwitches() {
+    let world = World()
+    world.settings.sideChats = false
+    let center = world.center()
+    world.settle()
+    #expect(center.submit(suggestion("s", kind: .sideChat)) == .silent(.source))
+    #expect(center.submit(suggestion("r", kind: .routine)).outcome == .pill)
+    world.settings.routines = false
+    #expect(center.submit(suggestion("r2", kind: .routine)) == .silent(.source))
+}
+
+@MainActor @Test func theHeldQueueIsBoundedAndLapsesAfterADay() {
     let world = World()
     world.settings.volume = .off
     let center = world.center()
-    var brief = Suggestion(id: "brief.am", kind: .brief, confidence: 1, title: "Your morning", audience: .fyi,
-                           card: SuggestionCard(sections: [.init(id: "s", title: "Today", rows: [.init(id: "r", title: "Call Sam")])]))
-    #expect(center.submit(brief) == .deferred(.boot))
     world.settle()
+    for n in 0..<(ProactiveCenter.briefLimit + 3) { center.submit(suggestion("q\(n)", confidence: 0.9)) }
+    #expect(center.briefQueue.count == ProactiveCenter.briefLimit)
+    world.advance(ProactiveCenter.briefTTL + 1)
     center.tick()
-    #expect(center.current?.id == "brief.am")
-    brief.id = "brief.empty"
-    brief.card = SuggestionCard(sections: [.init(id: "s", rows: [])])
-    #expect(center.submit(brief) == .silent(.empty))
-    world.settings.brief = false
-    brief.id = "brief.off"
-    brief.card = SuggestionCard(sections: [.init(id: "s", rows: [.init(id: "r", title: "x")])])
-    #expect(center.submit(brief) == .silent(.source))
+    #expect(center.briefQueue.isEmpty)
 }
 
 @MainActor @Test func aSourceSwitchedOffIsSilent() {
@@ -451,7 +466,7 @@ private func suggestion(_ id: String = "s1", kind: Suggestion.Kind = .promise, u
     #expect(world.retracted.contains("a"))
 }
 
-@MainActor @Test func clearPendingRemovesPillsAndWaitersButKeepsTheBriefAndBlocksNothing() {
+@MainActor @Test func clearPendingRemovesPillsAndWaitersButKeepsTheBriefRemindersAndBlocksNothing() {
     let world = World()
     let center = world.center()
     world.settle()
@@ -460,10 +475,26 @@ private func suggestion(_ id: String = "s1", kind: Suggestion.Kind = .promise, u
     world.meeting = true
     center.submit(suggestion("u", kind: .reminder, urgency: .urgent))
     center.clearPending()
-    #expect(center.current == nil && center.queue.isEmpty && center.held.isEmpty && !center.isExpanded)
+    #expect(center.current == nil && center.queue.isEmpty && center.held.map(\.suggestion.id) == ["u"] && !center.isExpanded, "a reminder the person set is not cleared")
     #expect(center.briefQueue.map(\.id) == ["b"])
     world.meeting = false
     #expect(center.submit(suggestion("z", kind: .reminder, urgency: .urgent)).outcome == .pillAndNotification, "nothing was declined")
+}
+
+@MainActor @Test func aReminderSurvivesStopEverythingAndTheMasterSwitchAndIsNotifiedWhenItExpiresUnseen() {
+    let world = World()
+    let center = world.center()
+    world.settle()
+    center.submit(suggestion("a"))
+    center.submit(suggestion("r", kind: .reminder, urgency: .urgent, expires: world.now.addingTimeInterval(600)))
+    center.clearPending()
+    #expect(center.current?.id == "r" && world.retracted.contains("a"))
+    world.settings.enabled = false
+    center.tick()
+    #expect(center.current?.id == "r", "the master switch does not take a reminder away")
+    world.advance(601)
+    center.tick()
+    #expect(center.current == nil && world.notified.filter { $0 == "r" }.count == 2, "an unseen reminder becomes a notification instead of vanishing")
 }
 
 @MainActor @Test func pillsShowOneAtATimeWithTheRestQueuedAndUrgentGoesFirst() async {
@@ -555,19 +586,18 @@ private func suggestion(_ id: String = "s1", kind: Suggestion.Kind = .promise, u
 
 @Test func proactiveSettingsDefaultOnAndRoundTripAsSnakeCase() throws {
     let defaults = try RickSettings.decode(Data("{}".utf8)).proactive
-    #expect(defaults.enabled && defaults.volume == .normal && defaults.brief && defaults.morningBrief && defaults.eveningBrief)
-    #expect(defaults.morningBriefMinute == 360 && defaults.eveningBriefMinute == 1_080 && !defaults.quietHours)
+    #expect(defaults.enabled && defaults.volume == .normal && defaults.sideChats && defaults.routines && !defaults.quietHours)
     var chosen = RickSettings()
     chosen.proactive.volume = .low
     chosen.proactive.followUps = false
-    chosen.proactive.morningBriefMinute = 450
+    chosen.proactive.quietStartMinute = 450
     let data = try chosen.encoded()
     let text = String(decoding: data, as: UTF8.self)
-    #expect(text.contains("\"follow_ups\" : false") && text.contains("\"morning_brief_minute\" : 450") && text.contains("\"volume\" : \"low\""))
+    #expect(text.contains("\"follow_ups\" : false") && text.contains("\"quiet_start_minute\" : 450") && text.contains("\"volume\" : \"low\""))
     #expect(try RickSettings.decode(data) == chosen)
     let loose = try RickSettings.decode(Data(#"{"proactive": {"volume": "loud", "quiet_start_minute": 99999, "enabled": false}}"#.utf8)).proactive
     #expect(loose.volume == .normal && loose.quietStartMinute == 1_439 && !loose.enabled && loose.reminders)
-    let retired = try RickSettings.decode(Data(#"{"proactive": {"stuck_helper": false, "reminders": false}}"#.utf8))
+    let retired = try RickSettings.decode(Data(#"{"proactive": {"stuck_helper": false, "brief": false, "morning_brief_minute": 450, "reminders": false}}"#.utf8))
     let encoded = String(decoding: try retired.encoded(), as: UTF8.self)
-    #expect(!retired.proactive.reminders && !encoded.contains("stuck_helper"))
+    #expect(!retired.proactive.reminders && !encoded.contains("stuck_helper") && !encoded.contains("brief"))
 }

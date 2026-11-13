@@ -59,8 +59,8 @@ private final class FakeScheduling: Scheduling, @unchecked Sendable {
 }
 
 @MainActor
-private func tool(_ h: Harness, _ service: FakeScheduling, words: String = "remind me to call the vet", readOnly: Bool = false, taskID: TaskID? = nil, frame: Int64? = nil) -> ScheduleTool {
-    ScheduleTool(service: service, approver: h.approver, trace: h.trace, calendar: h.system.calendar, now: h.system.now, userWords: words, frameID: frame, readOnly: readOnly, undo: h.undo, taskID: taskID, caller: "chat")
+private func tool(_ h: Harness, _ service: FakeScheduling, words: String = "remind me to call the vet", readOnly: Bool = false, taskID: TaskID? = nil) -> ScheduleTool {
+    ScheduleTool(service: service, approver: h.approver, trace: h.trace, calendar: h.system.calendar, now: h.system.now, userWords: words, readOnly: readOnly, undo: h.undo, taskID: taskID, caller: "chat")
 }
 
 private func args(_ action: ScheduleAction, title: String? = nil, when: String? = nil, repeats: ScheduleRepeat? = nil, days: String? = nil, every: String? = nil, note: String? = nil, id: String? = nil) -> ScheduleArguments {
@@ -73,11 +73,11 @@ struct ScheduleToolTests {
         var h = Harness(journal: true)
         defer { h.cleanUp() }
         let service = FakeScheduling()
-        let reply = try await tool(h, service, frame: 7).call(arguments: args(.remind, title: "Call the vet", when: "tomorrow 3pm", repeats: .daily, note: "You said Friday"))
+        let reply = try await tool(h, service).call(arguments: args(.remind, title: "Call the vet", when: "tomorrow 3pm", repeats: .daily, note: "You said Friday"))
         #expect(h.presenter.asked.isEmpty)
         #expect(reply.hasPrefix("Reminder rm_1 set: Call the vet.\nNext: Thu 2026-10-29 15:00, Fri 2026-10-30 15:00, Sat 2026-10-31 15:00 (daily)"))
         let request = try #require(service.added.first)
-        #expect(request.kind == .remind && request.title == "Call the vet" && request.note == "You said Friday" && request.repeats == "daily" && request.frameID == 7)
+        #expect(request.kind == .remind && request.title == "Call the vet" && request.note == "You said Friday" && request.repeats == "daily")
         let id = try #require(reply.split(separator: "[Undo with id ").last.map { String($0.dropLast()) })
         h.system.cancelScheduled = { try await service.cancel($0)?.title }
         let said = try await #require(h.undo).undo(id, using: h.system)
@@ -121,6 +121,18 @@ struct ScheduleToolTests {
         h.approver.setUnattended("run", true)
         let result = try await tool.call(arguments: call)
         #expect(result.contains("unattended") && service.added.count == 1, "a routine run cannot add another routine")
+    }
+
+    @Test func aRoutinesAllowListRefusesUnknownAndNeverLowRiskTools() async throws {
+        try ScheduleTool.checkAllowed(["files.write", "calendar.create"])
+        for name in ["nonsense.run", "shell.run", "mail.send", "computer.act"] {
+            #expect(throws: ChatError.self) { try ScheduleTool.checkAllowed([name]) }
+        }
+        let h = Harness([.allowOnce], journal: true)
+        defer { h.cleanUp() }
+        let service = FakeScheduling()
+        let call = ScheduleArguments(action: .routine, title: "Tidy", when: "tomorrow 8am", repeats: .daily, note: "Tidy up", allow: "shell.run")
+        #expect(try await tool(h, service).call(arguments: call).contains("allow cannot include shell.run") && service.added.isEmpty && h.presenter.asked.isEmpty)
     }
 
     @Test func addingARoutineTellsTheModelRoutinesRunUnattendedAndToOfferARunWithTheUser() async throws {

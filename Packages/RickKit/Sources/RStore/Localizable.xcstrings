@@ -1,6 +1,9 @@
 {
   "sourceLanguage" : "en",
   "strings" : {
+    "%@ (deleted agent)" : {
+      "comment" : "Title of the chat thread of a deleted named agent; the argument is the agent's last name"
+    },
     "%@ at %@" : {
       "comment" : "Routine schedule summary; the first argument is a day label, the second a time of day"
     },

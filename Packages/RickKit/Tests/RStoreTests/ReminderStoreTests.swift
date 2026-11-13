@@ -8,7 +8,7 @@ private let noon = try! Date("2026-11-02T12:00:00Z", strategy: .iso8601)
 private let utc = TimeZone(identifier: "UTC")!
 
 private func draft(_ title: String = "Call the vet", at due: Date = noon.addingTimeInterval(3600), recurrence: RoutineSchedule? = nil) -> ReminderDraft {
-    ReminderDraft(title: title, dueAt: due, recurrence: recurrence, why: "You said you would", frameID: 42, chatID: "c1", meetingID: "m1", taskID: "t1")
+    ReminderDraft(title: title, dueAt: due, recurrence: recurrence, why: "You said you would", chatID: "c1", meetingID: "m1", taskID: "t1")
 }
 
 @Test func aReminderRoundTripsWithItsWhyAndLinks() async throws {
@@ -17,7 +17,7 @@ private func draft(_ title: String = "Call the vet", at due: Date = noon.addingT
     #expect(added.id.hasPrefix("rm_") && added.status == .open && added.notifiedAt == nil && added.completedAt == nil && added.createdAt == noon)
     let read = try #require(try await store.reminder(added.id))
     #expect(read == added)
-    #expect(read.title == "Call the vet" && read.why == "You said you would" && read.frameID == 42 && read.chatID == "c1" && read.meetingID == "m1" && read.taskID == "t1")
+    #expect(read.title == "Call the vet" && read.why == "You said you would" && read.chatID == "c1" && read.meetingID == "m1" && read.taskID == "t1")
     #expect(try await store.reminder("rm_none") == nil)
 }
 

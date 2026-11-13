@@ -149,19 +149,17 @@ private final class Clock: Sendable {
 @Test func theDetectorFiresFromProcessesHoldingInputAndSkipsAnUnknownOne() async throws {
     let clock = Clock()
     let held = Mutex<[AudioProcess]>([])
-    let detector = MeetingDetector(calendar: { [] }, focusedURL: { nil }, processes: { held.withLock { $0 } }, now: { clock.now() })
+    let detector = MeetingDetector(calendar: { [] }, focusedURL: { nil }, processes: { held.withLock { $0 } }, now: { clock.now() }, windows: nil)
     detector.start()
     defer { detector.finish() }
     let mystery = AudioProcess(objectID: 1, pid: 10, bundleID: "", isRunningInput: true, isRunningOutput: false)
     let zoom = AudioProcess(objectID: 2, pid: 11, bundleID: "us.zoom.xos.helper", isRunningInput: true, isRunningOutput: true)
     held.withLock { $0 = [mystery, zoom] }
-    let reader = Task { () -> MeetingSignal? in for await signal in detector.signals { return signal }; return nil }
-    let timeout = Task {
-        for _ in 0..<40 { try? await Task.sleep(for: .milliseconds(500)); clock.advance(3) }
-        reader.cancel()
-    }
-    let first = await reader.value
-    timeout.cancel()
+    detector.track(nil)
+    clock.advance(DetectorState.stableFor + 1)
+    detector.evaluate()
+    var iterator = detector.signals.makeAsyncIterator()
+    let first = await iterator.next()
     guard case .started(let candidate)? = first else { Issue.record("no signal"); return }
     #expect(candidate.bundleID == "us.zoom.xos" && candidate.source == .callApp)
 }

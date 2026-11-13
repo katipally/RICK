@@ -3,7 +3,7 @@ import Foundation
 /// Disk space Rick uses under its home folder, by what the space holds.
 public struct StorageUsage: Sendable, Equatable {
     public enum Category: String, CaseIterable, Sendable, Identifiable {
-        case database, attachments, logs, browser, undo, timeline, meetings, other
+        case database, attachments, logs, browser, undo, meetings, other
         public var id: String { rawValue }
     }
 
@@ -16,10 +16,11 @@ public struct StorageUsage: Sendable, Equatable {
 
     /// Walks the home folder once, so the cost grows with the number of files; call it off the main thread. A symbolic link is not followed and adds nothing,
     /// so a link out of the folder is not counted. A folder that is missing counts as empty.
+    /// The old screen history is left out: it has its own line, and counting it twice would overstate what Rick keeps.
     public static func measure(_ home: RickHome) -> StorageUsage {
         var usage = StorageUsage()
         let fm = FileManager.default
-        for child in (try? fm.contentsOfDirectory(at: home.root, includingPropertiesForKeys: nil)) ?? [] {
+        for child in (try? fm.contentsOfDirectory(at: home.root, includingPropertiesForKeys: nil)) ?? [] where child.lastPathComponent != LegacyTimelineData.folderName {
             if child.lastPathComponent == home.data.lastPathComponent {
                 for inner in (try? fm.contentsOfDirectory(at: child, includingPropertiesForKeys: nil)) ?? [] {
                     usage.bytes[inner.lastPathComponent == home.attachments.lastPathComponent ? .attachments : .database, default: 0] += size(of: inner)
@@ -36,14 +37,13 @@ public struct StorageUsage: Sendable, Equatable {
         case home.logs.lastPathComponent: .logs
         case home.browser.lastPathComponent: .browser
         case home.undo.lastPathComponent: .undo
-        case home.timeline.lastPathComponent: .timeline
         case home.meetings.lastPathComponent: .meetings
         default: .other
         }
     }
 
     /// Allocated bytes of a file, or of everything under a folder.
-    private static func size(of url: URL) -> Int64 {
+    static func size(of url: URL) -> Int64 {
         let keys: Set<URLResourceKey> = [.totalFileAllocatedSizeKey, .isSymbolicLinkKey]
         func allocated(_ file: URL) -> Int64 {
             guard let values = try? file.resourceValues(forKeys: keys), values.isSymbolicLink != true else { return 0 }

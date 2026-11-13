@@ -16,7 +16,6 @@ public struct Reminder: Codable, Sendable, Equatable, Identifiable {
     public var recurrence: RoutineSchedule?
     /// Why Rick set it, in a sentence the person can read back.
     public var why: String
-    public var frameID: Int64?
     public var chatID: String?
     public var meetingID: String?
     public var taskID: TaskID?
@@ -33,14 +32,13 @@ public struct ReminderDraft: Sendable, Equatable {
     public var dueAt: Date
     public var recurrence: RoutineSchedule?
     public var why: String
-    public var frameID: Int64?
     public var chatID: String?
     public var meetingID: String?
     public var taskID: TaskID?
 
-    public init(title: String, dueAt: Date, recurrence: RoutineSchedule? = nil, why: String = "", frameID: Int64? = nil, chatID: String? = nil, meetingID: String? = nil, taskID: TaskID? = nil) {
+    public init(title: String, dueAt: Date, recurrence: RoutineSchedule? = nil, why: String = "", chatID: String? = nil, meetingID: String? = nil, taskID: TaskID? = nil) {
         self.title = title; self.dueAt = dueAt; self.recurrence = recurrence; self.why = why
-        self.frameID = frameID; self.chatID = chatID; self.meetingID = meetingID; self.taskID = taskID
+        self.chatID = chatID; self.meetingID = meetingID; self.taskID = taskID
     }
 }
 
@@ -105,9 +103,9 @@ public actor ReminderStore {
             guard try Int.fetchOne(db, sql: "SELECT COUNT(*) FROM reminders WHERE status IN ('open', 'snoozed')")! < Self.maxLive else { throw RoutineError("Rick keeps at most \(Self.maxLive) open reminders. Finish or delete some first.") }
             let id = "rm_" + UUID().uuidString.prefix(8).lowercased()
             try db.execute(sql: """
-                INSERT INTO reminders (id, title, due_at, recurrence_json, why, frame_id, chat_id, meeting_id, task_id, status, created_at)
-                VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?, 'open', ?)
-                """, arguments: [id, title, draft.dueAt, recurrence, why, draft.frameID, draft.chatID, draft.meetingID, draft.taskID, now])
+                INSERT INTO reminders (id, title, due_at, recurrence_json, why, chat_id, meeting_id, task_id, status, created_at)
+                VALUES (?, ?, ?, ?, ?, ?, ?, ?, 'open', ?)
+                """, arguments: [id, title, draft.dueAt, recurrence, why, draft.chatID, draft.meetingID, draft.taskID, now])
             return try Self.fetch(db, id: id)!
         }
         announce()
@@ -239,7 +237,7 @@ public actor ReminderStore {
 
     private static func reminder(_ row: Row) throws -> Reminder {
         Reminder(id: row["id"], title: row["title"], dueAt: row["due_at"], recurrence: try (row["recurrence_json"] as String?).map { try decoder.decode(RoutineSchedule.self, from: Data($0.utf8)) },
-                 why: row["why"], frameID: row["frame_id"], chatID: row["chat_id"], meetingID: row["meeting_id"], taskID: row["task_id"], status: ReminderStatus(rawValue: row["status"]) ?? .dismissed,
+                 why: row["why"], chatID: row["chat_id"], meetingID: row["meeting_id"], taskID: row["task_id"], status: ReminderStatus(rawValue: row["status"]) ?? .dismissed,
                  notifiedAt: row["notified_at"], createdAt: row["created_at"], completedAt: row["completed_at"])
     }
 }

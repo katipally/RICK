@@ -150,6 +150,19 @@ public actor TaskStore: TaskStoring {
         try await writer.shieldedRead { db in try Date.fetchOne(db, sql: "SELECT updated_at FROM tasks WHERE status IN ('completed', 'failed') AND origin <> ? ORDER BY updated_at DESC LIMIT 1", arguments: [origin]) }
     }
 
+    /// The helpers of crew `root`, oldest first. O(log n + k) on `tasks_root`.
+    public func workers(of root: TaskID) async throws -> [TaskRecord] {
+        try await writer.shieldedRead { db in try Row.fetchAll(db, sql: "SELECT * FROM tasks WHERE root_id = ? AND role IS NOT NULL ORDER BY created_at, id", arguments: [root]).compactMap { try? Self.record($0) } }
+    }
+
+    /// The helpers of every crew in `roots`, oldest first, in one query. O(log n + k) on `tasks_root`.
+    public func workers(ofAny roots: [TaskID]) async throws -> [TaskRecord] {
+        guard !roots.isEmpty else { return [] }
+        return try await writer.shieldedRead { db in
+            try Row.fetchAll(db, sql: "SELECT * FROM tasks WHERE root_id IN (\(databaseQuestionMarks(count: roots.count))) AND role IS NOT NULL ORDER BY created_at, id", arguments: StatementArguments(roots)).compactMap { try? Self.record($0) }
+        }
+    }
+
     /// Tasks waiting to run again after a restart, oldest first. Scans the retained tasks, which retention bounds.
     public func queued() async throws -> [TaskRecord] {
         try await writer.shieldedRead { db in try Row.fetchAll(db, sql: "SELECT * FROM tasks WHERE status = 'queued' ORDER BY created_at, id").compactMap { try? Self.record($0) } }
@@ -270,9 +283,9 @@ public actor TaskStore: TaskStoring {
                                           record.pendingTool, record.outwardAt, verification, Int64(record.lastSeq), record.updatedAt, envelopes.count, record.id]
         if inserting {
             try db.execute(sql: """
-                INSERT INTO tasks (status, outcome, progress, report, attempts, restarts, pending_tool, outward_at, verification_json, last_seq, updated_at, event_count, id, origin, goal, created_at, parent_id, root_id, conversation)
-                VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?)
-                """, arguments: values + [record.origin, record.goal, record.createdAt, record.parentID, record.rootID, record.conversation])
+                INSERT INTO tasks (status, outcome, progress, report, attempts, restarts, pending_tool, outward_at, verification_json, last_seq, updated_at, event_count, id, origin, goal, created_at, parent_id, root_id, conversation, role)
+                VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?)
+                """, arguments: values + [record.origin, record.goal, record.createdAt, record.parentID, record.rootID, record.conversation, record.role])
         } else {
             try db.execute(sql: """
                 UPDATE tasks SET status = ?, outcome = ?, progress = ?, report = ?, attempts = ?, restarts = ?, pending_tool = ?, outward_at = ?,
@@ -305,7 +318,7 @@ public actor TaskStore: TaskStoring {
                           attempts: row["attempts"], restarts: row["restarts"], pendingTool: row["pending_tool"], outwardAt: row["outward_at"],
                           verification: (row["verification_json"] as String?).flatMap { try? JSONDecoder().decode(AgentTaskVerification.self, from: Data($0.utf8)) },
                           lastSeq: UInt64(clamping: row["last_seq"] as Int64), createdAt: row["created_at"], updatedAt: row["updated_at"],
-                          parentID: row["parent_id"], rootID: row["root_id"], conversation: row["conversation"])
+                          parentID: row["parent_id"], rootID: row["root_id"], conversation: row["conversation"], role: row["role"])
     }
 }
 

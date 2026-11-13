@@ -207,6 +207,25 @@ struct RealBrowserTests {
         await browser.close()
     }
 
+    @Test func refsKeepTheirNumberAcrossReadsAndDieWithTheirElement() async throws {
+        let root = FileManager.default.temporaryDirectory.appending(path: "rick-real-\(UUID().uuidString)")
+        defer { try? FileManager.default.removeItem(at: root) }
+        let site = try await TestSite()
+        defer { site.stop() }
+        let browser = makeBrowser(root)
+        _ = try await browser.open(site.url(), newTab: false)
+        let first = try await browser.snapshot(fresh: true)
+        let input = try ref(first.lines, containing: "input:text \"Search\""), go = try ref(first.lines, containing: "button \"Go\"")
+        _ = try await browser.type(input, text: "kept", submit: false)
+        let again = try await browser.snapshot(fresh: true)
+        #expect(try ref(again.lines, containing: "button \"Go\"") == go)
+        #expect(again.lines.contains { $0.hasPrefix("[\(input)] input:text") && $0.contains("kept") })
+        #expect(RefLines.parse(first.lines).keys == RefLines.parse(again.lines).keys)
+        _ = try await browser.click(try ref(again.lines, containing: "link \"Second page\""))
+        await #expect(throws: ChatError.self) { try await browser.element(input) }
+        await browser.close()
+    }
+
     @Test func pageScriptSeesWhatAPersonSeesAndHidesSecretValues() async throws {
         let root = FileManager.default.temporaryDirectory.appending(path: "rick-real-\(UUID().uuidString)")
         defer { try? FileManager.default.removeItem(at: root) }

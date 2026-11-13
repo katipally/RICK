@@ -41,7 +41,7 @@ private func step(_ name: String, _ status: ToolStep.Status = .done, _ argument:
 
 @Test func aTurnThatReadOutsideContentStillQualifiesAndAnUnknownToolCountsAsOutside() {
     let clean = (0..<4).map { _ in step("files", .done, "write ~/Rick/notes.txt") }
-    let outside = ["browse", "web", "mail", "messages", "call_mcp_tool", "shell", "clipboard", "screen_context", "desktop_worker", "timeline", "task", "brand_new_tool"]
+    let outside = ["browse", "web", "mail", "messages", "call_mcp_tool", "shell", "clipboard", "screen_context", "desktop_worker", "task", "brand_new_tool"]
     for name in outside {
         #expect(SkillReview.qualifies(steps: clean + [step(name)], end: .complete), "\(name)")
         #expect(SkillReview.readsOutside([step(name)]), "\(name)")

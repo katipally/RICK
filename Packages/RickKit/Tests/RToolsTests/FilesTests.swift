@@ -258,6 +258,16 @@ struct FilesTests {
         #expect(h.presenter.asked.count == 1 && h.presenter.asked[0].summary.contains("Archive/a.txt"))
     }
 
+    @Test func anApprovalIsScopedToTheFolderTheChangeTouches() async throws {
+        let h = Harness([.allowOnce, .allowOnce])
+        defer { h.cleanUp() }
+        _ = try await h.filesTool.call(arguments: .init(action: .write, path: "~/a/b.txt", text: "x"))
+        _ = try make(h, "a/x")
+        try FileManager.default.createDirectory(at: h.home.appending(path: "c"), withIntermediateDirectories: true)
+        _ = try await h.filesTool.call(arguments: .init(action: .move, path: "~/a/x", dest: "~/c/y"))
+        #expect(h.presenter.asked.map(\.scope) == [h.home.appending(path: "a").path, h.home.path])
+    }
+
     @Test func trashUsesTheWorkspaceAndNeverDeletes() async throws {
         let h = Harness([.allowOnce, .deny])
         defer { h.cleanUp() }
@@ -377,6 +387,26 @@ struct FilesTests {
         #expect(try await h.filesTool.call(arguments: .init(action: .read, path: "~/.RICK/settings.json")).contains("credential"))
         #expect(try await h.filesTool.call(arguments: .init(action: .write, path: "~/.RICK/settings.json", text: "{}")).contains("settings can’t be changed"))
         #expect(try await h.filesTool.call(arguments: .init(action: .list, path: "~/.Rick")).contains("credential"))
+        #expect(h.presenter.asked.isEmpty)
+    }
+
+    @Test func aNamedAgentUsesOnlyItsOwnFolder() async throws {
+        let h = Harness([], journal: true)
+        defer { h.cleanUp() }
+        let mine = h.home.appending(path: ".rick/agents/ann")
+        _ = try make(h, ".rick/agents/ann/goal.md", "goal")
+        _ = try make(h, ".rick/agents/bob/note.txt", "bob")
+        chflags(mine.appending(path: "goal.md").path, UInt32(UF_IMMUTABLE))
+        defer { chflags(mine.appending(path: "goal.md").path, 0) }
+        let tool = FilesTool(gate: h.gate, paths: FilePaths(home: h.home, protected: h.system.protectedFolders, agentFolder: mine), process: h.process, workspace: h.workspace)
+        let call = { (action: FileAction, path: String) in try await tool.call(arguments: .init(action: action, path: path, text: "ok")) }
+        #expect(try await call(.write, "~/.rick/agents/ann/note.txt").contains("Wrote"))
+        #expect(try await call(.read, "~/.rick/agents/ann/note.txt").contains("ok"))
+        #expect(try await call(.write, "~/.rick/agents/ann/goal.md").contains("locked"))
+        #expect(try await call(.trash, "~/.rick/agents/ann").contains("own folder"))
+        #expect(try await call(.read, "~/.rick/agents/bob/note.txt").contains("credential"))
+        #expect(try await call(.write, "~/.rick/agents/ann/../bob/x.txt").contains("settings can’t be changed"))
+        #expect(try await call(.read, "~/.rick/settings.json").contains("credential"))
         #expect(h.presenter.asked.isEmpty)
     }
 

@@ -33,6 +33,90 @@
     },
     "Your server" : {
       "comment" : "Where a reply was answered, shown under it"
+    },
+    "spoken.answer.approving" : {
+      "comment" : "Whole replies that approve an action, separated by |, lowercase, no punctuation. The person's entire reply must equal one of these, so only list phrases that are unmistakably a yes by themselves.",
+      "extractionState" : "manual",
+      "localizations" : {
+        "en" : {
+          "stringUnit" : {
+            "state" : "translated",
+            "value" : "confirm|yes|yeah|yep|yup|allow|approve|approved|go ahead|do it|yes please|please do"
+          }
+        }
+      }
+    },
+    "spoken.answer.denyingPhrases" : {
+      "comment" : "Multi-word openings that refuse an action when a reply starts with one, separated by |, lowercase, no punctuation.",
+      "extractionState" : "manual",
+      "localizations" : {
+        "en" : {
+          "stringUnit" : {
+            "state" : "translated",
+            "value" : "do not|skip it"
+          }
+        }
+      }
+    },
+    "spoken.answer.denyingWords" : {
+      "comment" : "Single words that refuse an action when a reply starts with one, separated by |, lowercase, no punctuation.",
+      "extractionState" : "manual",
+      "localizations" : {
+        "en" : {
+          "stringUnit" : {
+            "state" : "translated",
+            "value" : "no|nope|don't|dont|stop|deny|cancel|never"
+          }
+        }
+      }
+    },
+    "spoken.answer.filler" : {
+      "comment" : "Filler and hedge words, separated by |, lowercase, no punctuation. A reply to an approval question may start with these; they never approve or deny on their own.",
+      "extractionState" : "manual",
+      "localizations" : {
+        "en" : {
+          "stringUnit" : {
+            "state" : "translated",
+            "value" : "um|uh|er|so|well|hmm|okay|ok|sure|fine"
+          }
+        }
+      }
+    },
+    "spoken.stop.addressing" : {
+      "comment" : "Words that may come before a stop-everything phrase to address Rick, separated by |, lowercase, no punctuation.",
+      "extractionState" : "manual",
+      "localizations" : {
+        "en" : {
+          "stringUnit" : {
+            "state" : "translated",
+            "value" : "rick|hey|ok|okay|please"
+          }
+        }
+      }
+    },
+    "spoken.stop.everything" : {
+      "comment" : "Whole messages that stop all of Rick's activity, separated by |, lowercase, no punctuation.",
+      "extractionState" : "manual",
+      "localizations" : {
+        "en" : {
+          "stringUnit" : {
+            "state" : "translated",
+            "value" : "stop everything|stop everything now|stop all|emergency stop"
+          }
+        }
+      }
+    },
+    "spoken.stop.phrases" : {
+      "comment" : "Whole messages that only tell Rick to stop its reply, separated by |, lowercase, no punctuation. Anything longer is a new instruction, so list only phrases that mean stop by themselves.",
+      "extractionState" : "manual",
+      "localizations" : {
+        "en" : {
+          "stringUnit" : {
+            "state" : "translated",
+            "value" : "stop|cancel|stop it|never mind|nevermind|abort"
+          }
+        }
+      }
     }
   },
   "version" : "1.0"

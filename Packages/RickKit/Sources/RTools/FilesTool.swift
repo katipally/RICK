@@ -18,6 +18,8 @@ struct FilePaths: Sendable {
     var home: URL
     /// Files Rick must not change through a tool, such as its own settings.
     var protected: [URL] = []
+    /// The folder of the named agent this turn runs as. Set by the turn from its role, never from model text; the one part of `protected` the turn may use.
+    var agentFolder: URL?
     var extraWritable: [URL] = [URL(fileURLWithPath: "/private/tmp"), URL(fileURLWithPath: "/Volumes")]
     /// The user's latest message. A folder or file whose path is written in it is part of the workspace for this turn.
     var userWords = ""
@@ -46,7 +48,9 @@ struct FilePaths: Sendable {
     }
 
     func isSecret(_ url: URL) -> Bool { Self.secretFolders.contains { inside(url, home.appending(path: $0), ignoringCase: true) } }
-    func isProtected(_ url: URL) -> Bool { protected.contains { inside(url, $0, ignoringCase: true) } }
+    func isProtected(_ url: URL) -> Bool { !inAgentFolder(url) && protected.contains { inside(url, $0, ignoringCase: true) } }
+    /// Strictly inside: the folder itself is not, so it cannot be moved or trashed.
+    func inAgentFolder(_ url: URL) -> Bool { agentFolder.map { Self.canonical(url).path != Self.canonical($0).path && inside(url, $0) } ?? false }
 
     func checkReadable(_ url: URL) throws {
         if isSecret(url) || isProtected(url) { throw ChatError.invalidRequest("Rick does not read credential folders or its own settings.") }
@@ -56,6 +60,7 @@ struct FilePaths: Sendable {
     /// The workspace is `~/Rick` plus the folders and files the user wrote out in this turn, never home, /tmp or a volume as a whole; any other reversible change asks.
     func changeClass(_ url: URL) -> (risk: Risk, workspace: Bool) {
         let base = Self.canonical(home).path.lowercased(), path = Self.canonical(url).path.lowercased()
+        if inAgentFolder(url) { return (.reversibleWrite, true) }
         if path.hasPrefix(base + "/") {
             let first = path.dropFirst(base.count + 1).prefix { $0 != "/" }
             if first.hasPrefix(".") || first == "library" { return (.system, false) }
@@ -65,7 +70,7 @@ struct FilePaths: Sendable {
 
     /// O(depth x message length): each ancestor below the broad roots is looked for in the message.
     func inWorkspace(_ url: URL) -> Bool {
-        if inside(url, workFolder) { return true }
+        if inside(url, workFolder) || inAgentFolder(url) { return true }
         let broad = Set(([home, URL(fileURLWithPath: "/")] + extraWritable).map { Self.canonical($0).path })
         let homePath = Self.canonical(home).path
         var folder = Self.canonical(url)
@@ -96,7 +101,10 @@ struct FilePaths: Sendable {
         guard url.path != home.path, ([home] + extraWritable).contains(where: { inside(url, $0) }) else {
             throw ChatError.invalidRequest("Rick only changes files inside your home folder, /tmp and /Volumes.")
         }
+        if let agentFolder, Self.canonical(url).path == Self.canonical(agentFolder).path { throw ChatError.invalidRequest("Your own folder can’t be moved or trashed.") }
         if isProtected(url) { throw ChatError.invalidRequest("Rick’s own settings can’t be changed with tools.") }
+        var info = stat()
+        if lstat(Self.canonical(url).path, &info) == 0, info.st_flags & UInt32(UF_IMMUTABLE) != 0 { throw ChatError.invalidRequest("\(url.lastPathComponent) is locked and can’t be changed.") }
         if isSecret(url) { throw ChatError.invalidRequest("Rick does not change credential folders.") }
     }
 }
@@ -119,7 +127,7 @@ public struct FilesTool: Tool, ConcurrentRead {
     static let writeLimit = 200_000
 
     public func call(arguments a: FilesArguments) async throws -> String {
-        try await gate.run(name, a.action.rawValue, a.path ?? a.query ?? "", ask: { try approval(a) }) {
+        try await gate.run(name, a.action.rawValue, a.path ?? a.query ?? "", ask: { try approval(a) }, scope: { scope(a) }) {
             switch a.action {
             case .search: return try await search(a)
             case .list: return try list(try paths.resolve(a.path), a.offset)
@@ -156,7 +164,21 @@ public struct FilesTool: Tool, ConcurrentRead {
 
     public func runsUnasked(_ a: FilesArguments) async -> Bool {
         guard [.search, .list, .read].contains(a.action) else { return false }
-        return await gate.runsUnasked(name, a.action.rawValue, ask: { try approval(a) })
+        return await gate.runsUnasked(name, a.action.rawValue, scope: { scope(a) }, ask: { try approval(a) })
+    }
+
+    /// The folder an "Allow for" or "Always" answer covers: the folder a file sits in, the folder itself for a listing or search, and for a move the closest folder holding both ends. O(path depth).
+    private func scope(_ a: FilesArguments) -> String? {
+        guard let url = try? paths.resolve(a.path ?? "~") else { return nil }
+        switch a.action {
+        case .search, .list: return url.path
+        case .read, .write, .trash, .reveal: return url.deletingLastPathComponent().path
+        case .move:
+            guard let (source, target) = try? moveTargets(a) else { return nil }
+            let ends = [source, target].map { $0.deletingLastPathComponent().pathComponents }
+            let shared = zip(ends[0], ends[1]).prefix { $0 == $1 }.map { $0.0 }
+            return NSString.path(withComponents: shared)
+        }
     }
 
     private func approval(_ a: FilesArguments) throws -> ToolGate.Ask? {

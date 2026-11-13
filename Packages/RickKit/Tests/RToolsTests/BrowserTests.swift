@@ -275,18 +275,20 @@ actor FakeBrowser: BrowserDriving {
     var cut = false
     var element = ElementInfo(label: "Read more", tag: "a", type: "", href: "", submit: false, secret: false, formPassword: false, handoff: nil, host: "shop.test")
     var snapshots = 0
+    var failing: Set<String> = []
 
     func configure(lines: [String]? = nil, handoff: String? = nil, element: ElementInfo? = nil, cut: Bool = false) {
         if let lines { self.lines = lines }
         self.handoff = handoff; self.cut = cut
         if let element { self.element = element }
     }
+    func fail(_ refs: Set<String>) { failing = refs }
     func land(on url: String) { page.url = url }
     func open(_ url: URL, newTab: Bool) async throws -> PageState { calls.append("open \(url.absoluteString) \(newTab)"); return page }
     func snapshot(fresh: Bool) async throws -> PageSnapshot { snapshots += 1; calls.append("snapshot \(fresh)"); return PageSnapshot(state: page, lines: lines, handoff: handoff, cut: cut) }
     func element(_ ref: String) async throws -> ElementInfo { calls.append("element \(ref)"); return element }
     func click(_ ref: String) async throws -> PageState { calls.append("click \(ref)"); return page }
-    func type(_ ref: String, text: String, submit: Bool) async throws -> PageState { calls.append("type \(ref) \(text) \(submit)"); return page }
+    func type(_ ref: String, text: String, submit: Bool) async throws -> PageState { calls.append("type \(ref) \(text) \(submit)"); if failing.contains(ref) { throw ChatError.invalidRequest("That ref is out of date.") }; return page }
     func select(_ ref: String, option: String) async throws -> PageState { calls.append("select \(ref) \(option)"); return page }
     func scroll(_ direction: String) async throws -> String { calls.append("scroll \(direction)"); return "Scrolled." }
     func wait(text: String?, seconds: Double) async throws -> (found: Bool, state: PageState) { calls.append("wait"); return (text != "missing", page) }
@@ -310,6 +312,55 @@ struct BrowseToolTests {
         #expect(h.presenter.asked.map(\.risk) == [.reversibleWrite, .system])
         #expect(h.presenter.asked[0].key == "browse.open@shop.test" && h.presenter.asked[0].summary.contains("https://shop.test/path?token=SECRET"))
         #expect(!h.log.all.map { "\($0)" }.joined().contains("SECRET"))
+    }
+
+    @Test func findRanksNameMatchesAheadOfLooserOnes() {
+        let lines = ["Intro", "[e1] link \"Sign up for news\" -> https://shop.test/news", "[e2] button \"Sign up\"", "[e3] input:text \"Email\" value=\"sign up here\"",
+                     "[e4] button \"Up to sign\"", "[e5] link \"Help\""]
+        #expect(RefLines.find("sign up", in: lines, limit: 10).map { $0.prefix(4) } == ["[e2]", "[e1]", "[e4]", "[e3]"])
+        #expect(RefLines.find("SIGN UP", in: lines, limit: 2).count == 2)
+        #expect(RefLines.find("   ", in: lines, limit: 5).isEmpty && RefLines.find("zzz", in: lines, limit: 5).isEmpty)
+        #expect(RefLines.find("shop.test", in: lines, limit: 5) == [lines[1]])
+    }
+
+    @Test func findReadsTextAndChangesReportWhatIsNew() async throws {
+        let h = Harness([.allowOnce, .allowOnce])
+        defer { h.cleanUp() }
+        let fake = FakeBrowser()
+        await fake.configure(lines: ["Welcome", "[e1] input:text \"Search\"", "[e2] button \"Go\""])
+        let tool = BrowseTool(gate: h.gate, browser: fake)
+        let found = try await tool.call(arguments: .init(action: .find, text: "search"))
+        #expect(found.contains("[e1] input:text \"Search\"") && !found.contains("[e2]"))
+        #expect(try await tool.call(arguments: .init(action: .find, text: "nothing")).contains("No control matches"))
+        let prose = try await tool.call(arguments: .init(action: .text))
+        #expect(prose.contains("Welcome") && !prose.contains("[e1]"))
+        #expect(try await tool.call(arguments: .init(action: .click, ref: "e2")).contains("did not change"))
+        await fake.configure(lines: ["Welcome", "[e1] input:text \"Search\" value=\"x\"", "[e3] link \"Results\""])
+        let summary = try await tool.call(arguments: .init(action: .click, ref: "e2"))
+        #expect(summary.contains("1 new, 1 gone, 1 edited") && summary.contains("[e3] link \"Results\"") && !summary.contains("Read again"))
+    }
+
+    @Test func fillStopsAtTheFirstFailureAndNamesWhatLanded() async throws {
+        let h = Harness([.allowOnce, .allowOnce])
+        defer { h.cleanUp() }
+        let fake = FakeBrowser()
+        await fake.fail(["e2"])
+        let tool = BrowseTool(gate: h.gate, browser: fake)
+        let result = try await tool.call(arguments: .init(action: .fill, fields: [.init(ref: "e1", text: "Ann"), .init(ref: "e2", text: "ann@x.test"), .init(ref: "e3", text: "later")]))
+        #expect(result.hasPrefix("Filled e1. Stopped at e2: That ref is out of date."))
+        #expect(await fake.calls.filter { $0.hasPrefix("type") } == ["type e1 Ann false", "type e2 ann@x.test false"])
+        #expect(h.presenter.asked.count == 1 && h.presenter.asked[0].summary.hasPrefix("Fill 3 fields on shop.test"))
+        #expect(try await tool.call(arguments: .init(action: .fill)).contains("fill needs fields"))
+    }
+
+    @Test func fillRefusesSecretsBeforeTypingAnything() async throws {
+        let h = Harness([.allowOnce])
+        defer { h.cleanUp() }
+        let fake = FakeBrowser()
+        let tool = BrowseTool(gate: h.gate, browser: fake)
+        let refused = try await tool.call(arguments: .init(action: .fill, fields: [.init(ref: "e1", text: "Ann"), .init(ref: "e2", text: "sk-live-abcdefghijklmnopqrstuvwxyz123456")]))
+        #expect(refused.contains("never types passwords"))
+        #expect(await fake.calls.filter { $0.hasPrefix("type") }.isEmpty)
     }
 
     @Test func longAddressesShowTheirEndsLengthAndThatTheyCarryAQuery() async throws {
@@ -378,9 +429,24 @@ struct BrowseToolTests {
         await fake.land(on: "http://127.0.0.1:3000/app")
         #expect(try await tool.call(arguments: .init(action: .open, url: "http://127.0.0.1:3000/")).contains("Use read"))
         await fake.configure(element: ElementInfo(label: "Next", tag: "a", type: "", href: "", submit: false, secret: false, formPassword: false, handoff: nil, host: "127.0.0.1:3000"))
-        #expect(try await tool.call(arguments: .init(action: .click, ref: "e1")).contains("Read the page again"))
+        #expect(try await tool.call(arguments: .init(action: .click, ref: "e1")).contains("Read again"))
         await fake.land(on: "http://127.0.0.1:9999/other")
         #expect(try await tool.call(arguments: .init(action: .click, ref: "e1")).contains("went to 127.0.0.1:9999"))
+    }
+
+    @Test func readingChecksTheTabsCurrentAddressNotTheOneItWasOpenedAt() async throws {
+        let h = Harness([.allowOnce])
+        defer { h.cleanUp() }
+        let fake = FakeBrowser()
+        await fake.configure(lines: ["[e1] link \"Home\""])
+        let tool = BrowseTool(gate: h.gate, browser: fake)
+        _ = try await tool.call(arguments: .init(action: .open, url: "https://shop.test/"))
+        await fake.land(on: "http://192.168.1.1/admin")
+        for action in [BrowseAction.read, .text, .find] {
+            let reply = try await tool.call(arguments: .init(action: action, text: "Home"))
+            #expect(reply.contains("went to 192.168.1.1") && !reply.contains("Home"), "\(action)")
+        }
+        #expect(await fake.calls.last == "open about:blank false")
     }
 
     @Test func publicRedirectsAndNonWebPagesPass() async throws {
@@ -695,21 +761,13 @@ struct PipeTransportTests {
 
     @Test(.timeLimit(.minutes(1))) func aCancelledFinishStillWaitsOutItsGraceWithoutSpinning() async throws {
         let child = try PipeTransport.spawn("/bin/sh", arguments: ["-c", "exec sleep 300"])
-        // clock() counts every test running beside this one, so an idle second on each side sets the noise floor. A spin burns a whole core for the second, far above 0.7.
-        func idleSecond() async throws -> Double {
-            let idle = clock()
-            try await Task.sleep(for: .seconds(1))
-            return Double(clock() - idle)
-        }
-        let before = try await idleSecond()
-        let started = ContinuousClock.now, cpu = clock()
+        let started = ContinuousClock.now
         let task = Task { await child.finish(grace: .seconds(1)) }
         task.cancel()
         await task.value
-        let spent = Double(clock() - cpu)
         #expect(ContinuousClock.now - started >= .seconds(1) && !child.isRunning)
-        let noise = max(before, try await idleSecond())
-        #expect((spent - noise) / 1_000_000 < 0.7)
+        // A spin re-checks millions of times; a 50 ms sleep, about 20. Load only lowers the count.
+        #expect(child.polls.withLock { $0 } < 200)
     }
 }
 

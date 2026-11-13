@@ -12,7 +12,19 @@ public final class RickDatabase: Sendable {
         var configuration = Configuration()
         configuration.qos = .userInitiated
         // WAL stays crash-safe under NORMAL; only the last commits can be lost on power failure, never the file.
-        configuration.prepareDatabase { db in try db.execute(sql: "PRAGMA synchronous = NORMAL") }
+        configuration.prepareDatabase { db in
+            try db.execute(sql: "PRAGMA synchronous = NORMAL")
+            // A connection runs one statement at a time, so one open span per connection pairs each start with its profile event.
+            var open: Perf.Token?
+            db.trace(options: [.statement, .profile]) { event in
+                switch event {
+                case .statement: open = Perf.begin(.dbStatement)
+                case .profile(let statement, _): if let token = open { Perf.end(token, "sql=\(statement.sql)"); open = nil }
+                }
+            }
+        }
+        // The CLI and the app write the same file; wait for the other writer instead of failing with SQLITE_BUSY.
+        configuration.busyMode = .timeout(10)
         return configuration
     }
     private init(writer: any DatabaseWriter, keepsSettingTable: Bool = false) throws {
@@ -25,7 +37,13 @@ public final class RickDatabase: Sendable {
     public static func open(directory: URL, keepsSettingTable: Bool = false) async throws -> RickDatabase {
         try await offCooperativePool {
             try FileManager.default.createDirectory(at: directory, withIntermediateDirectories: true)
-            return try RickDatabase(writer: DatabasePool(path: directory.appendingPathComponent(RickHome.databaseName).path, configuration: configuration), keepsSettingTable: keepsSettingTable)
+            let path = directory.appendingPathComponent(RickHome.databaseName).path
+            do {
+                return try RickDatabase(writer: DatabasePool(path: path, configuration: configuration), keepsSettingTable: keepsSettingTable)
+            } catch let error as DatabaseError where !keepsSettingTable && [.SQLITE_CORRUPT, .SQLITE_NOTADB].contains(error.resultCode) {
+                RickHome.setAsideCorruptDatabase(atPath: path)
+                return try RickDatabase(writer: DatabasePool(path: path, configuration: configuration), keepsSettingTable: keepsSettingTable)
+            }
         }
     }
     public static func inMemory() throws -> RickDatabase { try RickDatabase(writer: DatabaseQueue(configuration: configuration)) }
@@ -233,6 +251,24 @@ public final class RickDatabase: Sendable {
         migrator.registerMigration("v22_drop_task_target") { db in
             try db.alter(table: "tasks") { $0.drop(column: "target") }
         }
+        migrator.registerMigration("segment_day_and_side_chats") { db in
+            try db.execute(sql: "ALTER TABLE segment ADD COLUMN day TEXT")
+            try db.execute(sql: "ALTER TABLE segment ADD COLUMN side BOOLEAN NOT NULL DEFAULT 0")
+            try db.execute(sql: "ALTER TABLE segment ADD COLUMN pinned_facts TEXT NOT NULL DEFAULT '[]'")
+            try db.execute(sql: "ALTER TABLE segment ADD COLUMN archived BOOLEAN NOT NULL DEFAULT 0")
+            try db.execute(sql: "CREATE INDEX segment_day ON segment (day, started_at) WHERE day IS NOT NULL AND side = 0")
+            try db.execute(sql: "CREATE INDEX segment_side ON segment (last_activity_at) WHERE side = 1")
+        }
+        migrator.registerMigration("routine_approval_grants") { db in
+            try db.execute(sql: "ALTER TABLE routines ADD COLUMN grants_json TEXT NOT NULL DEFAULT '[]'")
+        }
+        migrator.registerMigration("crew_task_role") { db in
+            try db.execute(sql: "ALTER TABLE tasks ADD COLUMN role TEXT")
+            try db.execute(sql: "CREATE INDEX tasks_root ON tasks (root_id) WHERE root_id IS NOT NULL")
+        }
+        migrator.registerMigration("reminders_drop_frame_id") { db in
+            try db.alter(table: "reminders") { $0.drop(column: "frame_id") }
+        }
         return migrator
     }
 }
@@ -243,5 +279,16 @@ extension DatabaseReader {
 }
 
 extension DatabaseWriter {
-    func shieldedWrite<T: Sendable>(_ updates: @Sendable (Database) throws -> T) async throws -> T { try await withTaskCancellationShield { try await write(updates) } }
+    func shieldedWrite<T: Sendable>(_ updates: @Sendable (Database) throws -> T) async throws -> T {
+        do { return try await withTaskCancellationShield { try await write(updates) } } catch { throw Self.diskFullMapped(error) }
+    }
+
+    /// A write whose out-of-space failure reads as `DiskFullError` instead of a SQLite code.
+    func mappedWrite<T: Sendable>(_ updates: @Sendable (Database) throws -> T) async throws -> T {
+        do { return try await write(updates) } catch { throw Self.diskFullMapped(error) }
+    }
+
+    private static func diskFullMapped(_ error: any Error) -> any Error {
+        (error as? DatabaseError)?.resultCode == .SQLITE_FULL || DiskFull.matches(error) ? DiskFullError(saving: "your data") : error
+    }
 }

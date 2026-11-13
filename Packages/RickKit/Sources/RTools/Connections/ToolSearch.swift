@@ -2,35 +2,38 @@ import Foundation
 import FoundationModels
 import os
 import RChat
+import RHome
 
 /// Keeps as many tools in the prompt as their schemas allow and leaves the rest to be found by `find_tools`, so a small window is not spent on tools the turn never uses.
 public enum ToolDeferral {
     /// Most used first. A tool not listed goes after these, in the order it was given.
-    public static let priority = ["files", "web", "calendar", "reminders", "memory", "shell", "apps", "browse", "contacts", "clipboard", "shortcuts", "mail", "messages", "notify", "schedule", "timeline", "meeting_search", "chat_search", "brief"]
+    public static let priority = ["files", "system", "web", "calendar", "memory", "schedule", "contacts", "personal", "brief", "notify", "messages", "mail", "task", "shell", "apps", "browse", "clipboard", "shortcuts", "meeting_search", "chat_search", "reminders"]
 
     /// Tools never deferred once the window reaches `SystemPrompt.planningFrom`: the model plans with them before it knows what else to look for. A smaller window cannot spare their tokens, so they wait behind `find_tools`.
     static let pinned: Set<String> = [UpdatePlanArguments.toolName]
 
-    /// Tokens a tool costs in the prompt: its name, description and argument schema at 3.5 characters a token, the estimate the rest of Rick uses.
+    /// Tokens a tool costs in the prompt: its name, description and argument schema, estimated from characters. The schema is encoded once per distinct tool, not once per call.
     static func cost(_ tool: any Tool) -> Int {
-        let schema = (try? JSONEncoder().encode(tool.parameters).count) ?? 0
-        return Int(Double(tool.name.utf8.count + tool.description.utf8.count + schema) / 3.5) + 1
+        Int(RickLimits.Tokens.tokens(characters: Double(tool.name.utf8.count + tool.description.utf8.count + ToolSchema.bytes(of: tool)))) + 1
     }
 
-    /// Tools stay direct, in priority order, while their summed cost fits `budgetTokens`; the first that does not fit and all after it are deferred.
+    /// Tools stay direct, in priority order, while their summed cost fits `budgetTokens`; one that does not fit is deferred and a cheaper one after it can still take the room.
     /// Pinned tools come first and stay direct, and their cost counts against the budget; the built-in pins hold only when `contextTokens` reaches `SystemPrompt.planningFrom`.
-    /// `pin` names more tools the turn needs now, such as the Time Travel tools once the conversation is about the past, at any window size. O(n log n) for n tools.
+    /// `pin` names more tools the turn needs now, such as the meeting tool once the conversation is about a meeting, at any window size. O(n log n) for n tools: one sort, then one pass.
     public static func split(_ tools: [any Tool], budgetTokens: Int, contextTokens: Int = .max, pin: Set<String> = []) -> (direct: [any Tool], deferred: [any Tool]) {
         let rank = Dictionary(priority.enumerated().map { ($1, $0) }, uniquingKeysWith: { first, _ in first })
         let pins = (contextTokens >= SystemPrompt.planningFrom ? pinned : []).union(pin)
         let always = tools.filter { pins.contains($0.name) }
         let ordered = tools.enumerated().filter { !pins.contains($0.element.name) }.sorted { (rank[$0.element.name] ?? priority.count, $0.offset) < (rank[$1.element.name] ?? priority.count, $1.offset) }.map(\.element)
-        var spent = always.reduce(0) { $0 + cost($1) }, cut = ordered.count
-        for (index, tool) in ordered.enumerated() {
-            spent += cost(tool)
-            if spent > budgetTokens { cut = index; break }
+        let span = Perf.begin(.turnDefer, "tools=\(tools.count)")
+        defer { Perf.end(span) }
+        var spent = always.reduce(0) { $0 + cost($1) }
+        var direct = always, deferred: [any Tool] = []
+        for tool in ordered {
+            let next = spent + cost(tool)
+            if next <= budgetTokens { spent = next; direct.append(tool) } else { deferred.append(tool) }
         }
-        return (always + Array(ordered[..<cut]), Array(ordered[cut...]))
+        return (direct, deferred)
     }
 }
 
@@ -74,7 +77,8 @@ public struct FindToolsTool: Tool {
             var offered: String?
             var line = "\n\(entry.kind.rawValue) \(entry.name): " + (entry.status.reason.map { "NOT WORKING, \($0). " } ?? "works now. ") + String(entry.summary.prefix(200))
             if entry.kind == .tool, entry.status.isReady, let tool = deferred[entry.name] {
-                line += "\nuse with use_tool, arguments schema: " + ((try? JSONEncoder().encode(tool.parameters)).flatMap { String(data: $0, encoding: .utf8) } ?? "{}")
+                let schema = ToolSchema.json(of: tool)
+                line += "\nuse with use_tool, arguments schema: " + (schema.isEmpty ? "{}" : schema)
                 offered = entry.name
             }
             if shown > 0, out.utf8.count + line.utf8.count > limit { break }

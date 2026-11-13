@@ -1,5 +1,8 @@
 import AppKit
+import AudioToolbox
+import CoreAudio
 import Foundation
+import RHome
 import os
 import RChat
 import UserNotifications
@@ -29,19 +32,23 @@ public struct LiveWorkspace: Workspacing {
         }
         let configuration = NSWorkspace.OpenConfiguration()
         configuration.activates = true
+        ComputerTrace.focus("LiveSystem.launch openApplication(activates: true)", detail: nameOrBundleID)
         let app = try await NSWorkspace.shared.openApplication(at: url, configuration: configuration)
         return app.localizedName ?? nameOrBundleID
     }
 
+    public func bundleID(of nameOrBundleID: String) -> String? { appURL(nameOrBundleID).flatMap { Bundle(url: $0)?.bundleIdentifier } }
+
     public func terminate(pid: Int32) -> Bool { NSRunningApplication(processIdentifier: pid)?.terminate() ?? false }
 
     public func open(_ url: URL) async throws {
+        ComputerTrace.focus("LiveSystem.open default configuration", detail: url.scheme ?? "")
         _ = try await NSWorkspace.shared.open(url, configuration: NSWorkspace.OpenConfiguration())
     }
 
     public func trash(_ urls: [URL]) async throws -> [URL: URL] { try await NSWorkspace.shared.recycle(urls) }
 
-    public func reveal(_ url: URL) { Task { @MainActor in NSWorkspace.shared.activateFileViewerSelecting([url]) } }
+    public func reveal(_ url: URL) { Task { @MainActor in ComputerTrace.focus("LiveSystem.reveal activateFileViewerSelecting"); NSWorkspace.shared.activateFileViewerSelecting([url]) } }
 
     private func appURL(_ target: String) -> URL? {
         if target.contains("."), !target.contains(" "), let url = NSWorkspace.shared.urlForApplication(withBundleIdentifier: target) { return url }
@@ -149,6 +156,71 @@ public struct LiveFetcher: Fetching {
             case .cancelled: throw CancellationError()
             default: throw HostUnreachableError("Could not load the page: \(error.localizedDescription)")
             }
+        }
+    }
+}
+
+public struct LiveSystemControls: SystemControlling {
+    /// The virtual main volume, which the built-in and most USB and Bluetooth outputs answer even when they only have per-channel controls.
+    private static let virtualMainVolume = AudioObjectPropertySelector(kAudioHardwareServiceDeviceProperty_VirtualMainVolume)
+
+    public init() {}
+
+    private func output() -> AudioObjectID? {
+        var id = AudioObjectID(kAudioObjectUnknown), size = UInt32(MemoryLayout<AudioObjectID>.size)
+        var address = AudioObjectPropertyAddress(mSelector: kAudioHardwarePropertyDefaultOutputDevice, mScope: kAudioObjectPropertyScopeGlobal, mElement: kAudioObjectPropertyElementMain)
+        guard AudioObjectGetPropertyData(AudioObjectID(kAudioObjectSystemObject), &address, 0, nil, &size, &id) == noErr, id != kAudioObjectUnknown else { return nil }
+        return id
+    }
+
+    private func read<T: Numeric>(_ selector: AudioObjectPropertySelector) -> T? {
+        guard let device = output() else { return nil }
+        var address = AudioObjectPropertyAddress(mSelector: selector, mScope: kAudioDevicePropertyScopeOutput, mElement: kAudioObjectPropertyElementMain)
+        var value: T = 0, size = UInt32(MemoryLayout<T>.size)
+        return AudioObjectHasProperty(device, &address) && AudioObjectGetPropertyData(device, &address, 0, nil, &size, &value) == noErr ? value : nil
+    }
+
+    private func write<T: Numeric>(_ selector: AudioObjectPropertySelector, _ value: T) -> Bool {
+        guard let device = output() else { return false }
+        var address = AudioObjectPropertyAddress(mSelector: selector, mScope: kAudioDevicePropertyScopeOutput, mElement: kAudioObjectPropertyElementMain)
+        var settable: DarwinBoolean = false, value = value
+        guard AudioObjectIsPropertySettable(device, &address, &settable) == noErr, settable.boolValue else { return false }
+        return AudioObjectSetPropertyData(device, &address, 0, nil, UInt32(MemoryLayout<T>.size), &value) == noErr
+    }
+
+    public func volume() -> Int? { read(Self.virtualMainVolume).flatMap { (level: Float32) in level.isFinite ? Int((min(max(level, 0), 1) * 100).rounded()) : nil } }
+    public func setVolume(_ percent: Int) -> Bool { write(Self.virtualMainVolume, Float32(percent) / 100) }
+    public func muted() -> Bool? { read(kAudioDevicePropertyMute).map { (v: UInt32) in v != 0 } }
+    public func setMuted(_ on: Bool) -> Bool { write(kAudioDevicePropertyMute, UInt32(on ? 1 : 0)) }
+
+    public func press(_ key: SystemKey, times: Int) throws {
+        guard CGPreflightPostEventAccess() || CGRequestPostEventAccess() else {
+            throw ChatError.unavailable("Rick is not allowed to press system keys. Enable it in System Settings > Privacy & Security > Accessibility, then try again.")
+        }
+        for _ in 0..<max(times, 1) {
+            switch key {
+            case .brightnessUp: aux(2)
+            case .brightnessDown: aux(3)
+            case .playPause: aux(16)
+            case .next: aux(17)
+            case .previous: aux(18)
+            case .lock:
+                let source = CGEventSource(stateID: .hidSystemState)
+                for down in [true, false] {
+                    let event = CGEvent(keyboardEventSource: source, virtualKey: 12, keyDown: down)
+                    event?.flags = [.maskControl, .maskCommand]
+                    event?.post(tap: .cghidEventTap)
+                }
+            }
+        }
+    }
+
+    /// A media or brightness key, down then up, as the keyboard sends it.
+    private func aux(_ code: Int) {
+        for down in [true, false] {
+            let state = down ? 0xA : 0xB
+            NSEvent.otherEvent(with: .systemDefined, location: .zero, modifierFlags: NSEvent.ModifierFlags(rawValue: UInt(state << 8)), timestamp: 0, windowNumber: 0, context: nil, subtype: 8, data1: (code << 16) | (state << 8), data2: -1)?
+                .cgEvent?.post(tap: .cghidEventTap)
         }
     }
 }

@@ -8,15 +8,28 @@ public struct ToolStep: Sendable, Codable, Equatable, Identifiable {
     public var status: Status
     public var result: String
     public var duration: TimeInterval?
+    /// The model's real call, so a later turn can replay it as a call and its result. Rows saved before this existed have none and replay as a text note.
+    public var call: Call?
+
+    /// What the model sent and read for this step: the call's own tool name and arguments JSON as sent, and its result text, redacted and cut, with no pictures.
+    public struct Call: Sendable, Codable, Equatable {
+        public var name: String
+        public var arguments: String
+        public var result: String
+        public init(name: String, arguments: String, result: String) { self.name = name; self.arguments = arguments; self.result = result }
+    }
 
     public init(id: String = UUID().uuidString, name: String, argument: String = "", status: Status = .running,
-                result: String = "", duration: TimeInterval? = nil) {
+                result: String = "", duration: TimeInterval? = nil, call: Call? = nil) {
         self.id = id; self.name = name; self.argument = argument
-        self.status = status; self.result = result; self.duration = duration
+        self.status = status; self.result = result; self.duration = duration; self.call = call
     }
 }
 
 extension ToolStep {
+    public static let reportPrefix = "task-report:"
+    public var isTaskReport: Bool { id.hasPrefix(Self.reportPrefix) }
+
     /// Tools whose output holds nothing a web page, sender or server wrote. A tool missing here, including one added later, counts as outside content.
     private static let ownContentTools: Set<String> = ["memory", "apps", "read_skill", "notify"]
     /// Tools that are the person's own content for these actions only. Any other action, or none, counts as outside content.
@@ -150,10 +163,24 @@ public struct Reply: Sendable, Equatable {
     public mutating func apply(snapshot: String) {
         seen = snapshot.utf8.count
         let start = snapshot.utf8.index(snapshot.utf8.startIndex, offsetBy: min(committed, seen))
-        let live = String(snapshot[start...])
+        let live = Self.withoutTraceLines(String(snapshot[start...]))
         // A snapshot that ends before the open segment began is a reply cut short after it was shown: the segment goes.
         guard !live.isEmpty else { if case .text = parts.last { parts.removeLast() }; return }
         if case .text = parts.last { parts[parts.count - 1] = .text(live) } else { parts.append(.text(live)) }
+    }
+
+    /// Tool steps come only from executed tool events. A line of model text in the shape of a replayed step note, `[Rick log: ...]` or `(Used files write x -> result)`, is a fabricated trace and is dropped.
+    /// A last line still streaming that has opened one of those shapes is held back too, so it never flashes. O(characters).
+    static func withoutTraceLines(_ text: String) -> String {
+        guard text.contains("Used ") || text.contains("[Rick log") else { return text }
+        let lines = text.split(separator: "\n", omittingEmptySubsequences: false)
+        let kept = lines.enumerated().filter { index, line in
+            let line = line.trimmingCharacters(in: .whitespaces)
+            if line.hasPrefix("[Rick log") { return false }
+            if line.hasPrefix("(Used ") { return !(line.hasSuffix(")") || index == lines.count - 1) }
+            return !(line.hasPrefix("Used ") && line.contains(" -> "))
+        }
+        return kept.count == lines.count ? text : kept.map(\.element).joined(separator: "\n")
     }
 
     public mutating func apply(thinking snapshot: String) { thinking = String(snapshot.dropFirst(thinkingCommitted)) }
@@ -166,7 +193,7 @@ public struct Reply: Sendable, Equatable {
             seen += text.utf8.count
             guard !text.isEmpty else { return }
             // Taking the segment out first leaves its storage uniquely held, so the append is in place.
-            if case .text(var open)? = parts.last { parts.removeLast(); open += text; parts.append(.text(open)) } else { parts.append(.text(text)) }
+            if case .text(var open)? = parts.last { parts.removeLast(); open += text; parts.append(.text(Self.withoutTraceLines(open))) } else { parts.append(.text(Self.withoutTraceLines(text))) }
         case .thinkingSnapshot(let text): apply(thinking: text)
         case .thinkingDelta(let text): thinking += text
         case .toolStarted(let name, _, let id?, let argument): apply(ToolStepEvent.started(id: id, name: name, argument: argument ?? ""))
@@ -183,6 +210,11 @@ public struct Reply: Sendable, Equatable {
                   let next = try? card.applying(patch, fallback: fallback) else { return }
             parts[index] = .widget(next)
         case .answered(_, let provider): self.provider = provider
+        case .toolDetail(let id, let name, let arguments, let result):
+            guard let index = parts.lastIndex(where: { if case .tool(let step) = $0 { step.id == id } else { false } }),
+                  case .tool(var step) = parts[index] else { return }
+            step.call = ToolStep.Call(name: name, arguments: arguments, result: result)
+            parts[index] = .tool(step)
         case .cutOff: if end == nil { finish(.cutOff) }
         case .failed(let message): if end == nil { finish(.failed(message)) }
         case .turnEnded(_, let outcome):

@@ -2,22 +2,21 @@ import Foundation
 
 /// Something Rick might tell the person unprompted. Producers build one and hand it to `ProactiveCenter.submit`, which alone decides whether, when and how it is shown.
 public struct Suggestion: Sendable, Equatable, Identifiable {
-    public enum Kind: String, Codable, Sendable, CaseIterable { case reminder, promise, followUp, memory, brief, meeting, other }
+    public enum Kind: String, Codable, Sendable, CaseIterable { case reminder, promise, followUp, memory, sideChat, routine, meeting, other }
     public enum Urgency: Int, Codable, Sendable, Comparable {
         case low, normal, urgent
         public static func < (a: Self, b: Self) -> Bool { a.rawValue < b.rawValue }
     }
-    /// `needsYou` asks for an answer and may interrupt; `fyi` informs and waits for the brief unless it is urgent.
+    /// `needsYou` asks for an answer and may interrupt; `fyi` informs and waits for "brief me" unless it is urgent.
     public enum Audience: String, Codable, Sendable { case needsYou, fyi }
 
     public struct Links: Codable, Sendable, Equatable {
-        public var frameId: String?
         public var chatId: String?
         public var meetingId: String?
         public var taskId: String?
         public var reminderId: String?
-        public init(frameId: String? = nil, chatId: String? = nil, meetingId: String? = nil, taskId: String? = nil, reminderId: String? = nil) {
-            self.frameId = frameId; self.chatId = chatId; self.meetingId = meetingId; self.taskId = taskId; self.reminderId = reminderId
+        public init(chatId: String? = nil, meetingId: String? = nil, taskId: String? = nil, reminderId: String? = nil) {
+            self.chatId = chatId; self.meetingId = meetingId; self.taskId = taskId; self.reminderId = reminderId
         }
     }
 
@@ -49,7 +48,7 @@ public struct Suggestion: Sendable, Equatable, Identifiable {
     public var actions: [Action]
     /// What "Never for this" also blocks besides `id`, such as "promise:alex". Nil blocks only `id`.
     public var pattern: String?
-    /// Rich content for the card, such as a morning brief. Nil shows `detail`.
+    /// Rich content for the card. Nil shows `detail`.
     public var card: SuggestionCard?
 
     public init(id: String, kind: Kind = .other, urgency: Urgency = .normal, confidence: Double = 0.8, title: String, detail: String? = nil,

@@ -22,16 +22,12 @@ public struct ToolSystem: Sendable {
     public var ownPID: Int32 = ProcessInfo.processInfo.processIdentifier
     /// Where `memory` keeps facts; without one that tool is not offered.
     public var memory: MemoryStore?
-    /// What the `timeline` tool reads; without one that tool is not offered.
-    public var timeline: (any TimelineSearching)?
-    /// Whether Time Travel is on; while it is off `timeline` answers that it is.
-    public var timelineEnabled: @Sendable () async -> Bool = { true }
-    /// Whether a stored frame's text and picture may be handed to a model; `timeline` withholds a frame this refuses. Closed until set.
-    public var frameAllowed: @Sendable (TimelineFrame) async -> Bool = { _ in false }
-    /// Which stored rows the `timeline` tool's search, activity and around actions may show; they leave out what this refuses. Closed until set.
-    public var timelineVisible: @Sendable () async -> TimelineVisibility = { { _, _, _ in false } }
-    /// Who reads the timeline and meeting tools' results when the turn can leave this Mac, for example "OpenAI’s model"; those reads then ask every time. Nil on the Mac.
-    public var timelineSendsTo: String?
+    /// What `personal` reads; without one that tool is not offered.
+    public var personal: (any PersonalSearching)?
+    /// Which sources `personal` may use on this turn, by where the turn runs: the origins that are on and allowed, and those it must ask about each time off this Mac.
+    public var personalAccess: @Sendable (_ leavesMac: Bool) async -> PersonalAccess = { _ in PersonalAccess() }
+    /// Who reads `personal`'s results when the turn can leave this Mac; nil on the Mac.
+    public var personalSendsTo: String?
     /// What `meeting_search` reads; without one that tool is not offered.
     public var meetings: (any MeetingSearching)?
     /// Whether Meetings is on; while it is off `meeting_search` answers that it is.
@@ -42,20 +38,37 @@ public struct ToolSystem: Sendable {
     public var currentChat: String?
     /// What the `brief` tool gathers; without one that tool is not offered.
     public var brief: BriefBuilder?
-    /// Minutes after midnight from which the `brief` tool's "now" is the evening brief.
-    public var briefEveningMinute = 18 * 60
-    /// Whether `brief` was built without screen history and meetings because the turn leaves this Mac.
+    /// What Rick held back for the person; the `brief` tool lists it under "Rick noticed".
+    public var heldForBrief: (@MainActor @Sendable () -> [Suggestion])?
+    /// Drops what a brief showed from the held queue. Nil for a caller that is not the person's own chat, so a routine, task or helper reads the queue and leaves it.
+    public var releaseHeldForBrief: (@MainActor @Sendable ([Suggestion]) -> Void)?
+    /// Whether `brief` was built without meetings because the turn leaves this Mac.
     public var briefWithheld = false
     /// The Chrome window the `browse` tool drives; without one that tool is not offered.
     public var browser: ChromiumBrowser?
+    /// The link to the user's own browser. With it, `browse` uses that browser when its extension is connected and `extensionAllowed` names it, else `browser`.
+    public var extensionBridge: ExtensionBridge?
+    /// The extension browsers (by key) the user allows Rick to drive.
+    public var extensionAllowed: @Sendable () async -> Set<String> = { [] }
+    /// Puts the first use of the user's own browser to the user; throws when they decline.
+    public var agreeToExtension: @Sendable (String) async throws -> Void = { _ in }
     /// Where changes are kept so they can be undone; without one every write asks first.
     public var undo: UndoJournal?
     /// Whether the `files` tool also searches the words inside files.
     public var searchInsideFiles: @Sendable () async -> Bool = { true }
+    /// What `system` starts, lists and cancels timers through; without one the timer actions say they are unavailable.
+    public var scheduler: (any Scheduling)?
+    public var controls: any SystemControlling = LiveSystemControls()
     /// Cancels something the `schedule` tool added, by id, and returns its title; nil when it is already gone. Undoing a schedule calls it.
     public var cancelScheduled: (@Sendable (String) async throws -> String?)?
 
     public init() {}
+
+    /// Ends the browsing session on whichever browser it is in: the user's own or Rick's.
+    public func closeBrowsers() async {
+        guard let browser else { return }
+        await RickTools.route(browser, self).close()
+    }
 
     public static func live(rickHome: RickHome, searchInsideFiles: @escaping @Sendable () async -> Bool = { true }, useRealProfile: @escaping @Sendable () async -> Bool = { false }, allowedBrowsers: @escaping @Sendable () async -> Set<String>? = { nil },
                             agreeToDownload: (@Sendable (String) async throws -> Void)? = nil) -> ToolSystem {
@@ -63,6 +76,7 @@ public struct ToolSystem: Sendable {
         system.protectedFolders = [rickHome.root]
         system.memory = MemoryStore(directory: rickHome.memory)
         system.browser = ChromiumBrowser(root: rickHome.browser, wantsRealProfile: useRealProfile, allowedBrowsers: allowedBrowsers, agreeToDownload: agreeToDownload)
+        system.extensionBridge = ExtensionBridge(directory: rickHome.extensionBridge)
         system.undo = UndoJournal(directory: rickHome.undo)
         system.searchInsideFiles = searchInsideFiles
         return system
@@ -72,9 +86,9 @@ public struct ToolSystem: Sendable {
 public enum RickTools {
     /// One tool per domain, built for a single chat turn.
     /// A `readOnly` turn keeps every tool's reads and refuses its changes. `userWords` is the user's latest message. `taskID` and `caller` tag every audit row of the turn. `askReads` is for calls that do not come from the person's chat.
-    public static func make(_ system: ToolSystem, approver: Approver, trace: ToolTrace, results: ResultBudget = .fallback, readOnly: Bool = false, userWords: String = "", taskID: TaskID? = nil, caller: String = "chat", askReads: Bool = false) -> [any Tool] {
+    public static func make(_ system: ToolSystem, approver: Approver, trace: ToolTrace, results: ResultBudget = .fallback, readOnly: Bool = false, userWords: String = "", taskID: TaskID? = nil, caller: String = "chat", askReads: Bool = false, memoryNamespace: String? = nil, agentFolder: URL? = nil) -> [any Tool] {
         let gate = ToolGate(approver: approver, trace: trace, results: results, readOnly: readOnly, undo: system.undo, taskID: taskID, caller: caller, askReads: askReads)
-        let paths = FilePaths(home: system.home, protected: system.protectedFolders, userWords: userWords)
+        let paths = FilePaths(home: system.home, protected: system.protectedFolders, agentFolder: agentFolder, userWords: userWords)
         let script = AppleScript(process: system.process)
         return [
             CalendarTool(gate: gate, store: system.events, calendar: system.calendar, now: system.now),
@@ -87,13 +101,18 @@ public enum RickTools {
             NotifyTool(gate: gate, notifier: system.notifier),
             AppsTool(gate: gate, workspace: system.workspace, paths: paths, ownPID: system.ownPID),
             ShortcutsTool(gate: gate, process: system.process, scratch: system.scratch),
+            SystemTool(gate: gate, controls: system.controls, process: system.process, scheduler: system.scheduler, calendar: system.calendar, now: system.now),
             MailTool(gate: gate, script: script),
             MessagesTool(gate: gate, script: script)
-        ] + (system.browser.map { [BrowseTool(gate: gate, browser: $0)] } ?? []) + (system.memory.map { [MemoryTool(gate: gate, store: $0, userWords: userWords)] } ?? [])
-            + (system.timeline.map { [TimelineTool(gate: gate, timeline: $0, enabled: system.timelineEnabled, calendar: system.calendar, now: system.now, sendsTo: system.timelineSendsTo, visible: system.timelineVisible, allowed: system.frameAllowed)] } ?? [])
-            + (system.meetings.map { [MeetingSearchTool(gate: gate, meetings: $0, enabled: system.meetingsEnabled, calendar: system.calendar, now: system.now, sendsTo: system.timelineSendsTo)] } ?? [])
+        ] + (system.browser.map { [BrowseTool(gate: gate, browser: route($0, system))] } ?? []) + (system.memory.map { [MemoryTool(gate: gate, store: $0, userWords: userWords, namespace: memoryNamespace)] } ?? [])
+            + (system.meetings.map { [MeetingSearchTool(gate: gate, meetings: $0, enabled: system.meetingsEnabled, calendar: system.calendar, now: system.now)] } ?? [])
+            + (system.personal.map { [PersonalTool(gate: gate, personal: $0, access: { [leaves = system.personalSendsTo != nil] in await system.personalAccess(leaves) }, calendar: system.calendar, now: system.now, sendsTo: system.personalSendsTo)] } ?? [])
             + (system.chats.map { [ChatSearchTool(gate: gate, chats: $0, calendar: system.calendar, now: system.now, current: system.currentChat)] } ?? [])
-            + (system.brief.map { [BriefTool(gate: gate, builder: $0, calendar: system.calendar, now: system.now, eveningMinute: system.briefEveningMinute, withheld: system.briefWithheld, sendsTo: system.timelineSendsTo)] } ?? [])
+            + (system.brief.map { [BriefTool(gate: gate, builder: $0, calendar: system.calendar, now: system.now, held: system.heldForBrief, release: system.releaseHeldForBrief, withheld: system.briefWithheld)] } ?? [])
+    }
+
+    static func route(_ chromium: ChromiumBrowser, _ system: ToolSystem) -> any BrowserDriving {
+        system.extensionBridge.map { BrowserRouter(chromium: chromium, bridge: $0, allowed: system.extensionAllowed, agree: system.agreeToExtension) } ?? chromium
     }
 
     /// `card`, built for one turn. It is kept out of `make` so a small window defers it with the other rarely used tools,
@@ -104,7 +123,13 @@ public enum RickTools {
         return [CardTool(gate: gate, board: board)]
     }
 
-    public static let capabilityLine = "Tools reach Calendar, Reminders, Contacts, files, shell, web, a Chrome window (browse), clipboard, apps, Shortcuts, Mail and Messages. Rick can also see and control any Mac app through computer (it works in the background first and uses the real mouse and keyboard only when needed): for anything inside an app's own UI (menus, buttons, fields, toggles, formatting), use computer, not shell, osascript or System Events workarounds; shell is for real shell work. Reads run directly; changes ask the user, and a denied action is never retried."
+    /// `automation`, built for one turn. Like `card` it stays out of `make`, so the base tool set keeps its size and a small window defers it.
+    public static func automation(_ system: ToolSystem, approver: Approver, trace: ToolTrace, results: ResultBudget = .fallback, readOnly: Bool = false, taskID: TaskID? = nil, caller: String = "chat") -> [any Tool] {
+        let gate = ToolGate(approver: approver, trace: trace, results: results, readOnly: readOnly, undo: system.undo, taskID: taskID, caller: caller)
+        return [AutomationTool(gate: gate, process: system.process)]
+    }
+
+    public static let capabilityLine = "Tools reach Calendar, Reminders, Contacts, files, shell, web, a Chrome window (browse), clipboard, apps, Shortcuts, Mail, Messages and system controls (system: volume, brightness, dark mode, media keys, timers, lock). Rick can also see and control any Mac app through computer (it works in the background first and uses the real mouse and keyboard only when needed): for anything inside an app's own UI (menus, buttons, fields, toggles, formatting), use computer, not shell, osascript or System Events workarounds; shell is for real shell work. Looking and reading are free and never ask; changes ask the user, and a denied action is never retried."
 
     public static func nowLine(now: Date, calendar: Calendar) -> String {
         "Now: \(calendar.compact(now)) \(calendar.timeZone.identifier)."

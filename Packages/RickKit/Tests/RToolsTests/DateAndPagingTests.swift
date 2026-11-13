@@ -48,6 +48,16 @@ struct DateAndPagingTests {
         #expect(try span("2026-10-29") == "Thu 2026-10-29 .. Fri 2026-10-30")
     }
 
+    @Test func englishWordsAreResolvedBeforeTheSystemDetector() throws {
+        #expect(try span("tomorrow") == "Thu 2026-10-29 .. Fri 2026-10-30")
+    }
+
+    @Test func aDateTheEnglishRulesMissAndTheSystemDetectorReadsIsAccepted() throws {
+        let local = DateParser(calendar: Calendar.current, now: Date())
+        let span = try local.parse("December 25, 2030")
+        #expect(Calendar.current.component(.year, from: span.start) == 2030 && !span.hasTime)
+    }
+
     @Test func rejectsGarbageWithAHint() {
         for text in ["soonish", "2026-13-40", "25:99", "tomorrow banana", ""] {
             #expect(throws: ChatError.self) { try parser.parse(text) }

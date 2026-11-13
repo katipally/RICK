@@ -12,9 +12,6 @@ public struct MemoryEmbedder: Sendable {
         self.embed = embed
     }
 
-    /// The unit vector of `text`, nil when the model has none for it.
-    public func unitVector(for text: String) -> [Float]? { embed(text).flatMap(MemoryVectors.unit) }
-
     /// Apple's on-device sentence embedding for the user's language, else English; nil when this Mac has neither.
     /// The model loads on first use, not here.
     public static func system(language: NLLanguage = NLLanguage(rawValue: Locale.current.language.languageCode?.identifier ?? "en")) -> MemoryEmbedder? {
@@ -25,7 +22,7 @@ public struct MemoryEmbedder: Sendable {
     }
 }
 
-/// `NLEmbedding` is not documented as thread safe and its first use runs a one-time Apple initializer that crashes when two threads race it, so every load and vector call runs on one serial queue. One model per language is shared by every embedder, so that queue covers the memory store and the timeline together.
+/// `NLEmbedding` is not documented as thread safe and its first use runs a one-time Apple initializer that crashes when two threads race it, so every load and vector call runs on one serial queue. One model per language is shared by every embedder, so that queue covers every store that embeds.
 /// A caller waits its turn on its own thread: no lock is held across the call, and nothing on the queue calls back into it, so it cannot deadlock.
 private final class SentenceModel: @unchecked Sendable {
     private static let queue = DispatchQueue(label: "com.rick.sentence-embedding", qos: .utility)

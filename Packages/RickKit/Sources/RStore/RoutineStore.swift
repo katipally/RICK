@@ -79,6 +79,8 @@ public struct Routine: Codable, Sendable, Equatable, Identifiable {
     public var nextAt: Date?
     public var createdAt: Date
     public var lastRun: RoutineRun?
+    /// What this routine may do without asking while nobody is here. Expired entries are kept until the next change and ignored.
+    public var grants: [ApprovalGrant] = []
 
     public func timeZone(system: TimeZone) -> TimeZone { zone.flatMap(TimeZone.init(identifier:)) ?? system }
 }
@@ -215,6 +217,30 @@ public actor RoutineStore {
         }
     }
 
+    /// Adds grants to a routine, replacing one that covers the same action and place, and drops expired ones. Throws when there is no such routine. O(grants).
+    public func grant(_ id: String, _ added: [ApprovalGrant], now: Date = .now) async throws {
+        try await changeGrants(id, now: now) { grants in
+            let ids = Set(added.map(\.id))
+            grants.removeAll { ids.contains($0.id) }
+            grants += added.filter { $0.lifetime != .once }
+        }
+    }
+
+    /// Removes the grants with these ids from a routine, or all of them when `ids` is nil.
+    public func revoke(_ id: String, grants ids: Set<String>?, now: Date = .now) async throws {
+        try await changeGrants(id, now: now) { grants in if let ids { grants.removeAll { ids.contains($0.id) } } else { grants = [] } }
+    }
+
+    private func changeGrants(_ id: String, now: Date, _ change: @Sendable (inout [ApprovalGrant]) -> Void) async throws {
+        try await writer.shieldedWrite { db in
+            guard let routine = try Self.fetch(db, id: id) else { throw RoutineError("No routine \(id).") }
+            var grants = routine.grants.filter { $0.isLive(at: now) }
+            change(&grants)
+            try db.execute(sql: "UPDATE routines SET grants_json = ? WHERE id = ?", arguments: [String(decoding: try Self.encoder.encode(grants), as: UTF8.self), id])
+        }
+        NotificationCenter.default.announceScheduleChange()
+    }
+
     /// Makes an enabled routine due now. It runs at the next scheduler tick, through the same rules as any other run.
     public func runNow(_ id: String, now: Date = .now) async throws {
         try await writer.shieldedWrite { db in
@@ -229,6 +255,11 @@ public actor RoutineStore {
     /// Oldest first. At most `maxRoutines` rows, each with its newest run.
     public func list() async throws -> [Routine] {
         try await writer.shieldedRead { db in try Row.fetchAll(db, sql: Self.select + " ORDER BY r.created_at, r.id").compactMap(Self.readable) }
+    }
+
+    /// The routine a task was started for. O(log n) on `routine_runs_task`.
+    public func routineID(of task: TaskID) async throws -> String? {
+        try await writer.shieldedRead { db in try String.fetchOne(db, sql: "SELECT routine_id FROM routine_runs WHERE task_id = ?", arguments: [task]) }
     }
 
     public func routine(_ id: String) async throws -> Routine? { try await writer.shieldedRead { db in try Self.fetch(db, id: id) } }
@@ -351,6 +382,7 @@ public actor RoutineStore {
         return Routine(id: row["id"], name: row["name"], prompt: row["prompt"], schedule: try decoder.decode(RoutineSchedule.self, from: Data((row["schedule_json"] as String).utf8)),
                        zone: row["zone"], missed: MissedPolicy(rawValue: row["missed"]) ?? .run,
                        check: try (row["check_json"] as String?).map { try decoder.decode(RoutineCheck.self, from: Data($0.utf8)) },
-                       enabled: row["enabled"], nextAt: row["next_at"], createdAt: row["created_at"], lastRun: last)
+                       enabled: row["enabled"], nextAt: row["next_at"], createdAt: row["created_at"], lastRun: last,
+                       grants: (try? decoder.decode([ApprovalGrant].self, from: Data((row["grants_json"] as String? ?? "[]").utf8))) ?? [])
     }
 }

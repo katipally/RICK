@@ -17,7 +17,7 @@ private final class Clock: Sendable {
     let clock = Clock(), held = Mutex<[AudioProcess]>([])
     let event = UpcomingEvent(id: "e", title: "Sync", start: clock.now() - 30, end: clock.now() + 1800, location: "https://zoom.us/j/9")
     let settings = { var on = RickSettings(); on.meetingsEnabled = true; return on }()
-    let detector = MeetingDetector(calendar: { [event] }, focusedURL: { nil }, processes: { held.withLock { $0 } }, now: { clock.now() })
+    let detector = MeetingDetector(calendar: { [event] }, focusedURL: { nil }, processes: { held.withLock { $0 } }, now: { clock.now() }, windows: nil)
     let service = MeetingService(store: store, settings: { settings }, detector: detector, summarize: { _ in MeetingSummary(summary: "") })
     service.start()
 
@@ -26,10 +26,11 @@ private final class Clock: Sendable {
     #expect(early.candidate.source == .calendar)
 
     held.withLock { $0 = [AudioProcess(objectID: 2, pid: 11, bundleID: "us.zoom.xos.helper", isRunningInput: true, isRunningOutput: true)] }
-    let ticker = Task { while !Task.isCancelled { try? await Task.sleep(for: .milliseconds(300)); clock.advance(3) } }
+    detector.evaluate()
+    clock.advance(DetectorState.stableFor + 1)
+    detector.evaluate()
     let call = try #require(await offers.next())
     #expect(call.candidate.source == .callApp && call.candidate.bundleID == "us.zoom.xos" && call.candidate.eventID == "e")
     #expect(await retractions.next() == early.id)
-    ticker.cancel()
     await service.shutdown()
 }

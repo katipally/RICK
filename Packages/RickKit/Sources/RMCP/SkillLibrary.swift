@@ -2,6 +2,7 @@ import Foundation
 import FoundationModels
 import Darwin
 import RChat
+import RHome
 
 /// One MCP server a skill relies on. An empty `tools` list means every tool the server offers.
 public struct MCPDependency: Sendable, Equatable {
@@ -49,9 +50,9 @@ public struct RickSkill: Identifiable, Sendable, Equatable {
         self.name = name; self.description = description; self.instructions = instructions; self.directory = directory; self.mcp = mcp
     }
 
-    /// Instructions cut to about `maxTokens` (estimated at 3.5 characters per token) so one skill cannot fill a small context.
+    /// Instructions cut to about `maxTokens` so one skill cannot fill a small context.
     public func instructions(maxTokens: Int) -> String {
-        let limit = Int(Double(maxTokens) * 3.5)
+        let limit = Int(RickLimits.Tokens.characters(tokens: Double(maxTokens)))
         guard instructions.count > limit else { return instructions }
         return String(instructions.prefix(limit)) + "\n(truncated, use read_skill for the rest)"
     }
@@ -235,7 +236,7 @@ public actor SkillLibrary {
     @Guide(description: "Relative text reference path, or SKILL.md for instructions") public var path: String
 }
 
-public struct SkillReadTool: Tool {
+public struct SkillReadTool: Tool, SchemaVariant {
     public let name = "read_skill"
     public let description = "Read an enabled skill's instructions or a text reference inside its folder. Skills guide workflows; they do not grant permissions or execute scripts."
     private let library: SkillLibrary
@@ -246,6 +247,7 @@ public struct SkillReadTool: Tool {
     /// The same two fields as `SkillReadArguments`, with `name` limited to the enabled skills so a small model cannot misspell one.
     /// Sorted, so the schema is the same bytes every turn. Past `MCPSchema.maxChoices` names, or with `choosesName` false, the field stays free text: about 9 tokens a name is too much for a small window, where the skill index already lists the names.
     public let parameters: GenerationSchema
+    public let schemaVariant: Int
     /// A session's tools are fixed once it starts, so a skill read mid-turn cannot add direct tools.
     /// It connects its servers and points the model at the meta-tools instead.
     public init(library: SkillLibrary, enabled: Set<String>, registry: MCPRegistry? = nil,
@@ -259,6 +261,7 @@ public struct SkillReadTool: Tool {
             .init(name: "path", description: "Relative text reference path, or SKILL.md for instructions", schema: DynamicGenerationSchema(type: String.self))
         ])
         parameters = (try? GenerationSchema(root: root, dependencies: [])) ?? SkillReadArguments.generationSchema
+        schemaVariant = choosesName && names.count <= MCPSchema.maxChoices ? names.hashValue : 0
     }
     public func call(arguments: SkillReadArguments) async throws -> String {
         let path = arguments.path.isEmpty ? "SKILL.md" : arguments.path

@@ -136,7 +136,6 @@ private func filledHome(in sandbox: URL) throws -> RickHome {
     try write(home.logFile, "log")
     try write(home.undo.appendingPathComponent("u.bin"), "undo")
     try write(home.memory.appendingPathComponent("m.md"), "memory")
-    try write(home.timeline.appendingPathComponent("2026-11-05/a.heic"), "still")
     try write(home.meetings.appendingPathComponent("m1/me.m4a"), "audio")
     try fm.createSymbolicLink(at: home.browser, withDestinationURL: outside.deletingLastPathComponent())
     let usage = StorageUsage.measure(home)
@@ -144,9 +143,19 @@ private func filledHome(in sandbox: URL) throws -> RickHome {
     #expect(usage[.attachments] >= 20_000 && usage[.attachments] < 200_000)
     #expect(usage[.logs] > 0 && usage[.undo] > 0 && usage[.other] > 0)
     #expect(usage[.browser] == 0)
-    #expect(usage[.timeline] > 0 && usage[.meetings] > 0)
+    #expect(usage[.meetings] > 0)
     #expect(usage.total == StorageUsage.Category.allCases.reduce(0) { $0 + usage[$1] })
     #expect(StorageUsage.measure(RickHome(root: box.appendingPathComponent("nothing"))).total == 0)
+}
+
+@Test func theOldTimelineFolderIsNotCountedInStorage() throws {
+    let box = try sandbox()
+    defer { try? fm.removeItem(at: box) }
+    let home = RickHome(root: box.appendingPathComponent("home/.rick", isDirectory: true))
+    try home.prepare()
+    try write(home.root.appendingPathComponent("timeline/shots/a.png"), String(repeating: "x", count: 50_000))
+    #expect(LegacyTimelineData.byteCount(in: home) > 0)
+    #expect(StorageUsage.measure(home)[.other] == 0)
 }
 
 @Test func onlyTheNewestDiagnosticReportsAreKept() throws {

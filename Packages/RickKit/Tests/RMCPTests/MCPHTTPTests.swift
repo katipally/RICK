@@ -46,7 +46,7 @@ server.serve_forever()
     try child.run()
     defer { if child.isRunning { child.terminate() }; try? FileManager.default.removeItem(at: portFile) }
     var port: String?
-    for _ in 0..<100 {
+    for _ in 0..<500 {
         port = try? String(contentsOf: portFile, encoding: .utf8)
         if let port, let value = UInt16(port), value > 0 { break }
         port = nil

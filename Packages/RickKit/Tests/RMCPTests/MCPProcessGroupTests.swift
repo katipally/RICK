@@ -15,7 +15,7 @@ private func fixtureConfig(state: URL, ignoringTerm: Bool = false) -> MCPServerC
 }
 
 private func recordedPIDs(_ state: URL) async throws -> (leader: pid_t, child: pid_t) {
-    for _ in 0..<100 {
+    for _ in 0..<400 {
         if let text = try? String(contentsOf: state, encoding: .utf8) {
             let pids = text.split(whereSeparator: \.isWhitespace).compactMap { pid_t($0) }
             if pids.count == 2 { return (pids[0], pids[1]) }

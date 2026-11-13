@@ -20,6 +20,15 @@ struct RecordToolTests {
         #expect(try await h.calendarTool.call(arguments: .init(action: .list, start: "next week")) == "No events in that range.")
     }
 
+    @Test func aCappedRangeSaysHowManyMoreThereAre() async throws {
+        let h = Harness()
+        defer { h.cleanUp() }
+        await h.events.seed(events: [event("e1", "Standup", "today 9am")])
+        await h.events.capLeaving(42)
+        let result = try await h.calendarTool.call(arguments: .init(action: .list))
+        #expect(result.hasSuffix("\n(42 more, narrow the range)") && result.contains("Standup"))
+    }
+
     @Test func searchesTitleLocationAndNotesAcrossAWideRange() async throws {
         let h = Harness()
         defer { h.cleanUp() }
@@ -73,6 +82,26 @@ struct RecordToolTests {
         let result = try await h.calendarTool.call(arguments: .init(action: .delete, id: "e1"))
         #expect(result.hasPrefix("Deleted:") && h.presenter.asked[0].summary.contains("Dentist"))
         #expect(await h.events.items.isEmpty)
+    }
+
+    /// With an undo journal, a workspace file write skips the card; calendar and reminder writes are not in the workspace and must still ask.
+    @Test func createsAskBeforeWritingEvenWithAnUndoJournal() async throws {
+        let h = Harness([.allowOnce, .allowOnce], journal: true)
+        defer { h.cleanUp() }
+        _ = try await h.calendarTool.call(arguments: .init(action: .create, start: "tomorrow 3pm", title: "Dentist"))
+        _ = try await h.remindersTool.call(arguments: .init(action: .create, due: "tomorrow 9am", title: "Call"))
+        #expect(h.presenter.asked.map(\.tool) == ["calendar", "reminders"])
+        #expect(h.presenter.asked.allSatisfy { !$0.inWorkspace })
+    }
+
+    @Test func deniedCreateWritesNothing() async throws {
+        let h = Harness([.deny, .deny], journal: true)
+        defer { h.cleanUp() }
+        _ = try await h.calendarTool.call(arguments: .init(action: .create, start: "tomorrow 3pm", title: "ready"))
+        _ = try await h.remindersTool.call(arguments: .init(action: .create, title: "ready"))
+        #expect(h.presenter.asked.count == 2)
+        let (items, todos, calls) = (await h.events.items, await h.events.todos, await h.events.calls)
+        #expect(items.isEmpty && todos.isEmpty && !calls.contains { $0.hasPrefix("add") })
     }
 
     @Test func permissionErrorsAreCompactResultsNotCrashes() async throws {
