@@ -11,6 +11,13 @@ public struct ScreenMatch: Sendable, Equatable {
     public let note: String
 }
 
+/// A control found again by app, role and title: where it is now, in global Quartz points, and its live state.
+public struct ElementSighting: Sendable, Equatable {
+    public let frame: CGRect
+    public let value: String
+    public let focused: Bool
+}
+
 /// Resolves "the thing labeled X" to a frame: the accessibility trees of the apps showing windows first, then the pixels.
 public enum ScreenLocator {
     static let accessibilitySeconds = 0.8
@@ -29,6 +36,8 @@ public enum ScreenLocator {
         let quality: Int
         /// Outside every window of its app, such as a desktop icon.
         let ambient: Bool
+        let value: String
+        let focused: Bool
         var rank = 0
     }
 
@@ -53,23 +62,51 @@ public enum ScreenLocator {
         throw ChatError.invalidRequest("No visible element or text matching '\(label.brief(40))' on any display.\(covered) Use the label as it is written on screen, a token from computer look, or at: cursor or screen.")
     }
 
+    /// The control of `app` with this role (any when empty) and title, read fresh, so a moved, resized or re-scaled window never leaves a stale frame. The best title match, then the frontmost window.
+    /// Nil when it does not show. O(nodes read), time-bounded, one walk per window-owning process of the app.
+    public static func locate(app: String, role: String, title: String) async -> ElementSighting? {
+        let needle = title.folded, appName = app.folded
+        guard !needle.isEmpty, ComputerPermissions.current.accessibility else { return nil }
+        let own = ProcessInfo.processInfo.processIdentifier
+        let windows = WindowCatalog.all(onScreenOnly: true, desktopElements: true).filter { $0.pid != own && $0.bounds.width > 0 && $0.bounds.height > 0 }
+        var owners: [pid_t: String] = [:]
+        for window in windows where window.appName.folded == appName && !SensitiveApps.covers(bundleID: NSRunningApplication(processIdentifier: window.pid)?.bundleIdentifier ?? "", name: window.appName) { owners[window.pid] = window.appName }
+        let wanted = role.folded.replacingOccurrences(of: " ", with: "").replacingOccurrences(of: "ax", with: "", options: .anchored)
+        let displays = activeDisplays()
+        let hits = await withTaskGroup(of: [Hit].self) { group in
+            for (pid, name) in owners { group.addTask { (try? await bounded(accessibilitySeconds + 0.2) { walk(pid, name: name, needle: needle) }) ?? [] } }
+            return await group.reduce(into: []) { $0 += $1 }
+        }
+        let shown = hits.filter { wanted.isEmpty || $0.kind.folded.replacingOccurrences(of: " ", with: "") == wanted }.compactMap { hit -> Hit? in
+            guard let rank = standing(of: hit, in: windows, on: displays).rank else { return nil }
+            var ranked = hit
+            ranked.rank = rank
+            return ranked
+        }
+        guard let best = shown.max(by: { ($0.quality, $0.rank) < ($1.quality, $1.rank) }) else { return nil }
+        return ElementSighting(frame: best.frame, value: best.value, focused: best.focused)
+    }
+
     /// What shows at a screen point: the accessibility label there when an app answers, and the front window's app and title.
     /// O(windows) and one accessibility call, time-bounded. Nil when the point is over nothing known.
     public static func under(_ point: CGPoint) async -> String? {
         let own = ProcessInfo.processInfo.processIdentifier
         guard let window = WindowCatalog.all(onScreenOnly: true, desktopElements: true).first(where: { $0.pid != own && $0.bounds.width > 0 && $0.bounds.contains(point) }) else { return nil }
-        let node = ComputerPermissions.current.accessibility ? (try? await bounded(0.5) { elementNode(at: point) }) ?? nil : nil
+        let owner = NSRunningApplication(processIdentifier: window.pid)
+        if SensitiveApps.covers(bundleID: owner?.bundleIdentifier ?? "", name: window.appName) || SensitiveApps.hidesWindow(bundleID: owner?.bundleIdentifier ?? "", title: window.title.isEmpty ? nil : window.title) { return nil }
+        let node = ComputerPermissions.current.accessibility ? (try? await bounded(0.5) { elementNode(at: point, pid: window.pid) }) ?? nil : nil
         if let node, !node.isSecure, !ComputerSafety.isPasswordLike(node), let label = [node.title, node.desc, node.value].first(where: { !$0.isEmpty }) {
             return "\"\(label.brief(40))\" (\(words(node.role)), \(window.appName))"
         }
         return window.title.isEmpty ? window.appName : "\(window.appName) window \"\(window.title.brief(40))\""
     }
 
-    private static func elementNode(at point: CGPoint) -> UINode? {
-        let system = AXUIElementCreateSystemWide()
-        AXUIElementSetMessagingTimeout(system, 0.3)
+    /// Asked of the app that owns the window under the point, so a hung or unrelated app cannot answer for it.
+    private static func elementNode(at point: CGPoint, pid: pid_t) -> UINode? {
+        let app = AXUIElementCreateApplication(pid)
+        AXUIElementSetMessagingTimeout(app, 0.3)
         var element: AXUIElement?
-        return AXUIElementCopyElementAtPosition(system, Float(point.x), Float(point.y), &element) == .success ? element.map { AXElement(element: $0).node() } : nil
+        return AXUIElementCopyElementAtPosition(app, Float(point.x), Float(point.y), &element) == .success ? element.map { AXElement(element: $0).node() } : nil
     }
 
     // MARK: Accessibility
@@ -81,10 +118,10 @@ public enum ScreenLocator {
         var seen = Set<pid_t>()
         var apps = windows.compactMap { window -> (pid: pid_t, name: String)? in
             guard seen.insert(window.pid).inserted, let app = NSRunningApplication(processIdentifier: window.pid),
-                  !MacScreenContextReader.sensitiveApps.contains(app.bundleIdentifier?.lowercased() ?? "") else { return nil }
+                  !SensitiveApps.covers(bundleID: app.bundleIdentifier ?? "", name: app.localizedName ?? window.appName) else { return nil }
             return (window.pid, app.localizedName ?? window.appName)
         }
-        if let finder = NSRunningApplication.runningApplications(withBundleIdentifier: "com.apple.finder").first, seen.insert(finder.processIdentifier).inserted {
+        if let finder = NSRunningApplication.runningApplications(withBundleIdentifier: KnownApps.finder).first, seen.insert(finder.processIdentifier).inserted {
             apps.append((finder.processIdentifier, finder.localizedName ?? "Finder"))
         }
         let displays = activeDisplays()
@@ -142,7 +179,7 @@ public enum ScreenLocator {
             if path.count == 1 { container = node.role }
             guard hits.count < matchLimit, let frame = node.frame, frame.width > 0, frame.height > 0, !node.isSecure,
                   let (quality, text) = best([node.title, node.desc, node.value], for: needle), !ComputerSafety.isPasswordLike(node) else { return }
-            hits.append(Hit(frame: frame, text: text, kind: words(node.role), app: name, pid: pid, quality: quality, ambient: ![kAXWindowRole, kAXMenuBarRole].contains(container)))
+            hits.append(Hit(frame: frame, text: text, kind: words(node.role), app: name, pid: pid, quality: quality, ambient: ![kAXWindowRole, kAXMenuBarRole].contains(container), value: node.value, focused: node.focused))
         }
         return hits
     }
@@ -159,7 +196,7 @@ public enum ScreenLocator {
     private static func ocrMatch(_ needle: String, cursor: CGPoint) async -> ScreenMatch? {
         let ownPID = ProcessInfo.processInfo.processIdentifier
         guard let content = try? await SCShareableContent.excludingDesktopWindows(false, onScreenWindowsOnly: true) else { return nil }
-        let hidden = content.applications.filter { $0.processID == ownPID || MacScreenContextReader.sensitiveApps.contains($0.bundleIdentifier.lowercased()) }
+        let hidden = SensitiveApps.hiddenApps(in: content, ownPID: ownPID)
         let underCursor = { (display: SCDisplay) in CGDisplayBounds(display.displayID).contains(cursor) }
         var found: [(quality: Int, frame: CGRect, text: String)] = []
         for display in content.displays.filter(underCursor) + content.displays.filter({ !underCursor($0) }) {
@@ -210,9 +247,10 @@ public enum ScreenLocator {
     private static func distance(_ frame: CGRect, _ point: CGPoint) -> CGFloat { hypot(frame.midX - point.x, frame.midY - point.y) }
 
     private static func activeDisplays() -> [CGRect] {
-        var ids = [CGDirectDisplayID](repeating: 0, count: 16)
         var count: UInt32 = 0
-        guard CGGetActiveDisplayList(UInt32(ids.count), &ids, &count) == .success else { return [CGDisplayBounds(CGMainDisplayID())] }
+        CGGetActiveDisplayList(0, nil, &count)
+        var ids = [CGDirectDisplayID](repeating: 0, count: max(Int(count), 1))
+        guard CGGetActiveDisplayList(UInt32(ids.count), &ids, &count) == .success, count > 0 else { return [CGDisplayBounds(CGMainDisplayID())] }
         return ids.prefix(Int(count)).map(CGDisplayBounds)
     }
 

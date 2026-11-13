@@ -6,6 +6,8 @@ public final class ComputerUseStatus {
     public private(set) var app: String?
     public private(set) var realInput = false
     private var keyboard = false
+    /// Set while a real action waits for the person's hands to be still.
+    public private(set) var waitingForIdle = false
 
     public init() {}
 
@@ -15,6 +17,7 @@ public final class ComputerUseStatus {
     /// Moving the mouse or typing while Rick holds the real input pauses the task until they resume.
     public var hint: String? {
         guard app != nil else { return nil }
+        if waitingForIdle { return String(localized: "Waiting for you to pause", bundle: .module, comment: "Notch pill while Rick holds a real mouse and keyboard action until the person stops typing or moving the mouse") }
         guard realInput else { return String(localized: "Background first, your cursor only if needed", bundle: .module, comment: "Notch pill while Rick works in an app in the background") }
         return keyboard ? String(localized: "Move the mouse or press a key to pause", bundle: .module, comment: "Notch pill while Rick uses the real mouse and keyboard, with Input Monitoring allowed")
                         : String(localized: "Move the mouse to pause", bundle: .module, comment: "Notch pill while Rick uses the real mouse and keyboard")
@@ -30,5 +33,7 @@ public final class ComputerUseStatus {
 
     func input(real: Bool, keyboard: Bool) { realInput = real; self.keyboard = keyboard }
 
-    func end() { app = nil; realInput = false }
+    func waiting(_ on: Bool) { waitingForIdle = on }
+
+    func end() { app = nil; realInput = false; waitingForIdle = false }
 }

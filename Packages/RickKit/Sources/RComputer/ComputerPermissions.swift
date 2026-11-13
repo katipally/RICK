@@ -49,8 +49,10 @@ public struct ComputerPermissions: Sendable, Equatable {
     }
 
     public static var current: ComputerPermissions {
-        ComputerPermissions(accessibility: accessibilityWorks(trusted: AXIsProcessTrusted(), probe: probeAccessibility), screenRecording: CGPreflightScreenCaptureAccess())
+        ComputerPermissions(accessibility: accessibilityWorks(trusted: AXIsProcessTrusted(), probe: probeAccessibility), screenRecording: screenRecordingWorks)
     }
+
+    public static var screenRecordingWorks: Bool { CGPreflightScreenCaptureAccess() }
 
     /// A stale grant can leave AXIsProcessTrusted true while every AX call fails, so the flag alone is not believed.
     static func accessibilityWorks(trusted: Bool, probe: () -> AXError) -> Bool {
@@ -60,7 +62,7 @@ public struct ComputerPermissions: Sendable, Equatable {
     /// Asks the Dock for its role: it needs the grant and always answers. The system-wide focused-app query would fail with
     /// `cannotComplete` whenever the frontmost app, such as an Electron app, does not cooperate, and read as a stale grant.
     private static func probeAccessibility() -> AXError {
-        guard let dock = NSRunningApplication.runningApplications(withBundleIdentifier: "com.apple.dock").first else { return .success }
+        guard let dock = NSRunningApplication.runningApplications(withBundleIdentifier: KnownApps.dock).first else { return .success }
         let element = AXUIElementCreateApplication(dock.processIdentifier)
         AXUIElementSetMessagingTimeout(element, 0.5)
         var value: CFTypeRef?

@@ -15,6 +15,8 @@ struct PointerStep: Equatable, Sendable {
     var primer = false
     /// Field 7: 3 is a touch, which clicks and primers use; 0 is a plain mouse, which a drag's own events use.
     var subtype: Int64 = 3
+    /// Field 3: 0 is the left button, 1 the right.
+    var button: Int64 = 0
     var delayAfter: Duration = .zero
 }
 

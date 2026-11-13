@@ -22,7 +22,7 @@ struct ComputerArguments: Sendable {
     var pid: pid_t? { int("pid").map { pid_t($0) } }
 }
 
-/// Replies in the wire shape the helper's MCP server returned: `content` blocks, `structuredContent`, `isError`.
+/// Replies in the wire shape the driver's tools return: `content` blocks, `structuredContent`, `isError`.
 /// A refusal means nothing was sent; any other error may have partly run, which `ActionReport` tells the model.
 enum ComputerReply {
     static func success(_ text: String, _ data: [String: JSONValue] = [:], images: [Data] = []) -> JSONValue {
@@ -31,7 +31,7 @@ enum ComputerReply {
 
     static func failure(_ text: String, _ data: [String: JSONValue] = [:]) -> JSONValue { make(text, data, error: true) }
 
-    /// `next` names the tool to call to recover, in the helper's `next_call` form.
+    /// `next` names the tool to call to recover, in the `next_call` form.
     static func refusal(_ code: String, _ message: String, next: String? = nil, _ extra: [String: JSONValue] = [:]) -> JSONValue {
         var data = extra
         data["status"] = .string("refused")
@@ -43,7 +43,7 @@ enum ComputerReply {
         return make(message, data, error: true)
     }
 
-    /// An input call: `effect` is the helper's tri-state (`confirmed`, `unverifiable`, `suspected_noop`, `partial`).
+    /// An input call: `effect` is a tri-state (`confirmed`, `unverifiable`, `suspected_noop`, `partial`).
     static func action(_ text: String, effect: String, route: String = "accessibility", delivery: String = "background",
                        evidence: [String] = [], _ extra: [String: JSONValue] = [:]) -> JSONValue {
         var data = extra

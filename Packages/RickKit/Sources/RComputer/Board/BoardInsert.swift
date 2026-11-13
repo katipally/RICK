@@ -1,6 +1,7 @@
 import AppKit
 import ApplicationServices
 import Carbon.HIToolbox
+import RHome
 
 /// The field that was focused when a panel was drawn, held so Insert still reaches it after the focus has moved on.
 struct BoardFocus: Sendable {
@@ -137,6 +138,9 @@ enum BoardInsert {
 
     @MainActor private static func paste(_ text: String, mode: BoardInsertMode, into focus: BoardFocus) async -> Bool {
         guard AXIsProcessTrusted(), let app = NSRunningApplication(processIdentifier: focus.pid), !app.isTerminated else { return false }
+        // The person pressed Insert, which is the consent to take their keyboard for this paste.
+        guard (try? await RoutePolicy.gate({ .ask }, userInitiated: true)) != nil else { return false }
+        ComputerTrace.focus("BoardInsert activate", target: focus.pid)
         app.activate()
         var front = false
         for _ in 0..<20 {
@@ -145,6 +149,7 @@ enum BoardInsert {
             try? await Task.sleep(for: .milliseconds(50))
         }
         guard front else { return false }
+        ComputerTrace.focus("BoardInsert AXFocused write", target: focus.pid)
         _ = try? await bounded(1) { focus.element.write(kAXFocusedAttribute, flag: true) }
         try? await Task.sleep(for: .milliseconds(60))
         guard (try? await bounded(1) { focus.stillFocused() }) == true else { return false }

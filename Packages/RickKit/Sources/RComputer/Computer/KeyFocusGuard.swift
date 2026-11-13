@@ -1,6 +1,7 @@
 import AppKit
 import CoreGraphics
 import Foundation
+import RHome
 import os
 
 /// Keeps the user's key window while a background app opens a menu. A menu in an app that is not active calls `SLPSStealKeyFocusReturningID`, and
@@ -9,6 +10,12 @@ import os
 protocol KeyFocusGuarding: Sendable {
     /// Nil when there is nothing to guard: the target is the user's app, or the SPIs or the tap are missing. The action then runs as before.
     func protect(_ target: pid_t) async -> KeyFocusLease?
+    /// False when this system cannot guard at all (a SPI is missing), so a nil lease means the action ran unprotected and the caller should say so.
+    var isAvailable: Bool { get }
+}
+
+extension KeyFocusGuarding {
+    var isAvailable: Bool { true }
 }
 
 struct NoKeyFocusGuard: KeyFocusGuarding {
@@ -113,6 +120,8 @@ final class KeyFocusGuard: KeyFocusGuarding {
 
     /// Thefts by a guarded target that were released, and those that could not be.
     var counts: (released: Int, missed: Int) { state.withLock { ($0.released, $0.missed) } }
+
+    var isAvailable: Bool { skyLight.canGuardKeyFocus }
 
     func protect(_ target: pid_t) async -> KeyFocusLease? {
         await ComputerBlocking.run { [self] in arm(target) }
@@ -240,6 +249,7 @@ final class KeyFocusGuard: KeyFocusGuarding {
         waitForMenuWindow(of: thief)
         state.withLock { $0.lookupUntil = .now + Self.lookupWindow }
         let released: Bool
+        ComputerTrace.focus("KeyFocusGuard SLPSStealKeyFocus+Release", target: thief)
         if let own = skyLight.stealKeyFocusID() {
             _ = skyLight.releaseTheft(id: own)
             released = KeyFocusNotice.releaseNewest(below: own, release: skyLight.releaseTheft(id:)) != nil

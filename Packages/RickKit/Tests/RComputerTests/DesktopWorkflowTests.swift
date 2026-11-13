@@ -46,17 +46,41 @@ import Testing
 }
 
 @Test func guidanceLeavesTheRouteToTheHostAndHasOneRuleForOpeningApps() {
-    let text = DesktopWorkflows.guidance
-    #expect(!text.contains("foreground"))
-    #expect(text.contains("Rick picks the route, never you") && text.contains("use computer launch") && !text.contains("never use apps open"))
+    for text in [DesktopWorkflows.guidance, DesktopWorkflows.guidanceTrimmed] {
+        #expect(!text.contains("foreground"))
+        #expect(text.contains("Rick picks the route") && text.contains("background_unavailable"))
+    }
+    #expect(DesktopWorkflows.guidance.contains("launch if the app is not running"))
     #expect(TurnIntent.appNote.contains("computer launch"))
 }
 
 @Test func guidanceCarriesTheBatchAndSafetyRules() {
     let text = DesktopWorkflows.guidance
-    for phrase in ["as steps (up to 8", "never by reading an app's or page's source with shell", "never call a move before it", "Never click a link in Mail, Messages or a PDF",
-                   "Never place an order, send money or trade", "Passwords, one-time codes and MFA stay with the user", "Partially typed and retry=unsafe mean some input may have landed"] {
+    for phrase in ["steps (up to 8", "never by reading source with shell", "Never click a link in Mail, Messages or a PDF",
+                   "Never place an order, send money or trade", "passwords, MFA, passkeys, CAPTCHA, payment details", "retry=unsafe mean some input may have landed", "update_plan", "desktop_worker"] {
         #expect(text.contains(phrase), "\(phrase)")
     }
-    #expect(!text.contains("\u{2014}"))
+    #expect(!text.contains("\u{2014}") && !DesktopWorkflows.guidanceTrimmed.contains("\u{2014}"))
+}
+
+@Test func guidancePicksTheTrimmedVariantBelowTheExtendedWindow() {
+    #expect(DesktopWorkflows.guidance(contextTokens: 8_000) == DesktopWorkflows.guidanceTrimmed)
+    #expect(DesktopWorkflows.guidance(contextTokens: SystemPrompt.planningFrom) == DesktopWorkflows.guidance)
+    #expect(DesktopWorkflows.guidance.split(whereSeparator: \.isWhitespace).count <= 900 && DesktopWorkflows.guidanceTrimmed.split(whereSeparator: \.isWhitespace).count <= 220)
+}
+
+@Test func theWorkerGuidanceNamesOnlyToolsTheWorkerHasAndTypeIsOneLine() {
+    for tokens in [8_000, SystemPrompt.planningFrom] {
+        let worker = DesktopWorkflows.guidance(contextTokens: tokens, worker: true)
+        #expect(!worker.contains("App CLI") && !worker.contains("(app tool)") && worker.contains("screen_context") && !worker.contains("desktop_worker"))
+        #expect(worker.components(separatedBy: "AppleScript").count <= 2)
+        #expect(!DesktopWorkflows.guidance(contextTokens: tokens).contains("presses Return") && DesktopWorkflows.guidance(contextTokens: tokens).contains("multi-line"))
+    }
+}
+
+@Test func teachingRequestsAreMatchedAsWholeWordsAnywhereInTheRequest() {
+    #expect(DesktopRequestPolicy.wantsWalkthrough("How do I add a contact?"))
+    #expect(DesktopRequestPolicy.wantsWalkthrough("Hey Rick, show me how to export this"))
+    #expect(!DesktopRequestPolicy.wantsWalkthrough("Add a contact named Ana"))
+    #expect(!DesktopRequestPolicy.wantsWalkthrough("somehow tomorrow"))
 }

@@ -59,6 +59,7 @@ final class DesktopOverlay: NSObject {
     private var finished = false
     private var lastPoint: CGPoint?
     private var screenWatcher: NSObjectProtocol?
+    private var appWatcher: NSObjectProtocol?
     private var screenFrames = NSScreen.screens.map(\.frame)
     private var effects = CursorEffects.policy(reduceMotion: false)
     private var stacking = CursorStacking.floating
@@ -89,6 +90,8 @@ final class DesktopOverlay: NSObject {
         cursorView.setAccessibilityElement(false)
     }
 
+    func waitingForIdle(_ on: Bool) { status.waiting(on) }
+
     func show(app: String) {
         finished = false
         status.start(app: app)
@@ -97,6 +100,10 @@ final class DesktopOverlay: NSObject {
             visible = true
             screenWatcher = NotificationCenter.default.addObserver(forName: NSApplication.didChangeScreenParametersNotification, object: nil, queue: .main) { [weak self] _ in
                 MainActor.assumeIsolated { self?.screensChanged() }
+            }
+            // The person switching apps changes what is in front of the target, so the cursor's place in the stack is decided again.
+            appWatcher = NSWorkspace.shared.notificationCenter.addObserver(forName: NSWorkspace.didActivateApplicationNotification, object: nil, queue: .main) { [weak self] _ in
+                MainActor.assumeIsolated { self?.updateStacking() }
             }
         }
     }
@@ -125,7 +132,7 @@ final class DesktopOverlay: NSObject {
         startLink()
         await player.play(plan) { [weak self] point, now in self?.show(point, at: now) }
         guard !finished else { return }
-        if !Task.isCancelled { show(plan.end, at: CACurrentMediaTime()) }
+        if !Task.isCancelled { show(plan.end, at: CACurrentMediaTime()); updateStacking() }
         cursorView.setFloating(effects.float)
         settle()
     }
@@ -159,7 +166,7 @@ final class DesktopOverlay: NSObject {
         if now - lastRefit > Self.refitInterval { refreshScreens(); lastRefit = now }
         lastPoint = point
         placeCursor(point)
-        if now - lastRestack > Self.restackInterval { restack(); lastRestack = now }
+        if now - lastRestack > Self.restackInterval { updateStacking(); lastRestack = now }
         guard effects.trail else { return }
         if let fresh = history.firstIndex(where: { now - $0.t <= MotionTail.span }) { history.removeFirst(fresh) }
         history.append((now, point))
@@ -179,14 +186,20 @@ final class DesktopOverlay: NSObject {
         let real = activities.contains(.realInput)
         var windows: [StackEntry] = []
         if !real, target != nil {
-            windows = WindowCatalog.all(onScreenOnly: true).sorted { $0.zIndex > $1.zIndex }.filter { $0.windowID != cursor.windowNumber }.map { StackEntry(id: $0.windowID, layer: $0.layer) }
+            let own = ProcessInfo.processInfo.processIdentifier
+            windows = WindowCatalog.all(onScreenOnly: true).sorted { $0.zIndex > $1.zIndex }
+                .filter { $0.windowID != cursor.windowNumber && $0.pid != own && $0.alpha > 0 }
+                .map { StackEntry(id: $0.windowID, layer: $0.layer, bounds: $0.bounds) }
         }
-        stacking = .decide(realPointer: real, target: target, windows: windows)
+        stacking = .decide(realPointer: real, target: target, windows: windows, point: lastPoint)
         restack()
     }
 
     private func restack() {
+        cursor.alphaValue = stacking == .hidden ? 0 : 1
         switch stacking {
+        case .hidden:
+            break
         case .floating:
             cursor.level = Self.floatingLevel
             cursor.orderFrontRegardless()
@@ -279,6 +292,8 @@ final class DesktopOverlay: NSObject {
         idle = nil
         if let screenWatcher { NotificationCenter.default.removeObserver(screenWatcher) }
         screenWatcher = nil
+        if let appWatcher { NSWorkspace.shared.notificationCenter.removeObserver(appWatcher) }
+        appWatcher = nil
         lastPoint = nil
         target = nil
         activities.removeAll()

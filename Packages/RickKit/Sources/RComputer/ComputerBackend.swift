@@ -8,6 +8,23 @@ struct RunningApp: Sendable, Equatable {
     let bundleID: String
     let pid: pid_t
     var frontmost = false
+    /// Empty for an ordinary Dock app; see `AppKind`.
+    var kind = ""
+}
+
+/// What sort of app a running process is, judged by activation policy and what it shows, never by a name list.
+enum AppKind {
+    static let menubar = "menubar", background = "background"
+
+    /// Nil when the app offers nothing to drive. Accessory apps (status-item apps, launcher utilities) count once they own a window or a status item; a
+    /// prohibited one only while it owns a visible window.
+    static func classify(policy: NSApplication.ActivationPolicy, hasWindow: Bool, hasStatusItem: Bool) -> String? {
+        switch policy {
+        case .regular: ""
+        case .accessory: hasWindow || hasStatusItem ? menubar : nil
+        default: hasWindow ? background : nil
+        }
+    }
 }
 
 /// Everything computer use needs from the machine. Tests supply a fake tree and recorded input.
@@ -23,8 +40,6 @@ struct AXElement: UIElementRef, @unchecked Sendable {
     let element: AXUIElement
     /// Seconds one call may wait on a stuck app, passed on to the elements this one returns. Zero keeps the process default.
     var timeout: Float = 0
-    /// Keeps a value whole. Computer use clips each to 400 characters so one text view cannot flood a tool result.
-    var fullText = false
     private static let attributes = [kAXRoleAttribute, kAXSubroleAttribute, kAXTitleAttribute, kAXValueAttribute,
         kAXDescriptionAttribute, kAXIdentifierAttribute, kAXEnabledAttribute, kAXFocusedAttribute,
         kAXPositionAttribute, kAXSizeAttribute, kAXPlaceholderValueAttribute]
@@ -43,7 +58,7 @@ struct AXElement: UIElementRef, @unchecked Sendable {
                           enabled: (list[6] as? Bool) ?? true, focused: (list[7] as? Bool) ?? false)
         node.placeholder = text(10)
         if node.isSecure { node.value = "" }
-        if !fullText { node.value = String(node.value.prefix(400)) }
+        node.value = String(node.value.prefix(400))
         if let origin = Self.point(list[8]), let size = Self.size(list[9]) { node.frame = CGRect(origin: origin, size: size) }
         return node
     }
@@ -67,7 +82,7 @@ struct AXElement: UIElementRef, @unchecked Sendable {
 
     private func adopt(_ child: AXUIElement) -> AXElement {
         if timeout > 0 { AXUIElementSetMessagingTimeout(child, timeout) }
-        return AXElement(element: child, timeout: timeout, fullText: fullText)
+        return AXElement(element: child, timeout: timeout)
     }
 
     func related(_ attribute: String) -> (any UIElementRef)? {
@@ -107,74 +122,134 @@ struct SystemComputerBackend: ComputerBackend {
 
     var permissions: ComputerPermissions { .current }
 
+    /// O(running apps) plus one window-list read and one accessibility read per accessory app.
     func apps() -> [RunningApp] {
         let own = ProcessInfo.processInfo.processIdentifier
         let front = NSWorkspace.shared.frontmostApplication?.processIdentifier
-        return NSWorkspace.shared.runningApplications
-            .filter { $0.activationPolicy == .regular && $0.processIdentifier != own && $0.bundleIdentifier != nil }
-            .map { RunningApp(name: $0.localizedName ?? $0.bundleIdentifier ?? "App", bundleID: $0.bundleIdentifier ?? "",
-                              pid: $0.processIdentifier, frontmost: $0.processIdentifier == front) }
-            .sorted { $0.frontmost && !$1.frontmost }
+        let windowed = Set(WindowCatalog.all(onScreenOnly: true).filter { $0.layer == 0 && $0.bounds.width > 40 && $0.bounds.height > 40 }.map(\.pid))
+        return NSWorkspace.shared.runningApplications.compactMap { app -> RunningApp? in
+            let pid = app.processIdentifier
+            guard pid != own, let id = app.bundleIdentifier,
+                  let kind = AppKind.classify(policy: app.activationPolicy, hasWindow: windowed.contains(pid),
+                                              hasStatusItem: app.activationPolicy == .accessory && Self.hasStatusItem(pid: pid)) else { return nil }
+            return RunningApp(name: app.localizedName ?? id, bundleID: id, pid: pid, frontmost: pid == front, kind: kind)
+        }.sorted { $0.frontmost && !$1.frontmost }
+    }
+
+    private static func hasStatusItem(pid: pid_t) -> Bool {
+        var bar: CFTypeRef?
+        return AXUIElementCopyAttributeValue(AXUIElementCreateApplication(pid), "AXExtrasMenuBar" as CFString, &bar) == .success && bar != nil
     }
 
     private static let probed = OSAllocatedUnfairLock(initialState: Set<pid_t>())
-    private struct Awake { var seen = Set<pid_t>(), tries: [pid_t: Int] = [:], enhanced = Set<pid_t>() }
+    private struct Awake { var cache: [pid_t: WebEnablement] = [:], enhanced = Set<pid_t>() }
     private static let awake = OSAllocatedUnfairLock(initialState: Awake())
+
+    /// Seconds one wait for the page's web area may take, the settle once it appears, and the gaps between polls.
+    static let webAreaTimeout = 4.0
+    static let webAreaPoll = 0.1
+    static let settleMax = 0.5
+    static let settlePoll = 0.05
+    /// Nodes of a web area counted to tell its subtree has stopped growing.
+    static let settleSample = 128
 
     /// Chromium and Electron build their accessibility tree only after being asked. Once per process; `awaken` asks again and waits.
     func root(pid: pid_t) -> any UIElementRef {
         let app = AXUIElementCreateApplication(pid)
-        if Self.probed.withLock({ $0.insert(pid).inserted }), Self.isChromium(pid: pid) { Self.ask(app, pid: pid) }
+        if Self.trusted(), Self.probed.withLock({ $0.insert(pid).inserted }), Self.isChromium(pid: pid) { Self.ask(app, pid: pid) }
         return AXElement(element: app)
     }
 
-    /// Chrome ignores AXManualAccessibility, which Electron honours, and builds its tree for AXEnhancedUserInterface instead. That one makes some window
-    /// managers misplace windows, so Electron never gets it and `releaseWake` turns it off again when the turn ends.
-    private static func ask(_ app: AXUIElement, pid: pid_t) {
-        AXUIElementSetAttributeValue(app, "AXManualAccessibility" as CFString, kCFBooleanTrue)
-        guard !isElectron(pid: pid), awake.withLock({ $0.enhanced.insert(pid).inserted }) else { return }
+    /// Without the Accessibility grant every ask fails, so nothing learned then may outlive it: the wake state is dropped and the first trusted look asks afresh.
+    private static func trusted() -> Bool {
+        guard AXIsProcessTrusted() else {
+            probed.withLock { $0 = [] }
+            awake.withLock { $0.cache = [:] }
+            return false
+        }
+        return true
+    }
+
+    /// Forgets that `pid` was asked, so the next `awaken` asks and waits again. For a read that found the page empty although the app was thought awake.
+    static func forgetWake(pid: pid_t) {
+        probed.withLock { _ = $0.remove(pid) }
+        awake.withLock { $0.cache[pid] = nil }
+    }
+
+    /// AXManualAccessibility is the opt-in with no side effects. AXEnhancedUserInterface makes some window managers move and resize windows, so it is tried only when
+    /// `enhanced` is allowed (the page still has no tree after the first ask) and the app reports the first unsupported; `releaseWake` turns it off when the turn ends.
+    /// The page stays pinned visible while it is driven.
+    private static func ask(_ app: AXUIElement, pid: pid_t, enhanced: Bool = false) {
+        OcclusionKeepAlive.shared.keepVisible(pid: pid)
+        guard AXUIElementSetAttributeValue(app, "AXManualAccessibility" as CFString, kCFBooleanTrue) == .attributeUnsupported, enhanced,
+              awake.withLock({ $0.enhanced.insert(pid).inserted }) else { return }
         AXUIElementSetAttributeValue(app, "AXEnhancedUserInterface" as CFString, kCFBooleanTrue)
     }
 
-    /// Asks a Chromium or Electron app for its page tree and waits up to `seconds` for a web area to show in it. Free once one was seen; after one full
-    /// wait that found nothing, later calls wait a fraction of it, so a page with no web area costs the wait once. O(nodes walked) per poll, at most 600.
-    func awaken(pid: pid_t, waiting seconds: Double) -> Bool {
-        guard !Self.awake.withLock({ $0.seen.contains(pid) }) else { return true }
-        let app = AXUIElementCreateApplication(pid)
-        Self.ask(app, pid: pid)
-        let tries = Self.awake.withLock { state -> Int in defer { state.tries[pid, default: 0] += 1 }; return state.tries[pid, default: 0] }
-        let deadline = ContinuousClock.now + .milliseconds(Int((tries == 0 ? seconds : seconds / 6) * 1000))
+    /// Asks a Chromium or Electron app for its page tree and waits up to `seconds` for a web area to show in it and stop growing. Free once one was seen for
+    /// this process lifetime; a wait that found nothing is retried after a backoff, at most `WebEnablement.maxAttempts` times. O(nodes walked) per poll, at most 600.
+    func awaken(pid: pid_t, waiting seconds: Double = SystemComputerBackend.webAreaTimeout) -> Bool {
+        guard Self.trusted() else { return false }
+        let stamp = WebEnablement.startStamp(pid: pid)
+        switch Self.awake.withLock({ WebEnablement.next(cached: $0.cache[pid], observed: stamp, now: .now) }) {
+        case .skip(let complete): return complete
+        case .run(let prior):
+            let app = AXUIElementCreateApplication(pid)
+            Self.ask(app, pid: pid)
+            let found = Self.waitForWebArea(app, pid: pid, seconds: seconds)
+            if let stamp {
+                Self.awake.withLock { $0.cache[pid] = WebEnablement(stamp: stamp, wait: found ? .complete : .timedOut(attempts: prior + 1, at: .now)) }
+            }
+            return found
+        }
+    }
+
+    private static func waitForWebArea(_ app: AXUIElement, pid: pid_t, seconds: Double) -> Bool {
+        let start = ContinuousClock.now, deadline = start + .milliseconds(Int(seconds * 1000))
+        var reasserted = false
         repeat {
-            var budget = WalkBudget(seconds: 0.5, maxNodes: 600)
-            if Self.hasWebArea(AXElement(element: app), budget: &budget) {
-                Self.awake.withLock { _ = $0.seen.insert(pid) }
+            if var size = webAreaSize(app) {
+                for _ in 0..<Int(settleMax / settlePoll) {
+                    Thread.sleep(forTimeInterval: settlePoll)
+                    guard let now = webAreaSize(app) else { break }
+                    if now > 0, now == size { break }
+                    size = now
+                }
                 return true
             }
-            Thread.sleep(forTimeInterval: 0.2)
+            if !reasserted, ContinuousClock.now - start >= (deadline - start) / 2 { reasserted = true; ask(app, pid: pid, enhanced: true) }
+            Thread.sleep(forTimeInterval: webAreaPoll)
         } while ContinuousClock.now < deadline
         return false
     }
 
-    private static func hasWebArea(_ element: AXElement, budget: inout WalkBudget) -> Bool {
-        guard budget.spend() else { return false }
-        if element.node().role == "AXWebArea" { return true }
+    /// Nodes under the first web area, counted up to `settleSample`; nil when the tree has none.
+    private static func webAreaSize(_ app: AXUIElement) -> Int? {
+        var budget = WalkBudget(seconds: 0.5, maxNodes: 600)
+        guard let area = firstWebArea(AXElement(element: app), budget: &budget) else { return nil }
+        var count = WalkBudget(seconds: 0.5, maxNodes: settleSample)
+        ElementSearch.walk(area, budget: &count) { _, _, _ in }
+        return count.visited
+    }
+
+    private static func firstWebArea(_ element: AXElement, budget: inout WalkBudget) -> AXElement? {
+        guard budget.spend() else { return nil }
+        if element.node().role == "AXWebArea" { return element }
         for child in element.children() {
-            if let child = child as? AXElement, hasWebArea(child, budget: &budget) { return true }
+            if let child = child as? AXElement, let found = firstWebArea(child, budget: &budget) { return found }
         }
-        return false
+        return nil
     }
 
-    /// Turns AXEnhancedUserInterface back off in the apps this process turned it on in. Their page trees go away until they are asked again.
+    /// Turns AXEnhancedUserInterface back off in the apps this process turned it on in, and lets the pinned windows report occlusion again.
+    /// Their page trees go away until they are asked again.
     static func releaseWake() {
-        let pids = awake.withLock { state -> Set<pid_t> in defer { state = Awake() }; return state.enhanced }
+        let pids = awake.withLock { state -> Set<pid_t> in
+            defer { state.enhanced.forEach { state.cache[$0] = nil }; state.enhanced = [] }
+            return state.enhanced
+        }
         for pid in pids { AXUIElementSetAttributeValue(AXUIElementCreateApplication(pid), "AXEnhancedUserInterface" as CFString, kCFBooleanFalse) }
-    }
-
-    /// The application element with no per-value clip, for readers that want a window's whole text.
-    func fullTextRoot(pid: pid_t) -> any UIElementRef {
-        guard var app = root(pid: pid) as? AXElement else { return root(pid: pid) }
-        app.fullText = true
-        return app
+        OcclusionKeepAlive.shared.releaseAll()
     }
 
     func focused(pid: pid_t) -> (any UIElementRef)? { root(pid: pid).related(kAXFocusedUIElementAttribute) }
@@ -186,10 +261,16 @@ struct SystemComputerBackend: ComputerBackend {
 
     static func isElectron(pid: pid_t) -> Bool { frameworks(of: pid)?.contains("Electron Framework.framework") == true }
 
+    /// Chromium-derived engines (Chrome, Electron, CEF hosts) build their web tree lazily; a WebKit host exposes its web area at once. Judged by the frameworks
+    /// the bundle ships, not a bundle-id list.
+    static func hasLazyWebAccessibility(frameworks: [String]) -> Bool {
+        frameworks.contains { name in ["chrom", "electron", "cef"].contains { name.lowercased().contains($0) } }
+    }
+
     /// O(frameworks in the bundle), a handful of stat calls.
     static func isChromium(pid: pid_t) -> Bool {
         guard let frameworks = frameworks(of: pid), let bundle = NSRunningApplication(processIdentifier: pid)?.bundleURL else { return false }
-        return frameworks.contains("Electron Framework.framework") || frameworks.contains { name in
+        return hasLazyWebAccessibility(frameworks: frameworks) || frameworks.contains { name in
             name.hasSuffix(".framework") && FileManager.default.fileExists(
                 atPath: bundle.appendingPathComponent("Contents/Frameworks/\(name)/Versions/Current/Resources/chrome_100_percent.pak").path)
         }

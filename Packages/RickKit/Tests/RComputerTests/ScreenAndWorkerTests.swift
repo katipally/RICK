@@ -53,16 +53,6 @@ private final class FakeScreenReader: ScreenContextReading {
     #expect(reader.calls.isEmpty)
 }
 
-@Test @MainActor func screenContextRefusesATurnThatDoesNotAskAboutTheScreen() async throws {
-    for intent in [TurnIntent.smallTalk, .task] {
-        let reader = FakeScreenReader()
-        let screen = ScreenContextSession(reader: reader, trace: ToolTrace(), maxPixels: 100, intent: intent) { _, _ in "unused" }
-        do { _ = try await screen.read(question: "can you hear", bundleID: ""); Issue.record("A \(intent) turn must not read the screen") }
-        catch { #expect(error.localizedDescription == "Only reads the screen when you ask about it.") }
-        #expect(reader.calls.isEmpty)
-    }
-}
-
 private struct WorkerModel: ChatModel {
     var hangs = false
     func stream(_ request: ModelRequest) -> AsyncThrowingStream<ModelStreamEvent, Error> {

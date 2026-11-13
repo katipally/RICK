@@ -117,7 +117,7 @@ private actor Events {
     let audit = RecordingAudit()
     let url = FileManager.default.temporaryDirectory.appendingPathComponent("rick-approver-\(UUID().uuidString).json")
     let settings = ConfigFile(url: url, fallback: RickSettings(), decode: RickSettings.decode, encode: { try $0.encoded() })
-    let approver = Approver(settings: settings, presenter: AlwaysAllow(), audit: audit)
+    let approver = Approver(settings: settings, presenter: AlwaysAllow(), audit: audit, sessionPass: .declined)
     _ = try await SubAgentContext.$taskID.withValue("child-1") {
         try await approver.authorize(ApprovalRequest(tool: "computer", action: "act", summary: "Press", risk: .destructive, taskID: "parent-1"))
     }

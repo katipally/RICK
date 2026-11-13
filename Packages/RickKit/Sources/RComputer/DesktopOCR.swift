@@ -37,25 +37,3 @@ enum DesktopOCR {
         } }
     }
 }
-
-extension DesktopOCR {
-    private actor Gate {
-        private var busy = false
-        private var waiting: [CheckedContinuation<Void, Never>] = []
-        func enter() async { if busy { await withCheckedContinuation { waiting.append($0) } } else { busy = true } }
-        func leave() { if waiting.isEmpty { busy = false } else { waiting.removeFirst().resume() } }
-    }
-    private static let gate = Gate()
-
-    /// Every line Vision reads in `image`, unclipped and in its reading order, joined by newlines. One page at a time, so a slow page
-    /// never runs beside another. Empty when nothing is read or the request fails.
-    static func pageText(_ image: CGImage) async -> String {
-        await gate.enter()
-        var request = RecognizeTextRequest()
-        request.recognitionLevel = .accurate
-        request.usesLanguageCorrection = false
-        let observations = try? await request.perform(on: image)
-        await gate.leave()
-        return (observations ?? []).compactMap { $0.topCandidates(1).first?.string }.joined(separator: "\n")
-    }
-}

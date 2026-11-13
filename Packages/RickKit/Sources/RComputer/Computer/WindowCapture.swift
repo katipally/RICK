@@ -16,12 +16,14 @@ enum WindowCapture {
     static let defaultMaxEdge = 1568
     /// Rick decodes at most this many bytes of a screenshot, so a noisy one is shrunk until it fits.
     static let maxBytes = 6_000_000
+    /// Most pixels SCK is asked for, even at native resolution: a huge window would otherwise be rendered in full before the PNG shrink loop.
+    static let maxCapturePixels = 16_000_000
     private static let shrinkStep = 0.7
     private static let smallestEdge = 256
 
     /// Captures through ScreenCaptureKit's desktop-independent window filter, so the pixels are the window's own: other windows in front of it,
     /// or a window on another Space, do not change them. `maxEdge` nil means the default; 0 means native resolution.
-    /// Refuses windows of password managers and the sign-in screen, as Rick's screen reader does.
+    /// Refuses windows of sensitive apps and the sign-in screen, as Rick's screen reader does.
     static func capture(windowID: Int, maxEdge: Int?) async throws -> WindowShot {
         guard CGPreflightScreenCaptureAccess() else { throw SoftFailure(ComputerPermissions.screenRecordingMessage) }
         let content = try await SCShareableContent.excludingDesktopWindows(false, onScreenWindowsOnly: false)
@@ -29,19 +31,22 @@ enum WindowCapture {
         guard let window = content.windows.first(where: { Int($0.windowID) == windowID }) else {
             throw SoftFailure("ScreenCaptureKit does not list window \(windowID).")
         }
-        guard !MacScreenContextReader.sensitiveApps.contains(window.owningApplication?.bundleIdentifier.lowercased() ?? "") else {
-            throw SoftFailure("Rick does not capture password managers or the sign-in screen.")
+        let owner = window.owningApplication
+        guard owner?.processID != ProcessInfo.processInfo.processIdentifier else { throw SoftFailure("Rick does not capture its own windows.") }
+        guard !SensitiveApps.covers(bundleID: owner?.bundleIdentifier ?? "", name: owner?.applicationName ?? ""),
+              !SensitiveApps.hidesWindow(bundleID: owner?.bundleIdentifier ?? "", title: window.title) else {
+            throw SoftFailure("Rick does not capture sensitive apps such as password managers, banks or the sign-in screen.")
         }
         let filter = SCContentFilter(desktopIndependentWindow: window)
         let native = CGSize(width: window.frame.width * CGFloat(filter.pointPixelScale), height: window.frame.height * CGFloat(filter.pointPixelScale))
-        let size = fit(native, maxEdge: maxEdge ?? defaultMaxEdge)
+        let size = capped(fit(native, maxEdge: maxEdge ?? defaultMaxEdge))
         let config = SCStreamConfiguration()
         config.width = Int(size.width)
         config.height = Int(size.height)
         config.showsCursor = false
         // Without it the image includes the window's drop shadow, so its pixels would not map linearly onto the window's frame.
         config.ignoreShadowsSingleWindow = true
-        var image = try await SCScreenshotManager.captureImage(contentFilter: filter, configuration: config)
+        var image = try await ScreenshotTimeout.captureImage(filter, config)
         try Task.checkCancellation()
         while true {
             guard let png = encode(image) else { throw SoftFailure("The screenshot could not be encoded.") }
@@ -50,6 +55,12 @@ enum WindowCapture {
             }
             image = ImageBudget.downscale(image, maxPixels: Int(Double(image.width * image.height) * shrinkStep * shrinkStep))
         }
+    }
+
+    /// `size` scaled down so it holds at most `maxCapturePixels`.
+    static func capped(_ size: CGSize) -> CGSize {
+        let fitted = ImageBudget.fit(width: max(1, Int(size.width)), height: max(1, Int(size.height)), maxPixels: maxCapturePixels)
+        return CGSize(width: fitted.width, height: fitted.height)
     }
 
     /// `size` scaled down so its longer side is at most `maxEdge`; 0 or a smaller image keeps it. Never below one pixel.

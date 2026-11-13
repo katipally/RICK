@@ -58,6 +58,7 @@ struct NativeComputerInput: RickComputerInput {
     /// The takeover watch of the whole session, shared by every real gesture and run of keys.
     let session: TakeoverSession
     let clipboard: any ClipboardHost
+    let menus: any MenuKeyPressing
     /// Shows the agent cursor along each planned path. Defaults to placing `cursor` sample by sample.
     let motion: any ComputerMotion
     let trail = CursorTrail()
@@ -66,11 +67,11 @@ struct NativeComputerInput: RickComputerInput {
     init(sink: any PidEventSink = SkyLightEventSink(), windows: any ComputerWindows = SystemComputerWindows(), priming: any KeyWindowPriming = SkyLightKeyPriming(),
          focusGuard: any KeyFocusGuarding = KeyFocusGuard.shared, cursor: any ComputerCursor = NoComputerCursor(), skyLight: SkyLightSymbols = .system,
          real: any RealPointerHost = SystemRealPointerHost(), realPointer: @escaping @Sendable () async -> Bool = { ComputerPointerSetting.enabled() },
-         layouts: any KeyboardLayoutProvider = SystemKeyboardLayouts(), takeover: any UserInputMonitor = SystemUserInputMonitor(), clipboard: any ClipboardHost = SystemClipboard(),
+         layouts: any KeyboardLayoutProvider = SystemKeyboardLayouts(), takeover: any UserInputMonitor = SystemUserInputMonitor(), clipboard: any ClipboardHost = SystemClipboard(), menus: any MenuKeyPressing = AXMenuKeyPress(),
          motion: (any ComputerMotion)? = nil, pause: @escaping @Sendable (Duration) async throws -> Void = { if $0 > .zero { try await Task.sleep(for: $0) } }) {
         self.sink = sink; self.windows = windows; self.priming = priming; self.focusGuard = focusGuard
         self.cursor = cursor; self.skyLight = skyLight; self.real = real; self.realPointer = realPointer; self.pause = pause
-        self.layouts = layouts; self.session = TakeoverSession(monitor: takeover); self.clipboard = clipboard
+        self.layouts = layouts; self.session = TakeoverSession(monitor: takeover); self.clipboard = clipboard; self.menus = menus
         self.motion = motion ?? CursorPlacingMotion(cursor: cursor, pause: pause)
     }
 
@@ -82,17 +83,17 @@ struct NativeComputerInput: RickComputerInput {
             guard let key = args.string("key"), !key.isEmpty else { throw ComputerRefusal("invalid_argument", "press_key needs a key.") }
             let layout = await layouts.keymap(ascii: true)
             let chord = try ComputerKeys.chord(key: key, modifiers: args.strings("modifiers") ?? [], layout: layout)
-            let sent = try await sendKeys(request, [chord])
-            return ComputerReply.action("Pressed \(key) on pid \(sent.pid).", effect: "unverifiable", route: "cgevent", sent.extra)
+            let sent = try await sendKeys(request, [chord], equivalent: MenuKeyEquivalent(key: key, modifiers: args.strings("modifiers") ?? []))
+            return ComputerReply.action("Pressed \(key) on pid \(sent.pid).", effect: "unverifiable", route: sent.route, sent.extra)
         }
     }
 
     func hotkey(_ request: ComputerInputRequest) async throws -> JSONValue {
         try await attempt {
             let chord = try ComputerKeys.chord(keys: request.arguments.strings("keys") ?? [], layout: await layouts.keymap(ascii: true))
-            let sent = try await sendKeys(request, [chord])
+            let sent = try await sendKeys(request, [chord], equivalent: MenuKeyEquivalent(keys: request.arguments.strings("keys") ?? []))
             let shown = (request.arguments.strings("keys") ?? []).joined(separator: "+")
-            return ComputerReply.action("Pressed \(shown) on pid \(sent.pid). Read the window before sending it again.", effect: "unverifiable", route: "cgevent", sent.extra)
+            return ComputerReply.action("Pressed \(shown) on pid \(sent.pid). Read the window before sending it again.", effect: "unverifiable", route: sent.route, sent.extra)
         }
     }
 
@@ -227,13 +228,22 @@ struct NativeComputerInput: RickComputerInput {
 
     static func freshSeed() -> UInt64 { .random(in: .min ... .max) }
 
-    private struct KeysSent { var pid: pid_t; var extra: [String: JSONValue] }
+    private struct KeysSent { var pid: pid_t; var extra: [String: JSONValue]; var route = "cgevent" }
 
-    private func sendKeys(_ request: ComputerInputRequest, _ chords: [ComputerKeyChord]) async throws -> KeysSent {
+    /// A background Command chord of a native app presses the menu item it stands for, when the menu has one; otherwise the keys go out.
+    private func sendKeys(_ request: ComputerInputRequest, _ chords: [ComputerKeyChord], equivalent: MenuKeyEquivalent? = nil) async throws -> KeysSent {
         let foreground = try await wantsForeground(request.arguments)
         let target = try keyboardTarget(request)
         if foreground { try await bringForward(pid: target.pid, window: target.windowID) }
         try await focusElement(request)
+        if !foreground, chords.count == 1, let equivalent, !SystemComputerBackend.isChromium(pid: target.pid) {
+            let watch = FrontWatch(target: target.pid)
+            if await menus.press(equivalent, pid: target.pid) {
+                var extra: [String: JSONValue] = ["event_route": .string("ax_menu_item")]
+                if await watch.finish() { extra["focus_changed"] = .bool(true) }
+                return KeysSent(pid: target.pid, extra: extra, route: "ax_menu_item")
+            }
+        }
         return try await withKeyContext(request, target: target, real: foreground) { poster in
             for chord in chords {
                 try await requireFront(target.pid, poster)
@@ -277,14 +287,16 @@ struct NativeComputerInput: RickComputerInput {
         return target
     }
 
-    /// The element named by `element_token` takes keyboard focus first. Web content can acknowledge the write without moving the page's real
-    /// first responder, so focus is read back and a key is only sent if it landed.
+    /// The element named by `element_token` takes keyboard focus first, by a background click on it: writing AXFocused can activate the whole app.
+    /// Web content can acknowledge a click without moving the page's real first responder, so focus is read back and a key is only sent if it landed.
     private func focusElement(_ request: ComputerInputRequest) async throws {
         guard let element = request.target?.element else { return }
-        let focused = await ComputerBlocking.run {
-            element.write(kAXFocusedAttribute, flag: true) == .done && element.text(kAXFocusedAttribute) == "1"
+        let isFocused = { await ComputerBlocking.run { element.node().focused } }
+        if await !isFocused() {
+            _ = try await performClick(request)
+            try await pause(Self.focusSettle)
         }
-        guard focused else {
+        guard await isFocused() else {
             throw ComputerRefusal("target_focus_unconfirmed", "The element did not confirm keyboard focus, so no keys were sent: they could have gone to another control. Read the window again, or click the field first.", next: "get_window_state")
         }
     }
@@ -298,7 +310,7 @@ struct NativeComputerInput: RickComputerInput {
         let aim = try await aimAtPoint(request)
         let count = min(max(request.arguments.int("count") ?? 1, 1), PointerPlans.maxClickPairs)
         let modifiers = try request.arguments.strings("modifier").map { try Self.modifiers($0) } ?? []
-        let poster = try EventPoster(sink: sink, skyLight: skyLight, pid: aim.pid, window: aim.window, real: foreground ? real : nil)
+        let poster = try EventPoster(sink: sink, skyLight: skyLight, pid: aim.pid, window: aim.window, origin: aim.frame.bounds.origin, real: foreground ? real : nil)
         if !foreground {
             await moveAgentCursor(to: aim.point, width: aim.width, window: aim.window)
             await cursor.pulse()
@@ -341,7 +353,7 @@ struct NativeComputerInput: RickComputerInput {
             let steps = args.int("steps") ?? Self.defaultDragSteps
             let modifiers = try args.strings("modifier").map { try Self.modifiers($0) } ?? []
             let aim = PointerAim(pid: window.pid, window: window.id, frame: window.frame, point: start)
-            let poster = try EventPoster(sink: sink, skyLight: skyLight, pid: aim.pid, window: aim.window, real: foreground ? real : nil)
+            let poster = try EventPoster(sink: sink, skyLight: skyLight, pid: aim.pid, window: aim.window, origin: aim.frame.bounds.origin, real: foreground ? real : nil)
             if !foreground {
                 await moveAgentCursor(to: start, window: window.id)
                 await cursor.pulse()
@@ -389,7 +401,7 @@ struct NativeComputerInput: RickComputerInput {
             let by = page ? "page" : "line"
             if args.double("x") != nil || request.target?.resolved != nil {
                 let aim = try await aimAtPoint(request)
-                let poster = try EventPoster(sink: sink, skyLight: skyLight, pid: aim.pid, window: aim.window, real: foreground ? real : nil)
+                let poster = try EventPoster(sink: sink, skyLight: skyLight, pid: aim.pid, window: aim.window, origin: aim.frame.bounds.origin, real: foreground ? real : nil)
                 if !foreground { await moveAgentCursor(to: aim.point, width: aim.width, window: aim.window) }
                 try await withGesture(aim, real: foreground, poster) { home in
                     if foreground { try await approach(from: home, aim, poster) }
@@ -434,7 +446,7 @@ struct NativeComputerInput: RickComputerInput {
             guard window.frame.bounds.contains(point) else { throw ComputerRefusal("point_outside_window", "(\(Int(x)), \(Int(y))) is outside window \(window.id), so nothing was sent.", next: "get_window_state") }
             await moveAgentCursor(to: point, window: window.id)
             // A mouse move to the one process: hover states update in apps that track the event stream, and the real pointer stays put.
-            let poster = try EventPoster(sink: sink, skyLight: skyLight, pid: window.pid, window: window.id)
+            let poster = try EventPoster(sink: sink, skyLight: skyLight, pid: window.pid, window: window.id, origin: window.frame.bounds.origin)
             try poster.mouse(PointerStep(kind: .move, point: point, phase: 2, clickState: 0))
             return ComputerReply.action("Moved the agent cursor to window pixel (\(Int(x)), \(Int(y))) in window \(window.id) and posted a mouse move to pid \(window.pid).",
                                         effect: "unverifiable", route: "cgevent", poster.evidence)
@@ -591,7 +603,7 @@ struct NativeComputerInput: RickComputerInput {
     private func hold(_ modifiers: [ComputerModifier], _ poster: EventPoster, _ gesture: () async throws -> Void) async throws {
         var flags = CGEventFlags()
         var pressed: [ComputerModifier] = []
-        func release() { for modifier in pressed.reversed() { flags.remove(modifier.flag); try? poster.key(modifier.code, down: false, flags: flags, text: nil, checked: false) } }
+        func release() { poster.flags = CGEventFlags(); for modifier in pressed.reversed() { flags.remove(modifier.flag); try? poster.key(modifier.code, down: false, flags: flags, text: nil, checked: false) } }
         do {
             for modifier in modifiers where !pressed.contains(modifier) {
                 flags.insert(modifier.flag)
@@ -707,6 +719,11 @@ struct NativeComputerInput: RickComputerInput {
     /// The takeover watch stops and the pointer's place is forgotten, so what the user does during background-only steps is not held against the next real act.
     func backgroundActDone() async { session.reset() }
 
+    func showAction(at point: CGPoint, width: CGFloat, window: Int?) async {
+        await moveAgentCursor(to: point, width: width, window: window)
+        await cursor.pulse()
+    }
+
     /// The session ended: the takeover watch stops and the pointer's place is forgotten.
     func finish() async { session.reset() }
 
@@ -716,13 +733,13 @@ struct NativeComputerInput: RickComputerInput {
     private func wantsForeground(_ args: ComputerArguments) async throws -> Bool {
         guard args.string("delivery_mode") == "foreground" else { return false }
         guard await realPointer() else {
-            throw ComputerRefusal("foreground_unavailable", "Bringing an app forward and using the real pointer and keyboard is switched off (computer_real_pointer in settings.json), so a foreground delivery is not available. Nothing was sent. Use the app's accessibility route, a keyboard route, or ask the user to do this step.",
+            throw ComputerRefusal("foreground_unavailable", "Bringing an app forward and using the real pointer and keyboard is switched off (app_control in settings.json), so a foreground delivery is not available. Nothing was sent. Use the app's accessibility route, a keyboard route, or ask the user to do this step.",
                                   ["reason": .string("real_pointer_disabled")])
         }
         return true
     }
 
-    /// Refusals become the reply a call to the helper would have returned; cancellation and other errors pass through.
+    /// Refusals become the reply the driver's tool returns; cancellation and other errors pass through.
     private func attempt(_ body: () async throws -> JSONValue) async throws -> JSONValue {
         do { return try await body() }
         catch let refusal as ComputerRefusal { return refusal.reply }

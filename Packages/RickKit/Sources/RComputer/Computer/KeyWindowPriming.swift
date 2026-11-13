@@ -1,6 +1,7 @@
 import AppKit
 import ApplicationServices
 import Foundation
+import RHome
 import os
 
 struct ComputerWindowFrame: Equatable, Sendable {
@@ -111,6 +112,8 @@ struct SkyLightKeyPriming: KeyWindowPriming {
     static let focusPoll = Duration.milliseconds(40)
     /// AppKit updates its active-window routing in this time after a focus record.
     static let pointerSettle = Duration.milliseconds(50)
+    /// After a click the renderer still reads the window as key; the target's focus loss waits this long so the click is not cut off.
+    static let rendererSettle = Duration.milliseconds(100)
     /// The records go out at most twice: the second pass catches an app that was still handling the first.
     static let keyAttempts = 2
 
@@ -123,16 +126,14 @@ struct SkyLightKeyPriming: KeyWindowPriming {
     }
 
     func primeForPointer(pid: pid_t, window: Int) async -> KeyPrimeResult {
-        guard skyLight.canPrimeKeyWindow, let target = UInt32(exactly: window) else { return .ready(.none) }
-        let previous = await previousKeyWindow(excluding: pid)
-        // Only the focus record: a defocus to the user's app would make their key window resign and drop their typing.
+        guard skyLight.canPrimeKeyWindow, let target = UInt32(exactly: window), !isFront(pid) else { return .ready(.none) }
+        // Never a defocus or a restore to the user's app: that would make their key window resign and drop their typing.
         guard let status = post([WindowServerRecord.focus(window: target, gaining: true)], window: target, pid: pid) else { return .ready(.none) }
         if status == WindowServerHealth.invalidConnection { return .refused(Self.invalidConnectionRefusal(pid: pid, window: window)) }
         try? await Task.sleep(for: Self.pointerSettle)
         return .ready(KeyWindowScope { [self] in
+            try? await Task.sleep(for: Self.rendererSettle)
             _ = post([WindowServerRecord.focus(window: target, gaining: false)], window: target, pid: pid)
-            guard let previous, let window = UInt32(exactly: previous.window) else { return }
-            _ = post([WindowServerRecord.focus(window: window, gaining: true)], window: window, pid: previous.pid)
         })
     }
 
@@ -195,6 +196,7 @@ struct SkyLightKeyPriming: KeyWindowPriming {
 
     private static func send(_ records: [[UInt8]], window: UInt32, pid: pid_t, skyLight: SkyLightSymbols) -> Int32? {
         guard let psn = skyLight.serialNumber(window: window, pid: pid) else { return nil }
+        ComputerTrace.focus("KeyWindowPriming SLPS records x\(records.count)", target: pid, detail: "win \(window)")
         var status: Int32?
         for record in records {
             status = skyLight.post(record: record, to: psn)
@@ -203,13 +205,8 @@ struct SkyLightKeyPriming: KeyWindowPriming {
         return status
     }
 
-    /// The key window of the app the user is in, so it can get key back. Nil when that is the target itself or cannot be read.
-    private func previousKeyWindow(excluding pid: pid_t) async -> (pid: pid_t, window: Int)? {
-        guard let front = skyLight.frontProcessPID() ?? NSWorkspace.shared.frontmostApplication?.processIdentifier, front != pid else { return nil }
-        let ax = ax
-        return await ComputerBlocking.run {
-            ax.application(pid: front).element(kAXFocusedWindowAttribute)?.windowID.map { (front, $0) }
-        }
+    private func isFront(_ pid: pid_t) -> Bool {
+        (skyLight.frontProcessPID() ?? NSWorkspace.shared.frontmostApplication?.processIdentifier) == pid
     }
 
     static func notKeyRefusal(window: Int, reading: KeyFocusReading) -> ComputerRefusal {

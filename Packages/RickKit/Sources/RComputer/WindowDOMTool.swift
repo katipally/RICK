@@ -26,7 +26,7 @@ struct WindowDOMTool: Tool {
         let window: Int
         let tabs: Set<String>
     }
-    private let client: any CUACalling
+    private let client: any DesktopDriverCalling
     private let consent: AppConsent
     private let budget: ComputerBudget
     private let trace: ToolTrace
@@ -37,7 +37,7 @@ struct WindowDOMTool: Tool {
     private var stopped = false
     private var busy = false
 
-    init(client: any CUACalling, consent: AppConsent, budget: ComputerBudget, trace: ToolTrace,
+    init(client: any DesktopDriverCalling, consent: AppConsent, budget: ComputerBudget, trace: ToolTrace,
          runningPID: @escaping (String) -> Int32? = { NSRunningApplication.runningApplications(withBundleIdentifier: $0).first?.processIdentifier }) {
         self.client = client; self.consent = consent; self.budget = budget; self.trace = trace
         self.runningPID = runningPID
@@ -51,7 +51,7 @@ struct WindowDOMTool: Tool {
         try check()
         let result = try await client.call(name, args.merging(["session": .string(sessionID)]) { _, new in new })
         try check()
-        try CUADesktopDriver.requireSuccess(result)
+        try DriverReplies.requireSuccess(result)
         guard let data = result["structuredContent"] else { throw SoftFailure("Browser driver returned no structured evidence.") }
         return data
     }

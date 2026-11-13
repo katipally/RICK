@@ -23,12 +23,12 @@ struct ComputerHost: Sendable {
     static let live = ComputerHost()
 }
 
-/// Computer use inside Rick's own process, speaking the call names and reply shapes of the helper it replaces.
+/// Computer use inside Rick's own process, serving the computer tool names and reply shapes (`content`, `structuredContent`, `isError`).
 /// Reads and accessibility actions live here; synthetic input and browser access go through `input` and `dom`.
 ///
 /// The actor owns the session state and runs in turn. Accessibility calls are synchronous IPC to other apps, so they run on their own
 /// threads through `bounded` and never hold the actor, the main actor or the cooperative pool.
-actor RickComputerDriver: CUACalling {
+actor RickComputerDriver: DesktopDriverCalling {
     static let allowed: Set<String> = ["health_report", "check_permissions", "list_windows", "get_window_state", "launch_app",
         "click", "type_text", "set_value", "press_key", "hotkey", "invoke_menu", "scroll", "drag", "move_cursor", "verify_state", "end_session", "page",
         "get_browser_state", "browser_prepare", "browser_click", "browser_navigate"]

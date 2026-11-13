@@ -3,6 +3,7 @@ import ApplicationServices
 import FoundationModels
 import RChat
 import ScreenCaptureKit
+import os
 
 /// Remembers the app the person was using before opening Rick. No screen capture or AX reads
 /// happen while monitoring; capture is performed only when the model calls screen_context.
@@ -31,15 +32,25 @@ public final class ScreenContextMonitor {
         if !bundleID.isEmpty {
             return NSRunningApplication.runningApplications(withBundleIdentifier: bundleID).first
         }
-        if let front = NSWorkspace.shared.frontmostApplication,
-           front.processIdentifier != ProcessInfo.processInfo.processIdentifier { return front }
+        let own = ProcessInfo.processInfo.processIdentifier
+        let front = NSWorkspace.shared.frontmostApplication.map(\.processIdentifier).flatMap { $0 == own ? nil : $0 }
+        let running = { NSRunningApplication(processIdentifier: $0).map { !$0.isTerminated } ?? false }
+        if let pid = ComputerTarget.select(target: ComputerTarget.pid, isRunning: running, fallback: front),
+           let app = NSRunningApplication(processIdentifier: pid) { return app }
         return lastApp.flatMap { $0.isTerminated ? nil : $0 }
+    }
+
+    /// The app the person is using: the one in front, or the last one before Rick when Rick is in front.
+    var frontApp: NSRunningApplication? {
+        let own = ProcessInfo.processInfo.processIdentifier
+        return [NSWorkspace.shared.frontmostApplication, lastApp].compactMap { $0 }.first { $0.processIdentifier != own && !$0.isTerminated && $0.activationPolicy == .regular }
     }
 
     /// Apps to read first: the one in front now, then the last one used before Rick.
     var recentApps: [NSRunningApplication] {
         let own = ProcessInfo.processInfo.processIdentifier
-        return [NSWorkspace.shared.frontmostApplication, lastApp].compactMap { $0 }.filter { $0.processIdentifier != own && !$0.isTerminated }
+        let held = ComputerTarget.pid.flatMap(NSRunningApplication.init(processIdentifier:))
+        return [held, NSWorkspace.shared.frontmostApplication, lastApp].compactMap { $0 }.filter { $0.processIdentifier != own && !$0.isTerminated }
     }
 
     /// App identity only; does not read a window, selection or screen contents.
@@ -105,16 +116,39 @@ enum ScreenTarget {
 
 /// Apps whose windows Rick never captures or offers.
 public enum SensitiveApps {
-    public static func contains(bundleID: String) -> Bool { MacScreenContextReader.sensitiveApps.contains(bundleID.lowercased()) }
+    private static let extra = OSAllocatedUnfairLock<@Sendable () -> [String]>(initialState: { [] })
+
+    /// Where the user's own additions come from, read at each use so every capture path honors a change in Settings.
+    public static func useExtra(_ read: @escaping @Sendable () -> [String]) { extra.withLock { $0 = read } }
+
+    public static func contains(bundleID: String) -> Bool {
+        let id = bundleID.lowercased()
+        return SensitiveAppList.builtIn.contains(id) || extra.withLock { $0 }().contains { $0.lowercased() == id }
+    }
+
+    /// The built-in list, its name markers and the user's additions.
+    public static func covers(bundleID: String, name: String) -> Bool { covers(bundleID: bundleID, name: name, extra: extra.withLock { $0 }()) }
 
     /// The built-in list, its name markers (banks, brokerages, crypto) and `extra` bundle IDs the user added.
     public static func covers(bundleID: String, name: String, extra: [String]) -> Bool {
         SensitiveAppList(extra: extra).covers(bundleID: bundleID, name: name)
     }
 
+    public static func coversHost(_ host: String) -> Bool { SensitiveAppList(extra: extra.withLock { $0 }()).coversHost(host) }
+
     /// A System Settings window to cut out of a capture even when unfocused: a privacy pane, or any window whose title cannot be read.
     public static func hidesWindow(bundleID: String, title: String?) -> Bool {
         SensitiveAppList().hidesWindow(bundleID: bundleID, title: title)
+    }
+
+    /// Apps a display capture must leave out: Rick, every covered app, and any app with a window `hidesWindow` flags. O(apps + windows).
+    static func hiddenApps(in content: SCShareableContent, ownPID: pid_t) -> [SCRunningApplication] {
+        var withHiddenWindow = Set<pid_t>()
+        for window in content.windows {
+            guard let owner = window.owningApplication, hidesWindow(bundleID: owner.bundleIdentifier, title: window.title) else { continue }
+            withHiddenWindow.insert(owner.processID)
+        }
+        return content.applications.filter { $0.processID == ownPID || withHiddenWindow.contains($0.processID) || covers(bundleID: $0.bundleIdentifier, name: $0.applicationName) }
     }
 }
 
@@ -136,14 +170,12 @@ struct MacScreenContextReader: ScreenContextReading {
         }
         let recent = monitor.recentApps
         let leading = named ?? recent.first
-        guard !Self.sensitiveApps.contains(leading?.bundleIdentifier?.lowercased() ?? "") else {
-            throw SoftFailure("Rick does not capture password managers or the sign-in screen.")
+        guard !(leading.map { SensitiveApps.covers(bundleID: $0.bundleIdentifier ?? "", name: $0.localizedName ?? "") } ?? false) else {
+            throw SoftFailure("Rick does not capture sensitive apps such as password managers, banks or the sign-in screen.")
         }
         let content = try await SCShareableContent.excludingDesktopWindows(true, onScreenWindowsOnly: true)
         try Task.checkCancellation()
-        let hidden = content.applications.filter {
-            $0.processID == ownPID || Self.sensitiveApps.contains($0.bundleIdentifier.lowercased())
-        }
+        let hidden = SensitiveApps.hiddenApps(in: content, ownPID: ownPID)
         let windows = content.windows.compactMap { window in
             window.owningApplication.map { ScreenWindow(id: Int(window.windowID), pid: $0.processID, layer: window.windowLayer, width: window.frame.width, height: window.frame.height, origin: window.frame.origin) }
         }
@@ -202,24 +234,17 @@ struct MacScreenContextReader: ScreenContextReading {
         guard secure == false else { throw SoftFailure("Screen capture stopped: a secure field is focused or its state could not be checked.") }
     }
 
-    private func snapshot(_ filter: SCContentFilter, points: CGSize, maxPixels: Int, sourceRect: CGRect? = nil) async throws -> CGImage {
+    private func snapshot(_ filter: sending SCContentFilter, points: CGSize, maxPixels: Int, sourceRect: CGRect? = nil) async throws -> CGImage {
         let config = SCStreamConfiguration()
         if let sourceRect { config.sourceRect = sourceRect }
         let scale = CGFloat(filter.pointPixelScale)
         let size = ImageBudget.fit(width: max(1, Int(points.width * scale)), height: max(1, Int(points.height * scale)), maxPixels: maxPixels)
         config.width = size.width; config.height = size.height
         config.showsCursor = false
-        let image = try await SCScreenshotManager.captureImage(contentFilter: filter, configuration: config)
+        let image = try await ScreenshotTimeout.captureImage(filter, config)
         try Task.checkCancellation()
         return image
     }
-
-    nonisolated static let sensitiveApps: Set<String> = [
-        "com.apple.passwords", "com.apple.securityagent", "com.apple.keychainaccess", "com.apple.loginwindow", "com.apple.screensaver.engine",
-        "com.1password.1password", "com.1password.1password7", "com.agilebits.onepassword7",
-        "com.agilebits.onepassword-osx", "com.bitwarden.desktop", "com.dashlane.dashlanephonefinal",
-        "com.lastpass.lastpass", "org.keepassxc.keepassxc"
-    ]
 }
 
 @MainActor
@@ -229,13 +254,12 @@ final class ScreenContextSession {
     private let describe: Describe
     private let trace: ToolTrace
     private let maxPixels: Int
-    private let intent: TurnIntent
     private let limit: Duration
     private var busy = false
     private var stopped = false
 
-    convenience init(backend deferred: DeferredBackend, trace: ToolTrace, intent: TurnIntent = .desktop) {
-        self.init(reader: MacScreenContextReader(), trace: trace, maxPixels: ImageBudget.maxPixels(contextSize: deferred.contextSize), intent: intent) { capture, question in
+    convenience init(backend deferred: DeferredBackend, trace: ToolTrace) {
+        self.init(reader: MacScreenContextReader(), trace: trace, maxPixels: ImageBudget.maxPixels(contextSize: deferred.contextSize)) { capture, question in
             let backend = await deferred()
             guard backend.supportsImages else { throw ChatError.imagesUnavailable }
             // Describing someone's own screen transforms untrusted text, which Apple's permissive mode covers.
@@ -255,8 +279,8 @@ final class ScreenContextSession {
             return result.content
         }
     }
-    init(reader: any ScreenContextReading, trace: ToolTrace, maxPixels: Int, intent: TurnIntent = .desktop, limit: Duration = .seconds(45), describe: @escaping Describe) {
-        self.reader = reader; self.trace = trace; self.maxPixels = maxPixels; self.intent = intent; self.limit = limit; self.describe = describe
+    init(reader: any ScreenContextReading, trace: ToolTrace, maxPixels: Int, limit: Duration = .seconds(45), describe: @escaping Describe) {
+        self.reader = reader; self.trace = trace; self.maxPixels = maxPixels; self.limit = limit; self.describe = describe
     }
     func finish() { stopped = true }
 
@@ -275,7 +299,6 @@ final class ScreenContextSession {
     func read(question: String, bundleID: String) async throws -> String {
         try Task.checkCancellation()
         guard !stopped else { throw SoftFailure("Screen context session ended.") }
-        guard intent == .desktop else { throw SoftFailure("Only reads the screen when you ask about it.") }
         guard !busy else { throw SoftFailure("Wait for the current screen read to finish.") }
         guard !question.trimmingCharacters(in: .whitespacesAndNewlines).isEmpty, question.count <= 4000 else {
             throw SoftFailure("Provide a screen question up to 4,000 characters.")

@@ -39,11 +39,11 @@ struct StateObservation: Sendable {
     var elements: [JSONValue]?
     /// False when the tree is a stand-in, such as an empty read of a window the system would not describe.
     var trusted = false
-    /// A walk never proves it saw everything, so an absent element stays unknown. The helper answers the same.
+    /// A walk never proves it saw everything, so an absent element stays unknown. The driver answers the same.
     var complete = false
 }
 
-/// Predicates over a window and its elements, as the helper's `verify_state` evaluates them. Unknown never means success: what a read cannot
+/// Predicates over a window and its elements, as `verify_state` evaluates them. Unknown never means success: what a read cannot
 /// prove, such as absence in a partial tree or the value of a web page, is reported unknown with its reason.
 enum StateVerifier {
     static let maxPredicates = 8

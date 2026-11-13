@@ -27,14 +27,4 @@ public struct PixelSignature: Sendable, Equatable {
     func differs(from other: PixelSignature) -> Bool {
         zip(cells, other.cells).contains { abs(Int($0) - Int($1)) >= Self.cellDelta }
     }
-
-    /// The share of cells, 0 to 1, that moved by `cellDelta` or more. O(cells).
-    public func fractionChanged(from other: PixelSignature) -> Double {
-        Double(zip(cells, other.cells).count { abs(Int($0) - Int($1)) >= Self.cellDelta }) / Double(cells.count)
-    }
-
-    /// The share of cells, 0 to 1, whose gray is at most `level`. O(cells).
-    public func share(atMost level: UInt8) -> Double {
-        Double(cells.count { $0 <= level }) / Double(cells.count)
-    }
 }

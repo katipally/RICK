@@ -150,9 +150,8 @@ enum TextInsertion: Sendable, Equatable {
 }
 
 enum TextInput {
-    /// Apps whose text is a pseudo-terminal: an `AXSelectedText` write to one never reaches the process, so they are typed into key by key.
-    static let terminalBundles: Set<String> = ["com.apple.Terminal", "com.googlecode.iterm2", "com.mitchellh.ghostty", "net.kovidgoyal.kitty",
-                                               "org.alacritty", "dev.warp.Warp-Stable", "com.github.wez.wezterm", "co.zeit.hyper"]
+    /// An `AXSelectedText` write to a terminal never reaches the process, so terminals are typed into key by key.
+    static func isTerminal(_ bundleID: String) -> Bool { KnownApps.terminals.contains(bundleID.lowercased()) }
 
     static func insert(_ text: String, into element: any ComputerElement) -> TextInsertion {
         guard element.isSettable(kAXSelectedTextAttribute) else { return .unsupported }
@@ -192,13 +191,16 @@ enum MenuPath {
         return "path segment \(empty) is empty"
     }
 
+    /// The menu bar, else the status items of an app that has only those, so a menu-bar app's menu is a path like any other.
+    static func menuBar(of app: any ComputerElement) -> (any ComputerElement)? { app.element(kAXMenuBarAttribute) ?? app.element("AXExtrasMenuBar") }
+
     /// Each hop is resolved again from the live menu bar, because opening a menu can replace its elements.
     /// O(path length * items per level) element reads.
     static func invoke(app: any ComputerElement, path: [String]) -> MenuInvocation {
         var pressed = false
         func fail(_ message: String) -> MenuInvocation { pressed ? .failed(message, closed: dismiss(app, top: path[0])) : .unavailable(message) }
         for depth in path.indices {
-            guard let bar = app.element(kAXMenuBarAttribute) else { return fail("the app exposes no menu bar") }
+            guard let bar = menuBar(of: app) else { return fail("the app exposes no menu bar") }
             var current = bar
             for position in 0...depth {
                 let children = semanticChildren(of: current)
@@ -224,7 +226,7 @@ enum MenuPath {
     /// What a menu holds, read without opening it: the title of each item, and `(off)` for one that is disabled. Separators have no title and are left out.
     /// Nil when the menu bar has no such top-level menu. O(items).
     static func listing(app: any ComputerElement, menu: String) -> [String]? {
-        guard let bar = app.element(kAXMenuBarAttribute) else { return nil }
+        guard let bar = menuBar(of: app) else { return nil }
         let tops = semanticChildren(of: bar)
         guard case .one(let index) = pick(tops.map { $0.node().title }, menu) else { return nil }
         return semanticChildren(of: tops[index]).map { item -> String in
@@ -264,7 +266,7 @@ enum MenuPath {
 
     /// The frame of the enabled item `path` leads to, read from the live menu bar and not pressed. Nil when a segment is missing, ambiguous or disabled, or has no frame.
     static func frame(app: any ComputerElement, path: [String]) -> CGRect? {
-        var current = app.element(kAXMenuBarAttribute)
+        var current = menuBar(of: app)
         for segment in path {
             guard let level = current else { return nil }
             let children = semanticChildren(of: level)
@@ -277,7 +279,7 @@ enum MenuPath {
 
     /// Closes what a failed path opened, so the app is not left tracking a menu that swallows the next command.
     static func dismiss(_ app: any ComputerElement, top: String) -> Bool {
-        guard let bar = app.element(kAXMenuBarAttribute),
+        guard let bar = menuBar(of: app),
               let item = semanticChildren(of: bar).first(where: { key($0.node().title) == key(top) }) else { return false }
         let menu = item.children().first { $0.node().role == "AXMenu" } ?? item
         return menu.perform("AXCancel") == .done

@@ -22,8 +22,8 @@ struct ComputerInputRequest: Sendable {
     let target: ComputerInputTarget?
 }
 
-/// The routes that need synthetic events: pixel clicks, keys, scrolling, dragging and the pointer. Each returns the reply a call to the helper's
-/// tool of the same name returned (`ComputerReply.action` on success, `ComputerReply.refusal` when nothing was sent). A route a type does not
+/// The routes that need synthetic events: pixel clicks, keys, scrolling, dragging and the pointer. Each returns the reply the driver's
+/// tool of the same name returns (`ComputerReply.action` on success, `ComputerReply.refusal` when nothing was sent). A route a type does not
 /// implement keeps its default, which refuses with `background_unavailable`; so an implementation supplies only the routes it has.
 ///
 /// Register an implementation by passing it to `RickComputerDriver(input:)`.
@@ -39,6 +39,8 @@ protocol RickComputerInput: Sendable {
     func moveCursor(_ request: ComputerInputRequest) async throws -> JSONValue
     /// An act finished on the background route, so Rick no longer holds the real pointer and keyboard: the takeover watch, which guards only those, is let go.
     func backgroundActDone() async
+    /// Rick's cursor travels to an element an accessibility act is about to press, so an act that posts no pointer event is still shown.
+    func showAction(at point: CGPoint, width: CGFloat, window: Int?) async
     /// The session ended: anything held for its length, such as the takeover watch, is let go.
     func finish() async
 }
@@ -64,6 +66,7 @@ extension RickComputerInput {
     func drag(_ request: ComputerInputRequest) async throws -> JSONValue { Self.unavailable(request) }
     func moveCursor(_ request: ComputerInputRequest) async throws -> JSONValue { Self.unavailable(request) }
     func backgroundActDone() async {}
+    func showAction(at point: CGPoint, width: CGFloat, window: Int?) async {}
     func finish() async {}
 
     private static func unavailable(_ request: ComputerInputRequest) -> JSONValue {

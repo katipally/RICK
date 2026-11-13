@@ -1,6 +1,7 @@
 import Foundation
 import FoundationModels
 import RChat
+import RCore
 
 /// Conservative host restriction for explicit no-input requests. Matching can only
 /// REMOVE capabilities; it never grants input or infers an authorization to edit.
@@ -15,6 +16,16 @@ public enum DesktopRequestPolicy {
             .replacingOccurrences(of: "’", with: "'").replacingOccurrences(of: "read-only", with: "read only").replacingOccurrences(of: "do not ", with: "don't ")
         return text.hasPrefix("read only") || phrases.contains(where: text.contains)
     }
+
+    private static let teaching = PhraseList.set(String(localized: "request.teaching", defaultValue: "how do i|how can i|how to|show me how|teach me|walk me through", bundle: .module, comment: "Openings of a request to be taught how to do something rather than to have it done, separated by |, lowercase, no punctuation. Matched as whole words anywhere in the request."))
+
+    /// A request to be taught, not to have something done: how do I, show me how. Such a turn is guided with `walkthrough`, which points and speaks and never acts.
+    public static func wantsWalkthrough(_ request: String) -> Bool {
+        let text = " " + PhraseList.normalize(request) + " "
+        return teaching.contains { text.contains(" " + $0 + " ") }
+    }
+
+    public static let walkthroughGuidance = "The user wants to learn how, so teach with walkthrough: look at the screen, plan the steps for the app as it is now, and start it. Rick points and speaks; the user does each step. Do not click or type for them unless they ask you to do it instead."
 
     public static let guidance = "This request is host-enforced read-only. Reading tools (web, file and calendar reads, contacts, memory and schedule lists) still work, and every change to files, calendar, reminders, clipboard, Mail, Messages, Shortcuts, memory or schedules is refused. So are shell, notifications, image generation, the board, external tools and tasks. On the desktop only computer apps, windows, look and verify, and screen_context, work; desktop_worker is refused. To read selected text, look at the app by its exact bundle ID. Read the relevant workflow and return a draft in chat."
 }

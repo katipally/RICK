@@ -120,7 +120,7 @@ private func verify(_ driver: RickComputerDriver, _ extra: [String: JSONValue]) 
     return try await driver.call("verify_state", args)
 }
 
-@Test func theDriverVerifiesTheHelpersCallShape() async throws {
+@Test func verifyStateReportsAHeldExpectationAsVerified() async throws {
     let field = FakeComputerElement("AXTextField", "Name", value: "Rick", actions: ["AXConfirm"])
     let expect: JSONValue = .array([.object(["element": .object(["selector": .object(["label_contains": .string("Name")]), "value_equals": .string("Rick")])])])
     let reply = try await verify(verifier([field]), ["expect": expect, "timeout_ms": .number(0)])

@@ -18,11 +18,7 @@ enum ComputerSafety {
                                       "ゴミ箱", "废纸篓", "廢紙簍", "휴지통", "移除", "消去", "破棄", "丢弃", "捨棄", "清空"]
     private static let phrases = ["don't save", "don’t save", "dont save", "do not save", "place order", "place your order", "complete order", "order now",
                                  "accept terms", "i agree", "agree and", "accept and"]
-    private static let shellApps: Set<String> = [
-        "com.apple.terminal", "com.googlecode.iterm2", "com.mitchellh.ghostty", "net.kovidgoyal.kitty", "org.alacritty",
-        "io.alacritty", "co.zeit.hyper", "com.github.wez.wezterm", "com.raphaelamorim.rio", "org.tabby",
-        "com.apple.scripteditor2", "com.apple.automator"
-    ]
+    private static let shellApps = KnownApps.terminals.union(["com.apple.scripteditor2", "com.apple.automator"])
     /// Apps whose links come from other people, so a click is a decision for the user.
     private static let linkGuardedApps: Set<String> = ["com.apple.mail", "com.apple.mobilesms", "com.apple.preview", "com.microsoft.outlook"]
     private static let passwordWords = ["password", "passcode", "passwort", "contrasena", "mot de passe", "senha", "wachtwoord", "パスワード", "密码", "密碼", "비밀번호"]
@@ -99,36 +95,21 @@ public final class ComputerBudget {
     }
 }
 
-/// The apps a person approved, kept by whoever outlives one consent, such as a conversation, so its next turn does not ask again.
-@MainActor
-public final class AppGrants {
-    fileprivate var bundleIDs: Set<String> = []
-    public init() {}
-}
-
-/// Per-task, per-app permission. The first action in an app asks once; later actions in that app during
-/// the same task, or while the same `AppGrants` is passed in, do not. Destructive actions ask every time. The `Approver` behind the closures remembers an
-/// "Always allow" per app (`computer.app#system@<bundle ID>`, `computer.act#destructive@<bundle ID>`), so a new task does not ask again.
-/// A refusal denies that action only. An app on `SensitiveAppList` asks on every call through `approveSensitive` instead, and nothing about it is remembered.
+/// What every action in an app asks, through `AppControlGate`: nothing while "Let Rick control apps" is on, which refuses every action when off, and every time for a sensitive app or a destructive action.
+/// A destructive action (`computer.act#destructive@<bundle ID>`) is askEveryTime in the `Approver` behind the closures, so no mode, "Always allow" or timed grant covers it.
+/// A refusal denies that action only. An app on `SensitiveAppList` asks on every call through `approveSensitive`, and nothing about it is remembered.
 @MainActor
 public final class AppConsent {
-    private let grants: AppGrants
-    private var inFlight: [String: Task<Void, any Error>] = [:]
+    private let gate: AppControlGate
     /// Set where tasks must not share an app. Without it any number of consents may use the same app.
     var claims: AppClaims?
-    private let approveApp: ApprovalPrompt
-    private let approveAction: ApprovalPrompt
-    private let approveSensitive: ApprovalPrompt
-    private let sensitiveIDs: @MainActor @Sendable () -> [String]
 
+    /// `controlOn` says whether "Let Rick control apps" is on; while it is off every action is refused.
     /// `approveSensitive` must not remember its answer; without one the action approval stands in. `sensitiveIDs` is read at each call, so a change in Settings applies at once.
-    public init(approveApp: @escaping ApprovalPrompt, approveAction: @escaping ApprovalPrompt, approveSensitive: ApprovalPrompt? = nil,
-                sensitiveIDs: @escaping @MainActor @Sendable () -> [String] = { [] }, grants: AppGrants = AppGrants()) {
-        self.grants = grants
-        self.approveApp = approveApp; self.approveAction = approveAction; self.approveSensitive = approveSensitive ?? approveAction; self.sensitiveIDs = sensitiveIDs
+    public init(approveAction: @escaping ApprovalPrompt, approveSensitive: ApprovalPrompt? = nil,
+                controlOn: @escaping @MainActor () -> Bool = { true }, sensitiveIDs: @escaping @MainActor @Sendable () -> [String] = { [] }) {
+        gate = AppControlGate(isOn: controlOn, approveAction: approveAction, approveSensitive: approveSensitive ?? approveAction, sensitiveIDs: sensitiveIDs)
     }
-
-    func isAllowed(_ bundleID: String) -> Bool { grants.bundleIDs.contains(bundleID) }
 
     /// The task is over, so another may use its apps.
     func releaseClaims() { claims?.release(by: self) }
@@ -137,65 +118,28 @@ public final class AppConsent {
     func authorize(bundleID: String, appName: String, action: String, destructiveTarget: String? = nil, detail: String = "") async throws {
         try claims?.claim(bundleID, app: appName, by: self)
         let extra = detail.isEmpty ? "" : "\n\n" + detail
-        if SensitiveAppList(extra: sensitiveIDs()).covers(bundleID: bundleID, name: appName) {
-            return try await askSensitive(appName, action: destructiveTarget.map { "\(action) (target: \($0))" } ?? action, detail: extra, scope: bundleID)
-        }
-        if let target = destructiveTarget {
-            try await ask(approveAction, String(localized: "Rick wants to \(action) in \(appName).\n\nTarget: \(target)\n\nThis looks destructive or irreversible, or can run commands.", bundle: .module, comment: "Approval prompt shown before Rick acts in an app") + extra, scope: bundleID)
-        } else if !grants.bundleIDs.contains(bundleID) {
-            try await ask(approveApp, String(localized: "Allow Rick to control \(appName) for this task?\n\nFirst action: \(action).\(extra)\n\nRick may click, type and use shortcuts in this app until the task ends. Use Stop to cancel.", bundle: .module, comment: "Approval prompt shown before Rick acts in an app; the third argument is optional detail"), scope: bundleID)
-            grants.bundleIDs.insert(bundleID)
-        }
+        let summary = destructiveTarget.map { String(localized: "Rick wants to \(action) in \(appName).\n\nTarget: \($0)\n\nThis looks destructive or irreversible, or can run commands.", bundle: .module, comment: "Approval prompt shown before Rick acts in an app") } ?? String(localized: "Rick wants to \(action).", bundle: .module, comment: "Approval prompt shown before Rick acts in a sensitive app")
+        try await gate.authorize(bundleID: bundleID, appName: appName, risk: destructiveTarget == nil ? .write : .destructive, summary: summary + extra)
     }
 
-    /// An app launched by name was approved under that name; its bundle ID is the same decision.
-    func remember(bundleID: String) {
-        guard !SensitiveAppList(extra: sensitiveIDs()).covers(bundleID: bundleID, name: "") else { return }
-        grants.bundleIDs.insert(bundleID)
+    /// Returns when Rick may bring the app forward and use the user's mouse and keyboard for `action`. A sensitive app asks every time.
+    func authorizeReal(bundleID: String, appName: String, action: String) async throws {
+        try await gate.authorize(bundleID: bundleID, appName: appName, risk: .write, summary: String(localized: "Rick wants to take over your mouse and keyboard to \(action).", bundle: .module, comment: "Approval prompt shown before Rick uses the real mouse and keyboard in a sensitive app"))
     }
 
-    /// Like `authorize` for the first use of an app, but concurrent first uses share one prompt.
+    /// Whether the app is asked about every time, so no remembered or automatic answer covers it.
+    func isSensitive(bundleID: String, appName: String) -> Bool { gate.isSensitive(bundleID: bundleID, appName: appName) }
+
+    /// Returns when Rick may use the app at all, which a sensitive app asks every time and "Let Rick control apps" being off refuses.
     func authorizeApp(bundleID: String, appName: String, action: String) async throws {
         try claims?.claim(bundleID, app: appName, by: self)
-        if SensitiveAppList(extra: sensitiveIDs()).covers(bundleID: bundleID, name: appName) {
-            return try await askSensitive(appName, action: action, detail: "", scope: bundleID)
-        }
-        guard !grants.bundleIDs.contains(bundleID) else { return }
-        if let pending = inFlight[bundleID] {
-            do { return try await pending.value }
-            catch is CancellationError {
-                // The caller who raised the prompt left; this one is still waiting, so it asks again.
-                try Task.checkCancellation()
-                if inFlight[bundleID] == pending { inFlight[bundleID] = nil }
-                return try await authorizeApp(bundleID: bundleID, appName: appName, action: action)
-            }
-        }
-        let prompt = Task { @MainActor in
-            try await ask(approveApp, String(localized: "Use \(appName)?\n\nFirst action: \(action).\n\nRick works in the background first and checks the result. If an app ignores that, and Settings allows it, Rick may bring the app to the front and use your mouse and keyboard, and it stops if you touch them. Use Stop to cancel.", bundle: .module, comment: "Approval prompt shown before Rick acts in an app"), scope: bundleID)
-            grants.bundleIDs.insert(bundleID)
-        }
-        inFlight[bundleID] = prompt
-        defer { inFlight[bundleID] = nil }
-        try await withTaskCancellationHandler { try await prompt.value } onCancel: { prompt.cancel() }
+        try await gate.authorize(bundleID: bundleID, appName: appName, risk: .read, summary: String(localized: "Rick wants to \(action).", bundle: .module, comment: "Approval prompt shown before Rick acts in a sensitive app"))
     }
 
     /// System Settings is an ordinary app except while a window shows a pane that grants permissions.
     func authorizePane(bundleID: String, appName: String, windowTitle: String, sidebarIDs: [String] = [], action: String) async throws {
-        let list = SensitiveAppList(extra: sensitiveIDs())
+        let list = gate.sensitiveList
         guard !list.covers(bundleID: bundleID, name: appName), list.coversPane(bundleID: bundleID, title: windowTitle, sidebarIDs: sidebarIDs) else { return }
-        try await askSensitive("\(appName), \(windowTitle)", action: action, detail: "", scope: bundleID + "/" + windowTitle)
-    }
-
-    private func askSensitive(_ name: String, action: String, detail: String, scope: String) async throws {
-        try await ask(approveSensitive, String(localized: "Sensitive app: \(name)\n\nRick wants to \(action).\(detail)\n\nThis can expose passwords, move money or change what Rick may control, so Rick asks every time. Use Stop to cancel.", bundle: .module, comment: "Approval prompt shown before Rick acts in an app; the third argument is optional detail"), scope: scope)
-    }
-
-    private func ask(_ approve: ApprovalPrompt, _ message: String, scope: String) async throws {
-        guard await ApprovalScope.$current.withValue(scope, operation: { await approve(message) }) else {
-            // Cancelling the prompt answers it with no, which is not the user's decision.
-            try Task.checkCancellation()
-            throw ChatError.declined("Computer action declined. Do not retry it unless the user asks.")
-        }
-        try Task.checkCancellation()
+        try await gate.askSensitive("\(appName), \(windowTitle)", summary: String(localized: "Rick wants to \(action).", bundle: .module, comment: "Approval prompt shown before Rick acts in a sensitive app"), scope: bundleID + "/" + windowTitle)
     }
 }

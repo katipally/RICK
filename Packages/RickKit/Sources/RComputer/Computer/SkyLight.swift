@@ -61,8 +61,7 @@ struct SkyLightSymbols: @unchecked Sendable {
     static let authenticationClass = "SLSEventAuthenticationMessage"
     static let authenticationSelector = "messageWithEventRecord:pid:version:"
 
-    private init() {
-        let handles = [dlopen(Self.path, RTLD_LAZY | RTLD_GLOBAL), dlopen(nil, RTLD_NOW)].compactMap { $0 }
+    init(handles: [UnsafeMutableRawPointer] = [dlopen(Self.path, RTLD_LAZY | RTLD_GLOBAL), dlopen(nil, RTLD_NOW)].compactMap { $0 }) {
         postToPid = Self.resolve(["SLEventPostToPid"], in: handles)
         setAuthenticationMessage = Self.resolve(["SLEventSetAuthenticationMessage"], in: handles)
         setWindowLocation = Self.resolve(["CGEventSetWindowLocation"], in: handles)

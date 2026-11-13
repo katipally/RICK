@@ -26,16 +26,19 @@ struct ActionReport: Equatable {
     private(set) var partial: String?
     /// The titles of a menu the driver listed instead of pressing.
     private(set) var menuItems: [String]?
+    /// Set when an accessibility act pulled the app forward and the driver sent it back.
+    private(set) var focusChanged = false
 
     /// O(content blocks).
     init(_ result: JSONValue) {
         let data = result["structuredContent"]
-        code = CUADesktopDriver.refusalCode(result)
+        code = DriverReplies.refusalCode(result)
         let text = result["content"]?.array?.compactMap { $0["text"]?.string }.joined(separator: " ") ?? ""
         let hint = data?["hint"]?.string ?? data?["error"]?["hint"]?.string
         message = Self.inToolWords(hint ?? data?["refusal"]?["message"]?.string ?? (text.isEmpty ? "the driver refused the operation" : text))
         next = Self.words(data?["next_call"])
         menuItems = data?["menu_items"]?.array?.compactMap(\.string)
+        focusChanged = data?["focus_changed"] == .bool(true)
         let isRefusal = data?["effect"] == .string("refused") || data?["status"] == .string("refused") || data?["refusal"] != nil
             || (result["isError"] == .bool(true) && Self.sentNothing.contains(code ?? ""))
         if isRefusal {
@@ -80,11 +83,26 @@ struct ActionReport: Equatable {
         return "Weak evidence: a \(kind) row is not a control, so the app may not have handled this. Check the result with look or verify; if it did not happen, click the button or link that contains it (its parent row) or its pixels."
     }
 
+    /// The effect as the model reads it: verified (the window or a read-back shows it), suspected_noop (sent, nothing moved), unverified (sent, cannot be judged) or refused.
+    var label: String {
+        switch outcome {
+        case .refused: "refused"
+        case .failed: "unverified"
+        case .sent:
+            switch verified == "true" ? "confirmed" : effect {
+            case "confirmed", "changed": "verified"
+            case "none", Self.noVisibleChange, "suspected_noop", "unsatisfied": "suspected_noop"
+            case "refused": "refused"
+            default: "unverified"
+            }
+        }
+    }
+
     /// The driver's own tool names in the words of the `computer` tool, the only vocabulary the model has.
     private static let toolWords: [(driver: String, tool: String)] = [
         ("get_window_state", "look"), ("list_windows", "windows"), ("capture_id", "screenshot"), ("element_token", "token"), ("window_id", "window"),
         ("max_elements", "amount"), ("delivery_mode", "foreground"), ("set_value", "set"), ("type_text", "type"), ("press_key", "key"), ("invoke_menu", "menu"),
-        ("verify_state", "verify"), ("launch_app", "launch"), ("computer_real_pointer in settings.json", "\"\(ComputerPointerSetting.label)\" in Rick's settings")
+        ("verify_state", "verify"), ("launch_app", "launch"), ("app_control in settings.json", "\"\(ComputerPointerSetting.label)\" in Rick's settings")
     ]
 
     /// O(text length x words).
@@ -177,13 +195,13 @@ struct ActionReport: Equatable {
     func line(_ what: String, read: Bool = false, foregroundApproved: Bool = false, route named: String? = nil) -> String {
         switch outcome {
         case .refused:
-            return "NOT performed: \(message.brief(300).withoutFinalPeriod). Next: \(nextStep)."
+            return "NOT performed: \(message.brief(300).withoutFinalPeriod). effect=refused. Next: \(nextStep)."
         case .failed:
-            if let partial { return "Failed: \(what). \(partial); retry=unsafe; look first, then type only what is missing or ask the user to say when to continue." }
-            return "Failed: \(what). \(message.brief(300)) It may have partly run. retry=unsafe. Next: look before repeating."
+            if let partial { return "Failed: \(what). \(partial); effect=unverified retry=unsafe; look first, then type only what is missing or ask the user to say when to continue." }
+            return "Failed: \(what). \(message.brief(300)) It may have partly run. effect=unverified retry=unsafe. Next: look before repeating."
         case .sent:
             let via = route.isEmpty ? "n/a" : route
-            var line = "Done: \(what). effect=\(effect.isEmpty ? "n/a" : effect) route=\(named.map { "\($0) via=\(via)" } ?? via) delivery=\(delivery.isEmpty ? "n/a" : delivery)\(pasted ? "+paste" : "") verified=\(verified) retry=\(read ? "safe" : "unsafe")"
+            var line = "Done: \(what). effect=\(label) route=\(named.map { "\($0) via=\(via)" } ?? via) delivery=\(delivery.isEmpty ? "n/a" : delivery)\(pasted ? "+paste" : "") verified=\(verified) retry=\(read ? "safe" : "unsafe")"
             if wentForeground && !foregroundApproved { line += "\nWARNING: the driver brought the app to the front without approval. Tell the user, and do not continue until they say so." }
             return line
         }

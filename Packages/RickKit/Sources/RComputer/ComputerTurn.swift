@@ -1,6 +1,7 @@
 import Foundation
 import FoundationModels
 import RChat
+import RHome
 import RMCP
 
 /// Everything computer use needs for one chat turn: the accessibility session and the per-app permission it shares.
@@ -48,7 +49,8 @@ public final class ComputerTurn {
     private func control() throws -> AppControl {
         if let appControl { return appControl }
         let created = AppControl(client: try driverClient(), consent: consent, budget: budget, trace: trace, results: ResultBudget(contextTokens: backend.contextSize),
-                                 realPointer: realPointer, seesImages: { [backend] in await backend().supportsImages }, overlay: sharedOverlay())
+                                 realPointer: realPointer, procedure: { [skills] name in skills.first { $0.name == name }?.directory.flatMap(DemoProcedure.load) },
+                                 seesImages: { [backend] in await backend().supportsImages }, overlay: sharedOverlay())
         appControl = created
         return created
     }
@@ -63,12 +65,12 @@ public final class ComputerTurn {
     private func workerSession() -> DesktopWorkerSession {
         if let worker { return worker }
         let catalog = skills.prefix(12).map { "\($0.name): \(String($0.description.prefix(140)))" }.joined(separator: "\n")
-        let session = DesktopWorkerSession(trace: trace, journal: journal, workflowInstructions: DesktopWorkflows.guidance + (catalog.isEmpty ? "" : "\nAvailable skills; read with read_skill when relevant:\n" + catalog), stopComputer: { [weak self] in self?.finish() }, completionCheck: { [backend] goal, report, receipts in
+        let session = DesktopWorkerSession(trace: trace, timeout: WorkerRole.mac.budget.wallClock, journal: journal, workflowInstructions: DesktopWorkflows.guidance(contextTokens: backend.contextSize, worker: true) + (catalog.isEmpty ? "" : "\nAvailable skills; read with read_skill when relevant:\n" + catalog), stopComputer: { [weak self] in self?.finish() }, completionCheck: { [backend] goal, report, receipts in
             try await TaskCompletionChecker(backend: await backend()).check(goal: goal, report: report, receipts: receipts)
         }, admit: { [ownership] in
             let id = try ownership.acquire(.worker)
             return { ownership.release(id) }
-        }, parentTaskID: parentTaskID) { [weak self] meter in
+        }, parentTaskID: parentTaskID, role: .mac) { [weak self] meter in
             guard let self else { throw CancellationError() }
             let computer: any Tool = readOnly ? WorkerTool(base: ReadOnlyComputerTool(control: controlProvider), budget: meter) : WorkerTool(base: ComputerTool(control: controlProvider), budget: meter)
             var tools: [any Tool] = [
@@ -86,7 +88,7 @@ public final class ComputerTurn {
             windowDOM = session
             tools.append(WorkerTool(base: WindowDOMTool(session: session), budget: meter))
             tools.append(WorkerTool(base: WindowDOMVerificationTool(session: session), budget: meter))
-            return FoundationChatModel(backend: await backend(), tools: tools, trace: trace)
+            return FoundationChatModel(backend: await backend(), tools: tools.filter { WorkerRole.mac.allows($0.name) }, trace: trace)
         }
         worker = session
         return session
@@ -94,26 +96,26 @@ public final class ComputerTurn {
 
     public convenience init(backend: LocalBackend, approver: Approver, trace: ToolTrace, instructions: String, maxTokens: Int,
                 journal: AgentTaskJournal? = nil, parentTaskID: TaskID? = nil, caller: String = "chat", skillLibrary: SkillLibrary? = nil, skills: [RickSkill] = [], readOnly: Bool = false,
-                intent: TurnIntent = .desktop, status: ComputerUseStatus = ComputerUseStatus(), grants: AppGrants = AppGrants()) {
+                status: ComputerUseStatus = ComputerUseStatus()) {
         self.init(backend: DeferredBackend(backend), approver: approver, trace: trace, instructions: instructions, maxTokens: maxTokens, journal: journal,
-                  parentTaskID: parentTaskID, caller: caller, skillLibrary: skillLibrary, skills: skills, readOnly: readOnly, intent: intent, status: status, grants: grants)
+                  parentTaskID: parentTaskID, caller: caller, skillLibrary: skillLibrary, skills: skills, readOnly: readOnly, status: status)
     }
 
     public init(backend: DeferredBackend, approver: Approver, trace: ToolTrace, instructions: String, maxTokens: Int,
                 journal: AgentTaskJournal? = nil, parentTaskID: TaskID? = nil, caller: String = "chat", skillLibrary: SkillLibrary? = nil, skills: [RickSkill] = [], readOnly: Bool = false,
-                intent: TurnIntent = .desktop, status: ComputerUseStatus = ComputerUseStatus(), grants: AppGrants = AppGrants()) {
+                status: ComputerUseStatus = ComputerUseStatus()) {
         self.backend = backend; self.trace = trace; self.instructions = instructions; self.maxTokens = maxTokens; self.status = status
-        consent = AppConsent(approveApp: approver.approval(tool: "computer", action: "app", risk: .system, taskID: parentTaskID, caller: caller),
-                             approveAction: approver.approval(tool: "computer", action: "act", risk: .destructive, taskID: parentTaskID, caller: caller),
+        consent = AppConsent(approveAction: approver.approval(tool: "computer", action: "act", risk: .destructive, askEveryTime: true, taskID: parentTaskID, caller: caller),
                              approveSensitive: approver.approval(tool: "computer", action: "sensitive", risk: .system, askEveryTime: true, taskID: parentTaskID, caller: caller),
-                             sensitiveIDs: { approver.sensitiveApps }, grants: grants)
+                             controlOn: { approver.appControl }, sensitiveIDs: { approver.sensitiveApps })
         consent.claims = .shared
-        realPointer = { await approver.computerRealPointer }
+        realPointer = { await approver.appControl }
         access = ComputerUseSession(budget: budget, trace: trace)
-        screen = ScreenContextSession(backend: backend, trace: trace, intent: intent)
+        screen = ScreenContextSession(backend: backend, trace: trace)
         self.journal = journal; self.parentTaskID = parentTaskID
         self.skillLibrary = skillLibrary; self.skills = skills
         self.readOnly = readOnly
+        ComputerTrace.startWatching()
     }
 
     public var tools: [any Tool] {
@@ -146,11 +148,20 @@ public final class ComputerTurn {
         }
     }
 
+    /// The model of a crew's Mac helper: its turn is one desktop worker run on the helper's own task `id`, with the worker's checks and limits.
+    public func modelForCrewWorker(_ id: TaskID, goal: String) -> any ChatModel {
+        CheckpointResumeModel(trace: trace) { [self] in
+            guard !ended else { throw SoftFailure("Computer turn ended.") }
+            return try await workerSession().run(goal, adopting: id)
+        }
+    }
+
     /// Ends the turn: removes the cursor and Stop panel and stops watching for input.
     public func finish() {
         ownership.finish()
         consent.releaseClaims()
-        ended = true; worker?.finish(); access.finish(); screen.finish(); windowDOM?.finish()
+        if !ended { ComputerTrace.stopWatching() }
+        ended = true; ComputerTarget.pid = nil; worker?.finish(); access.finish(); screen.finish(); windowDOM?.finish()
         overlay?.hide()
         // The control ends its driver sessions first, then closes the driver.
         if let appControl { appControl.finish() } else if let cua { Task { await cua.close() } }
@@ -160,7 +171,7 @@ public final class ComputerTurn {
 /// Only the admitted worker may use the shared desktop while it is active. The parent cannot race
 /// a tool batch against its child, and the worker receives raw tools without another delegation tool.
 /// A `shared` tool lets calls overlap, each serialized per app by `AppLocks`, and only the worker excludes them.
-struct TurnComputerTool<Base: Tool>: Tool where Base.Arguments: Sendable, Base.Output: Sendable {
+struct TurnComputerTool<Base: Tool>: Tool, SchemaVariant where Base.Arguments: Sendable, Base.Output: Sendable {
     let base: Base
     let validate: @MainActor @Sendable () throws -> Void
     let ownership: ComputerOwnership
@@ -168,6 +179,7 @@ struct TurnComputerTool<Base: Tool>: Tool where Base.Arguments: Sendable, Base.O
     var name: String { base.name }
     var description: String { base.description }
     var parameters: GenerationSchema { base.parameters }
+    var schemaVariant: Int { (base as? SchemaVariant)?.schemaVariant ?? 0 }
     var includesSchemaInInstructions: Bool { base.includesSchemaInInstructions }
     @MainActor func call(arguments: Base.Arguments) async throws -> Base.Output {
         try validate()

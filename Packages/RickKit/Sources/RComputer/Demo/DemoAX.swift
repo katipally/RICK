@@ -48,11 +48,11 @@ enum DemoAX {
     /// Roles that show content the person reads (subjects, balances, account numbers), so they are named only by a short label with digits masked. A text field's value is what the person typed and is never read.
     private static let contentRoles: Set<String> = ["AXStaticText", "AXLink", "AXCell", "AXRow"]
     private static let textInputs: Set<String> = ["AXTextField", "AXTextArea", "AXComboBox", "AXSearchField"]
-    private static let generic: Set<String> = ["AXGroup", "AXScrollArea", "AXSplitGroup", "AXLayoutArea", "AXUnknown", "AXWindow", "AXImage", "AXStaticText"]
-    private static let browsers: Set<String> = ["com.apple.safari", "com.google.chrome", "company.thebrowser.browser", "com.microsoft.edgemac", "com.brave.browser",
-                                                "org.mozilla.firefox", "com.operasoftware.opera", "com.vivaldi.vivaldi", "com.apple.safaritechnologypreview"]
-
-    static func isBrowser(_ bundleID: String) -> Bool { browsers.contains(bundleID.lowercased()) }
+    /// Roles that hold other controls: a click lands on a control inside them, so naming the click after one (a Finder outline, say) would merge clicks on different rows.
+    private static let containers: Set<String> = ["AXGroup", "AXScrollArea", "AXSplitGroup", "AXLayoutArea", "AXUnknown", "AXWindow", "AXOutline", "AXTable", "AXList", "AXBrowser"]
+    private static let rowParts: Set<String> = ["AXRow", "AXCell"]
+    private static let maxDescent = 6, maxSiblings = 300
+    static func isBrowser(_ bundleID: String) -> Bool { KnownApps.browsers.contains(bundleID.lowercased()) }
 
     private static func value(_ element: AXUIElement, _ attribute: String) -> CFTypeRef? {
         var out: CFTypeRef?
@@ -68,8 +68,10 @@ enum DemoAX {
         return unsafeDowncast(found, to: AXUIElement.self)
     }
 
-    private static func name(of element: AXUIElement) -> String? {
-        let content = text(element, kAXRoleAttribute).map(contentRoles.contains) == true
+    /// `inRow`: a text input inside a row or cell is the row's label, such as a file name, so its value names it.
+    private static func name(of element: AXUIElement, inRow: Bool = false) -> String? {
+        let role = text(element, kAXRoleAttribute)
+        let content = role.map(contentRoles.contains) == true || (inRow && role == "AXTextField" && text(element, kAXSubroleAttribute) != "AXSecureTextField")
         var label = titleAttributes.lazy.compactMap { text(element, $0) }.first
         if label == nil, content { label = text(element, kAXValueAttribute) }
         guard let label else { return nil }
@@ -108,14 +110,46 @@ enum DemoAX {
             return DemoHit(app: app, landed: path.isEmpty ? .nothing : .menu(path: path))
         }
         if text(element, kAXSubroleAttribute) == "AXSecureTextField" { return DemoHit(app: app, landed: .control(role: "password field", title: name(of: element) ?? "")) }
+        var chain: [(role: String, title: String?)] = []
         var cursor: AXUIElement? = element
         for _ in 0..<4 {
             guard let current = cursor else { break }
-            let currentRole = text(current, kAXRoleAttribute) ?? ""
-            if let title = name(of: current) { return DemoHit(app: app, landed: .control(role: words(generic.contains(currentRole) ? role : currentRole), title: title)) }
+            chain.insert((text(current, kAXRoleAttribute) ?? "", name(of: current)), at: 0)
             cursor = related(current, kAXParentAttribute)
         }
+        if containers.contains(role) || chain.last?.title == nil { chain += descend(from: element, at: point) }
+        if let (chosen, title) = choose(chain) { return DemoHit(app: app, landed: .control(role: words(chosen), title: title)) }
         return DemoHit(app: app, landed: .control(role: words(role), title: ""))
+    }
+
+    /// The deepest titled control that is not a container, so a click on a row names the row's own cell or text, never the outline around it.
+    /// A click that lands on nothing but containers has no name and is kept as an untitled click. O(chain).
+    static func choose(_ chain: [(role: String, title: String?)]) -> (role: String, title: String)? {
+        chain.last { $0.title != nil && !containers.contains($0.role) }.map { ($0.role, $0.title ?? "") }
+    }
+
+    /// The elements under `point`, outermost first: at each level the child whose frame holds it. O(depth x siblings), bounded by `maxDescent` and `maxSiblings`.
+    private static func descend(from element: AXUIElement, at point: CGPoint) -> [(role: String, title: String?)] {
+        var out: [(role: String, title: String?)] = [], current = element, inRow = false
+        for _ in 0..<maxDescent {
+            let role = text(current, kAXRoleAttribute) ?? ""
+            let attribute = ["AXOutline", "AXTable"].contains(role) ? "AXVisibleRows" : kAXChildrenAttribute
+            guard let children = (value(current, attribute) ?? value(current, kAXChildrenAttribute)) as? [AXUIElement],
+                  let next = children.prefix(maxSiblings).first(where: { frame(of: $0)?.contains(point) == true }) else { break }
+            AXUIElementSetMessagingTimeout(next, timeout)
+            let nextRole = text(next, kAXRoleAttribute) ?? ""
+            inRow = inRow || rowParts.contains(nextRole)
+            out.append((nextRole, name(of: next, inRow: inRow)))
+            current = next
+        }
+        return out
+    }
+
+    private static func frame(of element: AXUIElement) -> CGRect? {
+        var origin = CGPoint.zero, size = CGSize.zero
+        guard let at = value(element, kAXPositionAttribute), CFGetTypeID(at) == AXValueGetTypeID(), AXValueGetValue(unsafeDowncast(at, to: AXValue.self), .cgPoint, &origin),
+              let extent = value(element, kAXSizeAttribute), CFGetTypeID(extent) == AXValueGetTypeID(), AXValueGetValue(unsafeDowncast(extent, to: AXValue.self), .cgSize, &size) else { return nil }
+        return CGRect(origin: origin, size: size)
     }
 
     static func focus() -> DemoFocus {
@@ -127,18 +161,25 @@ enum DemoAX {
         return DemoFocus(capturable: plain, label: name(of: element) ?? "")
     }
 
-    /// The address of the front browser window reduced to scheme and host: paths, queries and fragments often hold reset links and tokens. Safari and several others publish `AXDocument`;
-    /// otherwise the first web area within a few levels of the window supplies `AXURL`.
+    /// The address of the front browser window reduced to scheme and host: paths, queries and fragments often hold reset links and tokens.
     static func pageAddress(pid: pid_t) -> String? {
+        guard let address = pageURL(pid: pid), let parts = URLComponents(string: address), let scheme = parts.scheme?.lowercased(), ["http", "https"].contains(scheme), let host = parts.host, !host.isEmpty else { return nil }
+        return "\(scheme)://\(host)"
+    }
+
+    /// The address of the front window as the app publishes it. Safari and several others publish `AXDocument`;
+    /// otherwise the first web area within a few levels of the window supplies `AXURL`.
+    static func pageURL(pid: pid_t) -> String? {
         let app = AXUIElementCreateApplication(pid)
         AXUIElementSetMessagingTimeout(app, timeout)
         guard let window = related(app, kAXFocusedWindowAttribute) else { return nil }
         var address = text(window, kAXDocumentAttribute)
         if address == nil {
-            var queue = [window], seen = 0
-            while !queue.isEmpty, seen < 120, address == nil {
-                let current = queue.removeFirst()
-                seen += 1
+            var queue = [window], head = 0
+            while head < queue.count, head < 120, address == nil {
+                let current = queue[head]
+                head += 1
+                AXUIElementSetMessagingTimeout(current, timeout)
                 if text(current, kAXRoleAttribute) == "AXWebArea" {
                     address = (value(current, kAXURLAttribute) as? URL)?.absoluteString
                 } else if let children = value(current, kAXChildrenAttribute) as? [AXUIElement] {
@@ -146,7 +187,6 @@ enum DemoAX {
                 }
             }
         }
-        guard let address, let parts = URLComponents(string: address), let scheme = parts.scheme?.lowercased(), ["http", "https"].contains(scheme), let host = parts.host, !host.isEmpty else { return nil }
-        return "\(scheme)://\(host)"
+        return address
     }
 }

@@ -1,5 +1,7 @@
 import AppKit
 import Foundation
+import RHome
+import os
 import RChat
 
 struct LaunchedApp: Sendable {
@@ -17,7 +19,6 @@ enum AppLauncher {
     /// whose open handler activates it a second time.
     static let activationWindow = 0.5
     static let slowActivationWindow = 2.5
-    static let focusPoll = Duration.milliseconds(50)
     static let launchTimeout = Duration.seconds(30)
     static let windowWait = Duration.seconds(3)
     static let windowPoll = Duration.milliseconds(100)
@@ -33,7 +34,8 @@ enum AppLauncher {
 
     /// Opens an app without activating it, then gives the front back to whatever held it if the app takes it anyway.
     static func launch(_ application: URL, urls: [URL], arguments: [String], newInstance: Bool) async throws -> LaunchedApp {
-        let prior = NSWorkspace.shared.frontmostApplication?.processIdentifier
+        let preventer = FocusStealPreventer()
+        defer { preventer.finish() }
         let app = try await withThrowingTaskGroup(of: LaunchedApp?.self) { group in
             group.addTask { try await start(application, urls: urls, arguments: arguments, newInstance: newInstance) }
             group.addTask { try await Task.sleep(for: launchTimeout); return nil }
@@ -41,13 +43,15 @@ enum AppLauncher {
             guard let first = try await group.next(), let launched = first else { throw SoftFailure("\(application.lastPathComponent) did not finish launching within \(launchTimeout.components.seconds) s.") }
             return launched
         }
-        let kept = await holdFocus(launched: app.pid, prior: prior, window: urls.isEmpty && arguments.isEmpty ? activationWindow : slowActivationWindow)
+        let window = urls.isEmpty && arguments.isEmpty ? activationWindow : slowActivationWindow
+        let kept = await preventer.hold(launched: app.pid, for: .seconds(window))
         return LaunchedApp(pid: app.pid, bundleID: app.bundleID, name: app.name, focusKept: kept)
     }
 
     private static func start(_ application: URL, urls: [URL], arguments: [String], newInstance: Bool) async throws -> LaunchedApp {
         let configuration = NSWorkspace.OpenConfiguration()
         configuration.activates = false
+        ComputerTrace.focus("AppLauncher.launch openApplication(activates: false)", detail: application.lastPathComponent)
         configuration.addsToRecentItems = false
         configuration.createsNewApplicationInstance = newInstance
         configuration.arguments = arguments
@@ -55,16 +59,97 @@ enum AppLauncher {
                                    : try await NSWorkspace.shared.open(urls, withApplicationAt: application, configuration: configuration)
         return LaunchedApp(pid: running.processIdentifier, bundleID: running.bundleIdentifier ?? "", name: running.localizedName ?? application.deletingPathExtension().lastPathComponent, focusKept: nil)
     }
+}
 
-    /// Polls the front app for `window` seconds and re-activates `prior` whenever `launched` takes the front. O(window / focusPoll) reads.
-    private static func holdFocus(launched: pid_t, prior: pid_t?, window: Double) async -> Bool? {
-        guard let prior, prior != launched else { return nil }
-        let clock = ContinuousClock(), end = clock.now + .seconds(window)
-        while clock.now < end {
-            if NSWorkspace.shared.frontmostApplication?.processIdentifier == launched { NSRunningApplication(processIdentifier: prior)?.activate() }
-            try? await Task.sleep(for: focusPoll)
+/// Counts activations Rick itself asked for, so an app that came forward because of Rick is never sent back.
+enum FocusEpoch {
+    private static let value = OSAllocatedUnfairLock(initialState: 0)
+    static var current: Int { value.withLock { $0 } }
+    static func noteIntentional() { value.withLock { $0 += 1 } }
+}
+
+/// One launch's right to undo an activation. The first activation it declines to undo ends that right for good, so a user's own switch is never reverted later.
+final class UndoWatch: Sendable {
+    /// A hardware click or modifier change this recently before an activation may be the user's own switch. Events Rick posts do not count.
+    static let userSwitchWindow = 1.0
+
+    private let epoch: @Sendable () -> Int
+    private let userSwitched: @Sendable () -> Bool
+    private let armedAt: Int
+    private let left = OSAllocatedUnfairLock(initialState: false)
+
+    init(epoch: @escaping @Sendable () -> Int = { FocusEpoch.current }, userSwitched: @escaping @Sendable () -> Bool = UndoWatch.userSwitchedRecently) {
+        self.epoch = epoch; self.userSwitched = userSwitched; armedAt = epoch()
+    }
+
+    func mayUndo() -> Bool {
+        left.withLock { left in
+            if !left, armedAt == epoch(), !userSwitched() { return true }
+            left = true
+            return false
         }
+    }
+
+    static func userSwitchedRecently() -> Bool {
+        [CGEventType.leftMouseDown, .rightMouseDown, .flagsChanged].contains { CGEventSource.secondsSinceLastEventType(.hidSystemState, eventType: $0) < userSwitchWindow }
+    }
+}
+
+/// Gives the front back to the app that held it when a launched app activates itself. It watches activations as they happen, reverts each at most once,
+/// and reacts only to the launched app, only while its lease runs, and only if the user has not touched the mouse or a modifier since it was armed.
+final class FocusStealPreventer: @unchecked Sendable {
+    /// No lease outlives this, whatever the caller asks for.
+    static let hardCap = Duration.seconds(5)
+    static let maxUndos = 3
+
+    private struct State { var launched: pid_t?; var seen: Set<pid_t> = []; var until: ContinuousClock.Instant?; var undone = 0 }
+
+    private let prior: pid_t?
+    private let watch: UndoWatch
+    private let restore: @Sendable (pid_t) -> Void
+    private let state = OSAllocatedUnfairLock(initialState: State())
+    private var token: (any NSObjectProtocol)?
+
+    /// Armed on creation, before the launch: an app can activate before the launch call returns, and its pid is not known until then.
+    init(prior: pid_t? = NSWorkspace.shared.frontmostApplication?.processIdentifier, watch: UndoWatch = UndoWatch(),
+         restore: @escaping @Sendable (pid_t) -> Void = { ComputerTrace.focus("FocusStealPreventer undo", target: $0); NSRunningApplication(processIdentifier: $0)?.activate() }) {
+        self.prior = prior; self.watch = watch; self.restore = restore
+        token = NSWorkspace.shared.notificationCenter.addObserver(forName: NSWorkspace.didActivateApplicationNotification, object: nil, queue: nil) { [weak self] note in
+            if let app = note.userInfo?[NSWorkspace.applicationUserInfoKey] as? NSRunningApplication { self?.activated(app.processIdentifier) }
+        }
+    }
+
+    deinit { finish() }
+
+    /// Holds the lease on `launched` for `span` (capped), then reports whether the prior app is in front. Nil when nothing was in front to give back.
+    func hold(launched: pid_t, for span: Duration) async -> Bool? {
+        guard let prior, prior != launched else { return nil }
+        let replay = state.withLock { state -> Bool in
+            state.launched = launched
+            state.until = .now + min(span, Self.hardCap)
+            return state.seen.contains(launched)
+        }
+        if replay { activated(launched) }
+        try? await Task.sleep(for: min(span, Self.hardCap))
+        finish()
         return NSWorkspace.shared.frontmostApplication?.processIdentifier != launched
+    }
+
+    func finish() {
+        if let token { NSWorkspace.shared.notificationCenter.removeObserver(token) }
+        token = nil
+        state.withLock { $0.until = nil }
+    }
+
+    /// Sends the front back once if `pid` is the launched app activating inside its lease. Before the launch's pid is known, activations are only noted.
+    func activated(_ pid: pid_t) {
+        let live = state.withLock { state -> Bool in
+            guard let launched = state.launched else { state.seen.insert(pid); return false }
+            guard launched == pid, let until = state.until, .now < until, state.undone < Self.maxUndos else { return false }
+            state.undone += 1
+            return true
+        }
+        if live, let prior, watch.mayUndo() { restore(prior) }
     }
 }
 
@@ -104,5 +189,20 @@ extension RickComputerDriver {
             if !windows.isEmpty || clock.now >= end { return windows }
             do { try await Task.sleep(for: AppLauncher.windowPoll) } catch { return windows }
         }
+    }
+}
+
+/// Opens a URL in its handler without activating it. A handler that comes forward anyway is sent back to the app that held the front.
+public enum BackgroundOpen {
+    /// With `application`, the URL goes to that app instead of the system's default handler for its scheme.
+    public static func open(_ url: URL, with application: URL? = nil) async throws {
+        let preventer = FocusStealPreventer()
+        defer { preventer.finish() }
+        let configuration = NSWorkspace.OpenConfiguration()
+        configuration.activates = false
+        configuration.addsToRecentItems = false
+        ComputerTrace.focus("BackgroundOpen.open (activates: false)", detail: url.scheme ?? "")
+        let app = if let application { try await NSWorkspace.shared.open([url], withApplicationAt: application, configuration: configuration) } else { try await NSWorkspace.shared.open(url, configuration: configuration) }
+        _ = await preventer.hold(launched: app.processIdentifier, for: .seconds(AppLauncher.slowActivationWindow))
     }
 }

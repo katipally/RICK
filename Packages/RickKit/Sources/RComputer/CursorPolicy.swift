@@ -7,6 +7,8 @@ struct StackEntry: Equatable, Sendable {
     let id: Int
     /// `CGWindowLayer`, which is the window's `NSWindow.Level` raw value.
     let layer: Int
+    /// Quartz bounds, to tell whether the window covers the cursor's point. `.null` covers nothing.
+    var bounds: CGRect = .null
 }
 
 /// Where the cursor window sits in the window stack.
@@ -14,13 +16,18 @@ enum CursorStacking: Equatable {
     /// Directly above `window`, at that window's own level, so a third window in front of the target stays in front of the cursor.
     /// `raise` when nothing at that level is above the target: an order request relative to a window that is already frontmost can be ignored.
     case above(window: Int, level: Int, raise: Bool)
-    /// Above every normal window, for the real pointer (the app is forward and the cursor must stay visible) and for a target that is unknown or gone.
+    /// Above every normal window, for the real pointer (the app is forward and the cursor must stay visible) and when there is no target at all.
     case floating
+    /// Not drawn: the target is gone from the screen, or another window at its level covers the cursor's point, and drawing over the person's own app is worse than no cursor.
+    case hidden
 
-    /// `windows` are the on-screen windows front to back, without the cursor's own. O(windows).
-    static func decide(realPointer: Bool, target: Int?, windows: [StackEntry]) -> CursorStacking {
-        guard !realPointer, let target, let index = windows.firstIndex(where: { $0.id == target }) else { return .floating }
+    /// `windows` are the on-screen windows front to back, without the cursor's own or Rick's. `point` is where the cursor is, in Quartz space. O(windows).
+    static func decide(realPointer: Bool, target: Int?, windows: [StackEntry], point: CGPoint? = nil) -> CursorStacking {
+        guard !realPointer, let target else { return .floating }
+        guard let index = windows.firstIndex(where: { $0.id == target }) else { return .hidden }
         let level = windows[index].layer
+        // Only a window at the target's own level can cover it: the cursor sits directly above the target, so a menu bar, Dock or palette in front is above the cursor and hides it where it overlaps.
+        if let point, windows[..<index].contains(where: { $0.layer == level && $0.bounds.contains(point) }) { return .hidden }
         return .above(window: target, level: level, raise: !windows[..<index].contains { $0.layer == level })
     }
 }

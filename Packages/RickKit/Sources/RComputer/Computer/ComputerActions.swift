@@ -15,6 +15,12 @@ extension RickComputerDriver {
         ComputerRefusal("ax_unreachable", "The app (pid \(pid ?? 0)) did not answer accessibility, so nothing was sent. Check that Accessibility is allowed and the app is responding.", next: "check_permissions")
     }
 
+    /// Shows Rick's cursor on the element an accessibility act is about to touch, inside its window; nothing when its place is unknown.
+    private func showAction(_ frame: CGRect?, _ call: ComputerInputRequest) async {
+        guard let frame, frame.width > 0, frame.height > 0 else { return }
+        await input.showAction(at: CGPoint(x: frame.midX, y: frame.midY), width: min(frame.width, frame.height), window: call.target?.windowID)
+    }
+
     // MARK: click
 
     /// An element token is pressed through accessibility; anything else, an element nothing can press, and every call that asks for the foreground, goes to the pointer route.
@@ -22,13 +28,19 @@ extension RickComputerDriver {
         let call = try request("click", args)
         guard let hit = call.target?.resolved, args.string("delivery_mode") != "foreground" else { return try await input.click(call) }
         let element = hit.element
+        // Pressing a popup button opens its menu, which steals key focus from the user's app in the same way a menu path does.
+        let lease: KeyFocusLease? = if let pid = call.target?.pid { await keyFocus.protect(pid) } else { nil }
+        defer { lease?.end() }
+        let watch = call.target.map { FrontWatch(target: $0.pid) }
+        await showAction(hit.frame, call)
         guard let result = try await bounded(Self.actionSeconds, { ElementActions.click(element) }) else { return Self.stalled("click") }
+        let moved = await watch?.finish() == true
         if result.disabled {
             return ComputerReply.refusal("element_disabled", "\"\(result.label)\" is disabled, so nothing was clicked.")
         }
         switch result.press {
         case .done(let route, let effect)?:
-            return ComputerReply.action("Clicked \"\(result.label)\" [\(hit.token)].", effect: effect, evidence: effect == "confirmed" ? ["value_changed"] : [], ["path": .string(route)])
+            return Self.moved(moved, ComputerReply.action("Clicked \"\(result.label)\" [\(hit.token)].", effect: effect, evidence: effect == "confirmed" ? ["value_changed"] : [], ["path": .string(route)]))
         case .failed(let failure)?:
             if failure == .unreachable { throw Self.unreachable(call.target?.pid) }
             return ComputerReply.failure("Clicking \"\(result.label)\" failed with accessibility error \(failure). It may have partly run.")
@@ -46,10 +58,13 @@ extension RickComputerDriver {
         let call = try request("set_value", args)
         guard let hit = call.target?.resolved else { throw ComputerRefusal("invalid_arguments", "set_value needs an element_token from get_window_state.", next: "get_window_state") }
         let element = hit.element
+        let watch = call.target.map { FrontWatch(target: $0.pid) }
+        await showAction(hit.frame, call)
         guard let result = try await bounded(Self.actionSeconds, { ElementValues.set(value, on: element) }) else { return Self.stalled("set_value") }
+        let moved = await watch?.finish() == true
         switch result {
         case .written(let verified):
-            return ComputerReply.action("Set [\(hit.token)] to \"\(value)\".", effect: verified ? "confirmed" : "unverifiable", evidence: verified ? ["value_read_back"] : [], ["path": .string("ax"), "verified": .bool(verified)])
+            return Self.moved(moved, ComputerReply.action("Set [\(hit.token)] to \"\(value)\".", effect: verified ? "confirmed" : "unverifiable", evidence: verified ? ["value_read_back"] : [], ["path": .string("ax"), "verified": .bool(verified)]))
         case .refused(let why):
             throw ComputerRefusal("set_value_unavailable", why)
         case .failed(let failure):
@@ -67,20 +82,23 @@ extension RickComputerDriver {
         let call = try request("type_text", args)
         guard let pid = call.target?.pid else { throw ComputerRefusal("invalid_arguments", "type_text needs a pid or an element_token.", next: "get_window_state") }
         let pixelTarget = call.target?.resolved == nil && args.double("x") != nil
-        let terminal = NSRunningApplication(processIdentifier: pid)?.bundleIdentifier.map { TextInput.terminalBundles.contains($0) } ?? false
+        let terminal = NSRunningApplication(processIdentifier: pid)?.bundleIdentifier.map(TextInput.isTerminal) ?? false
         guard !pixelTarget, !terminal, args.string("delivery_mode") != "foreground" else { return try await input.typeText(call) }
 
         let resolved = call.target?.resolved?.element, ax = self.ax
+        let watch = FrontWatch(target: pid)
+        await showAction(call.target?.resolved?.frame, call)
         let outcome = try await bounded(Self.actionSeconds) { () -> TextInsertion in
             guard let element = resolved ?? ax.application(pid: pid).element(kAXFocusedUIElementAttribute) else { return .noElement }
             return TextInput.insert(text, into: element)
         }
+        let moved = await watch.finish()
         switch outcome {
         case nil: return Self.stalled("type_text")
         case .noElement?, .unsupported?, .unchanged?: return try await input.typeText(call)
         case .unreachable?: throw Self.unreachable(pid)
         case .inserted(let effect)?:
-            return ComputerReply.action("Typed \(text.count) character(s).", effect: effect, evidence: effect == "confirmed" ? ["value_changed"] : [], ["path": .string("ax"), "characters": .int(text.count)])
+            return Self.moved(moved, ComputerReply.action("Typed \(text.count) character(s).", effect: effect, evidence: effect == "confirmed" ? ["value_changed"] : [], ["path": .string("ax"), "characters": .int(text.count)]))
         }
     }
 
@@ -128,6 +146,26 @@ extension RickComputerDriver {
         if args.string("delivery_mode") == "foreground" { return try await chooseMenuByClicks(path, pid: pid, app: app, args, seconds: seconds) }
         let lease = await keyFocus.protect(pid)
         defer { lease?.end() }
+        let watch = FrontWatch(target: pid)
+        let chosen = try await invokeMenuInBackground(path, app: app, seconds: seconds)
+        let reply = Self.moved(await watch.finish(), chosen)
+        return lease == nil && !keyFocus.isAvailable ? Self.flagged(reply, "key_focus_guard", .string("unavailable")) : reply
+    }
+
+    /// Marks a reply whose accessibility act brought the app forward and was undone, so the caller can drop that route for the app.
+    private static func moved(_ moved: Bool, _ reply: JSONValue) -> JSONValue { moved ? flagged(reply, "focus_changed", .bool(true)) : reply }
+
+    /// Marks a reply with a field, so the model sees the action ran without its protection: the user's typing may have been interrupted.
+    private static func flagged(_ reply: JSONValue, _ key: String, _ value: JSONValue) -> JSONValue {
+        guard case .object(var fields) = reply else { return reply }
+        var data: [String: JSONValue] = [:]
+        if case .object(let existing)? = fields["structuredContent"] { data = existing }
+        data[key] = value
+        fields["structuredContent"] = .object(data)
+        return .object(fields)
+    }
+
+    private func invokeMenuInBackground(_ path: [String], app: any ComputerElement, seconds: Double) async throws -> JSONValue {
         // A lone top-level title would only leave its menu open, so the items it holds are listed instead and nothing is pressed.
         if path.count == 1, let items = try await bounded(seconds, { MenuPath.listing(app: app, menu: path[0]) }) ?? nil, !items.isEmpty {
             return ComputerReply.success("Menu \(path[0]) holds: \(items.joined(separator: ", ")). Nothing was pressed.", ["menu_items": .array(items.map { .string($0) }), "menu": .string(path[0])])

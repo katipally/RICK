@@ -54,8 +54,20 @@ private final class FakeClock: @unchecked Sendable {
     let windows = [StackEntry(id: 7, layer: 0)]
     #expect(CursorStacking.decide(realPointer: true, target: 7, windows: windows) == .floating)
     #expect(CursorStacking.decide(realPointer: false, target: nil, windows: windows) == .floating)
-    #expect(CursorStacking.decide(realPointer: false, target: 8, windows: windows) == .floating, "a closed or off-screen window")
-    #expect(CursorStacking.decide(realPointer: false, target: 7, windows: []) == .floating)
+}
+
+@Test func theCursorIsHiddenForATargetThatIsGoneOrCoveredAtTheCursorsPoint() {
+    let covering = StackEntry(id: 9, layer: 0, bounds: CGRect(x: 0, y: 0, width: 100, height: 100))
+    let target = StackEntry(id: 7, layer: 0, bounds: CGRect(x: 0, y: 0, width: 500, height: 500))
+    #expect(CursorStacking.decide(realPointer: false, target: 8, windows: [target]) == .hidden, "a closed or off-screen window")
+    #expect(CursorStacking.decide(realPointer: false, target: 7, windows: []) == .hidden)
+    #expect(CursorStacking.decide(realPointer: false, target: 7, windows: [covering, target], point: CGPoint(x: 50, y: 50)) == .hidden)
+    #expect(CursorStacking.decide(realPointer: false, target: 7, windows: [covering, target], point: CGPoint(x: 300, y: 300)) == .above(window: 7, level: 0, raise: false),
+            "uncovered, the cursor sits just above the target and never above the window in front")
+    #expect(CursorStacking.decide(realPointer: true, target: 7, windows: [covering, target], point: CGPoint(x: 50, y: 50)) == .floating)
+    let bar = StackEntry(id: 2, layer: 24, bounds: CGRect(x: 0, y: 0, width: 2000, height: 2000))
+    #expect(CursorStacking.decide(realPointer: false, target: 7, windows: [bar, target], point: CGPoint(x: 50, y: 50)) == .above(window: 7, level: 0, raise: true),
+            "a window at another level never counts as covering")
 }
 
 @Test func reduceMotionKeepsOnlyAShortFade() {

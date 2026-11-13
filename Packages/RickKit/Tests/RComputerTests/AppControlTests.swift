@@ -36,7 +36,7 @@ private func result(_ data: [String: JSONValue], error: Bool = false, text: Stri
         ActionReport(result(["effect": .string(effect), "route": .string("accessibility"), "delivery": .object(["mode": .string(delivery)])]))
             .line(#"click "Save" [s0000002a:14]"#, read: read, foregroundApproved: approved)
     }
-    #expect(line("confirmed") == #"Done: click "Save" [s0000002a:14]. effect=confirmed route=accessibility delivery=background verified=true retry=unsafe"#)
+    #expect(line("confirmed") == #"Done: click "Save" [s0000002a:14]. effect=verified route=accessibility delivery=background verified=true retry=unsafe"#)
     #expect(line("unverifiable").contains("verified=unknown"))
     #expect(line("suspected_noop").contains("verified=false") && line("partial").contains("verified=false"))
     #expect(line("confirmed", read: true).hasSuffix("retry=safe"))
@@ -57,7 +57,7 @@ private func result(_ data: [String: JSONValue], error: Bool = false, text: Stri
     let refused = ActionReport(result(["code": .string("window_target_not_found"), "effect": .string("refused"), "hint": .string("No window matches that target now."),
                                        "next_call": .object(["tool": .string("list_windows")])], error: true, text: "No eligible top-level windows"))
     #expect(refused.outcome == .refused)
-    #expect(refused.line("click") == "NOT performed: No window matches that target now. Next: call windows.")
+    #expect(refused.line("click") == "NOT performed: No window matches that target now. effect=refused. Next: call windows.")
     #expect(ActionReport(result(["effect": .string("refused")], error: true)).line("click").hasSuffix("Next: ask the user."))
     let failed = ActionReport(result([:], error: true, text: "boom"))
     #expect(failed.outcome == .failed && failed.line("click").contains("retry=unsafe"))
@@ -69,43 +69,48 @@ private func result(_ data: [String: JSONValue], error: Bool = false, text: Stri
     #expect(ActionReport(result(["code": .string("stale_bare_row")], error: true)).isStale)
     #expect(ActionReport(result(["error": .object(["code": .string("invalid_element_token")]), "effect": .string("refused")])).isStale)
     #expect(!ActionReport(result(["code": .string("background_unavailable"), "effect": .string("refused")], error: true)).isStale)
-    #expect(CUADesktopDriver.refusalCode(result(["refusal": .object(["code": .string("x")])])) == "x")
+    #expect(DriverReplies.refusalCode(result(["refusal": .object(["code": .string("x")])])) == "x")
 }
 
 @Test @MainActor func theDriverIsHeldToItsRealContract() throws {
-    #expect(throws: SoftFailure.self) { try CUADesktopDriver.requireSuccess(result(["refusal": .object(["code": .string("stale_element_token")])])) }
-    #expect(throws: SoftFailure.self) { try CUADesktopDriver.requireSuccess(result(["effect": .string("confirmed"), "delivery": .object(["mode": .string("foreground")])])) }
-    try CUADesktopDriver.requireSuccess(result(["effect": .string("unverifiable"), "delivery": .object(["mode": .string("background")])]))
+    #expect(throws: SoftFailure.self) { try DriverReplies.requireSuccess(result(["refusal": .object(["code": .string("stale_element_token")])])) }
+    try DriverReplies.requireSuccess(result(["effect": .string("unverifiable"), "delivery": .object(["mode": .string("background")])]))
 }
 
 // MARK: Consent
 
 @MainActor private final class ConsentLog {
-    var app: [String] = []
     var action: [String] = []
     var sensitive: [String] = []
+    var real: [String] = []
+    var controlOn = true
     var extraSensitive: [String] = []
     var answer = true
-    var allowForeground = true
+    var allowReal = true
 }
 
-@MainActor private func consent(_ prompts: ConsentLog, delay: Duration = .zero) -> AppConsent {
-    AppConsent(approveApp: { message in prompts.app.append(message); try? await Task.sleep(for: delay); return message.hasPrefix("Bring") ? prompts.allowForeground : prompts.answer },
-               approveAction: { message in prompts.action.append(message); return prompts.answer },
-               approveSensitive: { message in prompts.sensitive.append(message); return prompts.answer },
+@MainActor private func consent(_ prompts: ConsentLog) -> AppConsent {
+    AppConsent(approveAction: { message in prompts.action.append(message); return prompts.answer },
+               approveSensitive: { message in
+                   guard message.contains("take over your mouse") else { prompts.sensitive.append(message); return prompts.answer }
+                   prompts.real.append(message)
+                   return prompts.allowReal
+               },
+               controlOn: { prompts.controlOn },
                sensitiveIDs: { prompts.extraSensitive })
 }
 
-@Test @MainActor func concurrentFirstUseOfAnAppPromptsOnce() async throws {
+@Test @MainActor func whileControlIsOffEveryAppActionIsRefusedWithoutACard() async throws {
     let prompts = ConsentLog()
-    let consent = consent(prompts, delay: .milliseconds(80))
-    async let first: Void = consent.authorizeApp(bundleID: "com.t.alpha", appName: "Alpha", action: "click Save")
-    async let second: Void = consent.authorizeApp(bundleID: "com.t.alpha", appName: "Alpha", action: "type hi")
-    _ = try await (first, second)
-    try await consent.authorizeApp(bundleID: "com.t.alpha", appName: "Alpha", action: "scroll")
-    #expect(prompts.app.count == 1 && prompts.app[0].hasPrefix("Use Alpha?"))
-    try await consent.authorizeApp(bundleID: "com.t.beta", appName: "Beta", action: "click")
-    #expect(prompts.app.count == 2)
+    prompts.controlOn = false
+    let consent = consent(prompts)
+    for app in ["com.t.alpha", "com.t.beta"] {
+        await #expect(throws: ChatError.self) { try await consent.authorizeApp(bundleID: app, appName: app, action: "click") }
+        await #expect(throws: ChatError.self) { try await consent.authorize(bundleID: app, appName: app, action: "click Delete", destructiveTarget: "Delete") }
+    }
+    #expect(prompts.action.isEmpty && prompts.sensitive.isEmpty && !prompts.controlOn)
+    prompts.controlOn = true
+    try await consent.authorizeApp(bundleID: "com.t.alpha", appName: "Alpha", action: "click")
 }
 
 @Test @MainActor func destructiveActionsAlwaysAsk() async throws {
@@ -113,7 +118,7 @@ private func result(_ data: [String: JSONValue], error: Bool = false, text: Stri
     let consent = consent(prompts)
     try await consent.authorize(bundleID: "com.t.alpha", appName: "Alpha", action: "click Delete", destructiveTarget: "Delete")
     try await consent.authorize(bundleID: "com.t.alpha", appName: "Alpha", action: "click Delete", destructiveTarget: "Delete")
-    #expect(prompts.action.count == 2 && prompts.app.isEmpty)
+    #expect(prompts.action.count == 2)
 }
 
 @Test @MainActor func aSensitiveAppAsksOnEveryCallAndNeverThroughTheRememberedAppOrActionPrompts() async throws {
@@ -121,9 +126,8 @@ private func result(_ data: [String: JSONValue], error: Bool = false, text: Stri
     let consent = consent(prompts)
     for _ in 0..<2 { try await consent.authorizeApp(bundleID: "com.1password.1password", appName: "1Password", action: "click Copy") }
     try await consent.authorize(bundleID: "com.1password.1password", appName: "1Password", action: "click Delete", destructiveTarget: "Delete")
-    #expect(prompts.sensitive.count == 3 && prompts.app.isEmpty && prompts.action.isEmpty)
-    #expect(prompts.sensitive.allSatisfy { $0.hasPrefix("Sensitive app: 1Password\n") } && prompts.sensitive[2].contains("(target: Delete)"))
-    #expect(!consent.isAllowed("com.1password.1password"))
+    #expect(prompts.sensitive.count == 3 && prompts.action.isEmpty)
+    #expect(prompts.sensitive.allSatisfy { $0.hasPrefix("Sensitive app: 1Password\n") } && prompts.sensitive[2].contains("Target: Delete"))
     prompts.answer = false
     await #expect(throws: ChatError.self) { try await consent.authorizeApp(bundleID: "com.1password.1password", appName: "1Password", action: "click") }
 }
@@ -132,10 +136,10 @@ private func result(_ data: [String: JSONValue], error: Bool = false, text: Stri
     let prompts = ConsentLog()
     let consent = consent(prompts)
     try await consent.authorizeApp(bundleID: "com.t.alpha", appName: "Alpha", action: "click")
-    #expect(prompts.sensitive.isEmpty && prompts.app.count == 1)
+    #expect(prompts.sensitive.isEmpty)
     prompts.extraSensitive = ["COM.T.ALPHA"]
     try await consent.authorizeApp(bundleID: "com.t.alpha", appName: "Alpha", action: "click")
-    #expect(prompts.sensitive.count == 1 && prompts.app.count == 1)
+    #expect(prompts.sensitive.count == 1)
 }
 
 @Test @MainActor func systemSettingsAsksOnlyWhileAPrivacyPaneIsShown() async throws {
@@ -148,7 +152,6 @@ private func result(_ data: [String: JSONValue], error: Bool = false, text: Stri
         _ = try await control.execute(ComputerAction(operation: .click, app: "com.apple.systempreferences", target: "Save"))
         #expect(prompts.sensitive.count == (asks ? 1 : 0), "\(title)")
         #expect(prompts.sensitive.first?.hasPrefix("Sensitive app: System Settings, \(title)\n") ?? !asks, "\(title)")
-        #expect(prompts.app.count == 1)
     }
 }
 
@@ -172,7 +175,7 @@ private func result(_ data: [String: JSONValue], error: Bool = false, text: Stri
     prompts.answer = false
     let control = AppControl(client: world, consent: consent(prompts), budget: ComputerBudget(), trace: ToolTrace(), locks: AppLocks(), running: { [password] }, probe: { _, _ in FieldFacts(textual: true) })
     let reply = try await control.execute(ComputerAction(operation: .click, app: "com.1password.1password", target: "Save"))
-    #expect(prompts.sensitive.count == 1 && prompts.app.isEmpty)
+    #expect(prompts.sensitive.count == 1)
     #expect(await !world.tools.contains("click"), "\(reply)")
 }
 
@@ -180,19 +183,17 @@ private func result(_ data: [String: JSONValue], error: Bool = false, text: Stri
     let prompts = ConsentLog()
     prompts.answer = false
     let consent = consent(prompts)
-    do { try await consent.authorizeApp(bundleID: "com.t.alpha", appName: "Alpha", action: "click"); Issue.record("A denial must throw") } catch { #expect(error is ChatError) }
+    try await consent.authorizeApp(bundleID: "com.t.alpha", appName: "Alpha", action: "click")
     do { try await consent.authorize(bundleID: "com.t.alpha", appName: "Alpha", action: "click Delete", destructiveTarget: "Delete"); Issue.record("A denial must throw") } catch { #expect(error is ChatError) }
-    #expect(!consent.isAllowed("com.t.alpha"))
     prompts.answer = true
     try await consent.authorizeApp(bundleID: "com.t.beta", appName: "Beta", action: "click")
-    try await consent.authorizeApp(bundleID: "com.t.alpha", appName: "Alpha", action: "click")
-    #expect(consent.isAllowed("com.t.beta") && consent.isAllowed("com.t.alpha"))
-    #expect(prompts.app.count == 3 && prompts.action.count == 1)
+    try await consent.authorize(bundleID: "com.t.alpha", appName: "Alpha", action: "click Delete", destructiveTarget: "Delete")
+    #expect(prompts.action.count == 2)
 }
 
 // MARK: One driver, several apps
 
-private actor World: CUACalling {
+private actor World: DesktopDriverCalling {
     struct Node { let role: String; let label: String; var parent: Int? = nil; var format = "" }
     var nodes: [Node]
     var log: [(tool: String, args: [String: JSONValue])] = []
@@ -226,6 +227,7 @@ private actor World: CUACalling {
     func setNodes(_ value: [Node]) { nodes = value }
     func truncate() { truncated = true }
     func capturesScreenshots() { withImage = true }
+    func resizeWindow(to width: Int) { windowWidth = width }
     func launchTakesFocus() { tookFocus = true }
     func close() async {}
     func setOverride(_ value: @escaping @Sendable (String, [String: JSONValue]) -> JSONValue?) { override = value }
@@ -257,13 +259,15 @@ private actor World: CUACalling {
         return (data as Data).base64EncodedString()
     }
 
+    private var windowWidth = 800
+
     func call(_ name: String, _ args: [String: JSONValue]) async throws -> JSONValue {
         log.append((name, args))
         let pid = Self.pid(args)
         func number(_ value: Int) -> JSONValue { .number(Double(value)) }
         func window(_ id: Int, _ title: String, layer: Int = 0) -> JSONValue {
             .object(["window_id": number(id), "pid": number(pid), "title": .string(title), "layer": number(layer), "is_on_screen": .bool(!hidden), "z_index": number(id == 12 ? 5 : 1),
-                     "bounds": .object(["x": number(0), "y": number(0), "width": number(800), "height": number(600)])])
+                     "bounds": .object(["x": number(0), "y": number(0), "width": number(windowWidth), "height": number(600)])])
         }
         switch name {
         case "list_windows":
@@ -326,11 +330,12 @@ private let alpha = RunningApp(name: "Alpha", bundleID: "com.t.alpha", pid: 101)
 private let beta = RunningApp(name: "Beta", bundleID: "com.t.beta", pid: 102)
 
 @MainActor private func rig(_ world: World, prompts: ConsentLog = ConsentLog(), facts: FieldFacts = FieldFacts(textual: true), probe: AppControl.Probe? = nil,
-                            realPointer: Bool = true, seesImages: Bool = false, chromium: @escaping @Sendable (pid_t) -> Bool = { _ in false },
+                            realPointer: Bool = true, sensitive: Bool = false, idle: TimeInterval = 100, seesImages: Bool = false, chromium: @escaping @Sendable (pid_t) -> Bool = { _ in false },
                             wake: @escaping AppControl.Wake = { _ in true }, comeForward: @escaping @MainActor @Sendable (pid_t, Int) async -> Bool = { _, _ in true },
-                            budget: ComputerBudget = ComputerBudget(), extra: [RunningApp] = []) -> AppControl {
-    AppControl(client: world, consent: consent(prompts), budget: budget, trace: ToolTrace(), locks: AppLocks(),
-               running: { [alpha, beta] + extra }, probe: probe ?? { _, _ in facts }, realPointer: { realPointer }, seesImages: { seesImages }, chromium: chromium, wake: wake, comeForward: comeForward)
+                            budget: ComputerBudget = ComputerBudget(), extra: [RunningApp] = [], pulse: @escaping AppControl.Pulse = { _ in nil }) -> AppControl {
+    if sensitive { prompts.extraSensitive = ["com.t.alpha"] }
+    return AppControl(client: world, consent: consent(prompts), budget: budget, trace: ToolTrace(), locks: AppLocks(),
+               running: { [alpha, beta] + extra }, probe: probe ?? { _, _ in facts }, realPointer: { realPointer }, userIdle: { idle }, seesImages: { seesImages }, chromium: chromium, wake: wake, comeForward: comeForward, pulse: pulse)
 }
 
 /// What the probe was asked: the screen point, or nil for the focused field.
@@ -358,7 +363,7 @@ private let saveButton = [World.Node(role: "AXButton", label: "Save"), World.Nod
     let worker = WorkerTool(base: ComputerTool(control: control), budget: meter)
     #expect(try await worker.call(arguments: ComputerAction(operation: .click, app: "com.t.alpha", target: "Save")).text.contains("read_only_boundary"))
     let sent = await world.tools
-    #expect(sent.isEmpty && prompts.app.isEmpty && prompts.action.isEmpty)
+    #expect(sent.isEmpty && prompts.action.isEmpty)
     #expect(try await read.call(arguments: ComputerAction(operation: .look, app: "com.t.alpha", target: "Save")).text.contains("Save"))
 }
 
@@ -396,7 +401,7 @@ private let saveButton = [World.Node(role: "AXButton", label: "Save"), World.Nod
     #expect(ended == ["rick-alpha-101", "rick-beta-102"], "finishing ends every session it opened")
 }
 
-@Test @MainActor func everyActStartsInTheBackgroundAndOnlyAChromiumAppStartsWithTheRealPointerWithoutAPrompt() async throws {
+@Test @MainActor func everyActStartsInTheBackgroundChromiumIncluded() async throws {
     let world = World(saveButton)
     let prompts = ConsentLog()
     let control = rig(world, prompts: prompts)
@@ -408,25 +413,16 @@ private let saveButton = [World.Node(role: "AXButton", label: "Save"), World.Nod
 
     let chrome = rig(world, prompts: prompts, chromium: { $0 == 101 })
     _ = try await chrome.execute(ComputerAction(operation: .look, app: "com.t.alpha"))
-    let real = try await chrome.execute(ComputerAction(operation: .click, app: "com.t.alpha", target: "Save"))
+    let page = try await chrome.execute(ComputerAction(operation: .click, app: "com.t.alpha", target: "Save"))
     let click = try #require(await world.calls("click").last)
-    #expect(real.hasPrefix("Done: click") && real.contains("route=real via="), "a token click in a Chromium app goes real from the start: \(real)")
-    #expect(click["delivery_mode"] == .string("foreground") && click["element_token"] != nil && !prompts.app.contains { $0.hasPrefix("Bring") })
+    #expect(page.hasPrefix("Done: click") && page.contains("route=background via="), "a Chromium app starts in the background like any other: \(page)")
+    #expect(click["delivery_mode"] == .string("background") && prompts.real.isEmpty)
 
     let off = rig(world, realPointer: false, chromium: { _ in true })
     _ = try await off.execute(ComputerAction(operation: .look, app: "com.t.alpha"))
     let before = await world.calls("click").count
     _ = try await off.execute(ComputerAction(operation: .click, app: "com.t.alpha", target: "Save"))
     #expect(await world.calls("click").dropFirst(before).allSatisfy { $0["delivery_mode"] == .string("background") }, "with the setting off nothing goes real, even for Chromium")
-}
-
-@Test func onlyAChromiumAppStartsAnActWithTheRealPointerAndKeyboardAndOnlyWhenAllowed() {
-    func starts(_ op: AppControl.Op, enabled: Bool = true, chromium: Bool = true) -> Bool { AppControl.startsReal(op, enabled: enabled, chromium: { chromium }) }
-    for op in [AppControl.Op.click, .type, .key, .scroll, .drag] {
-        #expect(starts(op), "\(op)")
-        #expect(!starts(op, chromium: false) && !starts(op, enabled: false), "\(op)")
-    }
-    #expect(!starts(.menu) && !starts(.set), "a menu and a set have their own ladders")
 }
 
 @Test @MainActor func aPixelClickThatChangedNothingIsReportedAsNoEffectAndRetiresItsScreenshot() async throws {
@@ -438,7 +434,7 @@ private let saveButton = [World.Node(role: "AXButton", label: "Save"), World.Nod
     let control = rig(world)
     _ = try await control.execute(ComputerAction(operation: .look, app: "com.t.alpha", pixels: true))
     let click = try await control.execute(ComputerAction(operation: .click, app: "com.t.alpha", x: 100, y: 50))
-    #expect(click.contains("effect=no_visible_change") && click.contains("verified=unknown") && click.contains("No visible change detected") && click.contains("route=real_fallback"), "\(click)")
+    #expect(click.contains("effect=suspected_noop") && click.contains("verified=unknown") && click.contains("No visible change detected") && click.contains("route=real_fallback"), "\(click)")
     #expect(await world.calls("click").compactMap { $0["delivery_mode"]?.string } == ["background", "foreground"], "once in the background, once more with the real pointer, never a third")
     let shots = await world.calls("get_window_state").filter { $0["include_screenshot"] == .bool(true) }.count
     let again = try await control.execute(ComputerAction(operation: .click, app: "com.t.alpha", x: 100, y: 50))
@@ -448,7 +444,7 @@ private let saveButton = [World.Node(role: "AXButton", label: "Save"), World.Nod
     await world.setDiff("~ [0] AXButton \"Saved\"")
     _ = try await control.execute(ComputerAction(operation: .look, app: "com.t.alpha", pixels: true))
     let changed = try await control.execute(ComputerAction(operation: .click, app: "com.t.alpha", x: 100, y: 50))
-    #expect(changed.contains("effect=changed") && !changed.contains("effect=no_visible_change"), "\(changed)")
+    #expect(changed.contains("effect=verified") && !changed.contains("effect=suspected_noop"), "\(changed)")
 }
 
 @Test @MainActor func aPixelClickThatChangedNothingPointsToTheSettingWhenTheRealPointerIsOff() async throws {
@@ -460,7 +456,7 @@ private let saveButton = [World.Node(role: "AXButton", label: "Save"), World.Nod
     let control = rig(world, realPointer: false)
     _ = try await control.execute(ComputerAction(operation: .look, app: "com.t.alpha", pixels: true))
     let click = try await control.execute(ComputerAction(operation: .click, app: "com.t.alpha", x: 100, y: 50))
-    #expect(click.contains("effect=no_visible_change") && click.contains(ComputerPointerSetting.label) && !click.contains("real_fallback"), "\(click)")
+    #expect(click.contains("effect=suspected_noop") && click.contains(ComputerPointerSetting.label) && !click.contains("real_fallback"), "\(click)")
     #expect(await world.calls("click").count == 1, "with the setting off the act is not retried")
 }
 
@@ -498,11 +494,10 @@ private let saveButton = [World.Node(role: "AXButton", label: "Save"), World.Nod
     let background = try await control.execute(ComputerAction(operation: .menu, app: "com.t.alpha", target: "cmd+s", text: "File > Save"))
     #expect(background.hasPrefix("NOT performed") && background.contains(ComputerPointerSetting.label) && background.contains("shortcut: ") && background.contains("menu: ") && !background.contains("foreground=true"))
     #expect(await world.tools.filter { ["click", "hotkey", "invoke_menu", "get_window_state"].contains($0) } == ["hotkey", "invoke_menu"], "no foreground call, and no window read to find a menu item")
-    #expect(!prompts.app.contains { $0.hasPrefix("Bring Alpha to the front?") })
 
     let live = rig(world, prompts: prompts)
     let forced = try await live.execute(ComputerAction(operation: .menu, app: "com.t.alpha", target: "cmd+s", text: "File > Save"))
-    #expect(forced.hasPrefix("Done: menu File > Save.") && forced.contains("route=real_fallback") && !prompts.app.contains { $0.hasPrefix("Bring Alpha to the front?") }, "\(forced)")
+    #expect(forced.hasPrefix("Done: menu File > Save.") && forced.contains("route=real_fallback"), "\(forced)")
     #expect(await world.tools.filter { ["hotkey", "invoke_menu"].contains($0) } == ["hotkey", "invoke_menu", "hotkey", "invoke_menu", "invoke_menu"])
     let menus = await world.calls("invoke_menu")
     #expect(menus[0]["path"] == .array([.string("File"), .string("Save")]) && menus[2]["delivery_mode"] == .string("foreground") && menus[1]["delivery_mode"] == nil)
@@ -515,7 +510,7 @@ private let saveButton = [World.Node(role: "AXButton", label: "Save"), World.Nod
     #expect(done.hasPrefix("Done: menu File > New. ") && !done.contains("foreground"))
     let calls = await world.calls("invoke_menu")
     #expect(calls.count == 1 && calls[0]["path"] == .array([.string("File"), .string("New")]) && calls[0]["pid"] == .number(101) && calls[0]["window_id"] == .number(11))
-    #expect(await !world.tools.contains("hotkey") && !prompts.app.contains { $0.hasPrefix("Bring Alpha to the front?") })
+    #expect(await !world.tools.contains("hotkey"))
 }
 
 @Test @MainActor func aMenuShortcutGoesOutAsAHotkeyWithNoElementTarget() async throws {
@@ -551,6 +546,26 @@ private let saveButton = [World.Node(role: "AXButton", label: "Save"), World.Nod
 private final class Counter: Sendable {
     private let value = OSAllocatedUnfairLock(initialState: 0)
     func next() -> Int { value.withLock { $0 += 1; return $0 } }
+}
+
+@Test @MainActor func aBatchStepWithAStaleTokenIsRetriedOnceWhenTheLookFindsExactlyOneMatch() async throws {
+    let world = World([World.Node(role: "AXButton", label: "Save")])
+    let counter = Counter()
+    await world.setOverride { tool, _ in tool == "click" && counter.next() <= 2 ? World.refusal("stale_element_token") : nil }
+    let control = rig(world)
+    _ = try await control.execute(ComputerAction(operation: .look, app: "com.t.alpha", target: "Save"))
+    let reply = try await control.execute(ComputerAction(app: "com.t.alpha", steps: [ComputerStep(operation: .click, target: "s00000001:0")]))
+    #expect(reply.contains("retried_stale: 1") && reply.contains("1. Done: click"), "\(reply)")
+}
+
+@Test @MainActor func aBatchStepWithAStaleTokenIsNotRetriedWhenTwoRowsMatch() async throws {
+    let world = World([World.Node(role: "AXButton", label: "Save"), World.Node(role: "AXButton", label: "Save")])
+    await world.setOverride { tool, _ in tool == "click" ? World.refusal("stale_element_token") : nil }
+    let control = rig(world)
+    _ = try await control.execute(ComputerAction(operation: .look, app: "com.t.alpha", target: "Save"))
+    let reply = try await control.execute(ComputerAction(app: "com.t.alpha", steps: [ComputerStep(operation: .click, target: "s00000001:0")]))
+    let sent = await world.calls("click").count
+    #expect(reply.hasPrefix("1. NOT performed") && !reply.contains("retried_stale") && sent == 1, "\(reply)")
 }
 
 @Test @MainActor func destructiveSecureAndDeniedActionsDoNotRun() async throws {
@@ -775,7 +790,7 @@ private let menuNodes = [World.Node(role: "AXMenuBarItem", label: "File"), World
 
 @Test @MainActor func aDeadDriverIsReportedAsEndedNotAsLookAgain() async throws {
     let ended = SoftFailure("Background computer session ended. Start a new turn.")
-    #expect(AppControl.render(ended) == "NOT performed: Background computer session ended. Start a new turn. Next: tell the user computer control ended.")
+    #expect(AppControl.render(ended) == "NOT performed: Background computer session ended. Start a new turn. effect=refused. Next: tell the user computer control ended.")
     #expect(AppControl.render(SoftFailure("The computer driver exited. No action was retried.")).hasSuffix("Next: tell the user computer control ended."))
     #expect(AppControl.render(SoftFailure("connection closed. It may have partially completed; look before repeating.")).hasSuffix("Next: look again, or ask the user."))
 
@@ -786,7 +801,7 @@ private let menuNodes = [World.Node(role: "AXMenuBarItem", label: "File"), World
     #expect(reply.hasPrefix("NOT performed") && reply.hasSuffix("Next: tell the user computer control ended."))
 }
 
-private struct Dying: CUACalling {
+private struct Dying: DesktopDriverCalling {
     let base: World
     func call(_ name: String, _ arguments: [String: JSONValue]) async throws -> JSONValue {
         if name == "click" { throw SoftFailure("Background computer session ended. Start a new turn.") }
@@ -800,25 +815,6 @@ private struct Dying: CUACalling {
     await world.launchTakesFocus()
     let reply = try await rig(world).execute(ComputerAction(operation: .launch, app: "com.t.gamma"))
     #expect(reply.contains("launched Gamma (pid 301) but it took focus") && !reply.contains("in the background"))
-}
-
-// MARK: Consent and cleanup
-
-@Test @MainActor func cancellingTheCallerWhoAskedDoesNotDenyTheTaskOrFailTheWaiters() async throws {
-    let asked = Counter()
-    let consent = AppConsent(approveApp: { _ in
-        if asked.next() > 1 { return true }
-        do { try await Task.sleep(for: .seconds(30)); return true } catch { return false }
-    }, approveAction: { _ in true })
-    let first = Task { try await consent.authorizeApp(bundleID: "com.t.alpha", appName: "Alpha", action: "click") }
-    await Task.yield()
-    let waiter = Task { try await consent.authorizeApp(bundleID: "com.t.alpha", appName: "Alpha", action: "type") }
-    await Task.yield()
-    first.cancel()
-    await #expect(throws: CancellationError.self) { try await first.value }
-    try await waiter.value
-    #expect(consent.isAllowed("com.t.alpha"))
-    #expect(asked.next() == 3, "the waiter asked again instead of inheriting the cancelled answer")
 }
 
 // MARK: Web pages, other Spaces and the argument grammar
@@ -852,7 +848,7 @@ private final class Tally: Sendable {
     let control = rig(world)
     _ = try await control.execute(ComputerAction(operation: .look, app: "com.t.alpha", pixels: true))
     let click = try await control.execute(ComputerAction(operation: .click, app: "com.t.alpha", x: 100, y: 50))
-    #expect(click.contains("effect=changed") && click.contains("the window's pixels changed") && !click.contains("No visible change"), "\(click)")
+    #expect(click.contains("effect=verified") && click.contains("the window's pixels changed") && !click.contains("No visible change"), "\(click)")
     #expect(await world.calls("get_window_state").last?["include_screenshot"] == .bool(true))
     let again = try await control.execute(ComputerAction(operation: .click, app: "com.t.alpha", x: 100, y: 50))
     let sentClicks = await world.calls("click").count
@@ -865,7 +861,7 @@ private final class Tally: Sendable {
     let control = rig(world)
     _ = try await control.execute(ComputerAction(operation: .look, app: "com.t.alpha", pixels: true))
     let first = try await control.execute(ComputerAction(operation: .scroll, app: "com.t.alpha", text: "down"))
-    #expect(first.contains("effect=changed") && first.contains("pixels changed"), "\(first)")
+    #expect(first.contains("effect=verified") && first.contains("pixels changed"), "\(first)")
     var sent = await world.calls("scroll")
     #expect(sent[0]["x"] == .number(200) && sent[0]["y"] == .number(150) && sent[0]["capture_id"] == .string("cap1") && sent[0]["element_token"] == nil)
     let shots = await world.calls("get_window_state").filter { $0["include_screenshot"] == .bool(true) }.count
@@ -927,7 +923,7 @@ private final class Tally: Sendable {
     let key = try await control.execute(ComputerAction(operation: .key, app: "com.t.alpha", text: "end"))
     #expect(typed.hasPrefix("Done: type") && key.hasPrefix("Done: press"), "\(typed) \(key)")
     let sent = await world.calls("type_text") + world.calls("press_key")
-    #expect(sent.count == 2 && sent.allSatisfy { $0["delivery_mode"] == .string("foreground") && $0["element_token"] == nil })
+    #expect(sent.count == 2 && sent.allSatisfy { $0["delivery_mode"] == .string("background") && $0["element_token"] == nil })
 
     _ = try await control.execute(ComputerAction(operation: .look, app: "com.t.alpha", pixels: true))
     let aimed = try await control.execute(ComputerAction(operation: .type, app: "com.t.alpha", text: "hi", x: 110, y: 100))
@@ -937,11 +933,11 @@ private final class Tally: Sendable {
 
 @Test @MainActor func keysAfterARealClickStillRefuseWhatAccessibilityShowsOrTheTitleGivesAway() async throws {
     let cases: [(String, AppControl.Probe, Bool)] = [("Doc", { _, _ in FieldFacts(secure: true, textual: true) }, false),
-                                                     ("Sign in: enter your password", { _, _ in nil }, false), ("Doc", { _, _ in nil }, true)]
-    for (title, probe, off) in cases {
+                                                     ("Sign in: enter your password", { _, _ in nil }, false)]
+    for (title, probe, _) in cases {
         let world = World(saveButton)
         await world.capturesScreenshots(); await world.setOverride(cgeventReply); await world.setWindowTitle(title)
-        let control = rig(world, probe: probe, realPointer: !off, chromium: { $0 == 101 })
+        let control = rig(world, probe: probe, chromium: { $0 == 101 })
         _ = try await control.execute(ComputerAction(operation: .look, app: "com.t.alpha", pixels: true))
         _ = try await control.execute(ComputerAction(operation: .click, app: "com.t.alpha", x: 110, y: 100))
         let typed = try await control.execute(ComputerAction(operation: .type, app: "com.t.alpha", text: "secret"))
@@ -964,15 +960,15 @@ private final class Tally: Sendable {
     #expect(asked.values == [101, 101])
 }
 
-@Test @MainActor func aWindowOnAnotherSpaceIsBroughtHereOnceWhenTheRealPointerIsOn() async throws {
+@Test @MainActor func aWindowOnAnotherSpaceIsBroughtHereByAnActOnceWhenTheRealPointerIsOn() async throws {
     let world = World(saveButton)
     await world.hideWindow()
     let forwarded = Tally()
     let control = rig(world, comeForward: { pid, window in forwarded.add(Int(pid) * 1000 + window); await world.showWindow(); return true })
-    let look = try await control.execute(ComputerAction(operation: .look, app: "com.t.alpha"))
-    #expect(look.contains("snapshot") && !look.hasPrefix("NOT performed") && forwarded.values == [101_011], "\(look)")
     let key = try await control.execute(ComputerAction(operation: .key, app: "com.t.alpha", text: "a"))
-    #expect(key.hasPrefix("Done: press") && forwarded.values == [101_011], "a window already here is not brought again")
+    #expect(key.hasPrefix("Done: press") && forwarded.values == [101_011], "an act brings its window: \(key)")
+    let look = try await control.execute(ComputerAction(operation: .look, app: "com.t.alpha"))
+    #expect(look.contains("snapshot") && forwarded.values == [101_011], "a window already here is not brought again")
     await world.hideWindow()
     let again = try await control.execute(ComputerAction(operation: .key, app: "com.t.alpha", text: "a"))
     #expect(again.hasPrefix("Done: press") && forwarded.values.count == 2, "an act brings its window too: \(again)")
@@ -989,7 +985,7 @@ private final class Tally: Sendable {
             #expect(reply.hasPrefix("NOT performed") && reply.contains("another Space") && reply.contains("computer launch Alpha") && reply.contains("never acts on a different app"), "\(reply)")
         }
         let reads = await world.calls("get_window_state"), keys = await world.calls("press_key")
-        #expect(reads.isEmpty && keys.isEmpty && forwarded.values.count == (pointer ? 2 : 0))
+        #expect(reads.isEmpty && keys.isEmpty && forwarded.values.count == (pointer ? 1 : 0))
     }
     let world = World(saveButton)
     await world.hideWindow()
@@ -1030,7 +1026,7 @@ private func menuFailure(_ text: String) -> JSONValue {
     let quiet = rig(silent)
     _ = try await quiet.execute(ComputerAction(operation: .look, app: "com.t.alpha"))
     let shown = try await quiet.execute(ComputerAction(operation: .key, app: "com.t.alpha", text: "cmd+b"))
-    #expect(await silent.calls("hotkey").count == 1 && shown.contains("effect=no_visible_change") && !shown.contains("real_fallback"), "\(shown)")
+    #expect(await silent.calls("hotkey").count == 1 && shown.contains("effect=suspected_noop") && !shown.contains("real_fallback"), "\(shown)")
 }
 
 @Test @MainActor func aChordThatWorksOutOfSightOrWithTheSettingOffIsNotRetried() async throws {
@@ -1040,7 +1036,7 @@ private func menuFailure(_ text: String) -> JSONValue {
     _ = try await control.execute(ComputerAction(operation: .look, app: "com.t.alpha"))
     let save = try await control.execute(ComputerAction(operation: .key, app: "com.t.alpha", text: "Command+S"))
     #expect(await world.calls("hotkey").count == 1)
-    #expect(save.contains("effect=no_visible_change") && save.contains("route=background") && !save.contains("real_fallback"), "\(save)")
+    #expect(save.contains("effect=suspected_noop") && save.contains("route=background") && !save.contains("real_fallback"), "\(save)")
 
     let off = rig(world, realPointer: false)
     _ = try await off.execute(ComputerAction(operation: .look, app: "com.t.alpha"))
@@ -1132,9 +1128,9 @@ private func menuFailure(_ text: String) -> JSONValue {
     let control = rig(world)
     _ = try await control.execute(ComputerAction(operation: .look, app: "com.t.alpha"))
     let text = try await control.execute(ComputerAction(operation: .click, app: "com.t.alpha", target: "Colored square"))
-    #expect(text.contains("effect=unconfirmed") && text.contains("verified=unknown") && text.contains("Weak evidence") && text.contains("parent row"), "\(text)")
+    #expect(text.contains("effect=unverified") && text.contains("verified=unknown") && text.contains("Weak evidence") && text.contains("parent row"), "\(text)")
     let button = try await control.execute(ComputerAction(operation: .click, app: "com.t.alpha", target: "Save"))
-    #expect(button.contains("effect=changed") && !button.contains("Weak evidence"), "\(button)")
+    #expect(button.contains("effect=verified") && !button.contains("Weak evidence"), "\(button)")
 }
 
 @Test func aWeakRoleIsDoubtedOnlyWhenTheDriverDidNotConfirm() {
@@ -1221,6 +1217,25 @@ private func menuFailure(_ text: String) -> JSONValue {
     #expect(result.image != nil && result.text.contains("Screenshot attached") && result.text.contains("the window after the last step"))
 }
 
+@Test @MainActor func aBatchStepCarriesItsScrollAmount() async throws {
+    let world = World(saveButton)
+    let control = rig(world)
+    _ = try await control.execute(ComputerAction(operation: .look, app: "com.t.alpha", target: "Save"))
+    _ = try await control.execute(ComputerAction(app: "com.t.alpha", steps: [ComputerStep(operation: .scroll, text: "down", amount: 7)]))
+    #expect(await world.calls("scroll").last?["amount"] == .number(7))
+}
+
+@Test @MainActor func aPixelActIsRefusedWhenTheWindowChangedSizeSinceTheLookItAimedFrom() async throws {
+    let world = World(saveButton)
+    await world.capturesScreenshots()
+    let control = rig(world)
+    _ = try await control.execute(ComputerAction(operation: .look, app: "com.t.alpha", pixels: true))
+    await world.resizeWindow(to: 900)
+    let refused = try await control.execute(ComputerAction(operation: .click, app: "com.t.alpha", x: 100, y: 50))
+    #expect(refused.hasPrefix("NOT performed") && refused.contains("moved or was resized") && refused.contains("look with pixels=true"), "\(refused)")
+    #expect(await world.calls("click").isEmpty)
+}
+
 @Test @MainActor func aBatchStopsAtTheFirstFailureAndSaysWhatWasNotSent() async throws {
     let world = World(saveButton)
     await world.setOverride { name, _ in name == "press_key" ? World.refusal("background_unavailable", hint: "refused by the fixture") : nil }
@@ -1242,7 +1257,7 @@ private func menuFailure(_ text: String) -> JSONValue {
     _ = try await control.execute(ComputerAction(operation: .look, app: "com.t.alpha"))
     let pixel = [ComputerStep(operation: .click, target: "Save"), ComputerStep(operation: .scroll, text: "down", x: 10, y: 10), ComputerStep(operation: .key, text: "tab")]
     let reply = try await control.execute(ComputerAction(app: "com.t.alpha", steps: pixel))
-    #expect(reply.contains("1. Done: click") && reply.contains("effect=changed") && reply.contains("Stopped at step 1 of 3; 2 later steps were not sent."), "\(reply)")
+    #expect(reply.contains("1. Done: click") && reply.contains("effect=verified") && reply.contains("Stopped at step 1 of 3; 2 later steps were not sent."), "\(reply)")
     let sentAfterStop = (await world.calls("scroll").count, await world.calls("press_key").count)
     #expect(reply.contains("Step 2 aims at pixels") && reply.contains("Next: look, then continue.") && sentAfterStop == (0, 0))
     _ = try await control.execute(ComputerAction(operation: .look, app: "com.t.alpha"))
@@ -1453,15 +1468,12 @@ private func verifyOutcome(_ status: String) -> JSONValue {
     #expect(button.hasPrefix("Done: click"))
 }
 
-@Test @MainActor func anAppApprovedByNameIsNotAskedAboutAgainUnderItsBundleID() async throws {
+@Test @MainActor func withControlOnNoAppIsAskedAboutByNameOrBundleIDButASensitiveOneStillAsks() async throws {
     let prompts = ConsentLog()
     let appConsent = consent(prompts)
     try await appConsent.authorizeApp(bundleID: "Gamma", appName: "Gamma", action: "launch Gamma")
-    #expect(prompts.app.count == 1 && prompts.app[0].hasPrefix("Use Gamma?"))
-    appConsent.remember(bundleID: "com.t.gamma")
     try await appConsent.authorizeApp(bundleID: "com.t.gamma", appName: "Gamma", action: "click")
-    #expect(prompts.app.count == 1, "the bundle ID shares the name's answer")
-    appConsent.remember(bundleID: "com.1password.1password")
+    #expect(prompts.sensitive.isEmpty)
     try await appConsent.authorizeApp(bundleID: "com.1password.1password", appName: "1Password", action: "click")
     #expect(prompts.sensitive.count == 1, "a sensitive app still asks every time")
 }
@@ -1480,6 +1492,15 @@ private func answering(background: JSONValue, foreground: JSONValue = accessibil
     }
 }
 
+/// The user's idle seconds, a `step` quieter at each read.
+private final class IdleClock: Sendable {
+    private let step: Double
+    private let state = OSAllocatedUnfairLock(initialState: (seconds: 0.0, reads: 0))
+    init(step: Double) { self.step = step }
+    var reads: Int { state.withLock { $0.reads } }
+    func next() -> TimeInterval { state.withLock { $0.reads += 1; $0.seconds += step; return $0.seconds } }
+}
+
 private func modes(_ world: World, _ tool: String) async -> [String] { await world.calls(tool).compactMap { $0["delivery_mode"]?.string } }
 
 @Test @MainActor func anAccessibilityPressThatReportedSuccessIsNeverSentAgainEvenWhenNothingShowed() async throws {
@@ -1488,7 +1509,7 @@ private func modes(_ world: World, _ tool: String) async -> [String] { await wor
     let control = rig(world)
     _ = try await control.execute(ComputerAction(operation: .look, app: "com.t.alpha"))
     let click = try await control.execute(ComputerAction(operation: .click, app: "com.t.alpha", target: "Save"))
-    #expect(await modes(world, "click") == ["background"] && click.contains("effect=no_visible_change") && !click.contains("real_fallback"), "\(click)")
+    #expect(await modes(world, "click") == ["background"] && click.contains("effect=suspected_noop") && !click.contains("real_fallback"), "\(click)")
 }
 
 @Test @MainActor func aClickSentAsEventsThatChangedNothingIsSentOnceMoreWithTheRealPointerAndSaysSo() async throws {
@@ -1498,7 +1519,7 @@ private func modes(_ world: World, _ tool: String) async -> [String] { await wor
     _ = try await control.execute(ComputerAction(operation: .look, app: "com.t.alpha"))
     let click = try await control.execute(ComputerAction(operation: .click, app: "com.t.alpha", target: "Save"))
     #expect(await modes(world, "click") == ["background", "foreground"], "once in the background, once with the real pointer, never a third")
-    #expect(click.hasPrefix("Done: click") && click.contains("route=real_fallback via=accessibility") && click.contains("effect=confirmed") && click.contains("sent once more with the real pointer"), "\(click)")
+    #expect(click.hasPrefix("Done: click") && click.contains("route=real_fallback via=accessibility") && click.contains("effect=verified") && click.contains("sent once more with the real pointer"), "\(click)")
     let sent = try #require(await world.calls("click").last)
     #expect(sent["element_token"] != nil && sent["pid"] != nil, "the retry carries a token that is current, since the first check read the window again")
 }
@@ -1514,6 +1535,50 @@ private func modes(_ world: World, _ tool: String) async -> [String] { await wor
     #expect(prompts.action.count == 1, "one act, one approval: \(prompts.action)")
 }
 
+@Test @MainActor func aSensitiveAppIsAskedBeforeTheRealRetryAndADeclineKeepsTheBackgroundResult() async throws {
+    let world = World(saveButton)
+    await world.setOverride(answering(background: unverifiable(delivering: "background"), foreground: unverifiable(delivering: "foreground")))
+    let prompts = ConsentLog()
+    let control = rig(world, prompts: prompts, sensitive: true, idle: 0)
+    _ = try await control.execute(ComputerAction(operation: .look, app: "com.t.alpha"))
+    let allowed = try await control.execute(ComputerAction(operation: .click, app: "com.t.alpha", target: "Save"))
+    #expect(prompts.real.count == 1 && prompts.real[0].contains("take over your mouse and keyboard to click"), "\(prompts.real)")
+    #expect(await modes(world, "click") == ["background", "foreground"] && allowed.contains("route=real_fallback"), "\(allowed)")
+
+    prompts.allowReal = false
+    _ = try await control.execute(ComputerAction(operation: .look, app: "com.t.alpha"))
+    let declined = try await control.execute(ComputerAction(operation: .click, app: "com.t.alpha", target: "Save"))
+    #expect(await modes(world, "click").dropFirst(2) == ["background"] && declined.hasPrefix("NOT performed"), "a declined takeover sends nothing real: \(declined)")
+}
+
+@Test @MainActor func anAppWithControlOnWaitsForTheUsersHandsToBeIdleBeforeTheRealRetry() async throws {
+    let world = World(saveButton)
+    await world.setOverride(answering(background: unverifiable(delivering: "background"), foreground: unverifiable(delivering: "foreground")))
+    let prompts = ConsentLog()
+    let clock = IdleClock(step: 1.5)
+    let control = AppControl(client: world, consent: consent(prompts), budget: ComputerBudget(), trace: ToolTrace(), locks: AppLocks(), running: { [alpha, beta] },
+                             probe: { _, _ in FieldFacts(textual: true) }, realPointer: { true }, userIdle: { clock.next() })
+    _ = try await control.execute(ComputerAction(operation: .look, app: "com.t.alpha"))
+    let click = try await control.execute(ComputerAction(operation: .click, app: "com.t.alpha", target: "Save"))
+    #expect(clock.reads >= 2 && prompts.real.isEmpty && click.contains("route=real_fallback"), "\(clock.reads) \(click)")
+}
+
+@Test @MainActor func aWindowAwayFromThisSpaceIsOnlyBroughtForwardByAnActThatRoutePolicyAllows() async throws {
+    let world = World(saveButton)
+    await world.hideWindow()
+    let forwarded = Tally()
+    let prompts = ConsentLog()
+    prompts.allowReal = false
+    let control = rig(world, prompts: prompts, sensitive: true, comeForward: { pid, _ in forwarded.add(Int(pid)); await world.showWindow(); return true })
+    let look = try await control.execute(ComputerAction(operation: .look, app: "com.t.alpha"))
+    #expect(look.hasPrefix("NOT performed") && look.contains("another Space") && forwarded.values.isEmpty, "a look never moves a window: \(look)")
+    let key = try await control.execute(ComputerAction(operation: .key, app: "com.t.alpha", text: "a"))
+    #expect(key.hasPrefix("NOT performed") && forwarded.values.isEmpty && prompts.real.count == 1, "a declined takeover does not bring it: \(key)")
+    prompts.allowReal = true
+    let again = try await control.execute(ComputerAction(operation: .key, app: "com.t.alpha", text: "a"))
+    #expect(again.hasPrefix("Done: press") && forwarded.values == [101], "\(again)")
+}
+
 @Test @MainActor func anAccessibilityPressTheWindowShowsIsNeverSentAgain() async throws {
     let world = World(saveButton)
     await world.setOverride(answering(background: accessibilityReply()))
@@ -1521,7 +1586,7 @@ private func modes(_ world: World, _ tool: String) async -> [String] { await wor
     let control = rig(world)
     _ = try await control.execute(ComputerAction(operation: .look, app: "com.t.alpha"))
     let click = try await control.execute(ComputerAction(operation: .click, app: "com.t.alpha", target: "Save"))
-    #expect(await modes(world, "click") == ["background"] && click.contains("route=background via=accessibility") && click.contains("effect=changed"), "\(click)")
+    #expect(await modes(world, "click") == ["background"] && click.contains("route=background via=accessibility") && click.contains("effect=verified"), "\(click)")
 }
 
 @Test @MainActor func aClickOnTextIsSilentWhenItWorkedSoNoChangeDoesNotSendItAgain() async throws {
@@ -1530,7 +1595,7 @@ private func modes(_ world: World, _ tool: String) async -> [String] { await wor
     let control = rig(world)
     _ = try await control.execute(ComputerAction(operation: .look, app: "com.t.alpha"))
     let text = try await control.execute(ComputerAction(operation: .click, app: "com.t.alpha", target: "Colored square"))
-    #expect(await modes(world, "click") == ["background"] && text.contains("effect=no_visible_change") && !text.contains("real_fallback"), "\(text)")
+    #expect(await modes(world, "click") == ["background"] && text.contains("effect=suspected_noop") && !text.contains("real_fallback"), "\(text)")
 }
 
 @Test @MainActor func anActTheBackgroundRefusedIsSentWithTheRealPointerAtOnceAndWithTheSettingOffIsReportedInstead() async throws {
@@ -1574,7 +1639,7 @@ private func modes(_ world: World, _ tool: String) async -> [String] { await wor
     let control = rig(world)
     _ = try await control.execute(ComputerAction(operation: .look, app: "com.t.alpha", amount: 60))
     let set = try await control.execute(ComputerAction(operation: .set, app: "com.t.alpha", target: "Volume", text: "5"))
-    #expect(await world.calls("set_value").count == 1 && set.contains("effect=no_visible_change") && !set.contains("real_fallback"), "\(set)")
+    #expect(await world.calls("set_value").count == 1 && set.contains("effect=suspected_noop") && !set.contains("real_fallback"), "\(set)")
     let scroll = try await control.execute(ComputerAction(operation: .scroll, app: "com.t.alpha", target: "Far", text: "down"))
     let scrolls = await world.calls("scroll")
     #expect(scrolls.count == 1 && scrolls[0]["reveal"] == .bool(true) && !scroll.contains("real_fallback"), "\(scroll)")
@@ -1590,7 +1655,7 @@ private func modes(_ world: World, _ tool: String) async -> [String] { await wor
         return (reply, await modes(world, "type_text"))
     }
     let empty = try await typed(field: "")
-    #expect(empty.modes == ["background", "foreground"] && empty.reply.contains("route=real_fallback") && empty.reply.contains("effect=no_visible_change") && empty.reply.contains("though it was sent with the real pointer"), "\(empty.reply)")
+    #expect(empty.modes == ["background", "foreground"] && empty.reply.contains("route=real_fallback") && empty.reply.contains("effect=suspected_noop") && empty.reply.contains("though it was sent with the real pointer"), "\(empty.reply)")
     let landed = try await typed(field: "say hello there")
     #expect(landed.modes == ["background"] && !landed.reply.contains("real_fallback"), "\(landed.reply)")
     let unreadable = try await typed(field: nil)
@@ -1607,13 +1672,19 @@ private func modes(_ world: World, _ tool: String) async -> [String] { await wor
     #expect(await modes(shot, "drag") == ["background", "foreground"] && drag.contains("route=real_fallback"), "\(drag)")
 }
 
-@Test @MainActor func aChromiumActIsSentRealOnceAndNeverRetriedWhenItShowsNothing() async throws {
+@Test @MainActor func aChromiumActThatShowsNothingGetsTheSameOneRetryOnlyThroughRoutePolicy() async throws {
     let world = World(saveButton)
-    await world.setOverride(answering(background: accessibilityReply(), foreground: unverifiable(delivering: "foreground")))
-    let control = rig(world, chromium: { $0 == 101 })
+    await world.setOverride(answering(background: unverifiable(delivering: "background"), foreground: unverifiable(delivering: "foreground")))
+    let prompts = ConsentLog()
+    prompts.allowReal = false
+    let control = rig(world, prompts: prompts, sensitive: true, chromium: { $0 == 101 })
     _ = try await control.execute(ComputerAction(operation: .look, app: "com.t.alpha"))
-    let click = try await control.execute(ComputerAction(operation: .click, app: "com.t.alpha", target: "Save"))
-    #expect(await modes(world, "click") == ["foreground"] && click.contains("route=real via=") && click.contains("effect=no_visible_change") && click.contains("though it was sent with the real pointer"), "\(click)")
+    let refused = try await control.execute(ComputerAction(operation: .click, app: "com.t.alpha", target: "Save"))
+    #expect(await modes(world, "click") == ["background"] && prompts.real.count == 1 && !refused.contains("real_fallback"), "\(refused)")
+    prompts.allowReal = true
+    _ = try await control.execute(ComputerAction(operation: .look, app: "com.t.alpha"))
+    _ = try await control.execute(ComputerAction(operation: .click, app: "com.t.alpha", target: "Save"))
+    #expect(await modes(world, "click") == ["background", "background", "foreground"])
 }
 
 @Test @MainActor func textForATerminalIsTypedByKeysAndAnythingElseMayBePasted() async throws {
@@ -1672,4 +1743,42 @@ private func modes(_ world: World, _ tool: String) async -> [String] { await wor
     let required = try #require(schema["required"] as? [String])
     #expect(required.contains("steps") && !required.contains("operation"))
     for name in required { #expect(["string", "integer", "number", "boolean", "array"].contains(fields[name]?["type"] as? String ?? ""), "\(name)") }
+}
+
+@Test func everyEffectReadsAsOneOfFourLabels() {
+    func label(_ effect: String) -> String {
+        ActionReport(.object(["structuredContent": .object(["effect": .string(effect)])])).label
+    }
+    #expect(label("confirmed") == "verified" && label("changed") == "verified")
+    #expect(label("none") == "suspected_noop" && label(ActionReport.noVisibleChange) == "suspected_noop")
+    #expect(label("unverifiable") == "unverified" && label("unconfirmed") == "unverified" && label("") == "unverified")
+    #expect(label("refused") == "refused")
+}
+
+@Test @MainActor func theAppListNamesAMenuBarAppsKind() async throws {
+    let bar = RunningApp(name: "Bar", bundleID: "com.t.bar", pid: 110, kind: "menubar")
+    let list = try await rig(World(saveButton), extra: [bar]).execute(ComputerAction(operation: .apps))
+    #expect(list.contains("Bar | com.t.bar | pid 110 | menubar") && !list.contains("Alpha | com.t.alpha | pid 101 |  "), "\(list)")
+}
+
+@Test @MainActor func anActWaitsOneSecondAndLongerWhileTheWindowShowsABusyIndicator() async throws {
+    let world = World(saveButton)
+    let polls = OSAllocatedUnfairLock(initialState: 0)
+    let control = rig(world, pulse: { _ in (busy: polls.withLock { $0 += 1; return $0 } < 15, hash: 1) })
+    _ = try await control.execute(ComputerAction(operation: .look, app: "com.t.alpha"))
+    let start = ContinuousClock.now
+    _ = try await control.execute(ComputerAction(operation: .click, app: "com.t.alpha", target: "Save"))
+    #expect(ContinuousClock.now - start >= .milliseconds(1400))
+    #expect(ContinuousClock.now - start < .seconds(5.5))
+}
+
+@Test @MainActor func aLookThatFindsNoRowsSaysNothingWasReadAndAsksTheChromiumPageAgain() async throws {
+    let world = World([])
+    let woken = OSAllocatedUnfairLock(initialState: 0)
+    let control = rig(world, chromium: { _ in true }, wake: { _ in woken.withLock { $0 += 1 }; return false })
+    let text = try await control.execute(ComputerAction(operation: .look, app: "com.t.alpha"))
+    #expect(text.contains("No content was read") && text.contains("Do not describe"), "\(text)")
+    #expect(woken.withLock { $0 } >= 2, "the empty read woke the page again")
+    let screenshots = await world.calls("get_window_state").compactMap { $0["include_screenshot"] }
+    #expect(screenshots.last == .bool(true))
 }

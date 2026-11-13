@@ -28,8 +28,7 @@ final class ChromiumHost: Sendable {
         atexit { ChromiumHost.shared.endAll() }
         return ChromiumHost()
     }()
-    /// Applications in the order Rick prefers them; beta and canary builds are other bundle ids and are never used.
-    static let bundleIDs = ["com.google.Chrome", "com.microsoft.edgemac", "com.brave.Browser", "org.chromium.Chromium"]
+    static let bundleIDs = KnownApps.launchableChromium
     static let endpointWait = Duration.seconds(15)
     static let endpointPoll = Duration.milliseconds(100)
     /// Profiles left by a Rick that quit without cleaning up are swept after this long.
@@ -102,6 +101,7 @@ final class ChromiumHost: Sendable {
         configuration.createsNewApplicationInstance = true
         configuration.addsToRecentItems = false
         configuration.arguments = arguments
+        ComputerTrace.focus("ChromiumHost.launch openApplication(activates: false)", detail: app.lastPathComponent)
         let running = try await NSWorkspace.shared.openApplication(at: app, configuration: configuration)
         return running.processIdentifier
     }

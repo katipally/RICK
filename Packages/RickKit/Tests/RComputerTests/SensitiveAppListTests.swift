@@ -14,6 +14,13 @@ import Testing
         }
     }
 
+    @Test func appsThatRunCommandsAreCovered() {
+        let list = SensitiveAppList()
+        for id in ["com.apple.Terminal", "com.googlecode.iterm2", "com.apple.ScriptEditor2", "com.apple.Automator", "com.apple.shortcuts", "dev.warp.Warp-Stable", "com.mitchellh.ghostty", "net.kovidgoyal.kitty", "org.alacritty"] {
+            #expect(list.covers(bundleID: id, name: "App"), "\(id)")
+        }
+    }
+
     @Test func ordinaryAppsAndLookAlikeWordsAreNot() {
         let list = SensitiveAppList()
         for (id, name) in [("com.apple.Notes", "Notes"), ("com.apple.finder", "Finder"), ("com.x.purchases", "Purchase Tracker"), ("com.x.y", "Cryptomator"), ("com.apple.systempreferences", "System Settings"),
@@ -77,5 +84,13 @@ import Testing
         let settings = try RickSettings.decode(Data(#"{"sensitive_apps":["com.acme.books"]}"#.utf8))
         #expect(settings.sensitiveApps == ["com.acme.books"])
         #expect(String(decoding: try settings.encoded(), as: UTF8.self).contains("\"sensitive_apps\""))
+    }
+
+    @Test func theUsersAdditionsReachEveryCaptureCheck() {
+        defer { SensitiveApps.useExtra { [] } }
+        #expect(!SensitiveApps.covers(bundleID: "com.acme.books", name: "Books") && !SensitiveApps.contains(bundleID: "com.acme.books"))
+        SensitiveApps.useExtra { ["com.Acme.Books"] }
+        #expect(SensitiveApps.covers(bundleID: "com.acme.books", name: "Books") && SensitiveApps.contains(bundleID: "COM.ACME.BOOKS"))
+        #expect(SensitiveApps.contains(bundleID: "com.1password.1password"))
     }
 }

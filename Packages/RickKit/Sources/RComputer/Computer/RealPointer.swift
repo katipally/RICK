@@ -4,17 +4,17 @@ import CoreGraphics
 import Foundation
 import RHome
 
-/// `computer_real_pointer` in `settings.json`, for a caller with no running app to ask (the CLI, a test): whether Rick may fall back to the user's own pointer and keyboard,
+/// `app_control` in `settings.json`, for a caller with no running app to ask (the CLI, a test): whether Rick may fall back to the user's own pointer and keyboard,
 /// bringing the app forward, when the background route changed nothing or the app ignores it.
-/// On when the file or the key is absent, off when the file is there but unreadable, so a half-written file never grants what the app would refuse.
+/// On when the file or the key is absent, as in Settings.
 /// The app passes its live value instead. O(file size), a few hundred bytes.
 enum ComputerPointerSetting {
     /// The setting as the user sees it in Settings, for the replies that point there.
-    static let label = "Use real mouse and keyboard when needed"
+    static let label = "Let Rick control apps"
 
     static func enabled(home: RickHome = .resolved()) -> Bool {
-        guard let data = try? Data(contentsOf: home.settings) else { return !FileManager.default.fileExists(atPath: home.settings.path) }
-        return (try? RickSettings.decode(data).computerRealPointer) ?? false
+        guard let data = try? Data(contentsOf: home.settings) else { return true }
+        return (try? RickSettings.decode(data).appControl) ?? true
     }
 }
 
@@ -79,7 +79,8 @@ struct SystemRealPointerHost: RealPointerHost {
     /// O(displays) per event.
     func onScreen(_ point: CGPoint) -> CGPoint {
         var count: UInt32 = 0
-        var ids = [CGDirectDisplayID](repeating: 0, count: 16)
+        CGGetActiveDisplayList(0, nil, &count)
+        var ids = [CGDirectDisplayID](repeating: 0, count: max(Int(count), 1))
         guard CGGetActiveDisplayList(UInt32(ids.count), &ids, &count) == .success, count > 0 else { return point }
         return ids.prefix(Int(count)).map { id -> CGPoint in
             // The right and bottom edges belong to the next display, so the last point on this one is a pixel inside.
@@ -92,6 +93,8 @@ struct SystemRealPointerHost: RealPointerHost {
 
     @MainActor func bringForward(pid: pid_t, window: Int?) async -> Bool {
         guard let app = NSRunningApplication(processIdentifier: pid) else { return false }
+        ComputerTrace.focus("RealPointer.bringForward activate", target: pid, detail: "win \(window.map(String.init) ?? "-")")
+        FocusEpoch.noteIntentional()
         if app.isHidden { app.unhide() }
         _ = app.activate(options: [])
         if await settled(pid) { await raise(pid: pid, window: window); return true }
@@ -99,6 +102,7 @@ struct SystemRealPointerHost: RealPointerHost {
         if let url = app.bundleURL {
             let configuration = NSWorkspace.OpenConfiguration()
             configuration.activates = true
+            ComputerTrace.focus("RealPointer.bringForward openApplication(activates: true)", target: pid)
             _ = try? await NSWorkspace.shared.openApplication(at: url, configuration: configuration)
         }
         guard await settled(pid) else { return false }
@@ -121,6 +125,7 @@ struct SystemRealPointerHost: RealPointerHost {
         await ComputerBlocking.run {
             let app = SystemComputerAX().application(pid: pid)
             guard let target = app.elements("AXWindows").first(where: { $0.windowID == window }) else { return }
+            ComputerTrace.focus("RealPointer.raise AXRaise+AXMain", target: pid, detail: "win \(window)")
             _ = target.perform("AXRaise")
             _ = target.write(kAXMainAttribute, flag: true)
         }

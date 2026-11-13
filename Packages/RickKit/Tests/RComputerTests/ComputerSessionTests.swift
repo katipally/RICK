@@ -10,7 +10,7 @@ private func snapshot(_ id: UInt32, pid: pid_t = 100, window: Int = 1, rows: Int
 
 private func code(_ resolution: TokenResolution) -> String? {
     guard case .refused(let reply) = resolution else { return nil }
-    return CUADesktopDriver.refusalCode(reply)
+    return DriverReplies.refusalCode(reply)
 }
 
 @Test func tokensRoundTripAndRejectLookAlikes() {
@@ -170,7 +170,7 @@ private let after = """
 
 // MARK: Hooks
 
-@Test func anUnimplementedRouteRefusesInTheHelpersShape() async throws {
+@Test func anUnimplementedRouteRefusesAsBackgroundUnavailable() async throws {
     let driver = RickComputerDriver(ax: FakeComputerAX())
     for name in ["press_key", "hotkey", "scroll", "drag", "move_cursor"] {
         let reply = try await driver.call(name, ["pid": .number(5), "session": .string("a")])
@@ -179,7 +179,7 @@ private let after = """
     }
     for name in ["get_browser_state", "browser_prepare", "browser_click", "browser_navigate", "page"] {
         let reply = try await driver.call(name, [:])
-        #expect(reply["isError"] == .bool(true) && CUADesktopDriver.refusalCode(reply) == "browser_unavailable", "\(name)")
+        #expect(reply["isError"] == .bool(true) && DriverReplies.refusalCode(reply) == "browser_unavailable", "\(name)")
     }
 }
 
@@ -210,7 +210,7 @@ private struct RecordingInput: RickComputerInput {
     #expect(ActionReport(capture).code == "px_capture_unavailable" && box.value == nil)
 }
 
-@Test func onlyTheHelpersToolNamesAreServed() async throws {
+@Test func onlyTheListedToolNamesAreServed() async throws {
     let driver = RickComputerDriver(ax: FakeComputerAX())
     await #expect(throws: SoftFailure.self) { _ = try await driver.call("get_cursor_position", [:]) }
     #expect(RickComputerDriver.allowed == Set(["health_report", "check_permissions", "list_windows", "get_window_state", "launch_app", "click", "type_text", "set_value", "press_key",
@@ -230,12 +230,9 @@ final class LockedBox<Value: Sendable>: @unchecked Sendable {
     func set(_ value: Value) { lock.lock(); stored = value; lock.unlock() }
 }
 
-@Test func driverReplyThatRefusesOrReportsForegroundDeliveryIsNotSuccess() {
+@Test func driverReplyThatRefusesIsNotSuccess() {
     #expect(throws: SoftFailure.self) {
-        try CUADesktopDriver.requireSuccess(.object(["structuredContent": .object(["delivery": .object(["mode": .string("foreground")])])]))
-    }
-    #expect(throws: SoftFailure.self) {
-        try CUADesktopDriver.requireSuccess(.object(["isError": .bool(true)]))
+        try DriverReplies.requireSuccess(.object(["isError": .bool(true)]))
     }
 }
 
@@ -249,5 +246,5 @@ final class LockedBox<Value: Sendable>: @unchecked Sendable {
         if try String(contentsOf: file, encoding: .utf8).contains(".cghidEventTap") { posting.append(file.lastPathComponent) }
     }
     #expect(scanned > 100, "the scan found only \(scanned) source files")
-    #expect(posting == ["RealPointer.swift"], "only the real-pointer host posts to the HID tap")
+    #expect(Set(posting) == ["RealPointer.swift", "LiveSystem.swift"], "only the real-pointer host and the system tool's media and lock keys post to the HID tap")
 }

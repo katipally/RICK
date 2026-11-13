@@ -31,7 +31,7 @@ struct SemanticPage: Equatable, Sendable {
     var scope: String
 }
 
-/// Turns the browser's DOM snapshot and accessibility tree into the semantic page a model reads, in the shape of the helper's `semantic_v2`.
+/// Turns the browser's DOM snapshot and accessibility tree into the semantic page a model reads, in the `semantic_v2` shape.
 /// The accessibility tree names and orders the elements; the DOM snapshot says where each one is and whether it is hidden.
 enum SemanticSnapshotBuilder {
     /// Elements in one snapshot. A page with more is returned incomplete, because a partial tree cannot prove that something is absent.

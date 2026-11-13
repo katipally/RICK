@@ -13,7 +13,7 @@ public enum DemoRecordingError: LocalizedError {
 /// Password fields, password managers and banking apps are skipped, and so is anything that looks like a key or code. Nothing leaves this Mac and nothing is stored until the person saves a skill.
 @MainActor
 public final class DemoRecorder {
-    public static let maxSteps = 300
+    public nonisolated static let maxSteps = 300
 
     public private(set) var steps: [DemoStep] = []
     public private(set) var isRecording = false

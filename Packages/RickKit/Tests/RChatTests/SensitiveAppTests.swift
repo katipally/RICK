@@ -21,7 +21,7 @@ import Testing
     @Test func autoModeAndARememberedKeyDoNotCoverIt() async throws {
         let presenter = Presenter(.allowOnce)
         let key = "computer.sensitive#system@com.1password.1password"
-        let approver = Approver(settings: try settings(mode: .auto, alwaysAllow: [key]), presenter: presenter)
+        let approver = Approver(settings: try settings(mode: .auto, alwaysAllow: [key]), presenter: presenter, sessionPass: .declined)
         let ask = approver.approval(tool: "computer", action: "sensitive", risk: .system, askEveryTime: true)
         for _ in 0..<2 { #expect(await ApprovalScope.$current.withValue("com.1password.1password", operation: { await ask("Sensitive app: 1Password") })) }
         #expect(presenter.asked.count == 2 && presenter.asked.allSatisfy(\.askEveryTime))
@@ -30,14 +30,14 @@ import Testing
     @Test func anAlwaysAllowAnswerIsOnlyAllowOnceAndIsNotSaved() async throws {
         let presenter = Presenter(.alwaysAllow)
         let file = try settings()
-        let approver = Approver(settings: file, presenter: presenter)
+        let approver = Approver(settings: file, presenter: presenter, sessionPass: .declined)
         let ask = approver.approval(tool: "computer", action: "sensitive", risk: .system, askEveryTime: true)
         for _ in 0..<2 { #expect(await ask("Sensitive app: 1Password")) }
         #expect(presenter.asked.count == 2 && file.value.alwaysAllow.isEmpty)
     }
 
     @Test func anUnattendedRunStillDeclinesIt() async throws {
-        let approver = Approver(settings: try settings(mode: .askOnce), presenter: Presenter(.allowOnce))
+        let approver = Approver(settings: try settings(mode: .askOnce), presenter: Presenter(.allowOnce), sessionPass: .declined)
         approver.setUnattended("routine-1", true)
         let ask = approver.approval(tool: "computer", action: "sensitive", risk: .system, askEveryTime: true, taskID: "routine-1")
         #expect(await !ask("Sensitive app: 1Password"))
@@ -45,7 +45,7 @@ import Testing
 
     @Test func theSensitiveAppsSettingIsReadLive() throws {
         let file = try settings()
-        let approver = Approver(settings: file, presenter: Presenter(.allowOnce))
+        let approver = Approver(settings: file, presenter: Presenter(.allowOnce), sessionPass: .declined)
         #expect(approver.sensitiveApps.isEmpty)
         try file.update { $0.sensitiveApps = ["com.acme.books"] }
         #expect(approver.sensitiveApps == ["com.acme.books"])

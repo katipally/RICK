@@ -29,7 +29,7 @@ struct SnapshotRow: Sendable, Equatable {
         let value: String
         switch json["value"] { case .string(let text)?: value = text; case .number(let number)?: value = String(number); default: value = "" }
         self.init(token: token, role: json["role"]?.string ?? "", label: json["label"]?.string ?? json["title"]?.string ?? json["description"]?.string ?? "",
-                  value: value, frame: CUADesktopDriver.frame(json["frame"]), enabled: json["enabled"] != .bool(false), focused: json["focused"] == .bool(true),
+                  value: value, frame: DriverReplies.frame(json["frame"]), enabled: json["enabled"] != .bool(false), focused: json["focused"] == .bool(true),
                   index: json["element_index"]?.integer ?? 0, parent: json["parent_index"]?.integer, format: json["format"]?.string ?? "")
     }
 
@@ -135,6 +135,8 @@ struct Capture: Sendable, Equatable {
     let size: CGSize
     /// What the window looked like in this screenshot, to compare with a later one.
     var signature: PixelSignature?
+    /// The window's bounds when it was taken; a pixel act aimed from this is refused once they differ.
+    var bounds: CGRect?
 }
 
 /// Everything remembered about one app process. Different pids never share any of it.

@@ -3,7 +3,7 @@ import Testing
 @testable import RChat
 @testable import RComputer
 
-private actor WindowDOMFixture: CUACalling {
+private actor WindowDOMFixture: DesktopDriverCalling {
     var calls: [(String, [String: JSONValue])] = []
     var failClick = false
     var closed = false
@@ -58,7 +58,7 @@ private actor WindowDOMFixture: CUACalling {
     catch { #expect(error.localizedDescription.contains("stale browser/tab")) }
     #expect(await fixture.calls.isEmpty)
     var pid: Int32 = 123
-    let restarting = WindowDOMSession(client: fixture, consent: AppConsent(approveApp: { _ in true }, approveAction: { _ in true }),
+    let restarting = WindowDOMSession(client: fixture, consent: AppConsent(approveAction: { _ in true }),
         budget: ComputerBudget(), trace: ToolTrace(), runningPID: { _ in pid })
     _ = try await restarting.execute(args("bind"))
     pid = 456
@@ -72,7 +72,7 @@ private actor WindowDOMFixture: CUACalling {
 }
 
 @MainActor private func windowDOM(_ fixture: WindowDOMFixture) -> WindowDOMSession {
-    WindowDOMSession(client: fixture, consent: AppConsent(approveApp: { _ in true }, approveAction: { _ in true }),
+    WindowDOMSession(client: fixture, consent: AppConsent(approveAction: { _ in true }),
         budget: ComputerBudget(), trace: ToolTrace(), runningPID: { $0 == "com.fixture" ? 123 : nil })
 }
 private func args(_ operation: String, target: String = "target-1", tab: String = "tab-1", ref: String = "p1:0", text: String = "") -> WindowDOMArguments {

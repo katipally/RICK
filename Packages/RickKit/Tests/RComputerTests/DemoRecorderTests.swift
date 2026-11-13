@@ -92,6 +92,20 @@ private func record(_ events: [DemoRecorder.Raw], focus: DemoFocus = DemoFocus(c
     #expect(menu == [.menu(app: "Notes", path: ["File", "Export"])])
 }
 
+@Test func aClickOnARowIsNamedByTheRowsOwnTextNeverTheOutlineAroundIt() async {
+    let chain: [(role: String, title: String?)] = [("AXWindow", "Downloads"), ("AXScrollArea", nil), ("AXOutline", "list view"), ("AXRow", nil), ("AXCell", nil), ("AXTextField", "report.pdf")]
+    #expect(DemoAX.choose(chain)?.title == "report.pdf" && DemoAX.choose(chain)?.role == "AXTextField")
+    #expect(DemoAX.choose(Array(chain.prefix(4))) == nil, "a container with no titled part inside is kept untitled, which replays as a handoff")
+    let (stream, feed) = AsyncStream.makeStream(of: DemoRecorder.Raw.self)
+    let steps = Steps()
+    let reads = DemoReads(hit: { DemoHit(app: editor, landed: .control(role: "text field", title: $0.y < 10 ? "a.pdf" : "b.pdf")) }, focus: { DemoFocus(capturable: false, label: "") }, pageAddress: { _ in nil })
+    let consumer = Task { await DemoRecorder.consume(stream, sensitive: SensitiveAppList(extra: []), own: "com.rick.app", reads: reads) { await steps.add($0) } }
+    feed.yield(.click(CGPoint(x: 1, y: 5), editor)); feed.yield(.click(CGPoint(x: 1, y: 50), editor)); feed.finish()
+    await consumer.value
+    let kinds = await steps.kinds
+    #expect(kinds == [.click(app: "Notes", role: "text field", title: "a.pdf"), .click(app: "Notes", role: "text field", title: "b.pdf")])
+}
+
 @Test func theDraftNeverCarriesTheTextOfASecretOrUncapturedStep() {
     let draft = DemoSkillDrafter.draft(from: [DemoStep(id: 1, kind: .secret(app: "Safari", field: "Password")), DemoStep(id: 2, kind: .uncaptured(app: "Safari", field: "Search")),
                                               DemoStep(id: 3, kind: .type(app: "Notes", text: "plain note", field: "Body"))])

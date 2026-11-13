@@ -43,6 +43,8 @@ final class FakeRealHost: RealPointerHost, @unchecked Sendable {
     private let lock = OSAllocatedUnfairLock(initialState: (posted: [Posted](), forwarded: [pid_t](), at: CGPoint(x: 900, y: 900), frontChecks: 0))
     var refuseFront = false
     var losesFront = false
+    /// The front is lost once this many key-downs have been posted, whatever the pace.
+    var losesFrontAfterKeyDowns: Int?
     /// The displays, when set: the pointer stops at their edge, as the system's does, and the poster is told where that is.
     var screen: CGRect?
     var posted: [Posted] { lock.withLock { $0.posted } }
@@ -66,7 +68,10 @@ final class FakeRealHost: RealPointerHost, @unchecked Sendable {
         lock.withLock { $0.forwarded.append(pid) }
         return !refuseFront
     }
-    func isFrontmost(pid: pid_t) async -> Bool { lock.withLock { $0.frontChecks += 1 }; return !losesFront }
+    func isFrontmost(pid: pid_t) async -> Bool {
+        lock.withLock { $0.frontChecks += 1 }
+        return !losesFront && !(losesFrontAfterKeyDowns.map { limit in posted.filter { $0.type == .keyDown }.count >= limit } ?? false)
+    }
     var frontChecks: Int { lock.withLock { $0.frontChecks } }
 }
 
@@ -170,6 +175,15 @@ final class CountingGuard: KeyFocusGuarding, @unchecked Sendable {
     }
 }
 
+/// Stands in for the menu bar: records the equivalents asked for and says whether an item took the press.
+final class RecordingMenus: MenuKeyPressing, @unchecked Sendable {
+    private let lock = OSAllocatedUnfairLock(initialState: [MenuKeyEquivalent]())
+    let pressing: Bool
+    init(pressing: Bool) { self.pressing = pressing }
+    var asked: [MenuKeyEquivalent] { lock.withLock { $0 } }
+    func press(_ equivalent: MenuKeyEquivalent, pid: pid_t) async -> Bool { lock.withLock { $0.append(equivalent) }; return pressing }
+}
+
 private let pid: pid_t = 777
 private let window = 42
 private let windowBounds = CGRect(x: 100, y: 200, width: 400, height: 300)
@@ -185,11 +199,12 @@ private struct Rig {
     var windows = FakeWindows(frames: [window: ComputerWindowFrame(pid: pid, bounds: windowBounds, isOnScreen: true)])
     var realPointer = false
     var motion: RecordingMotion?
+    var menus: any MenuKeyPressing = RecordingMenus(pressing: false)
 
     var input: NativeComputerInput {
         let allowed = realPointer
         return NativeComputerInput(sink: sink, windows: windows, priming: priming, focusGuard: guarding, cursor: cursor, real: host, realPointer: { allowed },
-                                   layouts: FixedLayouts(), takeover: monitor, clipboard: clipboard, motion: motion, pause: { _ in })
+                                   layouts: FixedLayouts(), takeover: monitor, clipboard: clipboard, menus: menus, motion: motion, pause: { _ in })
     }
 
     /// A screenshot twice the size of the window, as a Retina capture is.
@@ -204,13 +219,13 @@ private struct Rig {
 private func code(_ reply: JSONValue) -> String? { reply["structuredContent"]?["code"]?.string }
 private func isError(_ reply: JSONValue) -> Bool { reply["isError"] == .bool(true) }
 
-@Test func pressKeyPostsAuthenticatedKeysToTheTargetPidOnly() async throws {
+@Test func aCommandChordGoesToTheTargetPidAloneWithoutTheAuthenticationEnvelope() async throws {
     let rig = Rig()
     let reply = try await rig.input.pressKey(Rig.request("press_key", ["key": .string("l"), "modifiers": .array([.string("cmd")])]))
     #expect(!isError(reply) && reply["structuredContent"]?["effect"]?.string == "unverifiable")
     let posted = rig.sink.posted
     #expect(posted.map(\.type) == [.keyDown, .keyUp])
-    #expect(posted.allSatisfy { $0.pid == pid && $0.authenticated && $0.keyCode == 37 })
+    #expect(posted.allSatisfy { $0.pid == pid && !$0.authenticated && $0.keyCode == 37 })
     #expect(posted.allSatisfy { $0.flags & CGEventFlags.maskCommand.rawValue != 0 })
     #expect(rig.priming.calls == ["keys 42"] && rig.guarding.counts == (1, 1))
 }
@@ -527,13 +542,13 @@ private func isError(_ reply: JSONValue) -> Bool { reply["isError"] == .bool(tru
     #expect(ends.withLock { $0 } == 1)
 }
 
-@Test func theSettingsFileGateIsOnOnlyWhenTheFileOrTheKeyIsAbsent() throws {
+@Test func theSettingsFileGateIsOnUnlessAppControlIsOff() throws {
     let root = FileManager.default.temporaryDirectory.appendingPathComponent("pointer-\(UUID().uuidString)", isDirectory: true)
     try FileManager.default.createDirectory(at: root, withIntermediateDirectories: true)
     defer { try? FileManager.default.removeItem(at: root) }
     let home = RickHome(root: root)
     #expect(ComputerPointerSetting.enabled(home: home), "no file")
-    for (text, expected) in [("{}", true), (#"{"computer_real_pointer": true}"#, true), (#"{"computer_real_pointer": false}"#, false), ("{ not json", false), ("", false)] {
+    for (text, expected) in [("{}", true), (#"{"app_control": true}"#, true), (#"{"app_control": false}"#, false), (#"{"computer_real_pointer": false}"#, true), ("{ not json", true), ("", true)] {
         try Data(text.utf8).write(to: home.settings)
         #expect(ComputerPointerSetting.enabled(home: home) == expected, "\(text)")
     }
@@ -772,9 +787,9 @@ private func reason(_ reply: JSONValue) -> String? { reply["structuredContent"]?
 @Test func typingThatLosesTheFrontMidwayReportsHowMuchWentOutAndIsNotSafeToRetype() async throws {
     let real = Real()
     let host = real.rig.host
+    host.losesFrontAfterKeyDowns = 3
     let input = NativeComputerInput(sink: real.rig.sink, windows: real.rig.windows, priming: real.rig.priming, focusGuard: real.rig.guarding, cursor: real.rig.cursor, real: host,
-                                    realPointer: { true }, layouts: FixedLayouts(), takeover: real.rig.monitor,
-                                    pause: { _ in if host.posted.filter({ $0.type == .keyDown }).count >= 3 { host.losesFront = true } })
+                                    realPointer: { true }, layouts: FixedLayouts(), takeover: real.rig.monitor, pause: { _ in })
     let reply = try await input.typeText(Rig.request("type_text", ["text": .string(String(repeating: "a", count: 20)), "delivery_mode": .string("foreground")]))
     #expect(reason(reply) == "activation_lost" && reply["structuredContent"]?["delivered_chars"] == .number(8) && reply["structuredContent"]?["requested_chars"] == .number(20))
     let line = ActionReport(reply).line("type \"aaaa\"")
@@ -1161,4 +1176,24 @@ private func elementRequest(_ tool: String, _ element: FakeComputerElement, snap
     let fixed = FakeComputerElement("AXButton", "Far", frame: CGRect(x: 1_000, y: 1_000, width: 40, height: 20))
     let refused = try await stuck.input.click(elementRequest("click", fixed, snapshotFrame: nil))
     #expect(code(refused) == "element_not_visible" && stuck.host.posted.isEmpty && stuck.host.forwarded.isEmpty)
+}
+
+@Test func aBackgroundCommandChordPressesTheMenuItemItStandsForAndSendsNoKeys() async throws {
+    var rig = Rig()
+    let menus = RecordingMenus(pressing: true)
+    rig.menus = menus
+    let reply = try await rig.input.pressKey(Rig.request("press_key", ["key": .string("t"), "modifiers": .array([.string("cmd"), .string("shift")])]))
+    #expect(!isError(reply) && reply["structuredContent"]?["route"]?.string == "ax_menu_item")
+    #expect(menus.asked == [MenuKeyEquivalent(key: "t", modifiers: ["cmd", "shift"])!])
+    #expect(rig.sink.posted.isEmpty)
+}
+
+@Test func aChordWithNoMenuItemFallsBackToKeysAndPlainKeysNeverAskTheMenu() async throws {
+    var rig = Rig()
+    let menus = RecordingMenus(pressing: false)
+    rig.menus = menus
+    _ = try await rig.input.hotkey(Rig.request("hotkey", ["keys": .array([.string("cmd"), .string("k")])]))
+    #expect(menus.asked.count == 1 && rig.sink.posted.map(\.type) == [.keyDown, .keyUp] && rig.sink.posted.allSatisfy { !$0.authenticated })
+    _ = try await rig.input.pressKey(Rig.request("press_key", ["key": .string("return")]))
+    #expect(menus.asked.count == 1 && rig.sink.posted.suffix(2).allSatisfy { $0.authenticated })
 }

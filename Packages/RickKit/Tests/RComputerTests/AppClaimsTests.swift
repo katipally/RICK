@@ -5,7 +5,7 @@ import Testing
 
 private final class Owner {}
 
-@MainActor private func consent() -> AppConsent { AppConsent(approveApp: { _ in true }, approveAction: { _ in true }) }
+@MainActor private func consent() -> AppConsent { AppConsent(approveAction: { _ in true }) }
 
 @MainActor
 struct AppClaimsTests {

@@ -1,5 +1,6 @@
 import ApplicationServices
 import Foundation
+import RHome
 
 enum WalkStop: String, Sendable {
     case timeout
@@ -173,6 +174,8 @@ enum TreeWalker {
     /// Menu bars come last, so truncation never hides window content.
     static func walk(application: any ComputerElement, window: Int?, options: TreeOptions, owner: () -> WindowOwner = { .samePid },
                      now: @escaping @Sendable () -> ContinuousClock.Instant = { .now }) -> TreeWalk {
+        let span = Perf.begin(.computerAX)
+        defer { Perf.end(span) }
         var budget = TreeBudget(maxElements: options.maxElements, timeoutMillis: options.timeoutMillis, now: now)
         var result = TreeWalk(timeoutMillis: options.timeoutMillis)
         var roots = application.children()

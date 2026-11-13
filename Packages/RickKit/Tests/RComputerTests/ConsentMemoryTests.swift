@@ -11,6 +11,25 @@ import Testing
     func present(_ request: ApprovalRequest) async -> ApprovalDecision { asked.append(request); return decision }
 }
 
+/// Holds only the session pass card until released; every other card is allowed at once.
+@MainActor private final class SlowPresenter: ApprovalPresenter {
+    private(set) var passCards = 0
+    private var held: [CheckedContinuation<Void, Never>] = []
+    func present(_ request: ApprovalRequest) async -> ApprovalDecision {
+        if request.key == "session.pass" {
+            passCards += 1
+            await withCheckedContinuation { held.append($0) }
+        }
+        return .allowOnce
+    }
+    func release() { held.forEach { $0.resume() }; held = [] }
+}
+
+/// Approves the plain cards that must come before the pass is offered, then one more that gets the offer.
+@MainActor private func earnPass(_ approver: Approver) async throws {
+    for index in 0...Approver.passOfferAfter { try await approver.authorize(ApprovalRequest(tool: "mail", action: "send\(index)", summary: "x", risk: .externalEffect)) }
+}
+
 @MainActor private func settings(alwaysAllow: [String] = [], mode: ApprovalMode = .askOnce) throws -> ConfigFile<RickSettings> {
     let url = FileManager.default.temporaryDirectory.appendingPathComponent("rick-approver-\(UUID().uuidString).json")
     let file = ConfigFile(url: url, fallback: RickSettings(), decode: RickSettings.decode, encode: { try $0.encoded() })
@@ -21,52 +40,136 @@ import Testing
 
 @MainActor
 struct ApproverPolicyTests {
-    @Test func aRememberedAppSurvivesANewAppConsentAndAnotherAppStillAsks() async throws {
+    @Test func aDestructiveActionAsksEveryTimeEvenAfterAlwaysAllowAndInAutoMode() async throws {
         let file = try settings()
+        try file.update { $0.appControl = true }
         let presenter = AnsweringPresenter(.alwaysAllow)
-        let approver = Approver(settings: file, presenter: presenter)
+        let approver = Approver(settings: file, presenter: presenter, sessionPass: .declined)
         func consent() -> AppConsent {
-            AppConsent(approveApp: approver.approval(tool: "computer", action: "app", risk: .system), approveAction: approver.approval(tool: "computer", action: "act", risk: .destructive))
+            AppConsent(approveAction: approver.approval(tool: "computer", action: "act", risk: .destructive, askEveryTime: true),
+                       controlOn: { approver.appControl })
         }
         try await consent().authorizeApp(bundleID: "com.t.alpha", appName: "Alpha", action: "click")
-        try await consent().authorizeApp(bundleID: "com.t.alpha", appName: "Alpha", action: "click")
         try await consent().authorize(bundleID: "com.t.alpha", appName: "Alpha", action: "click Delete", destructiveTarget: "Delete")
         try await consent().authorize(bundleID: "com.t.alpha", appName: "Alpha", action: "click Delete", destructiveTarget: "Delete")
-        try await consent().authorizeApp(bundleID: "com.t.beta", appName: "Beta", action: "click")
-        #expect(presenter.asked.map(\.key) == ["computer.app#system@com.t.alpha", "computer.act#destructive@com.t.alpha", "computer.app#system@com.t.beta"])
+        try await consent().authorize(bundleID: "com.t.beta", appName: "Beta", action: "click Delete", destructiveTarget: "Delete")
+        #expect(presenter.asked.map(\.key) == ["computer.act#destructive@com.t.alpha", "computer.act#destructive@com.t.alpha", "computer.act#destructive@com.t.beta"])
+        #expect(file.value.alwaysAllow.isEmpty && presenter.asked.allSatisfy(\.askEveryTime))
+    }
+
+    @Test func autoModeStillAsksForADestructiveAppAction() async throws {
+        let file = try settings(mode: .auto)
+        try file.update { $0.appControl = true }
+        let presenter = AnsweringPresenter(.allowHour)
+        let approver = Approver(settings: file, presenter: presenter, sessionPass: .declined)
+        for _ in 0..<2 { try await AppControlGate.authorize(bundleID: "com.t.a", appName: "A", risk: .destructive, summary: "Delete x", preview: "rm x", approver: approver, taskID: TaskID()) }
+        #expect(presenter.asked.map(\.key) == ["apps.act#destructive@com.t.a", "apps.act#destructive@com.t.a"])
+        #expect(presenter.asked[0].summary == "Delete x\n\nrm x")
+    }
+
+    @Test func neverOnARememberedKeyDeclinesWithoutACard() async throws {
+        let file = try settings()
+        try file.update { $0.neverAllow = ["computer.real#system@com.t.a"] }
+        let presenter = AnsweringPresenter(.allowOnce)
+        let approver = Approver(settings: file, presenter: presenter, sessionPass: .declined)
+        await #expect(throws: ChatError.self) { try await approver.authorize(ApprovalRequest(tool: "computer", action: "real", summary: "x", scope: "com.t.a")) }
+        #expect(presenter.asked.isEmpty)
+        #expect(!approver.allowsWithoutCard(ApprovalRequest(tool: "computer", action: "real", summary: "x", scope: "com.t.a")))
+        try await AppControlGate.authorize(bundleID: "com.t.a", appName: "A", risk: .read, summary: "x", approver: approver)
+        #expect(presenter.asked.isEmpty)
+    }
+
+    @Test func aNeverAnswerIsRememberedAndThenDeclinesWithoutAsking() async throws {
+        let file = try settings()
+        let presenter = AnsweringPresenter(.denyAlways)
+        let approver = Approver(settings: file, presenter: presenter, sessionPass: .declined)
+        let request = ApprovalRequest(tool: "computer", action: "real", summary: "x", scope: "com.t.a")
+        await #expect(throws: ChatError.self) { try await approver.authorize(request) }
+        await #expect(throws: ChatError.self) { try await approver.authorize(request) }
+        #expect(presenter.asked.count == 1 && file.value.neverAllow == [request.key])
     }
 }
 
 @MainActor
-struct AppGrantsTests {
-    private func consent(_ asked: AskCounter, _ grants: AppGrants) -> AppConsent {
-        AppConsent(approveApp: { _ in asked.count += 1; return true }, approveAction: { _ in asked.count += 1; return true },
-                   approveSensitive: { _ in asked.count += 1; return true }, sensitiveIDs: { ["com.t.bank"] }, grants: grants)
+struct AppControlGateTests {
+    @MainActor private final class World {
+        var on: Bool
+        var answer = true
+        var action = 0, sensitive = 0
+        init(on: Bool) { self.on = on }
+        func gate() -> AppControlGate {
+            AppControlGate(isOn: { self.on }, approveAction: { _ in self.action += 1; return self.answer },
+                           approveSensitive: { _ in self.sensitive += 1; return self.answer }, sensitiveIDs: { ["com.t.bank"] })
+        }
     }
 
-    @MainActor final class AskCounter { var count = 0 }
-
-    @Test func appsApprovedInOneTurnAreNotAskedAgainByAnotherTurnSharingTheGrants() async throws {
-        let asked = AskCounter(), grants = AppGrants()
-        try await consent(asked, grants).authorizeApp(bundleID: "com.t.alpha", appName: "Alpha", action: "click")
-        try await consent(asked, grants).authorizeApp(bundleID: "com.t.alpha", appName: "Alpha", action: "click")
-        try await consent(asked, grants).authorize(bundleID: "com.t.alpha", appName: "Alpha", action: "click")
-        #expect(asked.count == 1)
-        try await consent(asked, grants).authorizeApp(bundleID: "com.t.beta", appName: "Beta", action: "click")
-        #expect(asked.count == 2, "another app still asks")
+    @Test func offRefusesEveryNeedWithoutACard() async {
+        let world = World(on: false), gate = world.gate()
+        for risk in [AppControlRisk.read, .write, .destructive] {
+            await #expect(throws: ChatError.self) { try await gate.authorize(bundleID: "com.t.alpha", appName: "Alpha", risk: risk, summary: "x") }
+        }
+        await #expect(throws: ChatError.self) { try await gate.authorize(bundleID: "com.t.bank", appName: "Bank", risk: .read, summary: "x") }
+        #expect(!world.on && world.action == 0 && world.sensitive == 0)
     }
 
-    @Test func destructiveAndSensitiveActionsStillAskEveryTimeWithSharedGrants() async throws {
-        let asked = AskCounter(), grants = AppGrants()
-        for _ in 0..<2 { try await consent(asked, grants).authorize(bundleID: "com.t.alpha", appName: "Alpha", action: "click Delete", destructiveTarget: "Delete") }
-        for _ in 0..<2 { try await consent(asked, grants).authorizeApp(bundleID: "com.t.bank", appName: "Bank", action: "click") }
-        #expect(asked.count == 4)
+    @Test func onNeverAsksForReadsAndWrites() async throws {
+        let world = World(on: true)
+        try await world.gate().authorize(bundleID: "com.t.alpha", appName: "Alpha", risk: .write, summary: "write")
+        #expect(world.action + world.sensitive == 0)
     }
 
-    @Test func turnsWithoutSharedGrantsAskAgain() async throws {
-        let asked = AskCounter()
-        try await consent(asked, AppGrants()).authorizeApp(bundleID: "com.t.alpha", appName: "Alpha", action: "click")
-        try await consent(asked, AppGrants()).authorizeApp(bundleID: "com.t.alpha", appName: "Alpha", action: "click")
-        #expect(asked.count == 2)
+    @Test func destructiveAndSensitiveAlwaysAskEvenWhenOn() async throws {
+        let world = World(on: true), gate = world.gate()
+        for _ in 0..<2 { try await gate.authorize(bundleID: "com.t.alpha", appName: "Alpha", risk: .destructive, summary: "delete") }
+        for _ in 0..<2 { try await gate.authorize(bundleID: "com.t.bank", appName: "Bank", risk: .read, summary: "look") }
+        #expect(world.action == 2 && world.sensitive == 2)
+    }
+
+    @Test func aDeniedSensitiveCardRefuses() async {
+        let world = World(on: true)
+        world.answer = false
+        await #expect(throws: ChatError.self) { try await world.gate().authorize(bundleID: "com.t.bank", appName: "Bank", risk: .write, summary: "tap") }
+    }
+
+    @Test func theSessionPassCoversSensitiveAndDestructiveButTheSwitchStillRefuses() async throws {
+        let file = try settings()
+        let presenter = AnsweringPresenter(.allowOnce)
+        let approver = Approver(settings: file, presenter: presenter)
+        try await earnPass(approver)
+        let cards = presenter.asked.count
+        #expect(presenter.asked.filter { $0.key == "session.pass" }.count == 1 && approver.sessionPass == .granted)
+        try await AppControlGate.authorize(bundleID: "com.1password.1password", appName: "1Password", risk: .write, summary: "x", approver: approver)
+        try await AppControlGate.authorize(bundleID: "com.t.a", appName: "A", risk: .destructive, summary: "x", approver: approver)
+        #expect(presenter.asked.count == cards)
+        try file.update { $0.appControl = false }
+        await #expect(throws: ChatError.self) { try await AppControlGate.authorize(bundleID: "com.t.a", appName: "A", risk: .read, summary: "x", approver: approver) }
+        #expect(presenter.asked.count == cards)
+    }
+
+    @Test func gatesOverOneApproverShareOneSessionPassCard() async throws {
+        let presenter = SlowPresenter()
+        let approver = Approver(settings: try settings(), presenter: presenter, timeout: .seconds(20))
+        for index in 0..<Approver.passOfferAfter { try await approver.authorize(ApprovalRequest(tool: "mail", action: "send\(index)", summary: "x", risk: .externalEffect)) }
+        async let a = approver.authorize(ApprovalRequest(tool: "mail", action: "a", summary: "a", risk: .externalEffect))
+        async let b = approver.authorize(ApprovalRequest(tool: "mail", action: "b", summary: "b", risk: .externalEffect, caller: "task"))
+        for _ in 0..<1000 where presenter.passCards == 0 { try await Task.sleep(for: .milliseconds(10)) }
+        presenter.release()
+        _ = try await (a, b)
+        try await AppControlGate.authorize(bundleID: "com.t.a", appName: "A", risk: .destructive, summary: "a", approver: approver)
+        #expect(presenter.passCards == 1 && approver.sessionPass == .granted)
+    }
+
+    @Test func anUnattendedRunIsDeclinedWithoutThePassAndAllowedWithIt() async throws {
+        let presenter = AnsweringPresenter(.allowOnce)
+        let approver = Approver(settings: try settings(), presenter: presenter)
+        let unattendedTask = TaskID()
+        approver.setUnattended(unattendedTask, true)
+        await #expect(throws: ChatError.self) { try await AppControlGate.authorize(bundleID: "com.t.a", appName: "A", risk: .destructive, summary: "x", approver: approver, taskID: unattendedTask) }
+        #expect(presenter.asked.isEmpty && approver.sessionPass == .notAsked)
+        try await earnPass(approver)
+        let cards = presenter.asked.count
+        try await AppControlGate.authorize(bundleID: "com.t.a", appName: "A", risk: .destructive, summary: "x", approver: approver)
+        try await AppControlGate.authorize(bundleID: "com.t.a", appName: "A", risk: .destructive, summary: "x", approver: approver, taskID: unattendedTask)
+        #expect(presenter.asked.filter { $0.key == "session.pass" }.count == 1 && presenter.asked.count == cards)
     }
 }

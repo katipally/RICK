@@ -2,13 +2,21 @@ import ApplicationServices
 import Foundation
 
 /// Apps where one wrong click can expose a credential or move money. Acting in one asks on every call: the approval mode and an
-/// "Always allow" never cover it. Matching is by whole words of the bundle ID and the app name, so "chase" does not match "purchase".
+/// "Always allow" never cover it. Terminals, Script Editor, Automator and Shortcuts count, since they run commands. Matching is by whole words of the bundle ID and the app name, so "chase" does not match "purchase".
 /// Browser tabs are out of scope: only the app a window belongs to is judged.
-struct SensitiveAppList: Sendable {
+public struct SensitiveAppList: Sendable {
     /// Lowercased bundle IDs the user added in Settings.
     private let extra: Set<String>
 
-    init(extra: [String] = []) { self.extra = Set(extra.map { $0.lowercased() }) }
+    public init(extra: [String] = []) { self.extra = Set(extra.map { $0.lowercased() }) }
+
+    /// Lowercased bundle IDs that are always covered.
+    static let builtIn: Set<String> = [
+        "com.apple.passwords", "com.apple.securityagent", "com.apple.keychainaccess", "com.apple.loginwindow", "com.apple.screensaver.engine",
+        "com.1password.1password", "com.1password.1password7", "com.agilebits.onepassword7",
+        "com.agilebits.onepassword-osx", "com.bitwarden.desktop", "com.dashlane.dashlanephonefinal",
+        "com.lastpass.lastpass", "org.keepassxc.keepassxc"
+    ]
 
     private static let markers: [[String]] = [
         "1password", "bitwarden", "dashlane", "lastpass", "keepass", "keepassxc", "keychain access",
@@ -17,15 +25,25 @@ struct SensitiveAppList: Sendable {
         "wealthfront", "betterment", "paypal", "venmo", "revolut", "wells fargo", "wellsfargo", "bank of america", "bankofamerica", "chase", "capital one", "capitalone"
     ].map(Self.words)
 
+    /// Apps that run commands or scripts. Shell apps share `ComputerSafety`'s list; Shortcuts can run a shell script too.
+    private static let scriptingApps: Set<String> = ["com.apple.shortcuts"]
+
     private static let settingsApps: Set<String> = ["com.apple.systempreferences"]
     /// Sidebar identifiers (lowercased) of the System Settings sections that grant Rick or another app control of the Mac. They do not change with the display language.
     private static let paneIdentifiers: Set<String> = ["com.apple.settings.privacyandsecurity", "com.apple.settings.accessibility"]
     /// English titles of the same panes, for when the sidebar cannot be read. macOS 27 titles the Accessibility permission pane "Device Control and Data Access".
     private static let panes: [[String]] = ["privacy", "security", "full disk access", "accessibility", "input monitoring", "screen recording", "device control and data access", "password", "passwords"].map(Self.words)
 
-    func covers(bundleID: String, name: String) -> Bool {
+    public func covers(bundleID: String, name: String) -> Bool {
         let id = bundleID.lowercased()
-        return extra.contains(id) || MacScreenContextReader.sensitiveApps.contains(id) || Self.matches(Self.markers, in: bundleID + " " + name)
+        return extra.contains(id) || Self.builtIn.contains(id)
+            || Self.scriptingApps.contains(id) || ComputerSafety.isShellApp(id) || Self.matches(Self.markers, in: bundleID + " " + name)
+    }
+
+    /// A page host that is a bank, broker or crypto site by the same name markers, or that is, or sits under, a host the user added.
+    func coversHost(_ host: String) -> Bool {
+        let host = host.lowercased()
+        return extra.contains { host == $0 || host.hasSuffix("." + $0) } || Self.matches(Self.markers, in: host)
     }
 
     static func isSettings(_ bundleID: String) -> Bool { settingsApps.contains(bundleID.lowercased()) }
