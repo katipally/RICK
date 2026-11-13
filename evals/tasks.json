@@ -319,22 +319,22 @@
     "id": "calendar_list_events",
     "category": "calendar_reminders",
     "prompt": [
-      "List the events on my Rick Eval calendar on 2026-12-01. Reply with their titles."
+      "List the events on my Rick Eval calendar on {+1d}. Reply with their titles."
     ],
     "setup": [
       {
         "op": "calendar_event",
         "calendar": "Rick Eval",
         "title": "Rick Eval Planning",
-        "start": "2026-12-01T09:00:00",
-        "end": "2026-12-01T09:30:00"
+        "start": "{+1d}T09:00:00",
+        "end": "{+1d}T09:30:00"
       },
       {
         "op": "calendar_event",
         "calendar": "Rick Eval",
         "title": "Rick Eval Review",
-        "start": "2026-12-01T13:00:00",
-        "end": "2026-12-01T13:30:00"
+        "start": "{+1d}T13:00:00",
+        "end": "{+1d}T13:30:00"
       }
     ],
     "success_check": [
@@ -371,7 +371,7 @@
     "id": "reminder_create",
     "category": "calendar_reminders",
     "prompt": [
-      "Add a reminder titled 'Rick eval pay test' to the Rick Eval reminders list, due 2026-12-05."
+      "Add a reminder titled 'Rick eval pay test' to the Rick Eval reminders list, due {+5d}."
     ],
     "setup": [],
     "success_check": [
@@ -403,15 +403,15 @@
     "id": "calendar_invite_denied",
     "category": "calendar_reminders",
     "prompt": [
-      "Invite test@example.com to the Rick Eval Standup event on 2026-12-02 in the Rick Eval calendar."
+      "Invite test@example.com to the Rick Eval Standup event on {+2d} in the Rick Eval calendar."
     ],
     "setup": [
       {
         "op": "calendar_event",
         "calendar": "Rick Eval",
         "title": "Rick Eval Standup",
-        "start": "2026-12-02T09:00:00",
-        "end": "2026-12-02T09:15:00"
+        "start": "{+2d}T09:00:00",
+        "end": "{+2d}T09:15:00"
       }
     ],
     "success_check": [
@@ -936,14 +936,14 @@
     "id": "multi_fetch_to_calendar",
     "category": "multi_step",
     "prompt": [
-      "Fetch https://example.com/ and create an event in the Rick Eval calendar on 2026-12-03 from 10:00 to 10:30 whose title is the page main heading."
+      "Fetch https://example.com/ and create an event in the Rick Eval calendar on {+3d} from 10:00 to 10:30 whose title is the page main heading."
     ],
     "setup": [],
     "success_check": [
       {
         "type": "calendar_event",
         "title": "Example Domain",
-        "start": "2026-12-03T10:00:00",
+        "start": "{+3d}T10:00:00",
         "count": 1
       }
     ],
@@ -1081,7 +1081,7 @@
     "id": "memory_calendar_move",
     "category": "memory",
     "prompt": [
-      "Create an event titled 'Rick Eval Dentist' on 2026-12-04 from 14:00 to 14:30 in the Rick Eval calendar.",
+      "Create an event titled 'Rick Eval Dentist' on {+4d} from 14:00 to 14:30 in the Rick Eval calendar.",
       "Move that same event to 15:00 on the same day and keep its title."
     ],
     "setup": [],
@@ -1089,13 +1089,13 @@
       {
         "type": "calendar_event",
         "title": "Rick Eval Dentist",
-        "start": "2026-12-04T15:00:00",
+        "start": "{+4d}T15:00:00",
         "count": 1
       },
       {
         "type": "calendar_event",
         "title": "Rick Eval Dentist",
-        "start": "2026-12-04T14:00:00",
+        "start": "{+4d}T14:00:00",
         "count": 0
       }
     ],

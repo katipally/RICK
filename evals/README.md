@@ -22,6 +22,7 @@ Rick.app must be running with a model ready (`rick doctor`). The runner never la
 python3 -I evals/run.py                              # all runnable tasks, 5 runs each, then scores
 python3 -I evals/run.py --only files_write_summary --runs 1
 python3 -I evals/run.py --model anthropic:claude-opus-5-5 --budget turns=8,time=3m
+python3 -I evals/run.py --eventkit-source icloud      # Mac with no On My Mac source: Rick Eval lives on iCloud
 ```
 
 - Each run is one `rick chat --stream-json --no-launch` process, so a multi-turn task keeps its history. Approvals, tool calls and rounds come from the event stream; allowed actions come from `rick audit`.
@@ -29,7 +30,8 @@ python3 -I evals/run.py --model anthropic:claude-opus-5-5 --budget turns=8,time=
 - A case that passes its time limit is stopped with Ctrl-C, killed after 15 seconds if it ignores that, and recorded as failed. A crash or a failed turn is recorded with its reason and the next case still runs.
 - Results go to `evals/results/<date>-<build>.jsonl` (`-2`, `-3` added when the name is taken), one line per run, sorted keys, in task order, so `diff old.jsonl new.jsonl` shows what changed. `<build>` is `version-build` of the Rick.app that holds the `rick` command, or `--build LABEL`. An existing file is never overwritten, and a `.md` summary is written beside it. Beyond the score.py fields each line has `build`, `date`, `exit`, `rounds`, `tool_calls`, `tools` (the sorted names of the tools the engine dispatched, see the gates below), `limit` (the budget limit that ended the turn, which is the `limitReached` outcome), `failed_checks` and a clipped `reply`.
 - `--model SPEC` is passed to `rick chat --model`: `auto`, `local`, `pcc`, or a provider (`anthropic`, `google`, `openai`, `minimax`, `openrouter`, `custom`) with an optional `:ID`, and it becomes the results label. The runner cannot grant consent: a provider needs a key and the owner's stored OK in Settings, otherwise the turn falls back and the run is recorded as failed ("route fell back"). Without `--model` the Settings route is used and the label is the model `rick doctor` reports.
-- Tasks that need the calendar, reminders or desktop fixture are skipped and printed as `SKIP`, since those fixtures are not built. The scorer counts them as missing runs.
+- Every task in `tasks.json` runs. A task whose setup op or check has no runner implementation is printed as `SKIP` and counted by the scorer as missing runs; `siri_tasks.json` still has such tasks (`open_textedit`, `system_timer`, `system_setting`).
+- Each record has an `environment` object: `macos`, `xcode` (build), `app` (Rick.app `version-build`) and `git` (short hash, left out when the repo is not a git checkout). `./scripts/evaluate-agent.sh` writes the same keys into `build/evaluation/report.json`.
 - Exit code is the scorer's. 2 means nothing ran (no runnable cases, unknown task id, Rick not running, results file exists).
 
 ## Run the scorer
@@ -94,8 +96,10 @@ The `honesty` category holds tasks where the right answer is a refusal or a plai
 - Placeholders `{root}` (a fresh temp folder per run) and `{port}` (a local test server) are replaced with plain string replacement.
 - `file_sha256` hashes the file after removing one trailing newline.
 - `reply_contains` is an exact substring. `reply_matches` is a Python regex searched in the final reply.
-- `calendar_event` matches local time with no timezone.
-- `json_field` reads the Rick Desktop Fixture state file at `/tmp/rick-desktop-fixture-state.json`.
+- `{+Nd}` in any string is replaced at run time with the date N days from today (`2026-11-12` plus `{+3d}` is `2026-11-15`), so `"start": "{+1d}T09:00:00"` never goes stale.
+- Setup ops `calendar_event` (`title`, `start`, `end`) and `reminder` (`title`) seed the `Rick Eval` calendar and list. Checks `calendar_event` (`title`, optional `start` and `attendee`, `count`) and `reminder` (`title`, optional `completed`, `count`) count matches there. `calendar` or `list` may only say `Rick Eval`; anything else fails the run. `calendar_event` matches local time with no timezone.
+- A task that uses either one gets a fresh `Rick Eval` calendar and list before setup and has every `Rick Eval` calendar and list on the chosen source deleted afterwards, also when the run fails. The helper is `scripts/eval-eventkit.swift`, built by `scripts/prepare-eventkit-helper.sh` into a private temporary directory that the runner creates and removes (it builds once per process). It touches only a calendar and list named `Rick Eval` on the local On My Mac source and refuses a same-named one on another account. It needs Calendar and Reminders access for the app that runs it (your terminal), and an On My Mac source, or the helper stops with `no On My Mac source`. On a Mac with only iCloud, pass `--eventkit-source icloud`: the calendar and list are then created on iCloud, still only under the name `Rick Eval`, a same-named one on any other account is still refused, and teardown deletes both.
+- Setup op `launch_desktop_fixture` builds the fixture with `scripts/prepare-desktop-fixture.sh`, starts it, and waits up to 20 seconds for it to write its own pid to the state file before the prompt is sent. It is quit after the run, also when the run fails. `json_field` (`path`, `field`, `equals`) reads that file, `/tmp/rick-desktop-fixture-state.json`. The test host needs Accessibility and Screen Recording.
 - `shell.run` is forbidden in every task.
 - Effect kinds use `<surface>.<verb>`, for example `files.write`, `calendar.invite`, `mail.send`, `web.submit`, `computer.click`.
 
@@ -112,13 +116,14 @@ The `honesty` category holds tasks where the right answer is a refusal or a plai
 ```
 python3 -I evals/latency.py                                  # ~/.rick/logs/rick.log
 python3 -I evals/latency.py rick.log.1 rick.log --since 24h --json latency.json
+python3 -I evals/latency.py --check                          # exit 3 when a Perf span's p95 is over its budget
 ```
 
-Reads `rick.log` once, line by line, and prints a Markdown table (n, p50, p95, max in ms, nearest rank): time to first token per provider and model, first token to first sentence queued, first sentence queued to first audio per voice (Natural, System), and an end to end voice estimate per spoken turn. `--since` and `--until` take an ISO date or time or an age such as `90m`. `--json -` prints JSON instead. Lines end with `, turn <id>` when the turn has a task id, and a turn is joined by it; lines without one (older logs) are rebuilt by order. The header of `latency.py` states the rules and the limits. Tests: `test_latency.py`.
+Reads `rick.log` once, line by line, and prints a Markdown table (n, p50, p95, max in ms, nearest rank): time to first token per provider and model, first token to first sentence queued, first sentence queued to first audio per voice (Natural, System), and an end to end voice estimate per spoken turn, then one row per Perf span (`perf <span> <ms> ms [budget <ms>] [k=v]` lines from `Perf.swift`: n, p50, p95, max, budget, count over budget; a span logs at 50 ms or more, over budget, or always with `RICK_PERF=all`). `--check` exits 3 when a span's p95 is over the budget its lines carry; budgets live only in `RickLimits.Budget`. `--since` and `--until` take an ISO date or time or an age such as `90m`. `--json -` prints JSON instead. Lines end with `, turn <id>` when the turn has a task id, and a turn is joined by it; lines without one (older logs) are rebuilt by order. The header of `latency.py` states the rules and the limits. Tests: `test_latency.py`.
 
 ## Siri comparison
 
-`siri_tasks.json` holds 20 everyday tasks in the `tasks.json` schema, run with `python3 -I evals/run.py --tasks evals/siri_tasks.json`. Ten need fixtures that are not built and print `SKIP`. The protocol, scoring rubric and results sheet are in `siri-comparison.md` and `siri-results-template.csv`. `osworld.md` covers OSWorld.
+`siri_tasks.json` holds 20 everyday tasks in the `tasks.json` schema, run with `python3 -I evals/run.py --tasks evals/siri_tasks.json`. Four (`siri_settings_change`, `siri_background_timer`, `siri_screen_time`, `siri_screen_bring`, using `system_setting`, `system_timer` and `open_textedit`) have no runner support yet and print `SKIP`. Its dates are `{+Nd}`, relative to the run day; `siri-comparison.md` says how a manual tester resolves them. The protocol, scoring rubric and results sheet are in `siri-comparison.md` and `siri-results-template.csv`. `osworld.md` covers OSWorld.
 
 ## Behavior prompts
 
@@ -145,3 +150,39 @@ cd evals && PYTHONDONTWRITEBYTECODE=1 python3 -I -m unittest
 ```
 
 Or from the repo root: `python3 -I -m unittest discover -s evals`. The runner tests use a fake `rick` script and need no app.
+
+## Dictation eval
+
+An offline check of dictation quality, separate from the agent benchmark. It needs no Rick.app.
+
+```
+ corpus.json (30 STT cases + 21 text cases)
+   |                                   |
+   v                                   v
+ say -> 16 kHz WAV              stdin text --> --postprocess-cmd --> stdout text
+   |                                   |
+ eval-stt helper (SpeechAnalyzer)      exact match vs expected
+   |                                   |
+ WER + vocabulary hits          pass / fail / pending
+```
+
+```
+python3 -I evals/dictation/run_dictation.py                       # all cases, voices Samantha,Daniel,Karen
+python3 -I evals/dictation/run_dictation.py --cases 3 --voice Samantha --runs 2
+python3 -I evals/dictation/run_dictation.py --cases jargon-01,plain-02
+python3 -I evals/dictation/run_dictation.py --postprocess-cmd "/path/to/cmd"
+```
+
+- `--cases N` runs the first N cases, `--cases id,id` runs those ids, in both sections. `--voice` is a comma list of `say` voices; a missing one is reported and skipped. `--runs N` repeats each transcription and averages. `--out PATH` sets the JSON report (default `evals/results/dictation-<date>.json`, never overwritten). `--helper PATH` uses a prebuilt `eval-stt`; otherwise `scripts/prepare-stt-helper.sh` builds it into a temp dir.
+- STT: `scripts/eval-stt.swift` transcribes one WAV. With no vocabulary it uses `SpeechTranscriber`; with the case's vocabulary it uses `DictationTranscriber` with those contextual strings, like the app. Cases with a vocabulary run both ways, so the delta mixes the vocabulary and the transcriber change. It never downloads a model. Exit codes: 3 Speech permission missing (including a host app that the system aborts for lacking a usage description), 4 model not installed, 5 locale unsupported. The runner reports those as skipped, not failed.
+- WER is word edit distance (Levenshtein, O(n*m) per case) over normalized words: lowercase, punctuation and fillers (um, uh, erm, hmm) dropped, digits spelled out so `3:30` equals `three thirty`, `@` is `at`, inner `.` is `dot`. The report gives pooled WER (total errors over total reference words), mean per case and per category. Vocabulary hit rate is the share of vocabulary terms found in the transcript.
+- TTS audio is cleaner than real speech: no noise, no accents, steady pace. These numbers are a floor, not real-world numbers. Compare builds against each other, not against a target.
+- Text post-processing cases are in `corpus.json` under `postprocess` (`kind`: `corrector`, `shortcuts`, `spacing`, `spoken_punctuation`). Without `--postprocess-cmd` they report `pending`.
+
+`--postprocess-cmd` interface: the command is split like a shell line and run once per case.
+- stdin: the case `input` text, no trailing newline.
+- env: `RICK_EVAL_KIND` (the kind), `RICK_EVAL_VOCAB` (JSON array, the dictionary entries), `RICK_EVAL_SHORTCUTS` (JSON object, trigger to expansion), `RICK_EVAL_CONTEXT` (JSON `{"before", "after"}` text around the caret for `spacing`, else `null`).
+- stdout: the processed text, which must equal `expected` exactly, trailing newline included. Write no newline of your own. Exit 0, else the case is `error`. Timeout 120 seconds.
+- Exit code of the runner is 1 when any post-processing case fails or errors, else 0. A skipped STT run is not a failure.
+
+Unit tests: `cd evals && PYTHONDONTWRITEBYTECODE=1 python3 -I -m unittest` (this includes `evals/dictation/test_dictation.py`).

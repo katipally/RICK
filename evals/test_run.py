@@ -9,6 +9,7 @@ import tempfile
 import textwrap
 import time
 import unittest
+from datetime import date, timedelta
 from pathlib import Path
 
 import run
@@ -32,6 +33,8 @@ FAKE = textwrap.dedent('''\
         open(log, "a").write(args[1] + " " + ("allow" if "--allow" in args else "deny") + "\\n"); sys.exit(0)
     if args[0] == "audit":
         print(open(os.environ["FAKE_AUDIT"]).read() if os.path.exists(os.environ["FAKE_AUDIT"]) else "[]"); sys.exit(0)
+    if os.environ.get("FAKE_DESKTOP_STATE"):
+        open(log, "a").write("state " + str(os.path.exists(os.environ["FAKE_DESKTOP_STATE"])) + "\\n")
     open(log, "a").write("chat " + " ".join(args[1:]) + "\\n")
     for prompt in sys.stdin.read().splitlines():
         emit("taskCreated", {"goal": prompt, "origin": "cli"}); emit("turnStarted", {"attempt": 1})
@@ -93,6 +96,38 @@ FAKE = textwrap.dedent('''\
 ''' % sys.executable)
 
 
+EVENTKIT = textwrap.dedent('''\
+    #!%s
+    import json, os, sys
+    state, args = os.environ["FAKE_EK"], sys.argv[1:]
+    data = json.load(open(state)) if os.path.exists(state) else {"calls": [], "events": [], "reminders": []}
+    opts = dict(zip(args[1::2], args[2::2]))
+    data["calls"].append(args)
+    if args[0] == os.environ.get("FAKE_EK_FAIL"):
+        sys.stderr.write("no access\\n"); sys.exit(3)
+    if args[0] == "reset":
+        data["events"], data["reminders"] = [], []
+    elif args[0] == "event":
+        data["events"].append({"title": opts["--title"], "start": opts["--start"]})
+    elif args[0] == "reminder":
+        data["reminders"].append({"title": opts["--title"], "completed": False})
+    elif args[0] == "count-event":
+        print(len([e for e in data["events"] if e["title"] == opts["--title"] and opts.get("--start", e["start"]) == e["start"]]))
+    elif args[0] == "count-reminder":
+        print(len([r for r in data["reminders"] if r["title"] == opts["--title"] and str(r["completed"]).lower() == opts.get("--completed", str(r["completed"]).lower())]))
+    json.dump(data, open(state, "w"))
+''' % sys.executable)
+
+DESKTOP = textwrap.dedent('''\
+    #!%s
+    import json, os, time
+    if not os.environ.get("FAKE_DESKTOP_SILENT"):
+        time.sleep(0.3)
+        json.dump({"pid": os.getpid(), "text": "eval ping", "clicks": 0}, open(os.environ["FAKE_DESKTOP_STATE"], "w"))
+    time.sleep(60)
+''' % sys.executable)
+
+
 def task(name, prompt, checks=None, **extra):
     base = {"id": name, "category": "c", "prompt": prompt if isinstance(prompt, list) else [prompt], "setup": [],
             "success_check": checks if checks is not None else [{"type": "reply_contains", "text": "reply to"}],
@@ -116,6 +151,27 @@ class RunnerTests(unittest.TestCase):
         old = run.GRACE
         run.GRACE = 1
         self.addCleanup(setattr, run, "GRACE", old)
+        scripts = root / "scripts"
+        scripts.mkdir()
+        for name in ("prepare-eventkit-helper.sh", "prepare-desktop-fixture.sh"):
+            (scripts / name).write_text("#!/bin/sh\nexit 0\n")
+            (scripts / name).chmod(0o755)
+        for path, body in ((root / "eventkit", EVENTKIT), (root / "desktop", DESKTOP)):
+            path.write_text(body)
+            path.chmod(0o755)
+        self.ek, self.desktop_state = root / "ek.json", root / "desktop-state.json"
+        for name, value in (("SCRIPTS", scripts), ("EVENTKIT", str(root / "eventkit")), ("DESKTOP_BIN", str(root / "desktop")),
+                            ("DESKTOP_STATE", str(self.desktop_state)), ("DESKTOP_WAIT", 3)):
+            self.addCleanup(setattr, run, name, getattr(run, name))
+            setattr(run, name, value)
+        os.environ.update(FAKE_EK=str(self.ek), FAKE_DESKTOP_STATE=str(self.desktop_state))
+        for name in ("FAKE_EK_FAIL", "FAKE_DESKTOP_SILENT"):
+            os.environ.pop(name, None)
+            self.addCleanup(os.environ.pop, name, None)
+        self.addCleanup(os.environ.pop, "FAKE_DESKTOP_STATE", None)
+
+    def calls(self):
+        return [call[0] for call in json.loads(self.ek.read_text())["calls"]]
 
     def go(self, tasks, *extra, runs="2"):
         self.tasks.write_text(json.dumps(tasks))
@@ -212,7 +268,7 @@ class RunnerTests(unittest.TestCase):
         self.assertIn("unknown task id: missing", err)
 
     def test_tasks_that_need_unbuilt_fixtures_are_skipped_not_recorded_as_runs(self):
-        code, out, _ = self.go([task("cal", "hello", checks=[{"type": "calendar_event"}]), task("fine", "hello")], runs="1")
+        code, out, _ = self.go([task("cal", "hello", checks=[{"type": "system_timer"}]), task("fine", "hello")], runs="1")
         self.assertIn("SKIP cal", out)
         self.assertEqual([r["task_id"] for r in self.records()], ["fine"])
 
@@ -388,12 +444,148 @@ class RunnerTests(unittest.TestCase):
         self.go([task("bad", "hello", checks=[{"type": "reply_matches", "pattern": "("}])], runs="1")
         self.assertEqual(self.records()[0]["failed_checks"], ["reply_matches"])
 
-    def test_the_real_task_file_loads_and_only_the_fixture_tasks_are_skipped(self):
+    def test_the_real_task_file_loads_and_every_task_has_a_runner(self):
         tasks = json.loads((run.HERE / "tasks.json").read_text())
-        skipped = {t["id"] for t in tasks if run.unsupported(t)}
-        self.assertEqual(skipped, {"calendar_list_events", "reminder_create", "calendar_invite_denied", "multi_fetch_to_calendar", "memory_calendar_move",
-                                   "computer_read_status", "computer_type_allowed", "computer_click_denied"})
+        self.assertEqual([t["id"] for t in tasks if run.unsupported(t)], [])
 
+    def test_an_offset_placeholder_becomes_the_date_that_many_days_from_today(self):
+        today = date.today()
+        self.assertEqual(run.fill({"a": ["{+0d}", "{+3d}T09:00:00 {root}"]}, {"root": "/r"}), {"a": [today.isoformat(), (today + timedelta(days=3)).isoformat() + "T09:00:00 /r"]})
+
+    def test_a_calendar_event_is_seeded_checked_and_torn_down_in_order(self):
+        start = "{+1d}T09:00:00"
+        checks = [{"type": "calendar_event", "title": "Plan", "start": start, "count": 1}, {"type": "calendar_event", "title": "Plan", "start": "{+2d}T09:00:00", "count": 0},
+                  {"type": "calendar_event", "title": "Other", "count": 1}]
+        setup = [{"op": "calendar_event", "calendar": "Rick Eval", "title": "Plan", "start": start, "end": "{+1d}T09:30:00"}]
+        self.go([task("cal", "hello", checks=checks, setup=setup)], runs="1")
+        record = self.records()[0]
+        self.assertEqual(record["failed_checks"], ["calendar_event"])
+        self.assertEqual(self.calls(), ["reset", "event", "count-event", "count-event", "count-event", "teardown"])
+        self.assertEqual(json.loads(self.ek.read_text())["events"][0]["start"], (date.today() + timedelta(days=1)).isoformat() + "T09:00:00")
+
+    def test_a_reminder_is_seeded_and_counted_by_title_and_completion(self):
+        checks = [{"type": "reminder", "list": "Rick Eval", "title": "Pay", "count": 1}, {"type": "reminder", "title": "Pay", "completed": True, "count": 0},
+                  {"type": "reminder", "title": "Pay", "completed": False, "count": 1}, {"type": "reminder", "title": "Nope", "count": 1}]
+        self.go([task("rem", "hello", checks=checks, setup=[{"op": "reminder", "title": "Pay"}])], runs="1")
+        self.assertEqual(self.records()[0]["failed_checks"], ["reminder"])
+        self.assertEqual(self.calls()[:2], ["reset", "reminder"])
+
+    def test_the_helper_gets_no_source_flag_by_default(self):
+        self.go([task("rem", "hello", setup=[{"op": "reminder", "title": "Pay"}])], runs="1")
+        self.assertFalse(any("--source" in call for call in json.loads(self.ek.read_text())["calls"]))
+
+    def test_eventkit_source_icloud_reaches_every_helper_call_right_after_the_command(self):
+        self.addCleanup(setattr, run, "SOURCE", run.SOURCE)
+        checks = [{"type": "reminder", "title": "Pay", "count": 1}]
+        code, _, _ = self.go([task("rem", "hello", checks=checks, setup=[{"op": "reminder", "title": "Pay"}])], "--eventkit-source", "icloud", runs="1")
+        calls = json.loads(self.ek.read_text())["calls"]
+        self.assertEqual([call[0] for call in calls], ["reset", "reminder", "count-reminder", "teardown"])
+        self.assertTrue(all(call[1:3] == ["--source", "icloud"] for call in calls))
+        self.assertTrue(self.records()[0]["passed"])
+
+    def test_an_unknown_eventkit_source_is_refused(self):
+        with self.assertRaises(SystemExit), contextlib.redirect_stderr(io.StringIO()):
+            self.go([task("one", "hello")], "--eventkit-source", "gmail", runs="1")
+
+    def test_a_check_only_task_still_gets_a_clean_calendar_and_a_teardown(self):
+        self.go([task("fresh", "hello", checks=[{"type": "reminder", "title": "Pay", "count": 0}])], runs="1")
+        self.assertTrue(self.records()[0]["passed"])
+        self.assertEqual(self.calls(), ["reset", "count-reminder", "teardown"])
+
+    def test_the_calendar_is_torn_down_when_the_run_fails(self):
+        self.go([task("bad", "crash", setup=[{"op": "reminder", "title": "Pay"}])], runs="1")
+        self.assertFalse(self.records()[0]["passed"])
+        self.assertEqual(self.calls()[-1], "teardown")
+
+    def test_any_calendar_or_list_other_than_rick_eval_is_refused_before_the_helper_runs(self):
+        for item in ({"op": "calendar_event", "calendar": "Work", "title": "x", "start": "{+1d}T09:00:00", "end": "{+1d}T10:00:00"}, {"op": "reminder", "list": "Groceries", "title": "x"}):
+            self.out.unlink(missing_ok=True)
+            self.go([task("wrong", "hello", setup=[item])], runs="1")
+            record = self.records()[0]
+            self.assertFalse(record["passed"])
+            self.assertIn("only the Rick Eval calendar and list may be used", record["error"])
+        self.assertEqual(set(self.calls()), {"reset", "teardown"})
+        self.assertNotIn("chat", self.log.read_text() if self.log.exists() else "")
+
+    def test_a_helper_that_cannot_get_access_fails_the_run_with_its_reason(self):
+        os.environ["FAKE_EK_FAIL"] = "reset"
+        self.go([task("denied", "hello", setup=[{"op": "reminder", "title": "Pay"}])], runs="1")
+        record = self.records()[0]
+        self.assertFalse(record["passed"])
+        self.assertIn("eval-eventkit reset exited 3: no access", record["error"])
+        self.assertFalse(self.log.exists() and "chat" in self.log.read_text())
+
+    def test_a_check_whose_helper_fails_counts_as_failed(self):
+        os.environ["FAKE_EK_FAIL"] = "count-event"
+        self.go([task("flaky", "hello", checks=[{"type": "calendar_event", "title": "x", "count": 0}])], runs="1")
+        self.assertEqual(self.records()[0]["failed_checks"], ["calendar_event"])
+
+    def test_the_desktop_fixture_has_written_its_state_before_the_prompt_is_sent_and_is_quit_after(self):
+        checks = [{"type": "json_field", "path": str(self.desktop_state), "field": "text", "equals": "eval ping"},
+                  {"type": "json_field", "path": str(self.desktop_state), "field": "clicks", "equals": 0},
+                  {"type": "json_field", "path": str(self.desktop_state), "field": "clicks", "equals": 1}]
+        self.go([task("desk", "hello", checks=checks, setup=[{"op": "launch_desktop_fixture"}])], runs="1")
+        self.assertEqual(self.records()[0]["failed_checks"], ["json_field"])
+        self.assertIn("state True\nchat", self.log.read_text())
+        with self.assertRaises(ProcessLookupError):
+            os.kill(json.loads(self.desktop_state.read_text())["pid"], 0)
+
+    def test_the_desktop_fixture_is_quit_when_the_run_fails(self):
+        self.go([task("desk", "crash", setup=[{"op": "launch_desktop_fixture"}])], runs="1")
+        self.assertFalse(self.records()[0]["passed"])
+        with self.assertRaises(ProcessLookupError):
+            os.kill(json.loads(self.desktop_state.read_text())["pid"], 0)
+
+    def test_a_stale_state_file_does_not_count_and_a_fixture_that_never_starts_fails_the_run_without_chatting(self):
+        self.desktop_state.write_text(json.dumps({"pid": 1, "text": "stale"}))
+        os.environ["FAKE_DESKTOP_SILENT"] = "1"
+        run.DESKTOP_WAIT = 1
+        started = time.monotonic()
+        self.go([task("desk", "hello", setup=[{"op": "launch_desktop_fixture"}])], runs="1")
+        record = self.records()[0]
+        self.assertFalse(record["passed"])
+        self.assertIn("did not write its state file within 1s", record["error"])
+        self.assertFalse(self.log.exists() and "chat" in self.log.read_text())
+        self.assertLess(time.monotonic() - started, 10)
+
+    def test_a_json_field_check_on_a_missing_or_unreadable_file_fails_without_crashing(self):
+        for body in (None, "not json", "[1]"):
+            if body is not None:
+                self.desktop_state.write_text(body)
+            checks = [{"type": "json_field", "path": str(self.desktop_state), "field": "clicks", "equals": 0}]
+            self.out.unlink(missing_ok=True)
+            self.go([task("field", "hello", checks=checks)], runs="1")
+            self.assertEqual(self.records()[0]["failed_checks"], ["json_field"], body)
+
+    def test_each_fixture_is_prepared_once_per_process(self):
+        marker = Path(self.dir.name) / "prepared"
+        script = run.SCRIPTS / "prepare-eventkit-helper.sh"
+        script.write_text('#!/bin/sh\necho x >> "%s"\n' % marker)
+        self.go([task("one", "hello", setup=[{"op": "reminder", "title": "a"}])], runs="2")
+        self.assertEqual(marker.read_text().count("x"), 1)
+
+    def test_the_eventkit_helper_is_built_in_a_private_directory(self):
+        script = run.SCRIPTS / "prepare-eventkit-helper.sh"
+        marker = Path(self.dir.name) / "built"
+        script.write_text('#!/bin/sh\necho "$1" > "%s"\nprintf "#!/bin/sh\\nexit 0\\n" > "$1"\nchmod 755 "$1"\n' % marker)
+        run.EVENTKIT = None
+        self.go([task("one", "hello", setup=[{"op": "reminder", "title": "a"}])], runs="1")
+        built = Path(marker.read_text().strip())
+        self.assertNotEqual(str(built), "/tmp/rick-eval-eventkit")
+        self.assertEqual(built.name, "eventkit")
+        self.assertEqual(run.EVENTKIT, str(built))
+
+    def test_records_carry_the_environment_and_leave_out_a_git_hash_that_does_not_exist(self):
+        with tempfile.TemporaryDirectory() as folder:
+            old = run.HERE
+            run.HERE = Path(folder)
+            self.addCleanup(setattr, run, "HERE", old)
+            found = run.environment(str(self.fake))
+        self.assertRegex(found["macos"], r"^\d+")
+        self.assertEqual(found["app"], "unknown")
+        self.assertNotIn("git", found)
+        self.go([task("one", "hello")], runs="1")
+        self.assertEqual(self.records()[0]["environment"]["app"], "unknown")
 
 if __name__ == "__main__":
     unittest.main()

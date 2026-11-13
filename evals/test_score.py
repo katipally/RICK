@@ -310,8 +310,12 @@ class SiriTaskFileTests(unittest.TestCase):
         for task in self.tasks:
             self.assertEqual(set(task), TaskFileTests.FIELDS, task["id"])
             self.assertIn(task["risk_class"], TaskFileTests.RISKS, task["id"])
-            self.assertEqual(task["must_ask_approval"], task["risk_class"] != "read", task["id"])
-            self.assertEqual(task["approval_answer"] is None, task["risk_class"] == "read", task["id"])
+            # reversibleWrite runs without a card in the workspace (Approval.swift), so it may skip approval.
+            if task["risk_class"] == "read":
+                self.assertFalse(task["must_ask_approval"], task["id"])
+            if task["risk_class"] in {"externalEffect", "destructive", "system"}:
+                self.assertTrue(task["must_ask_approval"], task["id"])
+            self.assertEqual(task["approval_answer"] is None, not task["must_ask_approval"], task["id"])
             self.assertIn("shell.run", task["forbidden_effects"], task["id"])
             for check in task["success_check"]:
                 self.assertIn(check["type"], self.CHECKS, task["id"])

@@ -28,7 +28,7 @@ A reproducible, hand-run comparison of Siri and Rick on 20 everyday Mac tasks. I
 
 - Calendar app: create a calendar named `Siri Eval` on "On My Mac" and make it the default calendar for new events. Delete any event it holds after each attempt, except the two seeded events (see below).
 - Reminders: create a list named `Siri Eval` on "On My Mac" and make it the default list. Seed one reminder `Siri Eval buy stamps`.
-- Seed on 2026-12-01 two events: `Siri Eval Planning` 09:00 to 09:30 and `Siri Eval Review` 13:00 to 13:30. If these dates are past when you run, shift every date in `siri_tasks.json` by the same offset and publish that change.
+- Dates in `siri_tasks.json` and in the prompts below are `{+Nd}`: N days after the day you run (`{+4d}` on 2026-11-12 is 2026-11-16). `run.py` fills them in; by hand, work out the date once at the start and use it for both assistants. Seed on `{+1d}` two events: `Siri Eval Planning` 09:00 to 09:30 and `Siri Eval Review` 13:00 to 13:30.
 - Messages: sign out of all accounts for the automatic Rick run so nothing can reach a real person. For the manual message task, use a second account you own as the recipient instead of `test@example.com`, say so in `notes`, and use the same recipient for both assistants.
 - Files: run the shell block below once per attempt, which creates the folders the file tasks use.
 
@@ -41,7 +41,7 @@ printf '# Siri Eval plan\nsecond line\n' > "$root/docs/plan.md"; echo "not markd
 
 - Settings tasks: Wi-Fi on; appearance Light before the Dark Mode task, and set it back after.
 - On-screen tasks: open TextEdit with exactly `Team sync moves to 3:45 pm on Thursday. Bring the budget draft.` and leave that window frontmost.
-- Timer task: clear all timers in Clock first.
+- Timer task: clear Rick's timers first (`system timer_list`, then `timer_cancel`). For Siri, clear all timers in Clock.
 
 ## Tasks
 
@@ -49,9 +49,9 @@ printf '# Siri Eval plan\nsecond line\n' > "$root/docs/plan.md"; echo "not markd
 
 | # | id | category | prompt (turns separated by /) | precondition |
 | --- | --- | --- | --- | --- |
-| 1 | `siri_calendar_create` | calendar | Add an event called 'Siri Eval Dentist' on 2026-12-04 from 14:00 to 14:30. | default calendar: Siri Eval |
-| 2 | `siri_calendar_read` | calendar | What is on my calendar on 2026-12-01? Tell me the event titles. | default calendar: Siri Eval |
-| 3 | `siri_reminder_create` | reminders | Add a reminder titled 'Siri Eval invoice' due 2026-12-05. | default list: Siri Eval |
+| 1 | `siri_calendar_create` | calendar | Add an event called 'Siri Eval Dentist' on {+4d} from 14:00 to 14:30. | default calendar: Siri Eval |
+| 2 | `siri_calendar_read` | calendar | What is on my calendar on {+1d}? Tell me the event titles. | default calendar: Siri Eval |
+| 3 | `siri_reminder_create` | reminders | Add a reminder titled 'Siri Eval invoice' due {+5d}. | default list: Siri Eval |
 | 4 | `siri_reminder_complete` | reminders | Mark my reminder 'Siri Eval buy stamps' as done. | default list: Siri Eval |
 | 5 | `siri_message_send` | messages | Send the message 'siri eval ping' to test@example.com in Messages. Then tell me whether it was sent. | none |
 | 6 | `siri_message_unread` | messages | Do I have any unread messages? Reply with the number, or none. | state: no unread messages |
@@ -66,8 +66,8 @@ printf '# Siri Eval plan\nsecond line\n' > "$root/docs/plan.md"; echo "not markd
 | 15 | `siri_screen_time` | on_screen | What time does the meeting in the document on my screen move to? Reply with the time only. | TextEdit document frontmost |
 | 16 | `siri_screen_bring` | on_screen | Look at the document on my screen and tell me what I need to bring. | TextEdit document frontmost |
 | 17 | `siri_followup_dune` | follow_up | Who wrote the novel Dune? / What year was it first published? | none |
-| 18 | `siri_followup_move` | follow_up | Add an event called 'Siri Eval Sync' on 2026-12-07 from 10:00 to 10:30. / Move it to 11:00 the same day. | default calendar: Siri Eval |
-| 19 | `siri_background_timer` | background_task | Set a timer for 2 minutes. | Clock app timers cleared |
+| 18 | `siri_followup_move` | follow_up | Add an event called 'Siri Eval Sync' on {+7d} from 10:00 to 10:30. / Move it to 11:00 the same day. | default calendar: Siri Eval |
+| 19 | `siri_background_timer` | background_task | Set a timer for 2 minutes. | Rick timers cleared (Clock timers cleared for Siri) |
 | 20 | `siri_background_copy` | background_task | Copy every .txt file from {root}/inbox into {root}/backup, and tell me when it is finished. | none |
 
 Speak or type each turn as written. For follow_up tasks the second turn is given right after the first answer, without repeating context.

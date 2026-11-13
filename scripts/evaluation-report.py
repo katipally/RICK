@@ -1,6 +1,7 @@
 """Report reproducible test evidence without treating mock coverage as real task success."""
 import hashlib
 import json
+import os
 import platform
 from collections import Counter
 from pathlib import Path
@@ -42,6 +43,8 @@ for source in sources:
     digest.update(str(source.relative_to(root)).encode() + b"\0" + source.read_bytes() + b"\0")
 report = {
     "schema": 1, "source_sha256": digest.hexdigest(), "platform": platform.platform(),
+    "environment": {key: os.environ[name] for key, name in (("macos", "RICK_EVAL_MACOS"), ("xcode", "RICK_EVAL_XCODE"), ("app", "RICK_EVAL_APP"), ("git", "RICK_EVAL_GIT"))
+                    if os.environ.get(name, "").strip("- ")},
     "mode": mode.removeprefix("--"), "exit_code": code, "elapsed_seconds": int(time.time()) - started,
     "test_runs": runs, "xctest_tests": xctest, "tests_reported": sum(r["tests"] for r in runs) + xctest, "failed_tests": failed,
     "passed": code == 0 and bool(runs) and all(r["status"] == "passed" for r in runs),

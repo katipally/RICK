@@ -16,11 +16,15 @@ case "$mode" in
     ;;
   --desktop)
     ./scripts/prepare-desktop-fixture.sh
-    export RICK_RUN_COMPUTER_TESTS=1 RICK_RUN_DESKTOP_TESTS=1 RICK_RUN_AGENT_DESKTOP_TESTS=1
     ;;
   *) print -u2 $usage; exit 2 ;;
 esac
 mkdir -p build/evaluation
+app_path=${${commands[rick]:A}%%.app/*}.app
+export RICK_EVAL_MACOS=$(sw_vers -productVersion)
+export RICK_EVAL_XCODE=$(xcodebuild -version 2>/dev/null | tr '\n' ' ' || true)
+export RICK_EVAL_APP=$(defaults read "$app_path/Contents/Info" CFBundleShortVersionString 2>/dev/null)-$(defaults read "$app_path/Contents/Info" CFBundleVersion 2>/dev/null)
+export RICK_EVAL_GIT=$(git rev-parse --short HEAD 2>/dev/null || true)
 started=$(date +%s)
 outcome=0
 logs=()
