@@ -19,12 +19,13 @@ final class ToolFailureLedger: Sendable {
 
 /// A thrown tool error ends Apple's whole response, so the model never sees it. This hands the failure back as
 /// the tool's result instead. Cancellation and a user's decline still end the run.
-struct RecoveringTool<Base: Tool>: Tool {
+struct RecoveringTool<Base: Tool>: Tool, SchemaVariant {
     let base: Base
     let ledger: ToolFailureLedger
     var name: String { base.name }
     var description: String { base.description }
     var parameters: GenerationSchema { base.parameters }
+    var schemaVariant: Int { (base as? SchemaVariant)?.schemaVariant ?? 0 }
     var includesSchemaInInstructions: Bool { base.includesSchemaInInstructions }
 
     func call(arguments: Base.Arguments) async throws -> Base.Output {

@@ -122,7 +122,7 @@ private struct SwapsFolderBeforeAnswering: ApprovalPresenter {
         try? fm.createSymbolicLink(at: shown, withDestinationURL: other)
     }
     let settings = ConfigFile(url: base.appendingPathComponent("settings.json"), fallback: RickSettings(), decode: RickSettings.decode, encode: { try $0.encoded() })
-    let tool = TaskTool(delegate: EngineTaskDelegate(engine: rig.engine, store: rig.store), approver: Approver(settings: settings, presenter: SwapsFolderBeforeAnswering(swap: swap)), trace: ToolTrace(), messages: [], userWords: "", taskID: nil, caller: "chat")
+    let tool = TaskTool(delegate: EngineTaskDelegate(engine: rig.engine, store: rig.store), approver: Approver(settings: settings, presenter: SwapsFolderBeforeAnswering(swap: swap), sessionPass: .declined), trace: ToolTrace(), messages: [], userWords: "", taskID: nil, caller: "chat")
     let said = try await tool.call(arguments: TaskArguments(GeneratedContent(json: #"{"op": "start", "brief": "Fix it", "agent": "codex", "directory": "\#(link.path)/proj"}"#)))
     #expect(said.contains("changed after it was approved"))
     #expect(adapter.sessions.isEmpty)

@@ -2,6 +2,7 @@ import AppKit
 import FoundationModels
 import Observation
 import RChat
+import RComputer
 import REngine
 import RHome
 import RModels
@@ -30,6 +31,11 @@ struct DisplayMessage: Identifiable, Equatable {
     }
 
     var text: String { reply.text }
+    /// A background task's note in the chat that started it, drawn as a tool step.
+    var isNote: Bool {
+        guard role == .assistant, reply.parts.count == 1, case .tool(let step) = reply.parts[0] else { return false }
+        return step.isTaskReport
+    }
     /// `!text.isEmpty` without joining the segments.
     var hasText: Bool { reply.parts.contains { if case .text(let text) = $0 { !text.isEmpty } else { false } } }
     var thinking: String { reply.thinking }
@@ -99,7 +105,14 @@ final class ChatStore {
     /// The notice is a retry line, which ends with the next sign of progress.
     @ObservationIgnored private var retryShown = false
     private var lastSkillName: String?
+    /// The window in front when the person began speaking, captured beside the microphone starting up. The next spoken turn takes it; a press that is cancelled leaves it for the next press to replace.
+    @ObservationIgnored private var glance: Task<ImageSource?, Never>?
+    private static let glancePixels = 1_048_576
+    /// A capture slower than this is left behind, so the turn never waits on the screen.
+    private static let glanceWait = Duration.milliseconds(1500)
     private var lastSource = TurnSource.notch
+    /// The newest turn was spoken, so an approval it raises may be read aloud.
+    var lastTurnWasSpoken: Bool { lastSource == .voice }
     /// The finished-tasks line the last message carried. Asking for it clears it, so a retry reuses this copy instead of losing it.
     private var lastReportLine = ""
     private var lastResumeCheckpointID: String?
@@ -161,6 +174,7 @@ final class ChatStore {
         suggester = MemorySuggester(core: core)
         core.runner.attach(sessions)
         core.backgroundTasks.onAllSettled = { [weak self] in self?.closeBrowserWhenIdle() }
+        core.backgroundTasks.onChatNote = { [weak self] chat, step in self?.keepNote(step, in: chat) }
         core.onQuiesce { [weak self] in await self?.quiesce() }
         TaskControl.shared.observe { [weak self] in Task { @MainActor in self?.syncHold() } }
         syncHold()
@@ -173,13 +187,15 @@ final class ChatStore {
 
     var canSend: Bool { phase == .idle && !draft.isBlank }
     var hasDraft: Bool { !draft.isBlank }
-    var latestAssistant: DisplayMessage? { messages.last { $0.role == .assistant } }
+    var latestAssistant: DisplayMessage? { messages.last { $0.role == .assistant && !$0.isNote } }
+    /// The newest message that is part of the conversation, not a task's note.
+    private var lastTurnMessage: DisplayMessage? { messages.last { !$0.isNote } }
     var canRetry: Bool { phase == .idle && lastPrompt != nil && unsentRun != runID }
     /// The newest reply ended in a failure; other errors leave a good reply alone.
-    var newestReplyFailed: Bool { if case .failed = messages.last?.reply.end { true } else { false } }
+    var newestReplyFailed: Bool { if case .failed = lastTurnMessage?.reply.end { true } else { false } }
     /// The newest reply ended on its own: not stopped, interrupted or failed. Your own message, which counts as complete, is not a reply.
     var endedCleanly: Bool {
-        guard let last = messages.last, last.role == .assistant else { return false }
+        guard let last = lastTurnMessage, last.role == .assistant else { return false }
         return switch last.reply.end {
         case .complete?, .cutOff?: true
         default: false
@@ -187,7 +203,7 @@ final class ChatStore {
     }
     /// The newest reply stopped at its budget after its wrap-up round, so it holds a usable answer that may be unfinished.
     var endedAtLimit: Bool {
-        guard let last = messages.last, last.role == .assistant else { return false }
+        guard let last = lastTurnMessage, last.role == .assistant else { return false }
         return last.reply.end == .limited
     }
     /// The newest reply ended with text to read: cleanly, or at its limit.
@@ -199,7 +215,7 @@ final class ChatStore {
     }
     /// The run ended without an answer: a reply that failed, or an error before one began. The pill offers Retry (unless the message was never saved) until it is dismissed or another run starts.
     var showsFailure: Bool {
-        dismissedRun != runID && (unsentRun == runID || canRetry && (newestReplyFailed || (messages.last?.role == .user && errorText != nil)))
+        dismissedRun != runID && (unsentRun == runID || canRetry && (newestReplyFailed || (lastTurnMessage?.role == .user && errorText != nil)))
     }
     private var dismissedRun: Int?
     /// The run whose message failed before it was saved: its text is back in the composer, so there is nothing to retry.
@@ -268,38 +284,31 @@ final class ChatStore {
     func addAttachment(_ attachment: Attachment) { if phase == .idle { draft += [.attachment(attachment), .text(" ")] } }
     func appendText(_ text: String) { draft.appendText(text) }
 
-    /// Puts dropped files in the draft. A file that cannot be read is named in the error banner; a reply in progress cannot take attachments, which a notice says until the run ends.
-    func attach(dropped urls: [URL]) {
+    /// Puts what was dropped in the draft: files, images and text, up to `DropIntake.maxAttachments` in all. Whatever is left out, or cannot be read, is named in the error banner with its reason;
+    /// a reply in progress cannot take attachments, which a notice says until the run ends.
+    func attach(items: [DropIntake.Item]) {
         guard phase == .idle else { contextNotice = Self.stillReplying; return }
+        let (accepted, refused) = DropIntake.screen(items, room: DropIntake.maxAttachments - attachments.count)
         Task {
-            var failed: [String] = []
-            for url in urls {
-                let attachment = await AttachmentLoader.loadOffMain(url: url, characters: attachCharacters)
+            var notes = refused
+            for item in accepted {
+                guard attachments.count < DropIntake.maxAttachments else { notes.append(String(localized: "A message holds \(DropIntake.maxAttachments) attachments at most.")); break }
+                let attachment = await DropIntake.load(item, characters: attachCharacters)
                 guard phase == .idle else { contextNotice = Self.stillReplying; return }
-                if let attachment { addAttachment(attachment) } else { failed.append(url.lastPathComponent) }
+                if let attachment { addAttachment(attachment) } else { notes.append(String(localized: "Couldn’t read \(Self.name(of: item)). Use an image, a document or a text file.")) }
             }
-            if !failed.isEmpty { errorText = String(localized: "Couldn’t read \(failed.formatted()). Use an image, a document or a text file.") }
+            if !notes.isEmpty { errorText = notes.joined(separator: " ") }
         }
     }
 
-    /// Puts a Time Travel frame in the composer as a picture chip with a line of context, or as text alone with a note when the picture cannot go.
-    func ask(about frame: FrameAttachment.Source) {
-        let leavesMac = switch core.routePreference { case .pcc, .cloud: true; case .local, .auto: false }
-        let plan = FrameAttachment.plan(frame, draft: draft, canAttach: phase == .idle, leavesMac: leavesMac, cloudAccess: core.settingsFile.value.timelineCloudAccess) {
-            AttachmentLoader.loadImage(NSImage(cgImage: $0, size: .zero), filename: $1)
-        }
-        switch plan {
-        case .attach(let attachment, let line): addAttachment(attachment); appendText(line)
-        case .textOnly(let line, let note): appendText(line); errorText = note
-        case .duplicate: break
-        }
+    private static func name(of item: DropIntake.Item) -> String {
+        if case .file(let url) = item { url.lastPathComponent } else { String(localized: "what you dropped") }
     }
 
-    /// A fresh conversation with `question` in the composer, after the frame's picture when there is one. It is never sent for the person.
+    /// A fresh conversation with `question` in the composer. It is never sent for the person.
     /// While a reply runs nothing is replaced: the question joins the draft and waits.
-    func startConversation(asking question: String, about frame: FrameAttachment.Source?) {
+    func startConversation(asking question: String) {
         let fill = { [self] in
-            if let frame { ask(about: frame) }
             if draft.text.last?.isWhitespace == false { appendText(" ") }
             appendText(question)
         }
@@ -326,6 +335,26 @@ final class ChatStore {
         onUserSend?()
         start(content: [.text(text)])
         return true
+    }
+
+    func beginGlance() {
+        glance?.cancel()
+        glance = core.settingsFile.value.frontContext ? Task { await FrontSnapshot.screenshot(maxPixels: Self.glancePixels).map { ImageSource(mediaType: "image/jpeg", base64Data: $0.base64EncodedString()) } } : nil
+    }
+
+    private static func settled(_ shot: Task<ImageSource?, Never>?) async -> ImageSource? {
+        guard let shot else { return nil }
+        let (first, out) = AsyncStream<ImageSource?>.makeStream()
+        Task { out.yield(await shot.value) }
+        let timer = Task { try? await Task.sleep(for: glanceWait); out.yield(nil) }
+        defer { shot.cancel(); timer.cancel() }
+        for await image in first { return image }
+        return nil
+    }
+
+    func dropGlance() {
+        glance?.cancel()
+        glance = nil
     }
 
     /// Sends dictated text as its own message and leaves a typed draft and attachments alone.
@@ -403,18 +432,22 @@ final class ChatStore {
         if unsent == nil { draftID += 1 } // dictation hands the same draft back
         let run = runID
         let replyBefore = latestAssistant?.id
+        let shot = source == .voice && !retry ? glance : nil
+        glance = nil
         task = Task { [weak self] in
             guard let self else { return }
             var settledFailed = false
             defer { self.core.approvals.cancelAll(keeping: self.core.keepsApproval); self.phase = .idle; self.task = nil; self.endWorking(); if self.contextNotice == Self.stillReplying { self.contextNotice = nil }; if self.endedWithAnswer, self.latestAssistant?.id != replyBefore { self.requestOpen() }; self.settleQueue(failed: settledFailed || Task.isCancelled); self.sendInterruptingDictation() }
             var userPersisted = retry
             do {
+                let shownBefore = activeSegmentID
                 let opened = try await runner.open(retry ? activeSegmentID.map(TurnRunner.Target.retry) ?? .live : .live, content: content, source: source)
                 userPersisted = true
                 activeSegmentID = opened.segmentID
                 if opened.startedNew { messages = [] }
+                else if shownBefore != opened.segmentID { messages = DisplayMessage.rows(from: await sessions.messages(inSegment: opened.segmentID)) } // today's chat reopened after a relaunch
                 if let removed = opened.removedReplyID { messages.removeAll { $0.id == removed } }
-                if let id = opened.userMessageID { messages.append(.user(id: id, content: content)) }
+                if let id = opened.userMessageID, !messages.contains(where: { $0.id == id }) { messages.append(.user(id: id, content: content)) }
                 lastPrompt = content
                 lastSkillName = skillName
                 lastSource = source
@@ -422,9 +455,10 @@ final class ChatStore {
                 if !retry || lastReportLine.isEmpty { lastReportLine = core.backgroundTasks.takeReportLine() }
                 let recorder = resumeID == nil ? await TurnRecorder.begin(goal: content.compactMap { switch $0 { case .text(let text): text; case .mention(let mention): mention.text; default: nil } }.joined(separator: "\n\n"), conversation: opened.segmentID, store: core.taskStore) : nil
                 let words = content.typedWords
-                let job = TurnJob(taskID: recorder?.taskID, source: source, prompt: words, content: content, userWords: words,
+                var job = TurnJob(taskID: recorder?.taskID, source: source, prompt: words, content: content, userWords: words,
                                   revealed: { [weak self] in await self?.visibleReply }, steer: steer,
                                   skill: skillName, resuming: resumeID, report: lastReportLine)
+                job.glance = await Self.settled(shot)
                 let firstNew = messages.count
                 turnID = job.taskID
                 let result = await runner.run(job, in: opened.segmentID, recorder: recorder) { update in
@@ -461,13 +495,19 @@ final class ChatStore {
         if reply.end != nil { flushReply() }
         else if replyTimer != nil { pendingReply = (id, reply); return }
         else { replyTimer = Task { [weak self] in try? await Task.sleep(for: Self.replyInterval); if !Task.isCancelled { self?.flushReply() } } }
-        if let index = messages.lastIndex(where: { $0.id == id }) { messages[index].reply = reply }
+        draw(reply, id: id)
     }
 
     private func flushReply() {
         replyTimer?.cancel(); replyTimer = nil
         guard let (id, reply) = pendingReply else { return }
         pendingReply = nil
+        draw(reply, id: id)
+    }
+
+    private func draw(_ reply: Reply, id: String) {
+        let span = Perf.begin(.uiFlush)
+        defer { Perf.end(span) }
         if let index = messages.lastIndex(where: { $0.id == id }) { messages[index].reply = reply }
     }
 
@@ -603,7 +643,7 @@ final class ChatStore {
     }
 
     private func cutFinishedReply() {
-        guard let shown = frozen, let index = messages.lastIndex(where: { $0.role == .assistant }) else { return }
+        guard let shown = frozen, let index = messages.lastIndex(where: { $0.role == .assistant && !$0.isNote }) else { return }
         var reply = messages[index].reply
         guard reply.cut(toShown: shown) else { return }
         reply.finish(.stopped)

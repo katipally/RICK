@@ -15,6 +15,13 @@ struct Commands {
 
     mutating func dispatch(_ arguments: [String]) async -> Exit {
         do {
+            if arguments.first == "app", let call = try AppInvocation.parse(Array(arguments.dropFirst())) { return try await appCLI(call) }
+            // A browser starts its native messaging host with the extension's origin as the only argument.
+            if arguments.first == "nm-host" || arguments.first?.hasPrefix("chrome-extension://") == true {
+                let directory = env.home.extensionBridge
+                return await Task.detached { ExtensionHost.run(directory: directory) }.value == 0 ? .completed : .failed
+            }
+            if arguments.first == "dictation-text" { return dictationText() }
             args = try Args(arguments)
             let words = args.words
             guard let name = words.first else { env.out(helpText + "\n"); return args.flags.contains("help") ? .completed : .usage }
@@ -298,7 +305,7 @@ struct Commands {
             let json = rest.count > 2 ? rest.dropFirst(2).joined(separator: " ") : "{}"
             let client = try await connect()
             defer { client.close() }
-            let record = try task(try await client.request(.toolCall(name: rest[1], json: json, surface: env.surface)))
+            let record = try task(try await client.request(.toolCall(name: rest[1], json: json, surface: env.surface, withdrawOnDisconnect: !args.flags.contains("no-wait"))))
             return await follow(record, on: client, since: 0)
         default: throw Failure(exit: .usage, message: "Usage: rick tools [list | call NAME JSON]")
         }
@@ -501,6 +508,21 @@ struct Commands {
         return .completed
     }
 
+    private struct AppResult: Encodable { let ok: Bool, result: String, exit: Int }
+
+    private mutating func appCLI(_ call: AppInvocation) async throws -> Exit {
+        args = Args()
+        if call.json { args.flags.insert("json") }
+        if call.noLaunch { args.flags.insert("no-launch") }
+        let client = try await connect()
+        defer { client.close() }
+        let record = try task(try await client.request(.toolCall(name: "app", json: call.toolJSON, surface: env.surface, withdrawOnDisconnect: true)))
+        let summary = await Follower(client: client, env: env, output: output, taskID: record.id).run(since: 0)
+        let failed = summary.exit == .completed && AppInvocation.failed(summary.text)
+        if output == .json { try print(AppResult(ok: summary.exit == .completed && !failed, result: summary.text, exit: Int(failed ? Exit.failed.rawValue : summary.exit.rawValue))) }
+        return failed ? .failed : summary.exit
+    }
+
     /// The content extractor's helper: one file's text as JSON, read in this process so a runaway PDF costs only this process.
     private func extract(_ rest: [String]) throws -> Exit {
         guard rest.count == 1 else { throw Failure(exit: .usage, message: "Usage: rick extract FILE [--limit BYTES]") }
@@ -553,7 +575,7 @@ struct Commands {
     }
 
     private func mcpAdmin(_ rest: [String]) async throws -> Exit {
-        let usage = Failure(exit: .usage, message: "Usage: rick mcp [list | add NAME COMMAND [ARGS...] | add NAME https://URL | rm NAME | test NAME | serve]. Put -- before a command whose arguments start with --. Optional: --protocol 2026-07-28")
+        let usage = Failure(exit: .usage, message: "Usage: rick mcp [list | add NAME COMMAND [ARGS...] | add NAME https://URL | rm NAME | test NAME | serve]. Put -- before a command whose arguments start with --. Optional: --protocol 2026-07-28, --client-id ID, --client-secret keychain:NAME")
         switch (rest.first, rest.dropFirst().first) {
         case ("add", let name?):
             var words = Array(rest.dropFirst(2))
@@ -561,6 +583,7 @@ struct Commands {
             guard let target = words.first else { throw usage }
             var server = target.contains("://") ? MCPServerConfig(name: name, transport: .http, url: target) : MCPServerConfig(name: name, transport: .stdio, command: target, args: Array(words.dropFirst()))
             if let version = args.values["protocol"] { server.protocolVersion = version }
+            server.clientID = args.values["client-id"] ?? ""; server.clientSecret = args.values["client-secret"] ?? ""
             do { try server.validate() } catch let error as ChatError { throw Failure(exit: .usage, message: error.localizedDescription) }
             let client = try await connect()
             defer { client.close() }
@@ -590,6 +613,32 @@ struct Commands {
         if output != .human { try print(servers.map { ["name": $0.name, "enabled": String($0.enabled), "transport": $0.transport.rawValue] }) }
         else if servers.isEmpty { env.out("No MCP servers configured.\n") }
         else { env.out(Layout.table(["SERVER", "ON", "HOW"], servers.map { [$0.name, $0.enabled ? "yes" : "no", $0.transport == .stdio ? $0.command : $0.url] }, width: env.width)) }
+        return .completed
+    }
+}
+
+extension Commands {
+    /// Hidden, for evals/dictation: stdin text through one dictation step, chosen by RICK_EVAL_KIND. Vocabulary, shortcuts and caret context arrive as JSON in RICK_EVAL_VOCAB, RICK_EVAL_SHORTCUTS and RICK_EVAL_CONTEXT.
+    func dictationText() -> Exit {
+        let variables = ProcessInfo.processInfo.environment
+        let text = String(decoding: FileHandle.standardInput.readDataToEndOfFile(), as: UTF8.self)
+        func json<T: Decodable>(_ key: String, as type: T.Type) -> T? { variables[key].flatMap { $0.data(using: .utf8) }.flatMap { try? JSONDecoder().decode(T.self, from: $0) } }
+        struct Context: Decodable { var before: String?; var after: String? }
+        switch variables["RICK_EVAL_KIND"] {
+        case "shortcuts":
+            let pairs = json("RICK_EVAL_SHORTCUTS", as: [String: String].self) ?? [:]
+            env.out(DictationText.applyShortcuts(text, pairs.map { DictationShortcut(trigger: $0.key, expansion: $0.value) }))
+        case "spoken_punctuation":
+            env.out(DictationText.spokenPunctuation(text))
+        case "spacing":
+            let context = json("RICK_EVAL_CONTEXT", as: Context.self).map { CaretContext(before: $0.before, after: $0.after ?? "") }
+            env.out(DictationText.spacing(text, context: context, dictionary: json("RICK_EVAL_VOCAB", as: [String].self) ?? []))
+        case "corrector":
+            env.out(DictionaryCorrector.correct(text, using: json("RICK_EVAL_VOCAB", as: [String].self) ?? []))
+        default:
+            env.err("RICK_EVAL_KIND must be corrector, shortcuts, spacing or spoken_punctuation\n")
+            return .usage
+        }
         return .completed
     }
 }

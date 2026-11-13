@@ -187,7 +187,7 @@ final class CodexSession: AgentSession {
         switch method {
         case "item/commandExecution/requestApproval":
             let command = params["command"]?.string ?? "a command"
-            ask(id, tool: "shell", action: "run", item: params["itemId"]?.string, summary: "Codex wants to run: \(command)" + (params["cwd"]?.string.map { "\nin \($0)" } ?? "") + (params["reason"]?.string.map { "\n\($0)" } ?? ""))
+            ask(id, tool: "shell", action: "agent", item: params["itemId"]?.string, summary: "Codex wants to run: \(command)" + (params["cwd"]?.string.map { "\nin \($0)" } ?? "") + (params["reason"]?.string.map { "\n\($0)" } ?? ""))
         case "item/fileChange/requestApproval":
             let files = params["itemId"]?.string.flatMap { id in state.withLock { $0.described[id] } } ?? ""
             ask(id, tool: "codex", action: "edit", item: params["itemId"]?.string, summary: "Codex wants to change files" + (files.isEmpty ? "" : ": \(files)") + (params["reason"]?.string.map { "\n\($0)" } ?? ""))

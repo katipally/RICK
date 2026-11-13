@@ -1,6 +1,6 @@
 import Foundation
 
-public enum JSONValue: Codable, Sendable, Equatable {
+public enum JSONValue: Codable, Sendable, Hashable {
     case object([String: JSONValue]), array([JSONValue]), string(String), number(Double), bool(Bool), null
     public init(from decoder: any Decoder) throws {
         let c = try decoder.singleValueContainer()
@@ -26,5 +26,9 @@ public enum JSONValue: Codable, Sendable, Equatable {
     public var string: String? { if case .string(let text) = self { text } else { nil } }
     public var array: [JSONValue]? { if case .array(let values) = self { values } else { nil } }
     public var object: [String: JSONValue]? { if case .object(let values) = self { values } else { nil } }
-    public var json: String { (try? String(data: JSONEncoder().encode(self), encoding: .utf8)) ?? "null" }
+    public var json: String {
+        let encoder = JSONEncoder()
+        encoder.outputFormatting = .withoutEscapingSlashes
+        return (try? String(data: encoder.encode(self), encoding: .utf8)) ?? "null"
+    }
 }

@@ -51,9 +51,9 @@ public actor AgentRun {
                 switch update {
                 case .session(let value): id = value; await emit(.notice(text: "\(kind.title) session \(value)"))
                 case .text(let delta):
-                    guard text.count < Self.maxText else { continue }
+                    guard text.utf8.count < Self.maxText else { continue }
                     text += delta
-                    if text.count >= Self.maxText { text += "\n[output cut here]" }
+                    if text.utf8.count >= Self.maxText { text += "\n[output cut here]" }
                     await emit(.textSnapshot(text: text))
                 case .toolStarted(let key, let name, let argument, let risk):
                     steps[key] = Step(name: name, argument: argument, risk: risk, began: .now)

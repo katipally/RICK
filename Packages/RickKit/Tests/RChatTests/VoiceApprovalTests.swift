@@ -57,13 +57,13 @@ private final class Held: ApprovalPresenter {
     func present(_ request: ApprovalRequest) async -> ApprovalDecision { try? await Task.sleep(for: .seconds(60)); return .deny }
 }
 
-@MainActor private func desk(hear: @escaping () -> Bool = { true }, mic: @escaping () -> Bool = { true }, window: Duration = .seconds(60), timeout: Duration = .seconds(60)) throws -> Desk {
+@MainActor private func desk(hear: @escaping () -> Bool = { true }, mic: @escaping () -> Bool = { true }, spoken: @escaping (ApprovalRequest) -> Bool = { _ in true }, window: Duration = .seconds(60), timeout: Duration = .seconds(60)) throws -> Desk {
     let url = FileManager.default.temporaryDirectory.appendingPathComponent("rick-voice-\(UUID().uuidString).json")
     let settings = ConfigFile(url: url, fallback: RickSettings(), decode: RickSettings.decode, encode: { try $0.encoded() })
     let audit = AuditStore(database: try .inMemory())
-    let approver = Approver(settings: settings, presenter: Held(), audit: audit, timeout: timeout)
+    let approver = Approver(settings: settings, presenter: Held(), audit: audit, timeout: timeout, sessionPass: .declined)
     let speech = FakeSpeech()
-    let voice = VoiceApprovals(approver: approver, speech: speech, canHear: hear, micFree: mic, keyLabel: { "Option" }, window: window, recheck: .milliseconds(10))
+    let voice = VoiceApprovals(approver: approver, speech: speech, canHear: hear, micFree: mic, isSpoken: spoken, keyLabel: { "Option" }, window: window, recheck: .milliseconds(10))
     voice.start()
     return Desk(approver: approver, audit: audit, speech: speech, voice: voice, settings: settings)
 }
@@ -87,6 +87,16 @@ private func ask(_ desk: Desk, _ summary: String = "Send the Q3 budget to alex@e
 struct VoiceApprovalTests {
     @Test func anOutputWhoseLevelIsNotMeasuredSaysSoByDefault() {
         #expect(FakeSpeech().levelIsLoudness == false)
+    }
+
+    @Test func aRequestThatDidNotComeFromAVoiceTurnIsNeitherReadNorCounted() async throws {
+        let d = try desk(spoken: { _ in false })
+        let run = ask(d)
+        await until { !d.approver.pending.isEmpty }
+        try? await Task.sleep(for: .milliseconds(50))
+        #expect(d.speech.said.isEmpty && d.voice.status == .idle && d.voice.exchange == nil && d.voice.waitingID == nil)
+        d.approver.answer(try #require(d.approver.pending.first).id, .allowOnce, by: .notch)
+        try await run.value
     }
 
     @Test func aClearYesAfterTheReadBackApprovesOnceAndTheAuditSaysVoice() async throws {
@@ -578,10 +588,10 @@ struct StreamedReplyTests {
         let replies = SpokenReplies(speech: speech, enabled: { true }, progress: { true }, now: { clock.now }, tick: .milliseconds(5))
         replies.sentByVoice(during: 1)
         replies.feed(run: 1, event: .toolStarted(name: "web", id: "1", argument: "search x"))
-        clock.offset = .seconds(10)
+        clock.offset = .seconds(2)
         try await Task.sleep(for: .milliseconds(30))
         #expect(speech.said.isEmpty)
-        for (second, count) in [(21, 1), (40, 1), (52, 2), (85, 3), (130, 3), (200, 3)] {
+        for (second, count) in [(4, 1), (20, 1), (34, 2), (70, 3), (130, 3), (200, 3)] {
             clock.offset = .seconds(second)
             try await Task.sleep(for: .milliseconds(40))
             #expect(speech.said.count == count, "at \(second)s")

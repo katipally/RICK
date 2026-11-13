@@ -234,3 +234,13 @@ private struct DenyingModel: ChatModel {
     let event = RickEvent.answered(model: "claude-fable-5-1", provider: "anthropic")
     #expect(try JSONDecoder().decode(RickEvent.self, from: JSONEncoder().encode(event)) == event)
 }
+
+@Test func traceForgetsStepsNeverEndedWhenTheLastObserverLeaves() {
+    let trace = ToolTrace()
+    let first = trace.subscribe { _ in }, second = trace.subscribe { _ in }
+    trace.begin("tool")
+    trace.unsubscribe(first)
+    #expect(trace.openSteps == 1)
+    trace.unsubscribe(second)
+    #expect(trace.openSteps == 0)
+}

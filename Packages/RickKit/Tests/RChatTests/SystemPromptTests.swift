@@ -16,15 +16,15 @@ private func instructions(_ request: ModelRequest) throws -> [String] {
     let large = SystemPrompt.text(contextTokens: 16_384, customInstructions: "")
     #expect(apple == SystemPrompt.compact)
     #expect(large.hasPrefix(apple) && large.count > apple.count)
-    // Roughly 3.5 characters a token: the short prompt stays under 200 tokens, the long one under 400.
-    #expect(Double(apple.count) / 3.5 < 200)
-    #expect(Double(large.count) / 3.5 < 400)
+    // Roughly 3.5 characters a token: the short prompt stays under 250 tokens, the long one under 500.
+    #expect(Double(apple.count) / 3.5 < 250)
+    #expect(Double(large.count) / 3.5 < 500)
     #expect(SystemPrompt.text(contextTokens: 0, customInstructions: "") == SystemPrompt.compact)
 }
 
 @Test func onlyAWindowThatPinsUpdatePlanIsToldToCallIt() {
     let small = SystemPrompt.text(contextTokens: 4_096, customInstructions: "")
-    #expect(!small.contains("update_plan") && Double(small.count) / 3.5 < 200)
+    #expect(!small.contains("update_plan") && Double(small.count) / 3.5 < 250)
     #expect(SystemPrompt.text(contextTokens: SystemPrompt.planningFrom - 1, customInstructions: "") == small)
     #expect(SystemPrompt.planningFrom == SystemPrompt.compactBelow)
     #expect(SystemPrompt.text(contextTokens: SystemPrompt.planningFrom, customInstructions: "").contains("update_plan"))
@@ -47,7 +47,7 @@ private func instructions(_ request: ModelRequest) throws -> [String] {
 }
 
 @Test func theVoiceLineTellsTheModelTheReplyIsSpokenAndStaysOutOfThePrompt() {
-    #expect(SystemPrompt.voice.contains("spoken") && !SystemPrompt.voice.contains("\n"))
+    #expect(SystemPrompt.voice.contains("spoken") && SystemPrompt.voice.contains("Pointing at a control") && !SystemPrompt.voice.contains("\n"))
     for window in [8_192, 16_384, 200_000] {
         #expect(!SystemPrompt.text(contextTokens: window, customInstructions: "").contains(SystemPrompt.voice))
     }

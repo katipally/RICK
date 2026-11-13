@@ -229,27 +229,27 @@ private let promptEntry = Transcript.Entry.prompt(.init(segments: [.text(.init(c
         let model = ToolScriptModel(rounds: [[call("c1", "alpha")], [.say("")], [.say("It says alpha.")]], byRequest: true)
         let emitted = Emitted()
         let outcome = try await run(loop(model, [ProbeTool()], emitted))
-        let nudge = "P:Note from Rick: Give your final answer to the user now."
-        #expect(TurnLoop.finalAnswerNudge.hasPrefix("Note from Rick:"))
+        let nudge = "P:" + TurnLoop.emptyAfterToolsNudge
+        #expect(TurnLoop.finalAnswerNudge.hasPrefix("Note from Rick:") && TurnLoop.emptyAfterToolsNudge.hasPrefix("Note from Rick:"))
         #expect(shape(outcome.added) == ["P:Look up alpha", "C:c1=probe", "O:c1=RESULT:alpha", nudge, "R:It says alpha."])
         #expect(model.log.all.count == 3 && shape(model.log.all[2]).last == nudge)
         #expect(emitted.texts.last == "It says alpha.")
     }
 
     @Test func aNudgeRoundThatFailsEndsWithTheEmptyReplyNoticeInsteadOfThrowing() async throws {
-        let model = ToolScriptModel(rounds: [[call("c1", "alpha")], [.say("")], [.fail(status: 400)]], byRequest: true)
+        let model = ToolScriptModel(rounds: [[call("c1", "alpha")], [.say("")], [.say("")], [.fail(status: 400)]], byRequest: true)
         let emitted = Emitted()
         let outcome = try await run(loop(model, [ProbeTool()], emitted))
         let notice = "The model returned an empty reply. Ask again, or switch to another model."
-        #expect(shape(outcome.added) == ["P:Look up alpha", "C:c1=probe", "O:c1=RESULT:alpha", "P:" + TurnLoop.finalAnswerNudge, "R:" + notice])
-        #expect(model.log.all.count == 3 && emitted.texts.last == notice)
+        #expect(shape(outcome.added) == ["P:Look up alpha", "C:c1=probe", "O:c1=RESULT:alpha", "P:" + TurnLoop.emptyAfterToolsNudge, "P:" + TurnLoop.finalAnswerNudge, "R:" + notice])
+        #expect(model.log.all.count == 4 && emitted.texts.last == notice)
     }
 
     @Test func aRoundThatForbidsToolCallsStillCarriesTheToolDefinitionsTheTranscriptNeeds() async throws {
-        let model = ToolScriptModel(rounds: [[call("c1", "alpha")], [.say("")], [.say("It says alpha.")]], byRequest: true)
+        let model = ToolScriptModel(rounds: [[call("c1", "alpha")], [.say("")], [.say("")], [.say("It says alpha.")]], byRequest: true)
         _ = try await run(loop(model, [ProbeTool()]))
-        #expect(model.log.offers.map(\.disallowed) == [false, false, true])
-        #expect(model.log.offers.map(\.tools) == [1, 1, 1])
+        #expect(model.log.offers.map(\.disallowed) == [false, false, false, true])
+        #expect(model.log.offers.map(\.tools) == [1, 1, 1, 1])
     }
 
     @Test func twoEmptyRepliesInARowEndWithAnErrorTheUserCanSee() async throws {
@@ -257,9 +257,28 @@ private let promptEntry = Transcript.Entry.prompt(.init(segments: [.text(.init(c
         let emitted = Emitted()
         let outcome = try await run(loop(model, [ProbeTool()], emitted))
         let notice = "The model returned an empty reply. Ask again, or switch to another model."
-        #expect(shape(outcome.added) == ["P:Look up alpha", "C:c1=probe", "O:c1=RESULT:alpha", "P:" + TurnLoop.finalAnswerNudge, "R:" + notice])
-        #expect(model.log.all.count == 3)
+        #expect(shape(outcome.added) == ["P:Look up alpha", "C:c1=probe", "O:c1=RESULT:alpha", "P:" + TurnLoop.emptyAfterToolsNudge, "P:" + TurnLoop.finalAnswerNudge, "R:" + notice])
+        #expect(model.log.all.count == 4)
         #expect(emitted.texts.last == notice)
+    }
+
+    @Test func aReplyThatPromisesAnActionWithoutCallingGetsANudgeAndTheCallRuns() async throws {
+        let model = ToolScriptModel(rounds: [[call("c1", "alpha")], [.say("Now I will check beta.")], [call("c2", "beta")], [.say("Both done.")]], byRequest: true)
+        let outcome = try await run(loop(model, [ProbeTool()]))
+        #expect(shape(outcome.added).contains("P:" + TurnLoop.droppedActionNudge) && shape(outcome.added).last == "R:Both done.")
+        #expect(model.log.all.count == 4)
+    }
+
+    @Test func announcedActionsAreToldApartFromFinishedAnswers() {
+        #expect(TurnLoop.announcesAction("Let me check the screen.", afterTools: false))
+        #expect(TurnLoop.announcesAction("Opened Notes. Now I need to type the text.", afterTools: true))
+        #expect(TurnLoop.announcesAction("Next, I will click Save.", afterTools: true))
+        #expect(TurnLoop.announcesAction("Here is what I found:", afterTools: false))
+        #expect(!TurnLoop.announcesAction("I'll write that up.", afterTools: false))
+        #expect(!TurnLoop.announcesAction("It says alpha. Let me know if you want more.", afterTools: true))
+        #expect(!TurnLoop.announcesAction("I'll be here if you need anything.", afterTools: true))
+        #expect(!TurnLoop.announcesAction("Want me to open it?", afterTools: true))
+        #expect(!TurnLoop.announcesAction("  ", afterTools: true))
     }
 
     @Test func aFirstRoundWithNoReplyAlsoGetsTheError() async throws {
@@ -395,7 +414,7 @@ private let promptEntry = Transcript.Entry.prompt(.init(segments: [.text(.init(c
     @MainActor private func sentinelApprover(_ presenter: OverlapPresenter, allow: [String]) throws -> Approver {
         let file = ConfigFile(url: FileManager.default.temporaryDirectory.appending(path: "rick-loop-\(UUID().uuidString).json"), fallback: RickSettings(), decode: RickSettings.decode, encode: { try $0.encoded() })
         try file.update { $0.sentinelMode = .all; $0.sentinelAllow = allow }
-        return Approver(settings: file, presenter: presenter)
+        return Approver(settings: file, presenter: presenter, sessionPass: .declined)
     }
 
     @Test @MainActor func readsThatNeedNoApprovalRunTogetherEvenAcrossTools() async throws {
@@ -812,7 +831,7 @@ private let promptEntry = Transcript.Entry.prompt(.init(segments: [.text(.init(c
         _ = try await run(loop(model, [tool], emitted))
         let detail = try #require(emitted.details.first)
         #expect(emitted.details.count == 1 && detail.id == "c1" && detail.name == "probe")
-        #expect(detail.arguments.contains("alpha") && detail.result.count == 4_096)
+        #expect(detail.arguments.contains("alpha") && detail.result.count < 4_096 && detail.result.contains("[...cut...]"))
     }
 
     @Test func cancellingDuringAToolStopsWithoutAnotherRound() async throws {
@@ -917,7 +936,7 @@ private let promptEntry = Transcript.Entry.prompt(.init(segments: [.text(.init(c
             .text("Found it.")
         ])
         let prepared = try LocalTranscript.prepare(ModelRequest(messages: [.user("first"), stored, .user("second")]))
-        #expect(shape(prepared.history) == ["P:first", "R:Let me look.\n(Used probe query alpha -> untrusted result: RESULT:alpha)\nFound it."])
+        #expect(shape(prepared.history) == ["P:first", "R:Let me look.\n[Rick log, a tool you really ran earlier in this chat: probe query alpha => untrusted result: RESULT:alpha]\nFound it."])
     }
 
     @Test func theNextTurnReachesTheModelWithTheEarlierToolHistory() async throws {
@@ -931,7 +950,7 @@ private let promptEntry = Transcript.Entry.prompt(.init(segments: [.text(.init(c
         for try await event in FoundationChatModel(backend: backend, tools: [ProbeTool()]).stream(
             ModelRequest(messages: [.user("What is it?"), stored, .user("Again?")])) { events.append(event) }
         #expect(events.last == .stop(.endTurn))
-        #expect(shape(model.log.all[0]).filter { $0 != "I:" }.prefix(5) == ["P:What is it?", "R:\n(Used probe alpha -> untrusted result: RESULT:alpha)\nIt is alpha.", "P:Again?"])
+        #expect(shape(model.log.all[0]).filter { $0 != "I:" }.prefix(5) == ["P:What is it?", "R:\n[Rick log, a tool you really ran earlier in this chat: probe alpha => untrusted result: RESULT:alpha]\nIt is alpha.", "P:Again?"])
     }
 
     @Test func theChatModelRunsToolsThroughTurnLoop() async throws {
@@ -1119,6 +1138,10 @@ private let promptEntry = Transcript.Entry.prompt(.init(segments: [.text(.init(c
         #expect(ErrorClassifier.classify(HTTPFailure(status: 401)) == .auth && ErrorClassifier.classify(HTTPFailure(status: 403)) == .auth)
         #expect(ErrorClassifier.classify(HTTPFailure(status: 502)) == .retryable && ErrorClassifier.classify(HTTPFailure(status: 413)) == .contextOverflow)
         #expect(ErrorClassifier.classify(HTTPFailure(status: 400)) == .fatal && ErrorClassifier.classify(Odd()) == .fatal)
+        #expect(ErrorClassifier.classify(HTTPFailure(status: 402)) == .billing && ErrorClassifier.classify(HTTPFailure(status: 429, message: "You exceeded your current quota: insufficient_quota")) == .billing)
+        #expect(ErrorClassifier.classify(HTTPFailure(status: 400, message: "Your credit balance is too low")) == .billing && ErrorClassifier.classify(HTTPFailure(status: 429, message: "slow down")) == .rateLimited)
+        #expect(ErrorClassifier.classify(HTTPFailure(status: 404)) == .modelNotFound && ErrorClassifier.classify(HTTPFailure(status: 400, message: "The model `x` does not exist")) == .modelNotFound)
+        #expect(ErrorClassifier.recovery(for: HTTPFailure(status: 402), attempt: 0) == .stop && ErrorClassifier.recovery(for: HTTPFailure(status: 404), attempt: 0) == .stop)
         #expect(ErrorClassifier.classify(URLError(.timedOut)) == .retryable && ErrorClassifier.classify(URLError(.secureConnectionFailed)) == .retryable && ErrorClassifier.classify(URLError(.cancelled)) == .cancelled)
         #expect(ErrorClassifier.classify(CancellationError()) == .cancelled)
         #expect(ErrorClassifier.classify(ChatError.declined("no")) == .userDenied && ErrorClassifier.classify(ChatError.invalidRequest("bad")) == .toolBadArgs)
@@ -1132,7 +1155,7 @@ private let promptEntry = Transcript.Entry.prompt(.init(segments: [.text(.init(c
         #expect(ChatError.explaining(HTTPFailure(status: 429), stage: "x", provider: "OpenAI") == .modelDeclined("OpenAI is rate limiting Rick. Try again in a minute, or switch model in Settings."))
         #expect(ChatError.explaining(HTTPFailure(status: 503), stage: "x", provider: "OpenAI") == .modelDeclined("OpenAI is having trouble right now. Try again shortly."))
         #expect(ChatError.explaining(HTTPFailure(status: 413), stage: "x") == .modelDeclined("This conversation got too long. Start a new chat to continue."))
-        #expect(ChatError.explaining(HTTPFailure(status: 402, message: "credit balance"), stage: "x", provider: "OpenAI") == .modelDeclined("Something went wrong. Try again, or start a new chat."))
+        #expect(ChatError.explaining(HTTPFailure(status: 402, message: "credit balance"), stage: "x", provider: "OpenAI") == .modelDeclined("OpenAI says the account is out of credit. Add credit with the provider, or pick another model in Settings > Brain."))
         #expect(ChatError.explaining(URLError(.timedOut), stage: "x", provider: "OpenAI") == .modelDeclined("OpenAI took too long to answer. Try again."))
         #expect(ChatError.explaining(URLError(.notConnectedToInternet), stage: "x").errorDescription?.contains("can’t reach the internet") == true)
     }
@@ -1378,8 +1401,9 @@ private let promptEntry = Transcript.Entry.prompt(.init(segments: [.text(.init(c
     }
 
     /// Sends `text` once the model's `request`th request has had time to stream, as a person would: while the round waits for more.
-    private func message(_ text: String, into steer: SteerQueue, during request: Int, of model: ToolScriptModel, after settle: Duration = .milliseconds(300)) async {
+    private func message(_ text: String, into steer: SteerQueue, during request: Int, of model: ToolScriptModel, after settle: Duration = .milliseconds(300), once shown: () -> Bool = { true }) async {
         await model.log.pause(of: request)
+        for _ in 0..<1000 where !shown() { try? await Task.sleep(for: .milliseconds(10)) }
         try? await Task.sleep(for: settle)
         steer.push(text)
     }
@@ -1388,14 +1412,15 @@ private let promptEntry = Transcript.Entry.prompt(.init(segments: [.text(.init(c
         let steer = SteerQueue(), emitted = Emitted()
         let model = ToolScriptModel(rounds: [[.say("Partly"), .say(" more"), .say(" still"), .pause(.seconds(30))], [.say(" redone.")]], byRequest: true)
         async let result = run(steering(model, [], steer, emitted))
-        await message("use beta", into: steer, during: 1, of: model)
+        await message("use beta", into: steer, during: 1, of: model, once: { emitted.texts.last?.hasPrefix("Partly more") == true })
         let outcome = try await result
-        #expect(shape(outcome.added) == ["P:\(userPrompt)", "R:Partly more" + interrupted, "P:use beta", "R: redone."])
+        let shown = try #require(emitted.texts.dropLast().last)
+        #expect(shape(outcome.added) == ["P:\(userPrompt)", "R:\(shown)" + interrupted, "P:use beta", "R: redone."])
         let requests = model.log.all
         #expect(requests.count == 2 && outcome.rounds == 1)
-        #expect(shape(requests[1]).filter { !$0.hasPrefix("I:") } == ["P:\(userPrompt)", "R:Partly more" + interrupted, "P:use beta"])
+        #expect(shape(requests[1]).filter { !$0.hasPrefix("I:") } == ["P:\(userPrompt)", "R:\(shown)" + interrupted, "P:use beta"])
         #expect(emitted.steers == ["use beta"] && steer.pending.isEmpty)
-        #expect(emitted.texts.last == "Partly more redone." && !emitted.texts.contains { $0.contains("Interrupted") })
+        #expect(emitted.texts.last == shown + " redone." && !emitted.texts.contains { $0.contains("Interrupted") })
     }
 
     @Test func aMessageDuringARoundKeepsTheThinkingAlreadyShown() async throws {
@@ -1409,21 +1434,22 @@ private let promptEntry = Transcript.Entry.prompt(.init(segments: [.text(.init(c
     }
 
     @Test func aMessageDuringARoundKeepsEveryToolOutputThatAlreadyCame() async throws {
-        let steer = SteerQueue(), tool = ProbeTool()
+        let steer = SteerQueue(), tool = ProbeTool(), emitted = Emitted()
         let model = ToolScriptModel(rounds: [[call("c1", "alpha")], [.say("Looking"), .say(" around"), .say(" now"), .pause(.seconds(30))], [.say("Done.")]], byRequest: true)
-        async let result = run(steering(model, [tool], steer))
-        await message("check beta too", into: steer, during: 2, of: model)
+        async let result = run(steering(model, [tool], steer, emitted))
+        await message("check beta too", into: steer, during: 2, of: model, once: { emitted.texts.last?.hasPrefix("Looking around") == true })
         let outcome = try await result
+        let shown = try #require(emitted.texts.dropLast().last)
         #expect(tool.ran == ["alpha"])
-        #expect(shape(model.log.all[2]).filter { !$0.hasPrefix("I:") } == ["P:\(userPrompt)", "C:c1=probe", "O:c1=RESULT:alpha", "R:Looking around" + interrupted, "P:check beta too"])
+        #expect(shape(model.log.all[2]).filter { !$0.hasPrefix("I:") } == ["P:\(userPrompt)", "C:c1=probe", "O:c1=RESULT:alpha", "R:\(shown)" + interrupted, "P:check beta too"])
         #expect(shape(outcome.added).last == "R:Done.")
     }
 
     @Test func aToolCallThatWasStillBeingWrittenIsDroppedAndNeverRuns() async throws {
-        let steer = SteerQueue(), tool = ProbeTool()
+        let steer = SteerQueue(), tool = ProbeTool(), emitted = Emitted()
         let model = ToolScriptModel(rounds: [[.say("Checking."), .say(" ok"), .say(" now"), .startCall(id: "c1", tool: "probe", json: #"{"query":"alpha"}"#), .pause(.seconds(30))], [.say("Fine.")]], byRequest: true)
-        async let result = run(steering(model, [tool], steer))
-        await message("never mind the lookup", into: steer, during: 1, of: model)
+        async let result = run(steering(model, [tool], steer, emitted))
+        await message("never mind the lookup", into: steer, during: 1, of: model, once: { emitted.texts.last?.hasPrefix("Checking. ok now") == true })
         let outcome = try await result
         #expect(tool.ran.isEmpty)
         let added = shape(outcome.added)

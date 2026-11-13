@@ -119,6 +119,20 @@ private final class Sim: Sendable {
     await rig.stop()
 }
 
+@Test @MainActor func aWaitingCallerThatDisconnectsTakesItsCardBackButANoWaitCallerLeavesIt() async throws {
+    let rig = try Rig(tools: gated)
+    let waiting = try await EngineClient.connect(path: rig.path, name: "waiting"), leaving = try await EngineClient.connect(path: rig.path, name: "leaving")
+    _ = try await waiting.request(.toolCall(name: "note", json: #"{"text":"w"}"#, surface: "cli:w", withdrawOnDisconnect: true))
+    _ = try await leaving.request(.toolCall(name: "note", json: #"{"text":"l"}"#, surface: "cli:l"))
+    #expect(await waitUntil { await pendingOf(rig).count == 2 })
+    waiting.close()
+    #expect(await waitUntil { await pendingOf(rig).map(\.request.summary) == ["Send: l"] })
+    leaving.close()
+    try await Task.sleep(for: .milliseconds(200))
+    #expect(pendingOf(rig).count == 1)
+    await rig.stop()
+}
+
 @Test @MainActor func hardlineActionsStayRefusedOverMCPAndNeverReachAPerson() async throws {
     let rig = try Rig(tools: gated)
     let wire = Sim(rig)

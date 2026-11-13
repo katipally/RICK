@@ -1,6 +1,7 @@
 import Darwin
 import Foundation
 import os
+import RCore
 import RHome
 
 /// One CLI launch, already checked. The prompt never appears here: it travels over the CLI's own protocol, so it cannot become a flag.
@@ -42,9 +43,8 @@ public enum AgentLocator {
     /// The first executable called `binary` on the caller's PATH or in the places these CLIs install to. A Finder-launched app has almost no PATH, so the list matters.
     public static func find(_ binary: String, environment: [String: String] = ProcessInfo.processInfo.environment, home: URL = FileManager.default.homeDirectoryForCurrentUser) -> URL? {
         let nvm = home.appendingPathComponent(".nvm/versions/node")
-        let versions = ((try? FileManager.default.contentsOfDirectory(atPath: nvm.path)) ?? []).sorted(by: >).map { nvm.appendingPathComponent($0 + "/bin").path }
-        let fixed = [".local/bin", ".claude/local", ".bun/bin", ".npm-global/bin", ".volta/bin"].map { home.appendingPathComponent($0).path } + ["/opt/homebrew/bin", "/usr/local/bin"]
-        let searched = (environment["PATH"] ?? "").split(separator: ":").map(String.init) + fixed + versions
+        let versions = ((try? FileManager.default.contentsOfDirectory(atPath: nvm.path)) ?? []).sorted { $0.compare($1, options: .numeric) == .orderedDescending }.map { nvm.appendingPathComponent($0 + "/bin").path }
+        let searched = (environment["PATH"] ?? "").split(separator: ":").map(String.init) + LoginShellPath.knownDirs(home: home.path) + versions + LoginShellPath.directories
         return searched.map { URL(fileURLWithPath: $0).appendingPathComponent(binary) }.first { FileManager.default.isExecutableFile(atPath: $0.path) }
     }
 
@@ -53,7 +53,7 @@ public enum AgentLocator {
         let keep: Set<String> = ["HOME", "USER", "LOGNAME", "TMPDIR", "LANG", "LC_ALL", "LC_CTYPE", "TZ", "CODEX_HOME", "CLAUDE_CONFIG_DIR", "XDG_CONFIG_HOME", "XDG_DATA_HOME", "XDG_CACHE_HOME",
                                  "HTTP_PROXY", "HTTPS_PROXY", "ALL_PROXY", "NO_PROXY", "http_proxy", "https_proxy", "all_proxy", "no_proxy", "SSL_CERT_FILE", "NODE_EXTRA_CA_CERTS", "__CF_USER_TEXT_ENCODING"]
         var result = base.filter { keep.contains($0.key) }
-        result["PATH"] = ([executable.deletingLastPathComponent().path] + systemPath + ["/opt/homebrew/bin", "/usr/local/bin"]).joined(separator: ":")
+        result["PATH"] = ([executable.deletingLastPathComponent().path] + systemPath + LoginShellPath.directories).joined(separator: ":")
         result["TERM"] = "dumb"; result["NO_COLOR"] = "1"
         return result.merging(extra) { _, new in new }
     }

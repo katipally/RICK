@@ -121,7 +121,7 @@ actor MCPServer {
     private func run(_ name: String, _ arguments: JSONValue?) async throws -> (String, Bool) {
         let engine = try await connect()
         defer { engine.close() }
-        guard case .task(let record) = try await engine.request(.toolCall(name: name, json: (arguments ?? .object([:])).json, surface: "mcp:" + client)) else { throw EngineError(.internalError, "The engine sent an unexpected reply.") }
+        guard case .task(let record) = try await engine.request(.toolCall(name: name, json: (arguments ?? .object([:])).json, surface: "mcp:" + client, withdrawOnDisconnect: true)) else { throw EngineError(.internalError, "The engine sent an unexpected reply.") }
         var output = "", failed = false, said = ""
         do {
             for try await envelope in try await engine.subscribe(task: record.id, since: 0).events {

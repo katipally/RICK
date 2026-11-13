@@ -61,7 +61,10 @@ final class DelegateInbox {
         }
     }
 
-    func rows(_ section: Section) -> [TaskRecord] { records.filter { self.section(of: $0) == section } }
+    /// A crew's helpers show inside the crew's row, not as rows of their own.
+    func rows(_ section: Section) -> [TaskRecord] { records.filter { $0.role == nil && self.section(of: $0) == section } }
+
+    func workers(of crew: TaskRecord) -> [TaskRecord] { records.filter { $0.parentID == crew.id && $0.role != nil }.sorted { $0.createdAt < $1.createdAt } }
 
     func approvals(for id: TaskID) -> [PendingApproval] { approvals.filter { ($0.request.parentTaskID ?? $0.request.taskID) == id } }
 
@@ -72,7 +75,7 @@ final class DelegateInbox {
     func isActive(_ record: TaskRecord) -> Bool { section(of: record) != .done }
 
     /// Whether Resume applies: the task is not working and did not complete. A parked wait continues by itself.
-    func canResume(_ record: TaskRecord) -> Bool { !record.status.isWorking && record.status != .completed && record.status != .waiting }
+    func canResume(_ record: TaskRecord) -> Bool { !record.status.isWorking && record.status != .completed && record.status != .waiting && record.origin != TaskRecord.crewOrigin && record.role == nil }
 
     /// The approval's Approve button stays off for a moment on a high-stakes card, as on every other surface.
     func armed(_ approval: PendingApproval, now: Date = .now) -> Bool {
@@ -83,9 +86,12 @@ final class DelegateInbox {
 
     // MARK: Loading
 
-    /// One pass: the records, then the events of each task that has new ones. O(records + new events).
+    /// One pass: the records and their crews' helpers, then the events of each task that has new ones. O(records + helpers + new events), two queries before the events.
     func refresh() async {
-        guard let latest = try? await journal.list(limit: Self.limit), !Task.isCancelled else { return }
+        guard let recent = try? await journal.list(limit: Self.limit), !Task.isCancelled else { return }
+        // A crew's helpers may be older than the newest rows, so they come in one query for every crew shown.
+        let crews = recent.filter { $0.origin == TaskRecord.crewOrigin }.map(\.id), known = Set(recent.map(\.id))
+        let latest = recent + (crews.isEmpty ? [] : ((try? await store.workers(ofAny: crews)) ?? []).filter { !known.contains($0.id) })
         if records != latest { records = latest }
         syncControl()
         syncApprovals()

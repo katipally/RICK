@@ -241,7 +241,7 @@ extension ClaudeAdapter {
         switch tool {
         case "Bash":
             let command = parsed?["command"]?.string ?? input
-            return AgentApproval(id: id, tool: "shell", action: "run", summary: "Claude Code wants to run: " + command, toolID: id, refusal: unreviewable(command))
+            return AgentApproval(id: id, tool: "shell", action: "agent", summary: "Claude Code wants to run: " + command, toolID: id, refusal: unreviewable(command))
         case "Edit", "Write", "MultiEdit", "NotebookEdit":
             let target = ClaudeParser.summary(parsed, limit: .max), body = change(tool, parsed)
             return AgentApproval(id: id, tool: "claude", action: "edit", summary: "Claude Code wants to change " + target + (body.isEmpty ? "" : "\n\n" + body), toolID: id, refusal: unreviewable(target + "\n" + body))

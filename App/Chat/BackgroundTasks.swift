@@ -6,6 +6,25 @@ import REngine
 import RHome
 import RStore
 
+extension Notification.Name {
+    /// Posted for every task event, so a view of tasks or of a routine's runs refreshes on a change instead of on a timer. Views coalesce bursts (`ChangeFeed`).
+    static let rickTasksChanged = Notification.Name("RickTasksChanged")
+}
+
+/// How long to wait before following an event stream again after it ended without an event: 1 s, doubling to 30 s, and back to 1 s once an event arrives. A stream that ends for good costs a wake every 30 s, not every second.
+struct ResubscribeBackoff {
+    static let first = Duration.seconds(1)
+    static let ceiling = Duration.seconds(30)
+    private var next = first
+
+    mutating func heard() { next = Self.first }
+
+    mutating func wait() async {
+        try? await Task.sleep(for: next)
+        next = min(next * 2, Self.ceiling)
+    }
+}
+
 /// Follows the work nobody waits for, the tasks the chat handed off and routine runs, from the same event stream every client reads, and turns what happens to them into notices, a question to answer and a count of what finished unseen.
 /// What a command line chat answers is not followed: the terminal shows it.
 @MainActor @Observable
@@ -40,6 +59,8 @@ final class BackgroundTasks {
     @ObservationIgnored var onAllSettled: (() -> Void)?
     /// Called when the person starts a background task or first opens the Tasks inbox, so a first ask for notification permission lands while they are looking. A routine run never calls it.
     @ObservationIgnored var onStarted: (() -> Void)?
+    /// Called with the chat that started a task and the note it should keep when the task ends or asks something, so the result lands where it was asked for.
+    @ObservationIgnored var onChatNote: ((_ chat: String, _ step: ToolStep) -> Void)?
 
     static let limit = 50
     @ObservationIgnored private let store: TaskStore
@@ -69,12 +90,18 @@ final class BackgroundTasks {
         // A first look replays nothing: the seed holds the past, and what lands between the two is skipped by its sequence number.
         // A subscriber that lags past the store's buffer is ended, so it picks up again after the newest event it applied.
         var cursor: UInt64?
+        var backoff = ResubscribeBackoff()
         while !Task.isCancelled {
             guard let subscription = try? await store.subscribe(since: cursor ?? .max) else { RickLog.error("Background tasks could not follow the event stream."); return }
             if cursor == nil || subscription.truncated { await seed() }
             var heard = false
-            for await envelope in subscription.events { heard = true; cursor = max(cursor ?? 0, envelope.seq); await apply(envelope) }
-            if !heard { try? await Task.sleep(for: .seconds(1)) }
+            for await envelope in subscription.events {
+                heard = true
+                cursor = max(cursor ?? 0, envelope.seq)
+                NotificationCenter.default.post(name: .rickTasksChanged, object: nil)
+                await apply(envelope)
+            }
+            if heard { backoff.heard() } else { await backoff.wait() }
         }
     }
 
@@ -92,13 +119,14 @@ final class BackgroundTasks {
             seen[id] = envelope.seq
             upsert(BackgroundSummary(id: id, title: BackgroundSummary.title(of: goal), status: .running, progress: String(localized: "Starting"), updatedAt: envelope.at))
             if TurnSource(origin: origin) != .routine { onStarted?() }
+            await refresh(id)
             return
         }
         guard let last = seen[id], envelope.seq > last else { return }
         seen[id] = envelope.seq
         switch envelope.event {
         case .checkpoint(let progress):
-            if let item = items.first(where: { $0.id == id }) { upsert(BackgroundSummary(id: id, title: item.title, status: item.status, outcome: item.outcome, progress: progress, report: item.report, updatedAt: envelope.at)) }
+            if let item = items.first(where: { $0.id == id }) { upsert(BackgroundSummary(id: id, title: item.title, status: item.status, outcome: item.outcome, progress: progress, report: item.report, updatedAt: envelope.at, conversation: item.conversation)) }
         case .question(_, let text, let choices):
             options[id] = choices
             dismissed.remove(id)
@@ -106,6 +134,7 @@ final class BackgroundTasks {
             await refresh(id)
             told[id] = .needsInput
             notify(id, .question(text, options: choices))
+            writeBack(id, name: String(localized: "Task asks"), status: .done, text: text)
         case .turnEnded(let status, _), .taskStatus(let status, _):
             await settle(id, status)
         default: break
@@ -123,7 +152,9 @@ final class BackgroundTasks {
             guard told[id] != status, let item = items.first(where: { $0.id == id }) else { return }
             told[id] = status
             let summary = status == .cancelled ? (expired.remove(id) != nil ? String(localized: "No answer came, so it was stopped") : String(localized: "Stopped")) : String((item.report.isEmpty ? item.progress : item.report).prefix(300))
-            notify(id, .finished(ok: status == .completed && !summary.hasPrefix(BlockedRun.lead), summary: summary))
+            let ok = status == .completed && !summary.hasPrefix(BlockedRun.lead)
+            notify(id, .finished(ok: ok, summary: summary))
+            if status != .cancelled { writeBack(id, name: ok ? String(localized: "Task done") : String(localized: "Task failed"), status: ok ? .done : .failed, text: summary) }
             guard status != .cancelled, status != .needsInput else { return }
             unseenFinished += 1
             lastFinishedTitle = item.title
@@ -137,10 +168,19 @@ final class BackgroundTasks {
     }
 
     private func upsert(_ summary: BackgroundSummary) {
-        items.removeAll { $0.id == summary.id }
-        items.append(summary)
-        items.sort { $0.updatedAt > $1.updatedAt }
-        if items.count > Self.limit { items.removeLast(items.count - Self.limit) }
+        var next = items
+        next.removeAll { $0.id == summary.id }
+        next.insert(summary, at: next.firstIndex { $0.updatedAt <= summary.updatedAt } ?? next.endIndex)
+        if next.count > Self.limit { next.removeLast(next.count - Self.limit) }
+        items = next
+    }
+
+    private func writeBack(_ id: TaskID, name: String, status: ToolStep.Status, text: String) {
+        guard let onChatNote, let item = items.first(where: { $0.id == id }) else { return }
+        Task { [store] in
+            guard let chat = (try? await store.task(id))?.conversation else { return }
+            onChatNote(chat, ToolStep(id: ToolStep.reportPrefix + id + ":" + status.rawValue, name: name, argument: item.title, status: status, result: text))
+        }
     }
 
     private func notify(_ id: TaskID, _ kind: BackgroundNotice.Kind) {

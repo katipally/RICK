@@ -240,3 +240,7 @@ private final class RecordingDelegate: TaskDelegating, Sendable {
     #expect(delegate.started.count == 1)
     await rig.stop()
 }
+
+@Test func aRepeatLengthTooBigToCountIsRefusedNotTrapped() {
+    #expect(throws: (any Error).self) { try ScheduleService.recurrence("every 9223372036854775807 days", at: start, zone: .gmt) }
+}

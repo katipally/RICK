@@ -40,8 +40,8 @@ final class BackgroundTasksTests: XCTestCase {
         return EventEnvelope(seq: seq, taskID: id, turnID: nil, event: event)
     }
 
-    private func begin(_ id: TaskID, goal: String = "Sort the invoices. Then archive them.", origin: String = TaskRecord.backgroundOrigin) async throws {
-        _ = try await store.create(TaskRecord(id: id, origin: origin, goal: goal), events: [])
+    private func begin(_ id: TaskID, goal: String = "Sort the invoices. Then archive them.", origin: String = TaskRecord.backgroundOrigin, conversation: String? = nil) async throws {
+        _ = try await store.create(TaskRecord(id: id, origin: origin, goal: goal, conversation: conversation), events: [])
         await tasks.apply(envelope(id, .taskCreated(goal: goal, origin: origin)))
     }
 
@@ -173,14 +173,34 @@ final class BackgroundTasksTests: XCTestCase {
     }
 
     func testTheStripShowsActiveTasksAndRecentlyFinishedOnesOnly() async throws {
-        try await begin("live")
-        try await begin("old")
+        try await begin("live", conversation: "c1")
+        try await begin("old", conversation: "c1")
+        try await begin("elsewhere", conversation: "c2")
         try await end("old", .completed, outcome: .completed, report: "Done.")
         await tasks.apply(envelope("old", .turnEnded(status: .completed, outcome: .completed)))
-        XCTAssertEqual(Set(BackgroundTasksStrip(tasks: tasks).shown.map(\.id)), ["live", "old"])
+        XCTAssertEqual(Set(BackgroundTasksStrip(tasks: tasks, chat: "c1").shown.map(\.id)), ["live", "old"])
         XCTAssertEqual(BackgroundTasksStrip.status(.needsInput), "Asking you")
         XCTAssertEqual(BackgroundTasksStrip.status(.failed, outcome: .limitReached), "Stopped at its limit")
         XCTAssertEqual(BackgroundTasksStrip.status(.failed, outcome: .interrupted), "Failed")
+    }
+
+    func testTheStripCapsRowsAndCountsTheRest() async throws {
+        for index in 1...5 { try await begin("t\(index)", conversation: "c1") }
+        let strip = BackgroundTasksStrip(tasks: tasks, chat: "c1")
+        XCTAssertEqual(strip.shown.count, 3)
+        XCTAssertEqual(strip.hiddenCount, 2)
+    }
+
+    @MainActor func testToolIdsReadAsTitles() {
+        XCTAssertEqual(InboxText.toolTitle("shell"), "Shell")
+        XCTAssertEqual(InboxText.toolTitle("call_mcp_tool"), "Call mcp tool")
+        XCTAssertEqual(InboxText.toolTitle("mcp"), "MCP")
+    }
+
+    @MainActor func testPinnedFactsLimitsAreChecked() {
+        XCTAssertTrue(PinnedFacts.isValid("a\n\n b "))
+        XCTAssertFalse(PinnedFacts.isValid(Array(repeating: "x", count: 9).joined(separator: "\n")))
+        XCTAssertEqual(PinnedFacts.firstTooLong(["ok", String(repeating: "x", count: 161)]), 2)
     }
 
     private func ask(_ id: TaskID, _ tasks: BackgroundTasks) async throws {

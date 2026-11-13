@@ -12,9 +12,11 @@ public struct BackgroundSummary: Sendable, Equatable, Identifiable {
     /// What the task asked and still waits on, while its status is `needsInput`.
     public let question: String?
     public let updatedAt: Date
+    /// The chat that handed the task off, nil for a task nobody's chat started.
+    public let conversation: String?
 
-    public init(id: TaskID, title: String, status: TaskStatus, outcome: TaskOutcome? = nil, progress: String = "", report: String = "", question: String? = nil, updatedAt: Date = .now) {
-        self.id = id; self.title = title; self.status = status; self.outcome = outcome; self.progress = progress; self.report = report; self.question = question; self.updatedAt = updatedAt
+    public init(id: TaskID, title: String, status: TaskStatus, outcome: TaskOutcome? = nil, progress: String = "", report: String = "", question: String? = nil, updatedAt: Date = .now, conversation: String? = nil) {
+        self.conversation = conversation; self.id = id; self.title = title; self.status = status; self.outcome = outcome; self.progress = progress; self.report = report; self.question = question; self.updatedAt = updatedAt
     }
 
     /// The question is the part of `progress` after this marker, which the engine writes when the task stops to ask.
@@ -23,7 +25,7 @@ public struct BackgroundSummary: Sendable, Equatable, Identifiable {
     public init(_ record: TaskRecord) {
         let asked = record.status == .needsInput && record.progress.hasPrefix(Self.askedMarker)
         self.init(id: record.id, title: Self.title(of: record.goal), status: record.status, outcome: record.outcome, progress: record.progress, report: record.report,
-                  question: asked ? String(record.progress.dropFirst(Self.askedMarker.count)) : nil, updatedAt: record.updatedAt)
+                  question: asked ? String(record.progress.dropFirst(Self.askedMarker.count)) : nil, updatedAt: record.updatedAt, conversation: record.conversation)
     }
 
     /// The brief's first sentence, at most 80 characters.
@@ -53,6 +55,12 @@ public protocol TaskDelegating: Sendable {
     func start(brief: String, userWords: String, history: [NeutralMessage], from: TaskID?) async throws -> BackgroundSummary
     /// The same, done by `agent`. Claude Code and Codex need `directory`, the absolute folder they work in, and run on this Mac.
     func start(brief: String, userWords: String, history: [NeutralMessage], agent: TaskAgent, directory: String?, from: TaskID?) async throws -> BackgroundSummary
+    /// The same as a named agent (`agentName`, a name or id) and/or a long job of up to `minutes`, nil for the setting. Rick's own model does it.
+    func start(brief: String, userWords: String, history: [NeutralMessage], agentName: String?, longJob: Bool, minutes: Int?, from: TaskID?) async throws -> BackgroundSummary
+    /// Runs routine `routine`'s prompt as a task the person is here for, so what the routine is allowed while away applies and a card can add to it.
+    func start(routine: String, brief: String, from: TaskID?) async throws -> BackgroundSummary
+    /// Starts one helper per member, in parallel, for one `goal`. The summary is the crew's: its report is the helpers' reports combined, when they all end.
+    func startCrew(goal: String, members: [CrewMember], userWords: String, from: TaskID?) async throws -> BackgroundSummary
     /// Background tasks that are not finished, newest first.
     func list() async -> [BackgroundSummary]
     func summary(_ id: TaskID) async -> BackgroundSummary?
@@ -63,7 +71,12 @@ public protocol TaskDelegating: Sendable {
 }
 
 extension TaskDelegating {
+    public func start(routine: String, brief: String, from: TaskID?) async throws -> BackgroundSummary { try await start(brief: brief, userWords: "", history: [], from: from) }
     public func resume(_ id: TaskID) async throws { throw SoftFailure("This build cannot resume a task from here.") }
+    public func startCrew(goal: String, members: [CrewMember], userWords: String, from: TaskID?) async throws -> BackgroundSummary { throw SoftFailure("This build cannot start a crew.") }
+    public func start(brief: String, userWords: String, history: [NeutralMessage], agentName: String?, longJob: Bool, minutes: Int?, from: TaskID?) async throws -> BackgroundSummary {
+        throw SoftFailure("This build cannot start a named agent or a long job.")
+    }
     public func start(brief: String, userWords: String, history: [NeutralMessage], agent: TaskAgent, directory: String?, from: TaskID?) async throws -> BackgroundSummary {
         guard agent == .rick else { throw SoftFailure("This build cannot hand a task to \(agent.title).") }
         return try await start(brief: brief, userWords: userWords, history: history, from: from)

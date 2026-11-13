@@ -25,11 +25,14 @@ public protocol EngineBackend: Sendable {
     func subscribe(task: TaskID?, since: UInt64) async throws -> EventSubscription
     func perform(_ op: Op) async throws -> Payload
     func perform(_ op: Op, via channel: Channel) async throws -> Payload
+    /// The connection that started these tool calls and waited on them has gone.
+    func abandon(_ tasks: [TaskID]) async
 }
 
 extension EngineBackend {
     /// For a backend that does not tell channels apart.
     public func perform(_ op: Op, via channel: Channel) async throws -> Payload { try await perform(op) }
+    public func abandon(_ tasks: [TaskID]) async {}
 }
 
 /// Where the socket is. `~/.rick/run/rick.sock` unless that path cannot fit in `sun_path`, then `rick-<uid>.sock` in a per-user temp folder.
@@ -56,6 +59,8 @@ public struct SocketLocation: Sendable, Equatable {
 /// Accepts clients on a Unix socket. Every peer passes `policy` before any byte is read.
 public final class EngineServer: @unchecked Sendable {
     public static let alreadyRunning = "Another Rick engine is already running."
+    /// Each client costs two threads, so a runaway script that keeps connecting is refused instead of exhausting them.
+    static let maxClients = 64
     private struct State { var listener: Int32 = -1, running = false, connections: [ObjectIdentifier: Connection] = [:] }
     private let location: SocketLocation
     private let policy: PeerPolicy
@@ -128,7 +133,7 @@ public final class EngineServer: @unchecked Sendable {
     private func serve(_ connection: Connection) {
         let key = ObjectIdentifier(connection)
         let session = Session(connection: connection, backend: backend, channel: .socket(pid: connection.peerPID))
-        guard state.withLock({ s in s.running ? { s.connections[key] = connection; return true }() : false }) else { connection.discard(); return }
+        guard state.withLock({ s in s.running && s.connections.count < Self.maxClients ? { s.connections[key] = connection; return true }() : false }) else { connection.discard(); return }
         connection.start(onLine: { session.receive($0) }, onClose: { [state] in
             session.closed()
             state.withLock { _ = $0.connections.removeValue(forKey: key) }
@@ -141,7 +146,7 @@ private final class Session: @unchecked Sendable {
     private let connection: Connection
     private let backend: any EngineBackend
     private let channel: Channel
-    private let work = OSAllocatedUnfairLock(initialState: (greeted: false, over: false, tasks: [UUID: Task<Void, Never>]()))
+    private let work = OSAllocatedUnfairLock(initialState: (greeted: false, over: false, tasks: [UUID: Task<Void, Never>](), abandonable: [TaskID]()))
 
     init(connection: Connection, backend: any EngineBackend, channel: Channel) { self.connection = connection; self.backend = backend; self.channel = channel }
 
@@ -160,7 +165,13 @@ private final class Session: @unchecked Sendable {
         }
     }
 
-    func closed() { work.withLock { $0.over = true; $0.tasks.values.forEach { $0.cancel() } } }
+    func closed() {
+        let abandoned = work.withLock { state in
+            state.over = true; state.tasks.values.forEach { $0.cancel() }
+            return state.abandonable
+        }
+        if !abandoned.isEmpty { Task { [backend] in await backend.abandon(abandoned) } }
+    }
 
     private func run(_ body: @escaping @Sendable () async -> Void) {
         let key = UUID()
@@ -188,7 +199,11 @@ private final class Session: @unchecked Sendable {
                 }
                 if !Task.isCancelled { send(.end(id: id, reason: .overrun)) }
             } else {
-                send(.ok(id: id, result: try await backend.perform(op, via: channel)))
+                let result = try await backend.perform(op, via: channel)
+                if case .toolCall(_, _, _, true) = op, case .task(let record) = result, work.withLock({ state in state.abandonable.append(record.id); return state.over }) {
+                    await backend.abandon([record.id])
+                }
+                send(.ok(id: id, result: result))
             }
         } catch let error as EngineError {
             send(.failure(id: id, code: error.code, message: error.message))

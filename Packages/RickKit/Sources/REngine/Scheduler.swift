@@ -1,5 +1,4 @@
 import Foundation
-import os
 import RChat
 import RHome
 import RStore
@@ -10,23 +9,26 @@ import RTools
 /// Time is read from `host.now` on every tick and nothing is trusted from the last one, so sleep, wake and a changed clock or zone need no special path:
 /// a routine that came due while Rick was off or asleep runs once or is skipped, by its own policy, and never once per missed time.
 ///
-/// The loop sleeps until the earliest routine or wait comes due, and wakes early on `nudge`. An overdue item that could not run yet (the concurrency
-/// limit, or a wait whose task is still running) is tried again every `retryNap`, and `longestNap` bounds a nap so a missed nudge or a clock jump costs little.
+/// The loop sleeps until the earliest routine, wait or reminder comes due, and wakes early on `nudge`, which every schedule change, wake and clock or zone change sends. An overdue item that could not run yet
+/// (the concurrency limit, or a wait whose task is still running) is tried again every `retryNap`. `longestNap` bounds a nap as a safety net, and with nothing scheduled the loop sleeps `idleNap`.
+/// Naps carry timer leeway so the system can fold the wake into others.
 actor Scheduler {
     static let maxConcurrent = 3
     static let retryNap: TimeInterval = 5
-    static let longestNap: TimeInterval = 60
-    private static let signposter = OSSignposter(subsystem: RickLog.subsystem, category: "perf")
+    static let longestNap: TimeInterval = 600
+    static let idleNap: TimeInterval = 3600
     private let host: EngineHost
     private let launch: @Sendable (Routine) async throws -> TaskID
     private let resume: @Sendable (TaskID, String) async -> Void
+    /// Whether the engine's shared limit has a slot left, since routine runs, background tasks and crew helpers count together.
+    private let hasRoom: @Sendable () async -> Bool
     private var lastTick: Date?
     private var ticking = false
     private var napping: Task<Void, Never>?
     private var nudged = false
 
-    init(host: EngineHost, launch: @escaping @Sendable (Routine) async throws -> TaskID, resume: @escaping @Sendable (TaskID, String) async -> Void) {
-        self.host = host; self.launch = launch; self.resume = resume
+    init(host: EngineHost, launch: @escaping @Sendable (Routine) async throws -> TaskID, resume: @escaping @Sendable (TaskID, String) async -> Void, hasRoom: @escaping @Sendable () async -> Bool = { true }) {
+        self.host = host; self.launch = launch; self.resume = resume; self.hasRoom = hasRoom
     }
 
     /// Leftovers of a process that quit mid-claim: runs that never got a task, and waits whose task ended.
@@ -54,7 +56,7 @@ actor Scheduler {
 
     private func nap(for delay: Duration) async {
         guard !nudged, !Task.isCancelled else { return }
-        let sleeper = Task { _ = try? await Task.sleep(for: delay) }
+        let sleeper = Task { _ = try? await Task.sleep(for: delay, tolerance: min(delay / 10, .seconds(2))) }
         napping = sleeper
         await withTaskCancellationHandler { await sleeper.value } onCancel: { sleeper.cancel() }
         napping = nil
@@ -63,7 +65,7 @@ actor Scheduler {
     /// O(log n) on the routine and reminder indexes plus O(pending waits), at most `WaitStore.total`.
     private func delayUntilNextDue() async -> Duration {
         let routine = try? await host.routines?.nextDue(), wait = try? await host.waits?.nextDue(), reminder = try? await host.reminders?.nextDue()
-        guard let next = [routine, wait, reminder].compactMap({ $0 }).min() else { return .seconds(Self.longestNap) }
+        guard let next = [routine, wait, reminder].compactMap({ $0 }).min() else { return .seconds(Self.idleNap) }
         let until = next.timeIntervalSince(host.now())
         return .seconds(min(until > 0 ? until : Self.retryNap, Self.longestNap))
     }
@@ -71,8 +73,8 @@ actor Scheduler {
     func tick() async {
         guard !ticking else { return }
         ticking = true
-        let interval = Self.signposter.beginInterval("tick")
-        defer { ticking = false; Self.signposter.endInterval("tick", interval) }
+        let span = Perf.begin(.schedulerTick)
+        defer { ticking = false; Perf.end(span) }
         let now = host.now(), zone = host.systemZone()
         if let routines = host.routines {
             do {
@@ -115,7 +117,7 @@ actor Scheduler {
             if before == nil { _ = try await claim(.quiet, "Watching from now.", checkState: seen); return }
             changed = seen
         }
-        guard try await store.runningCount() < Self.maxConcurrent else { return }
+        guard try await store.runningCount() < Self.maxConcurrent, await hasRoom() else { return }
         guard let run = try await claim(.ran, late ? "Ran late: Rick was off or asleep at \(slot.formatted(clock))." : "", checkState: changed) else { return }
         do { try await store.attach(run, task: try await launch(routine)) }
         catch { try await store.attach(run, task: nil, failure: "Could not start: \(error.localizedDescription)") }
@@ -140,7 +142,7 @@ actor Scheduler {
         } else if now >= wait.deadlineAt {
             outcome = (.timedOut, "It did not happen within \(max(Int(wait.deadlineAt.timeIntervalSince(wait.createdAt) / 3600), 1)) hours.")
         } else if let spec {
-            let base = WaitProbe.interval(spec.kind)
+            let base = spec.kind == .time ? max(Int((spec.until?.timeIntervalSince(now) ?? 0).rounded(.up)), WaitProbe.localEvery) : WaitProbe.interval(spec.kind)
             switch await host.waitProbe.check(spec) {
             case .met(let text): outcome = (.met, text)
             case .pending: try await store.reschedule(wait.id, every: base, failures: 0, now: now); outcome = nil

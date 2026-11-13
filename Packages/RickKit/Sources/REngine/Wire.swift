@@ -63,7 +63,8 @@ public enum Op: Codable, Sendable, Equatable {
     case audit(limit: Int)
     case undo(id: String)
     case tools
-    case toolCall(name: String, json: String, surface: String)
+    /// `withdrawOnDisconnect`: a caller that waits for the result takes its call and its pending approval back when it disconnects. A caller that does not wait leaves the approval for `rick approve`.
+    case toolCall(name: String, json: String, surface: String, withdrawOnDisconnect: Bool = false)
     /// The external agents Rick can start, with whether each is installed and logged in.
     case agents
     /// Claude Code asks, through `rick mcp serve --approve-only`, whether it may use a tool. The answer waits on the same approver as everything else.

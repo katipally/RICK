@@ -7,12 +7,13 @@ import os
 struct StepYield: Error {}
 
 /// Shows the model a tool's name and schema but never runs it.
-struct YieldShim: Tool {
+struct YieldShim: Tool, SchemaVariant {
     typealias Arguments = GeneratedContent
     let base: any Tool
     var name: String { base.name }
     var description: String { base.description }
     var parameters: GenerationSchema { base.parameters }
+    var schemaVariant: Int { (base as? SchemaVariant)?.schemaVariant ?? 0 }
     var includesSchemaInInstructions: Bool { base.includesSchemaInInstructions }
     func call(arguments: GeneratedContent) async throws -> String { throw StepYield() }
 }
@@ -130,6 +131,10 @@ struct TurnLoop: Sendable {
     /// Returned for the calls that follow a hand-back, so the model looks again before it acts on a screen the person may have changed.
     static let handedBackNote = "Not run: the user took control and has handed it back, so the screen may have changed. Observe the current state first, then continue the task from there."
     static let finalAnswerNudge = "Note from Rick: Give your final answer to the user now."
+    static let droppedActionNudge = "Note from Rick: You said you would act but made no tool call. Make the call now, or give the final answer."
+    static let emptyAfterToolsNudge = "Note from Rick: Your last reply was empty. Continue the task with a tool call, or give the final answer."
+    /// Nudges per turn, shared by the dropped-action, empty-reply and unfinished-plan prompts, so a model that ignores them cannot stretch the turn.
+    static let actNudgeCap = 2
     static let lowMemory = "Your Mac is critically low on memory, so the on-device model can't run right now. Close some apps, then ask again."
 
     let model: any LanguageModel
@@ -173,7 +178,7 @@ struct TurnLoop: Sendable {
         var ran: [String] = []
         var lastCall: (key: String, count: Int) = ("", 0), looping = false, repeatWarned = false
         var window = CallWindow(), warned = false, cycling: String?, checkpointed = false
-        var unfinished: [PlanStep] = [], planNudged = false, pendingNudge: String?
+        var unfinished: [PlanStep] = [], planNudged = false, actNudges = 0, pendingNudge: String?
         var ending: (reason: TurnLimit, skipped: [String], cycling: String?)?
         var restarts = 0
         let clock = TurnClock(toolCalls: budget.toolCalls, now: now)
@@ -251,6 +256,11 @@ struct TurnLoop: Sendable {
             }
             if let nudge = pendingNudge { addPrompt(nudge); pendingNudge = nil }
             var round = try await modelRound()
+            if Self.isSilent(round.produced), !sessions.isCritical, !ran.isEmpty, actNudges < Self.actNudgeCap {
+                actNudges += 1
+                addPrompt(Self.emptyAfterToolsNudge)
+                do { round = try await modelRound() } catch { try Task.checkCancellation(); round = (produced: [], outputTokens: round.outputTokens) }
+            }
             if Self.isSilent(round.produced), !sessions.isCritical {
                 toolsAllowed = false
                 addPrompt(Self.finalAnswerNudge)
@@ -268,8 +278,14 @@ struct TurnLoop: Sendable {
             tokens = round.outputTokens; spent += round.outputTokens
             guard case .toolCalls(let calls)? = round.produced.last else {
                 if steer?.pending.isEmpty == false, index + 1 < budget.rounds { continue }
-                if !planNudged, !unfinished.isEmpty, index + 1 < budget.rounds {
-                    planNudged = true
+                if toolsAllowed, actNudges < Self.actNudgeCap, index + 1 < budget.rounds, Self.announcesAction(Self.text(of: round.produced), afterTools: !ran.isEmpty) {
+                    actNudges += 1
+                    pendingNudge = Self.droppedActionNudge
+                    if !text.isEmpty { text += "\n\n" }
+                    continue
+                }
+                if !planNudged, actNudges < Self.actNudgeCap, !unfinished.isEmpty, index + 1 < budget.rounds {
+                    planNudged = true; actNudges += 1
                     pendingNudge = Self.planNudge(unfinished)
                     if !text.isEmpty { text += "\n\n" }
                     continue
@@ -285,8 +301,9 @@ struct TurnLoop: Sendable {
             func settle() async throws {
                 let batch = queued
                 queued = []; queuedRuns = 0
+                let scopes = batch.map { _ in ToolTrace.CallScope() }
                 let outputs = try await withThrowingTaskGroup(of: (Int, (text: String, images: [ImageSource])).self) { group in
-                    for (position, item) in batch.enumerated() where item.notRun == nil { group.addTask { (position, try await self.output(of: item.call, clock: clock)) } }
+                    for (position, item) in batch.enumerated() where item.notRun == nil { group.addTask { (position, try await ToolTrace.CallScope.$current.withValue(scopes[position]) { try await self.output(of: item.call, clock: clock) }) } }
                     return try await group.reduce(into: [Int: (text: String, images: [ImageSource])]()) { $0[$1.0] = $1.1 }
                 }
                 for (position, item) in batch.enumerated() {
@@ -304,7 +321,8 @@ struct TurnLoop: Sendable {
                         result = notes.joined(separator: "\n\n")
                         ran.append(call.toolName)
                     }
-                    emit(.toolDetail(id: call.id, name: call.toolName, arguments: Self.recorded(call.arguments.jsonString), result: Self.recorded(result)))
+                    let omitted = outputs[position]?.images.isEmpty == false ? "\n[image omitted]" : ""
+                    emit(.toolDetail(id: scopes[position].step ?? call.id, name: call.toolName, arguments: Self.recorded(call.arguments.jsonString), result: Self.recordedResult(result + omitted)))
                     let entry = Transcript.Entry.toolOutput(.init(id: call.id, toolName: call.toolName, segments: [.text(.init(content: result))] + pictures.compactMap { try? LocalTranscript.image($0) }.map { .attachment(.init(content: .image(.init($0)))) }))
                     entries.append(entry); added.append(entry)
                 }
@@ -395,6 +413,13 @@ struct TurnLoop: Sendable {
 
     /// What the turn's record keeps of a call's arguments or result. O(size of the text).
     private static func recorded(_ text: String) -> String { String(Redaction.redact(text).prefix(4_096)) }
+
+    /// A result over the cap keeps its head and its last lines, where a tool puts its effect, verdict or error. O(size of the text).
+    private static func recordedResult(_ text: String) -> String {
+        let text = Redaction.redact(text)
+        guard text.count > 4_096 else { return text }
+        return String(text.prefix(3_300)) + "\n[...cut...]\n" + String(text.suffix(700))
+    }
 
     private static func cycleNote(_ pattern: String) -> String {
         "Note: your recent calls were \(pattern), a cycle rather than progress. Do not repeat it. Try a different approach, or tell the user now what you did and what is blocking you."
@@ -528,6 +553,8 @@ struct TurnLoop: Sendable {
         guard let tool = tools.first(where: { $0.name == call.toolName }) else {
             return ("There is no tool named \(call.toolName). Use only the tools you were given.", [])
         }
+        let span = Perf.begin(.toolCall)
+        defer { Perf.end(span, "tool=\(call.toolName)") }
         let grace = Self.nestedLoops.contains(call.toolName) ? .zero : budget.steerGrace
         do { return try await TaskControl.$task.withValue(turn ?? TaskControl.task) { try await stallGuarded(clock, limit: budget.toolStall, onStall: ToolStall(limit: budget.toolStall), steer: steer, steerGrace: grace) { try await Self.invoke(tool, call.arguments) } } }
         catch is CancellationError { throw CancellationError() }
@@ -588,6 +615,18 @@ struct TurnLoop: Sendable {
     /// A round that ends the turn without a call or any visible text.
     private static func isSilent(_ produced: [Transcript.Entry]) -> Bool {
         !(produced.last.map(isCalls) ?? false) && text(of: produced).allSatisfy(\.isWhitespace)
+    }
+
+    /// Whether a reply that made no tool call ends on a promise of one. Only the closing words count, and a question or an offer to help reads as finished. Without a tool run yet, only a plain "let me look" style promise counts.
+    static func announcesAction(_ reply: String, afterTools: Bool) -> Bool {
+        let words = reply.lowercased().trimmingCharacters(in: .whitespacesAndNewlines)
+        guard !words.isEmpty, !words.hasSuffix("?") else { return false }
+        if words.hasSuffix(":") { return true }
+        let tail = String(words.suffix(160))
+            .replacingOccurrences(of: "let me know", with: "").replacingOccurrences(of: "i'll be", with: "").replacingOccurrences(of: "i will be", with: "")
+        let strong = ["let me check", "let me look", "let me open", "let me see", "let me try", "let me search", "let me find", "let me run", "let me take a look"]
+        let weak = ["i'll", "i will", "let me", "i'm going to", "i am going to", "going to", "next i", "next, i", "now i", "now, i"]
+        return (afterTools ? strong + weak : strong).contains { tail.contains($0) }
     }
 
     private static func isCalls(_ entry: Transcript.Entry) -> Bool { if case .toolCalls = entry { true } else { false } }

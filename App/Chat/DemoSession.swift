@@ -30,6 +30,7 @@ final class DemoSession {
     var error: String?
 
     @ObservationIgnored private var recorder: DemoRecorder?
+    @ObservationIgnored private var procedure: DemoProcedure?
     @ObservationIgnored private weak var core: RickCore?
     @ObservationIgnored private let indicator = DemoIndicatorPanel()
     @ObservationIgnored private let review = DemoReviewWindow()
@@ -66,6 +67,7 @@ final class DemoSession {
         indicator.hide()
         guard !steps.isEmpty else { phase = .idle; error = String(localized: "Nothing was recorded."); return }
         draft = DemoSkillDrafter.draft(from: steps)
+        procedure = DemoProcedure(from: steps)
         schedule = nil
         error = nil
         phase = .reviewing
@@ -78,6 +80,7 @@ final class DemoSession {
         recorder = nil
         indicator.hide()
         review.close()
+        procedure = nil
         phase = .idle
         stepCount = 0
     }
@@ -92,6 +95,7 @@ final class DemoSession {
         do {
             try FileManager.default.createDirectory(at: folder, withIntermediateDirectories: true)
             try draft.source.write(to: folder.appendingPathComponent("SKILL.md"), atomically: true, encoding: .utf8)
+            if let procedure, !procedure.steps.isEmpty { try procedure.write(to: folder) }
             installed = try await core.skillLibrary.install(from: folder)
             await core.refreshSkills()
         } catch {
@@ -120,6 +124,18 @@ final class DemoSession {
             }
         }
         cancel()
+    }
+
+
+    /// Plays a saved skill's recorded procedure as a background task, so Stop Everything ends it and every action asks what it would ask for any task.
+    func replay(_ skill: String, core: RickCore) {
+        Task {
+            do {
+                guard let delegate = core.delegate else { throw ChatError.unavailable(String(localized: "Rick cannot start a task right now.")) }
+                error = nil
+                _ = try await delegate.start(brief: "$\(skill) Replay it now: use the computer tool with operation replay and target \(skill).", userWords: "", history: [], from: nil)
+            } catch { self.error = (error as? ChatError)?.userMessage ?? error.localizedDescription }
+        }
     }
 
     private func follow() {

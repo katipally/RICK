@@ -11,6 +11,14 @@ public final class ToolTrace: Sendable {
     }
     private let state = OSAllocatedUnfairLock(initialState: State())
 
+    /// Set around one model call, it learns the first step that call begins, so the call's record can be filed under that step.
+    final class CallScope: Sendable {
+        @TaskLocal static var current: CallScope?
+        private let first = OSAllocatedUnfairLock<String?>(initialState: nil)
+        var step: String? { first.withLock { $0 } }
+        func claim(_ id: String) { first.withLock { $0 = $0 ?? id } }
+    }
+
     public init() {}
 
     func attach(_ sink: (@Sendable (ToolStepEvent) -> Void)?) { state.withLock { $0.sink = sink } }
@@ -21,11 +29,19 @@ public final class ToolTrace: Sendable {
         state.withLock { $0.subscribers[id] = sink }
         return id
     }
-    package func unsubscribe(_ id: UUID) { state.withLock { $0.subscribers[id] = nil } }
+    /// The last observer leaving ends the turn, so a step a cancelled or throwing tool never ended is forgotten instead of kept for the process's life.
+    package func unsubscribe(_ id: UUID) {
+        state.withLock {
+            $0.subscribers[id] = nil
+            if $0.subscribers.isEmpty { $0.started.removeAll() }
+        }
+    }
+    var openSteps: Int { state.withLock { $0.started.count } }
 
     @discardableResult
     public func begin(_ name: String, _ argument: String = "") -> String {
         let id = UUID().uuidString
+        CallScope.current?.claim(id)
         TurnClock.current?.touch()
         let sink = state.withLock { state in
             state.started[id] = .now

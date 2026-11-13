@@ -13,6 +13,8 @@ final class HistoryBrowser {
     }
 
     private(set) var entries: [Entry] = []
+    /// Every side chat, kept apart from the paged list so an old one still shows. Empty while searching.
+    private(set) var sideEntries: [Entry] = []
     private(set) var hasMore = false
     private(set) var isLoaded = false
     private(set) var isSearching = false
@@ -35,7 +37,10 @@ final class HistoryBrowser {
         do {
             let (page, next) = try await fetch(after: nil)
             guard mine == generation else { return }
+            let sides = try await query.isEmpty ? sessions.sideChats() : []
+            guard mine == generation else { return }
             entries = page
+            sideEntries = sides.map { Entry(summary: $0, hit: nil) }
             cursor = next
             hasMore = next != nil
             failure = nil
@@ -68,11 +73,23 @@ final class HistoryBrowser {
         }
     }
 
-    func remove(_ id: String) { entries.removeAll { $0.id == id } }
+    func remove(_ id: String) { entries.removeAll { $0.id == id }; sideEntries.removeAll { $0.id == id } }
 
     func rename(_ id: String, to title: String?) {
-        guard let index = entries.firstIndex(where: { $0.id == id }) else { return }
-        entries[index].summary.title = title
+        if let index = entries.firstIndex(where: { $0.id == id }) { entries[index].summary.title = title }
+        if let index = sideEntries.firstIndex(where: { $0.id == id }) { sideEntries[index].summary.title = title }
+    }
+
+    func setPinnedFacts(_ id: String, _ facts: [String]) {
+        let kept = facts.map { $0.trimmingCharacters(in: .whitespacesAndNewlines) }.filter { !$0.isEmpty }
+        let shown = Array(kept.prefix(SessionManager.maxPinnedFacts))
+        if let index = entries.firstIndex(where: { $0.id == id }) { entries[index].summary.pinnedFacts = shown }
+        if let index = sideEntries.firstIndex(where: { $0.id == id }) { sideEntries[index].summary.pinnedFacts = shown }
+    }
+
+    func setArchived(_ id: String, _ archived: Bool) {
+        if let index = entries.firstIndex(where: { $0.id == id }) { entries[index].summary.archived = archived }
+        if let index = sideEntries.firstIndex(where: { $0.id == id }) { sideEntries[index].summary.archived = archived }
     }
 
     private func fetch(after cursor: SessionManager.SegmentCursor?) async throws -> ([Entry], SessionManager.SegmentCursor?) {
@@ -111,7 +128,7 @@ extension HistoryBrowser {
     /// `entries` split by day in their order, skipping `excluding`. O(entries).
     func grouped(excluding id: String?, now: Date = .now, calendar: Calendar = .current) -> [DayGroup] {
         var buckets: [DayBucket: [Entry]] = [:]
-        for entry in entries where entry.id != id { buckets[.of(entry.summary.lastActivityAt, now: now, calendar: calendar), default: []].append(entry) }
+        for entry in entries where entry.id != id && !entry.summary.side { buckets[.of(entry.summary.lastActivityAt, now: now, calendar: calendar), default: []].append(entry) }
         return DayBucket.allCases.compactMap { bucket in buckets[bucket].map { DayGroup(bucket: bucket, entries: $0) } }
     }
 }

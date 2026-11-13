@@ -1,5 +1,6 @@
 import Darwin
 import Foundation
+import os
 import RHome
 
 /// Exit codes of the `rick` command. 130 follows a clean stop after Ctrl-C.
@@ -53,8 +54,8 @@ public struct CLIEnvironment: Sendable {
         let terminal = isatty(0) == 1 ? ttyname(0).map { String(cString: $0).replacingOccurrences(of: "/dev/", with: "") } : nil
         return CLIEnvironment(
             home: .resolved(environment: environment),
-            out: { FileHandle.standardOutput.write(Data($0.utf8)) },
-            err: { FileHandle.standardError.write(Data($0.utf8)) },
+            out: { try? FileHandle.standardOutput.write(contentsOf: Data($0.utf8)) },
+            err: { try? FileHandle.standardError.write(contentsOf: Data($0.utf8)) },
             readLine: { await Self.nextLine() },
             interactive: isatty(0) == 1 && isatty(2) == 1,
             width: columns,
@@ -67,19 +68,33 @@ public struct CLIEnvironment: Sendable {
 
     enum StdinLine: Equatable { case line(String), end, tooLong }
 
-    /// One line from `fd`, polled so a cancelled task returns. Past `limit` bytes it stops reading, so a runaway line costs at most `limit` bytes of memory. O(n).
+    /// Bytes read past a newline, kept per descriptor for the next call. `start` is where the unread part begins.
+    private static let pending = OSAllocatedUnfairLock(initialState: [Int32: (bytes: [UInt8], start: Int)]())
+    /// One read takes whatever is waiting, up to this much, instead of a syscall per byte.
+    private static let readChunk = 64 << 10
+
+    /// One line from `fd`, polled so a cancelled task returns. Past `limit` bytes it stops reading, so a runaway line costs at most `limit` plus one chunk of memory. O(n).
     static func stdinLine(fd: Int32 = 0, limit: Int = MCPServer.maxLine) async -> StdinLine {
-        var bytes: [UInt8] = []
-        while !Task.isCancelled {
+        let (carried, start) = pending.withLock { $0.removeValue(forKey: fd) } ?? ([], 0)
+        var bytes = carried
+        var scanned = start
+        var chunk = [UInt8](repeating: 0, count: readChunk)
+        while true {
+            if let newline = bytes[scanned...].firstIndex(of: 0x0A) {
+                guard newline - start <= limit else { return .tooLong }
+                let line = String(decoding: bytes[start..<newline], as: UTF8.self)
+                if newline + 1 < bytes.count { let rest = bytes; pending.withLock { $0[fd] = (rest, newline + 1) } }
+                return .line(line)
+            }
+            scanned = bytes.count
+            guard bytes.count - start <= limit else { return .tooLong }
+            guard !Task.isCancelled else { return .end }
             var ready = pollfd(fd: fd, events: Int16(POLLIN), revents: 0)
             guard poll(&ready, 1, 0) != 0 else { try? await Task.sleep(for: .milliseconds(40)); continue }
-            var byte: UInt8 = 0
-            guard read(fd, &byte, 1) == 1 else { return bytes.isEmpty ? .end : .line(String(decoding: bytes, as: UTF8.self)) }
-            if byte == 0x0A { return .line(String(decoding: bytes, as: UTF8.self)) }
-            guard bytes.count < limit else { return .tooLong }
-            bytes.append(byte)
+            let count = read(fd, &chunk, readChunk)
+            guard count > 0 else { return bytes.count == start ? .end : .line(String(decoding: bytes[start...], as: UTF8.self)) }
+            bytes.append(contentsOf: chunk[..<count])
         }
-        return .end
     }
 
     /// A line past the limit ends the process: carrying on would hand `rick run -` a prompt with a hole in it.

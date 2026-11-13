@@ -22,7 +22,7 @@ private func texts(_ entry: Transcript.Entry) -> [String] {
     #expect(earlier.instructions.flatMap(texts) == later.instructions.flatMap(texts))
     #expect(earlier.history.flatMap(texts) == later.history.flatMap(texts))
     #expect(texts(earlier.promptEntry).first == "two")
-    #expect(texts(later.promptEntry).last?.hasSuffix("Now: 10:02.\nApp: Mail.") == true)
+    #expect(texts(later.promptEntry).last?.hasSuffix("<rick_context>\nNow: 10:02.\nApp: Mail.\n</rick_context>") == true)
     #expect(texts(earlier.promptEntry) != texts(later.promptEntry))
 }
 

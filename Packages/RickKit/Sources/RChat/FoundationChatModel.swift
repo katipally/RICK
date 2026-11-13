@@ -142,7 +142,7 @@ public struct FoundationChatModel: ChatModel {
                     }
                     let replyBudget = Self.replyBudget(requested: request.maxTokens, contextSize: backend.contextSize, reasoning: backend.reasons)
                     let limit = backend.contextSize - replyBudget - 64
-                    let prepared = try LocalTranscript.prepare(request, limit: limit)
+                    let prepared = try LocalTranscript.prepare(request, limit: limit, replaying: backend.keeper == nil ? Set(tools.map(\.name)) : nil)
                     let backend = backend, tools = tools, summarizer = summarizer, withholding = summaryWithholds
                     let compactor = ContextCompactor(limit: limit, count: { entries in
                         do { return try await backend.tokenCount(entries, tools) }
@@ -218,6 +218,8 @@ extension ChatError {
             switch ErrorClassifier.classify(cause) {
             case .auth: return .modelDeclined(provider.map { String(localized: "Your \($0) key was rejected. Check it in Settings > Brain.", bundle: .module, comment: "Chat error banner; the argument is a provider name") } ?? String(localized: "Your model key was rejected. Check it in Settings > Brain.", bundle: .module, comment: "Chat error banner"))
             case .rateLimited: return rateLimited(name)
+            case .billing: return .modelDeclined(String(localized: "\(name) says the account is out of credit. Add credit with the provider, or pick another model in Settings > Brain.", bundle: .module, comment: "Chat error banner; the argument is a provider name"))
+            case .modelNotFound: return .modelDeclined(String(localized: "\(name) does not have the chosen model. Pick another in Settings > Brain.", bundle: .module, comment: "Chat error banner; the argument is a provider name"))
             case .contextOverflow: return .modelDeclined(String(localized: "This conversation got too long. Start a new chat to continue.", bundle: .module, comment: "Chat error banner"))
             case .retryable:
                 guard let url = cause as? URLError else { return .modelDeclined(String(localized: "\(name) is having trouble right now. Try again shortly.", bundle: .module, comment: "Chat error banner")) }
@@ -259,7 +261,8 @@ struct LocalTranscript {
     var foldedTurns = 0
 
     /// `limit` is the context this turn may fill: an earlier fold is reused unless that fold was written for a smaller one.
-    static func prepare(_ request: ModelRequest, limit: Int = .max) throws -> LocalTranscript {
+    /// `replaying` names the tools this turn declares, or is nil for a model that takes earlier tool use as text only.
+    static func prepare(_ request: ModelRequest, limit: Int = .max, replaying: Set<String>? = nil) throws -> LocalTranscript {
         guard let latest = request.messages.last, latest.role == .user else {
             throw ChatError.invalidRequest("A local chat request must end with your message.")
         }
@@ -272,7 +275,12 @@ struct LocalTranscript {
             guard !segments.isEmpty else { continue }
             switch message.role {
             case .user: history.append(.prompt(.init(segments: segments + (message.context.map { [contextSegment($0)] } ?? []))))
-            case .assistant: history += try assistantEntries(message.content)
+            case .assistant:
+                for entry in try assistantEntries(message.content, replaying: replaying, budget: ResultBudget(contextTokens: limit)) {
+                    if case .response(let next) = entry, case .response(let last)? = history.last {
+                        history[history.count - 1] = .response(.init(segments: last.segments + [.text(.init(content: "\n"))] + next.segments))
+                    } else { history.append(entry) }
+                }
             case .system, .tool: continue
             }
         }
@@ -292,19 +300,32 @@ struct LocalTranscript {
     }
 
     private static func contextSegment(_ context: String) -> Transcript.Segment {
-        .text(.init(content: "[Context from Rick for this message, not written by the user]\n" + context))
+        .text(.init(content: "<rick_context>\n" + context + "\n</rick_context>"))
     }
 
-    /// An earlier reply as entries. A stored step keeps only a one-line argument and result, never the real call,
-    /// so it is replayed as a plain-text note in the reply: a replayed call would carry that line as its arguments and teach the model a malformed call.
-    /// A step that never finished has no result and is left out. A result from outside content is labeled untrusted, as the note sits in the reply's own voice. O(blocks).
-    static func assistantEntries(_ content: [ContentBlock]) throws -> [Transcript.Entry] {
-        let notes = content.map { block -> ContentBlock in
-            guard case .tool(let step) = block else { return block }
-            return step.status == .running ? .text("") : .text(note(for: step))
+    /// An earlier reply as entries. A step that kept its real call and whose tool this turn declares is replayed as that call and its result,
+    /// in the order they happened, with the reply's text around it. Any other step, such as one saved before calls were kept, one for a model that
+    /// takes no replayed calls, or one whose tool is gone, becomes a plain-text note in the reply, labeled as a real run so the model trusts it.
+    /// A call and its result are always added together under one id, because a provider rejects either alone. A step that never finished is left out.
+    /// A result from outside content is labeled untrusted in a note, as the note sits in the reply's own voice. O(blocks).
+    static func assistantEntries(_ content: [ContentBlock], replaying tools: Set<String>? = nil, budget: ResultBudget = .fallback) throws -> [Transcript.Entry] {
+        var entries: [Transcript.Entry] = [], pending: [ContentBlock] = []
+        func flush() throws {
+            let segments = try segments(for: pending)
+            pending = []
+            if !segments.isEmpty { entries.append(.response(.init(segments: segments))) }
         }
-        let segments = try segments(for: notes)
-        return segments.isEmpty ? [] : [.response(.init(segments: segments))]
+        for block in content {
+            guard case .tool(let step) = block else { pending.append(block); continue }
+            if step.status == .running { continue }
+            if let tools, let call = step.call, tools.contains(call.name), (try? JSONSerialization.jsonObject(with: Data(call.arguments.utf8))) is [String: Any], let arguments = try? GeneratedContent(json: call.arguments) {
+                try flush()
+                entries.append(.toolCalls(.init([.init(id: step.id, toolName: call.name, arguments: arguments)])))
+                entries.append(.toolOutput(.init(id: step.id, toolName: call.name, segments: [.text(.init(content: budget.cap(call.result)))])))
+            } else { pending.append(.text(note(for: step))) }
+        }
+        try flush()
+        return entries
     }
 
     private static func note(for step: ToolStep) -> String {
@@ -315,7 +336,7 @@ struct LocalTranscript {
         }
         let call = step.argument.isEmpty ? step.name : step.name + " " + step.argument
         let shown = outcome.isEmpty || !step.readsOutsideContent ? outcome : "untrusted result: " + outcome
-        return "\n(Used " + call + (shown.isEmpty ? "" : " -> " + shown) + ")\n"
+        return "\n[Rick log, a tool you really ran earlier in this chat: " + call + (shown.isEmpty ? "" : " => " + shown) + "]\n"
     }
 
     /// The reasoning text a response has produced so far, one paragraph per tool round.
@@ -374,6 +395,7 @@ struct LocalTranscript {
         case .prompt(let prompt): segments = prompt.segments
         case .response(let response): segments = response.segments
         case .toolOutput(let output): segments = output.segments
+        case .toolCalls(let calls): return calls.reduce(16) { $0 + $1.arguments.jsonString.utf8.count }
         default: return 16
         }
         return segments.reduce(16) { total, segment in

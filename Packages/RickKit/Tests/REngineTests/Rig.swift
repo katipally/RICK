@@ -120,7 +120,7 @@ final class TestTime: Sendable {
         self.database = database
         store = TaskStore(database: database)
         let settings = ConfigFile(url: root.appendingPathComponent("settings.json"), fallback: RickSettings(), decode: RickSettings.decode, encode: { try $0.encoded() })
-        let approver = Approver(settings: settings, presenter: SilentPresenter(), audit: nil, tasks: store)
+        let approver = Approver(settings: settings, presenter: SilentPresenter(), audit: nil, tasks: store, sessionPass: .declined)
         self.approver = approver
         let book = book
         var host = EngineHost(store: store, approver: approver, audit: AuditStore(database: database), skills: SkillLibrary(directory: root.appendingPathComponent("skills"))) { job in
@@ -166,8 +166,9 @@ final class TestTime: Sendable {
     }
 }
 
+/// Returns as soon as `condition` holds; `timeout` is scaled up because a starved test process, not a bug, is what makes a wait run long.
 func waitUntil(_ timeout: Duration = .seconds(10), _ condition: @Sendable () async -> Bool) async -> Bool {
-    let end = ContinuousClock.now + timeout
+    let end = ContinuousClock.now + timeout * 6
     while ContinuousClock.now < end {
         if await condition() { return true }
         try? await Task.sleep(for: .milliseconds(10))

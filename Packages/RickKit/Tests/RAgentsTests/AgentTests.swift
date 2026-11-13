@@ -168,7 +168,7 @@ private let work = FileManager.default.temporaryDirectory
     let lines = (0..<31).map { "echo \($0)" }.joined(separator: "\n")
     #expect(ClaudeAdapter.approval(tool: "Bash", input: input("command", lines), toolUseID: "t").refusal != nil)
     let fine = ClaudeAdapter.approval(tool: "Bash", input: input("command", String(lines.split(separator: "\n").prefix(30).joined(separator: "\n"))), toolUseID: "t")
-    #expect(fine.refusal == nil && fine.summary.hasSuffix("echo 29"))
+    #expect(fine.refusal == nil && fine.summary.hasSuffix("echo 29") && fine.tool == "shell" && fine.action == "agent", "an agent's shell is not the chat shell action")
     let path = "/tmp/" + String(repeating: "d", count: 500) + "/file.txt"
     let edit = ClaudeAdapter.approval(tool: "Write", input: input("file_path", path), toolUseID: "t")
     #expect(edit.summary.hasSuffix(path) && edit.refusal == nil)
@@ -379,4 +379,17 @@ private let work = FileManager.default.temporaryDirectory
         for agent in agents { #expect(await agent.waitForExit() == 137) }
         AgentLedger.killAll()
     }
+}
+
+@Test func locatorPrefersTheNewestNodeVersionNumerically() throws {
+    let home = FileManager.default.temporaryDirectory.appending(path: "rick-nvm-\(UUID().uuidString)")
+    defer { try? FileManager.default.removeItem(at: home) }
+    for version in ["v9.0.0", "v20.1.0"] {
+        let bin = home.appending(path: ".nvm/versions/node/\(version)/bin")
+        try FileManager.default.createDirectory(at: bin, withIntermediateDirectories: true)
+        let file = bin.appending(path: "rick-fake-agent")
+        try Data("#!/bin/sh\n".utf8).write(to: file)
+        try FileManager.default.setAttributes([.posixPermissions: 0o755], ofItemAtPath: file.path)
+    }
+    #expect(AgentLocator.find("rick-fake-agent", environment: ["PATH": ""], home: home)?.path.contains("v20.1.0") == true)
 }

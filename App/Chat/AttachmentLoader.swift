@@ -2,6 +2,7 @@ import AppKit
 import ImageIO
 import RChat
 import RTools
+import SwiftUI
 import UniformTypeIdentifiers
 
 /// Loads dropped/opened files into chat attachments. Images become vision input;
@@ -96,12 +97,21 @@ enum AttachmentLoader {
 
     /// Decodes at reduced size, so a large photo is never held in memory at full resolution.
     static func loadImage(url: URL) -> Attachment? {
+        thumbnailAttachment(CGImageSourceCreateWithURL(url as CFURL, nil), filename: url.lastPathComponent)
+    }
+
+    /// Decodes dropped image bytes at reduced size, like a file.
+    static func loadImage(data: Data, filename: String) -> Attachment? {
+        thumbnailAttachment(CGImageSourceCreateWithData(data as CFData, nil), filename: filename)
+    }
+
+    private static func thumbnailAttachment(_ source: CGImageSource?, filename: String) -> Attachment? {
         let options = [kCGImageSourceCreateThumbnailFromImageAlways: true, kCGImageSourceThumbnailMaxPixelSize: maxImageDimension,
                        kCGImageSourceCreateThumbnailWithTransform: true] as CFDictionary
-        guard let source = CGImageSourceCreateWithURL(url as CFURL, nil),
+        guard let source,
               let image = CGImageSourceCreateThumbnailAtIndex(source, 0, options),
               let encoded = encodeImage(image) else { return nil }
-        return Attachment(filename: url.lastPathComponent, image: encoded)
+        return Attachment(filename: filename, image: encoded)
     }
 
     static func loadImage(_ image: NSImage, filename: String) -> Attachment? {
@@ -116,5 +126,82 @@ enum AttachmentLoader {
                                                        kCGImageDestinationImageMaxPixelSize: maxImageDimension] as CFDictionary)
         guard CGImageDestinationFinalize(destination) else { return nil }
         return ImageSource(mediaType: "image/jpeg", base64Data: (data as Data).base64EncodedString())
+    }
+}
+
+/// What a drop on the notch or the panel carries, and which of it becomes an attachment. A file wins over an image and an image over text, because a drag from Finder
+/// or a browser offers several forms of the same thing and the richest is the one declared first.
+enum DropIntake {
+    enum Item: Equatable, Transferable {
+        case file(URL), image(Data), text(String)
+
+        static var transferRepresentation: some TransferRepresentation {
+            DataRepresentation(importedContentType: .fileURL) { data in
+                guard let url = URL(dataRepresentation: data, relativeTo: nil) else { throw CocoaError(.fileReadCorruptFile) }
+                return Item.file(url)
+            }
+            DataRepresentation(importedContentType: .image) { Item.image($0) }
+            DataRepresentation(importedContentType: .plainText) { Item.text(String(decoding: $0, as: UTF8.self)) }
+        }
+    }
+
+    /// Each attachment is read into the model's context, so a draft stops here however many files are dropped.
+    static let maxAttachments = 10
+    /// Past this a document is not worth reading even in part: extraction would still have to open it.
+    static let maxFileBytes = 200_000_000
+
+    /// What a file on disk is, or nil when it cannot be inspected.
+    struct FileInfo { var isFolder: Bool; var bytes: Int }
+
+    /// Splits `items` into what to load, in order, and one sentence per refusal for the person. `room` is how many more attachments the draft takes. O(items).
+    static func screen(_ items: [Item], room: Int, inspect: (URL) -> FileInfo? = fileInfo) -> (accepted: [Item], notes: [String]) {
+        var accepted: [Item] = [], notes: [String] = [], skipped = 0
+        for item in items {
+            if let note = refusal(of: item, inspect: inspect) {
+                notes.append(note)
+            } else if item == .text("") {
+                continue
+            } else if accepted.count >= max(0, room) {
+                skipped += 1
+            } else {
+                accepted.append(item)
+            }
+        }
+        if skipped > 0 { notes.append(String(localized: "A message holds \(maxAttachments) attachments at most, so \(skipped) more were left out.")) }
+        return (accepted, notes)
+    }
+
+    private static func refusal(of item: Item, inspect: (URL) -> FileInfo?) -> String? {
+        switch item {
+        case .file(let url):
+            guard url.isFileURL else { return String(localized: "\(url.absoluteString) is a web link, not a file.") }
+            guard let info = inspect(url) else { return String(localized: "Couldn’t read \(url.lastPathComponent).") }
+            if info.isFolder { return String(localized: "\(url.lastPathComponent) is a folder. Attach the files in it, or tell Rick the folder’s name.") }
+            if info.bytes > maxFileBytes { return String(localized: "\(url.lastPathComponent) is too large to read.") }
+            let isImage = UTType(filenameExtension: url.pathExtension)?.conforms(to: .image) == true
+            if isImage, info.bytes > AttachmentLoader.maxImageBytes { return String(localized: "\(url.lastPathComponent) is over \(AttachmentLoader.maxImageBytes / 1_000_000) MB, the most an image can be.") }
+            return nil
+        case .image(let data):
+            return data.count > AttachmentLoader.maxImageBytes ? String(localized: "That image is over \(AttachmentLoader.maxImageBytes / 1_000_000) MB, the most an image can be.") : nil
+        case .text(let text): return text.utf8.count > maxFileBytes ? String(localized: "That text is too large to read.") : nil
+        }
+    }
+
+    static func fileInfo(_ url: URL) -> FileInfo? {
+        guard let values = try? url.resourceValues(forKeys: [.isDirectoryKey, .fileSizeKey]) else { return nil }
+        return FileInfo(isFolder: values.isDirectory == true, bytes: values.fileSize ?? 0)
+    }
+
+    /// An attachment for one screened item; nil when it cannot be read as one. Dropped text and images carry no name, so they get a plain one.
+    static func load(_ item: Item, characters: Int) async -> Attachment? {
+        switch item {
+        case .file(let url):
+            return await AttachmentLoader.loadOffMain(url: url, characters: characters)
+        case .image(let data):
+            return await Task.detached { AttachmentLoader.loadImage(data: data, filename: String(localized: "Dropped image")) }.value
+        case .text(let text):
+            let trimmed = text.trimmingCharacters(in: .whitespacesAndNewlines)
+            return trimmed.isEmpty ? nil : Attachment(filename: String(localized: "Dropped text"), text: AttachmentLoader.fit(ExtractedText(text: trimmed, truncated: false), characters: characters))
+        }
     }
 }

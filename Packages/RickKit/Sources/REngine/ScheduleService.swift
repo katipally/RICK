@@ -38,7 +38,9 @@ public struct ScheduleService: Scheduling {
             case .followUp:
                 guard taskID != nil else { throw ChatError.invalidRequest("A follow-up needs a chat or task to continue.") }
                 guard repeating == nil else { throw ChatError.invalidRequest("A follow-up happens once. Use routine for a repeat.") }
-            case .routine: try RoutineStore.validate(RoutineDraft(name: request.title, prompt: request.note, schedule: repeating ?? .once(request.when)), now: now())
+            case .routine:
+                try ScheduleTool.checkAllowed(request.allow)
+                try RoutineStore.validate(RoutineDraft(name: request.title, prompt: request.note, schedule: repeating ?? .once(request.when)), now: now())
             }
         } catch let error as RoutineError { throw ChatError.invalidRequest(error.message) }
         let first = request.kind == .routine ? (repeating ?? .once(request.when)).next(after: now(), in: zone) : request.when
@@ -51,7 +53,7 @@ public struct ScheduleService: Scheduling {
         let invalid = ChatError.invalidRequest("repeats takes daily, weekdays, weekends, weekly, day names such as mon,wed,fri, or every 30m, 2h, 1d.")
         let units = ["m": 60, "min": 60, "mins": 60, "minute": 60, "minutes": 60, "h": 3600, "hr": 3600, "hrs": 3600, "hour": 3600, "hours": 3600, "d": 86_400, "day": 86_400, "days": 86_400]
         do {
-            if let match = words.wholeMatch(of: /every\s+(\d+)\s*([a-z]+)/), let count = Int(match.1), let unit = units[String(match.2)] {
+            if let match = words.wholeMatch(of: /every\s+(\d+)\s*([a-z]+)/), let count = Int(match.1), let unit = units[String(match.2)], count <= RoutineSchedule.maximumInterval / unit {
                 let schedule = RoutineSchedule.every(seconds: count * unit)
                 try schedule.validate()
                 return schedule
@@ -79,7 +81,7 @@ public struct ScheduleService: Scheduling {
             switch request.kind {
             case .remind:
                 let chat = try? await taskID.asyncFlatMap { try await tasks.task($0)?.conversation }
-                let added = try await reminders.add(ReminderDraft(title: request.title, dueAt: request.when, recurrence: repeating, why: request.note, frameID: request.frameID, chatID: chat, taskID: taskID), now: now())
+                let added = try await reminders.add(ReminderDraft(title: request.title, dueAt: request.when, recurrence: repeating, why: request.note, chatID: chat, taskID: taskID), now: now())
                 return ScheduleEntry(id: added.id, kind: .remind, title: added.title, summary: planned.summary, next: planned.next)
             case .followUp:
                 guard let taskID else { throw ChatError.invalidRequest("A follow-up needs a chat or task to continue.") }
@@ -89,6 +91,13 @@ public struct ScheduleService: Scheduling {
                 return ScheduleEntry(id: wait.id, kind: .followUp, title: String(request.note.prefix(80)), summary: "once", next: [request.when])
             case .routine:
                 let added = try await routines.add(RoutineDraft(name: request.title, prompt: request.note, schedule: repeating ?? .once(request.when)), now: now(), system: zone)
+                if !request.allow.isEmpty {
+                    let grants = request.allow.map { name in
+                        let parts = name.split(separator: ".", maxSplits: 1).map(String.init)
+                        return ApprovalGrant(tool: parts[0], action: parts[1], ceiling: .reversibleWrite, lifetime: .thisRoutine(added.id), createdAt: now(), source: "creation")
+                    }
+                    try await routines.grant(added.id, grants, now: now())
+                }
                 return ScheduleEntry(id: added.id, kind: .routine, title: added.name, summary: planned.summary, next: added.nextAt.map { Self.fires($0, added.schedule, in: zone) } ?? [])
             }
         } catch let error as RoutineError { throw ChatError.invalidRequest(error.message) }
@@ -204,7 +213,7 @@ public struct ScheduleService: Scheduling {
     public func runNow(_ id: String) async throws -> BackgroundSummary? {
         guard let attended else { throw ChatError.invalidRequest("Run now needs a chat with the user in it, so it is not available from a task or a routine. Tell the user to use Run now with me in the Routines tab.") }
         guard id.hasPrefix("r_"), let routine = try await routines.routine(id) else { return nil }
-        return try await attended.start(brief: routine.prompt, userWords: "", history: [], from: taskID)
+        return try await attended.start(routine: routine.id, brief: routine.prompt, from: taskID)
     }
 
     /// Cancels by id for an undo and says what it was, nil when it was already gone.
@@ -220,7 +229,7 @@ private extension Optional {
 
 extension ScheduleService {
     /// The `schedule` tool for one turn. `taskID` is the chat or task a follow-up continues; without one the tool still sets reminders and routines.
-    public func tool(approver: Approver, trace: ToolTrace, system: ToolSystem, userWords: String, frameID: Int64?, readOnly: Bool, caller: String) -> ScheduleTool {
-        ScheduleTool(service: self, approver: approver, trace: trace, calendar: system.calendar, now: system.now, userWords: userWords, frameID: frameID, readOnly: readOnly, undo: system.undo, taskID: taskID, caller: caller)
+    public func tool(approver: Approver, trace: ToolTrace, system: ToolSystem, userWords: String, readOnly: Bool, caller: String) -> ScheduleTool {
+        ScheduleTool(service: self, approver: approver, trace: trace, calendar: system.calendar, now: system.now, userWords: userWords, readOnly: readOnly, undo: system.undo, taskID: taskID, caller: caller)
     }
 }

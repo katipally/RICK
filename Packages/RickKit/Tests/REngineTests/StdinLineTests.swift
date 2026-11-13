@@ -59,3 +59,10 @@ private func pipe(feeding data: Data, close: Bool = true) -> Int32 {
     reading.cancel()
     #expect(await reading.value == .end)
 }
+
+@Test func manyShortLinesInOneBlockAreAllReturnedInOrder() async {
+    let fd = pipe(feeding: Data((1...500).map { "\($0)\n" }.joined().utf8))
+    defer { close(fd) }
+    for expected in 1...500 { #expect(await CLIEnvironment.stdinLine(fd: fd) == .line("\(expected)")) }
+    #expect(await CLIEnvironment.stdinLine(fd: fd) == .end)
+}

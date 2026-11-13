@@ -47,7 +47,8 @@ public final class EngineClient: Sendable {
             connection.send((try? Frame.hello(proto: Wire.proto, client: name).line()) ?? Data())
             Task {
                 try? await Task.sleep(for: greetingTimeout)
-                state.withLock { s in s.greeting.take()?.resume(throwing: ClientError.unreachable("The engine did not answer in time.")) }
+                let timedOut = state.withLock { s in s.greeting.take()?.resume(throwing: ClientError.unreachable("The engine did not answer in time.")) != nil }
+                if timedOut { connection.close() }
             }
         }
         return EngineClient(connection: connection, info: info, state: state)

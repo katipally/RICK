@@ -59,8 +59,9 @@ extension MentionSeams {
                   let id = window[kCGWindowNumber as String] as? UInt32, let pid = window[kCGWindowOwnerPID as String] as? Int32, pid != own,
                   let owner = window[kCGWindowOwnerName as String] as? String else { return nil }
             let bundleID = NSRunningApplication(processIdentifier: pid)?.bundleIdentifier ?? ""
-            guard !SensitiveApps.contains(bundleID: bundleID) else { return nil }
-            return WindowInfo(id: id, owner: owner, title: window[kCGWindowName as String] as? String ?? "", bundleID: bundleID)
+            let title = window[kCGWindowName as String] as? String
+            guard !SensitiveApps.covers(bundleID: bundleID, name: owner), !SensitiveApps.hidesWindow(bundleID: bundleID, title: title) else { return nil }
+            return WindowInfo(id: id, owner: owner, title: title ?? "", bundleID: bundleID)
         }
     }
 

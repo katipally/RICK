@@ -1,6 +1,7 @@
 import Foundation
 import FoundationModels
 import os
+import RHome
 
 /// Keeps one turn's transcript inside the model's context so a turn does not fail because the window is full.
 ///
@@ -63,7 +64,7 @@ struct ContextCompactor: Sendable {
         let ends = entries.indices.filter { $0 > headEnd && $0 < start && Self.isPrompt(entries[$0]) } + (start > headEnd ? [start] : [])
         let hasMiddle = live > start + 1
         let units = ends.count + (hasMiddle ? 1 : 0)
-        let cap = max(Int(Double(limit) / 5 * ResultBudget.charactersPerToken), Self.minimumKept)
+        let cap = max(Int(RickLimits.Tokens.characters(tokens: Double(limit) / 5)), Self.minimumKept)
         func region(_ unit: Int) -> [Transcript.Entry] {
             let end = unit > ends.count ? start : ends[unit - 1]
             return Array(entries[headEnd..<end]) + (unit > ends.count ? Array(entries[(start + 1)..<live]) : [])

@@ -51,6 +51,10 @@ rick: the command line for Rick. Rick.app runs the work; this talks to it.
   rick audit [-n COUNT]              what Rick did and who allowed it
   rick undo ID                       reverse a change
   rick doctor                        what works right now
+  rick nm-host                       the link Rick's browser extension starts; a browser runs it, not a person
+  rick app list                      the installed app CLIs; rick app APP --help shows one app's commands
+  rick app APP COMMAND [--option value ...] [--json]
+                                     run an app command through Rick (its approvals apply). Nonzero exit when the command fails
   rick app start|stop|status         the engine host (stop quits it; running tasks resume at the next start); login on|off|status starts it at login
   rick routines [list]               scheduled tasks, each with its next time and last result
   rick routines add NAME PROMPT --every 30m | --at 08:00 [--days weekdays|mon,wed] | --once 2026-12-24T09:00
@@ -66,6 +70,7 @@ rick: the command line for Rick. Rick.app runs the work; this talks to it.
                                      keep the Mac from idle sleep (default 8h, never longer than 24h)
   rick mcp list
   rick mcp add NAME COMMAND [ARGS...] | NAME https://URL [--protocol 2025-11-25|2026-07-28]
+                                     [--client-id ID [--client-secret keychain:NAME]] for a service that issued you an OAuth client
                                      a card shows the exact command; nothing runs until a person allows it (put -- before --options of the command)
   rick mcp rm NAME                   a card asks first
   rick mcp test NAME                 connect and list the server's tools; never calls one

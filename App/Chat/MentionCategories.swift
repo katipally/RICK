@@ -1,4 +1,5 @@
 import Foundation
+import RHome
 import RStore
 import RTools
 
@@ -110,8 +111,8 @@ enum MentionCategories {
         ([contact.name, contact.organization] + contact.phones.prefix(3) + contact.emails.prefix(3)).filter { !$0.isEmpty }.joined(separator: ", ")
     }
 
-    /// A quarter of the model's window in characters at 3.5 per token, so one mention never crowds out the rest of the turn.
-    static func characters(contextTokens: Int?) -> Int { Int(Double(contextTokens ?? 8_192) * 3.5 / 4) }
+    /// A quarter of the model's window in characters, so one mention never crowds out the rest of the turn.
+    static func characters(contextTokens: Int?) -> Int { RickLimits.Context.mentions(window: contextTokens ?? RickLimits.Context.defaultWindow) }
 
     static func cap(_ text: String, to characters: Int) -> String {
         text.count > characters ? String(text.prefix(characters)) + "\n[Cut to fit the model's context.]" : text

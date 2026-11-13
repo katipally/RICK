@@ -138,14 +138,14 @@ func aFailingOrEmptySummarizerLeavesTheDeterministicDigest(mode: Int) async thro
 
 @Test func theDigestLeavesOutResultsOfWithheldToolsAndKeepsTheRest() {
     let region = [prompt("What happened in my 3pm meeting?"), calls("m", "meeting_search"), output("m", "Transcript: salary talk", "meeting_search"), calls("f"), output("f", "notes.txt contents", "files"), reply("Done.")]
-    let held = ContextCompactor.digest(region, cap: 2_000, withholding: ["timeline", "meeting_search"])
+    let held = ContextCompactor.digest(region, cap: 2_000, withholding: ["chat_search", "meeting_search"])
     #expect(!held.contains("salary") && held.contains("User: What happened") && held.contains("notes.txt contents") && held.contains("Rick: Done."))
     #expect(ContextCompactor.digest(region, cap: 2_000).contains("salary talk"))
 }
 
 @Test func aFoldHandsTheSummarizerNoWithheldResultsAndNoneWhenNothingIsWithheld() async throws {
     var entries = [instructions]
-    for turn in 0..<40 { entries += [prompt("Request \(turn)"), calls("t\(turn)", "timeline"), output("t\(turn)", "SCREEN TEXT \(turn)", "timeline"), reply("Answer \(turn).")] }
+    for turn in 0..<40 { entries += [prompt("Request \(turn)"), calls("t\(turn)", "chat_search"), output("t\(turn)", "RESULT TEXT \(turn)", "chat_search"), reply("Answer \(turn).")] }
     let start = entries.count
     entries += [prompt("CURRENT REQUEST"), calls("live"), output("live", "LIVE")]
     let held = Box(), open = Box()
@@ -153,10 +153,10 @@ func aFailingOrEmptySummarizerLeavesTheDeterministicDigest(mode: Int) async thro
         let fit = ContextCompactor(limit: 1_500, count: tokens, summarize: { seen.add($0); return "short" }, withholding: withholding)
         _ = try await fit.fit(entries, turnStart: start)
     }
-    try await digests(withholding: ["timeline"], into: held)
+    try await digests(withholding: ["chat_search"], into: held)
     try await digests(withholding: [], into: open)
-    #expect(!held.digests.isEmpty && held.digests.allSatisfy { !$0.contains("SCREEN TEXT") })
-    #expect(open.digests.contains { $0.contains("SCREEN TEXT") })
+    #expect(!held.digests.isEmpty && held.digests.allSatisfy { !$0.contains("RESULT TEXT") })
+    #expect(open.digests.contains { $0.contains("RESULT TEXT") })
 }
 
 private final class Box: @unchecked Sendable {
@@ -248,7 +248,7 @@ private func fitTurn(_ request: ModelRequest, limit: Int, calls: SummaryCalls) a
     old.context = "Now: 10:01."
     let request = ModelRequest(messages: [old, .assistant("ten"), .user("and now")], turnContext: "Now: 10:05.")
     let prepared = try LocalTranscript.prepare(request)
-    #expect(texts(prepared.history).prefix(2).last?.hasSuffix("Now: 10:01.") == true)
-    #expect(texts([prepared.promptEntry]).last?.hasSuffix("Now: 10:05.") == true)
+    #expect(texts(prepared.history).prefix(2).last == "<rick_context>\nNow: 10:01.\n</rick_context>")
+    #expect(texts([prepared.promptEntry]).last == "<rick_context>\nNow: 10:05.\n</rick_context>")
     #expect(!texts(prepared.history).contains { $0.contains("Now: 10:05.") })
 }

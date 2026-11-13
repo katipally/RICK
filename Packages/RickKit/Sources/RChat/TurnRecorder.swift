@@ -76,6 +76,9 @@ public actor TurnRecorder {
     }
 
     /// Starts the task's report with `line`, ahead of what the model said, for something the person must not miss in a result that reads as a success.
+    /// The reply text so far, which a long job keeps as its progress note.
+    public func latestText() -> String { text.latest }
+
     public func lead(with line: String) { reportLead = line + "\n\n" }
 
     public func finish(_ end: ReplyEnd) async {

@@ -49,6 +49,6 @@ public enum TurnSource: String, Sendable, CaseIterable {
     public static let hiddenFromExternal: Set<String> = [
         "computer", "screen_context", "desktop_worker", "window_dom",
         "task", "ask_user", "wait_until", "schedule", "update_plan",
-        "card", "board", "chat_search", "find_tools", "use_tool", "find_mcp_tools", "call_mcp_tool"
+        "card", "board", "walkthrough", "chat_search", "personal", "find_tools", "use_tool", "find_mcp_tools", "call_mcp_tool"
     ]
 }

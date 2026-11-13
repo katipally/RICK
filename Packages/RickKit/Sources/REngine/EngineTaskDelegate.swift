@@ -16,8 +16,20 @@ public final class EngineTaskDelegate: TaskDelegating {
         try await start(brief: brief, userWords: userWords, history: history, agent: .rick, directory: nil, from: from)
     }
 
+    public func start(routine: String, brief: String, from: TaskID?) async throws -> BackgroundSummary {
+        BackgroundSummary(try await engine.startBackground(BackgroundJob(brief: brief, userWords: "", startedBy: from, routineID: routine)))
+    }
+
     public func start(brief: String, userWords: String, history: [NeutralMessage], agent: TaskAgent, directory: String?, from: TaskID?) async throws -> BackgroundSummary {
         BackgroundSummary(try await engine.startBackground(BackgroundJob(brief: brief, userWords: userWords, history: history, startedBy: from, agent: AgentKind(rawValue: agent.rawValue), directory: directory)))
+    }
+
+    public func start(brief: String, userWords: String, history: [NeutralMessage], agentName: String?, longJob: Bool, minutes: Int?, from: TaskID?) async throws -> BackgroundSummary {
+        BackgroundSummary(try await engine.startBackground(BackgroundJob(brief: brief, userWords: userWords, history: history, startedBy: from, agentName: agentName, longJob: longJob, minutes: minutes)))
+    }
+
+    public func startCrew(goal: String, members: [CrewMember], userWords: String, from: TaskID?) async throws -> BackgroundSummary {
+        BackgroundSummary(try await engine.startCrew(goal: goal, members: members, userWords: userWords, startedBy: from))
     }
 
     public func list() async -> [BackgroundSummary] {

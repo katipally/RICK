@@ -35,21 +35,33 @@ public struct TurnJob: Sendable {
     public var resuming: TaskID?
     /// The line telling which background tasks ended since the last reply. Only the Notch tells of them, and a retry reuses the line its first try took.
     public var report: String?
+    /// The `WorkerRole` id of a crew helper's turn, which limits the tools it is built with.
+    public var role: String?
     /// The memory block the conversation read when it began, so the prompt prefix holds. Filled in by the runner.
     public var memory: String?
     /// The conversation this turn belongs to, or nil for a turn that keeps none. Filled in by the runner.
     public var conversation: String?
+    /// The side chat's title and pinned facts, when the conversation is one. Filled in by the runner.
+    public var chatNote: String?
+    /// The summary the conversation's earlier turns were folded into, once there is one. Filled in by the runner.
+    public var foldSummary: String?
+    /// A long job's goal note and latest progress, added to the instructions so a context squeeze never folds them.
+    public var pinned: String?
+    /// A long job's progress notes. They come from earlier replies, so they go in as labeled data with the turn's context and never into the instructions.
+    public var pinnedNotes: String?
+    /// A screenshot of the window the person was looking at when they began speaking. It is sent only when the turn's route already reads images, and it is never saved with the message.
+    public var glance: ImageSource?
 
     public init(taskID: TaskID?, source: TurnSource, prompt: String, content: [ContentBlock]? = nil, userWords: String, intentWords: String? = nil, history: [NeutralMessage] = [], budget: TurnBudget? = nil,
-                model: ModelArgument? = nil, revealed: @escaping @Sendable () async -> [Int: String]? = { nil }, steer: SteerQueue = SteerQueue(), storedPrompt: Bool = false, skill: String? = nil, resuming: TaskID? = nil, report: String? = nil) {
+                model: ModelArgument? = nil, revealed: @escaping @Sendable () async -> [Int: String]? = { nil }, steer: SteerQueue = SteerQueue(), storedPrompt: Bool = false, skill: String? = nil, resuming: TaskID? = nil, report: String? = nil, role: String? = nil) {
         self.taskID = taskID; self.source = source; self.prompt = prompt; self.content = content ?? [.text(prompt)]; self.userWords = userWords; self.intentWords = intentWords; self.history = history
-        self.budget = budget; self.model = model; self.revealed = revealed; self.steer = steer; self.storedPrompt = storedPrompt; self.skill = skill; self.resuming = resuming; self.report = report
+        self.budget = budget; self.model = model; self.revealed = revealed; self.steer = steer; self.storedPrompt = storedPrompt; self.skill = skill; self.resuming = resuming; self.report = report; self.role = role
     }
 }
 
 extension TurnSource {
     /// The source of a task by where it came from: a background task, a routine, or anything a client started.
-    public init(origin: String) { self = origin == TaskRecord.backgroundOrigin ? .task : origin == Routine.origin ? .routine : .cli }
+    public init(origin: String) { self = origin == TaskRecord.backgroundOrigin || origin == TaskRecord.crewOrigin ? .task : origin == Routine.origin ? .routine : .cli }
 }
 
 /// What a turn shows a surface as it goes. Updates arrive in order, on the caller's actor.
@@ -85,6 +97,8 @@ public final class TurnRunner: Sendable {
         /// A conversation of its own, such as the command line's.
         case new
         case existing(String)
+        /// A conversation whose turn goes on from its last reply, so no message is added.
+        case continuing(String)
         /// The live one, with its last reply taken back so the message is answered again.
         case retry(String)
     }
@@ -112,6 +126,7 @@ public final class TurnRunner: Sendable {
 
     private struct State {
         var sessions: SessionManager?
+        var ended: (@Sendable (TaskID) async -> Void)?
         /// Least recently used first.
         var order: [String] = []
         var conversations: [String: Conversation] = [:]
@@ -153,6 +168,9 @@ public final class TurnRunner: Sendable {
     public func attach(_ sessions: SessionManager) { state.withLock { $0.sessions = sessions } }
     public var sessions: SessionManager? { state.withLock { $0.sessions } }
 
+    /// Told of a task whose turn ended for good, not one parked on a wait or a question, so what was allowed for just that task can end with it.
+    public func whenTaskEnds(_ handler: @escaping @Sendable (TaskID) async -> Void) { state.withLock { $0.ended = handler } }
+
     /// The skill a message picks: a skill chip anywhere in it, else `$name` as the first word of its text.
     public static func skillName(in content: [ContentBlock]) -> String? {
         for case .mention(let mention) in content where mention.kind == .skill { return mention.name }
@@ -172,7 +190,7 @@ public final class TurnRunner: Sendable {
             segment = context.segmentID; startedNew = context.startedNewSegment
         case .new:
             segment = try await sessions.startConversation(source: source.rawValue); startedNew = true
-        case .existing(let id):
+        case .existing(let id), .continuing(let id):
             guard await sessions.segment(id) != nil else { throw ChatError.invalidRequest("This conversation no longer exists.") }
             segment = id
         case .retry(let id):
@@ -184,13 +202,14 @@ public final class TurnRunner: Sendable {
         do {
             if case .retry = target {
                 var removed: String?
-                if let last = await sessions.messages(inSegment: segment).last, last.role == .assistant {
+                if let last = await sessions.messages(inSegment: segment).last(where: { !$0.content.isTaskReport }), last.role == .assistant {
                     try await sessions.deactivateMessage(last.id)
                     removed = last.id
                 }
                 state.withLock { if $0.conversations[segment]?.transcript.last?.role == .assistant { $0.conversations[segment]?.transcript.removeLast() } }
                 return Opened(segmentID: segment, startedNew: false, userMessageID: nil, removedReplyID: removed)
             }
+            if case .continuing = target { return Opened(segmentID: segment, startedNew: false, userMessageID: nil, removedReplyID: nil) }
             let id = try await sessions.append(role: .user, content: content, status: .complete, to: segment)
             state.withLock { $0.conversations[segment]?.transcript.append(NeutralMessage(role: .user, content: content)) }
             return Opened(segmentID: segment, startedNew: startedNew, userMessageID: id, removedReplyID: nil)
@@ -198,6 +217,22 @@ public final class TurnRunner: Sendable {
             release(segment)
             throw error
         }
+    }
+
+    /// Stores a prompt (when there is one) and its result in a conversation as one exchange, for a task that ran beside a reply in it. False, with nothing written, while the conversation is replying; the pair is written under one claim, so no turn lands between them.
+    public func appendExchange(prompt: String?, reply: String, to segment: String) async throws -> Bool {
+        guard let sessions else { return true }
+        guard await sessions.segment(segment) != nil else { return true }
+        try await load(segment, from: sessions)
+        guard state.withLock({ $0.claim(segment) }) else { return false }
+        defer { release(segment) }
+        if let prompt { _ = try await sessions.append(role: .user, content: [.text(prompt)], status: .complete, to: segment) }
+        _ = try await sessions.append(role: .assistant, content: [.text(reply)], status: .complete, to: segment)
+        state.withLock {
+            if let prompt { $0.conversations[segment]?.transcript.append(NeutralMessage(role: .user, content: [.text(prompt)])) }
+            if let message = transcriptMessage(role: .assistant, content: [.text(reply)], status: .complete) { $0.conversations[segment]?.transcript.append(message) }
+        }
+        return true
     }
 
     /// Lets go of a conversation `open` claimed, when its turn never reached `run`.
@@ -225,9 +260,9 @@ public final class TurnRunner: Sendable {
     // MARK: running
 
     /// Runs one turn to its end and reports it to `observe` as it goes. `segment` is the conversation `open` returned, or nil for a turn that keeps none, whose `job.history` stands.
-    /// `beforeEnd` runs once the model has stopped and before the task ends; it returns false for a turn the engine is leaving running to be resumed at the next launch.
+    /// `beforeEnd` runs once the model has stopped and before the task ends, told whether the turn failed; it returns false for a turn the engine is leaving running to be resumed at the next launch.
     /// Cost per event is O(1) plus one snapshot save a second; the history is read once per turn.
-    public func run(_ job: TurnJob, in segment: String?, recorder: TurnRecorder?, beforeEnd: (@Sendable () async -> Bool)? = nil, isolation: isolated (any Actor)? = #isolation,
+    public func run(_ job: TurnJob, in segment: String?, recorder: TurnRecorder?, beforeEnd: (@Sendable (_ failed: Bool) async -> Bool)? = nil, isolation: isolated (any Actor)? = #isolation,
                     observe: (TurnUpdate) async -> Void) async -> TurnResult {
         defer { if let segment { release(segment) } }
         let sessions = segment == nil ? nil : self.sessions
@@ -265,10 +300,13 @@ public final class TurnRunner: Sendable {
                 await observe(.replyStarted(id: id))
                 let held = state.withLock { $0.conversations[segment] }
                 // The stored message, with its pictures loaded when the conversation was read from the store.
-                if let latest = held?.transcript.last { job.content = latest.content }
-                job.history = Array((held?.transcript ?? []).dropLast())
+                // A turn that goes on from a reply has no new message to answer, so its own content stands. History the job brought, such as the chat a task started from, comes after the conversation's.
+                let transcript = held?.transcript ?? []
+                if let latest = transcript.last, latest.role == .user { job.content = latest.content; job.history = Array(transcript.dropLast()) + job.history } else { job.history = transcript + job.history }
                 job.memory = held?.memory
                 job.conversation = segment
+                job.chatNote = await sessions.sideNote(for: segment)
+                job.foldSummary = held?.folds.summary
             }
             try Task.checkCancellation()
             let ready = try await prepare(job)
@@ -299,7 +337,9 @@ public final class TurnRunner: Sendable {
                 case .turnStats(_, let limit):
                     limited = limit != nil
                     await recorder?.record(event); changed = false
-                case .notice, .childStarted, .childEnded, .toolDetail:
+                case .toolDetail:
+                    reply.apply(event); await recorder?.record(event); changed = false
+                case .notice, .childStarted, .childEnded:
                     await recorder?.record(event); changed = false
                 case .steered(let text):
                     let unseen = await job.revealed().map { reply.cut(toShown: $0) } ?? false
@@ -338,7 +378,7 @@ public final class TurnRunner: Sendable {
         // Stop returns from the stream before the model or a tool has unwound; a new turn must not overlap it.
         if let running, !(await running.stop(timeout: .seconds(5))) { RickLog.error("The model was still running 5 seconds after the turn ended; continuing without it.") }
         await prepared?.cleanup()
-        if let beforeEnd, !(await beforeEnd()) { return TurnResult(end: .interrupted, failure: nil, saveError: nil, replyStored: live != nil) }
+        if let beforeEnd, !(await beforeEnd(failure != nil)) { return TurnResult(end: .interrupted, failure: nil, saveError: nil, replyStored: live != nil) }
 
         // Stop cancels the caller's task, so cancellation is read once, here.
         let stopped = Task.isCancelled
@@ -355,7 +395,10 @@ public final class TurnRunner: Sendable {
         if !stopped, !parked, failure == nil, text.isEmpty { failure = Self.noAnswer }
         let end: ReplyEnd = parked ? .complete : stopped ? .stopped : failure.map(unavailable ? ReplyEnd.unavailable : ReplyEnd.failed) ?? (limited ? .limited : cutOff ? .cutOff : .complete)
         reply.finish(end)
-        if !parked { await recorder?.finish(end) }
+        if !parked, let recorder {
+            await recorder.finish(end)
+            await state.withLock { $0.ended }?(recorder.taskID)
+        }
         if let live { await observe(.reply(id: live, reply)) }
 
         var saveError: String?
