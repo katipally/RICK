@@ -34,14 +34,16 @@ public final class FoldMemory: Sendable {
     private let fold = OSAllocatedUnfairLock<ContextFold?>(initialState: nil)
     public init() {}
     var current: ContextFold? { fold.withLock { $0 } }
+    /// What the folded turns said, or nil before the first fold.
+    public var summary: String? { current?.summary }
     func remember(_ value: ContextFold) { fold.withLock { $0 = value } }
     public func reset() { fold.withLock { $0 = nil } }
 }
 
 /// What `--model` asks for: `auto`, `local`, `pcc`, or a provider with an optional model id, such as `anthropic:claude-opus-5-5`.
-/// `route` is the same word Settings stores, so the app reads it with `RoutePreference(setting:)`. It grants nothing: consent and keys still decide.
+/// It becomes the first line of the model chain for that turn, so the app reads `route` and `model` with `ChainEntry(setting:)`. It grants nothing: consent and keys still decide.
 public struct ModelArgument: Sendable, Equatable {
-    /// Provider names the route setting accepts besides `auto`, `local` and `pcc`. A test keeps this equal to `CloudProvider`.
+    /// Provider names a model chain line accepts besides `auto`, `local` and `pcc`. A test keeps this equal to `CloudProvider`.
     public static let providers = ["anthropic", "google", "openai", "minimax", "openrouter", "custom"]
     /// What `--model` takes, in words, for the error a bad value gets.
     public static var usage: String {

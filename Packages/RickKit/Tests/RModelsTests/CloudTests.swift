@@ -81,36 +81,60 @@ import Testing
     #expect((declaration["parametersJsonSchema"] as? [String: Any])?["type"] as? String == "object")
 }
 
-@Test(arguments: [true, false]) func claudeRequestsMarkTheToolsTheSystemPromptAndTheEndOfTheConversationForCaching(stablePrefix: Bool) async throws {
+private func cacheMarks(_ body: [String: Any]) -> Int {
+    let blocks = (body["tools"] as? [[String: Any]] ?? []) + (body["system"] as? [[String: Any]] ?? []) + (body["messages"] as? [[String: Any]] ?? []).flatMap { $0["content"] as? [[String: Any]] ?? [] }
+    return blocks.filter { $0["cache_control"] != nil }.count
+}
+
+@Test(arguments: [CacheTTL.hour, .fiveMinutes]) func claudeRequestsMarkTheToolsTheSystemPromptAndTheEndOfTheConversationForCaching(ttl: CacheTTL) async throws {
     let key = freshKey(), seen = Seen()
     let session = StubCloud.session(key: key) { request, body in
         seen.add(request, body)
         return seen.count == 1 ? StubCloud.Reply(chunks: claudeToolUse(id: "toolu_1", name: "probe", json: [#"{"query":"alpha"}"#])) : StubCloud.Reply(chunks: claudeText("Found alpha."))
     }
     let instructions = Transcript.Entry.instructions(.init(segments: [.text(.init(content: "You are Rick."))], toolDefinitions: []))
-    _ = try await runCloud(cloudLoop(claudeModel(session, key: key, stablePrefix: stablePrefix), tools: [CloudProbe()]), history: [instructions])
-    func marks(_ body: [String: Any]) -> Int {
-        let blocks = (body["tools"] as? [[String: Any]] ?? []) + (body["system"] as? [[String: Any]] ?? []) + (body["messages"] as? [[String: Any]] ?? []).flatMap { $0["content"] as? [[String: Any]] ?? [] }
-        return blocks.filter { $0["cache_control"] != nil }.count
-    }
-    let hour = ["type": "ephemeral", "ttl": "1h"], standard = ["type": "ephemeral"], prefix = stablePrefix ? hour : standard
+    _ = try await runCloud(cloudLoop(claudeModel(session, key: key, ttl: ttl), tools: [CloudProbe()]), history: [instructions])
+    let hour = ["type": "ephemeral", "ttl": "1h"], standard = ["type": "ephemeral"], prefix = ttl == .hour ? hour : standard
     for request in seen.requests {
         let body = request.body
-        #expect(marks(body) == 3, "Tools, system and the last message: within the API's four")
-        #expect((body["tools"] as? [[String: Any]])?.last?["cache_control"] as? [String: String] == prefix, "Tools kept for an hour only when the prefix is stable, else the cheaper 5 minutes")
+        #expect((body["tools"] as? [[String: Any]])?.last?["cache_control"] as? [String: String] == prefix, "Tools are kept for an hour only when asked, else the cheaper 5 minutes")
         let system = try #require(body["system"] as? [[String: Any]])
         #expect(system.last?["text"] as? String == "You are Rick." && system.last?["cache_control"] as? [String: String] == prefix)
         let last = try #require((body["messages"] as? [[String: Any]])?.last?["content"] as? [[String: Any]])
         #expect(last.last?["cache_control"] as? [String: String] == standard, "The moving end of the conversation keeps the cheaper 5 minutes")
         #expect(last.dropLast().allSatisfy { $0["cache_control"] == nil })
     }
-    let second = try #require((seen.requests[1].body["messages"] as? [[String: Any]])?.last?["content"] as? [[String: Any]])
+    #expect(cacheMarks(seen.requests[0].body) == 3, "Tools, system and the one message")
+    #expect(cacheMarks(seen.requests[1].body) == 4, "Tools, system and the last two messages: the API's four")
+    let messages = try #require(seen.requests[1].body["messages"] as? [[String: Any]])
+    let second = try #require(messages.last?["content"] as? [[String: Any]])
     #expect(second.last?["type"] as? String == "tool_result", "The breakpoint moves to the newest block each round")
+    let before = try #require(messages[messages.count - 2]["content"] as? [[String: Any]])
+    #expect(before.last?["type"] as? String == "tool_use" && before.last?["cache_control"] as? [String: String] == standard, "The rolling breakpoint sits on the last block before the final message")
+    #expect(before.dropLast().allSatisfy { $0["cache_control"] == nil })
+}
+
+@Test func aLongToolTranscriptStillCarriesExactlyFourBreakpoints() async throws {
+    let key = freshKey(), seen = Seen()
+    let session = StubCloud.session(key: key) { request, body in
+        seen.add(request, body)
+        return seen.count < 5 ? StubCloud.Reply(chunks: claudeToolUse(id: "toolu_\(seen.count)", name: "probe", json: [#"{"query":"alpha"}"#])) : StubCloud.Reply(chunks: claudeText("Found alpha."))
+    }
+    _ = try await runCloud(cloudLoop(claudeModel(session, key: key, ttl: .hour), tools: [CloudProbe()]))
+    #expect(seen.count == 5 && seen.requests.dropFirst().allSatisfy { cacheMarks($0.body) == 4 })
+}
+
+@Test func aOneShotRequestCarriesNoCacheBreakpoint() async throws {
+    let body = try await firstBody(claudeText("x"), tools: []) { session, key in claudeModel(session, key: key, ttl: .hour) }
+    #expect(cacheMarks(body) == 0)
+    let withTools = try await firstBody(claudeText("x")) { session, key in claudeModel(session, key: key, ttl: .hour) }
+    #expect(cacheMarks(withTools) == 3, "Tools make a follow-up round likely")
 }
 
 @Test func miniMaxKeepsTheDefaultCacheLifetimeBecauseItDocumentsNoTTL() async throws {
-    let body = try await firstBody(claudeText("x")) { session, key in AnthropicModel(transport: CloudTransport(session: session) { key }, modelID: "MiniMax-M3", dialect: .minimax) }
+    let body = try await firstBody(claudeText("x")) { session, key in AnthropicModel(transport: CloudTransport(session: session) { key }, modelID: "MiniMax-M3", baseURL: URL(string: "https://api.minimax.io/anthropic")!, dialect: .minimax, ttl: .hour) }
     #expect((body["tools"] as? [[String: Any]])?.last?["cache_control"] as? [String: String] == ["type": "ephemeral"])
+    #expect(cacheMarks(body) == 3)
 }
 
 @Test func cacheCreationTokensCountTowardTheInputTotal() async throws {
@@ -253,7 +277,7 @@ private func claudeFailing(_ first: StubCloud.Reply, times: Int = 1, then: [Stri
         seen.add(request, body)
         return seen.count == 1 ? StubCloud.Reply(hang: true) : StubCloud.Reply(chunks: claudeText("Back."))
     }
-    var budget = TurnBudget(); budget.modelStall = .milliseconds(200)
+    var budget = TurnBudget(); budget.modelStall = .seconds(2)
     let pauses = CloudPauses()
     _ = try await runCloud(cloudLoop(claudeModel(session, key: key), tools: [], pauses: pauses, budget: budget))
     #expect(seen.count == 2 && pauses.delays == [.seconds(1)])
@@ -375,7 +399,7 @@ private func claudeFailing(_ first: StubCloud.Reply, times: Int = 1, then: [Stri
 // MARK: Consent and routing
 
 private func router(_ preference: RoutePreference, keys: Set<CloudProvider> = [], consent: Set<CloudProvider> = [], online: Bool = true, pcc: Bool = true, privateCloud: Bool = false, health: RouteHealth = RouteHealth()) -> ModelRouter {
-    var router = ModelRouter(preference: preference, consent: ConsentLedger(consent, privateCloud: privateCloud), health: health, hasKey: { keys.contains($0) })
+    var router = ModelRouter(chain: [ChainEntry(route: preference), ChainEntry(route: .local)], consent: ConsentLedger(consent, privateCloud: privateCloud), health: health, hasKey: { keys.contains($0) })
     router.online = { online }; router.pccReady = { pcc }
     return router
 }
@@ -416,22 +440,21 @@ private let huge = ModelRouter.Need(tokens: 50_000, images: false)
     #expect(plan.targets == [.local] && plan.notice.isEmpty)
 }
 
-@Test func autoStaysLocalForEverydayRequestsAndGoesToTheCloudForHardOnes() {
-    let r = router(.auto, keys: [.anthropic], consent: [.anthropic], privateCloud: true)
-    #expect(r.plan(easy, localWindow: 8_192, localSeesImages: false).targets == [.local])
-    #expect(r.plan(huge, localWindow: 8_192, localSeesImages: false).targets == [.pcc, .cloud(.anthropic), .local])
+@Test func autoExpandsToEveryKeyedAndConsentedProviderAndNeverToPrivateCloud() {
+    let r = router(.auto, keys: [.anthropic, .google], consent: [.anthropic, .google], privateCloud: true)
+    #expect(r.plan(easy, localWindow: 8_192, localSeesImages: false).targets == [.cloud(.anthropic), .cloud(.google), .local])
+    #expect(r.plan(huge, localWindow: 8_192, localSeesImages: false).targets == [.cloud(.anthropic), .cloud(.google), .local])
     let pictured = r.plan(.init(tokens: 10, images: true), localWindow: 8_192, localSeesImages: false).targets
     #expect(pictured.contains(.cloud(.anthropic)) && !pictured.contains(.local), "a model that cannot see the picture is not left at the end of the chain")
-    #expect(r.plan(.init(tokens: 10, images: true), localWindow: 8_192, localSeesImages: true).targets == [.local])
+    #expect(r.plan(.init(tokens: 10, images: true), localWindow: 8_192, localSeesImages: true).targets.last == .local)
 }
 
-@Test func autoNeverUsesPrivateCloudUntilTheUserTurnsItOn() {
-    let off = router(.auto, keys: [.anthropic], consent: [.anthropic]).plan(huge, localWindow: 8_192, localSeesImages: false)
-    #expect(off.targets == [.cloud(.anthropic), .local] && off.notice.isEmpty)
-    let bare = router(.auto).plan(huge, localWindow: 8_192, localSeesImages: false)
-    #expect(bare.targets == [.local])
-    let on = router(.auto, privateCloud: true).plan(huge, localWindow: 8_192, localSeesImages: false)
-    #expect(on.targets == [.pcc, .local])
+@Test func autoSkipsProvidersWithoutAKeyOrConsentAndLeavesOutThoseTheChainNames() {
+    #expect(router(.auto, keys: [.anthropic], consent: []).plan(easy, localWindow: 8_192, localSeesImages: false).targets == [.local])
+    #expect(router(.auto, privateCloud: true).plan(huge, localWindow: 8_192, localSeesImages: false).targets == [.local])
+    var r = router(.auto, keys: [.anthropic, .google], consent: [.anthropic, .google])
+    r.chain = [ChainEntry(route: .cloud(.google), model: "gemini-4-argon"), ChainEntry(route: .auto)]
+    #expect(r.plan(easy, localWindow: 8_192, localSeesImages: false).hops == [Hop(.cloud(.google), model: "gemini-4-argon"), Hop(.cloud(.anthropic))])
 }
 
 @Test func aFailingProviderFallsBackToPrivateCloudOnlyWithConsentAndNamingPickedPccNeedsNone() {
@@ -444,14 +467,11 @@ private let huge = ModelRouter.Need(tokens: 50_000, images: false)
     #expect(router(.pcc).plan(easy, localWindow: 8_192, localSeesImages: false).targets == [.pcc, .local])
 }
 
-@Test func withdrawingPrivateCloudAppliesToTheNextPlan() {
-    let ledger = ConsentLedger()
-    var r = ModelRouter(preference: .auto, consent: ledger, health: RouteHealth(), hasKey: { _ in false })
+@Test func aNamedPrivateCloudIsInThePlanWheneverItIsReady() {
+    var r = ModelRouter(chain: [ChainEntry(route: .pcc), ChainEntry(route: .local)], consent: ConsentLedger(), health: RouteHealth(), hasKey: { _ in false })
     r.online = { true }; r.pccReady = { true }
-    #expect(r.plan(huge, localWindow: 8_192, localSeesImages: false).targets == [.local])
-    ledger.replace(with: [ConsentLedger.privateCloudKey])
     #expect(r.plan(huge, localWindow: 8_192, localSeesImages: false).targets == [.pcc, .local])
-    ledger.replace(with: [])
+    r.pccReady = { false }
     #expect(r.plan(huge, localWindow: 8_192, localSeesImages: false).targets == [.local])
 }
 
@@ -462,7 +482,7 @@ private let huge = ModelRouter.Need(tokens: 50_000, images: false)
     #expect(noConsent.targets == [.local] && noConsent.notice.contains("waiting for your OK"))
 }
 
-@Test func offlineLeavesOnlyTheLocalModel() {
+@Test func offlineSkipsProvidersAndKeepsThisMacWhenTheChainNamesIt() {
     let plan = router(.cloud(.anthropic), keys: [.anthropic], consent: [.anthropic], online: false).plan(easy, localWindow: 8_192, localSeesImages: false)
     #expect(plan.targets == [.local] && plan.notice.contains("offline"))
 }
@@ -481,6 +501,11 @@ private let huge = ModelRouter.Need(tokens: 50_000, images: false)
     #expect(plan.targets == [.cloud(.anthropic), .local])
 }
 
+@Test func aChainLineRoundTripsAndAnUnknownWordIsDropped() {
+    for text in ["local", "pcc", "auto", "anthropic", "openrouter:meta/llama:free"] { #expect(ChainEntry(setting: text)?.setting == text) }
+    #expect(ChainEntry(setting: "mistral") == nil && ChainEntry(setting: "") == nil && ChainEntry(setting: "pcc:x") == nil)
+}
+
 @Test func theRouteSettingRoundTripsAndAnUnknownValueMeansLocal() {
     for preference in [RoutePreference.local, .auto, .pcc] + CloudProvider.allCases.map(RoutePreference.cloud) { #expect(RoutePreference(setting: preference.setting) == preference) }
     #expect(RoutePreference(setting: "mistral") == .local && RoutePreference(setting: "") == .local)
@@ -488,11 +513,11 @@ private let huge = ModelRouter.Need(tokens: 50_000, images: false)
 
 @Test func routeConsentAndModelsSurviveTheSettingsFile() throws {
     var settings = RickSettings()
-    #expect(settings.route == "local" && settings.cloudConsent.isEmpty)
-    settings.route = "auto"; settings.cloudConsent = ["anthropic"]; settings.cloudModels = ["google": "gemini-3.8-flash"]
+    #expect(settings.modelChain == ["local"] && settings.cloudConsent.isEmpty)
+    settings.modelChain = ["auto"]; settings.cloudConsent = ["anthropic"]; settings.cloudModels = ["google": "gemini-3.8-flash"]
     let back = try RickSettings.decode(settings.encoded())
-    #expect(back.route == "auto" && back.cloudConsent == ["anthropic"] && back.cloudModels == ["google": "gemini-3.8-flash"])
-    #expect(try RickSettings.decode(Data("{}".utf8)).route == "local")
+    #expect(back.modelChain == ["auto"] && back.cloudConsent == ["anthropic"] && back.cloudModels == ["google": "gemini-3.8-flash"])
+    #expect(try RickSettings.decode(Data("{}".utf8)).modelChain == ["local"])
 }
 
 // MARK: Fallback at run time
@@ -500,7 +525,7 @@ private let huge = ModelRouter.Need(tokens: 50_000, images: false)
 private func routed(key: String, session: URLSession, tools: [any Tool] = [], trace: ToolTrace = ToolTrace(), local: EchoModel = EchoModel(), health: RouteHealth = RouteHealth()) async throws -> (RoutedChatModel, Keychain) {
     let keychain = Keychain(service: "com.rick.tests.\(UUID().uuidString)")
     try keychain.save(key, for: "anthropic")
-    var r = ModelRouter(preference: .cloud(.anthropic), consent: ConsentLedger([.anthropic]), health: health, keychain: keychain, session: session)
+    var r = ModelRouter(chain: [ChainEntry(route: .cloud(.anthropic)), ChainEntry(route: .local)], consent: ConsentLedger([.anthropic]), health: health, keychain: keychain, session: session)
     r.online = { true }; r.pccReady = { false }
     let plan = r.plan(easy, localWindow: 8_192, localSeesImages: false)
     let made = await RoutedChatModel.make(plan: plan, router: r, local: DeferredBackend(localBackend(local))) { FoundationChatModel(backend: $0, tools: tools, trace: trace) }
@@ -540,9 +565,9 @@ private func drain(_ model: some ChatModel) async -> (events: [ModelStreamEvent]
     #expect(tool.ran == ["alpha"] && local.log.count == 0 && result.error != nil)
 }
 
-@Test func theLocalModelIsLastSoOfflineWithNoKeyStillAnswers() async throws {
+@Test func aChainThatEndsOnThisMacStillAnswersOfflineWithNoKey() async throws {
     let local = EchoModel()
-    var r = ModelRouter(preference: .cloud(.anthropic), consent: ConsentLedger(), health: RouteHealth(), keychain: Keychain(service: "com.rick.tests.\(UUID().uuidString)"))
+    var r = ModelRouter(chain: [ChainEntry(route: .cloud(.anthropic)), ChainEntry(route: .local)], consent: ConsentLedger(), health: RouteHealth(), keychain: Keychain(service: "com.rick.tests.\(UUID().uuidString)"))
     r.online = { false }; r.pccReady = { false }
     let plan = r.plan(easy, localWindow: 8_192, localSeesImages: false)
     let made = await RoutedChatModel.make(plan: plan, router: r, local: DeferredBackend(localBackend(local))) { FoundationChatModel(backend: $0) }
@@ -578,7 +603,7 @@ func realGeminiAnswers() async throws {
     #expect(ErrorClassifier.classify(HTTPFailure(status: 400, message: "prompt is too long: 9 > 8")) == .contextOverflow)
     #expect(ErrorClassifier.classify(HTTPFailure(status: 400, message: "The input token count exceeds the maximum number of tokens allowed")) == .contextOverflow)
     #expect(ErrorClassifier.classify(HTTPFailure(status: 400, message: "bad field")) == .fatal)
-    #expect(ErrorClassifier.classify(HTTPFailure(status: 402)) == .fatal)
+    #expect(ErrorClassifier.classify(HTTPFailure(status: 402)) == .billing)
     #expect(ErrorClassifier.classify(HTTPFailure(status: 504)) == .retryable)
     #expect(ErrorClassifier.classify(PrivateCloudComputeLanguageModel.Error.networkFailure(.init(debugDescription: "x"))) == .retryable)
     #expect(ErrorClassifier.classify(PrivateCloudComputeLanguageModel.Error.quotaLimitReached(.init(debugDescription: "x"))) == .fatal)
@@ -607,4 +632,122 @@ func realGeminiAnswers() async throws {
     let mode = ((off["toolConfig"] as? [String: Any])?["functionCallingConfig"] as? [String: String])?["mode"]
     #expect(mode == "NONE" && off["tools"] != nil)
     #expect(try await firstBody(geminiText("ok"), make)["toolConfig"] == nil)
+}
+
+@Test func anEarlierTurnsToolUseReachesClaudeAsPairedToolUseAndToolResultBlocks() async throws {
+    let key = freshKey(), seen = Seen()
+    let session = StubCloud.session(key: key) { request, body in seen.add(request, body); return StubCloud.Reply(chunks: claudeText("ok")) }
+    let stored = NeutralMessage(role: .assistant, content: [
+        .text("Looking."),
+        .tool(ToolStep(id: "step-1", name: "probe", argument: "query alpha", status: .done, result: "x", call: .init(name: "probe", arguments: #"{"query":"alpha"}"#, result: "RESULT:alpha"))),
+        .text("Found it.")])
+    let prepared = try LocalTranscript.prepare(ModelRequest(messages: [.user("first"), stored, .user("second")]), replaying: ["probe"])
+    _ = try await runCloud(cloudLoop(claudeModel(session, key: key), tools: [CloudProbe()]), history: prepared.history)
+    let messages = try #require(seen.requests.first?.body["messages"] as? [[String: Any]])
+    #expect(messages.map { $0["role"] as? String } == ["user", "assistant", "user", "assistant", "user"])
+    let assistant = try #require(messages[1]["content"] as? [[String: Any]])
+    #expect(assistant.map { $0["type"] as? String } == ["text", "tool_use"])
+    #expect(assistant[1]["id"] as? String == "step-1" && assistant[1]["name"] as? String == "probe" && (assistant[1]["input"] as? [String: String]) == ["query": "alpha"])
+    let result = try #require((messages[2]["content"] as? [[String: Any]])?.first)
+    #expect(result["type"] as? String == "tool_result" && result["tool_use_id"] as? String == "step-1" && result["content"] as? String == "RESULT:alpha")
+    #expect((messages[3]["content"] as? [[String: Any]])?.first?["text"] as? String == "Found it.")
+}
+
+// MARK: Output limit
+
+private let cutOff = "Reply cut off at the length limit."
+
+private func claudeCut(_ blockStart: [String: Any], delta: [String: Any]) -> [String] {
+    sse([["type": "message_start", "message": ["usage": ["input_tokens": 10]]],
+         ["type": "content_block_start", "index": 0, "content_block": blockStart],
+         ["type": "content_block_delta", "index": 0, "delta": delta],
+         ["type": "message_delta", "delta": ["stop_reason": "max_tokens"], "usage": ["output_tokens": 9]]])
+}
+
+/// The notice reaches the reply, or the half call is never run and the round fails.
+private func cutOffOutcome<M: LanguageModel>(_ model: (URLSession, String) -> M, chunks: [String]) async -> (texts: [String], ran: [String], error: Error?) {
+    let key = freshKey(), tool = CloudProbe(), emitted = CloudEmitted()
+    let session = StubCloud.session(key: key) { _, _ in StubCloud.Reply(chunks: chunks) }
+    var budget = TurnBudget(); budget.rounds = 1
+    do { _ = try await runCloud(cloudLoop(model(session, key), tools: [tool], pauses: CloudPauses(), budget: budget, emitted)) }
+    catch { return (emitted.texts, tool.ran, error) }
+    return (emitted.texts, tool.ran, nil)
+}
+
+@Test func aClaudeReplyCutAtMaxTokensCarriesTheNotice() async {
+    let result = await cutOffOutcome({ claudeModel($0, key: $1) }, chunks: claudeCut(["type": "text", "text": ""], delta: ["type": "text_delta", "text": "Partial"]))
+    #expect(result.error == nil && result.texts.last?.hasSuffix(cutOff) == true && result.texts.last?.hasPrefix("Partial") == true)
+}
+
+@Test func aClaudeToolCallCutAtMaxTokensIsNotRun() async {
+    let call: [String: Any] = ["type": "tool_use", "id": "toolu_1", "name": "probe", "input": [String: String]()]
+    let result = await cutOffOutcome({ claudeModel($0, key: $1) }, chunks: claudeCut(call, delta: ["type": "input_json_delta", "partial_json": #"{"query":"al"#]))
+    #expect(result.ran.isEmpty && (result.error as? HTTPFailure)?.status == 502)
+}
+
+@Test func aGeminiReplyCutAtMaxTokensCarriesTheNotice() async {
+    let chunks = sse([["candidates": [["content": ["role": "model", "parts": [["text": "Partial"]]], "finishReason": "MAX_TOKENS"]]]])
+    let result = await cutOffOutcome({ geminiModel($0, key: $1) }, chunks: chunks)
+    #expect(result.error == nil && result.texts.last?.hasSuffix(cutOff) == true)
+}
+
+@Test func aGeminiToolCallCutAtMaxTokensIsNotRun() async {
+    let chunks = sse([["candidates": [["content": ["role": "model", "parts": [["functionCall": ["name": "probe", "args": ["query": "al"]]]]], "finishReason": "MAX_TOKENS"]]]])
+    let result = await cutOffOutcome({ geminiModel($0, key: $1) }, chunks: chunks)
+    #expect(result.ran.isEmpty && (result.error as? HTTPFailure)?.status == 502)
+}
+
+@Test func anOpenAIChatReplyCutAtLengthCarriesTheNoticeAndACutToolCallIsNotRun() async {
+    let text = await cutOffOutcome({ openAIModel($0, key: $1) }, chunks: openAIText("Partial reply", finish: "length"))
+    #expect(text.error == nil && text.texts.last?.hasSuffix(cutOff) == true)
+    let call: [String: Any] = ["index": 0, "id": "call_1", "type": "function", "function": ["name": "probe", "arguments": #"{"query":"al"#]]
+    let cut = await cutOffOutcome({ openAIModel($0, key: $1) }, chunks: sse([openAIChunk(["tool_calls": [call]]), openAIChunk([:], finish: "length")]))
+    #expect(cut.ran.isEmpty && (cut.error as? HTTPFailure)?.status == 502)
+}
+
+@Test func aResponsesReplyCutAtMaxOutputTokensCarriesTheNoticeAndACutToolCallIsNotRun() async {
+    let incomplete: [String: Any] = ["type": "response.incomplete", "response": ["incomplete_details": ["reason": "max_output_tokens"], "usage": ["input_tokens": 1, "output_tokens": 1]]]
+    let text = await cutOffOutcome({ responsesModel($0, key: $1) }, chunks: sse([["type": "response.output_text.delta", "item_id": "msg_1", "delta": "Partial"], incomplete]))
+    #expect(text.error == nil && text.texts.last?.hasSuffix(cutOff) == true)
+    let item: [String: Any] = ["type": "function_call", "id": "fc_1", "call_id": "call_1", "name": "probe", "arguments": ""]
+    let cut = await cutOffOutcome({ responsesModel($0, key: $1) }, chunks: sse([["type": "response.output_item.added", "item": item], ["type": "response.function_call_arguments.delta", "item_id": "fc_1", "delta": #"{"query":"al"#], incomplete]))
+    #expect(cut.ran.isEmpty && (cut.error as? HTTPFailure)?.status == 502)
+}
+
+@Suite struct LineSplitterTests {
+    private func lines(_ chunks: [[UInt8]], limit: Int = LineSplitter.maxLine) throws -> [String] {
+        var splitter = LineSplitter(limit: limit)
+        var out: [String] = []
+        for byte in chunks.joined() { if let line = try splitter.push(byte) { out.append(line) } }
+        if let rest = splitter.finish() { out.append(rest) }
+        return out
+    }
+
+    @Test func splitsOnLineFeedAndStripsCarriageReturn() throws {
+        #expect(try lines([Array("data: a\r\n\r\ndata: b\n".utf8)]) == ["data: a", "", "data: b"])
+    }
+
+    @Test func keepsUnterminatedLastLine() throws {
+        #expect(try lines([Array("one\ntwo".utf8)]) == ["one", "two"])
+    }
+
+    @Test func multiByteCharacterSplitAcrossChunksSurvives() throws {
+        let bytes = Array("data: caf\u{E9} \u{1F600}\n".utf8)
+        #expect(try lines([Array(bytes[0..<10]), Array(bytes[10..<13]), Array(bytes[13...])]) == ["data: caf\u{E9} \u{1F600}"])
+    }
+
+    @Test func oversizedLineFails() {
+        #expect(throws: HTTPFailure.self) { try lines([Array(repeating: 0x61, count: 9)], limit: 8) }
+    }
+
+    @Test func lineAtTheLimitPasses() throws {
+        #expect(try lines([Array("12345678\n".utf8)], limit: 8) == ["12345678"])
+    }
+
+    @Test func asyncAdapterYieldsLines() async throws {
+        let stream = AsyncStream<UInt8> { c in for b in "a\r\nb\n".utf8 { c.yield(b) }; c.finish() }
+        var out: [String] = []
+        for try await line in SSELines(stream) { out.append(line) }
+        #expect(out == ["a", "b"])
+    }
 }

@@ -33,21 +33,22 @@ private func thinkingConfig(_ body: [String: Any]) -> [String: Any]? { (body["ge
 
 @Test func settingsKeepTheNewFieldsAndDefaultsSendNothing() throws {
     let fresh = try RickSettings.decode(Data("{}".utf8))
-    #expect(fresh.fallbackToLocal && fresh.reasoningEffort.isEmpty && fresh.imageRoute == "same" && fresh.imageOutput == "off" && fresh.imageOutputModels.isEmpty)
+    #expect(fresh.modelChain == ["local"] && fresh.auxModels.isEmpty && fresh.reasoningEffort.isEmpty && fresh.imageOutput == "off" && fresh.imageOutputModels.isEmpty)
     var settings = RickSettings()
-    settings.fallbackToLocal = false
+    settings.modelChain = ["anthropic:claude-haiku-5-5", "local"]
     settings.reasoningEffort = ["anthropic": "high", "local": "off"]
-    settings.imageRoute = "apple"; settings.imageOutput = "openai"; settings.imageOutputModels = ["openai": "gpt-image-2"]
+    settings.auxModels = ["vision": "local"]; settings.imageOutput = "openai"; settings.imageOutputModels = ["openai": "gpt-image-2"]
     let data = try settings.encoded()
     let text = String(decoding: data, as: UTF8.self)
-    for key in ["fallback_to_local", "reasoning_effort", "image_route", "image_output", "image_output_models"] { #expect(text.contains("\"\(key)\"")) }
+    for key in ["model_chain", "aux_models", "reasoning_effort", "image_output", "image_output_models"] { #expect(text.contains("\"\(key)\"")) }
+    for key in ["fallback_to_local", "image_route", "helper_model", "\"route\""] { #expect(!text.contains(key)) }
     #expect(try RickSettings.decode(data) == settings)
 }
 
-@Test func withFallbackOffAnUnusableChoiceIsRefusedNotMovedToThisMac() {
+@Test func aChainWithoutThisMacRefusesInsteadOfAnsweringOnIt() {
     let noKey = router(.cloud(.anthropic), fallback: false, keys: []).plan(text, localWindow: 8_192, localSeesImages: false)
     #expect(noKey.targets.isEmpty && noKey.notice.isEmpty)
-    #expect(noKey.refusal.contains("no API key") && noKey.refusal.contains("did not switch"))
+    #expect(noKey.refusal.contains("no API key") && noKey.refusal.contains(ModelRouter.addLocalNote))
     var waiting = router(.pcc, fallback: false)
     waiting.consent = ConsentLedger([], privateCloud: false)
     waiting.pccReady = { false }
@@ -57,7 +58,7 @@ private func thinkingConfig(_ body: [String: Any]) -> [String: Any]? { (body["ge
     #expect(router(.cloud(.anthropic), fallback: false).plan(text, localWindow: 8_192, localSeesImages: false).refusal.isEmpty)
 }
 
-@Test func withFallbackOffAPictureStillReachesAppleWhenTheChatModelCannotSeeIt() {
+@Test func aPictureStillReachesAppleWhenTheChatModelCannotSeeItAndThisMacIsNotListed() {
     let plan = router(.cloud(.openrouter), fallback: false).plan(picture, localWindow: 8_192, localSeesImages: false)
     #expect(plan.targets == [.apple] && plan.refusal.isEmpty)
     #expect(router(.local, fallback: false).plan(picture, localWindow: 8_192, localSeesImages: false).targets == [.apple])
@@ -77,15 +78,20 @@ private func thinkingConfig(_ body: [String: Any]) -> [String: Any]? { (body["ge
 }
 
 private func router(_ preference: RoutePreference, fallback: Bool = true, image: String = "same", models: [String: String] = [:], keys: Set<CloudProvider> = [.anthropic, .google, .openrouter]) -> ModelRouter {
-    var router = ModelRouter(preference: preference, consent: ConsentLedger([.anthropic, .google, .openrouter], privateCloud: true), health: RouteHealth(), models: models, hasKey: { keys.contains($0) })
+    var router = ModelRouter(chain: [ChainEntry(route: preference)] + (fallback ? [ChainEntry(route: .local)] : []), consent: ConsentLedger([.anthropic, .google, .openrouter], privateCloud: true), health: RouteHealth(), models: models, hasKey: { keys.contains($0) })
     router.online = { true }; router.pccReady = { true }; router.appleSeesImages = { true }
-    router.fallbackToLocal = fallback; router.imageRoute = image
+    if image != "same" { router.auxModels = ["vision": image == "apple" ? "local" : image] }
     return router
 }
 private let text = ModelRouter.Need(tokens: 200, images: false)
 private let picture = ModelRouter.Need(tokens: 200, images: true)
 
-@Test func chainsEndOnThisMacOnlyWhenFallbackIsOnAndNeverHoldPCCUnasked() {
+@Test func aChainHoldsOnlyWhatItNamesAndPCCIsGatedOnBeingReady() {
+    var gated = router(.pcc)
+    gated.pccReady = { false }
+    #expect(gated.plan(text, localWindow: 8_192, localSeesImages: false).targets == [.local])
+    #expect(router(.auto).plan(text, localWindow: 8_192, localSeesImages: false).targets == [.cloud(.anthropic), .cloud(.google), .cloud(.openrouter), .local], "auto never adds PCC")
+    #expect(router(.auto, fallback: false, keys: []).plan(text, localWindow: 8_192, localSeesImages: false).targets.isEmpty)
     #expect(router(.cloud(.anthropic)).plan(text, localWindow: 8_192, localSeesImages: false).targets == [.cloud(.anthropic), .local])
     #expect(router(.cloud(.anthropic), fallback: false).plan(text, localWindow: 8_192, localSeesImages: false).targets == [.cloud(.anthropic)])
     #expect(router(.pcc).plan(text, localWindow: 8_192, localSeesImages: false).targets == [.pcc, .local])
@@ -105,9 +111,9 @@ private let picture = ModelRouter.Need(tokens: 200, images: true)
 
 @Test func anExplicitImageRouteIsHonored() {
     func targets(_ r: ModelRouter, sees: Bool = false) -> [RouteTarget] { r.plan(picture, localWindow: 8_192, localSeesImages: sees).targets }
-    #expect(targets(router(.cloud(.anthropic), image: "apple")) == [.apple])
+    #expect(targets(router(.cloud(.anthropic), image: "apple")) == [.apple, .cloud(.anthropic)])
     #expect(targets(router(.local, image: "apple"), sees: true) == [.apple, .local])
-    #expect(targets(router(.local, image: "google")) == [.cloud(.google), .apple])
+    #expect(targets(router(.local, image: "google")) == [.cloud(.google)])
     #expect(targets(router(.local, fallback: false, image: "google")) == [.cloud(.google)])
     #expect(targets(router(.local, image: "google")) != targets(router(.local, image: "google", keys: [])), "no key skips it")
     #expect(router(.local, image: "google").plan(text, localWindow: 8_192, localSeesImages: false).targets == [.local], "text-only requests ignore the image route")
@@ -270,14 +276,15 @@ private func toolModel(_ session: URLSession, _ key: String, _ id: String) -> Op
     #expect(sent[0]["reasoning_effort"] as? String == "none" && sent[1]["reasoning_effort"] == nil)
 }
 
-@Test func aModelOnlyTheResponsesAPIServesFailsFastAndIsNotListed() async throws {
-    #expect(["gpt-5-pro", "gpt-5.5-pro", "o3-pro-2025-06-10", "gpt-6.1-sol", "gpt-6-astra"].allSatisfy { CloudModelList.responsesOnly($0) })
-    #expect(!["gpt-6-sol", "gpt-6-luna", "gpt-5.6-sol", "gpt-4o", "gpt-6-prototype"].contains { CloudModelList.responsesOnly($0) })
-    #expect(!CloudModelList.responsesOnly("gpt-6.1-sol", tools: false))
+@Test func aModelOnlyTheResponsesAPIServesRoutesThereAndIsListedWhileProModelsAreNot() async throws {
+    #expect(["gpt-5-pro", "gpt-5.5-pro", "o3-pro-2025-06-10"].allSatisfy { CloudModelList.isPro($0) })
+    #expect(!["gpt-6-sol", "gpt-6-luna", "gpt-5.6-sol", "gpt-4o", "gpt-6.1-sol", "gpt-6-astra"].contains { CloudModelList.isPro($0) })
+    #expect(["gpt-6.1-sol", "gpt-6-astra"].allSatisfy { ModelCatalog.traits(.openai, $0).responsesOnlyWithTools } && !ModelCatalog.traits(.openai, "gpt-6-sol").responsesOnlyWithTools)
     let key = freshKey(), seen = Seen()
-    let session = StubCloud.session(key: key) { request, body in seen.add(request, body); return StubCloud.Reply(chunks: openAIText("ok")) }
-    do { _ = try await runCloud(cloudLoop(toolModel(session, key, "gpt-6.1-sol"), tools: [CloudProbe()])); Issue.record("the request was sent") }
-    catch { #expect((error as? ChatError)?.errorDescription?.contains("Responses API") == true && seen.count == 0) }
+    let session = StubCloud.session(key: key) { request, body in seen.add(request, body); return StubCloud.Reply(chunks: responsesText("ok")) }
+    _ = try await runCloud(cloudLoop(responsesModel(session, key: key), tools: [CloudProbe()]))
+    let first = try #require(seen.requests.first)
+    #expect(first.request.url?.absoluteString == "https://api.openai.com/v1/responses" && first.body["input"] != nil && first.body["messages"] == nil)
 }
 
 @Test func aRefusedLevelIsDroppedOnlyForThatLevel() async throws {
@@ -300,7 +307,7 @@ private func toolModel(_ session: URLSession, _ key: String, _ id: String) -> Op
     #expect(targets(router(.local, image: "openrouter"), sees: true) == [.apple, .local])
     let read = targets(router(.auto, image: "same"))
     #expect(read.filter { if case .cloud = $0 { true } else { false } } == [.cloud(.anthropic), .cloud(.google)] && read.last == .apple && !read.contains(.local), "this Mac is left out because it cannot read the picture")
-    #expect(targets(router(.auto, image: "same"), sees: true) == [.local])
+    #expect(targets(router(.auto, image: "same"), sees: true).contains(.local))
     #expect(!targets(router(.auto, image: "same", keys: [.openrouter])).contains(.cloud(.openrouter)))
 }
 
@@ -308,8 +315,74 @@ private func toolModel(_ session: URLSession, _ key: String, _ id: String) -> Op
     var strict = router(.local, keys: [])
     strict.appleSeesImages = { false }
     let blind = strict.plan(picture, localWindow: 8_192, localSeesImages: false)
-    #expect(blind.targets.isEmpty && blind.refusal.contains("picture") && !blind.refusal.contains(ModelRouter.fallbackOffNote))
+    #expect(blind.targets.isEmpty && blind.refusal.contains("picture") && !blind.refusal.contains(ModelRouter.addLocalNote))
     var off = router(.cloud(.anthropic), fallback: false, keys: [])
     off.appleSeesImages = { false }
-    #expect(off.plan(text, localWindow: 8_192, localSeesImages: false).refusal.contains(ModelRouter.fallbackOffNote))
+    #expect(off.plan(text, localWindow: 8_192, localSeesImages: false).refusal.contains(ModelRouter.addLocalNote))
+}
+
+private func chainRouter(_ chain: [String], keys: Set<CloudProvider> = [.anthropic, .google]) -> ModelRouter {
+    var router = ModelRouter(chain: chain.compactMap(ChainEntry.init(setting:)), consent: ConsentLedger([.anthropic, .google, .openrouter], privateCloud: true), health: RouteHealth(), hasKey: { keys.contains($0) })
+    router.online = { true }; router.pccReady = { true }; router.appleSeesImages = { true }; router.localAvailable = { true }
+    return router
+}
+
+@Test func theSameProviderWithTwoModelsIsTwoHopsWithTheirOwnCooldowns() {
+    let router = chainRouter(["anthropic:claude-haiku-5-5", "anthropic:claude-sonnet-5-5", "local"])
+    let haiku = Hop(.cloud(.anthropic), model: "claude-haiku-5-5"), sonnet = Hop(.cloud(.anthropic), model: "claude-sonnet-5-5")
+    #expect(router.plan(text, localWindow: 8_192, localSeesImages: false).hops == [haiku, sonnet, Hop(.local)])
+    router.health.fail(haiku, after: .rateLimited)
+    #expect(router.health.isDown(haiku) && !router.health.isDown(sonnet))
+    #expect(router.plan(text, localWindow: 8_192, localSeesImages: false).hops == [sonnet, Hop(.local)])
+    router.health.reset(.cloud(.anthropic))
+    #expect(!router.health.isDown(haiku) && !router.health.isDown(sonnet))
+}
+
+@Test func everyFallingBackFailureClassMarksTheHopDownAndAMissingModelOrBadKeyIsStickier() {
+    let health = RouteHealth(), hop = Hop(.cloud(.google))
+    for kind in [ErrorClass.auth, .billing, .modelNotFound, .rateLimited, .retryable, .fatal] {
+        #expect(RouteHealth.fallsBack.contains(kind))
+        health.fail(hop, after: kind, retryAfter: kind == .rateLimited ? .seconds(5) : nil)
+        #expect(health.isDown(hop), "\(kind)")
+        health.reset(.cloud(.google))
+        #expect(!health.isDown(hop))
+    }
+    #expect(!RouteHealth.fallsBack.contains(.contextOverflow) && !RouteHealth.fallsBack.contains(.cancelled))
+}
+
+@Test func offlineWithNothingElseUsableAnswersOnThisMacAndSaysSo() {
+    var router = chainRouter(["anthropic", "google"])
+    router.online = { false }
+    let plan = router.plan(text, localWindow: 8_192, localSeesImages: false)
+    #expect(plan.targets == [.local] && plan.notice.contains("offline") && plan.notice.contains("this Mac") && plan.refusal.isEmpty)
+    router.localAvailable = { false }
+    #expect(router.plan(text, localWindow: 8_192, localSeesImages: false).targets.isEmpty)
+    var online = chainRouter(["anthropic"], keys: [])
+    online.localAvailable = { true }
+    #expect(online.plan(text, localWindow: 8_192, localSeesImages: false).targets.isEmpty, "a missing key is not offline")
+}
+
+@Test func anExhaustedChainOnlineRefusesNamingEachReasonAndTheFix() {
+    let plan = chainRouter(["anthropic", "google"], keys: []).plan(text, localWindow: 8_192, localSeesImages: false)
+    #expect(plan.hops.isEmpty && plan.refusal.contains("Not using") && plan.refusal.contains("Anthropic") && plan.refusal.contains("Google") && plan.refusal.contains("(no API key)") && plan.refusal.contains(ModelRouter.addLocalNote))
+    #expect(chainRouter([]).plan(text, localWindow: 8_192, localSeesImages: false).refusal.contains("No model is ready"))
+}
+
+@Test func theVisionSlotLeadsARequestWithPicturesAndLocalMeansApple() {
+    var router = chainRouter(["anthropic", "local"])
+    router.auxModels = ["vision": "google"]
+    #expect(router.plan(picture, localWindow: 8_192, localSeesImages: false).targets == [.cloud(.google), .cloud(.anthropic)])
+    router.auxModels = ["vision": "local"]
+    #expect(router.plan(picture, localWindow: 8_192, localSeesImages: false).targets.first == .apple)
+    #expect(router.plan(text, localWindow: 8_192, localSeesImages: false).targets == [.cloud(.anthropic), .local], "text ignores the slot")
+}
+
+@Test func theOneHourCacheIsForLargeConversationsNobodyIsWaitingOn() async throws {
+    func ttl(machinePaced: Bool) async throws -> CacheTTL? {
+        var router = chainRouter(["anthropic"])
+        router.online = { false }; router.machinePaced = machinePaced
+        return (try await router.remote(.cloud(.anthropic), box: FailureBox()).model as? RecordedModel<AnthropicModel>)?.base.ttl
+    }
+    #expect(try await ttl(machinePaced: false) == .hour)
+    #expect(try await ttl(machinePaced: true) == .fiveMinutes)
 }

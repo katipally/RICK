@@ -129,6 +129,30 @@ func openAIToolCall(id: String, name: String, json: [String], reasoning: String?
         + [openAIChunk([:], finish: "tool_calls")]) + (done ? ["data: [DONE]\n\n"] : [])
 }
 
+func responsesCompleted(_ extra: [String: Any] = [:]) -> [String: Any] {
+    ["type": "response.completed", "response": ["usage": ["input_tokens": 12, "output_tokens": 7, "input_tokens_details": ["cached_tokens": 4], "output_tokens_details": ["reasoning_tokens": 2]]].merging(extra) { $1 }]
+}
+
+/// Text in two pieces, a reasoning summary first when given, and the completed event with usage.
+func responsesText(_ text: String, reasoning: String? = nil) -> [String] {
+    let half = text.index(text.startIndex, offsetBy: text.count / 2)
+    return sse((reasoning.map { [["type": "response.reasoning_summary_text.delta", "item_id": "rs_1", "delta": $0]] } ?? [])
+        + [["type": "response.output_text.delta", "item_id": "msg_1", "delta": String(text[..<half])], ["type": "response.output_text.delta", "item_id": "msg_1", "delta": String(text[half...])], responsesCompleted()])
+}
+
+/// One reasoning item with encrypted content, then a function call whose arguments arrive in `json` pieces.
+func responsesToolCall(callID: String, name: String, json: [String], encrypted: String = "ENC1") -> [String] {
+    let item: [String: Any] = ["type": "function_call", "id": "fc_1", "call_id": callID, "name": name, "arguments": ""]
+    return sse([["type": "response.output_item.added", "item": ["type": "reasoning", "id": "rs_1"]],
+                ["type": "response.reasoning_summary_text.delta", "item_id": "rs_1", "delta": "Let me look."],
+                ["type": "response.output_item.done", "item": ["type": "reasoning", "id": "rs_1", "encrypted_content": encrypted]],
+                ["type": "response.output_item.added", "item": item]]
+        + json.map { ["type": "response.function_call_arguments.delta", "item_id": "fc_1", "delta": $0] }
+        + [["type": "response.function_call_arguments.done", "item_id": "fc_1", "arguments": json.joined()],
+           ["type": "response.output_item.done", "item": item.merging(["arguments": json.joined()]) { $1 }],
+           responsesCompleted()])
+}
+
 @Generable struct CloudQuery { var query: String }
 
 final class CloudProbe: Tool, @unchecked Sendable {
@@ -162,12 +186,16 @@ final class CloudEmitted: @unchecked Sendable {
 
 let cloudPromptEntry = Transcript.Entry.prompt(.init(segments: [.text(.init(content: "Find it"))]))
 
-func claudeModel(_ session: URLSession, key: String, stablePrefix: Bool = false) -> AnthropicModel {
-    AnthropicModel(transport: CloudTransport(session: session) { key }, modelID: "claude-sonnet-5-5", stablePrefix: stablePrefix)
+func claudeModel(_ session: URLSession, key: String, ttl: CacheTTL = .fiveMinutes) -> AnthropicModel {
+    AnthropicModel(transport: CloudTransport(session: session) { key }, modelID: "claude-sonnet-5-5", ttl: ttl)
 }
 
 func openAIModel(_ session: URLSession, key: String, quirks: OpenAIQuirks = OpenAIQuirks()) -> OpenAIChatModel {
     OpenAIChatModel(transport: CloudTransport(session: session) { key }, modelID: "gpt-test", baseURL: URL(string: "https://llm.example.test/v1")!, quirks: quirks)
+}
+
+func responsesModel(_ session: URLSession, key: String, id: String = "gpt-6.1-sol", effort: Effort = .default) -> OpenAIResponsesModel {
+    OpenAIResponsesModel(transport: CloudTransport(session: session) { key }, modelID: id, baseURL: URL(string: "https://api.openai.com/v1")!, effort: effort)
 }
 
 func geminiModel(_ session: URLSession, key: String) -> GoogleModel {

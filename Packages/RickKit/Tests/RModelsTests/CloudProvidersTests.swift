@@ -8,7 +8,7 @@ import RHome
 private func makeRouter(_ provider: CloudProvider, session: URLSession = .shared, key: String? = nil, consent: Bool = true, online: Bool = true, entered: String? = nil, model: String? = nil, catalog: CloudModelList = CloudModelList()) throws -> (ModelRouter, Keychain) {
     let keychain = Keychain(service: "com.rick.tests.\(UUID().uuidString)")
     if let key { try keychain.save(key, for: provider.rawValue) }
-    var router = ModelRouter(preference: .cloud(provider), consent: ConsentLedger(consent ? [provider] : []), health: RouteHealth(),
+    var router = ModelRouter(chain: [ChainEntry(route: .cloud(provider)), ChainEntry(route: .local)], consent: ConsentLedger(consent ? [provider] : []), health: RouteHealth(),
                              models: model.map { [provider.rawValue: $0] } ?? [:], baseURLs: entered.map { [provider.rawValue: $0] } ?? [:], keychain: keychain, session: session)
     router.online = { online }; router.pccReady = { false }; router.catalog = catalog
     return (router, keychain)
@@ -43,7 +43,7 @@ private func stubKey() -> String { "stub-" + UUID().uuidString }
 }
 
 @Test func aModelThePersonPickedIsKeptAndOnlyAnUnsetProviderTakesTheNewDefault() {
-    let router = ModelRouter(preference: .cloud(.anthropic), consent: ConsentLedger([.anthropic]), health: RouteHealth(), models: ["anthropic": "claude-fable-5-1"], hasKey: { _ in true })
+    let router = ModelRouter(chain: [ChainEntry(route: .cloud(.anthropic)), ChainEntry(route: .local)], consent: ConsentLedger([.anthropic]), health: RouteHealth(), models: ["anthropic": "claude-fable-5-1"], hasKey: { _ in true })
     #expect(router.modelID(.anthropic) == "claude-fable-5-1" && router.modelID(.openai) == "gpt-5.6-terra")
     #expect(try! RickSettings.decode(Data(#"{"cloud_models":{"openai":"gpt-5.6-sol"}}"#.utf8)).cloudModels["openai"] == "gpt-5.6-sol")
 }
@@ -84,7 +84,7 @@ private func stubKey() -> String { "stub-" + UUID().uuidString }
 
 @Test func serverAddressesSurviveTheSettingsFileAndAnOldFileHasNone() throws {
     var settings = RickSettings()
-    settings.route = "custom"; settings.cloudBaseURLs = ["custom": "http://localhost:11434/v1"]
+    settings.modelChain = ["custom", "local"]; settings.cloudBaseURLs = ["custom": "http://localhost:11434/v1"]
     let data = try settings.encoded()
     #expect(try RickSettings.decode(data).cloudBaseURLs == ["custom": "http://localhost:11434/v1"])
     #expect(String(decoding: data, as: UTF8.self).contains("cloud_base_urls"))
@@ -95,6 +95,7 @@ private func stubKey() -> String { "stub-" + UUID().uuidString }
 }
 
 @Test func everyProviderIsARouteTheModelFlagKnows() {
+    #expect(ModelArgument.providers == CloudProvider.allCases.map(\.rawValue))
     for provider in CloudProvider.allCases {
         #expect(RoutePreference(setting: provider.rawValue) == .cloud(provider))
         #expect(ModelArgument(provider.rawValue)?.route == provider.rawValue)
@@ -116,7 +117,8 @@ private func stubKey() -> String { "stub-" + UUID().uuidString }
     #expect(noModel.targets == [.local] && noModel.notice.contains("no model chosen"))
     let noConsent = plan(try makeRouter(.custom, consent: false, entered: address, model: "llama3").0)
     #expect(noConsent.targets == [.local] && noConsent.notice.contains("waiting for your OK"))
-    #expect(plan(try makeRouter(.custom, online: false, entered: address, model: "llama3").0).targets == [.local])
+    #expect(plan(try makeRouter(.custom, online: false, entered: address, model: "llama3").0).targets == [.cloud(.custom), .local], "a server on this Mac needs no internet")
+    #expect(plan(try makeRouter(.custom, online: false, entered: "https://llm.example.com/v1", model: "llama3").0).targets == [.local])
 }
 
 @Test func theKeyedProvidersStillNeedAKeyAndTheirDefaultModelIsEnough() throws {
@@ -296,10 +298,10 @@ private func minimaxBody(_ model: String, effort: String? = nil) async throws ->
 
 @Test func theOpenAIListDropsWhatIsNotForChat() async throws {
     let key = stubKey()
-    let session = StubCloud.session(key: key) { _, _ in json(["data": ["gpt-5.6-sol", "text-embedding-3-large", "whisper-1", "o4-mini", "dall-e-3", "gpt-realtime-2", "tts-1", "gpt-5.6-luna", "gpt-6.1-sol", "gpt-6-astra"].map { ["id": $0] }]) }
+    let session = StubCloud.session(key: key) { _, _ in json(["data": ["gpt-5.6-sol", "text-embedding-3-large", "whisper-1", "o4-mini", "dall-e-3", "gpt-realtime-2", "tts-1", "gpt-5.6-luna", "gpt-6.1-sol", "gpt-6-astra", "gpt-5.5-pro"].map { ["id": $0] }]) }
     let (router, keychain) = try makeRouter(.openai, session: session, key: key)
     defer { try? keychain.delete("openai") }
-    #expect(await router.listedModels(.openai).map(\.id) == ["gpt-5.6-luna", "gpt-5.6-sol", "o4-mini"])
+    #expect(await router.listedModels(.openai).map(\.id) == ["gpt-5.6-luna", "gpt-5.6-sol", "gpt-6-astra", "gpt-6.1-sol", "o4-mini"])
 }
 
 @Test func aHugeListStaysWhole() async throws {
@@ -389,11 +391,11 @@ private func minimaxBody(_ model: String, effort: String? = nil) async throws ->
     await router.prefetchModels()
     #expect(seen.count == 1)
     #expect(await router.window(of: .cloud(.openrouter), local: 1_000) == 4_096 && seen.count == 1, "the first turn finds it ready")
-    router.preference = .local
+    router.chain = [ChainEntry(route: .local)]
     router.catalog = CloudModelList()
     await router.prefetchModels()
     #expect(seen.count == 1, "nothing is read when no cloud model can be chosen")
-    router.preference = .auto
+    router.chain = [ChainEntry(route: .auto)]
     await router.prefetchModels()
     #expect(seen.count == 2, "auto reads only the providers that have consent and a key")
 }

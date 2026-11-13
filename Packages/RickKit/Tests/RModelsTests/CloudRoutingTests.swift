@@ -1,3 +1,4 @@
+import RHome
 import CoreGraphics
 import Foundation
 import FoundationModels
@@ -26,7 +27,7 @@ private final class QuietProbe: Tool, @unchecked Sendable {
 private func route(key: String, session: URLSession, local: DeferredBackend, tools: [any Tool] = []) async throws -> (RoutedChatModel, Keychain) {
     let keychain = Keychain(service: "com.rick.tests.\(UUID().uuidString)")
     try keychain.save(key, for: "anthropic")
-    var router = ModelRouter(preference: .cloud(.anthropic), consent: ConsentLedger([.anthropic]), health: RouteHealth(), keychain: keychain, session: session)
+    var router = ModelRouter(chain: [ChainEntry(route: .cloud(.anthropic)), ChainEntry(route: .local)], consent: ConsentLedger([.anthropic]), health: RouteHealth(), keychain: keychain, session: session)
     router.online = { true }; router.pccReady = { false }
     let plan = router.plan(.init(tokens: 200, images: false), localWindow: 8_192, localSeesImages: false)
     let made = await RoutedChatModel.make(plan: plan, router: router, local: local) { FoundationChatModel(backend: $0, tools: tools, trace: ToolTrace()) }
@@ -98,7 +99,7 @@ private final class Landings: Sendable {
 private func routeRecording(_ landings: Landings, key: String, session: URLSession, local: DeferredBackend) async throws -> (RoutedChatModel, Keychain) {
     let keychain = Keychain(service: "com.rick.tests.\(UUID().uuidString)")
     try keychain.save(key, for: "anthropic")
-    var router = ModelRouter(preference: .cloud(.anthropic), consent: ConsentLedger([.anthropic]), health: RouteHealth(), keychain: keychain, session: session)
+    var router = ModelRouter(chain: [ChainEntry(route: .cloud(.anthropic)), ChainEntry(route: .local)], consent: ConsentLedger([.anthropic]), health: RouteHealth(), keychain: keychain, session: session)
     router.online = { true }; router.pccReady = { false }
     let plan = router.plan(.init(tokens: 200, images: false), localWindow: 8_192, localSeesImages: false)
     let made = await RoutedChatModel.make(plan: plan, router: router, local: local, adapt: { window, request in
@@ -263,7 +264,7 @@ private func size(of image: WireImage) throws -> (width: Int, height: Int, bytes
 
 @Test func privateCloudComputeIsUnavailableWithoutItsEntitlement() async {
     guard !ModelRouter.pccEntitled else { return }
-    var router = ModelRouter(preference: .pcc, consent: ConsentLedger(), health: RouteHealth(), hasKey: { _ in false })
+    var router = ModelRouter(chain: [ChainEntry(route: .pcc), ChainEntry(route: .local)], consent: ConsentLedger(), health: RouteHealth(), hasKey: { _ in false })
     router.online = { true }
     #expect(!router.pccReady())
     #expect(ModelRouter.pccNote.contains("entitlement"))

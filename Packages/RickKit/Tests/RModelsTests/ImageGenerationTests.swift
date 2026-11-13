@@ -1,3 +1,4 @@
+import RHome
 import Foundation
 import Testing
 @testable import RChat

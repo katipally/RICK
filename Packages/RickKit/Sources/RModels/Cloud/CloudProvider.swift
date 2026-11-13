@@ -1,44 +1,45 @@
+import RHome
 import Foundation
 import FoundationModels
 import RChat
 
 /// How a provider's HTTP API is spoken. MiniMax answers the Anthropic one and most others answer OpenAI's Chat Completions.
-public enum CloudWire: Sendable { case anthropic, google, openAIChat }
+public enum CloudWire: Sendable { case anthropic, google, openAIChat, openAIResponses }
+
+/// What differs between providers besides the id, so a new provider is one row here.
+struct ProviderProfile: Sendable {
+    /// How long a wire that sends nothing before its first chunk may stay silent: `keepAlive` pings at once, so a late first line is a stall; `silent` is cut off only at its quickest thinking level, and later; `none` is never cut off.
+    enum Stall: Sendable { case keepAlive, silent, none }
+    var company: String
+    var wire: CloudWire
+    var baseURL: URL?
+    var keyRequired = true
+    var quirks = OpenAIQuirks()
+    var dialect = AnthropicDialect.anthropic
+    /// Whether the provider bills a one hour cache write, so a long conversation may use it.
+    var longCache = false
+    var stall: Stall
+}
 
 /// A third party that answers with the user's own API key.
 public enum CloudProvider: String, CaseIterable, Sendable, Identifiable {
     case anthropic, google, openai, minimax, openrouter, custom
     public var id: String { rawValue }
-    public var company: String {
-        switch self {
-        case .anthropic: "Anthropic"
-        case .google: "Google"
-        case .openai: "OpenAI"
-        case .minimax: "MiniMax"
-        case .openrouter: "OpenRouter"
-        case .custom: "Custom server"
-        }
-    }
-    public var wire: CloudWire {
-        switch self {
-        case .anthropic, .minimax: .anthropic
-        case .google: .google
-        case .openai, .openrouter, .custom: .openAIChat
-        }
-    }
+    var profile: ProviderProfile { Self.profiles[self]! }
+    private static let profiles: [CloudProvider: ProviderProfile] = [
+        .anthropic: ProviderProfile(company: "Anthropic", wire: .anthropic, baseURL: URL(string: "https://api.anthropic.com"), longCache: true, stall: .keepAlive),
+        .google: ProviderProfile(company: "Google", wire: .google, baseURL: URL(string: "https://generativelanguage.googleapis.com"), stall: .silent),
+        .openai: ProviderProfile(company: "OpenAI", wire: .openAIChat, baseURL: URL(string: "https://api.openai.com/v1"), quirks: .openAI, stall: .silent),
+        .minimax: ProviderProfile(company: "MiniMax", wire: .anthropic, baseURL: URL(string: "https://api.minimax.io/anthropic"), dialect: .minimax, longCache: true, stall: .silent),
+        .openrouter: ProviderProfile(company: "OpenRouter", wire: .openAIChat, baseURL: URL(string: "https://openrouter.ai/api/v1"), quirks: OpenAIQuirks(effortObject: true, cachesAnthropic: true), stall: .keepAlive),
+        .custom: ProviderProfile(company: "Custom server", wire: .openAIChat, baseURL: nil, keyRequired: false, stall: .none),
+    ]
+    public var company: String { profile.company }
+    public var wire: CloudWire { profile.wire }
     /// The API root requests go under, or nil when the person enters it (`custom`).
-    public var defaultBaseURL: URL? {
-        switch self {
-        case .anthropic: URL(string: "https://api.anthropic.com")
-        case .google: URL(string: "https://generativelanguage.googleapis.com")
-        case .openai: URL(string: "https://api.openai.com/v1")
-        case .minimax: URL(string: "https://api.minimax.io/anthropic")
-        case .openrouter: URL(string: "https://openrouter.ai/api/v1")
-        case .custom: nil
-        }
-    }
+    public var defaultBaseURL: URL? { profile.baseURL }
     /// A server on this Mac, such as Ollama or LM Studio, usually has no key.
-    public var keyRequired: Bool { self != .custom }
+    public var keyRequired: Bool { profile.keyRequired }
 
     /// The root a request goes to: the entered address for `custom`, otherwise the provider's own. An entered address needs a host and no
     /// credentials, and is https unless it is on this Mac or its network, so a key never crosses the internet in the clear.
@@ -104,6 +105,13 @@ enum WireBlock: Equatable { case text(String), image(WireImage) }
 
 /// Lets a stream of any size be read and a request body be made from a transcript without provider-specific code.
 enum Wire {
+    /// A reply that ran into the output limit keeps its words and says so. A tool call cut off mid-arguments is a failed round instead, which the loop retries, so a half call never runs.
+    static let cutOffInToolCall = HTTPFailure(status: 502, message: "The reply hit the output limit in the middle of a tool call.")
+    static func noteCutOff(_ channel: LanguageModelExecutorGenerationChannel, after entryID: String, hadText: Bool) async {
+        let notice = String(localized: "Reply cut off at the length limit.", bundle: .module, comment: "Appended to a reply that stopped at the model's output token limit")
+        await channel.send(.response(entryID: entryID, action: .appendText(hadText ? "\n\n" + notice : notice, tokenCount: 0)))
+    }
+
     static func text(_ segments: [Transcript.Segment]) -> String {
         segments.compactMap { if case .text(let text) = $0 { text.content } else { nil } }.joined()
     }
@@ -151,30 +159,50 @@ enum Wire {
     }
 
     /// Tokens a request will probably cost, from characters. The provider counts exactly; this only decides when to compact.
-    static func estimate(_ entries: [Transcript.Entry], _ tools: [any Tool]) -> Int {
-        func size(_ segments: [Transcript.Segment]) -> Double {
-            segments.reduce(0) { total, segment in
-                switch segment {
-                case .text(let text): total + Double(text.content.utf8.count) / 3.5
-                case .structure(let structure): total + Double(structure.content.jsonString.utf8.count) / 3.5
-                default: total + imageTokens
+    static func estimate(_ entries: [Transcript.Entry], _ tools: [any Tool], cache: TranscriptTokens = TranscriptTokens()) -> Int { cache.estimate(entries, tools) }
+    static let imageTokens = 1_600.0
+}
+
+/// Estimates what a transcript costs, remembering the one expensive part: the JSON size of a tool call's arguments and of a structured segment.
+/// Text is `utf8.count`, which is O(1), so a round costs O(new entries) once the earlier ones are remembered, not O(transcript).
+/// Entries are append-only and a later entry means an earlier one is final, so only the last entry is measured fresh. One per backend, so a turn's rounds share it.
+final class TranscriptTokens: Sendable {
+    private struct Key: Hashable, Sendable { let id: String, isCall: Bool }
+    private let jsonBytes = Memo<Key, Int>(limit: 2_048)
+
+    /// Lookups that serialized arguments or content. Tests assert it to prove a repeated estimate serialized nothing.
+    var serializations: Int { jsonBytes.misses }
+
+    func estimate(_ entries: [Transcript.Entry], _ tools: [any Tool]) -> Int {
+        let span = Perf.begin(.turnEstimate, "entries=\(entries.count) tools=\(tools.count)")
+        defer { Perf.end(span) }
+        func tokens(_ characters: Int) -> Double { RickLimits.Tokens.tokens(characters: Double(characters)) }
+        func bytes(_ id: String, isCall: Bool, final: Bool, _ content: GeneratedContent) -> Int {
+            final ? jsonBytes.value(for: Key(id: id, isCall: isCall)) { content.jsonString.utf8.count } : content.jsonString.utf8.count
+        }
+        var total = tools.reduce(0.0) { $0 + tokens(ToolSchema.bytes(of: $1) + $1.description.utf8.count + $1.name.utf8.count) }
+        for (position, entry) in entries.enumerated() {
+            let final = position < entries.count - 1
+            func size(_ segments: [Transcript.Segment]) -> Double {
+                segments.reduce(0) { total, segment in
+                    switch segment {
+                    case .text(let text): total + tokens(text.content.utf8.count)
+                    case .structure(let structure): total + tokens(bytes(structure.id, isCall: false, final: final, structure.content))
+                    default: total + Wire.imageTokens
+                    }
                 }
             }
-        }
-        var total = tools.reduce(0.0) { $0 + Double(((try? JSONEncoder().encode($1.parameters).count) ?? 0) + $1.description.utf8.count + $1.name.utf8.count) / 3.5 }
-        for entry in entries {
             switch entry {
             case .instructions(let item): total += size(item.segments)
             case .prompt(let item): total += size(item.segments)
             case .response(let item): total += size(item.segments)
             case .reasoning(let item): total += size(item.segments)
             case .toolOutput(let item): total += size(item.segments)
-            case .toolCalls(let calls): total += calls.reduce(0) { $0 + Double($1.arguments.jsonString.utf8.count + $1.toolName.utf8.count) / 3.5 }
+            case .toolCalls(let calls): total += calls.reduce(0) { $0 + tokens(bytes($1.id, isCall: true, final: final, $1.arguments) + $1.toolName.utf8.count) }
             case .data: break
             @unknown default: break
             }
         }
         return Int(total)
     }
-    static let imageTokens = 1_600.0
 }

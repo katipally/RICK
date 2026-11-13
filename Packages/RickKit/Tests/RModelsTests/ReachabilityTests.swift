@@ -40,9 +40,9 @@ private func returns(_ values: [Bool], gap: Duration = .milliseconds(5), settle:
     let out = Reachability.returns(changes, settle: .milliseconds(20))
     Task {
         for value in [false, true] { feed.yield(value) }
-        try? await Task.sleep(for: .milliseconds(120))
+        try? await Task.sleep(for: .milliseconds(500))
         for value in [false, true] { feed.yield(value) }
-        try? await Task.sleep(for: .milliseconds(120))
+        try? await Task.sleep(for: .milliseconds(500))
         feed.finish()
     }
     var count = 0

@@ -8,15 +8,31 @@ public struct HTTPFailure: Error, LocalizedError, Equatable {
     public var message: String
     public init(status: Int, retryAfter: Duration? = nil, message: String = "") { self.status = status; self.retryAfter = retryAfter; self.message = message }
 
+    /// The wait a reply asks for, as delta-seconds (fractions allowed) or an HTTP date, never negative.
+    public static func retryAfter(in response: HTTPURLResponse?) -> Duration? {
+        guard let value = response?.value(forHTTPHeaderField: "retry-after")?.trimmingCharacters(in: .whitespaces) else { return nil }
+        if let seconds = Double(value), seconds.isFinite { return .seconds(max(0, seconds)) }
+        guard let date = try? Date(value, strategy: .http) else { return nil }
+        return .seconds(max(0, date.timeIntervalSinceNow))
+    }
+
     /// Providers answer an oversized prompt with 400 or 413 and say so only in words.
     public var overflowsContext: Bool {
         status == 413 || status == 400 && ["too long", "exceeds the maximum", "context window", "context length", "token count exceeds"].contains { message.localizedCaseInsensitiveContains($0) }
+    }
+    /// A provider with no credit left answers 402, or 400 or 429 with words about it.
+    var outOfCredit: Bool {
+        status == 402 || [400, 429].contains(status) && ["insufficient", "credit balance", "billing", "quota exceeded"].contains { message.localizedCaseInsensitiveContains($0) }
+    }
+    /// A model id the provider does not serve is a 404, or a 400 that says so.
+    var modelMissing: Bool {
+        status == 404 || status == 400 && ["model_not_found", "does not exist"].contains { message.localizedCaseInsensitiveContains($0) }
     }
     public var errorDescription: String? { message.isEmpty ? "The model provider answered HTTP \(status)." : "The model provider answered HTTP \(status): \(message)" }
 }
 
 public enum ErrorClass: Hashable, Sendable {
-    case contextOverflow, rateLimited, auth, retryable, guardrail, toolBadArgs, toolPermanent, userDenied, cancelled, fatal
+    case contextOverflow, rateLimited, auth, billing, modelNotFound, retryable, guardrail, toolBadArgs, toolPermanent, userDenied, cancelled, fatal
 
     /// Why a retry happens, for the line the person sees.
     var retryReason: String {
@@ -70,6 +86,8 @@ public enum ErrorClassifier {
             }
         case let http as HTTPFailure:
             if http.overflowsContext { return .contextOverflow }
+            if http.outOfCredit { return .billing }
+            if http.modelMissing { return .modelNotFound }
             switch http.status {
             case 401, 403: return .auth
             case 429: return .rateLimited
@@ -95,7 +113,7 @@ public enum ErrorClassifier {
         case .rateLimited: return retry(rateLimitDelays, attempt, hint)
         case .contextOverflow: return attempt < compactions ? .compact : .stop
         case .toolBadArgs, .toolPermanent, .userDenied: return .reportToModel
-        case .auth, .guardrail, .cancelled, .fatal: return .stop
+        case .auth, .billing, .modelNotFound, .guardrail, .cancelled, .fatal: return .stop
         }
     }
 

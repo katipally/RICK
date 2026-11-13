@@ -33,12 +33,13 @@ struct GoogleModel: LanguageModel {
 
         private func send(_ request: LanguageModelExecutorGenerationRequest, effort: Effort, streamingInto channel: LanguageModelExecutorGenerationChannel) async throws {
             let key = try configuration.transport.apiKey()
-            var http = URLRequest(url: URL(string: "https://generativelanguage.googleapis.com/v1beta/models/\(configuration.modelID):streamGenerateContent?alt=sse")!)
+            var http = URLRequest(url: CloudProvider.google.defaultBaseURL!.appending(components: "v1beta", "models", "\(configuration.modelID):streamGenerateContent").appending(queryItems: [URLQueryItem(name: "alt", value: "sse")]))
             http.httpMethod = "POST"
             http.httpBody = try JSONSerialization.data(withJSONObject: Self.body(request, model: configuration.modelID, effort: effort, vision: ModelCatalog.traits(.google, configuration.modelID).images == true), options: .sortedKeys)
             for (name, value) in ["x-goog-api-key": key, "content-type": "application/json"] { http.setValue(value, forHTTPHeaderField: name) }
 
             let textID = UUID().uuidString, thoughtID = UUID().uuidString, callsID = UUID().uuidString
+            var called = false, wrote = false
             try await configuration.transport.stream(http, key: key, clock: configuration.clock) { event in
                 if let block = (event["promptFeedback"] as? [String: Any])?["blockReason"] as? String {
                     throw ChatError.modelDeclined(String(localized: "Gemini declined this request (\(block)). Rephrase it, or switch models.", bundle: .module, comment: "Chat error banner"))
@@ -52,6 +53,7 @@ struct GoogleModel: LanguageModel {
                 guard let candidate = (event["candidates"] as? [[String: Any]])?.first else { return }
                 for part in (candidate["content"] as? [String: Any])?["parts"] as? [[String: Any]] ?? [] {
                     if let call = part["functionCall"] as? [String: Any] {
+                        called = true
                         let id = UUID().uuidString, name = call["name"] as? String ?? ""
                         let arguments = String(data: (try? JSONSerialization.data(withJSONObject: call["args"] ?? [String: Any]())) ?? Data("{}".utf8), encoding: .utf8) ?? "{}"
                         await channel.send(.toolCalls(entryID: callsID, action: .toolCall(id: id, name: name, action: .appendArguments(arguments, tokenCount: 0))))
@@ -60,11 +62,14 @@ struct GoogleModel: LanguageModel {
                         }
                     } else if let text = part["text"] as? String {
                         if part["thought"] as? Bool == true { await channel.send(.reasoning(entryID: thoughtID, action: .appendText(text, tokenCount: 0))) }
-                        else { await channel.send(.response(entryID: textID, action: .appendText(text, tokenCount: 0))) }
+                        else { wrote = true; await channel.send(.response(entryID: textID, action: .appendText(text, tokenCount: 0))) }
                     }
                 }
                 switch candidate["finishReason"] as? String {
-                case nil, "STOP", "MAX_TOKENS", "FINISH_REASON_UNSPECIFIED": break
+                case nil, "STOP", "FINISH_REASON_UNSPECIFIED": break
+                case "MAX_TOKENS":
+                    if called { throw Wire.cutOffInToolCall }
+                    await Wire.noteCutOff(channel, after: textID, hadText: wrote)
                 case "MALFORMED_FUNCTION_CALL", "UNEXPECTED_TOOL_CALL", "TOO_MANY_TOOL_CALLS", "MALFORMED_RESPONSE":
                     throw HTTPFailure(status: 502, message: "Gemini sent a malformed tool call.")
                 case "MISSING_THOUGHT_SIGNATURE":

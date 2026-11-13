@@ -100,6 +100,9 @@
     "The chosen model could not start. %@" : {
       "comment" : "Error shown when a sub-agent has nowhere allowed to run; the argument is a sentence"
     },
+    "Reply cut off at the length limit." : {
+      "comment" : "Appended to a reply that stopped at the model's output token limit"
+    },
     "the on-device model" : {
       "comment" : "Names a model in a sentence about where a reply ran"
     },

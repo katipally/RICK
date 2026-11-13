@@ -27,41 +27,42 @@ private struct Rig {
     func cleanUp() { for provider in CloudProvider.allCases { try? keychain.delete(provider.rawValue) } }
 }
 
-@Test func helperModelDecodesWithAndWithoutItsKey() throws {
-    #expect(try RickSettings.decode(Data("{}".utf8)).helperModel == "same")
-    let old = try RickSettings.decode(Data(#"{"route":"anthropic","cloud_models":{"anthropic":"claude-haiku-5-5"}}"#.utf8))
-    #expect(old.helperModel == "same" && old.route == "anthropic" && old.cloudModels == ["anthropic": "claude-haiku-5-5"])
+@Test func auxModelsDecodeWithAndWithoutTheirKeyAndAnOldHelperModelBecomesTheFastSlot() throws {
+    #expect(try RickSettings.decode(Data("{}".utf8)).auxModels.isEmpty)
     var settings = RickSettings()
-    settings.helperModel = "openrouter:meta/llama:free"
+    settings.auxModels = ["fast": "openrouter:meta/llama:free", "voice": "local"]
     let back = try RickSettings.decode(settings.encoded())
-    #expect(back.helperModel == "openrouter:meta/llama:free")
-    #expect(try RickSettings.decode(Data(#"{"helper_model":"local"}"#.utf8)).helperModel == "local")
+    #expect(back.auxModels == ["fast": "openrouter:meta/llama:free", "voice": "local"])
+    #expect(String(decoding: try settings.encoded(), as: UTF8.self).contains("aux_models"))
+    #expect(try RickSettings.decode(Data(#"{"helper_model":"local"}"#.utf8)).auxModels == ["fast": "local"])
+    #expect(try RickSettings.decode(Data(#"{"helper_model":"same"}"#.utf8)).auxModels.isEmpty)
+    #expect(try RickSettings.decode(Data(#"{"model_chain":["local"],"helper_model":"local"}"#.utf8)).auxModels.isEmpty, "a file that has a chain is already current")
 }
 
 @Test func aHelperChoiceReadsWhatSettingsStoresAndNothingElse() {
     #expect(HelperChoice(setting: "same") == .same && HelperChoice(setting: "local") == .local && HelperChoice(setting: "pcc") == .pcc)
     #expect(HelperChoice(setting: "anthropic:claude-sonnet-5-5") == .cloud(.anthropic, model: "claude-sonnet-5-5"))
     #expect(HelperChoice(setting: "openrouter:meta/llama:free") == .cloud(.openrouter, model: "meta/llama:free"), "only the first colon splits")
-    for bad in ["", "anthropic", "anthropic:", "nobody:model", "auto", "Local"] { #expect(HelperChoice(setting: bad) == .same, "\(bad) means same as chat") }
+    #expect(HelperChoice(setting: "anthropic") == .cloud(.anthropic, model: "") && HelperChoice(setting: "anthropic:") == .cloud(.anthropic, model: ""), "a provider alone means its chosen model")
+    for bad in ["", "nobody:model", "auto", "Local"] { #expect(HelperChoice(setting: bad) == .same, "\(bad) means same as chat") }
     for choice in [HelperChoice.same, .local, .pcc, .cloud(.google, model: "gemini-3.8-flash")] { #expect(HelperChoice(setting: choice.setting) == choice) }
 }
 
-@Test func aHelperOffTheChatRouteGetsNoTimeTravelOrMeetingResultsUnlessCloudAccessIsOn() {
+@Test func aHelperOffTheChatRouteGetsNoMeetingOrScreenResults() {
     let other = HelperChoice.cloud(.minimax, model: "MiniMax-M3"), chatOnA = [RouteTarget.cloud(.anthropic).name]
     for chat in [[], chatOnA] {
-        #expect(other.summaryWithheld(chatOffMac: chat, timelineCloudAccess: false) == HelperChoice.screenTextTools)
-        #expect(other.summaryWithheld(chatOffMac: chat, timelineCloudAccess: true).isEmpty)
+        #expect(other.summaryWithheld(chatOffMac: chat) == HelperChoice.screenTextTools)
     }
-    #expect(HelperChoice.pcc.summaryWithheld(chatOffMac: chatOnA, timelineCloudAccess: false) == HelperChoice.screenTextTools)
-    #expect(HelperChoice.screenTextTools.isSuperset(of: ["timeline", "meeting_search", "brief", "screen_context", "computer"]))
+    #expect(HelperChoice.pcc.summaryWithheld(chatOffMac: chatOnA) == HelperChoice.screenTextTools)
+    #expect(HelperChoice.screenTextTools.isSuperset(of: ["meeting_search", "brief", "screen_context", "computer"]))
 }
 
 @Test func aHelperOnTheChatsOwnOffMacTargetOrOnThisMacIsLeftAlone() {
     let sameProvider = HelperChoice.cloud(.anthropic, model: "claude-haiku-5-5")
-    #expect(sameProvider.summaryWithheld(chatOffMac: [RouteTarget.cloud(.anthropic).name], timelineCloudAccess: false).isEmpty)
-    #expect(sameProvider.summaryWithheld(chatOffMac: [RouteTarget.cloud(.minimax).name, RouteTarget.cloud(.anthropic).name], timelineCloudAccess: false).isEmpty, "a fallback target counts as the chat route")
-    #expect(HelperChoice.pcc.summaryWithheld(chatOffMac: [RouteTarget.pcc.name], timelineCloudAccess: false).isEmpty)
-    for choice in [HelperChoice.same, .local] { #expect(choice.summaryWithheld(chatOffMac: [], timelineCloudAccess: false).isEmpty) }
+    #expect(sameProvider.summaryWithheld(chatOffMac: [RouteTarget.cloud(.anthropic).name]).isEmpty)
+    #expect(sameProvider.summaryWithheld(chatOffMac: [RouteTarget.cloud(.minimax).name, RouteTarget.cloud(.anthropic).name]).isEmpty, "a fallback target counts as the chat route")
+    #expect(HelperChoice.pcc.summaryWithheld(chatOffMac: [RouteTarget.pcc.name]).isEmpty)
+    for choice in [HelperChoice.same, .local] { #expect(choice.summaryWithheld(chatOffMac: []).isEmpty) }
 }
 
 @Test func aHelperModelRunsOnItsOwnTargetWhileTheChatStaysOnThisMac() async throws {
@@ -115,9 +116,9 @@ private struct Rig {
     #expect(await noKey.backend(choice) == nil)
     #expect(await offline.backend(choice) == nil)
     #expect(await down.backend(choice) != nil)
-    down.health.fail(.cloud(.anthropic), for: RouteHealth.cooldown)
+    down.health.fail(Hop(.cloud(.anthropic), model: "claude-haiku-5-5"), for: RouteHealth.cooldown)
     #expect(await down.backend(choice) == nil)
-    #expect(await down.backend(.cloud(.anthropic, model: "")) == nil, "no model chosen")
+    #expect(await down.backend(.cloud(.anthropic, model: "")) != nil, "a provider alone uses its chosen model")
 }
 
 @Test func aFailingHelperIsMarkedDownLikeAChatTarget() async throws {
@@ -130,7 +131,7 @@ private struct Rig {
     router.online = { true }
     let backend = try #require(await router.helperBackend(.cloud(.anthropic, model: "claude-haiku-5-5"), images: false, localWindow: 8_192, localSeesImages: false))
     await #expect(throws: (any Error).self) { try await LanguageModelSession(model: backend.model).respond(to: "hi") }
-    #expect(health.isDown(.cloud(.anthropic)))
+    #expect(health.isDown(Hop(.cloud(.anthropic), model: "claude-haiku-5-5")))
 }
 
 @Test func theHelperSettingNeverChangesWhereTheChatRoutes() async throws {

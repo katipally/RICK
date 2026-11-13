@@ -2,6 +2,7 @@ import CryptoKit
 import Foundation
 import FoundationModels
 import os
+import RApps
 import RComputer
 import RHome
 import RMCP
@@ -210,7 +211,7 @@ private final class SandboxProcess: ProcessRunning {
         try Data("1. buy milk\n2. email the landlord\n3. book flights".utf8).write(to: home.appendingPathComponent("Documents/todo.txt"))
         for name in Self.downloads { try Data(name.utf8).write(to: home.appendingPathComponent("Downloads/\(name)")) }
         let settings = ConfigFile<RickSettings>(url: rick.root.appendingPathComponent("settings.json"), fallback: RickSettings(), decode: { try JSONDecoder().decode(RickSettings.self, from: $0) }, encode: { try JSONEncoder().encode($0) })
-        approver = Approver(settings: settings, presenter: presenter)
+        approver = Approver(settings: settings, presenter: presenter, sessionPass: .declined)
         var system = ToolSystem.live(rickHome: rick)
         system.process = process; system.workspace = workspace; system.home = home; system.scratch = root
         system.calendar = Self.calendar; system.now = { Self.now }
@@ -250,21 +251,25 @@ private final class SandboxProcess: ProcessRunning {
         let readOnly = DesktopRequestPolicy.requiresReadOnly(words)
         let intent = TurnIntent.classify(words, history: transcript, desktop: readOnly)
         let trace = ToolTrace()
-        let computer = ComputerTurn(backend: DeferredBackend(contextSize: window) { .apple }, approver: approver, trace: trace, instructions: "", maxTokens: 512, readOnly: readOnly, intent: intent)
+        let computer = ComputerTurn(backend: DeferredBackend(contextSize: window) { .apple }, approver: approver, trace: trace, instructions: "", maxTokens: 512, readOnly: readOnly)
         let results = ResultBudget(contextTokens: window)
-        let computerTools = (computer.tools + RickTools.board(computer: computer, approver: approver, trace: trace, results: results, readOnly: readOnly)).map { probed($0, log) }
+        let computerTools = (computer.tools + RickTools.board(computer: computer, approver: approver, trace: trace, results: results, readOnly: readOnly) + RickTools.walkthrough(approver: approver, trace: trace, results: results)).map { probed($0, log) }
         let pinComputer = readOnly || transcript.contains { $0.role == .user && TurnIntent.mentionsDesktop(TurnIntent.typedWords(of: $0)) }
         let engaged = intent != .smallTalk || transcript.contains { $0.role == .user && TurnIntent.classify(TurnIntent.typedWords(of: $0)) != .smallTalk }
         let pinned = pinComputer || window >= SystemPrompt.largeFrom || engaged && window >= SystemPrompt.computerFrom
         var system = SystemPrompt.text(contextTokens: window, customInstructions: "")
         let skillIndex = RickSkill.index(of: Self.skills, contextTokens: window, describing: window >= SystemPrompt.skillDescriptionsFrom)
         if !skillIndex.isEmpty { system += "\n" + skillIndex }
+        system += "\n" + AppMapText.promptSection(of: [], contextTokens: window)
         system += "\n" + RickTools.capabilityLine
+        system += "\n" + SystemPrompt.personalHistory
         var withBrief = sandbox.system
         withBrief.brief = BriefBuilder(sources: BriefSources())
         var sized = (RickTools.make(withBrief, approver: approver, trace: trace, results: results, readOnly: readOnly, userWords: words, taskID: nil, caller: "chat")
             + RickTools.cards(approver: approver, trace: trace, results: results, userWords: words)
-            + [RickTools.plan(approver: approver, trace: trace)]).map { probed($0, log) }
+            + RickTools.automation(withBrief, approver: approver, trace: trace, results: results, readOnly: readOnly)
+            + [RickTools.plan(approver: approver, trace: trace),
+               AppTool(gate: ToolGate(approver: approver, trace: trace, results: results), store: AppMapStore(directory: sandbox.root.appendingPathComponent("apps")), readOnly: readOnly) { _, _, _, _, _ in }]).map { probed($0, log) }
         if withSchedule { sized.append(probed(ScheduleTool(service: IdleSchedule(), approver: approver, trace: trace, calendar: Sandbox.calendar, now: { Sandbox.now }, userWords: words, taskID: nil, caller: "chat"), log)) }
         sized.append(probed(SkillReadTool(library: SkillLibrary(directory: sandbox.root.appendingPathComponent("skills"), builtins: Self.skills), enabled: Set(Self.skills.map(\.name)), choosesName: window >= SystemPrompt.skillDescriptionsFrom), log))
         if !pinned, engaged { sized += computerTools }
@@ -277,18 +282,18 @@ private final class SandboxProcess: ProcessRunning {
         tools.append(probed(FindToolsTool(catalog: catalog, deferred: split.deferred, trace: trace, results: results, found: found), log))
         if !split.deferred.isEmpty {
             tools.append(probed(UseToolTool(catalog: catalog, deferred: RecoveringTools.wrap(split.deferred), found: found), log))
-            let listed = split.deferred.map(\.name).filter { !TurnIntent.desktopTools.contains($0) } + (split.deferred.contains { TurnIntent.desktopTools.contains($0.name) } ? ["computer (see and control Mac apps)"] : [])
+            let listed = split.deferred.map(\.name).filter { !TurnIntent.desktopTools.contains($0) } + (split.deferred.contains { TurnIntent.desktopTools.contains($0.name) } ? ["computer (see and control Mac apps; find_tools \"computer\")"] : [])
             system += "\nMore tools, not listed here: \(listed.joined(separator: ", ")). Run find_tools to see how to call one, then use_tool."
         }
         system += "\nfind_tools also shows installed apps, command line tools, skills and servers. Search it before saying you cannot do something; the web is for current facts, not for finding what Rick can do."
         let blocked = catalog.blockedLine(excluding: TurnIntent.desktopTools)
         var context = [Self.turnContext(for: intent)]
-        if intent == .desktop, !readOnly { context += [DesktopWorkflows.guidance, Self.screenNote] }
-        if intent == .desktop, !readOnly { context.append(SystemPrompt.board) }
+        if !readOnly { context.append(SystemPrompt.board) }
+        if DesktopRequestPolicy.wantsWalkthrough(words) { context.append(DesktopRequestPolicy.walkthroughGuidance) }
         if readOnly { context.append(DesktopRequestPolicy.guidance) }
         if TurnIntent.launchesAnApp(words) { context.append(TurnIntent.appNote) }
         context.append(blocked)
-        if intent != .desktop, !readOnly, tools.contains(where: { $0.name == "computer" }) { context += [DesktopWorkflows.guidance, Self.screenNote] }
+        if !readOnly, intent == .desktop || tools.contains(where: { $0.name == "computer" }) { context += [DesktopWorkflows.guidance(contextTokens: window), Self.screenNote] }
         if intent != .smallTalk { context.append(CapabilityCatalog.skillHint(for: words, skills: Self.skills, servers: [:], index: skillIndex)) }
         system += memory
         let request = ModelRequest(system: system, messages: transcript, maxTokens: 512, turnContext: context.filter { !$0.isEmpty }.joined(separator: "\n"))
@@ -305,13 +310,13 @@ private final class SandboxProcess: ProcessRunning {
 /// Words and windows both suites build, with the fingerprint each must give: a small window with chat and a task, a 16K one with a desktop message and with chat.
 /// AppTests/TurnKitTests.swift holds the same strings. A change to the prompt or tool list fails both until this suite's mirror and both tables agree.
 private let fingerprintScenarios: [(words: String, window: Int, expected: String)] = [
-    ("hey", 4_096, "files,web,find_tools,use_tool 4d3b13c35047"),
-    ("what's on my calendar tomorrow", 4_096, "files,web,find_tools,use_tool 3316bab51d80"),
-    ("what's on my screen?", 16_384, "update_plan,files,web,calendar,reminders,memory,shell,apps,browse,contacts,computer,screen_context,desktop_worker,board,find_tools,use_tool bbdbf3268e92"),
-    ("what's on my calendar tomorrow", 8_192, "files,web,calendar,reminders,find_tools,use_tool 68f022c102f9"),
-    ("open Safari", 8_192, "files,web,calendar,reminders,find_tools,use_tool 8b82d2733361"),
-    ("what's on my calendar tomorrow", 16_384, "update_plan,files,web,calendar,reminders,memory,shell,apps,browse,contacts,computer,screen_context,desktop_worker,board,find_tools,use_tool 19ea3fc733de"),
-    ("hey", 16_384, "update_plan,files,web,calendar,reminders,memory,shell,apps,browse,contacts,find_tools,use_tool 131d835e1f79")
+    ("hey", 4_096, "files,system,find_tools,use_tool c4e7c826ae9f"),
+    ("what's on my calendar tomorrow", 4_096, "files,system,find_tools,use_tool 00281a5c091c"),
+    ("what's on my screen?", 16_384, "update_plan,files,system,web,calendar,memory,contacts,brief,notify,messages,mail,shell,computer,screen_context,desktop_worker,board,walkthrough,find_tools,use_tool 7c1af21d12e5"),
+    ("what's on my calendar tomorrow", 8_192, "files,system,web,calendar,contacts,find_tools,use_tool 8106f7d12404"),
+    ("open Safari", 8_192, "files,system,web,calendar,contacts,find_tools,use_tool 93c969856c92"),
+    ("what's on my calendar tomorrow", 16_384, "update_plan,files,system,web,calendar,memory,contacts,brief,notify,messages,mail,shell,computer,screen_context,desktop_worker,board,walkthrough,find_tools,use_tool 28c58db7498b"),
+    ("hey", 16_384, "update_plan,files,system,web,calendar,memory,contacts,brief,notify,messages,mail,shell,find_tools,use_tool e4d2e099881c")
 ]
 
 // MARK: Models

@@ -1,3 +1,4 @@
+import RHome
 import Foundation
 import FoundationModels
 import Testing
@@ -13,8 +14,8 @@ private struct Setup {
         keychain = Keychain(service: "com.rick.tests.\(UUID().uuidString)")
         if let key { try keychain.save(key, for: "anthropic") }
         health = RouteHealth()
-        var router = ModelRouter(preference: preference, consent: ConsentLedger(consent ? [.anthropic] : []), health: health, keychain: keychain, session: session)
-        router.online = { online }; router.pccReady = { false }; router.fallbackToLocal = fallback
+        var router = ModelRouter(chain: [ChainEntry(route: preference)] + (fallback ? [ChainEntry(route: .local)] : []), consent: ConsentLedger(consent ? [.anthropic] : []), health: health, keychain: keychain, session: session)
+        router.online = { online }; router.pccReady = { false }; router.localAvailable = { false }
         self.router = router
     }
 
@@ -67,11 +68,10 @@ private func ask(_ backend: LocalBackend) async throws -> String {
     #expect(await setup.remote() == nil)
 }
 
-@Test func autoSendsSubAgentsToTheCloudOnlyWhenTheChatWould() async throws {
+@Test func autoSendsSubAgentsToTheFirstProviderTheChatWouldUse() async throws {
     let setup = try Setup(.auto, key: freshKey())
     defer { try? setup.keychain.delete("anthropic") }
-    #expect(await setup.remote(tokens: 200) == nil)
-    #expect(await setup.remote(tokens: 8_192) != nil)
+    #expect(await setup.remote(tokens: 200) != nil)
     #expect(await setup.remote(tokens: 200, images: true) != nil)
 }
 
@@ -96,14 +96,14 @@ private func ask(_ backend: LocalBackend) async throws -> String {
     #expect(setup.health.isDown(.cloud(.anthropic)))
 }
 
-@Test func withFallbackOffASubAgentRefusesInsteadOfRunningOnThisMac() async throws {
+@Test func aChainWithoutThisMacMakesASubAgentRefuseInsteadOfRunningOnIt() async throws {
     let key = freshKey()
     let noKey = try Setup(key: nil, fallback: false), offline = try Setup(key: key, online: false, fallback: false)
     defer { for setup in [noKey, offline] { try? setup.keychain.delete("anthropic") } }
     for setup in [noKey, offline] {
         let backend = try #require(await setup.remote())
         do { _ = try await ask(backend); Issue.record("the sub-agent ran") }
-        catch { #expect((error as? ChatError)?.errorDescription?.contains(ModelRouter.fallbackOffNote) == true) }
+        catch { #expect((error as? ChatError)?.errorDescription?.contains(ModelRouter.addLocalNote) == true) }
     }
     let local = try Setup(.local, key: nil, fallback: false)
     defer { try? local.keychain.delete("anthropic") }

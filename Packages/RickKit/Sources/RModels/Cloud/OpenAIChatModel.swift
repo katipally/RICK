@@ -61,9 +61,6 @@ struct OpenAIChatModel: LanguageModel {
         func respond(to request: LanguageModelExecutorGenerationRequest, model: OpenAIChatModel, streamingInto channel: LanguageModelExecutorGenerationChannel) async throws {
             let vision = model.vision
             let learned = configuration.learned, base = configuration.baseURL, id = configuration.modelID
-            if configuration.quirks.usesMaxCompletionTokens && CloudModelList.responsesOnly(id, tools: !request.enabledToolDefinitions.isEmpty) {
-                throw ChatError.unavailable(String(localized: "\(id) needs OpenAI's Responses API, which Rick does not support yet. Pick another model.", bundle: .module, comment: "Chat error banner"))
-            }
             var quirks = learned.quirks(base, id, default: configuration.quirks)
             while true {
                 do { return try await send(request, quirks: quirks, vision: vision, streamingInto: channel) }
@@ -96,7 +93,7 @@ struct OpenAIChatModel: LanguageModel {
             if !key.isEmpty { http.setValue("Bearer \(key)", forHTTPHeaderField: "Authorization") }
 
             struct Call { var id: String; var name: String; var sent = 0 }
-            var calls: [Call] = [], slots: [Int: Int] = [:]
+            var calls: [Call] = [], slots: [Int: Int] = [:], wrote = false
             let textID = UUID().uuidString, reasoningID = UUID().uuidString, callsID = UUID().uuidString
             try await configuration.transport.stream(http, key: key, clock: configuration.clock) { event in
                 if let error = event["error"] { throw Self.failure(inStream: error, key: key) }
@@ -114,6 +111,7 @@ struct OpenAIChatModel: LanguageModel {
                     await channel.send(.reasoning(entryID: reasoningID, action: .appendText(thought, tokenCount: 0)))
                 }
                 if let text = delta["content"] as? String, !text.isEmpty {
+                    wrote = true
                     await channel.send(.response(entryID: textID, action: .appendText(text, tokenCount: 0)))
                 }
                 for entry in delta["tool_calls"] as? [[String: Any]] ?? [] {
@@ -136,6 +134,10 @@ struct OpenAIChatModel: LanguageModel {
                 }
                 guard let reason = (choice["finish_reason"] as? String)?.lowercased(), !reason.isEmpty else { return }
                 if reason == "content_filter" { throw ChatError.modelDeclined(String(localized: "The provider's content filter stopped this reply. Rephrase the request, or switch models.", bundle: .module, comment: "Chat error banner")) }
+                if reason == "length" {
+                    if !calls.isEmpty { throw Wire.cutOffInToolCall }
+                    await Wire.noteCutOff(channel, after: textID, hadText: wrote)
+                }
                 for call in calls.indices where calls[call].sent == 0 {
                     calls[call].sent = 2
                     await channel.send(.toolCalls(entryID: callsID, action: .toolCall(id: calls[call].id, name: calls[call].name, action: .appendArguments("{}", tokenCount: 0))))
@@ -193,7 +195,7 @@ struct OpenAIChatModel: LanguageModel {
                 switch entry {
                 case .instructions(let item): system.append(Wire.text(item.segments))
                 case .prompt(let item): if let parts = content(item.segments) { messages.append(["role": "user", "content": parts]) }
-                case .response(let item): assistant.text += Wire.text(item.segments)
+                case .response(let item): assistant.text += (assistant.text.isEmpty ? "" : "\n") + Wire.text(item.segments)
                 case .reasoning(let item): if quirks.echoesReasoning && position > lastPrompt { assistant.reasoning += Wire.text(item.segments) }
                 case .toolCalls(let calls):
                     assistant.calls += calls.map { ["id": id($0.id), "type": "function", "function": ["name": $0.toolName, "arguments": $0.arguments.jsonString]] }

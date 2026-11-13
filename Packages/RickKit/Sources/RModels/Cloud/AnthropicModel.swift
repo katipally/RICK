@@ -32,6 +32,14 @@ enum AnthropicDialect: Hashable, Sendable {
     }
 }
 
+/// How long a cache breakpoint is kept. A write costs 2x the base input price for an hour instead of 1.25x for 5 minutes, and a read 0.1x either way, so an hour pays only for what stays the same
+/// for the whole conversation. A longer TTL must precede a shorter one, which tools, system, messages already is. No beta header. Source: platform.claude.com prompt-caching, 2026-11-06.
+/// MiniMax's copy does not document `ttl`, so it keeps the default.
+enum CacheTTL: Sendable {
+    case fiveMinutes, hour
+    var marker: [String: String] { self == .hour ? ["type": "ephemeral", "ttl": "1h"] : ["type": "ephemeral"] }
+}
+
 /// Claude through the Messages API with the user's own key. Streams text, thinking and tool calls into a `LanguageModelSession`.
 struct AnthropicModel: LanguageModel {
     static let version = "2026-10-21"
@@ -45,12 +53,12 @@ struct AnthropicModel: LanguageModel {
     var capabilities: LanguageModelCapabilities { LanguageModelCapabilities(ModelCatalog.traits(dialect.provider, modelID).images == true ? [.toolCalling, .reasoning, .vision] : [.toolCalling, .reasoning]) }
     var binding = ThinkingBinding()
     var effort = Effort.default
-    /// Whether the tool list and system prompt stay the same for the whole conversation, which is what pays for the 1h cache.
-    var stablePrefix = false
-    var executorConfiguration: Executor.Configuration { .init(transport: transport, modelID: modelID, baseURL: baseURL, dialect: dialect, clock: TurnClockRef(), binding: binding, effort: effort, stablePrefix: stablePrefix) }
+    /// How long the tools and system prompt are kept: an hour pays only where they stay the same for the whole conversation.
+    var ttl = CacheTTL.fiveMinutes
+    var executorConfiguration: Executor.Configuration { .init(transport: transport, modelID: modelID, baseURL: baseURL, dialect: dialect, clock: TurnClockRef(), binding: binding, effort: effort, ttl: ttl) }
 
     struct Executor: LanguageModelExecutor {
-        struct Configuration: Hashable, Sendable { var transport: CloudTransport; var modelID: String; var baseURL: URL; var dialect: AnthropicDialect; var clock: TurnClockRef; var binding: ThinkingBinding; var effort: Effort; var stablePrefix: Bool }
+        struct Configuration: Hashable, Sendable { var transport: CloudTransport; var modelID: String; var baseURL: URL; var dialect: AnthropicDialect; var clock: TurnClockRef; var binding: ThinkingBinding; var effort: Effort; var ttl: CacheTTL }
         typealias Model = AnthropicModel
         let configuration: Configuration
         init(configuration: Configuration) throws { self.configuration = configuration }
@@ -78,7 +86,7 @@ struct AnthropicModel: LanguageModel {
             let drops = configuration.binding.dropsMismatched
             var http = URLRequest(url: configuration.baseURL.appending(components: "v1", "messages"))
             http.httpMethod = "POST"
-            http.httpBody = try JSONSerialization.data(withJSONObject: Self.body(request, model: configuration.modelID, dialect: configuration.dialect, dropMismatched: drops, effort: configuration.effort, sendsToolChoice: sendsToolChoice, stablePrefix: configuration.stablePrefix,
+            http.httpBody = try JSONSerialization.data(withJSONObject: Self.body(request, model: configuration.modelID, dialect: configuration.dialect, dropMismatched: drops, effort: configuration.effort, sendsToolChoice: sendsToolChoice, ttl: configuration.ttl,
                                                                          vision: ModelCatalog.traits(configuration.dialect.provider, configuration.modelID).images == true), options: .sortedKeys)
             http.setValue("application/json", forHTTPHeaderField: "content-type")
             configuration.dialect.authenticate(&http, key: key)
@@ -132,6 +140,12 @@ struct AnthropicModel: LanguageModel {
                     reasoning = (used?["output_tokens_details"] as? [String: Any])?["thinking_tokens"] as? Int ?? reasoning
                     input = Self.input(from: used) ?? input
                     await channel.send(.response(action: usage()))
+                    if (event["delta"] as? [String: Any])?["stop_reason"] as? String == "max_tokens" {
+                        // The cut falls in the last block, so only that one can be a call with half its arguments.
+                        let last = blocks.keys.max().flatMap { blocks[$0] }
+                        if case .tool? = last { throw Wire.cutOffInToolCall }
+                        if case .text(let id)? = last { await Wire.noteCutOff(channel, after: id, hadText: true) } else { await Wire.noteCutOff(channel, after: UUID().uuidString, hadText: false) }
+                    }
                     if (event["delta"] as? [String: Any])?["stop_reason"] as? String == "refusal" { throw ChatError.modelDeclined(String(localized: "Claude declined this request. Rephrase it, or switch models.", bundle: .module, comment: "Chat error banner")) }
                 case "error":
                     throw CloudTransport.failure(inStream: event["error"] as? [String: Any] ?? [:], key: key)
@@ -140,20 +154,25 @@ struct AnthropicModel: LanguageModel {
             }
         }
 
-        /// Three of the four allowed cache breakpoints: the last tool (tools cache as one prefix), the system prompt, and the end of the
-        /// conversation, which each round moves forward and the next round reads back. Prompts under the model's minimum are simply not cached.
-        private static let breakpoint: [String: String] = ["type": "ephemeral"]
-        /// Where the tools and system prompt never change inside a conversation (`stablePrefix`), they are kept for an hour and a pause past the default 5 minutes does not rebuild them.
-        /// Below that the tool list follows the message, so the longer write would only cost more.
-        /// A write costs 2x the base input price instead of 1.25x, and a read 0.1x either way. A longer TTL must precede a shorter one, which tools, system, messages already is. No beta header.
-        /// Source: platform.claude.com prompt-caching, 2026-11-06. MiniMax's copy does not document `ttl`, so it keeps the default.
-        private static let stableBreakpoint: [String: String] = ["type": "ephemeral", "ttl": "1h"]
+        /// A request that nothing will follow up on: no tools, one prompt, and no earlier reply or tool round. Caching it would only pay the write.
+        static func isOneShot(_ request: LanguageModelExecutorGenerationRequest) -> Bool {
+            guard request.enabledToolDefinitions.isEmpty else { return false }
+            var prompts = 0
+            for entry in request.transcript {
+                switch entry {
+                case .prompt: prompts += 1
+                case .response, .toolCalls, .toolOutput: return false
+                default: break
+                }
+            }
+            return prompts <= 1
+        }
 
         /// The Messages request for one model round. Only the latest tool-using turn replays its thinking, which the API requires there
         /// and ignores elsewhere, so a compacted history never carries a block the provider has not seen in that position.
         /// A picture in a tool result goes inside the `tool_result` for Anthropic. MiniMax documents images only as message content, so its pictures follow the round's results as image blocks of the same user message.
         /// Without `vision` the pictures are left out and the tool's text stands alone.
-        static func body(_ request: LanguageModelExecutorGenerationRequest, model: String, dialect: AnthropicDialect = .anthropic, dropMismatched: Bool = false, effort: Effort = .default, sendsToolChoice: Bool = true, stablePrefix: Bool = false, vision: Bool = true) -> [String: Any] {
+        static func body(_ request: LanguageModelExecutorGenerationRequest, model: String, dialect: AnthropicDialect = .anthropic, dropMismatched: Bool = false, effort: Effort = .default, sendsToolChoice: Bool = true, ttl: CacheTTL = .fiveMinutes, vision: Bool = true) -> [String: Any] {
             var system: [String] = [], messages: [(role: String, content: [[String: Any]])] = [], pictures: [[String: Any]] = []
             func add(_ role: String, _ blocks: [[String: Any]]) {
                 guard !blocks.isEmpty else { return }
@@ -198,8 +217,17 @@ struct AnthropicModel: LanguageModel {
             }
             addPictures()
             if messages.first?.role == "assistant" { messages.insert(("user", [["type": "text", "text": "(The conversation so far was shortened.)"]]), at: 0) }
-            if let end = messages.indices.last, let block = messages[end].content.lastIndex(where: { $0["type"] as? String != "thinking" }) {
-                messages[end].content[block]["cache_control"] = breakpoint
+            // Up to four breakpoints: the last tool (tools cache as one prefix), the system prompt, and the last two messages, which each round moves forward so the next reads back what this one wrote.
+            // Prompts under the model's minimum are simply not cached. A thinking block cannot carry one, so a message that is only thinking gets none.
+            let caches = dialect == .minimax || !isOneShot(request)
+            func mark(_ message: Int) {
+                if messages.indices.contains(message), let block = messages[message].content.lastIndex(where: { $0["type"] as? String != "thinking" }) {
+                    messages[message].content[block]["cache_control"] = CacheTTL.fiveMinutes.marker
+                }
+            }
+            if caches {
+                mark(messages.count - 1)
+                if dialect == .anthropic { mark(messages.count - 2) }
             }
             var body: [String: Any] = [
                 "model": model, "stream": true,
@@ -208,11 +236,15 @@ struct AnthropicModel: LanguageModel {
             ]
             body["thinking"] = dialect.thinking(model: model, dropMismatched: dropMismatched, effort: effort)
             if dialect == .anthropic, let level = effort.anthropicEffort { body["output_config"] = ["effort": level] }
-            let stable = dialect == .anthropic && stablePrefix ? stableBreakpoint : breakpoint
-            if !system.isEmpty { body["system"] = [["type": "text", "text": system.joined(separator: "\n\n"), "cache_control": stable]] }
+            let stable = (dialect == .anthropic ? ttl : .fiveMinutes).marker
+            if !system.isEmpty {
+                var block: [String: Any] = ["type": "text", "text": system.joined(separator: "\n\n")]
+                if caches { block["cache_control"] = stable }
+                body["system"] = [block]
+            }
             if !request.enabledToolDefinitions.isEmpty {
                 var tools: [[String: Any]] = request.enabledToolDefinitions.map { ["name": $0.name, "description": $0.description, "input_schema": Wire.schema($0)] }
-                tools[tools.count - 1]["cache_control"] = stable
+                if caches { tools[tools.count - 1]["cache_control"] = stable }
                 body["tools"] = tools
                 // The history keeps its tool_use blocks, which the API accepts only beside tool definitions, so a round that may not call tools says so here instead.
                 if sendsToolChoice && request.generationOptions.toolCallingMode == .disallowed { body["tool_choice"] = ["type": "none"] }

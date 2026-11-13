@@ -1,3 +1,4 @@
+import RHome
 import Foundation
 import ImagePlayground
 import RChat
@@ -76,9 +77,8 @@ enum ImageHTTP {
         let status = (response as? HTTPURLResponse)?.statusCode ?? 502
         let object = try? JSONSerialization.jsonObject(with: data) as? [String: Any]
         guard (200..<300).contains(status), let object else {
-            let retry = (response as? HTTPURLResponse)?.value(forHTTPHeaderField: "retry-after").flatMap(Int.init).map { Duration.seconds($0) }
             let message = ((object?["error"] as? [String: Any])?["message"] as? String) ?? String(decoding: data.prefix(400), as: UTF8.self)
-            throw HTTPFailure(status: status, retryAfter: retry, message: CloudTransport.scrub(message, key: key))
+            throw HTTPFailure(status: status, retryAfter: HTTPFailure.retryAfter(in: response as? HTTPURLResponse), message: CloudTransport.scrub(message, key: key))
         }
         // OpenRouter reports some failures inside a 200.
         if let error = object["error"] as? [String: Any] {

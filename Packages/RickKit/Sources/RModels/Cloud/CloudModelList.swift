@@ -80,7 +80,7 @@ public final class CloudModelList: Sendable {
             switch provider.wire {
             case .anthropic: (provider == .minimax ? AnthropicDialect.minimax : .anthropic).authenticate(&http, key: key)
             case .google: http.setValue(key, forHTTPHeaderField: "x-goog-api-key")
-            case .openAIChat: if !key.isEmpty { http.setValue("Bearer \(key)", forHTTPHeaderField: "Authorization") }
+            case .openAIChat, .openAIResponses: if !key.isEmpty { http.setValue("Bearer \(key)", forHTTPHeaderField: "Authorization") }
             }
             let (data, response) = try await session.data(for: http)
             guard let status = (response as? HTTPURLResponse)?.statusCode, (200..<300).contains(status),
@@ -96,12 +96,12 @@ public final class CloudModelList: Sendable {
         var url = switch provider.wire {
         case .anthropic: base.appending(components: "v1", "models")
         case .google: base.appending(components: "v1beta", "models")
-        case .openAIChat: base.appending(components: "models")
+        case .openAIChat, .openAIResponses: base.appending(components: "models")
         }
         switch provider.wire {
         case .anthropic: url.append(queryItems: [URLQueryItem(name: "limit", value: "1000")] + (cursor.map { [URLQueryItem(name: "after_id", value: $0)] } ?? []))
         case .google: url.append(queryItems: [URLQueryItem(name: "pageSize", value: "1000")] + (cursor.map { [URLQueryItem(name: "pageToken", value: $0)] } ?? []))
-        case .openAIChat: break
+        case .openAIChat, .openAIResponses: break
         }
         return url
     }
@@ -111,20 +111,20 @@ public final class CloudModelList: Sendable {
         switch provider.wire {
         case .anthropic: page["has_more"] as? Bool == true ? page["last_id"] as? String : nil
         case .google: (page["nextPageToken"] as? String).flatMap { $0.isEmpty ? nil : $0 }
-        case .openAIChat: nil
+        case .openAIChat, .openAIResponses: nil
         }
     }
 
     private static let contextFields = ["context_length", "max_model_len", "context_window", "max_context_length", "max_input_tokens"]
-    /// Models Chat Completions cannot serve: the `-pro` ones outright, and those the catalog marks when tools are sent.
-    static func responsesOnly(_ id: String, tools: Bool = true) -> Bool {
+    /// The `-pro` models answer only on the Responses API and pin their own thinking level, which Rick does not drive, so they stay out of the list.
+    static func isPro(_ id: String) -> Bool {
         let id = id.lowercased()
-        return id.hasSuffix("-pro") || id.contains("-pro-") || tools && ModelCatalog.traits(.openai, id).responsesOnlyWithTools
+        return id.hasSuffix("-pro") || id.contains("-pro-")
     }
 
-    /// OpenAI's list also holds embeddings, speech, images and models that only the Responses API serves; these are the names that are not for chat.
+    /// OpenAI's list also holds embeddings, speech, images and `-pro` models; these are the names that are not for chat.
     private static func isOpenAIChat(_ id: String) -> Bool {
-        (id.hasPrefix("gpt-") || id.hasPrefix("chatgpt-") || ModelCatalog.isOSeries(id)) && !responsesOnly(id) && !["embedding", "whisper", "tts", "dall-e", "moderation", "image", "audio", "realtime", "transcribe", "sora", "codex", "search-preview"].contains { id.contains($0) }
+        (id.hasPrefix("gpt-") || id.hasPrefix("chatgpt-") || ModelCatalog.isOSeries(id)) && !isPro(id) && !["embedding", "whisper", "tts", "dall-e", "moderation", "image", "audio", "realtime", "transcribe", "sora", "codex", "search-preview"].contains { id.contains($0) }
     }
 
     private static func entries(_ provider: CloudProvider, _ page: [String: Any]) -> [ListedModel] {
@@ -134,7 +134,7 @@ public final class CloudModelList: Sendable {
                 guard (entry["supportedGenerationMethods"] as? [String])?.contains("generateContent") == true, let name = entry["name"] as? String else { return nil }
                 return ListedModel(id: name.hasPrefix("models/") ? String(name.dropFirst(7)) : name, contextTokens: entry["inputTokenLimit"] as? Int)
             }
-        case .anthropic, .openAIChat:
+        case .anthropic, .openAIChat, .openAIResponses:
             return (page["data"] as? [[String: Any]] ?? []).compactMap { entry in
                 guard let id = entry["id"] as? String, !id.isEmpty, provider != .openai || isOpenAIChat(id) else { return nil }
                 let modalities = (entry["architecture"] as? [String: Any])?["input_modalities"] as? [String]

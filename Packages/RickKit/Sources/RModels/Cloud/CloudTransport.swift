@@ -46,12 +46,15 @@ final class CloudTransport: Hashable, Sendable {
         }
     }
 
+    /// Spreads simultaneous retries so many clients do not hit a recovering provider together.
+    private static func jittered(_ base: Duration) -> Duration { base * Double.random(in: 0.5...1.5) }
+
     private static func retryWait(after error: Error) -> Duration? {
         switch error {
         case let http as HTTPFailure where http.status == 429 || (500...599).contains(http.status):
-            let wait = http.retryAfter ?? retryDelay
+            let wait = http.retryAfter ?? jittered(retryDelay)
             return wait <= longestRetryWait ? wait : nil
-        case let url as URLError where [.timedOut, .networkConnectionLost, .secureConnectionFailed, .cannotConnectToHost, .dnsLookupFailed].contains(url.code): return retryDelay
+        case let url as URLError where [.timedOut, .networkConnectionLost, .secureConnectionFailed, .cannotConnectToHost, .dnsLookupFailed].contains(url.code): return jittered(retryDelay)
         default: return nil
         }
     }
@@ -78,10 +81,9 @@ final class CloudTransport: Hashable, Sendable {
         guard (200..<300).contains(http.statusCode) else {
             var body = Data()
             for try await byte in bytes { body.append(byte); if body.count >= 16_384 { break } }
-            let retry = http.value(forHTTPHeaderField: "retry-after").flatMap(Int.init).map { Duration.seconds($0) }
-            throw HTTPFailure(status: http.statusCode, retryAfter: retry, message: Self.scrub(Self.message(in: body) ?? "", key: key))
+            throw HTTPFailure(status: http.statusCode, retryAfter: HTTPFailure.retryAfter(in: http), message: Self.scrub(Self.message(in: body) ?? "", key: key))
         }
-        for try await line in bytes.lines {
+        for try await line in SSELines(bytes) {
             firstLine()
             clock.clock?.touch()
             guard line.hasPrefix("data:"), let payload = try? JSONSerialization.jsonObject(with: Data(line.dropFirst(5).utf8)) as? [String: Any] else { continue }
@@ -114,4 +116,51 @@ final class CloudTransport: Hashable, Sendable {
         }
         return HTTPFailure(status: status, message: scrub(error["message"] as? String ?? "", key: key))
     }
+}
+
+/// Splits a byte stream into lines on `\n` (a trailing `\r` is dropped). Decoding happens per complete line, so a multi-byte character split across chunks is safe.
+/// One pass over the bytes, memory bounded by `maxLine`: a longer line throws instead of growing without limit.
+struct LineSplitter {
+    /// Far above any real event (an inline image result is a few MiB) and still a hard bound on a misbehaving server.
+    static let maxLine = 8 * 1024 * 1024
+    private var pending = Data()
+    let limit: Int
+    init(limit: Int = LineSplitter.maxLine) { self.limit = limit }
+
+    mutating func push(_ byte: UInt8) throws -> String? {
+        if byte == 0x0A { return take() }
+        guard pending.count < limit else { throw HTTPFailure(status: 502, message: "The provider sent a line longer than \(limit) bytes.") }
+        pending.append(byte)
+        return nil
+    }
+
+    /// The unterminated last line, if any.
+    mutating func finish() -> String? { pending.isEmpty ? nil : take() }
+
+    private mutating func take() -> String {
+        if pending.last == 0x0D { pending.removeLast() }
+        defer { pending.removeAll(keepingCapacity: true) }
+        return String(decoding: pending, as: UTF8.self)
+    }
+}
+
+struct SSELines<Bytes: AsyncSequence>: AsyncSequence where Bytes.Element == UInt8 {
+    typealias Element = String
+    let bytes: Bytes
+    let limit: Int
+    init(_ bytes: Bytes, limit: Int = LineSplitter.maxLine) { self.bytes = bytes; self.limit = limit }
+
+    struct Iterator: AsyncIteratorProtocol {
+        var source: Bytes.AsyncIterator
+        var splitter: LineSplitter
+        var done = false
+        mutating func next() async throws -> String? {
+            while !done {
+                guard let byte = try await source.next() else { done = true; break }
+                if let line = try splitter.push(byte) { return line }
+            }
+            return splitter.finish()
+        }
+    }
+    func makeAsyncIterator() -> Iterator { Iterator(source: bytes.makeAsyncIterator(), splitter: LineSplitter(limit: limit)) }
 }
