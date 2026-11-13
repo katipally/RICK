@@ -1,0 +1,12 @@
+{
+  "manifest_version": 3,
+  "name": "Rick",
+  "version": "0.1.0",
+  "description": "Lets the Rick app work in tabs of this browser, in a tab group named Rick.",
+  "minimum_chrome_version": "116",
+  "key": "MIIBIjANBgkqhkiG9w0BAQEFAAOCAQ8AMIIBCgKCAQEA40gUQOLTvWWJ7Fsm1SmoCrnIQs7nxzlq/zeWX/CjBEgrufHuze2QQJm1fLCXlhVYJUiI3yhEng5UE+MhC5lRCADR9pvsDCjrKFdwEboFAPqZb9SDq5fRiwPXfwGFg4btiR0hfezxMyundl+seb+/rz8pclGCKP21pNFWjcUGfzXumNRZOIddADFzxsInG6FcqstaIkOf28xvJ7X05IPpaxUr7/dBW/NbtbCkj4dXmbds1Y5e4xK4odlkt4kOoyhqF7CnallnjcybijGpRZrYqdabOJhRDYhgO9vPClu22Cfj3SpregkTYP++d+B8oXYKr/rkN3JkDzv7/TIoPoFJMwIDAQAB",
+  "permissions": ["tabs", "tabGroups", "scripting", "nativeMessaging", "alarms", "storage"],
+  "optional_host_permissions": ["http://*/*", "https://*/*"],
+  "background": { "service_worker": "background.js" },
+  "action": { "default_title": "Allow Rick on the site it asked about" }
+}
