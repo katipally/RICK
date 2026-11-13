@@ -11,7 +11,8 @@ import Synchronization
 public final class MeetingService: Sendable {
     /// Stop after this long without sound on either channel.
     static let silenceLimit: TimeInterval = 15 * 60
-    static let monitorEvery: Duration = .seconds(5)
+    /// Only a recording is watched on a timer, for silence (a 15 minute limit) and the one early system-audio check; whether a call began or ended comes from the detector's signals.
+    static let monitorEvery: Duration = .seconds(30)
     /// An unanswered prompt counts as Not now after this long.
     static let promptLife: Duration = .seconds(90)
     /// How long into a meeting a silent system channel under a playing call app is read as a missing grant.
@@ -62,10 +63,10 @@ public final class MeetingService: Sendable {
     private let mic = Mutex<MicRecorder?>(nil)
 
     /// `home` is the app's data home; the store already knows its folder, so it is kept only for the contract. `calendar` answers the events around now (those that
-    /// started within the last hour or start within the next quarter hour). `focusedURL` is the address of the window in front, nil when unknown. `summarize` reads a
+    /// started within the last hour or start within the next day). `focusedURL` is the address of the window in front, nil when unknown, which is the default. `summarize` reads a
     /// transcript, one `[m:ss] Me: words` line per utterance, and returns its summary, action items and memory offers; a long transcript is its to split.
     public convenience init(store: MeetingStore, home: RickHome, settings: @escaping @Sendable () -> RickSettings, calendar: @escaping @Sendable () async -> [UpcomingEvent],
-                            focusedURL: @escaping @Sendable () -> URL?, summarize: @escaping @Sendable (String) async throws -> MeetingSummary) {
+                            focusedURL: @escaping @Sendable () -> URL? = { nil }, summarize: @escaping @Sendable (String) async throws -> MeetingSummary) {
         self.init(store: store, settings: settings, detector: MeetingDetector(calendar: calendar, focusedURL: focusedURL), summarize: summarize)
     }
 
@@ -314,13 +315,13 @@ public final class MeetingService: Sendable {
         }
     }
 
-    /// Watches a recording every few seconds: ends it after `silenceLimit` without sound on either channel, and once, early on, notes a system channel that heard nothing
+    /// Watches a recording every `monitorEvery`: ends it after `silenceLimit` without sound on either channel, and once, early on, notes a system channel that heard nothing
     /// while the call app was playing (what a missing System Audio grant looks like, since the tap then delivers zeros).
     private func monitor(id: String, started: Date, mic: MicRecorder, system: SystemAudioRecorder?, target: String?) -> Task<Void, Never> {
         Task.detached(priority: .utility) { [weak self] in
             var checkedSystem = false
             while !Task.isCancelled {
-                try? await Task.sleep(for: Self.monitorEvery)
+                try? await Task.sleep(for: Self.monitorEvery, tolerance: Self.monitorEvery / 5)
                 guard let self, !Task.isCancelled else { return }
                 let now = Date(), lastSound = max(mic.lastSound, system?.lastSound ?? .distantPast, started)
                 if now.timeIntervalSince(lastSound) >= Self.silenceLimit {
@@ -398,7 +399,7 @@ public final class MeetingService: Sendable {
         }
         while !Task.isCancelled {
             await retention()
-            do { try await Task.sleep(for: Self.retentionEvery) } catch { return }
+            do { try await Task.sleep(for: Self.retentionEvery, tolerance: Self.retentionEvery / 10) } catch { return }
         }
     }
 

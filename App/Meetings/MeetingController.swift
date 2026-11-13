@@ -75,26 +75,6 @@ final class MeetingController {
 
     func stop() { Task { await service.stopRecording() } }
 
-    private static let rangePage = 100
-    private static let rangePages = 5
-    private static let longestMeeting: TimeInterval = 12 * 3_600
-
-    /// Where recorded meetings overlap `interval`, for the scrubber's meeting strip; one still recording ends now. Reads newest-first pages until one starts before any meeting
-    /// that began earlier could still reach `interval`, at most `rangePages` of them, so a wide interval costs a bounded number of queries.
-    func ranges(in interval: DateInterval) async -> [DateInterval] {
-        var found: [DateInterval] = [], cursor = interval.end
-        for _ in 0..<Self.rangePages {
-            guard let page = try? await store.meetings(limit: Self.rangePage, before: cursor), let oldest = page.last else { break }
-            found += page.compactMap { record in
-                let end = max(record.ended ?? Date.now, record.started)
-                return end > interval.start ? DateInterval(start: record.started, end: end) : nil
-            }
-            cursor = oldest.started
-            if page.count < Self.rangePage || cursor < interval.start.addingTimeInterval(-Self.longestMeeting) { break }
-        }
-        return found
-    }
-
     private func follow(_ next: MeetingRecordingState) {
         if case .processing(let id, _) = state, next != state { onFinished?(id) }
         state = next

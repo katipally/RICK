@@ -43,7 +43,7 @@ public final class MeetingStore: Sendable {
             }
         } catch {
             try? FileManager.default.removeItem(at: folder)
-            throw error
+            throw (error as? DatabaseError)?.resultCode == .SQLITE_FULL ? DiskFullError(saving: "this meeting") : DiskFull.mapped(error, saving: "this meeting")
         }
         return MeetingRecord(id: id, title: meeting.title, bundleID: meeting.bundleID, eventID: meeting.eventID, started: meeting.started, ended: nil, state: .recording,
                              stopReason: nil, summary: nil, note: nil, folder: folder)

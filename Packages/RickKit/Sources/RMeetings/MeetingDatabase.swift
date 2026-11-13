@@ -1,7 +1,8 @@
 import Foundation
 import GRDB
+import RHome
 
-/// `meetings.sqlite`, opened like `TimelineDatabase`: its own pool, owner-only folder, out of Spotlight and backups.
+/// `meetings.sqlite`, its own pool, owner-only folder, out of Spotlight and backups.
 public final class MeetingDatabase: Sendable {
     public static let fileName = "meetings.sqlite"
     public let writer: any DatabaseWriter
@@ -24,7 +25,12 @@ public final class MeetingDatabase: Sendable {
     public static func open(directory: URL) async throws -> MeetingDatabase {
         try await offCooperativePool {
             try prepareFolder(directory)
-            return try MeetingDatabase(writer: DatabasePool(path: directory.appendingPathComponent(fileName).path, configuration: configuration))
+            let path = directory.appendingPathComponent(fileName).path
+            do { return try MeetingDatabase(writer: DatabasePool(path: path, configuration: configuration)) }
+            catch let error as DatabaseError where [.SQLITE_CORRUPT, .SQLITE_NOTADB].contains(error.resultCode) {
+                RickHome.setAsideCorruptDatabase(atPath: path)
+                return try MeetingDatabase(writer: DatabasePool(path: path, configuration: configuration))
+            }
         }
     }
 
