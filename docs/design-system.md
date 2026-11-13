@@ -89,7 +89,7 @@ RickTabs(items, selection: $tab, style: .header, gapAfter: .history, gapWidth: c
 
 | Style | Where | Behavior |
 | --- | --- | --- |
-| `.segment` | inside content, History, Time Travel, cards | track, equal cells, fills its container or hugs its labels when fixed |
+| `.segment` | inside content, History, Routines, cards | track, equal cells, fills its container or hugs its labels when fixed |
 | `.bar` | Settings | track, unselected cells collapse to icons when labels do not fit |
 | `.header` | notch header | no track, compact cells, optional camera gap the capsule travels across |
 
