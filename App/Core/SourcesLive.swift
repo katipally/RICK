@@ -1,0 +1,109 @@
+import Foundation
+import RHome
+import RMeetings
+import RSources
+import RStore
+import RTools
+import os
+
+/// Opens the personal sources' index and wires them to what the app already holds: Contacts, Calendar and Meetings. Starts nothing that is off.
+@MainActor
+enum SourcesLive {
+    /// Nil when the index could not open; the rest of Rick runs without personal sources.
+    static func start(core: RickCore, home: RickHome, meetings: MeetingStore?) async -> SourcesService? {
+        let database: SourceDatabase
+        do { database = try await SourceDatabase.open(directory: home.sources) }
+        catch {
+            RickLog.error("Personal sources could not open their index: \(error.localizedDescription)")
+            return nil
+        }
+        // The service reads settings from its own threads, so it gets a locked copy and nothing here hops to the main actor.
+        let settings = OSAllocatedUnfairLock(initialState: core.settingsFile.value)
+        let (events, contacts) = (core.toolSystem.events, core.toolSystem.contacts)
+        var environment = SourcesEnvironment()
+        environment.contactsAllowed = { SystemAccess.contacts.status == .allowed }
+        environment.contact = { query in
+            guard let found = try? await contacts.search(query, limit: 5) else { return nil }
+            let folded = query.folding(options: [.caseInsensitive, .diacriticInsensitive], locale: nil)
+            let exact = found.filter { $0.name.folding(options: [.caseInsensitive, .diacriticInsensitive], locale: nil) == folded }
+            guard let one = exact.count == 1 ? exact.first : found.count == 1 ? found.first : nil else { return nil }
+            return ContactCard(name: one.name, phones: one.phones, emails: one.emails)
+        }
+        environment.events = { from, to in
+            guard SystemAccess.calendar.status == .allowed else { return [] }
+            return ((try? await events.events(from: from, to: to)) ?? []).filter { !$0.allDay }.map { SourceMoment(title: $0.title, location: $0.location, start: $0.start, end: $0.end) }
+        }
+        environment.meetings = { since in
+            guard let meetings else { return [] }
+            return ((try? await meetings.meetings(limit: 100)) ?? []).filter { $0.started >= since }.map { SourceMoment(title: $0.title, start: $0.started, end: $0.ended ?? $0.started) }
+        }
+        let service = SourcesService(database: database, environment: environment, settings: { settings.withLock { $0 } })
+        core.onSourcesChange = { [unowned core, weak service] in
+            let latest = core.settingsFile.value
+            settings.withLock { $0 = latest }
+            service?.apply()
+        }
+        core.onQuiesce { await service.shutdown() }
+        core.sources = service
+        service.start()
+        return service
+    }
+}
+
+/// Offers a routine when an app or site opens at about the same time on most weekdays. Yes drafts the routine switched off, for the person to read and turn on in Settings.
+@MainActor
+final class HabitSuggester {
+    static let firstLook: Duration = .seconds(180)
+    static let every: Duration = .seconds(6 * 3_600)
+    static let makeAction = "make"
+    private static let idPrefix = "habit:"
+
+    private let center: ProactiveCenter
+    private let sources: SourcesService
+    private let routines: RoutineStore
+    private let isOn: @MainActor () -> Bool
+    private var task: Task<Void, Never>?
+
+    init(center: ProactiveCenter, sources: SourcesService, routines: RoutineStore, isOn: @escaping @MainActor () -> Bool) {
+        self.center = center; self.sources = sources; self.routines = routines; self.isOn = isOn
+    }
+
+    func start() {
+        guard task == nil else { return }
+        task = Task { [weak self] in
+            try? await Task.sleep(for: Self.firstLook)
+            while !Task.isCancelled {
+                await self?.consider()
+                try? await Task.sleep(for: Self.every)
+            }
+        }
+    }
+
+    func stop() { task?.cancel(); task = nil }
+
+    /// Remembers what the person turned down, then offers the best habit not yet offered.
+    func consider() async {
+        guard isOn(), center.isEnabled else { return }
+        for entry in center.history where entry.suggestion.hasPrefix(Self.idPrefix) && entry.declined {
+            await sources.markHabit(String(entry.suggestion.dropFirst(Self.idPrefix.count)), "dismissed")
+        }
+        guard let habit = await sources.habitCandidates().first else { return }
+        let suggestion = Suggestion(id: Self.idPrefix + habit.key, kind: .routine, urgency: .low, confidence: 0.7, title: String(localized: "You open \(habit.label) \(habit.sentence())"),
+                                    detail: String(localized: "Make it a routine?"), expires: .now.addingTimeInterval(3 * 86_400),
+                                    actions: [.init(id: Self.makeAction, label: String(localized: "Make routine"), role: .primary)])
+        let decision = center.submit(suggestion) { [weak self] action in
+            if action == Self.makeAction { await self?.draft(habit) }
+        }
+        if decision.outcome != .silent { await sources.markHabit(habit.key, "offered") }
+    }
+
+    private func draft(_ habit: Habit) async {
+        let minute = min((habit.minute + 2) / 5 * 5, 23 * 60 + 55)
+        let prompt = "Open \(habit.label) in the browser and tell me briefly what is new."
+        do {
+            let routine = try await routines.add(RoutineDraft(name: String(localized: "Open \(habit.label)"), prompt: prompt, schedule: .daily(hour: minute / 60, minute: minute % 60, weekdays: [2, 3, 4, 5, 6])))
+            try await routines.setEnabled(routine.id, false)
+            await sources.markHabit(habit.key, "accepted")
+        } catch { RickLog.error("Could not draft a routine for \(habit.label): \(error.localizedDescription)") }
+    }
+}
