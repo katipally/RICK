@@ -1,5 +1,6 @@
 import MarkdownUI
 import RChat
+import RHome
 import Synchronization
 import SwiftUI
 
@@ -231,7 +232,12 @@ extension EnvironmentValues {
 struct ReplyMarkdown: View, Equatable {
     let text: String
 
-    var body: some View { Markdown(text).markdownTheme(.rick) }
+    /// The parse happens when `Markdown` is made, and the equatable wrapper makes it only when this piece's text changed, so a settled piece is parsed once.
+    var body: some View {
+        let span = Perf.begin(.uiMarkdown)
+        defer { Perf.end(span) }
+        return Markdown(text).markdownTheme(.rick)
+    }
 }
 
 /// What a reply part shows while it streams: the text `WordPacer` has released, cut into settled pieces and a live
@@ -436,8 +442,10 @@ struct FadingMarkdown: View {
     private nonisolated static func visibleShare(_ proxy: GeometryProxy) -> ClosedRange<Double> {
         let height = proxy.size.height
         guard height > 0, let view = proxy.bounds(of: .scrollView) else { return 0...1 }
-        let top = min(max(view.minY / height, 0), 1)
-        return top...min(max(view.maxY / height, top), 1)
+        // Stepped, so the sub-point drift of a reply that is scrolling or growing never reads as a new value on every pass.
+        func step(_ share: Double) -> Double { (share * 64).rounded() / 64 }
+        let top = step(min(max(view.minY / height, 0), 1))
+        return top...max(top, step(min(max(view.maxY / height, top), 1)))
     }
 
     private func sync(appearing: Bool) {

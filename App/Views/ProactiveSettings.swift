@@ -1,7 +1,7 @@
 import RHome
 import SwiftUI
 
-/// Proactive Rick in Settings: the master switch, how often Rick speaks up, quiet hours and the briefs. Which sources may speak, Focus and the log sit under Advanced.
+/// Proactive Rick in Settings: the master switch, how often Rick speaks up and quiet hours. Which sources may speak, Focus and the log sit under Advanced.
 struct ProactiveSettingsView: View {
     @Bindable var core: RickCore
     @Environment(\.settingsReport) private var report
@@ -14,19 +14,17 @@ struct ProactiveSettingsView: View {
 
     var body: some View {
         SettingsToggle("Let Rick speak up",
-                       footnote: "Rick may offer a suggestion or a brief without being asked, in a pill under the notch. Urgent items, such as a reminder you set coming due, always get through, except while you are in a meeting. Turn this off and Rick says nothing on its own.",
+                       footnote: "Rick may offer a suggestion without being asked, in a pill under the notch. Urgent items, such as a reminder you set coming due, always get through, except while you are in a meeting. Turn this off and Rick says nothing on its own.",
                        isOn: binding(\.enabled))
         if settings.enabled {
             volume
             quiet
-            brief
             SettingsDisclosure("Advanced") { advanced }
         }
     }
 
     @ViewBuilder private var advanced: some View {
         sources
-        briefs
         SettingsToggle("Stay quiet during a Focus",
                        footnote: "Holds suggestions while a macOS Focus is on, once you allow Rick to see that in the prompt macOS shows. Rick also stays quiet during meetings, in fullscreen apps, while the notch is open and while you type to Rick.",
                        isOn: Binding(get: { settings.respectFocus }, set: { value in
@@ -53,34 +51,12 @@ struct ProactiveSettingsView: View {
         SettingsToggle("Reminders", footnote: "A reminder you set coming due.", isOn: binding(\.reminders))
         SettingsToggle("Promises", footnote: "Something you said you would do.", isOn: binding(\.promises))
         SettingsToggle("Follow-ups", footnote: "A message or task still waiting on you.", isOn: binding(\.followUps))
-        SettingsToggle("Screen memory", footnote: "Things Rick noticed on your screen. Needs Time Travel.", isOn: binding(\.screenMemory))
-        SettingsToggle("Briefs", isOn: binding(\.brief))
-    }
-
-    /// One switch for both briefs; each can still be switched alone in Advanced.
-    @ViewBuilder private var brief: some View {
-        let on = settings.brief && (settings.morningBrief || settings.eveningBrief)
-        SettingsToggle("Morning and evening brief", footnote: "A short summary at the first unlock after each time.",
-                       isOn: Binding(get: { on }, set: { value in
-                           report.attempt { try core.setProactive { if value { $0.brief = true }; $0.morningBrief = value; $0.eveningBrief = value } }
-                       }))
-        if on {
-            SettingsDisclosure("Brief times") {
-                if settings.morningBrief { SettingsRow("Morning, after") { time(binding(\.morningBriefMinute)) } }
-                if settings.eveningBrief { SettingsRow("Evening, after") { time(binding(\.eveningBriefMinute)) } }
-            }
-        }
-    }
-
-    @ViewBuilder private var briefs: some View {
-        if settings.brief {
-            SettingsToggle("Morning brief", footnote: "At the first unlock after this time.", isOn: binding(\.morningBrief))
-            SettingsToggle("End-of-day brief", footnote: "At the first unlock after this time.", isOn: binding(\.eveningBrief))
-        }
+        SettingsToggle("Side chats", footnote: "Moving a long topic to its own chat.", isOn: binding(\.sideChats))
+        SettingsToggle("Routines", footnote: "A blocked routine, or one Rick spotted from your habits.", isOn: binding(\.routines))
     }
 
     @ViewBuilder private var quiet: some View {
-        SettingsToggle("Quiet hours", footnote: "Nothing but urgent items between these times. The rest waits for the brief.", isOn: binding(\.quietHours))
+        SettingsToggle("Quiet hours", footnote: "Nothing but urgent items between these times. The rest is held, and Rick shows it only when you say “brief me”.", isOn: binding(\.quietHours))
         if settings.quietHours {
             SettingsRow("From") { time(binding(\.quietStartMinute)) }
             SettingsRow("Until") { time(binding(\.quietEndMinute)) }

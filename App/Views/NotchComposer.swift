@@ -85,6 +85,7 @@ struct NotchComposer: View {
     @State private var mentionDismissed = false
     @ScaledMetric(relativeTo: .body) private var markSide = RickSize.fieldMark
     @Environment(\.accessibilityReduceMotion) private var reduceMotion
+    @Environment(\.notchHost) private var host
 
     nonisolated static func pillWidth(in width: CGFloat) -> CGFloat {
         max(NotchMetrics.composerButton, width - 2 * (NotchMetrics.composerButton + NotchMetrics.composerGap))
@@ -182,6 +183,7 @@ struct NotchComposer: View {
             focus()
         }
         .onChange(of: state) { _, new in morph(to: new) }
+        .onChange(of: inputFocused) { _, focused in if focused { chat.core.warmMemory() } }
         .onChange(of: ideal) {
             if !placed { place() } else { refit() }
         }
@@ -270,7 +272,7 @@ struct NotchComposer: View {
             PillContent(state: displayed, chat: chat, voice: voice, speechLevel: speechLevel, width: width, escStops: escStops, speaking: speaking, hint: dwell?.hint == true, onOpen: onOpen, onContinue: onContinue, onBackToLatest: onBackToLatest, pointerOver: hovered)
                 .frame(width: max(layout.size.width, min(ideal.width, width)), alignment: .leading)
                 .transaction(value: layout.size.width) { $0.animation = nil }
-                .id(displayed.identity)
+                .id(displayed.isMarkLed ? "mark" : displayed.contentIdentity)
                 .transition(RickMotion.swap(reduceMotion: reduceMotion))
         }
         .modifier(DropContent(progress: dropContent))
@@ -302,7 +304,8 @@ struct NotchComposer: View {
             ComposerTextView(draft: $chat.draft, focused: $inputFocused, isEditable: inComposer && !covered, editor: editor,
                              draftID: chat.draftID, canAttach: chat.phase == .idle, attachCharacters: chat.attachCharacters,
                              onCaret: { if mentionContext != $0 { mentionContext = $0 } }, onNotice: { chat.errorText = $0 },
-                             onReturn: submit, onTab: acceptActive, onMove: moveHighlight, onEscape: dismissMention)
+                             onReturn: submit, onTab: acceptActive, onMove: moveHighlight, onEscape: dismissMention,
+                             onWritingTools: { host?.writingToolsActive = $0 })
                 .onGeometryChange(for: CGFloat.self) { $0.size.height } action: { fieldHeight = $0 }
         }
             // Mounted in every state, so the draft survives; collapsed so a tall one does not keep the pill tall under Stop.
@@ -674,18 +677,6 @@ private struct DwellHairline: View {
     }
 }
 
-private extension PillState {
-    /// What keeps one view alive across states: a flag or a reply's words changing is the same content, so its mark keeps running.
-    var identity: String {
-        switch self {
-        case .listening: "listening"
-        case .latest: "latest"
-        case .reply: "reply"
-        default: "\(self)"
-        }
-    }
-}
-
 /// Drives the drop. The shape's progress and the content have their own springs on their own clocks, so one retargets from where it is without jumping.
 /// The pill mounts tucked at 0 and the view calls `arrive()` once it is in the tree, which sends it out, so a pill that appears already at its target still animates.
 @MainActor @Observable
@@ -810,8 +801,9 @@ final class ClosedPill {
     @ObservationIgnored var pointerOver = false
     @ObservationIgnored private var hold: Task<Void, Never>?
     @ObservationIgnored private var replying = false
-    @ObservationIgnored private let doneHold: Duration
+    @ObservationIgnored private let minimum: TimeInterval
     @ObservationIgnored private let userActive: () -> Bool
+    @ObservationIgnored private let idleSince: () -> TimeInterval
 
     /// Time to notice the pill, plus about three words a second: a reader's pace with room to spare, a little under the voice's, so a glance never loses the end.
     static let noticeSeconds = 1.5
@@ -819,15 +811,25 @@ final class ClosedPill {
     /// A reply that has no text in the pill stays long enough to be noticed and hovered.
     static let readySeconds = 5.0
     static let hintDelay = 1.0
+    /// The shortest any ended turn's pill stays; after it, a click or key elsewhere ends it.
+    static let minimumSeconds = 2.0
+    /// Done and Stopped at its limit have no text to read, so they wait this long when nobody interacts.
+    static let idleSeconds = 5.0
     /// Someone using the mouse or keyboard in the last `activeWindow` seconds is busy elsewhere and takes this much longer to look up.
     static let busyStretch = 1.6
     nonisolated static let activeWindow = 3.0
     /// The countdown's step, which is also how often the person's activity is read: three cheap system queries.
     static let tick = 0.1
 
-    init(doneHold: Duration = .seconds(1), userActive: @escaping () -> Bool = ClosedPill.systemActive) {
-        self.doneHold = doneHold
+    init(minimum: TimeInterval = ClosedPill.minimumSeconds, userActive: @escaping () -> Bool = ClosedPill.systemActive, idleSince: @escaping () -> TimeInterval = ClosedPill.systemIdleSince) {
+        self.minimum = minimum
         self.userActive = userActive
+        self.idleSince = idleSince
+    }
+
+    /// Seconds since the person last clicked or pressed a key anywhere, which needs no permission. Moving the mouse alone does not count.
+    nonisolated static func systemIdleSince() -> TimeInterval {
+        [CGEventType.leftMouseDown, .rightMouseDown, .keyDown].map { CGEventSource.secondsSinceLastEventType(.combinedSessionState, eventType: $0) }.min() ?? .infinity
     }
 
     /// Whether the person touched the mouse, a scroll or a key recently, which needs no permission.
@@ -835,7 +837,7 @@ final class ClosedPill {
         [CGEventType.mouseMoved, .scrollWheel, .keyDown].contains { CGEventSource.secondsSinceLastEventType(.combinedSessionState, eventType: $0) < activeWindow }
     }
 
-    /// How long a held reply stays, before the reader's pace stretches it; nil for a state held for `doneHold`.
+    /// How long a held reply stays, before the reader's pace stretches it; nil for a state with no text to read.
     static func dwell(_ state: PillState) -> TimeInterval? {
         switch state {
         case .reply(let text): noticeSeconds + secondsPerWord * Double(WordPacer.wordCount(PillReply.plain(text)))
@@ -869,21 +871,19 @@ final class ClosedPill {
     }
 
     private func countdown(for state: PillState) async {
-        guard let total = Self.dwell(state) else {
-            try? await Task.sleep(for: doneHold)
-            if !Task.isCancelled { target = nil }
-            return
-        }
+        let reading = Self.dwell(state)
+        let total = max(reading ?? Self.idleSeconds, minimum)
         var left = total, waited = 0.0
-        drain = 1
+        if reading != nil { drain = 1 }
         while left > 0 {
             try? await Task.sleep(for: .seconds(Self.tick))
             guard !Task.isCancelled else { return }
             waited += Self.tick
             if state == .replyReady, waited >= Self.hintDelay, !hint { hint = true }
             guard !pointerOver else { continue }
+            if waited >= minimum, idleSince() < waited - minimum { break }
             left -= Self.tick / (userActive() ? Self.busyStretch : 1)
-            drain = max(left / total, 0)
+            if reading != nil { drain = max(left / total, 0) }
         }
         (target, drain) = (nil, nil)
     }

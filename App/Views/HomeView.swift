@@ -72,9 +72,9 @@ struct HomeView: View {
             // below the notch; these stay in the body so they ride the answer.
             accessories
         }
-        .dropDestination(for: URL.self) { urls, _ in
-            chat.attach(dropped: urls)
-            return !urls.isEmpty
+        .dropDestination(for: DropIntake.Item.self) { items, _ in
+            chat.attach(items: items)
+            return !items.isEmpty
         } isTargeted: { isDropTargeted = $0 }
         .overlay {
             if isDropTargeted {
@@ -225,9 +225,13 @@ struct HomeView: View {
         // The trim notice is a detail; retry and deferred notices are live status and always show.
         let notice = chat.contextNotice.flatMap { showDetails || $0 != ChatEngine.contextTrimmedNotice ? $0 : nil }
         let background = chat.core.backgroundTasks
-        let hasContent = chat.errorText != nil || notice != nil || chat.phase == .responding || !chat.suggester.suggestions.isEmpty || !BackgroundTasksStrip(tasks: background).shown.isEmpty
+        let hasContent = chat.errorText != nil || notice != nil || chat.phase == .responding || !chat.suggester.suggestions.isEmpty || !BackgroundTasksStrip(tasks: background, chat: chat.activeSegmentID).shown.isEmpty
         VStack(spacing: RickSpacing.sm) {
-            BackgroundTasksStrip(tasks: background, onOpen: { historyUI?.filter = .tasks; vm.select(.chats, landing: .list) }, onStopAll: { Task { await chat.core.stopEverything?() } })
+            BackgroundTasksStrip(tasks: background, chat: chat.activeSegmentID, onOpen: { id in
+                historyUI?.filter = .tasks
+                if let id { chat.core.inbox.opened = id }
+                vm.select(.chats, landing: .list)
+            })
             if let notice {
                 Label(notice, systemImage: "info.circle")
                     .font(.rickFootnote).foregroundStyle(Color.rickTextSecondary)
@@ -256,12 +260,25 @@ private struct ErrorBanner: View {
     let chat: ChatStore
     @State private var expanded = false
     @State private var copied = false
+    @State private var textHeight: CGFloat = 0
+    /// The most of the panel's height an expanded message takes before it scrolls.
+    private static let expandedShare: CGFloat = 0.4
 
     var body: some View {
         HStack(spacing: RickSpacing.sm) {
             HStack(alignment: .firstTextBaseline, spacing: RickSpacing.xs) {
                 Image(systemName: "exclamationmark.triangle.fill").symbolRenderingMode(.hierarchical).accessibilityHidden(true)
-                Text(error).lineLimit(expanded ? nil : 2).fixedSize(horizontal: false, vertical: expanded).textSelection(.enabled)
+                if expanded {
+                    ScrollView {
+                        Text(error).fixedSize(horizontal: false, vertical: true).textSelection(.enabled)
+                            .frame(maxWidth: .infinity, alignment: .leading)
+                            .onGeometryChange(for: CGFloat.self) { $0.size.height } action: { textHeight = $0 }
+                    }
+                    .scrollBounceBehavior(.basedOnSize)
+                    .containerRelativeFrame(.vertical, alignment: .top) { length, _ in min(textHeight, length * Self.expandedShare) }
+                } else {
+                    Text(error).lineLimit(2).textSelection(.enabled)
+                }
             }
             .font(.rickCaption)
             .foregroundStyle(Color.rickError)
@@ -311,6 +328,7 @@ private struct ErrorBanner: View {
 
 /// LocalNotch-style idle state: a personal greeting with the live date/time.
 private struct GreetingView: View {
+    @Environment(\.rickContentHidden) private var hidden
     private func greeting(at date: Date) -> String {
         let hour = Calendar.current.component(.hour, from: date)
         let name = NSFullUserName().components(separatedBy: " ").first ?? ""
@@ -326,20 +344,22 @@ private struct GreetingView: View {
         }
     }
 
+    private func stamp(at date: Date) -> some View {
+        VStack(spacing: RickSpacing.sm) {
+            Text(greeting(at: date))
+                .font(.rickGreeting)
+                .foregroundStyle(Color.rickTextPrimary)
+            Text(date.formatted(.dateTime.weekday(.wide).month(.abbreviated).day().hour().minute()))
+                .font(.rickRow)
+                .monospacedDigit()
+                .foregroundStyle(Color.rickTextSecondary)
+        }
+    }
+
     var body: some View {
         VStack(spacing: RickSpacing.sm) {
             Spacer()
-            TimelineView(.everyMinute) { context in
-                VStack(spacing: RickSpacing.sm) {
-                    Text(greeting(at: context.date))
-                        .font(.rickGreeting)
-                        .foregroundStyle(Color.rickTextPrimary)
-                    Text(context.date.formatted(.dateTime.weekday(.wide).month(.abbreviated).day().hour().minute()))
-                        .font(.rickRow)
-                        .monospacedDigit()
-                        .foregroundStyle(Color.rickTextSecondary)
-                }
-            }
+            if hidden { stamp(at: .now) } else { TimelineView(.everyMinute) { stamp(at: $0.date) } }
             Text("Ask anything, or drop a file to attach")
                 .font(.rickCaption)
                 .foregroundStyle(Color.rickTextTertiary)
@@ -869,6 +889,7 @@ private struct ThinkingDisclosureStyle: DisclosureGroupStyle {
             }
             .buttonStyle(.plain)
             .pointerStyle(.link)
+            .accessibilityValue(configuration.isExpanded ? Text("Expanded") : Text("Collapsed"))
 
             if configuration.isExpanded {
                 configuration.content

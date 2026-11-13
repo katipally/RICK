@@ -4,14 +4,15 @@ import RModels
 import SwiftUI
 
 enum OnboardingStep: Int, CaseIterable {
-    case welcome, brain, access, remember, tryIt
+    case welcome, brain, access, meetings, voice, tryIt
 
     var title: String {
         switch self {
         case .welcome: String(localized: "Meet Rick")
         case .brain: String(localized: "Choose where Rick thinks")
         case .access: String(localized: "Allow what you want")
-        case .remember: String(localized: "Let Rick remember your screen?")
+        case .meetings: String(localized: "Let Rick record your meetings?")
+        case .voice: String(localized: "Talk to Rick")
         case .tryIt: String(localized: "Try it")
         }
     }
@@ -21,22 +22,22 @@ enum OnboardingStep: Int, CaseIterable {
         case .welcome: String(localized: "Rick is an assistant that lives at the top of your screen and does things on your Mac when you ask.")
         case .brain: String(localized: "Rick works best with a cloud model you choose. Add a provider and key, or stay on this Mac. You can change this any time in Settings.")
         case .access: String(localized: "Rick works without these. Each one unlocks something, and you can change them later in Settings.")
-        case .remember: String(localized: "Rick keeps screenshots and the text on them for \(RickSettings().timelineRetentionDays) days, only on this Mac, so you can scroll back and search.")
+        case .meetings: String(localized: "When a call starts, Rick can offer to record it and write a transcript, a summary and action items.")
+        case .voice: String(localized: "Hold a key and speak. Rick listens on this Mac and answers out loud.")
         case .tryIt: String(localized: "Send one message to see Rick work.")
         }
     }
 
     /// The steps that change nothing unless the person acts, so setup can move past them.
-    var isOptional: Bool { self == .brain || self == .access || self == .remember }
+    var isOptional: Bool { self == .brain || self == .access || self == .meetings || self == .voice }
 }
 
-/// First-run setup: what Rick is, where it thinks, what it may use, and one real message.
+/// First-run setup, shown inside the open notch: what Rick is, where it thinks, what it may use, and one real message. The step lives with the panel so closing it mid-setup loses nothing.
 struct OnboardingView: View {
     let core: RickCore
     let chat: ChatStore
-    let openRick: () -> Void
-    let close: () -> Void
-    @State private var step = OnboardingStep.welcome
+    @Binding var step: OnboardingStep
+    let finish: () -> Void
     @State private var report = SettingsReport()
 
     var body: some View {
@@ -84,8 +85,9 @@ struct OnboardingView: View {
             case .welcome: WelcomeStep(core: core)
             case .brain: BrainStep(core: core)
             case .access: SystemAccessSection()
-            case .remember: RememberStep(core: core, next: { move(by: 1) })
-            case .tryIt: TryStep(core: core, chat: chat, openRick: openRick)
+            case .meetings: MeetingsStep(core: core, next: { move(by: 1) })
+            case .voice: VoiceStep(core: core)
+            case .tryIt: TryStep(core: core, chat: chat)
             }
         }
     }
@@ -99,7 +101,7 @@ struct OnboardingView: View {
             if step.isOptional {
                 Button("Skip for now") { move(by: 1) }.buttonStyle(.rick(.ghost)).foregroundStyle(Color.rickLink)
             }
-            Button(step == .tryIt ? "Done" : "Continue") { step == .tryIt ? close() : move(by: 1) }
+            Button(step == .tryIt ? "Done" : "Continue") { step == .tryIt ? finish() : move(by: 1) }
                 .buttonStyle(.rick(.primary)).keyboardShortcut(.defaultAction)
         }
         .padding(RickSpacing.lg)
@@ -135,29 +137,42 @@ private struct WelcomeStep: View {
             OnboardingFact(symbol: "cursorarrow.click", title: "The notch",
                            detail: "Hover over the notch at the top of your screen, or click it, to open Rick. A Mac without a notch gets a small one at the top center.")
             OnboardingFact(symbol: "menubar.rectangle", title: "The menu bar", detail: "Click the Rick icon in the menu bar and choose Open Rick.")
-            OnboardingFact(symbol: "mic", title: "Your voice", detail: "Turn on voice in Settings, then hold \(core.voiceKey.label) to talk.")
+            OnboardingFact(symbol: "mic", title: "Your voice", detail: "Hold \(core.voiceKey.label) and ask something. Rick answers out loud.")
         }
     }
 }
 
-private struct RememberStep: View {
+private struct VoiceStep: View {
+    let core: RickCore
+
+    var body: some View {
+        SettingsSection("Hold to talk") {
+            OnboardingFact(symbol: "mic", title: "Hold \(core.voiceKey.label) and ask something",
+                           detail: "Let go to send. A quick tap starts and stops listening without holding, and Rick keeps listening for your answer.")
+        }
+        SystemAccessSection(items: [.microphone, .accessibility])
+        Text("Without Accessibility the key works only while Rick is in front.").settingsFootnote()
+    }
+}
+
+private struct MeetingsStep: View {
     let core: RickCore
     let next: () -> Void
     @Environment(\.settingsReport) private var report
 
     var body: some View {
         SettingsSection("What to expect") {
-            OnboardingFact(symbol: "eye", title: "Skips what is private", detail: "Password managers, banks and private browser windows are never captured.")
-            OnboardingFact(symbol: "lock", title: "Stays on this Mac", detail: "Rick never sends it to a cloud model unless you allow that in Settings.")
-            OnboardingFact(symbol: "mic", title: "Meetings are separate", detail: "Rick asks before it records a meeting, every time.")
+            OnboardingFact(symbol: "hand.raised", title: "Asks every time", detail: "Rick never records a meeting without your yes.")
+            OnboardingFact(symbol: "waveform", title: "Your mic and the call's sound", detail: "macOS asks for Microphone access now, and for System Audio Recording the first time a meeting records.")
+            OnboardingFact(symbol: "lock", title: "Stays on this Mac", detail: "The audio and the transcript are kept only on this Mac.")
         }
         HStack(spacing: RickSpacing.sm) {
             Spacer(minLength: 0)
             Button("Later", action: next)
             Button("Turn on") {
-                report.attempt { try core.setTimelineEnabled(true) }
+                report.attempt { try core.setMeetingsEnabled(true) }
                 guard report.message == nil else { return }
-                Task { await SystemAccess.screenRecording.request() }
+                Task { await SystemAccess.microphone.request() }
                 next()
             }
             .buttonStyle(.rick(.primary))
@@ -174,7 +189,7 @@ private struct BrainStep: View {
     init(core: RickCore) {
         self.core = core
         _source = State(initialValue: .yourKey)
-        _provider = State(initialValue: ModelsPane.keyProvider(route: core.routePreference, remembered: nil, connected: CloudProvider.allCases.filter { core.isConnected($0) }))
+        _provider = State(initialValue: ModelsPane.keyProvider(route: core.modelChain.first?.route ?? .local, remembered: nil, connected: CloudProvider.allCases.filter { core.isConnected($0) }))
     }
 
     var body: some View {
@@ -191,7 +206,7 @@ private struct BrainStep: View {
                 }
                 KeySetupView(core: core, provider: provider).id(provider)
             }
-            Text("This Mac still handles private side jobs, like Time Travel summaries and memory suggestions. If you skip, Rick answers on this Mac until you add a provider.").settingsFootnote()
+            Text("This Mac still handles private side jobs, like memory suggestions. If you skip, Rick answers on this Mac until you add a provider.").settingsFootnote()
         }
         if source == .yourKey, core.isConnected(provider) { ModelChoiceView(core: core, provider: provider).id(provider) }
     }
@@ -199,19 +214,20 @@ private struct BrainStep: View {
     private func choose(_ next: ModelsPane.Source) {
         source = next
         guard let route = ModelsPane.usableRoute(next, provider: provider, connected: core.isConnected(provider), privateCloud: core.allowsPrivateCloud) else { return }
-        report.attempt { try core.setRoute(route) }
+        report.attempt { try core.setModelChain([ChainEntry(route: route)]) }
     }
 }
 
 /// Every permission with its live status and the buttons to allow it, in setup and in Settings → Privacy.
 struct SystemAccessSection: View {
     var title: LocalizedStringKey?
+    var items = SystemAccess.allCases
     @State private var statuses: [SystemAccess: SystemAccess.Status] = [:]
     @Environment(\.rickContentHidden) private var hidden
 
     var body: some View {
         SettingsSection(title) {
-            ForEach(SystemAccess.allCases) { item in
+            ForEach(items) { item in
                 AccessRow(item: item, status: statuses[item], refresh: refresh)
             }
         }
@@ -231,6 +247,7 @@ private struct AccessRow: View {
     let item: SystemAccess
     let status: SystemAccess.Status?
     let refresh: @MainActor () async -> Void
+    @Environment(\.notchHost) private var host
 
     private var statusText: String { status?.text ?? String(localized: "Checking") }
 
@@ -249,13 +266,19 @@ private struct AccessRow: View {
         .contentTransition(.opacity).rickAnimation(RickMotion.micro, value: status)
     }
 
+    /// Setup floats above System Settings and cannot close itself, so it steps aside; opening it again resumes the same step.
+    private func openSettings() {
+        if host?.isOnboarding == true { host?.close() }
+        NSWorkspace.shared.open(item.settings)
+    }
+
     private func buttons(for status: SystemAccess.Status) -> some View {
         HStack(spacing: RickSpacing.xs) {
             if item.canPrompt, status == .notAsked {
                 Button("Allow…") { Task { await item.request(); await refresh() } }.accessibilityLabel("Allow \(item.title)")
             }
             if !item.canPrompt || status == .denied || item.promptShowsOnce {
-                Button("Open Settings") { NSWorkspace.shared.open(item.settings) }.accessibilityLabel("Open \(item.title) in System Settings")
+                Button("Open Settings") { openSettings() }.accessibilityLabel("Open \(item.title) in System Settings")
             }
         }
         .buttonStyle(.rick(.secondary, size: .compact))
@@ -285,7 +308,6 @@ private extension SystemAccess.Status {
 private struct TryStep: View {
     let core: RickCore
     let chat: ChatStore
-    let openRick: () -> Void
     @State private var sentRun: Int?
     @State private var refusal: String?
 
@@ -319,7 +341,6 @@ private struct TryStep: View {
             }
             SettingsSection("Open Rick later") {
                 Text("Hover over the notch or click it, or choose Open Rick from the Rick icon in the menu bar.").settingsFootnote(.rickTextSecondary)
-                Button("Show me the notch", action: openRick)
             }
         }
         .onChange(of: current.isDone) { _, done in if done { AccessibilityNotification.Announcement(String(localized: "Rick answered.")).post() } }

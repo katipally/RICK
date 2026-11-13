@@ -141,6 +141,8 @@ final class NotchScreenManager {
             mouseMonitors.append(releases)
         }
         if let local = NSEvent.addLocalMonitorForEvents(matching: [.mouseMoved, .leftMouseUp, .rightMouseUp], handler: { @Sendable [weak self] event in
+            // Moves over a panel are as frequent as moves elsewhere, so they share the throttle; a release is rare and always counts.
+            guard event.type != .mouseMoved || throttle.shouldFire() else { return event }
             // Hop off the handler stack: closing the last panel removes these
             // monitors synchronously, and removing a monitor from inside its own
             // handler is unsafe.
@@ -242,8 +244,8 @@ final class NotchScreenManager {
         preferredPanel?.vm.open(on: .settings)
     }
 
-    func openTimeTravel() {
-        preferredPanel?.vm.open(on: .timeTravel)
+    func openOnboarding() {
+        preferredPanel?.vm.beginOnboarding()
     }
 
     var isNotchOpen: Bool { panels.values.contains { $0.vm.state == .open } }
@@ -257,25 +259,23 @@ final class NotchScreenManager {
     func openTask(_ id: String) {
         guard let vm = preferredPanel?.vm else { return }
         vm.open(on: .chats, landing: .list)
-        vm.taskFocus = id
+        if !vm.isOnboarding { vm.taskFocus = id }
     }
 
     func openReminders() {
         guard let vm = preferredPanel?.vm else { return }
         vm.open(on: .routines)
-        vm.remindersRequested = true
+        if !vm.isOnboarding { vm.remindersRequested = true }
     }
 
-    func openFrame(_ id: Int64) {
-        guard let vm = preferredPanel?.vm else { return }
-        vm.open(on: .timeTravel)
-        vm.frameRequested = id
+    func openRoutines() {
+        preferredPanel?.vm.open(on: .routines)
     }
 
     func openMemory() {
         guard let vm = preferredPanel?.vm else { return }
-        vm.open(on: .timeTravel)
-        vm.memoryRequested = true
+        vm.open(on: .routines)
+        if !vm.isOnboarding { vm.memoryRequested = true }
     }
 
     /// Opens the notch under the pointer for an answer, without activating Rick or taking the keyboard.
@@ -344,6 +344,11 @@ final class NotchScreenManager {
             panel.window.orderOut(nil)
             panels.removeValue(forKey: id)
             outsideSince.removeValue(forKey: id)
+            if panel.vm.isOnboarding, let target = preferredPanel?.vm, !target.isOnboarding {
+                let step = panel.vm.onboardingStep
+                target.beginOnboarding()
+                target.onboardingStep = step
+            }
             // Dictation shown only on the display that went away would otherwise keep the microphone on unseen.
             if voice?.displayID == id { voice?.cancel() }
         }
@@ -363,16 +368,18 @@ final class NotchScreenManager {
             backing: .buffered,
             defer: false
         )
+        window.onEscape = { [weak vm] in vm?.escape() }
         let root = NotchView(vm: vm, core: core, chat: chat, voice: voice)
         let hosting = NotchHostingView(rootView: root)
         // The view model owns the window frame; SwiftUI min/max sizes would clamp setFrame to the previous render.
         hosting.sizingOptions = []
         window.contentView = hosting
         vm.attach(window: window)
+        window.reachBottom = { [weak vm] in vm?.restingReachBottom }
         vm.onStateChange = { [weak self, weak vm] in
             self?.updateMouseMonitors()
             self?.refreshNotchVisibility()
-            if vm?.state == .open { self?.core?.prewarmSession() }
+            if vm?.state == .open { self?.core?.prewarmSession(); self?.core?.warmMemory() }
             else if let self, let vm { autoOpen.noteClosed(run: chat?.runID ?? 0, bySend: vm.closedBySend) }
         }
         return Panel(window: window, vm: vm)
@@ -539,7 +546,7 @@ final class NotchScreenManager {
         guard NotchAutoOpen.mayCollapse(isAutoOpened: panel.vm.isAutoOpened, isResponding: chat?.phase == .responding, isSpeaking: isSpeaking,
                                         approvalPending: core?.approvals.current != nil || core?.backgroundTasks.activeQuestion != nil,
                                         pointerInside: closeZone(panel.vm).contains(NSEvent.mouseLocation),
-                                        hasDraft: chat?.hasDraft == true, isEditing: panel.vm.attachCard.isOpen || panel.vm.mentionOpen,
+                                        hasDraft: chat?.hasDraft == true, isEditing: panel.vm.attachCard.isOpen || panel.vm.mentionOpen || panel.vm.dialogOpen,
                                         deliberate: deliberate, peek: panel.vm.isPeeking) else { return false }
         // Protects the HOVER path from closing mid-drag or mid-text-selection. A click-away
         // decides on release, so it skips this.

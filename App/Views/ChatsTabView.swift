@@ -49,7 +49,7 @@ struct ChatsTabView: View {
                 .buttonStyle(.rick(.secondary, size: .compact))
                 .accessibilityHint("Shows every chat and task")
                 Spacer(minLength: 0)
-                NewChatButton(action: onNewChat).disabled(chat.messages.isEmpty || chat.phase != .idle)
+                NewChatButton(busy: chat.phase != .idle, action: onNewChat).disabled(chat.messages.isEmpty || chat.phase != .idle)
             }
             .frame(height: RickSize.iconAction)
             if !core.canChat && chat.messages.isEmpty {

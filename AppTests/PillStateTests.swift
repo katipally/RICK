@@ -94,7 +94,7 @@ final class PillStateTests: XCTestCase {
         XCTAssertEqual(resolve { $0.tab = .settings; $0.viewingPastChat = true }, .hidden)
         XCTAssertEqual(resolve { $0.tab = .chats; $0.viewingPastChat = true; $0.scrolledUp = true }, .continueChat, "Latest is for the live chat")
         XCTAssertEqual(resolve { $0.tab = .chats; $0.viewingPastChat = true; $0.responding = true }, .thinking, "a run in flight still shows its status")
-        for tab in [NotchViewModel.Tab.routines, .timeTravel, .settings] { XCTAssertEqual(resolve { $0.tab = tab }, .hidden, "\(tab)") }
+        for tab in [NotchViewModel.Tab.routines, .connections, .settings] { XCTAssertEqual(resolve { $0.tab = tab }, .hidden, "\(tab)") }
     }
 
     func testASpokenShortReplyTakesItsTextIntoThePillAndOtherSpeechKeepsTheMark() {
@@ -102,6 +102,15 @@ final class PillStateTests: XCTestCase {
         XCTAssertEqual(resolve { $0.speaking = true }, .speaking)
         XCTAssertEqual(resolve { $0.glance = "Opened Safari." }, .composer, "a reply that is not being said has no business in the open slot")
         XCTAssertEqual(resolve { $0.speaking = true; $0.glance = "Opened Safari."; $0.responding = true; $0.status = .writing }, .speaking, "the length of a reply still being written is not known")
+    }
+
+    func testACancelCountdownYieldsToVoiceAndApprovalsAndBeatsTheRunningReply() {
+        let busy: (inout PillState.Inputs) -> Void = { $0.countdown = true; $0.responding = true; $0.status = .tool("shell", argument: "run ls -la") }
+        XCTAssertEqual(resolve(busy), .countdown)
+        XCTAssertEqual(resolve { busy(&$0); $0.approval = true }, .approval)
+        XCTAssertEqual(resolve { busy(&$0); $0.voice = .listening }, .listening(stop: false))
+        XCTAssertTrue(PillState.countdown.floatsWhenClosed)
+        XCTAssertFalse(PillState.countdown.isCard)
     }
 
     func testOnlyDictationIsVoice() {
@@ -138,7 +147,7 @@ final class PillStateTests: XCTestCase {
         XCTAssertEqual(floating(.listening(stop: false), voiceHere: true, otherOpen: true), .listening(stop: false), "dictation stays on its own display")
     }
 
-    private func closedPill() -> ClosedPill { ClosedPill(doneHold: .milliseconds(80)) }
+    private func closedPill() -> ClosedPill { ClosedPill(minimum: 0.2, idleSince: { 0 }) }
 
     func testACleanEndBecomesDoneThenGoes() async {
         let pill = closedPill()
@@ -181,7 +190,7 @@ final class PillStateTests: XCTestCase {
     }
 
     func testAFinishedReplyHoldsWhatTheAnswerSaysAndCountsDown() async {
-        let pill = ClosedPill(doneHold: .milliseconds(80), userActive: { false })
+        let pill = ClosedPill(minimum: 0.2, userActive: { false })
         pill.follow(.writing, finishedCleanly: false)
         pill.follow(nil, finishedCleanly: true, answer: .reply("Opened Safari."))
         XCTAssertEqual(pill.target, .reply("Opened Safari."))
@@ -192,11 +201,11 @@ final class PillStateTests: XCTestCase {
     }
 
     func testAReplyWithNoTextEarnsDoneAndAPointerHoldsTheCountdown() async throws {
-        let pill = ClosedPill(doneHold: .milliseconds(80), userActive: { false })
+        let pill = ClosedPill(minimum: 0.2, userActive: { false })
         pill.follow(.working, finishedCleanly: false)
         pill.follow(nil, finishedCleanly: true, answer: nil)
         XCTAssertEqual(pill.target, .done)
-        let held = ClosedPill(doneHold: .milliseconds(80), userActive: { false })
+        let held = ClosedPill(minimum: 0.2, userActive: { false }, idleSince: { .infinity })
         held.pointerOver = true
         held.follow(.writing, finishedCleanly: false)
         held.follow(nil, finishedCleanly: true, answer: .replyReady)
@@ -205,6 +214,45 @@ final class PillStateTests: XCTestCase {
         XCTAssertEqual(held.drain, 1, "nothing drains while the pointer is over the notch or the pill")
         held.pointerOver = false
         await eventually("draining") { (held.drain ?? 1) < 1 }
+    }
+
+    private func ended(_ pill: ClosedPill) {
+        pill.follow(.writing, finishedCleanly: false)
+        pill.follow(nil, finishedCleanly: true)
+    }
+
+    func testAnEndedTurnHoldsItsMinimumEvenWhenTheUserIsAlreadyInteracting() async throws {
+        let pill = ClosedPill(minimum: 0.5, userActive: { false }, idleSince: { 0 })
+        ended(pill)
+        try await Task.sleep(for: .milliseconds(350))
+        XCTAssertEqual(pill.target, .done, "an interaction during the minimum does not count")
+    }
+
+    func testAnInteractionAfterTheMinimumClosesIt() async {
+        let pill = ClosedPill(minimum: 0.3, userActive: { false }, idleSince: { 0 })
+        ended(pill)
+        await eventually("closes right after the minimum") { pill.target == nil }
+    }
+
+    func testAnInteractionBeforeTheTurnEndedNeverCloses() async throws {
+        let start = Date()
+        let pill = ClosedPill(minimum: 0.2, userActive: { false }, idleSince: { Date().timeIntervalSince(start) + 10 })
+        ended(pill)
+        try await Task.sleep(for: .milliseconds(700))
+        XCTAssertEqual(pill.target, .done)
+    }
+
+    func testAHoveredPillIgnoresInteractionAndAnIdleOneFallsBack() async throws {
+        let pill = ClosedPill(minimum: 0.2, userActive: { false }, idleSince: { 0.0 })
+        pill.pointerOver = true
+        ended(pill)
+        try await Task.sleep(for: .milliseconds(700))
+        XCTAssertEqual(pill.target, .done, "hover pauses the close")
+        let idle = ClosedPill(minimum: 0.2, userActive: { false }, idleSince: { .infinity })
+        idle.follow(.writing, finishedCleanly: false)
+        idle.follow(nil, finishedCleanly: true, answer: .replyReady)
+        try await Task.sleep(for: .milliseconds(700))
+        XCTAssertEqual(idle.target, .replyReady, "without interaction it waits out its dwell")
     }
 
     func testASpokenReplyHoldsItsTextOnceTheSpeechEndsAndALongOneGoes() {
@@ -229,6 +277,7 @@ final class PillStateTests: XCTestCase {
         XCTAssertEqual(ClosedPill.dwell(.reply("one two three")) ?? 0, ClosedPill.noticeSeconds + 3 * ClosedPill.secondsPerWord, accuracy: 1e-9)
         XCTAssertEqual(ClosedPill.dwell(.replyReady), ClosedPill.readySeconds)
         XCTAssertNil(ClosedPill.dwell(.done))
+        XCTAssertGreaterThan(ClosedPill.idleSeconds, ClosedPill.minimumSeconds)
         XCTAssertGreaterThan(ClosedPill.busyStretch, 1)
         XCTAssertGreaterThan(ClosedPill.readySeconds, ClosedPill.hintDelay)
     }
@@ -639,5 +688,14 @@ final class PillStateTests: XCTestCase {
         XCTAssertEqual(Pill.total, 0.34, accuracy: 1e-9)
         XCTAssertLessThanOrEqual(Pill.fadeIn, Pill.morph, "the content returns while the shape is still settling")
         XCTAssertEqual(AttachCard.settleTime, .seconds(Pill.total), "the sheet keeps drawing until the clock has run")
+    }
+
+    func testAFailurePillNamesTheCauseShortly() {
+        XCTAssertNil(PillState.failureCause(nil))
+        XCTAssertNil(PillState.failureCause("  "))
+        XCTAssertEqual(PillState.failureCause("The model is offline. Check your connection.\nDetails"), "The model is offline")
+        XCTAssertEqual(PillState.failureCause(String(repeating: "a", count: 200))?.count, 60)
+        XCTAssertEqual(PillState.failure.spoken(detail: "Offline"), "Couldn’t finish: Offline")
+        XCTAssertEqual(PillState.failure.spoken(), "Couldn’t finish")
     }
 }

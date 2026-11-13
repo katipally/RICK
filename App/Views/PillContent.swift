@@ -12,7 +12,25 @@ private struct PillStop {
 }
 
 extension PillState {
-    /// Rick's mark for a state, wherever his status is drawn. Listening is `VoiceMark`, and every state without a mark of its own rests.
+    /// The states that lead with Rick's mark, which one view draws across all of them so it morphs instead of coming and going.
+    var isMarkLed: Bool {
+        switch self {
+        case .listening, .thinking, .working, .writing, .speaking, .reply, .replyReady, .done, .taskDone, .failure, .meetingProcessing: true
+        default: false
+        }
+    }
+
+    /// What keeps one content view alive across states: a flag or a reply's words changing is the same content.
+    var contentIdentity: String {
+        switch self {
+        case .listening: "listening"
+        case .latest: "latest"
+        case .reply: "reply"
+        default: "\(self)"
+        }
+    }
+
+    /// Rick's mark for a state, wherever his status is drawn. Listening is `RickMark.listening`, and every state without a mark of its own rests.
     @MainActor func mark(speechLevel: @escaping () -> Float = { 0 }) -> RickMark {
         switch self {
         case .thinking, .working, .writing, .meetingProcessing: RickMark(state: .working)
@@ -60,16 +78,43 @@ struct PillContent: View {
     @ScaledMetric(relativeTo: .caption) private var scaledMark = RickSize.pillMark
     @ScaledMetric(relativeTo: .caption) private var scaledVoiceMark = RickSize.voiceMark
     @State private var overStop = false
+    @State private var bands = LatestBands()
     @Environment(\.accessibilityReduceMotion) private var reduceMotion
 
     var body: some View {
+        // The mark sits outside the swapped content, so it stays mounted while the pill changes state and only the labels blur.
+        ZStack(alignment: .leading) {
+            content
+                .id(state.contentIdentity)
+                .transition(RickMotion.swap(reduceMotion: reduceMotion))
+        }
+        .rickAnimation(RickMotion.Role.morph, value: state.contentIdentity)
+        .overlay(alignment: .leading) { persistentMark }
         // On the whole content, not each row: a row swapped out under the pointer, as clicking Stop does, never hears the pointer leave.
-        content
-            .onHover { hovering = $0 }
-            // The panel opening or closing moves the pill out from under a still pointer, which reports no exit either.
-            .onChange(of: escStops) { hovering = false }
-            .onChange(of: tool, initial: true) { _, new in if let new { status = new } }
-            .onChange(of: voice?.notice, initial: true) { _, new in if let new { (notice, lastNoticeAction) = (new, voice?.noticeAction) } }
+        .onHover { hovering = $0 }
+        // The panel opening or closing moves the pill out from under a still pointer, which reports no exit either.
+        .onChange(of: escStops) { hovering = false }
+        .onChange(of: tool, initial: true) { _, new in if let new { status = new } }
+        .onChange(of: voice?.notice, initial: true) { _, new in if let new { (notice, lastNoticeAction) = (new, voice?.noticeAction) } }
+    }
+
+    /// One mark for every mark-led state, laid over the clear slots the rows keep for it. Its frame and inset ride the morph when listening widens it.
+    @ViewBuilder private var persistentMark: some View {
+        if state.isMarkLed, !sizing {
+            let listening: Bool = if case .listening = state { true } else { false }
+            let mark: RickMark = switch state {
+            case .listening: .listening(voice, bands: bands)
+            case .reply where speaking: RickMark(live: { .speaking(level: speechLevel()) })
+            default: state.mark(speechLevel: speechLevel)
+            }
+            let side = listening ? voiceMarkSide : markSide
+            mark
+                .frame(width: side * (listening ? RickSize.voiceMarkAspect : 1), height: side)
+                .padding(.leading, listening ? RickSpacing.lg : capInset)
+                .rickAnimation(RickMotion.Role.morph, value: listening)
+                .allowsHitTesting(false)
+                .accessibilityHidden(true)
+        }
     }
 
     @ViewBuilder private var content: some View {
@@ -82,24 +127,26 @@ struct PillContent: View {
             row(stop: PillStop(help: "Cancel dictation") { voice?.cancel() }) {
                 shimmer(spoken, font: Font.rickStatus.monospacedDigit())
             }
+        case .countdown:
+            row(stop: PillStop(help: "Cancel") { chat.core.cancelWindow.cancel() }) { countdownLabel }
         case .notice:
             row(action: noticeAction) { stateLabel("exclamationmark.circle", tint: .rickWarning) }
         // One branch, so the mark keeps its identity between the three and only the label changes.
         case .thinking, .working, .writing:
             row(stop: stop, markLed: true) { statusLabel(spoken) }
         case .speaking:
-            row(stop: stop ?? speakingStop, markLed: true, alone: true) { markSlot(state.mark(speechLevel: speechLevel), side: markSide) }
+            row(stop: stop ?? speakingStop, markLed: true, alone: true) { markSlot(side: markSide) }
         case .reply(let text):
             row(stop: speaking ? stop ?? speakingStop : stop, markLed: true) {
                 HStack(spacing: markGap) {
-                    markSlot(speaking ? RickMark(live: { .speaking(level: speechLevel()) }) : RickMark(), side: markSide)
+                    markSlot(side: markSide)
                     PillReplyText(text: text, chat: chat, sizing: sizing).id(text)
                 }
             }
         case .replyReady:
             row(markLed: true) {
                 HStack(spacing: markGap) {
-                    markSlot(state.mark(), side: markSide)
+                    markSlot(side: markSide)
                     HStack(spacing: RickSpacing.xs) {
                         Text(spoken).font(.rickStatus).foregroundStyle(Color.rickTextPrimary)
                         if hint { Text("Hover the notch to read").font(.rickStatus).foregroundStyle(Color.rickTextSecondary) }
@@ -113,7 +160,7 @@ struct PillContent: View {
         case .failure:
             failure
         case .done, .taskDone:
-            row(markLed: true) { markLabel(state.mark()) }
+            row(markLed: true) { markLabel() }
         case .limited:
             row { stateLabel("exclamationmark.circle", tint: .rickTextSecondary) }
         case .meetingPrompt:
@@ -137,7 +184,11 @@ struct PillContent: View {
                     .id(question.id)
             }
         case .approval:
-            if let pending = chat.core.approvals.current {
+            if let pending = chat.core.approvals.current, let form = pending.form {
+                PillForm(pending: pending, form: form, approvals: chat.core.approvals, sizing: sizing)
+                    .frame(width: width)
+                    .id(pending.id)
+            } else if let pending = chat.core.approvals.current {
                 PillApproval(pending: pending, approvals: chat.core.approvals, voice: chat.core.voiceApprovals, sizing: sizing)
                     .frame(width: width)
                     .id(pending.id)
@@ -158,6 +209,8 @@ struct PillContent: View {
         case .preparing: voice?.modelProgress.map { String(localized: "Preparing speech model \($0.formatted(.percent.precision(.fractionLength(0))))") }
         case .notice: voice?.notice ?? notice
         case .working: working.onMac ? chat.core.computerUse.line(after: working.title) : working.title
+        case .failure: PillState.failureCause(chat.errorText)
+        case .countdown: chat.core.cancelWindow.current.map { String(localized: "\($0.headline) in \(Duration.seconds($0.remaining(at: .now)).formatted(.units(allowed: [.seconds], width: .wide))), Cancel to stop it") }
         case .taskDone: chat.core.backgroundTasks.lastFinishedTitle.map { String(localized: "Task done: \($0)") }
         default: nil as String?
         }
@@ -397,7 +450,7 @@ struct PillContent: View {
     private var failure: some View {
         HStack(spacing: 0) {
             statusTap {
-                markLabel(state.mark())
+                markLabel()
                     .lineLimit(1)
                     .padding(.leading, capInset).padding(.trailing, RickSpacing.xs).padding(.vertical, RickSpacing.sm)
                     .contentShape(Rectangle())
@@ -427,20 +480,18 @@ struct PillContent: View {
         }
     }
 
-    @ViewBuilder private var heard: some View {
-        if let voice { markSlot(VoiceMark(voice: voice), side: voiceMarkSide, aspect: RickSize.voiceMarkAspect) }
-        else { Color.clear.frame(width: voiceMarkSide * RickSize.voiceMarkAspect, height: voiceMarkSide) }
+    private var heard: some View {
+        markSlot(side: voiceMarkSide, aspect: RickSize.voiceMarkAspect)
     }
 
-    /// Rick's mark in a box `side` tall and `aspect` times as wide. Decorative: the label beside it says the state. The measuring copy only reserves the room, so it never ticks.
-    @ViewBuilder private func markSlot<Mark: View>(_ mark: @autoclosure () -> Mark, side: CGFloat, aspect: CGFloat = 1) -> some View {
-        Group { if sizing { Color.clear } else { mark().accessibilityHidden(true) } }
-            .frame(width: side * aspect, height: side)
+    /// The room for Rick's mark, `side` tall and `aspect` times as wide; `persistentMark` draws into it.
+    private func markSlot(side: CGFloat, aspect: CGFloat = 1) -> some View {
+        Color.clear.frame(width: side * aspect, height: side)
     }
 
-    private func markLabel(_ mark: RickMark) -> some View {
+    private func markLabel() -> some View {
         HStack(spacing: markGap) {
-            markSlot(mark, side: markSide)
+            markSlot(side: markSide)
             Text(spoken).font(.rickStatus).foregroundStyle(Color.rickTextPrimary)
         }
     }
@@ -451,9 +502,21 @@ struct PillContent: View {
             .font(.rickStatus)
     }
 
+    /// The seconds first, so a long action never pushes them out of a narrow pill.
+    private var countdownLabel: some View {
+        TimelineView(.periodic(from: .now, by: 0.25)) { context in
+            let pending = chat.core.cancelWindow.current
+            HStack(spacing: RickSpacing.xs) {
+                Text(Duration.seconds(pending?.remaining(at: context.date) ?? 0), format: .units(allowed: [.seconds], width: .narrow)).monospacedDigit().foregroundStyle(Color.rickAccent)
+                Text(pending?.headline ?? "").lineLimit(1).truncationMode(.tail).foregroundStyle(Color.rickTextPrimary)
+            }
+            .font(.rickStatus)
+        }
+    }
+
     private func statusLabel(_ title: String) -> some View {
         HStack(spacing: markGap) {
-            markSlot(state.mark(), side: markSide)
+            markSlot(side: markSide)
             shimmer(title)
         }
     }
@@ -510,6 +573,7 @@ struct PillApproval: View {
     var sizing = false
 
     @State private var bodyHeight: CGFloat = 0
+    @State private var choosingScope = false
 
     private var request: ApprovalRequest { pending.request }
     /// A computer-use request names its app the way the model did, often by bundle id; the card says what Finder calls it. Other tools show their exact text.
@@ -517,12 +581,13 @@ struct PillApproval: View {
     private var headline: String { shown(request.headline) }
     private var detailText: String { shown(request.detail) }
     private var isHigh: Bool { request.risk.isHighStakes }
-    private var tint: Color { isHigh ? .rickWarning : .rickAccent }
-    private var toolName: String { request.tool == "mcp" ? "MCP" : request.tool.capitalized }
+    private var looksHigh: Bool { request.badge.isHighStakes }
+    private var tint: Color { looksHigh ? .rickWarning : .rickAccent }
+    private var toolName: String { InboxText.toolTitle(request.tool) }
     private var total: Int { approvals.queue.count }
 
     private var spokenSummary: String {
-        var parts = [isHigh ? String(localized: "High risk approval needed.") : String(localized: "Approval needed.")]
+        var parts = [looksHigh ? String(localized: "High risk approval needed.") : String(localized: "Approval needed.")]
         if let task = request.taskLabel { parts.append(String(localized: "Task: \(task).")) }
         parts.append("\(toolName) \(request.action).")
         if total > 1 { parts.append(String(localized: "1 of \(total).")) }
@@ -552,7 +617,16 @@ struct PillApproval: View {
             if !request.askEveryTime {
                 Button("Always allow") { if approvals.isArmed { approvals.decide(.alwaysAllow, for: pending.id) } }
             }
+            if request.canDenyAlways {
+                Button("Never allow") { approvals.decide(.denyAlways, for: pending.id) }
+            }
+            if request.isGrantable {
+                ForEach(scopeChoices, id: \.title) { choice in
+                    Button("Allow for \(choice.title)") { if approvals.isArmed { approvals.decide(choice.decision, for: pending.id) } }
+                }
+            }
         }
+        .onChange(of: pending.id) { choosingScope = false }
         .onAppear {
             guard !sizing else { return }
             approvals.cardAppeared(pending.id)
@@ -582,7 +656,7 @@ struct PillApproval: View {
             Text(toolName).font(.rickRow)
             Text(request.action).font(.rickCaption).foregroundStyle(Color.rickTextPrimary)
             Spacer(minLength: RickSpacing.sm)
-            if isHigh {
+            if looksHigh {
                 Label("High risk", systemImage: "exclamationmark.triangle.fill")
                     .font(.rickFootnote.weight(.semibold))
                     .foregroundStyle(Color.rickWarning)
@@ -613,10 +687,35 @@ struct PillApproval: View {
     }
 
     private var deny: some View {
-        Button("Deny") { approvals.decide(.deny, for: pending.id) }
+        Button(request.tool == Approver.passTool ? "Not now" : "Deny") { approvals.decide(.deny, for: pending.id) }
             .buttonStyle(.rick())
             .keyboardShortcut(sizing ? nil : KeyboardShortcut.cancelAction)
             .accessibilityHint("Declines this action. Shortcut: Escape")
+    }
+
+    private var scopeChoices: [(title: String, decision: ApprovalDecision)] {
+        var choices: [(title: String, decision: ApprovalDecision)] = []
+        if (request.parentTaskID ?? request.taskID) != nil { choices.append((String(localized: "This task"), .allowTask)) }
+        if request.routineID != nil { choices.append((String(localized: "This routine"), .allowRoutine)) }
+        choices.append((String(localized: "1 hour"), .allowHour))
+        return choices
+    }
+
+    /// Allow now and keep allowing this action for a while. Allow beside it stays once.
+    /// Plain buttons that swap in place, since a menu does not take a click on a panel that never becomes key.
+    @ViewBuilder private var scopes: some View {
+        if choosingScope {
+            Button("Back") { choosingScope = false }.buttonStyle(.rick())
+            ForEach(scopeChoices, id: \.title) { choice in
+                Button(choice.title) { approvals.decide(choice.decision, for: pending.id) }
+                    .buttonStyle(.rick())
+                    .accessibilityLabel("Allow for \(choice.title)")
+            }
+        } else {
+            Button("Allow for…") { choosingScope = true }
+                .buttonStyle(.rick())
+                .accessibilityHint("Allows now and keeps allowing this action for the task, the routine or an hour")
+        }
     }
 
     /// Return is only ever a shortcut on the key panel, so it never reaches another app. A held key must not allow the request that follows the one it answered.
@@ -624,17 +723,26 @@ struct PillApproval: View {
 
     private var allow: some View {
         HStack(spacing: RickSpacing.sm) {
-            if !request.askEveryTime {
-                Button("Always allow") { approvals.decide(.alwaysAllow, for: pending.id) }
-                    .buttonStyle(.rick())
-                    .accessibilityHint("Allows now and skips asking for this action in future")
+            if request.isGrantable { scopes }
+            if !choosingScope {
+                if request.canDenyAlways {
+                    Button("Never") { approvals.decide(.denyAlways, for: pending.id) }
+                        .buttonStyle(.rick())
+                        .accessibilityHint("Declines and never lets Rick take over your mouse and keyboard in this app")
+                }
+                if !request.askEveryTime {
+                    Button("Always allow") { approvals.decide(.alwaysAllow, for: pending.id) }
+                        .buttonStyle(.rick())
+                        .accessibilityHint("Allows now and skips asking for this action in future")
+                }
+                Button("Allow") { if !Self.isHeldKey(NSApp.currentEvent) { approvals.decide(.allowOnce, for: pending.id) } }
+                    .keyboardShortcut(sizing || isHigh ? nil : KeyboardShortcut.defaultAction)
+                    .buttonStyle(.rick(isHigh ? .destructive : .primary))
+                    .accessibilityHint(isHigh ? Text("Allows this action once. High risk, click only") : Text("Allows this action once. Shortcut: Return"))
             }
-            Button("Allow") { if !Self.isHeldKey(NSApp.currentEvent) { approvals.decide(.allowOnce, for: pending.id) } }
-                .keyboardShortcut(sizing || isHigh ? nil : KeyboardShortcut.defaultAction)
-                .buttonStyle(.rick(isHigh ? .destructive : .primary))
-                .accessibilityHint(isHigh ? Text("Allows this action once. High risk, click only") : Text("Allows this action once. Shortcut: Return"))
         }
         .disabled(!approvals.isArmed)
+        .help(approvals.isArmed ? "" : String(localized: "Allow unlocks in a moment"))
     }
 }
 
@@ -704,7 +812,7 @@ struct PillQuestion: View {
     private var field: some View {
         HStack(spacing: RickSpacing.sm) {
             TextField("Your answer", text: $reply)
-                .textFieldStyle(.roundedBorder)
+                .rickField()
                 .onSubmit(send)
             Button("Answer", action: send)
                 .buttonStyle(.rick(.primary))
@@ -733,6 +841,7 @@ struct PillVoiceLine: View {
 
     private struct Spoken: Equatable { var said: String; var heard: String? }
     @State private var kept: Spoken?
+    private let activity = RickActivity.shared
 
     private var current: Spoken? {
         guard let exchange = voice.exchange, exchange.request == request else { return nil }
@@ -763,8 +872,12 @@ struct PillVoiceLine: View {
     @ViewBuilder private func waiting(until: Date?) -> some View {
         if sizing || until == nil { Text("Waiting for your voice 25 s").monospacedDigit().opacity(until == nil ? 0 : 1) }
         else if let until {
-            TimelineView(.periodic(from: .now, by: 1)) { context in
-                Text("Waiting for your voice \(max(Int(until.timeIntervalSince(context.date).rounded(.up)), 0)) s").monospacedDigit()
+            if activity.dormant {
+                Text("Waiting for your voice \(max(Int(until.timeIntervalSinceNow.rounded(.up)), 0)) s").monospacedDigit()
+            } else {
+                TimelineView(.periodic(from: .now, by: 1)) { context in
+                    Text("Waiting for your voice \(max(Int(until.timeIntervalSince(context.date).rounded(.up)), 0)) s").monospacedDigit()
+                }
             }
         }
     }
@@ -782,6 +895,7 @@ private struct PillReplyText: View {
     @State private var reveal = GlyphReveal()
     @State private var settled = true
     @Environment(\.accessibilityReduceMotion) private var reduceMotion
+    private let activity = RickActivity.shared
 
     private var shown: String { PillReply.plain(flow?.pieces.map(\.text).joined() ?? "") }
 
@@ -789,7 +903,7 @@ private struct PillReplyText: View {
         if sizing {
             Text(PillReply.plain(text)).font(.rickStatus)
         } else {
-            let line = TimelineView(.animation(minimumInterval: 1.0 / 60, paused: settled)) { context in
+            let line = TimelineView(.animation(minimumInterval: activity.frameInterval, paused: settled || activity.dormant)) { context in
                 Text(shown)
                     .font(.rickStatus)
                     .foregroundStyle(Color.rickTextPrimary)
@@ -877,5 +991,119 @@ private struct PillWordFade: TextRenderer {
             faded.addFilter(.blur(radius: radius))
         }
         faded.draw(glyphs)
+    }
+}
+
+/// A form an outside server asked for, in the pill. Its text is shown as that server's, in a well, under a header that names it, and never as Rick's.
+/// The text scrolls inside whatever height the canvas leaves, so Decline and Send stay on screen. Closing it with Escape declines; Cancel dismisses it without choosing.
+struct PillForm: View {
+    let pending: InlineApprovalPresenter.Pending
+    let form: FormPrompt
+    let approvals: InlineApprovalPresenter
+    var sizing = false
+
+    @State private var values: [String: String] = [:]
+    @State private var problem: String?
+    @State private var bodyHeight: CGFloat = 0
+
+    var body: some View {
+        VStack(alignment: .leading, spacing: RickSpacing.sm) {
+            if sizing {
+                content
+            } else {
+                ScrollView { content.onGeometryChange(for: CGFloat.self) { $0.size.height } action: { bodyHeight = $0 } }
+                    .frame(maxHeight: bodyHeight)
+                    .scrollBounceBehavior(.basedOnSize)
+            }
+            if let problem { Text(problem).font(.rickCaption).foregroundStyle(Color.rickWarning).frame(maxWidth: .infinity, alignment: .leading) }
+            buttons
+        }
+        .padding(RickSpacing.md)
+        .contentShape(Rectangle())
+        .accessibilityElement(children: .contain)
+        .accessibilityLabel("The server \(form.source) is asking for information. \(form.message)")
+        .onAppear {
+            guard !sizing else { return }
+            for field in form.fields where values[field.id] == nil { values[field.id] = field.initial }
+            AccessibilityNotification.Announcement(String(localized: "The server \(form.source) is asking you for information")).post()
+        }
+    }
+
+    private var content: some View {
+        VStack(alignment: .leading, spacing: RickSpacing.sm) {
+            HStack(spacing: RickSpacing.xs) {
+                Image(systemName: "text.bubble.fill").foregroundStyle(Color.rickAccent)
+                Text("Asked by the server \(form.source)").font(.rickRow)
+            }
+            Text("This text comes from that server, not from Rick.").font(.rickCaption).foregroundStyle(Color.rickTextSecondary)
+                .frame(maxWidth: .infinity, alignment: .leading)
+            if !form.message.isEmpty {
+                Text(form.message).font(.rickBody).foregroundStyle(Color.rickTextPrimary).textSelection(.enabled)
+                    .frame(maxWidth: .infinity, alignment: .leading).padding(RickSpacing.sm)
+                    .background(RoundedRectangle(cornerRadius: RickRadius.control, style: .continuous).fill(Color.rickWell))
+            }
+            ForEach(form.fields) { field in fieldRow(field) }
+        }
+    }
+
+    private func binding(_ field: FormPrompt.Field) -> Binding<String> {
+        Binding(get: { values[field.id] ?? (sizing ? field.initial : "") }, set: { values[field.id] = $0; problem = nil })
+    }
+
+    @ViewBuilder private func fieldRow(_ field: FormPrompt.Field) -> some View {
+        VStack(alignment: .leading, spacing: RickSpacing.xs) {
+            Text(field.required ? "\(field.title) (required)" : field.title).font(.rickCaption).foregroundStyle(Color.rickTextPrimary)
+                .frame(maxWidth: .infinity, alignment: .leading)
+            if !field.detail.isEmpty { Text(field.detail).font(.rickFootnote).foregroundStyle(Color.rickTextSecondary).frame(maxWidth: .infinity, alignment: .leading) }
+            switch field.kind {
+            case .text, .number:
+                TextField(field.title, text: binding(field)).rickField().controlSize(.small)
+            case .toggle:
+                Toggle(field.title, isOn: Binding(get: { binding(field).wrappedValue == "true" }, set: { binding(field).wrappedValue = String($0) }))
+                    .labelsHidden().controlSize(.small)
+            case .choice(let choices):
+                ViewThatFits(in: .horizontal) {
+                    HStack(spacing: RickSpacing.xs) { options(field, choices) }
+                    VStack(alignment: .leading, spacing: RickSpacing.xs) { options(field, choices) }
+                }
+                .controlSize(.small)
+            }
+        }
+    }
+
+    private func options(_ field: FormPrompt.Field, _ choices: [FormPrompt.Choice]) -> some View {
+        ForEach(choices, id: \.value) { choice in
+            Button(choice.title) { binding(field).wrappedValue = choice.value }
+                .buttonStyle(.rick(binding(field).wrappedValue == choice.value ? .primary : .secondary))
+                .accessibilityAddTraits(binding(field).wrappedValue == choice.value ? .isSelected : [])
+        }
+    }
+
+    private var buttons: some View {
+        ViewThatFits(in: .horizontal) {
+            HStack(spacing: RickSpacing.sm) { decline; cancel; Spacer(minLength: 0); send }
+            VStack(alignment: .trailing, spacing: RickSpacing.xs) { send; cancel; decline }
+        }
+        .controlSize(.small)
+    }
+
+    private var decline: some View {
+        Button("Decline") { approvals.decide(.deny, for: pending.id) }
+            .buttonStyle(.rick())
+            .keyboardShortcut(sizing ? nil : KeyboardShortcut.cancelAction)
+            .accessibilityHint("Tells the server you refuse. Shortcut: Escape")
+    }
+
+    private var cancel: some View {
+        Button("Cancel") { approvals.cancelForm(for: pending.id) }
+            .buttonStyle(.rick())
+            .accessibilityHint("Dismisses the request without answering")
+    }
+
+    private var send: some View {
+        Button("Send") { problem = approvals.submit(values, for: pending.id) }
+            .buttonStyle(.rick(.primary))
+            .keyboardShortcut(sizing ? nil : KeyboardShortcut.defaultAction)
+            .accessibilityHint("Sends your answers to the server. Shortcut: Return")
     }
 }

@@ -4,8 +4,10 @@ import SwiftUI
 /// The tasks handed off from the chat that are still going, or ended in the last few minutes, one row each.
 struct BackgroundTasksStrip: View {
     let tasks: BackgroundTasks
-    var onOpen: () -> Void = {}
-    var onStopAll: () -> Void = {}
+    /// The chat on screen: only the tasks it handed off show, so a new chat starts clean.
+    let chat: String?
+    /// Opens the Tasks list, on the given task when one was clicked.
+    var onOpen: (TaskID?) -> Void = { _ in }
 
     private static let keepFinished: TimeInterval = 300
     private static let rows = 3
@@ -13,21 +15,30 @@ struct BackgroundTasksStrip: View {
     @ScaledMetric(relativeTo: .body) private var iconSide = RickSize.rowMark
 
     /// Read at render time, so a row ages out the next time anything changes.
-    var shown: [BackgroundSummary] {
-        Array(tasks.items.filter { $0.isActive || Date.now.timeIntervalSince($0.updatedAt) < Self.keepFinished }.prefix(Self.rows))
+    private var mine: [BackgroundSummary] {
+        tasks.items.filter { $0.conversation != nil && $0.conversation == chat }.filter { $0.isActive || Date.now.timeIntervalSince($0.updatedAt) < Self.keepFinished }
     }
+
+    var shown: [BackgroundSummary] { Array(mine.prefix(Self.rows)) }
+    var hiddenCount: Int { max(mine.count - Self.rows, 0) }
 
     var body: some View {
         let rows = shown
         if !rows.isEmpty {
+            let all = mine
             VStack(spacing: RickSpacing.xs) {
-                if tasks.hasActive {
+                if all.contains(where: \.isActive) {
                     HStack {
                         Spacer(minLength: 0)
-                        Button("Stop all", action: onStopAll).controlSize(.small).accessibilityHint("Stops every background task and everything else Rick is doing")
+                        Button("Stop this chat’s tasks") { for task in all where task.isActive { tasks.stop(task.id) } }
+                            .controlSize(.small).accessibilityHint("Stops the background tasks started from this chat")
                     }
                 }
                 ForEach(rows) { row($0) }
+                if hiddenCount > 0 {
+                    Button("+\(hiddenCount) more") { onOpen(nil) }
+                        .buttonStyle(.rick(.ghost, size: .compact)).accessibilityHint("Shows every task in Chats")
+                }
             }
             .accessibilityElement(children: .contain)
             .accessibilityLabel("Background tasks")
@@ -46,7 +57,7 @@ struct BackgroundTasksStrip: View {
             .accessibilityElement(children: .combine)
             if tasks.dismissed.contains(task.id), task.question != nil { Button("Answer") { tasks.reopen(task.id) }.accessibilityHint("Shows this task's question again") }
             if task.isActive { Button("Stop") { tasks.stop(task.id) }.accessibilityHint("Stops this background task") }
-            Button("Open", action: onOpen).accessibilityHint("Shows this task in Chats")
+            Button("Open") { onOpen(task.id) }.accessibilityHint("Shows this task in Chats")
         }
         .controlSize(.small)
         .padding(.horizontal, RickSpacing.sm).padding(.vertical, RickSpacing.xs)

@@ -12,7 +12,7 @@ struct RickTabItem<ID: Hashable>: Identifiable {
     }
 }
 
-/// `header` is the notch's tab row: borderless, icon and label cells, with an optional gap for the camera. `segment` is a track of
+/// `header` is the notch's tab row: borderless, only the selected cell shows its label, with an optional gap for the camera. `segment` is a track of
 /// equal cells for choosing one option inside content. `bar` is the Settings tab bar: a track where unselected cells collapse to icons.
 enum RickTabsStyle { case header, segment, bar }
 
@@ -21,7 +21,7 @@ enum RickTabsStyle { case header, segment, bar }
 /// capsule's own edge, because a copy of the labels in the selected ink is masked to the capsule. Widths are measured, never assumed.
 /// Under Reduce Motion the capsule slides without stretching, and under Reduce Transparency it is a solid surface.
 ///
-/// Only `header` and `bar` collapse: when every label does not fit, the unselected cells keep their icon alone. A cell without an icon always keeps its label.
+/// `header` always collapses to the selected label. `bar` collapses when every label does not fit; its unselected cells keep their icon alone. A cell without an icon always keeps its label.
 struct RickTabs<ID: Hashable>: View {
     private let items: [RickTabItem<ID>]
     @Binding private var selection: ID
@@ -34,7 +34,6 @@ struct RickTabs<ID: Hashable>: View {
     @State private var lower: CGFloat = 0
     @State private var upper: CGFloat = 0
     @State private var forward = true
-    @State private var hovered: ID?
     @FocusState private var focused: Bool
     @Environment(\.accessibilityReduceMotion) private var reduceMotion
     @Environment(\.accessibilityReduceTransparency) private var reduceTransparency
@@ -97,7 +96,7 @@ struct RickTabs<ID: Hashable>: View {
     }
 
     private var plan: Plan {
-        let showsAll = measured && layout(items.map(labeledWidth)).needed <= inner
+        let showsAll = style != .header && measured && layout(items.map(labeledWidth)).needed <= inner
         let labeled = items.map { metrics.equal || $0.systemImage == nil || $0.id == selection || showsAll }
         let widths: [CGFloat]
         if metrics.equal {
@@ -234,27 +233,39 @@ struct RickTabs<ID: Hashable>: View {
             }
         }
         .frame(width: plan.total, height: metrics.height, alignment: .topLeading)
-        .rickAnimation(.press, value: hovered)
     }
 
     private func cell(_ item: RickTabItem<ID>, width: CGFloat, labeled: Bool) -> some View {
-        let selected = item.id == selection, lit = hovered == item.id
-        return Button {
+        Cell(title: item.title, selected: item.id == selection) {
             if style != .header { focused = true }
             selection = item.id
-        } label: {
+        } face: { lit in
             face(item, width: width, labeled: labeled, ink: lit ? Color.rickTextPrimary : Color.rickTextSecondary)
-                .background { Capsule().fill(Color.rickSurfaceHover).opacity(lit && !selected ? 1 : 0) }
-                .contentShape(Capsule())
         }
-        .buttonStyle(.plain)
-        .onHover { inside in
-            if inside { hovered = item.id } else if hovered == item.id { hovered = nil }
+    }
+
+    /// Owns its own pointer state, so the pointer crossing the row redraws the cell it enters or leaves and not the whole control.
+    private struct Cell<Face: View>: View {
+        let title: String
+        let selected: Bool
+        let action: () -> Void
+        @ViewBuilder let face: (_ lit: Bool) -> Face
+        @State private var lit = false
+
+        var body: some View {
+            Button(action: action) {
+                face(lit)
+                    .background { Capsule().fill(Color.rickSurfaceHover).opacity(lit && !selected ? 1 : 0) }
+                    .contentShape(Capsule())
+            }
+            .buttonStyle(.plain)
+            .onHover { lit = $0 }
+            .rickAnimation(.press, value: lit)
+            .pointerStyle(.link)
+            .help(title)
+            .accessibilityLabel(title)
+            .accessibilityAddTraits(selected ? .isSelected : [])
         }
-        .pointerStyle(.link)
-        .help(item.title)
-        .accessibilityLabel(item.title)
-        .accessibilityAddTraits(selected ? .isSelected : [])
     }
 
     private func face(_ item: RickTabItem<ID>, width: CGFloat, labeled: Bool, ink: Color) -> some View {

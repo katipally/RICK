@@ -24,16 +24,15 @@ struct TaskDetailView: View {
             }
         }
         .task(id: TimelineFeed(hidden: hidden, active: inbox.records.first { $0.id == id }.map(inbox.isActive) == true)) {
-            while !hidden, !Task.isCancelled {
+            guard !hidden else { return }
+            await ChangeFeed.follow([.rickTasksChanged]) {
                 let fresh = await inbox.events(of: id, since: events.last?.seq)
                 if !fresh.isEmpty { events = Array((events + fresh).suffix(200)) }
-                guard inbox.records.first(where: { $0.id == id }).map(inbox.isActive) == true else { return }
-                do { try await Task.sleep(for: .seconds(2)) } catch { return }
             }
         }
     }
 
-    /// What restarts the timeline poll: the view coming back on screen, or the task becoming active again after Resume.
+    /// What restarts the timeline feed: the view coming back on screen, or the task becoming active again after Resume.
     private struct TimelineFeed: Equatable { let hidden: Bool; let active: Bool }
 
     @ViewBuilder private func content(_ record: TaskRecord) -> some View {
@@ -51,6 +50,7 @@ struct TaskDetailView: View {
         }
         .controlSize(.small)
         if inbox.controllable.contains(id) { TaskLiveView(inbox: inbox, id: id) }
+        if record.origin == TaskRecord.crewOrigin, !inbox.workers(of: record).isEmpty { SettingsSection("Helpers") { CrewHelpers(inbox: inbox, crew: record) } }
         if !digest.plan.isEmpty { plan(digest.plan) }
         result(record)
         timeline
@@ -65,6 +65,7 @@ struct TaskDetailView: View {
                     if record.origin == TaskRecord.backgroundOrigin { report.perform { try await inbox.resume(id) } } else { onResumeInChat(record) }
                 }
                 .disabled(record.origin != TaskRecord.backgroundOrigin && !canResumeInChat)
+                .help(record.origin != TaskRecord.backgroundOrigin && !canResumeInChat ? InboxText.resumeBlocked : "")
             }
         }
     }
@@ -132,7 +133,7 @@ struct TaskLiveView: View {
             if let image {
                 Image(nsImage: image).resizable().scaledToFit().frame(maxWidth: .infinity)
                     .clipShape(RoundedRectangle(cornerRadius: RickRadius.control, style: .continuous))
-                    .accessibilityLabel(app.map { "Live view of \($0)" } ?? "Live view")
+                    .accessibilityLabel(app.map { String(localized: "Live view of \($0)") } ?? String(localized: "Live view"))
             }
             Text(problem ?? (image == nil ? String(localized: "Waiting for the first look.") : (app.map { String(localized: "\($0), updated every couple of seconds while this is open.") } ?? "")))
                 .settingsFootnote(problem == nil ? .rickTextTertiary : .rickWarning)
@@ -179,14 +180,14 @@ struct TimelineRow: Identifiable {
             case .toolFinished(let name, _, let status, let result, let ms):
                 let took = ms.map { " · " + Duration.milliseconds($0).formatted(.units(allowed: [.seconds, .milliseconds], width: .narrow, maximumUnitCount: 1)) } ?? ""
                 let failed = status == .failed || status == .denied
-                return row(failed ? "xmark.circle" : "checkmark.circle", name + (result.map { $0.isEmpty ? "" : ": " + InboxText.firstLine($0) } ?? "") + took, failed ? .warning : .neutral)
-            case .approvalRequested(_, let tool, _, let summary, _, _): return row("hand.raised", String(localized: "Asked to allow \(tool): \(InboxText.firstLine(summary))"), .warning)
-            case .approvalResolved(_, let decision, let by): return row("checkmark.shield", String(localized: "\(decision == .deny ? "Denied" : "Allowed") by \(by.rawValue)"))
+                return row(failed ? "xmark.circle" : "checkmark.circle", InboxText.toolTitle(name) + (result.map { $0.isEmpty ? "" : ": " + InboxText.firstLine($0) } ?? "") + took, failed ? .warning : .neutral)
+            case .approvalRequested(_, let tool, _, let summary, _, _): return row("hand.raised", String(localized: "Asked to allow \(InboxText.toolTitle(tool)): \(InboxText.firstLine(summary))"), .warning)
+            case .approvalResolved(_, let decision, let by): return row("checkmark.shield", InboxText.resolved(decision, by: by))
             case .question(_, let text, _): return row("questionmark.bubble", String(localized: "Asked you: \(text)"), .warning)
             case .steered(let text): return row("arrowshape.turn.up.left", String(localized: "You added: \(text)"))
             case .notice(let text): return row("info.circle", text)
             case .childStarted(_, let goal): return row("person.2", String(localized: "Started a helper: \(goal)"))
-            case .childEnded(_, let outcome, let summary): return row("person.2", String(localized: "Helper \(outcome.rawValue): \(summary)"))
+            case .childEnded(_, let outcome, let summary): return row("person.2", InboxText.helperEnded(outcome, summary: summary))
             case .retrying(_, _, let reason): return row("arrow.clockwise", String(localized: "Trying again: \(reason)"))
             case .failed(let message): return row("exclamationmark.triangle", message, .error)
             case .turnEnded(let status, _): return row(status == .completed ? "checkmark.circle.fill" : "stop.circle", BackgroundTasksStrip.status(status), status == .completed ? .success : .neutral)

@@ -27,7 +27,7 @@ final class OnboardingPolicyTests: XCTestCase {
         XCTAssertFalse(shows(hasKey: true), "a key in the Keychain")
         for route in ["auto", "pcc", "anthropic"] {
             var settings = RickSettings()
-            settings.route = route
+            settings.modelChain = [route]
             XCTAssertFalse(shows(settings), route)
         }
         for agreed in ["anthropic", ConsentLedger.privateCloudKey] {
@@ -37,9 +37,15 @@ final class OnboardingPolicyTests: XCTestCase {
         }
     }
 
+    func testAnyNonLocalLineInTheChainCountsAsAProvider() {
+        var settings = RickSettings()
+        settings.modelChain = ["local", "openai:gpt-5.6-sol"]
+        XCTAssertFalse(shows(settings))
+    }
+
     func testTheLocalRouteAloneIsStillAFreshInstall() {
         var settings = RickSettings()
-        settings.route = "local"
+        settings.modelChain = ["local"]
         XCTAssertTrue(shows(settings))
     }
 

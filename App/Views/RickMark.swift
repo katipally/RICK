@@ -11,7 +11,12 @@ enum RickMarkState: Equatable {
     case complete
     case error
 
-    fileprivate enum Kind { case idle, listening, working, speaking, complete, error }
+    fileprivate enum Kind {
+        case idle, listening, working, speaking, complete, error
+
+        /// Shapes that hold still once drawn, so the mark stops its clock after they settle.
+        var rests: Bool { self == .idle || self == .complete || self == .error }
+    }
 
     fileprivate var kind: Kind {
         switch self {
@@ -64,14 +69,17 @@ enum RickMarkState: Equatable {
 /// Under Reduce Motion nothing travels, breathes or morphs: audio still sets dot size (unsmoothed) and working fades the whole ring in and out.
 struct RickMark: View {
     private let state: () -> RickMarkState
-    private let isStill: Bool
+    private let rests: Bool
     private let frameInterval: TimeInterval
     private let color: Color
     /// Width over height of the view. Listening spreads its row across the extra width.
     private let aspect: CGFloat
     @Environment(\.accessibilityReduceMotion) private var reduceMotion
+    private let activity = RickActivity.shared
     @Environment(\.rickContentHidden) private var hidden
     @State private var pose = RickMarkPose()
+    @State private var settled = false
+    private let kind: RickMarkState.Kind?
 
     /// The part of the design square the canvas shows: the ring and every shape, with room for the glow.
     fileprivate nonisolated static let span = 80.0
@@ -83,7 +91,8 @@ struct RickMark: View {
     init(state: RickMarkState = .idle, color: Color = .rickTextPrimary) {
         self.state = { state }
         aspect = 1
-        isStill = state.kind == .idle || state.kind == .complete || state.kind == .error
+        kind = state.kind
+        rests = state.kind.rests
         frameInterval = switch state.kind {
         case .idle: RickMotion.Mark.idleFrameInterval
         case .listening, .speaking, .working: RickMotion.Mark.voiceFrameInterval
@@ -96,14 +105,15 @@ struct RickMark: View {
     init(live state: @escaping () -> RickMarkState, color: Color = .rickTextPrimary, aspect: CGFloat = 1) {
         self.state = state
         self.aspect = aspect
-        isStill = false
+        kind = nil
+        rests = false
         frameInterval = RickMotion.Mark.voiceFrameInterval
         self.color = color
     }
 
     var body: some View {
         let base = color
-        TimelineView(.animation(minimumInterval: reduceMotion ? RickMotion.Mark.calmFrameInterval : frameInterval, paused: hidden || reduceMotion && isStill)) { context in
+        TimelineView(.animation(minimumInterval: reduceMotion ? RickMotion.Mark.calmFrameInterval : frameInterval, paused: hidden || activity.dormant || rests && (settled || reduceMotion))) { context in
             let current = state()
             let dots = pose.advance(to: context.date.timeIntervalSinceReferenceDate, state: current, reduceMotion: reduceMotion, aspect: aspect)
             let tint = current.glow ?? base
@@ -127,6 +137,12 @@ struct RickMark: View {
             }
         }
         .aspectRatio(aspect, contentMode: .fit)
+        .task(id: kind) {
+            settled = false
+            guard rests else { return }
+            try? await Task.sleep(for: .seconds(RickMotion.Mark.morph + RickMotion.Mark.restMargin))
+            settled = true
+        }
     }
 }
 
@@ -186,7 +202,7 @@ private final class RickMarkPose {
             levels[dot] += (aim[dot] - levels[dot]) * (reduceMotion ? 1 : 1 - exp(-elapsed / seconds))
         }
 
-        let target = Self.dots(for: state, levels: levels, at: now, since: now - changed, still: reduceMotion, aspect: Double(aspect))
+        let target = Self.dots(for: state, levels: levels, at: now, since: now - changed, still: reduceMotion || state.kind.rests, aspect: Double(aspect))
         let eased = reduceMotion ? 1 : smoothstep((now - changed) / (state.kind == .working ? RickMotion.Mark.bloomOpen : RickMotion.Mark.morph))
         shown = departed.count == target.count && eased < 1 ? zip(departed, target).map { $0.blended(to: $1, by: eased) } : target
         return shown

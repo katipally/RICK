@@ -122,6 +122,7 @@ enum RickMotion {
     enum StatusLabel {
         /// One full breath, between these opacities, and the opacity it holds at when stopped.
         static let breathPeriod: TimeInterval = 1.8
+        static let breathFrameInterval: TimeInterval = 1.0 / 30
         static let breathLow = 0.75
         static let breathHigh = 0.95
         static let rest = 0.9
@@ -195,6 +196,8 @@ enum RickMotion {
         /// The dimmest a dot gets while another leads.
         static let dimmest = 0.35
         /// Seconds between frames. A breath moves too slowly to show more than 15 a second and a check more than 30; a voice shapes each bar and working's swell sweeps the ring, which need 60.
+        /// Seconds past the morph a resting mark keeps drawing before its clock stops, so the last frame is the finished shape.
+        static let restMargin = 0.35
         static let idleFrameInterval = 1.0 / 15
         static let calmFrameInterval = 1.0 / 30
         static let voiceFrameInterval = 1.0 / 60

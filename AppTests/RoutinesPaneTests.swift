@@ -13,6 +13,10 @@ final class RoutinesPaneTests: XCTestCase {
         RoutineDraft(name: name, prompt: prompt, schedule: schedule, zone: "UTC", check: check)
     }
 
+    func testSectionsRunRoutinesOneTimeMeetingsMemory() {
+        XCTAssertEqual(RoutinesSection.allCases, [.routines, .oneTime, .meetings, .memory])
+    }
+
     func testNoRoutinesLoadsAsEmptyAndWithoutAStoreStaysEmpty() async throws {
         let model = RoutinesModel(store: RoutineStore(database: try .inMemory()))
         XCTAssertFalse(model.loaded)
@@ -107,7 +111,7 @@ final class RoutinesPaneTests: XCTestCase {
         _ = await model.add(draft("Mail", prompt: "Send the weekly report to Bob"))
         let routine = try XCTUnwrap(model.added, "a saved routine is offered a run with the person")
         await model.runWithMe(routine)
-        XCTAssertEqual(delegate.briefs.map(\.brief), ["Send the weekly report to Bob"])
+        XCTAssertEqual(delegate.briefs.map(\.brief), ["Mail\n\nSend the weekly report to Bob"])
         XCTAssertEqual(delegate.briefs.map(\.userWords), [""], "a routine's prompt never counts as the person's words")
         XCTAssertEqual(model.started, "Mail")
         XCTAssertNil(model.error)
@@ -229,7 +233,7 @@ final class RoutinesPaneTests: XCTestCase {
         let model = RoutinesModel(store: RoutineStore(database: try .inMemory()), delegate: { delegate })
         let asked = await model.ask(words)
         XCTAssertTrue(asked)
-        XCTAssertTrue(try XCTUnwrap(delegate.briefs.first).brief.hasSuffix(words))
+        XCTAssertTrue(try XCTUnwrap(delegate.briefs.first).brief.hasPrefix(words))
         XCTAssertTrue(try XCTUnwrap(delegate.briefs.first).brief.contains("schedule tool"))
         XCTAssertEqual(model.asked, words)
         let bare = RoutinesModel(store: nil)
@@ -243,5 +247,32 @@ final class RoutinesPaneTests: XCTestCase {
         let line = RoutinesModel.preview(.every(seconds: 3600), in: utc, after: now)
         XCTAssertTrue(try XCTUnwrap(line).hasPrefix("Next: "))
         XCTAssertNil(RoutinesModel.preview(.once(now.addingTimeInterval(-60)), in: utc, after: now))
+    }
+
+    func testStartedAndAskedNoticesClearThemselves() async throws {
+        let model = RoutinesModel(store: RoutineStore(database: try .inMemory()), delegate: { Delegate() })
+        model.noticeLifetime = .milliseconds(30)
+        _ = await model.add(draft("Mail"))
+        await model.runWithMe(try XCTUnwrap(model.added))
+        XCTAssertEqual(model.started, "Mail")
+        try await Task.sleep(for: .milliseconds(400))
+        XCTAssertNil(model.started)
+        _ = await model.ask("every day at 9 brief me")
+        XCTAssertNotNil(model.asked)
+        try await Task.sleep(for: .milliseconds(400))
+        XCTAssertNil(model.asked)
+    }
+
+    func testAFileWatchNeedsAnExistingFile() {
+        var form = RoutineForm()
+        XCTAssertNil(form.problem, "no check, nothing to validate")
+        form.watching = true; form.watch = .file
+        XCTAssertNotNil(form.problem)
+        form.path = "/no/such/file-\(UUID().uuidString)"
+        XCTAssertNotNil(form.problem)
+        form.path = NSTemporaryDirectory()
+        XCTAssertNil(form.problem)
+        form.watch = .calendar; form.path = ""
+        XCTAssertNil(form.problem)
     }
 }

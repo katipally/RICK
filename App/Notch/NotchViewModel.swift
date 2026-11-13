@@ -6,14 +6,14 @@ import SwiftUI
 final class NotchViewModel {
     enum State { case closed, open }
     enum Tab: String, CaseIterable, Identifiable {
-        case chats, routines, timeTravel, settings
+        case chats, routines, connections, settings
         var id: String { rawValue }
         var index: Int { Self.allCases.firstIndex(of: self) ?? 0 }
         var symbol: String {
-            switch self { case .chats: "bubble.left.and.text.bubble.right"; case .routines: "repeat"; case .timeTravel: "timeline.selection"; case .settings: "gearshape" }
+            switch self { case .chats: "bubble.left.and.text.bubble.right"; case .routines: "repeat"; case .connections: "puzzlepiece.extension"; case .settings: "gearshape" }
         }
         var label: String {
-            switch self { case .chats: String(localized: "Chats"); case .routines: String(localized: "Routines"); case .timeTravel: String(localized: "Time Travel"); case .settings: String(localized: "Settings") }
+            switch self { case .chats: String(localized: "Chats"); case .routines: String(localized: "Routines"); case .connections: String(localized: "Connections"); case .settings: String(localized: "Settings") }
         }
     }
     /// The Chats tab shows the current conversation or the list of chats.
@@ -28,17 +28,18 @@ final class NotchViewModel {
     /// After a send closes the notch under the pointer, hover cannot reopen it until the pointer has left it once.
     private(set) var hoverSuppressed = false
     var selectedTab = Tab.chats
+    /// First-run setup shows in place of the tabs until it is finished or skipped.
+    var isOnboarding = false
+    var onboardingStep = OnboardingStep.welcome
     /// The last change of tab moved to a later one, which the content swap slides toward.
     private(set) var tabForward = true
     private(set) var chatsMode = ChatsMode.live
     /// A task a notification asked to see; the Chats tab takes it and clears it.
     var taskFocus: String?
-    /// Something outside the panel, such as a brief, asked to see the Memory list; the panel shows it and clears this.
+    /// Something outside the panel, such as a suggestion, asked to see Routines > Memory; the panel shows it and clears this.
     var memoryRequested = false
     /// Something outside the panel, such as a reminder's notification, asked to see Reminders; the Routines tab shows them and clears this.
     var remindersRequested = false
-    /// A frame a `rick://frame` link asked to see in Time Travel; the panel shows it and clears this.
-    var frameRequested: Int64?
     private(set) var closedNotchSize: CGSize
     private(set) var screenFrame: CGRect
     private(set) var visibleFrame: CGRect
@@ -60,12 +61,20 @@ final class NotchViewModel {
     var showsCard = false
     /// The `@` list is showing under the composer, so the zone the pointer counts as inside reaches down to the canvas, and Home leaves it room.
     private(set) var mentionOpen = false
+    /// How many dialogs, confirmations or sheets are up over the panel. While any is, the panel stays open.
+    @ObservationIgnored private var dialogDepth = 0
+    var dialogOpen: Bool { dialogDepth > 0 }
+    /// Writing Tools is rewriting the draft in a panel of its own, which a click or the pointer leaving must not dismiss from under it.
+    @ObservationIgnored var writingToolsActive = false
+    func dialogChanged(_ shown: Bool) { dialogDepth = max(0, dialogDepth + (shown ? 1 : -1)) }
     /// Another display's panel is open, so a floating pill here would double the one in that panel.
     var otherPanelOpen = false
     /// Rick is saying something aloud. The speech output sets it through `NotchScreenManager.isSpeaking`.
     var isSpeaking = false
     /// The loudness of that speech, 0...1, read every frame by the speaking mark. Not observed, so reading it never redraws the pill.
     @ObservationIgnored var speechLevel: () -> Float = { 0 }
+    /// The panel's Esc, for keys the SwiftUI tree never receives: the Settings tab, or a text editor that keeps Esc for itself.
+    @ObservationIgnored var escape: () -> Void = {}
     @ObservationIgnored private weak var window: NSWindow?
     @ObservationIgnored private var openedAt: Date?
     @ObservationIgnored private var hoverTask: Task<Void, Never>?
@@ -101,6 +110,7 @@ final class NotchViewModel {
     static var chatsBarReserve: CGFloat { RickSize.iconAction + RickSpacing.sm }
     /// `chats` overrides the Chats tab's current mode, for a closed notch whose drop is sized from the live chat.
     func openContentSize(for tab: Tab, chats: ChatsMode? = nil) -> CGSize {
+        if isOnboarding { return onboardingSize }
         let w = screenFrame.width, h = screenFrame.height
         switch tab {
         case .chats where (chats ?? chatsMode) == .live:
@@ -110,7 +120,7 @@ final class NotchViewModel {
             return CGSize(width: width, height: height)
         case .chats: return CGSize(width: clamp(w * 0.4, 540, 680), height: min(clamp(h * 0.42, 300, 480), homeMaxHeight))
         case .routines: return CGSize(width: clamp(w * 0.4, 560, 700), height: clamp(h * 0.48, 380, 560))
-        case .timeTravel: return CGSize(width: clamp(w * 0.42, 600, 760), height: clamp(h * 0.5, 380, 580))
+        case .connections: return CGSize(width: clamp(w * 0.4, 560, 700), height: clamp(h * 0.48, 380, 560))
         case .settings: return CGSize(width: clamp(w * 0.4, 560, 700), height: clamp(h * 0.48, 380, 560))
         }
     }
@@ -155,6 +165,12 @@ final class NotchViewModel {
         let size = open ? currentOpenContentSize : restingSize
         return CGRect(x: screenFrame.midX - size.width / 2, y: screenFrame.maxY - size.height, width: size.width, height: size.height)
     }
+    var pointerOverClosedNotch: Bool { visibleRect(open: false).contains(NSEvent.mouseLocation) }
+    /// While the notch rests closed, the lowest screen y a pointer move can matter at: the notch and the pill that drops under it. Nil when the whole canvas can answer: open or moving, or a card, sheet, list or dialog hangs lower.
+    var restingReachBottom: CGFloat? {
+        guard state == .closed, !isTransitioning, !showsCard, !attachCard.isMounted, !mentionOpen, !dialogOpen else { return nil }
+        return visibleRect(open: false).minY - NotchMetrics.dropGap - trayHeight - NotchMetrics.shadowPadding
+    }
     /// The composer's zone, and while the attach sheet is mounted, an approval card is up or the `@` list is open, everything under it down to the canvas: the sheet and its Add bubble, the card, or the list.
     func trayRect(open: Bool) -> CGRect {
         let body = visibleRect(open: open)
@@ -181,15 +197,18 @@ final class NotchViewModel {
         guard let window, window.frame != frame else { return }
         window.setFrame(frame, display: true)
     }
+    /// The model is not a view, so it reads Reduce Motion from the system when a transition starts.
+    private static var reduceMotion: Bool { NSWorkspace.shared.accessibilityDisplayShouldReduceMotion }
+    private static var panelMotion: Animation { reduceMotion ? RickMotion.animation(.morph, reduceMotion: true) : RickMotion.panel }
     /// Grows the window now and shrinks it only after the shape settles, so the compact panel never clips its own
     /// animation. Any later open, close or compact change bumps `transition`, which voids this completion.
     /// SwiftUI calls the completion outside Swift concurrency, so it is `@Sendable` and hops instead of asserting main-actor isolation on entry.
-    private func animateResting(using animation: Animation = RickMotion.panel, _ change: () -> Void) {
+    private func animateResting(using animation: Animation? = nil, _ change: () -> Void) {
         transition += 1
         let current = transition
         isTransitioning = true
         positionWindow()
-        withAnimation(animation, completionCriteria: .logicallyComplete, change) { @Sendable [weak self] in
+        withAnimation(animation ?? Self.panelMotion, completionCriteria: .logicallyComplete, change) { @Sendable [weak self] in
             Task { @MainActor [weak self] in
                 guard let self, transition == current else { return }
                 isTransitioning = false
@@ -202,7 +221,7 @@ final class NotchViewModel {
         let step = 4 / scale
         let height = (size.height / step).rounded(.up) * step, width = (size.width / step).rounded(.up) * step
         guard height != homeBodyHeight || width != homeBodyWidth else { return }
-        withAnimation(RickMotion.panel) { homeBodyHeight = height; homeBodyWidth = width }
+        withAnimation(Self.panelMotion) { homeBodyHeight = height; homeBodyWidth = width }
     }
     /// Chats lands on `landing`: the conversation for anything that asks to see it, the list for the person coming back to the tab. Leaving Chats leaves the list for the way back.
     func select(_ tab: Tab, landing: ChatsMode = .live) {
@@ -212,7 +231,9 @@ final class NotchViewModel {
         selectedTab = tab
     }
     /// Opens on the live chat unless a request names a tab. The tab is set while the panel is closed, so it never shows as a switch.
+    /// Setup has no tabs, so a request for one just opens setup.
     func open(on tab: Tab? = nil, automatic: Bool = false, landing: ChatsMode = .live, peek: Bool = false) {
+        let tab = isOnboarding ? nil : tab
         cancelHoverTasks()
         hoverSuppressed = false
         guard state != .open else {
@@ -220,6 +241,7 @@ final class NotchViewModel {
             if !automatic, isAutoOpened { engage(); onStateChange?() }
             return
         }
+        writingToolsActive = false
         selectedTab = tab ?? .chats
         chatsMode = landing
         isAutoOpened = automatic || peek
@@ -234,14 +256,15 @@ final class NotchViewModel {
         cancelHoverTasks()
         guard state != .closed else { return }
         (isAutoOpened, isPeeking) = (false, false)
+        writingToolsActive = false
         closedBySend = forSend
         hoverSuppressed = forSend
         attachCard.close()
-        animateResting(using: RickMotion.animation(.dismiss, reduceMotion: false)) { state = .closed }
+        animateResting(using: RickMotion.animation(.dismiss, reduceMotion: Self.reduceMotion)) { state = .closed }
         openedAt = nil
         onStateChange?()
     }
-    var canAutoClose: Bool { state == .open && !attachCard.isPicking && Date.now.timeIntervalSince(openedAt ?? .now) > 0.6 }
+    var canAutoClose: Bool { state == .open && !isOnboarding && !writingToolsActive && !attachCard.isPicking && Date.now.timeIntervalSince(openedAt ?? .now) > 0.6 }
     /// `peek` says, when the delay is over, whether the open is a peek at a busy notch; see `isPeeking`.
     func hoverEntered(delay: TimeInterval = 0.28, peek: @escaping @MainActor () -> Bool = { false }, isStillHovering: @escaping @MainActor () -> Bool) {
         guard state == .closed, !hoverSuppressed, isStillHovering() else { return }
@@ -283,4 +306,32 @@ extension NSScreen {
     var rickDisplayID: CGDirectDisplayID {
         (deviceDescription[NSDeviceDescriptionKey("NSScreenNumber")] as? NSNumber)?.uint32Value ?? 0
     }
+}
+
+extension EnvironmentValues {
+    /// The panel's model, so a dialog can hold it open.
+    @Entry var notchHost: NotchViewModel?
+}
+
+private struct HoldsNotchOpen: ViewModifier {
+    let isPresented: Bool
+    @Environment(\.notchHost) private var host
+    @State private var counted = false
+
+    func body(content: Content) -> some View {
+        content
+            .onChange(of: isPresented, initial: true) { _, shown in set(shown) }
+            .onDisappear { set(false) }
+    }
+
+    private func set(_ shown: Bool) {
+        guard shown != counted else { return }
+        counted = shown
+        host?.dialogChanged(shown)
+    }
+}
+
+extension View {
+    /// Keeps the notch panel from collapsing while `isPresented` is true. Apply beside every `.alert`, `.confirmationDialog`, `.sheet` and `.popover`.
+    func holdsNotchOpen(_ isPresented: Bool) -> some View { modifier(HoldsNotchOpen(isPresented: isPresented)) }
 }

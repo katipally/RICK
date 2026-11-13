@@ -14,6 +14,8 @@ enum PillState: Equatable {
     /// Scrolled up in the reply; `stop` while the reply still runs.
     case latest(stop: Bool)
     case approval, failure
+    /// An outward action the person already allowed is about to run: the seconds left and Cancel. See `CancelWindow`.
+    case countdown
     /// A past chat is open on the Chats tab: the pill offers to carry on in it.
     case continueChat
     /// A short reply, shown whole in the closed pill: word by word with the voice, or fading in when nothing is said. See `PillReply`.
@@ -70,7 +72,7 @@ enum PillState: Equatable {
     /// Without it they fall back to a name that stays the same while the detail changes, so it also tells whether a new state began. Nil where the state's own controls speak.
     func spoken(detail: String? = nil) -> String? {
         switch self {
-        case .hidden, .composer, .approval, .question, .meetingPrompt, .latest, .continueChat, .suggestionCard: nil
+        case .hidden, .composer, .approval, .countdown, .question, .meetingPrompt, .latest, .continueChat, .suggestionCard: nil
         case .paused: String(localized: "Paused, you took over", comment: "Pill: Rick stopped because the person moved the mouse or pressed a key while it was using them")
         case .suggestion: detail ?? String(localized: "Rick has a suggestion", comment: "Pill: Rick offers something unprompted")
         case .meetingRecording: String(localized: "Recording a meeting", comment: "Pill: a meeting is being recorded")
@@ -82,7 +84,8 @@ enum PillState: Equatable {
         case .working: detail ?? String(localized: "Working")
         case .writing: detail ?? WorkingStatus.writing.title
         case .speaking: detail ?? String(localized: "Speaking", comment: "Pill: Rick is reading a reply aloud")
-        case .failure: String(localized: "Couldn’t finish")
+        case .countdown: detail ?? String(localized: "About to act, cancel to stop it", comment: "Pill: an allowed action runs in a few seconds unless the person cancels")
+        case .failure: detail.map { String(localized: "Couldn’t finish: \($0)") } ?? String(localized: "Couldn’t finish")
         case .done: String(localized: "Done", comment: "Pill: the reply finished")
         case .reply(let text): PillReply.plain(text)
         case .replyReady: String(localized: "Reply ready", comment: "Pill: a longer reply is waiting in the notch")
@@ -91,10 +94,20 @@ enum PillState: Equatable {
         }
     }
 
+    /// The first sentence of an error, short enough for a pill; nil when there is none to say.
+    static func failureCause(_ error: String?, limit: Int = 60) -> String? {
+        guard let line = error?.split(whereSeparator: \.isNewline).first else { return nil }
+        let sentence = line.split(separator: ". ", maxSplits: 1).first.map(String.init)?.trimmingCharacters(in: .whitespaces.union(CharacterSet(charactersIn: "."))) ?? ""
+        guard !sentence.isEmpty else { return nil }
+        return sentence.count > limit ? sentence.prefix(limit - 1).trimmingCharacters(in: .whitespaces) + "…" : sentence
+    }
+
     struct Inputs {
         var voice = VoiceController.Phase.idle
         var clickDictation = false
         var approval = false
+        /// An allowed outward action waits out its cancel window.
+        var countdown = false
         /// A background task is asking the person something.
         var question = false
         /// The person's own hands stopped the chat turn; see `ChatStore.handHeld`.
@@ -123,7 +136,7 @@ enum PillState: Equatable {
     /// The compact pill, or the open card. A card shows only while the panel is open on Chat.
     enum Offer { case compact, card }
 
-    /// Voice wins over everything, then a waiting approval, then a task's question, then an offer to record, then a run the person paused, then browsing up, then the running reply; a suggestion only takes the pill that would otherwise be the composer. Speech takes over from Thinking and Writing, not from a running tool.
+    /// Voice wins over everything, then a waiting approval, then a cancel countdown, then a task's question, then an offer to record, then a run the person paused, then browsing up, then the running reply; a suggestion only takes the pill that would otherwise be the composer. Speech takes over from Thinking and Writing, not from a running tool.
     /// A short reply that is being spoken takes its text into the pill; on the Chats tab a past chat offers to be continued, and every other tab has no pill.
     static func resolve(_ input: Inputs) -> PillState {
         switch input.voice {
@@ -134,6 +147,7 @@ enum PillState: Equatable {
         case .idle: break
         }
         if input.approval { return .approval }
+        if input.countdown { return .countdown }
         if input.question { return .question }
         if input.meeting == .prompt { return .meetingPrompt }
         let busy = input.responding || input.status != nil
@@ -155,7 +169,7 @@ enum PillState: Equatable {
             if input.meeting == .recording { return .meetingRecording }
             if input.meeting == .processing { return .meetingProcessing }
             return input.suggestion.map { $0 == .card ? PillState.suggestionCard : .suggestion } ?? .composer
-        case .routines, .timeTravel, .settings: return .hidden
+        case .routines, .connections, .settings: return .hidden
         }
     }
 }

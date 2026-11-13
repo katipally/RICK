@@ -1,4 +1,5 @@
 import AppKit
+import RHome
 import SwiftUI
 
 final class NotchWindow: NSPanel {
@@ -41,22 +42,84 @@ final class NotchWindow: NSPanel {
     /// The panel takes the keyboard only while it's expanded (see
     /// NotchScreenManager.updateKeyboardCapture): opening focuses the composer so
     /// you can type straight in; closing hands the keyboard back to your app.
-    /// .nonactivatingPanel keeps the underlying app active throughout.
+    /// Hover never activates Rick. A programmatic makeKey() from an inactive agent app does not move the
+    /// system keyboard focus, so a user-initiated open activates Rick and remembers the app to hand back to.
     var keyboardCaptureAllowed = false {
         didSet {
             guard oldValue != keyboardCaptureAllowed else { return }
             if keyboardCaptureAllowed {
+                if !NSApp.isActive {
+                    previousApp = NSWorkspace.shared.frontmostApplication
+                    ComputerTrace.focus("NotchWindow open NSApp.activate")
+                    NSApp.activate()
+                }
                 makeKey()
+                focusComposer()
             } else if isKeyWindow {
                 // Give up key + first responder so the frontmost app's window
                 // reclaims the keyboard (the notch stays on top at its level).
                 makeFirstResponder(nil)
                 resignKey()
             }
+            if !keyboardCaptureAllowed { returnFocus() }
         }
+    }
+    private var previousApp: NSRunningApplication?
+
+    /// The composer asks for focus while the panel can't yet become key, and never asks again.
+    private func focusComposer() {
+        guard !(firstResponder is NSTextView), let composer = contentView?.firstDescendant(ofType: ComposerNSTextView.self), composer.isEditable else { return }
+        makeFirstResponder(composer)
+    }
+
+    var onEscape: () -> Void = {}
+
+    /// A text view keeps Esc for itself (completion), so Esc here closes the panel unless it is composing marked text. The composer hands Esc up on its own.
+    private func closesOnEscape(_ event: NSEvent) -> Bool {
+        guard event.type == .keyDown, event.keyCode == 53, event.modifierFlags.intersection(.deviceIndependentFlagsMask).isEmpty, keyboardCaptureAllowed else { return false }
+        guard let text = firstResponder as? NSTextView else { return true }
+        return !(text is ComposerNSTextView) && !text.hasMarkedText()
+    }
+
+    /// The lowest screen y where a pointer move can matter, or nil for the whole window. The window is a canvas for the open panel, and each move across its empty part would cost SwiftUI a hover pass.
+    var reachBottom: @MainActor () -> CGFloat? = { nil }
+    private var pointerReaches = true
+
+    /// The first move out of reach still goes through, so SwiftUI sees the pointer leave.
+    private func movesOutOfReach(_ event: NSEvent) -> Bool {
+        guard event.type == .mouseMoved else { return false }
+        let reaches = reachBottom().map { convertPoint(toScreen: event.locationInWindow).y >= $0 } ?? true
+        defer { pointerReaches = reaches }
+        return !reaches && !pointerReaches
+    }
+
+    override func sendEvent(_ event: NSEvent) {
+        if closesOnEscape(event) { return onEscape() }
+        if movesOutOfReach(event) { return }
+        if event.type == .leftMouseDown, keyboardCaptureAllowed, !NSApp.isActive {
+            previousApp = NSWorkspace.shared.frontmostApplication
+            ComputerTrace.focus("NotchWindow click NSApp.activate")
+            NSApp.activate()
+            makeKey()
+        }
+        super.sendEvent(event)
+    }
+
+    private func returnFocus() {
+        defer { previousApp = nil }
+        guard NSApp.isActive, let previousApp, !previousApp.isTerminated else { return }
+        ComputerTrace.focus("NotchWindow returnFocus", target: previousApp.processIdentifier)
+        previousApp.activate()
     }
     override var canBecomeKey: Bool { keyboardCaptureAllowed }
     override var canBecomeMain: Bool { false }
+}
+
+private extension NSView {
+    func firstDescendant<T: NSView>(ofType: T.Type) -> T? {
+        for view in subviews { if let hit = view as? T ?? view.firstDescendant(ofType: T.self) { return hit } }
+        return nil
+    }
 }
 
 /// The panel never becomes key, so views must accept the first mouse click

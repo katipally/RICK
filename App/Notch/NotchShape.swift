@@ -1,6 +1,6 @@
 import SwiftUI
 
-struct NotchShape: Shape {
+struct NotchShape: Shape, Equatable {
     private var topCornerRadius: CGFloat
     private var bottomCornerRadius: CGFloat
 
@@ -61,7 +61,7 @@ struct NotchShape: Shape {
 
 /// Animate the reveal inside a fixed canvas, rather than animating a frame that
 /// also lays out text. Every intermediate path shares the notch's top center.
-struct NotchRevealShape: Shape {
+struct NotchRevealShape: Shape, Equatable {
     var size: CGSize
     var topCornerRadius: CGFloat
     var bottomCornerRadius: CGFloat

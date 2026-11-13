@@ -1,11 +1,12 @@
 import RStore
 import SwiftUI
 
-/// History > Reminders: Rick's own reminders. What is due now comes first, then what is coming, then what is finished.
+private struct DueWatch: Equatable { let hidden: Bool; let next: Date? }
+
+/// Routines > One-time: Rick's own reminders. What is due now comes first, then what is coming, then what is finished.
 struct RemindersView: View {
     let model: RemindersModel
     let onOpenChat: (String) -> Void
-    let onOpenFrame: (Int64) -> Void
     let onOpenTask: (String) -> Void
     @Environment(\.rickContentHidden) private var hidden
 
@@ -28,11 +29,14 @@ struct RemindersView: View {
         .rickScrollEdges()
         .task(id: hidden) {
             guard !hidden else { return }
+            await ChangeFeed.follow([.rickRemindersChanged]) { await model.refresh() }
+        }
+        // The clock moves a reminder from Upcoming to Due with no event, so one sleep waits for the next due time and re-arms when the lists change.
+        .task(id: DueWatch(hidden: hidden, next: model.upcoming.items.first?.dueAt)) {
+            guard !hidden, let next = model.upcoming.items.first?.dueAt else { return }
+            try? await Task.sleep(for: .seconds(max(next.timeIntervalSinceNow, 0)))
+            guard !Task.isCancelled else { return }
             await model.refresh()
-            // The clock moves a reminder from Upcoming to Due with no event, so the lists are read again each half minute while visible.
-            let tick = Task { while !Task.isCancelled { try? await Task.sleep(for: .seconds(30)); await model.refresh() } }
-            defer { tick.cancel() }
-            for await _ in NotificationCenter.default.notifications(named: .rickRemindersChanged) { await model.refresh() }
         }
     }
 
@@ -42,7 +46,7 @@ struct RemindersView: View {
             VStack(alignment: .leading, spacing: RickSpacing.xs) {
                 RickSectionHeader(title: title)
                 ForEach(bucket.items) { reminder in
-                    ReminderRow(reminder: reminder, model: model, onOpenChat: onOpenChat, onOpenFrame: onOpenFrame, onOpenTask: onOpenTask)
+                    ReminderRow(reminder: reminder, model: model, onOpenChat: onOpenChat, onOpenTask: onOpenTask)
                         .onAppear { if reminder.id == bucket.items.last?.id { model.loadMore(scope) } }
                 }
             }
@@ -55,10 +59,10 @@ struct ReminderRow: View {
     let reminder: Reminder
     let model: RemindersModel
     let onOpenChat: (String) -> Void
-    let onOpenFrame: (Int64) -> Void
     let onOpenTask: (String) -> Void
     @Environment(\.settingsReport) private var report
     @ScaledMetric(relativeTo: .body) private var iconSide = RickSize.rowMark
+    @State private var confirmingDelete = false
 
     var body: some View {
         VStack(alignment: .leading, spacing: RickSpacing.sm) {
@@ -100,7 +104,6 @@ struct ReminderRow: View {
 
     @ViewBuilder private var links: some View {
         if let chat = reminder.chatID { Button("Chat", systemImage: "bubble.left") { onOpenChat(chat) }.accessibilityHint("Opens the chat that set this reminder") }
-        if let frame = reminder.frameID { Button("Screen", systemImage: "timeline.selection") { onOpenFrame(frame) }.accessibilityHint("Shows this moment in Time Travel") }
         if let task = reminder.taskID { Button("Task", systemImage: "checklist") { onOpenTask(task) }.accessibilityHint("Shows the task that set this reminder") }
     }
 
@@ -112,6 +115,10 @@ struct ReminderRow: View {
             }
             .menuStyle(.button).fixedSize().accessibilityHint("Brings this reminder back later")
         }
-        Button("Delete", role: .destructive) { report.perform { try await model.delete(reminder.id) } }.accessibilityHint("Removes this reminder for good")
+        Button("Delete", role: .destructive) { confirmingDelete = true }.accessibilityHint("Removes this reminder for good")
+            .holdsNotchOpen(confirmingDelete)
+            .confirmationDialog("Delete this reminder?", isPresented: $confirmingDelete, titleVisibility: .visible) {
+                Button("Delete", role: .destructive) { report.perform { try await model.delete(reminder.id) } }
+            } message: { Text("It is removed for good.") }
     }
 }

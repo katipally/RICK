@@ -126,19 +126,20 @@ final class SettingsPanesTests: XCTestCase {
         let core = RickCore(database: try RickDatabase.inMemory(), home: home)
         try core.setBaseURL("http://localhost:11434/v1", for: .custom)
         try core.setCloudModel("llama3", for: .custom)
-        try core.setRoute(.cloud(.custom))
+        try core.setModelChain([ChainEntry(route: .cloud(.custom))])
         let local = DeferredBackend(contextSize: 8_192) { LocalBackend.apple }
         let request = ModelRequest(system: "", messages: [.user("hi")])
         let agents = core.subAgents(local: local, localSeesImages: false, choice: nil) { .init(request) }
-        XCTAssertTrue(core.startsOnDevice(request, local: local, localSeesImages: false))
+        XCTAssertFalse(core.startsOnDevice(request, local: local, localSeesImages: false), "This Mac is not in the chain, so nothing runs on it unasked")
         let before = await agents.remote()
-        XCTAssertNil(before)
+        XCTAssertTrue(String(describing: before as Any).contains("waiting for your OK"), "a sub-agent refuses until the person agrees")
         try core.setConsent(.custom, granted: true)
-        XCTAssertFalse(core.startsOnDevice(request, local: local, localSeesImages: false))
         let after = await agents.remote()
         XCTAssertNotNil(after)
+        XCTAssertFalse(String(describing: after as Any).contains("RefusingModel"))
         try core.setConsent(.custom, granted: false)
-        XCTAssertTrue(core.startsOnDevice(request, local: local, localSeesImages: false))
+        let revoked = await agents.remote()
+        XCTAssertTrue(String(describing: revoked as Any).contains("waiting for your OK"))
     }
 
     func testChangingTheServerHostRevokesConsentAndForgetsItsModelButANearEditDoesNot() async throws {
@@ -182,12 +183,15 @@ final class SettingsPanesTests: XCTestCase {
         XCTAssertNil(CloudModelPicker.submitted(models, typed: ""))
     }
 
-    func testSourcesMapToRoutesAndLegacyAutomaticShowsAsThisMacWithoutBeingRewritten() {
-        XCTAssertEqual(ModelsPane.Source.allCases.map(\.title), ["This Mac", "Apple Cloud", "Your key"])
-        XCTAssertEqual(ModelsPane.Source(.auto), .thisMac)
-        XCTAssertEqual(ModelsPane.Source(.local), .thisMac)
-        XCTAssertEqual(ModelsPane.Source(.pcc), .appleCloud)
-        XCTAssertEqual(ModelsPane.Source(.cloud(.openai)), .yourKey)
+    func testSourcesReadTheFirstChainLineAndAutoShowsAsAnyConnectedProvider() {
+        XCTAssertEqual(ModelsPane.Source.pickable.map(\.title), ["This Mac", "Apple Cloud", "Your key"])
+        XCTAssertEqual(ModelsPane.Source(nil), .thisMac)
+        XCTAssertEqual(ModelsPane.Source(ChainEntry(route: .auto)), .anyProvider)
+        XCTAssertEqual(ModelsPane.Source.anyProvider.title, "Any connected provider")
+        XCTAssertEqual(ModelsPane.Source(ChainEntry(route: .local)), .thisMac)
+        XCTAssertEqual(ModelsPane.Source(ChainEntry(route: .pcc)), .appleCloud)
+        XCTAssertEqual(ModelsPane.Source(ChainEntry(route: .cloud(.openai), model: "gpt-5.6-sol")), .yourKey)
+        XCTAssertEqual(ModelsPane.route(.anyProvider, provider: .openai), .auto)
         XCTAssertEqual(ModelsPane.route(.thisMac, provider: .openai), .local)
         XCTAssertEqual(ModelsPane.route(.appleCloud, provider: .openai), .pcc)
         XCTAssertEqual(ModelsPane.route(.yourKey, provider: .openai), .cloud(.openai))
@@ -213,13 +217,49 @@ final class SettingsPanesTests: XCTestCase {
         XCTAssertEqual(route(.appleCloud, privateCloud: true), .pcc)
     }
 
-    func testDisconnectingTheRoutedProviderFallsBackToThisMac() {
-        XCTAssertEqual(ModelsPane.route(afterDisconnecting: .openai, from: .cloud(.openai)), .local)
-        XCTAssertEqual(ModelsPane.route(afterDisconnecting: .openai, from: .cloud(.google)), .cloud(.google))
-        XCTAssertEqual(ModelsPane.route(afterDisconnecting: .openai, from: .auto), .auto)
-        XCTAssertEqual(ModelsPane.route(afterPrivateCloud: true, from: .local), .pcc)
-        XCTAssertEqual(ModelsPane.route(afterPrivateCloud: false, from: .pcc), .local)
-        XCTAssertEqual(ModelsPane.route(afterPrivateCloud: false, from: .cloud(.openai)), .cloud(.openai))
+    private func chain(_ lines: String...) -> [ChainEntry] { lines.compactMap(ChainEntry.init(setting:)) }
+
+    func testDisconnectingOrWithdrawingAProviderLeavesTheChainWithoutItAndAFirstLineBecomesThisMac() {
+        XCTAssertEqual(ModelsPane.chain(without: .cloud(.openai), from: chain("openai", "google")), chain("local", "google"))
+        XCTAssertEqual(ModelsPane.chain(without: .cloud(.openai), from: chain("google", "openai:gpt-5.6-sol", "openai")), chain("google"))
+        XCTAssertEqual(ModelsPane.chain(without: .cloud(.openai), from: chain("openai", "local")), chain("local"))
+        XCTAssertEqual(ModelsPane.chain(without: .pcc, from: chain("pcc")), chain("local"))
+        XCTAssertEqual(ModelsPane.chain(without: .pcc, from: chain("auto", "pcc")), chain("auto"))
+        XCTAssertEqual(ModelsPane.chain(primary: ChainEntry(route: .pcc), in: chain("local", "google")), chain("pcc", "google"))
+    }
+
+    func testPickingTheFirstLineKeepsTheFallbacksWithoutARepeat() {
+        XCTAssertEqual(ModelsPane.chain(primary: ChainEntry(route: .cloud(.google)), in: chain("local", "google", "pcc")), chain("google", "pcc"))
+        XCTAssertEqual(ModelsPane.chain(primary: ChainEntry(route: .local), in: []), chain("local"))
+    }
+
+    func testFallbackLinesMoveRemoveAndAddWithoutTouchingTheFirstLineOrRepeating() {
+        let base = chain("openai", "google", "local", "pcc")
+        XCTAssertEqual(ModelsPane.moved(base, at: 3, by: -1), chain("openai", "google", "pcc", "local"))
+        XCTAssertEqual(ModelsPane.moved(base, at: 2, by: 1), chain("openai", "google", "pcc", "local"))
+        XCTAssertEqual(ModelsPane.moved(base, at: 1, by: -1), base, "the first line stays first")
+        XCTAssertEqual(ModelsPane.moved(base, at: 0, by: 1), base)
+        XCTAssertEqual(ModelsPane.moved(base, at: 3, by: 1), base)
+        XCTAssertEqual(ModelsPane.moved(base, at: 9, by: -1), base)
+        XCTAssertEqual(ModelsPane.removed(base, at: 2), chain("openai", "google", "pcc"))
+        XCTAssertEqual(ModelsPane.removed(base, at: 0), base)
+        XCTAssertEqual(ModelsPane.removed(base, at: 9), base)
+        XCTAssertEqual(ModelsPane.added(ChainEntry(route: .auto), to: base), chain("openai", "google", "local", "pcc", "auto"))
+        XCTAssertEqual(ModelsPane.added(ChainEntry(route: .local), to: base), base)
+        XCTAssertEqual(ModelsPane.deduped(chain("local", "google", "local", "google:x", "google")), chain("local", "google", "google:x"))
+        XCTAssertEqual(ModelsPane.moved([], at: 0, by: 1), [])
+    }
+
+    func testAddOffersWhatIsConnectedAllowedAndNotAlreadyListed() {
+        XCTAssertEqual(ModelsPane.additions(connected: [], privateCloud: false, to: chain("local")).map(\.setting), ["auto"])
+        XCTAssertEqual(ModelsPane.additions(connected: [.openai, .google], privateCloud: true, to: chain("openai")).map(\.setting), ["google", "local", "pcc", "auto"])
+        XCTAssertEqual(ModelsPane.additions(connected: [.openai], privateCloud: false, to: chain("openai", "local", "auto")), [])
+    }
+
+    func testAModelIsStoredOnAFallbackLineOnlyWhenItDiffersFromTheProvidersPick() {
+        XCTAssertNil(ModelsPane.override("gpt-5.6-terra", default: "gpt-5.6-terra"))
+        XCTAssertNil(ModelsPane.override("", default: "gpt-5.6-terra"))
+        XCTAssertEqual(ModelsPane.override("gpt-5.6-sol", default: "gpt-5.6-terra"), "gpt-5.6-sol")
     }
 
     func testConnectingNeedsAKeyAndAgreementTogetherAndDisconnectingRemovesBoth() throws {
@@ -257,13 +297,6 @@ final class SettingsPanesTests: XCTestCase {
         XCTAssertTrue(ModelsPane.choices([]).isEmpty)
     }
 
-    func testImageInputOffersConfiguredProvidersAndKeepsAStoredChoice() {
-        XCTAssertEqual(ModelsPane.imageInputChoices(configured: [], current: "same"), ["same", "apple"])
-        XCTAssertEqual(ModelsPane.imageInputChoices(configured: [.openai, .google], current: "google"), ["same", "apple", "openai", "google"])
-        XCTAssertEqual(ModelsPane.imageInputChoices(configured: [], current: "anthropic"), ["same", "apple", "anthropic"])
-        XCTAssertEqual(ModelsPane.title(inputRoute: "same"), "Same as chat")
-    }
-
     func testImageOutputNamesWhatIsMissingAndAppleNeedsNothing() {
         XCTAssertNil(ModelsPane.imageOutputNote("apple", connected: false))
         XCTAssertNil(ModelsPane.imageOutputNote("off", connected: false))
@@ -283,7 +316,7 @@ final class SettingsPanesTests: XCTestCase {
         XCTAssertEqual(ModelsPane.helperTargets(connected: [], privateCloud: false, current: "same"), ["same", "local"])
         XCTAssertEqual(ModelsPane.helperTargets(connected: [.openai, .google], privateCloud: true, current: "google"), ["same", "local", "pcc", "openai", "google"])
         XCTAssertEqual(ModelsPane.helperTargets(connected: [], privateCloud: false, current: "anthropic"), ["same", "local", "anthropic"])
-        XCTAssertEqual(["same", "local", "pcc", "anthropic"].map { ModelsPane.title(helper: $0) }, ["Same as chat", "This Mac", "Apple Cloud", "Anthropic"])
+        XCTAssertEqual(["same", "local", "pcc", "anthropic", "auto"].map { ModelsPane.title(helper: $0) }, ["Same as chat", "This Mac", "Apple Cloud", "Anthropic", "Any connected provider"])
         XCTAssertEqual(ModelsPane.helperTarget(.cloud(.openai, model: "gpt-5.6-terra")), "openai")
         XCTAssertEqual(ModelsPane.helperChoice(target: "openai", model: "gpt-5.6-terra"), .cloud(.openai, model: "gpt-5.6-terra"))
         XCTAssertEqual(ModelsPane.helperChoice(target: "local", model: ""), .local)
@@ -296,18 +329,23 @@ final class SettingsPanesTests: XCTestCase {
         XCTAssertEqual(ModelsPane.helperNotes(.cloud(.openai, model: "gpt-5.6-terra"), usable: false, readsImages: true), ["OpenAI is not available, so side jobs follow the chat."])
     }
 
-    func testTheHelperChoiceIsStoredAndStartsAsSameAsChat() throws {
+    func testEachSideJobSlotIsStoredOnItsOwnAndStartsAsSameAsChat() throws {
         let root = folder()
         let home = RickHome(root: root)
         try home.prepare()
         defer { try? FileManager.default.removeItem(at: root) }
         let core = RickCore(database: try RickDatabase.inMemory(), home: home)
-        XCTAssertEqual(core.helperChoice, .same)
-        try core.setHelperChoice(.cloud(.anthropic, model: "claude-haiku-5-5"))
-        XCTAssertEqual(core.helperChoice, .cloud(.anthropic, model: "claude-haiku-5-5"))
-        XCTAssertEqual(core.settingsFile.value.helperModel, "anthropic:claude-haiku-5-5")
+        XCTAssertEqual(AuxSlot.allCases.map(core.auxChoice), [.same, .same, .same])
+        try core.setAux(.fast, .cloud(.anthropic, model: "claude-haiku-5-5"))
+        XCTAssertEqual(core.auxChoice(.fast), .cloud(.anthropic, model: "claude-haiku-5-5"))
+        XCTAssertEqual(core.settingsFile.value.auxModels["fast"], "anthropic:claude-haiku-5-5")
         XCTAssertTrue(core.helperReadsImages())
-        try core.setHelperChoice(.local)
+        try core.setAux(.vision, .local)
+        try core.setAux(.voice, .pcc)
+        XCTAssertEqual(core.settingsFile.value.auxModels, ["fast": "anthropic:claude-haiku-5-5", "vision": "local", "voice": "pcc"])
+        try core.setAux(.vision, .same)
+        XCTAssertNil(core.settingsFile.value.auxModels["vision"])
+        try core.setAux(.fast, .local)
         XCTAssertFalse(core.helperReadsImages())
     }
 }
@@ -319,5 +357,20 @@ final class StartupGateTests: XCTestCase {
         XCTAssertTrue(TestRun.isActive)
         try await Task.sleep(for: .seconds(1))
         XCTAssertFalse(AppDelegate.startedServices)
+    }
+
+    func testOnlySourceAndMeetingSettingsReachTheirServices() {
+        let base = RickSettings()
+        var other = base
+        other.voiceEnabled.toggle()
+        XCTAssertEqual(ServiceSettings(base), ServiceSettings(other))
+        var sources = base
+        sources.sources.graph.toggle()
+        XCTAssertNotEqual(ServiceSettings(base).sources, ServiceSettings(sources).sources)
+        XCTAssertEqual(ServiceSettings(base).meetings, ServiceSettings(sources).meetings)
+        var meetings = base
+        meetings.meetingsEnabled.toggle()
+        XCTAssertNotEqual(ServiceSettings(base).meetings, ServiceSettings(meetings).meetings)
+        XCTAssertEqual(ServiceSettings(base).sources, ServiceSettings(meetings).sources)
     }
 }

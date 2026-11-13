@@ -34,7 +34,7 @@ enum SystemAccess: CaseIterable, Identifiable {
         switch self {
         case .microphone: String(localized: "So you can talk to Rick. Dictation runs on this Mac.")
         case .accessibility: String(localized: "So Rick can read and operate other apps for you.")
-        case .screenRecording: String(localized: "So Rick can look at an app's window when it needs to, and remember your screen if you turn on Time Travel. macOS may ask you to restart Rick.")
+        case .screenRecording: String(localized: "So Rick can look at an app's window when it needs to. macOS may ask you to restart Rick.")
         case .systemAudio: String(localized: "Optional. So Rick can hear the other people on a call you say yes to recording. macOS has no way to check this, so Rick finds out when a meeting records. If a meeting records only your side, allow Rick in System Settings under Privacy & Security > Screen & System Audio Recording.")
         case .inputMonitoring: String(localized: "Optional. So Rick can tell when you press a key while it uses your keyboard, and stop. Moving the mouse stops it without this.")
         case .automation: String(localized: "So Rick can send mail and messages for you. macOS asks the first time Rick sends one.")

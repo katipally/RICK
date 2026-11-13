@@ -1,16 +1,11 @@
 import SwiftUI
 
-/// The listening indicator as Rick's mark: six capsules that rise and fall with the voice's loudness, tallest in the middle and rippling outward.
-/// A leaf: it alone pulls band values from `voice`; `LatestBands` only holds the latest here.
-struct VoiceMark: View {
-    let voice: VoiceController
-    @State private var bars = LatestBands()
-
-    var body: some View {
-        let listening = voice.phase == .listening
+extension RickMark {
+    /// The mark as the voice's indicator: at rest until audio arrives, then the bands' latest levels.
+    @MainActor static func listening(_ voice: VoiceController?, bands: LatestBands) -> RickMark {
         RickMark(live: {
-            guard listening else { _ = bars.rest(); return .idle }
-            let levels = bars.update(voice.dueBands())
+            guard let voice, voice.phase == .listening else { _ = bands.rest(); return .idle }
+            let levels = bands.update(voice.dueBands())
             return .listening(bands: levels.indices.map { levels[$0] })
         }, aspect: RickSize.voiceMarkAspect)
     }

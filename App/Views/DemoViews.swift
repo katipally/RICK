@@ -124,7 +124,7 @@ private struct DemoReviewView: View {
             VStack(alignment: .leading, spacing: RickSpacing.xs) {
                 Text("Steps").font(.rickCaption.weight(.semibold))
                 TextEditor(text: $session.draft.instructions)
-                    .font(.rickMono).scrollContentBackground(.hidden).padding(RickSpacing.sm)
+                    .font(.rickMono).writingToolsBehavior(.complete).scrollContentBackground(.hidden).padding(RickSpacing.sm)
                     .background(RoundedRectangle(cornerRadius: RickRadius.control).fill(Color.rickSurface).overlay(RoundedRectangle(cornerRadius: RickRadius.control).strokeBorder(Color.rickStroke)))
                     .frame(maxHeight: .infinity)
             }

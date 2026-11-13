@@ -230,7 +230,7 @@ struct AttachCardView: View {
                 return !urls.isEmpty
             } isTargeted: { targeted = $0 }
             .rickAnimation(RickMotion.micro, value: targeted)
-            Text("Images up to 20 MB. PDF, Office and text files are read as text.")
+            Text("Images up to \(AttachmentLoader.maxImageBytes / 1_000_000) MB. PDF, Office and text files are read as text.")
                 .font(.rickFootnote)
                 .foregroundStyle(Color.rickTextTertiary)
             if !card.picks.isEmpty {

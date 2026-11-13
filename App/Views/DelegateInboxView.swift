@@ -60,6 +60,7 @@ struct InboxRow: View {
                 .frame(maxWidth: .infinity, alignment: .leading)
             }
             if !digest.plan.isEmpty { PlanProgress(plan: digest.plan) }
+            if record.origin == TaskRecord.crewOrigin { CrewHelpers(inbox: inbox, crew: record) }
             TaskDecisions(inbox: inbox, record: record)
             TakeoverBanner(inbox: inbox, id: record.id)
             HStack(spacing: RickSpacing.sm) {
@@ -85,12 +86,57 @@ struct InboxRow: View {
         if inbox.canResume(record) {
             Button("Resume") { resume() }.accessibilityHint("Starts again from a fresh look at where it left off")
                 .disabled(record.origin != TaskRecord.backgroundOrigin && !canResumeInChat)
+                .help(record.origin != TaskRecord.backgroundOrigin && !canResumeInChat ? InboxText.resumeBlocked : "")
         }
         Button("Open") { inbox.opened = record.id }.accessibilityHint("Shows the plan, timeline and result")
     }
 
     private func resume() {
         if record.origin == TaskRecord.backgroundOrigin { report.perform { try await inbox.resume(record.id) } } else { onResumeInChat(record) }
+    }
+}
+
+/// The helpers of a crew, one compact row each, and when Rick puts their results together.
+struct CrewHelpers: View {
+    let inbox: DelegateInbox
+    let crew: TaskRecord
+
+    var body: some View {
+        let helpers = inbox.workers(of: crew)
+        if !helpers.isEmpty {
+            VStack(alignment: .leading, spacing: RickSpacing.xs) {
+                ForEach(helpers) { CrewHelperRow(inbox: inbox, helper: $0, title: InboxText.helperTitle($0, among: helpers)) }
+                if inbox.isActive(crew) {
+                    Text("\(helpers.filter { !inbox.isActive($0) }.count) of \(helpers.count) done. Rick combines results when all finish").font(.rickFootnote).foregroundStyle(Color.rickTextSecondary)
+                }
+            }
+        }
+    }
+}
+
+struct CrewHelperRow: View {
+    let inbox: DelegateInbox
+    let helper: TaskRecord
+    let title: String
+
+    var body: some View {
+        Button { inbox.opened = helper.id } label: {
+            HStack(spacing: RickSpacing.sm) {
+                InboxIcon(inbox: inbox, record: helper).accessibilityHidden(true)
+                VStack(alignment: .leading, spacing: 0) {
+                    Text(title).font(.rickRow).lineLimit(1)
+                    Text(helper.status == .queued ? String(localized: "Waiting for a free slot") : InboxText.statusLine(helper, inbox: inbox))
+                        .font(.rickFootnote).foregroundStyle(Color.rickTextSecondary).lineLimit(1)
+                }
+                .frame(maxWidth: .infinity, alignment: .leading)
+            }
+            .padding(.horizontal, RickSpacing.sm).padding(.vertical, RickSpacing.xs)
+            .background(RoundedRectangle(cornerRadius: RickRadius.control, style: .continuous).fill(Color.rickWell))
+            .contentShape(Rectangle())
+        }
+        .buttonStyle(.plain)
+        .accessibilityElement(children: .combine)
+        .accessibilityHint("Shows this helper's plan, timeline and result")
     }
 }
 
@@ -137,7 +183,7 @@ struct ApprovalCard: View {
         let request = approval.request
         let domain = request.tool == "sentinel"
         VStack(alignment: .leading, spacing: RickSpacing.xs) {
-            Text(domain ? "Wants to reach a new website" : "Asks to allow \(request.tool) \(request.action)").font(.rickCaption.weight(.semibold))
+            Text(domain ? "Wants to reach a new website" : "Asks to use \(InboxText.toolTitle(request.tool))").font(.rickCaption.weight(.semibold))
             ScrollView {
                 Text(request.summary).font(request.tool == "shell" ? .rickMono : .rickCaption).foregroundStyle(Color.rickTextSecondary)
                     .textSelection(.enabled).frame(maxWidth: .infinity, alignment: .leading)
@@ -151,7 +197,7 @@ struct ApprovalCard: View {
                 .font(.rickFootnote).foregroundStyle(Color.rickTextTertiary)
             HStack(spacing: RickSpacing.sm) {
                 Button("Deny", role: .destructive) { inbox.answer(approval, .deny) }
-                Button(domain ? "Allow once" : "Approve") { inbox.answer(approval, .allowOnce) }.buttonStyle(.rick(.primary)).disabled(!armed)
+                Button("Allow") { inbox.answer(approval, .allowOnce) }.buttonStyle(.rick(.primary)).disabled(!armed)
                 if domain, !request.askEveryTime { Button("Allow this domain") { inbox.answer(approval, .alwaysAllow) }.disabled(!armed) }
             }
         }
@@ -250,13 +296,65 @@ struct Elapsed: View {
 }
 
 enum InboxText {
+    static var resumeBlocked: String { String(localized: "Resuming a chat task needs the chat to be idle. Wait for Rick to finish its reply.") }
+
+    /// A tool's id as a person reads it: "call_mcp_tool" is "Call mcp tool", "mcp" is "MCP".
+    static func toolTitle(_ id: String) -> String {
+        if id == "mcp" { return "MCP" }
+        let words = id.split(separator: "_").joined(separator: " ")
+        return words.prefix(1).uppercased() + words.dropFirst()
+    }
+
+    /// Its role, numbered when several helpers share one; else how its goal begins.
+    static func helperTitle(_ helper: TaskRecord, among helpers: [TaskRecord]) -> String {
+        guard let role = helper.role else { return goalStart(helper) }
+        let name = WorkerRole(id: role)?.title ?? toolTitle(role)
+        let same = helpers.filter { $0.role == role }
+        guard same.count > 1, let index = same.firstIndex(where: { $0.id == helper.id }) else { return name }
+        return String(localized: "\(name) \(index + 1)")
+    }
+
+    private static func goalStart(_ record: TaskRecord) -> String {
+        let words = record.goal.split(whereSeparator: \.isWhitespace).prefix(4).joined(separator: " ")
+        return words.isEmpty ? String(localized: "Helper") : words
+    }
+
+    static func approvalSource(_ surface: Surface) -> String {
+        switch surface {
+        case .notch: String(localized: "you")
+        case .cli: String(localized: "the command line")
+        case .voice: String(localized: "your voice")
+        case .policy: String(localized: "a saved rule")
+        case .auto: String(localized: "auto-approval")
+        case .timeout: String(localized: "a timeout")
+        default: surface.rawValue
+        }
+    }
+
+    static func resolved(_ decision: ApprovalDecision, by surface: Surface) -> String {
+        let source = approvalSource(surface)
+        return decision == .deny || decision == .denyAlways ? String(localized: "Denied by \(source)") : String(localized: "Allowed by \(source)")
+    }
+
+    static func helperEnded(_ outcome: TaskOutcome, summary: String) -> String {
+        switch outcome {
+        case .completed: String(localized: "Helper finished: \(summary)")
+        case .needsReview: String(localized: "Helper finished, needs review: \(summary)")
+        case .cancelled: String(localized: "Helper stopped: \(summary)")
+        case .failed: String(localized: "Helper failed: \(summary)")
+        case .interrupted: String(localized: "Helper was interrupted: \(summary)")
+        case .modelUnavailable: String(localized: "Helper could not reach the model: \(summary)")
+        case .limitReached: String(localized: "Helper stopped at its limit: \(summary)")
+        }
+    }
+
     /// What the task is doing or how it ended, in one line.
     @MainActor static func statusLine(_ record: TaskRecord, inbox: DelegateInbox) -> String {
         if let hold = inbox.holds[record.id] { return hold.parked ? String(localized: "You have control") : String(localized: "Pausing after this step") }
         if let approval = inbox.approvals(for: record.id).first { return String(localized: "Waiting for your approval: \(approval.request.headline)") }
         if let question = inbox.question(of: record) { return String(localized: "Asking you: \(question)") }
         if record.status.isWorking || record.status == .queued {
-            if let tool = record.pendingTool { return String(localized: "Using \(tool). \(firstLine(record.progress))") }
+            if let tool = record.pendingTool { return String(localized: "Using \(toolTitle(tool)). \(firstLine(record.progress))") }
             return firstLine(record.progress)
         }
         return label(record)

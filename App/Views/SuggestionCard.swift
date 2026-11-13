@@ -8,7 +8,8 @@ extension Suggestion.Kind {
         case .promise: "text.bubble.fill"
         case .followUp: "arrowshape.turn.up.left.fill"
         case .memory: "brain.head.profile"
-        case .brief: "sun.max.fill"
+        case .sideChat: "bubble.left.and.bubble.right.fill"
+        case .routine: "clock.arrow.circlepath"
         case .meeting: "person.2.fill"
         case .other: "sparkles"
         }
@@ -58,7 +59,7 @@ struct SuggestionCardView: View {
                 }
                 if !item.actions.isEmpty { buttons(item.actions, of: item) }
                 dismissRow(item)
-                if center.more > 0 { Text("\(center.more) more waiting").font(.rickFootnote).foregroundStyle(Color.rickTextSecondary).accessibilityHidden(true) }
+                if center.more > 0 { Text("\(center.more) more waiting").font(.rickFootnote).foregroundStyle(Color.rickTextSecondary) }
             }
             .padding(RickSpacing.md)
             .contentShape(Rectangle())

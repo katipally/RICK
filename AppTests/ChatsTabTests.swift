@@ -6,8 +6,8 @@ import XCTest
 final class ChatsTabTests: XCTestCase {
     private func makeVM() throws -> NotchViewModel { NotchViewModel(screen: try XCTUnwrap(NSScreen.screens.first)) }
 
-    func testTabsRunChatsRoutinesTimeTravelSettings() {
-        XCTAssertEqual(NotchViewModel.Tab.allCases, [.chats, .routines, .timeTravel, .settings])
+    func testTabsRunChatsRoutinesConnectionsSettings() {
+        XCTAssertEqual(NotchViewModel.Tab.allCases, [.chats, .routines, .connections, .settings])
     }
 
     func testComingBackToChatsLandsOnTheListButAnAskLandsOnTheConversation() throws {
@@ -32,6 +32,18 @@ final class ChatsTabTests: XCTestCase {
         XCTAssertEqual(vm.selectedTab, .chats)
     }
 
+    func testARequestForATabWhileSettingUpJustOpensSetup() throws {
+        let vm = try makeVM()
+        vm.beginOnboarding()
+        vm.open(on: .settings)
+        XCTAssertTrue(vm.isOnboarding)
+        XCTAssertEqual(vm.selectedTab, .chats)
+        vm.close()
+        vm.open(on: .routines)
+        XCTAssertEqual(vm.selectedTab, .chats)
+        XCTAssertEqual(vm.state, .open)
+    }
+
     func testTheListSizeIgnoresTheTranscriptAndStaysOnTheDisplay() throws {
         let vm = try makeVM()
         vm.homeBodyHeight = 100_000
@@ -43,7 +55,7 @@ final class ChatsTabTests: XCTestCase {
     func testSwitchingTabsRemembersWhichWayItMoved() throws {
         let vm = try makeVM()
         vm.open(on: .chats)
-        vm.select(.timeTravel)
+        vm.select(.connections)
         XCTAssertTrue(vm.tabForward)
         vm.select(.routines)
         XCTAssertFalse(vm.tabForward)

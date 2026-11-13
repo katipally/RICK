@@ -8,6 +8,6 @@ enum OnboardingPolicy {
 
     /// A route other than this Mac, a provider the person agreed to send data to, or a saved key.
     private static func usesProvider(_ settings: RickSettings, hasKey: Bool) -> Bool {
-        settings.route != "local" || !settings.cloudConsent.isEmpty || hasKey
+        settings.modelChain.contains { $0 != "local" } || !settings.cloudConsent.isEmpty || hasKey
     }
 }

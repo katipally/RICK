@@ -2,20 +2,23 @@ import RStore
 import SwiftUI
 
 enum RoutinesSection: String, CaseIterable, Identifiable {
-    case routines, oneTime
+    case routines, oneTime, meetings, memory
     var id: String { rawValue }
 
     var label: String {
-        switch self { case .routines: String(localized: "Routines"); case .oneTime: String(localized: "One-time") }
+        switch self { case .routines: String(localized: "Routines"); case .oneTime: String(localized: "One-time"); case .meetings: String(localized: "Meetings"); case .memory: String(localized: "Memory") }
     }
 }
 
 /// The Routines tab: say a routine in plain words, or build one by hand, then see what repeats and what Rick will do once.
-/// One-time holds Rick's reminders and follow-ups.
+/// One-time holds Rick's reminders and follow-ups, Meetings what Rick recorded, and Memory what Rick remembers.
 struct RoutinesTabView: View {
+    private static let quietRunRefresh = Duration.seconds(60)
     @Bindable var core: RickCore
     /// Something outside the panel, such as a reminder's notification, asked to see One-time; this shows it and clears this.
     @Binding var oneTimeRequested: Bool
+    /// Something outside the panel, such as a suggestion, asked to see Memory; this shows it and clears this.
+    @Binding var memoryRequested: Bool
     @Environment(\.rickContentHidden) private var hidden
     @State private var report = SettingsReport()
     @State private var model: RoutinesModel
@@ -26,20 +29,27 @@ struct RoutinesTabView: View {
     @State private var expanded: String?
     @State private var removing: Routine?
 
-    init(core: RickCore, oneTimeRequested: Binding<Bool> = .constant(false)) {
+    init(core: RickCore, oneTimeRequested: Binding<Bool> = .constant(false), memoryRequested: Binding<Bool> = .constant(false)) {
         self.core = core
         _oneTimeRequested = oneTimeRequested
+        _memoryRequested = memoryRequested
         _model = State(initialValue: RoutinesModel(store: core.routineStore, delegate: { [weak core] in core?.delegate }))
     }
 
     var body: some View {
         VStack(alignment: .leading, spacing: RickSpacing.md) {
-            createField
+            if section == .routines || section == .oneTime { createField }
             RickSegmented(label: "Routines section", options: RoutinesSection.allCases, selection: $section, title: \.label)
             SettingsBanner(report: report)
             switch section {
             case .routines: routines
-            case .oneTime: RemindersView(model: core.reminders, onOpenChat: { show(.chat($0)) }, onOpenFrame: { show(.frame($0)) }, onOpenTask: openTask)
+            case .oneTime: RemindersView(model: core.reminders, onOpenChat: { show(.chat($0)) }, onOpenTask: openTask)
+            case .meetings: MeetingsPane(core: core)
+            case .memory:
+                SettingsPage {
+                    LearnedMemory(core: core)
+                    MemorySettingsView(core: core)
+                }
             }
         }
         .toggleStyle(RickToggleStyle())
@@ -49,21 +59,26 @@ struct RoutinesTabView: View {
             section = .oneTime
             oneTimeRequested = false
         }
-        .onChange(of: model.error) { if let message = model.error { report.fail(message) } }
+        .onChange(of: memoryRequested, initial: true) { _, requested in
+            guard requested else { return }
+            section = .memory
+            memoryRequested = false
+        }
+        .onChange(of: model.error) { if let message = model.error { report.fail(message); model.error = nil } }
         .task(id: hidden) {
             guard !hidden else { return }
-            let tick = Task { while !Task.isCancelled { await model.load(); try? await Task.sleep(for: .seconds(5)) } }
-            defer { tick.cancel() }
-            for await _ in NotificationCenter.default.notifications(named: .rickScheduleChanged) { await model.load() }
+            // A routine's last run changes with its task (announced) and, for a skipped or quiet run that starts no task, with nothing, so a slow read covers those.
+            await ChangeFeed.follow([.rickScheduleChanged, .rickTasksChanged], fallback: Self.quietRunRefresh) { await model.load() }
         }
-        .confirmationDialog("Remove \"\(removing?.name ?? "")\"?", isPresented: Binding(get: { removing != nil }, set: { if !$0 { removing = nil } }), presenting: removing) { routine in
+        .holdsNotchOpen(removing != nil)
+        .confirmationDialog("Remove “\(removing?.name ?? "")”?", isPresented: Binding(get: { removing != nil }, set: { if !$0 { removing = nil } }), presenting: removing) { routine in
             Button("Remove", role: .destructive) { Task { await model.remove(routine) } }
         } message: { _ in Text("Its run history goes with it.") }
     }
 
     private var createField: some View {
         HStack(alignment: .top, spacing: RickSpacing.sm) {
-            TextField("Every weekday at 9, brief me on my calendar", text: $words, axis: .vertical).lineLimit(1...4).rickField().onSubmit(create)
+            TextField("Every weekday at 9, brief me on my calendar", text: $words, axis: .vertical).lineLimit(1...4).rickField().writingToolsBehavior(.complete).onSubmit(create)
             Button("Create", action: create).buttonStyle(.rick(.primary)).disabled(asking || words.allSatisfy(\.isWhitespace))
         }
     }
@@ -77,7 +92,7 @@ struct RoutinesTabView: View {
                         RoutineFormFields(form: $form)
                         HStack {
                             Spacer(minLength: 0)
-                            Button("Add routine") { Task { if await model.add(form.draft()) { form = RoutineForm() } } }.buttonStyle(.rick(.primary))
+                            Button("Add routine") { Task { if await model.add(form.draft()) { form = RoutineForm() } } }.buttonStyle(.rick(.primary)).disabled(form.problem != nil)
                         }
                     }.rickCard(padding: RickSpacing.sm, radius: RickRadius.inset)
                 }
@@ -107,6 +122,7 @@ struct RoutinesTabView: View {
         let text = words.trimmingCharacters(in: .whitespacesAndNewlines)
         guard !text.isEmpty, !asking else { return }
         asking = true
+        model.error = nil
         Task {
             if await model.ask(text) { words = "" }
             asking = false

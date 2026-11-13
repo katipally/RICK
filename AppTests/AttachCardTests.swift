@@ -316,3 +316,73 @@ final class AttachmentLoaderTests: XCTestCase {
         XCTAssertFalse(AttachmentLoader.isDataless(root.appendingPathComponent("missing")))
     }
 }
+
+final class DropIntakeTests: XCTestCase {
+    private let folder = DropIntake.FileInfo(isFolder: true, bytes: 0)
+    private func info(bytes: Int = 10) -> DropIntake.FileInfo { .init(isFolder: false, bytes: bytes) }
+    private func screen(_ items: [DropIntake.Item], room: Int = DropIntake.maxAttachments, _ inspect: @escaping (URL) -> DropIntake.FileInfo? = { _ in DropIntake.FileInfo(isFolder: false, bytes: 10) }) -> (accepted: [DropIntake.Item], notes: [String]) {
+        DropIntake.screen(items, room: room, inspect: inspect)
+    }
+
+    func testFilesImagesAndTextAreAllAcceptedInOrder() {
+        let items: [DropIntake.Item] = [.file(URL(fileURLWithPath: "/a.txt")), .image(Data([1])), .text("hello")]
+        let result = screen(items)
+        XCTAssertEqual(result.accepted, items)
+        XCTAssertTrue(result.notes.isEmpty)
+    }
+
+    func testDroppedTextPastTheFileLimitIsRefused() {
+        let result = screen([.text(String(repeating: "a", count: DropIntake.maxFileBytes + 1)), .text("ok")])
+        XCTAssertEqual(result.accepted, [.text("ok")])
+        XCTAssertEqual(result.notes.count, 1)
+    }
+
+    func testAFolderIsRefusedWithAReasonAndTheRestStillGoThrough() {
+        let dir = URL(fileURLWithPath: "/Users/me/Projects"), file = URL(fileURLWithPath: "/Users/me/a.txt")
+        let result = screen([.file(dir), .file(file)]) { $0 == dir ? self.folder : self.info() }
+        XCTAssertEqual(result.accepted, [.file(file)])
+        XCTAssertEqual(result.notes.count, 1)
+        XCTAssertTrue(result.notes[0].contains("Projects") && result.notes[0].contains("folder"))
+    }
+
+    func testHugeFilesAndHugeImagesAreRefusedByName() {
+        let big = URL(fileURLWithPath: "/disk.dmg"), photo = URL(fileURLWithPath: "/raw.png"), ok = URL(fileURLWithPath: "/notes.md")
+        let result = screen([.file(big), .file(photo), .file(ok), .image(Data(count: AttachmentLoader.maxImageBytes + 1))]) {
+            switch $0 {
+            case big: self.info(bytes: DropIntake.maxFileBytes + 1)
+            case photo: self.info(bytes: AttachmentLoader.maxImageBytes + 1)
+            default: self.info()
+            }
+        }
+        XCTAssertEqual(result.accepted, [.file(ok)])
+        XCTAssertEqual(result.notes.count, 3)
+        XCTAssertTrue(result.notes[0].contains("disk.dmg") && result.notes[1].contains("raw.png"))
+    }
+
+    func testOnlyTheRoomLeftInTheDraftIsTakenAndTheRestAreCounted() {
+        let items = (0..<25).map { DropIntake.Item.file(URL(fileURLWithPath: "/f\($0).txt")) }
+        let result = screen(items, room: 3)
+        XCTAssertEqual(result.accepted, Array(items.prefix(3)))
+        XCTAssertEqual(result.notes.count, 1)
+        XCTAssertTrue(result.notes[0].contains("22"))
+        XCTAssertTrue(screen(items, room: 0).accepted.isEmpty)
+        XCTAssertTrue(screen(items, room: -4).accepted.isEmpty, "a draft already over the cap takes nothing")
+    }
+
+    func testAWebLinkAnUnreadableFileAndEmptyTextAreHandled() {
+        let link = URL(string: "https://example.com/pic.png")!
+        let result = screen([.file(link), .file(URL(fileURLWithPath: "/gone.txt")), .text("")]) { _ in nil }
+        XCTAssertTrue(result.accepted.isEmpty)
+        XCTAssertEqual(result.notes.count, 2)
+        XCTAssertTrue(screen([]).accepted.isEmpty)
+    }
+
+    func testDroppedTextBecomesAnAttachmentCutToTheLimit() async throws {
+        let long = String(repeating: "word ", count: 500)
+        let loaded = await DropIntake.load(.text(long), characters: 100)
+        let attachment = try XCTUnwrap(loaded)
+        XCTAssertTrue(attachment.text?.contains("[truncated") == true)
+        let blank = await DropIntake.load(.text("  \n"), characters: 100)
+        XCTAssertNil(blank)
+    }
+}

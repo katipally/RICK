@@ -7,20 +7,17 @@ import XCTest
 
 @MainActor
 final class OnboardingStepTests: XCTestCase {
-    func testRememberComesBetweenAccessAndTryIt() {
-        XCTAssertEqual(OnboardingStep.allCases, [.welcome, .brain, .access, .remember, .tryIt])
-        XCTAssertEqual(OnboardingStep.remember.title, "Let Rick remember your screen?")
+    func testMeetingsAndVoiceComeBetweenAccessAndTryIt() {
+        XCTAssertEqual(OnboardingStep.allCases, [.welcome, .brain, .access, .meetings, .voice, .tryIt])
+        XCTAssertEqual(OnboardingStep.meetings.title, "Let Rick record your meetings?")
     }
 
     func testOnlyTheStepsThatChangeNothingByThemselvesCanBeSkipped() {
-        XCTAssertEqual(OnboardingStep.allCases.filter(\.isOptional), [.brain, .access, .remember])
+        XCTAssertEqual(OnboardingStep.allCases.filter(\.isOptional), [.brain, .access, .meetings, .voice])
     }
 
-    func testTimeTravelStartsOffSoLaterAndSkipLeaveItOff() {
-        let settings = RickSettings()
-        XCTAssertFalse(settings.timelineEnabled)
-        XCTAssertFalse(settings.timelinePaused)
-        XCTAssertFalse(settings.timelineCloudAccess)
+    func testMeetingsStartOffSoLaterAndSkipLeaveThemOff() {
+        XCTAssertFalse(RickSettings().meetingsEnabled)
     }
 
     private func makeCore() throws -> RickCore {
@@ -31,9 +28,9 @@ final class OnboardingStepTests: XCTestCase {
 
     func testPickingCloudBeforeConnectingAndSkippingLeaveTheLocalRoute() throws {
         let core = try makeCore()
-        XCTAssertEqual(core.routePreference, .local)
+        XCTAssertEqual(core.modelChain, [ChainEntry(route: .local)])
         XCTAssertNil(ModelsPane.usableRoute(.yourKey, provider: .custom, connected: core.isConnected(.custom), privateCloud: core.allowsPrivateCloud))
-        XCTAssertEqual(core.routePreference, .local)
+        XCTAssertEqual(core.modelChain, [ChainEntry(route: .local)])
     }
 
     func testConnectingACloudProviderRoutesToItAndThisMacRoutesBack() throws {
@@ -41,9 +38,9 @@ final class OnboardingStepTests: XCTestCase {
         try core.setBaseURL("http://localhost:11434/v1", for: .custom)
         try core.setConsent(.custom, granted: true)
         let route = try XCTUnwrap(ModelsPane.usableRoute(.yourKey, provider: .custom, connected: core.isConnected(.custom), privateCloud: core.allowsPrivateCloud))
-        try core.setRoute(route)
-        XCTAssertEqual(core.routePreference, .cloud(.custom))
-        try core.setRoute(try XCTUnwrap(ModelsPane.usableRoute(.thisMac, provider: .custom, connected: true, privateCloud: false)))
-        XCTAssertEqual(core.routePreference, .local)
+        try core.setModelChain([ChainEntry(route: route)])
+        XCTAssertEqual(core.modelChain, [ChainEntry(route: .cloud(.custom))])
+        try core.setModelChain([ChainEntry(route: try XCTUnwrap(ModelsPane.usableRoute(.thisMac, provider: .custom, connected: true, privateCloud: false)))])
+        XCTAssertEqual(core.modelChain, [ChainEntry(route: .local)])
     }
 }

@@ -20,6 +20,7 @@ final class MemoryPaneModel {
     init(store: MemoryStore?) { self.store = store }
 
     func load() async {
+        await store?.refresh()
         facts = await store?.facts() ?? []
         loaded = true
     }
@@ -73,7 +74,7 @@ struct MemorySettingsView: View {
         let rows = MemoryPaneModel.visible(model.facts, matching: query)
         VStack(alignment: .leading, spacing: RickSpacing.md) {
             RickSectionHeader(title: "What Rick remembers", actionTitle: "Open folder") { NSWorkspace.shared.open(core.home.memory) }
-            Text("Each memory is a plain text file in ~/.rick/memory that you can read, edit or delete by hand. Rick saves one when you ask it to remember something. Forgetting can be undone.")
+            Text("Each memory is a plain text file in ~/.rick/memory that you can read, edit or delete by hand. Rick saves one when you ask it to, or on its own for low-stakes facts while Learn automatically is on. Forgetting can be undone.")
                 .font(.rickFootnote).foregroundStyle(Color.rickTextSecondary).fixedSize(horizontal: false, vertical: true)
             if !model.facts.isEmpty { Button("Export all as Markdown…") { export() }.font(.rickCaption) }
             if model.store == nil {
@@ -81,7 +82,7 @@ struct MemorySettingsView: View {
             } else if !model.loaded {
                 ProgressView().controlSize(.small)
             } else if model.facts.isEmpty {
-                Text("Nothing remembered yet. Ask Rick to remember something, for example \"remember that I prefer short answers\".")
+                Text("Nothing remembered yet. Ask Rick to remember something, for example “remember that I prefer short answers”.")
                     .font(.rickCaption).foregroundStyle(Color.rickTextTertiary).fixedSize(horizontal: false, vertical: true)
             } else {
                 if model.facts.count > 8 { TextField("Filter memories", text: $query).rickField() }
@@ -93,7 +94,7 @@ struct MemorySettingsView: View {
             }
             if let undoable = model.undoable {
                 HStack(alignment: .firstTextBaseline, spacing: RickSpacing.sm) {
-                    Text("Forgot \"\(undoable.text)\"").font(.rickCaption).foregroundStyle(Color.rickTextSecondary).lineLimit(3)
+                    Text("Forgot “\(undoable.text)”").font(.rickCaption).foregroundStyle(Color.rickTextSecondary).lineLimit(3)
                     Spacer(minLength: 0)
                     Button("Undo") { Task { await model.undo() } }
                 }.rickCard(padding: RickSpacing.sm, radius: RickRadius.inset)
@@ -102,8 +103,8 @@ struct MemorySettingsView: View {
                 Text("Showing the newest 300. Older memories stay in the folder.").font(.rickFootnote).foregroundStyle(Color.rickTextTertiary)
             }
         }
-        .task(id: core.screenMemory.saves) { await model.load() }
-        .onChange(of: model.error) { if let message = model.error { report.fail(message) } }
+        .task(id: core.memoryChanges) { await model.load() }
+        .onChange(of: model.error) { if let message = model.error { report.fail(message); model.error = nil } }
     }
 
     private func export() {
@@ -162,5 +163,51 @@ struct BrowserConsentView: View {
             } else { ProgressView().controlSize(.small) }
         }
         .task { installed = ChromiumBrowser.installedBrowsers() }
+    }
+}
+
+/// Rick's extension in the user's own browsers: the connection each browser needs, whether its extension is connected, and whether Rick may use it.
+struct BrowserExtensionView: View {
+    private static let connectionRefresh = Duration.seconds(15)
+    @Bindable var core: RickCore
+    @State private var browsers: [(target: ExtensionTarget, set: Bool)] = []
+    @State private var connected: Set<String> = []
+    @Environment(\.settingsReport) private var report
+    private var installer: ExtensionInstaller { ExtensionInstaller(helper: Bundle.main.bundleURL.appending(path: "Contents/Helpers/rick")) }
+
+    var body: some View {
+        VStack(alignment: .leading, spacing: RickSpacing.sm) {
+            Text("Own browser").font(.rickCaption.weight(.semibold))
+            Text("Rick can work in your own browser, signed in as you, in a tab group named Rick. Set up the connection, load the extension from the folder below in the browser's extensions page (developer mode, Load unpacked), then allow the browser here.")
+                .settingsFootnote()
+            if browsers.isEmpty {
+                Text("No supported browser is installed.").settingsFootnote()
+            }
+            ForEach(browsers, id: \.target.key) { row in
+                Toggle(isOn: Binding(get: { core.settingsFile.value.browserExtension.contains(row.target.key) }, set: { value in
+                    report.perform { try await core.setBrowserExtension(row.target.key, allowed: value) }
+                })) {
+                    VStack(alignment: .leading, spacing: RickSpacing.xxs) {
+                        Text(row.target.name).font(.rickCaption.weight(.semibold))
+                        Text(connected.contains(row.target.key) ? "Connected" : row.set ? "Connection set up, extension not connected" : "Connection not set up").settingsFootnote()
+                    }
+                }
+            }
+            HStack {
+                Button("Set up connection") { report.attempt { try installer.install(); refresh() } }.disabled(browsers.isEmpty)
+                Button("Remove connection") { report.attempt { try installer.uninstall(); refresh() } }.disabled(!browsers.contains { $0.set })
+                Button("Show extension folder") {
+                    if let folder = Bundle.main.resourceURL?.appending(path: "Extension") { NSWorkspace.shared.activateFileViewerSelecting([folder]) }
+                }
+            }
+        }
+        // The extension connecting is not announced, so besides each time Rick becomes active (the person has just loaded it in the browser) a slow read covers it.
+        .task { await ChangeFeed.follow([NSApplication.didBecomeActiveNotification], fallback: Self.connectionRefresh) { refresh() } }
+    }
+
+    private func refresh() {
+        let installer = installer
+        browsers = ExtensionTarget.installed().map { ($0, installer.isInstalled($0)) }
+        connected = core.toolSystem.extensionBridge?.connected ?? []
     }
 }

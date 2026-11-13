@@ -16,10 +16,8 @@ final class HistoryUIState {
     var focusedTask: String?
     /// A chat other than the live one is open in the Chats tab, so the tray offers to continue it.
     var viewingPastChat: Bool { selected != nil }
-    /// Opens the Memory section of Time Travel. Set by the notch, which owns the tabs.
+    /// Opens Routines > Memory. Set by the notch, which owns the tabs.
     @ObservationIgnored var showMemory: () -> Void = {}
-    /// Shows a Time Travel frame on the timeline. Set by the notch, which owns the tabs.
-    @ObservationIgnored var showFrame: (Int64) -> Void = { _ in }
 
     func closeDetail() { selected = nil; detail = nil }
 }
@@ -41,10 +39,17 @@ struct HistoryView: View {
     @State private var detailKeeper = PrependKeeper()
     /// The message a search result opened, scrolled into view once the page arrives.
     @State private var focusedMessageID: String?
-    @State private var renaming: SessionManager.SegmentSummary?
-    @State private var renameText = ""
-    @State private var operationError: String?
-    @State private var pendingDelete: SessionManager.SegmentSummary?
+    /// Typed or confirmed in the list itself: a system dialog would pop at the screen's bottom and the notch would close.
+    private enum Inline: Equatable {
+        case newSideChat
+        case rename(String)
+        case delete(String)
+    }
+    @State private var inline: Inline?
+    @State private var nameText = ""
+    @State private var factsText = ""
+    @ScaledMetric(relativeTo: .body) private var searchMin = 140
+    @Environment(\.settingsReport) private var report
 
     private var sessions: SessionManager { chat.sessions }
 
@@ -59,59 +64,18 @@ struct HistoryView: View {
             }
         }
         .overlay(alignment: .bottom) {
-            if let error = operationError ?? ui.browser?.failure ?? ui.detail?.failure {
+            if let error = ui.browser?.failure ?? ui.detail?.failure {
                 Text(error).font(.rickCaption).foregroundStyle(Color.rickError).padding(RickSpacing.sm)
             }
         }
         .rickAnimation(RickMotion.content, value: ui.selected?.id)
+        .rickAnimation(RickMotion.content, value: inline)
         .task(id: ui.query) {
             if !ui.query.isEmpty { try? await Task.sleep(for: .milliseconds(250)) }
             guard !Task.isCancelled else { return }
             let browser = ui.browser ?? HistoryBrowser(sessions: sessions)
             ui.browser = browser
             await browser.show(query: ui.query)
-        }
-        .alert("Rename conversation", isPresented: Binding(
-            get: { renaming != nil },
-            set: { if !$0 { renaming = nil } }
-        )) {
-            TextField("Title", text: $renameText)
-            Button("Rename") {
-                if let segment = renaming {
-                    let title = renameText
-                    Task {
-                        do {
-                            try await sessions.rename(segmentID: segment.id, title: title)
-                            let trimmed = title.trimmingCharacters(in: .whitespacesAndNewlines)
-                            ui.browser?.rename(segment.id, to: trimmed.isEmpty ? nil : trimmed)
-                        } catch { operationError = ChatStore.storageFailure(error) }
-                    }
-                }
-                renaming = nil
-            }
-            Button("Cancel", role: .cancel) { renaming = nil }
-        }
-        .confirmationDialog(
-            "Delete “\(pendingDelete.map(title(for:)) ?? String(localized: "conversation"))”?",
-            isPresented: Binding(
-                get: { pendingDelete != nil },
-                set: { if !$0 { pendingDelete = nil } }
-            ),
-            titleVisibility: .visible
-        ) {
-            Button("Delete", role: .destructive) {
-                if let segment = pendingDelete {
-                    Task {
-                        do {
-                            try await sessions.deleteSegment(segment.id)
-                            onDelete(segment.id)
-                            ui.browser?.remove(segment.id)
-                        } catch { operationError = ChatStore.storageFailure(error) }
-                    }
-                }
-                pendingDelete = nil
-            }
-            Button("Cancel", role: .cancel) { pendingDelete = nil }
         }
     }
 
@@ -158,12 +122,99 @@ struct HistoryView: View {
 
     private func taskRows(_ kind: DelegateInbox.Section) -> [TaskRecord] { ui.filter == .all && !searching ? inbox.rows(kind) : [] }
 
+    private var headerButtons: some View {
+        HStack(spacing: RickSpacing.sm) {
+            NewSideChatButton(busy: !idle) { nameText = ""; factsText = ""; inline = .newSideChat }.disabled(!idle)
+            NewChatButton(busy: !idle, action: onNewChat).disabled(!idle)
+        }
+    }
+
+    /// The search takes the row when it fits and a row of its own when the panel is narrow.
+    private var header: some View {
+        ViewThatFits(in: .horizontal) {
+            HStack(spacing: RickSpacing.sm) {
+                if ui.filter == .tasks { Spacer(minLength: 0) } else { searchField.frame(minWidth: searchMin) }
+                headerButtons
+            }
+            VStack(alignment: .trailing, spacing: RickSpacing.sm) {
+                if ui.filter != .tasks { searchField }
+                headerButtons
+            }
+        }
+    }
+
+    private func createSideChat() {
+        let title = nameText, facts = PinnedFacts.lines(factsText)
+        inline = nil
+        Task {
+            do {
+                let id = try await sessions.createSideChat(title: title, facts: facts)
+                await ui.browser?.show(query: ui.query)
+                onContinue(id)
+            } catch { report.fail(ChatStore.storageFailure(error)) }
+        }
+    }
+
+    private func rename(_ segment: SessionManager.SegmentSummary) {
+        let title = nameText
+        inline = nil
+        Task {
+            do {
+                try await sessions.rename(segmentID: segment.id, title: title)
+                let trimmed = title.trimmingCharacters(in: .whitespacesAndNewlines)
+                ui.browser?.rename(segment.id, to: trimmed.isEmpty ? nil : trimmed)
+            } catch { report.fail(ChatStore.storageFailure(error)) }
+        }
+    }
+
+    private func delete(_ segment: SessionManager.SegmentSummary) {
+        inline = nil
+        Task {
+            do {
+                try await sessions.deleteSegment(segment.id)
+                onDelete(segment.id)
+                ui.browser?.remove(segment.id)
+            } catch { report.fail(ChatStore.storageFailure(error)) }
+        }
+    }
+
+    private func beginRename(_ segment: SessionManager.SegmentSummary) {
+        nameText = segment.title ?? ""
+        inline = .rename(segment.id)
+    }
+
+    /// The live chat's summary, when the browser has loaded it.
+    private var currentSummary: SessionManager.SegmentSummary? {
+        guard let browser = ui.browser else { return nil }
+        return (browser.entries + browser.sideEntries).first { $0.id == chat.activeSegmentID }?.summary
+    }
+
+    @ViewBuilder
+    private var currentRow: some View {
+        if let summary = currentSummary {
+            if inline == .rename(summary.id) {
+                InlineNameRow(placeholder: "Title", confirmTitle: "Rename", name: $nameText, confirm: { rename(summary) }, cancel: { inline = nil })
+            } else {
+                CurrentChatRow(
+                    title: currentTitle, messageCount: chat.messages.count, open: onShowLive,
+                    rename: { beginRename(summary) },
+                    toggleArchive: summary.side ? { toggleArchive(summary) } : nil,
+                    archived: summary.archived,
+                    savePinned: summary.side ? { savePinned($0, for: summary) } : nil,
+                    pinnedFacts: summary.pinnedFacts
+                )
+            }
+        } else {
+            CurrentChatRow(title: currentTitle, messageCount: chat.messages.count, open: onShowLive)
+        }
+    }
+
     @ViewBuilder
     private var conversationList: some View {
         VStack(spacing: RickSpacing.md) {
-            HStack(spacing: RickSpacing.sm) {
-                if ui.filter == .tasks { Spacer(minLength: 0) } else { searchField }
-                NewChatButton(action: onNewChat).disabled(!idle)
+            header
+            if inline == .newSideChat {
+                InlineNameRow(placeholder: "Topic", confirmTitle: "Create", name: $nameText, facts: $factsText, confirm: createSideChat, cancel: { inline = nil })
             }
             RickTabs(ChatsFilter.items, selection: $ui.filter, style: .segment)
             if ui.filter == .tasks {
@@ -178,10 +229,8 @@ struct HistoryView: View {
             }
         }
         .task(id: hidden) {
-            while !hidden, !Task.isCancelled {
-                await inbox.refresh()
-                do { try await Task.sleep(for: .seconds(3)) } catch { return }
-            }
+            guard !hidden else { return }
+            await ChangeFeed.follow([.rickTasksChanged]) { await inbox.refresh() }
         }
     }
 
@@ -190,6 +239,7 @@ struct HistoryView: View {
         let browser = ui.browser
         let currentID = searching ? nil : chat.activeSegmentID
         let tasks = taskRows(.needsYou) + taskRows(.running)
+        let runningIn = browser?.sideEntries.isEmpty == false ? inbox.rows(.running).reduce(into: [String: Int]()) { counts, record in record.conversation.map { counts[$0, default: 0] += 1 } } : [:]
         if let browser, browser.isLoaded, browser.entries.isEmpty, currentID == nil, tasks.isEmpty {
             RickEmptyState(symbol: browser.isSearching ? "magnifyingglass" : "clock.arrow.circlepath",
                            title: browser.isSearching ? "No matches" : "No conversations yet")
@@ -198,12 +248,13 @@ struct HistoryView: View {
                 LazyVStack(alignment: .leading, spacing: RickSpacing.sm) {
                     if currentID != nil {
                         Section {
-                            CurrentChatRow(title: currentTitle, messageCount: chat.messages.count, open: onShowLive)
+                            currentRow
                         } header: { sectionHeader("Now") }
                     }
                     taskSection(.needsYou, title: "Needs you")
                     taskSection(.running, title: "Running")
                     if let browser, browser.isLoaded {
+                        sideChatSection(browser.sideEntries.filter { !$0.summary.archived }, title: "Side chats", excluding: currentID, runningIn: runningIn)
                         if searching {
                             ForEach(browser.entries) { card($0) }
                         } else {
@@ -212,6 +263,7 @@ struct HistoryView: View {
                                     ForEach(group.entries) { card($0) }
                                 } header: { sectionHeader(group.bucket.title) }
                             }
+                            sideChatSection(browser.sideEntries.filter { $0.summary.archived }, title: "Archived", excluding: currentID, runningIn: runningIn)
                         }
                         if browser.hasMore {
                             Color.clear.frame(height: 1).onAppear { browser.loadMore() }
@@ -246,21 +298,57 @@ struct HistoryView: View {
         }
     }
 
-    private func card(_ entry: HistoryBrowser.Entry) -> some View {
+    @ViewBuilder
+    private func sideChatSection(_ entries: [HistoryBrowser.Entry], title: LocalizedStringKey, excluding currentID: String?, runningIn: [String: Int]) -> some View {
+        let shown = entries.filter { $0.id != currentID }
+        if !searching, !shown.isEmpty {
+            Section {
+                ForEach(shown) { card($0, running: runningIn[$0.id] ?? 0) }
+            } header: { sectionHeader(title) }
+        }
+    }
+
+    private func toggleArchive(_ segment: SessionManager.SegmentSummary) {
+        Task {
+            do {
+                try await sessions.setArchived(!segment.archived, for: segment.id)
+                ui.browser?.setArchived(segment.id, !segment.archived)
+            } catch { report.fail(ChatStore.storageFailure(error)) }
+        }
+    }
+
+    private func savePinned(_ facts: [String], for segment: SessionManager.SegmentSummary) {
+        Task {
+            do {
+                try await sessions.setPinnedFacts(facts, for: segment.id)
+                ui.browser?.setPinnedFacts(segment.id, facts)
+            } catch { report.fail(ChatStore.storageFailure(error)) }
+        }
+    }
+
+    @ViewBuilder
+    private func card(_ entry: HistoryBrowser.Entry, running: Int = 0) -> some View {
         let current = entry.id == chat.activeSegmentID
-        return ConversationCard(
-            segment: entry.summary,
-            snippet: entry.hit.map { Self.highlighted($0.snippet) },
-            isCurrent: current,
-            open: { if current { onShowLive() } else { open(entry.summary, focus: entry.hit) } },
-            rename: {
-                renameText = entry.summary.title ?? ""
-                renaming = entry.summary
-            },
-            delete: { pendingDelete = entry.summary },
-            continueAction: current ? nil : { onContinue(entry.id) }
-        )
-        .disabled(!idle && !current)
+        switch inline {
+        case .rename(entry.id):
+            InlineNameRow(placeholder: "Title", confirmTitle: "Rename", name: $nameText, confirm: { rename(entry.summary) }, cancel: { inline = nil })
+        case .delete(entry.id):
+            InlineDeleteRow(title: title(for: entry.summary), confirm: { delete(entry.summary) }, cancel: { inline = nil })
+        default:
+            ConversationCard(
+                segment: entry.summary,
+                snippet: entry.hit.map { Self.highlighted($0.snippet) },
+                isCurrent: current,
+                switchable: idle || current,
+                open: { if current { onShowLive() } else if idle { open(entry.summary, focus: entry.hit) } },
+                rename: { beginRename(entry.summary) },
+                delete: { inline = .delete(entry.id) },
+                continueAction: current || !idle ? nil : { onContinue(entry.id) },
+                running: entry.summary.side ? running : 0,
+                toggleArchive: entry.summary.side ? { toggleArchive(entry.summary) } : nil,
+                savePinned: entry.summary.side ? { facts in savePinned(facts, for: entry.summary) } : nil
+            )
+        }
     }
 
     /// Search snippets mark the matched words with the store's control characters.
@@ -329,7 +417,7 @@ struct HistoryView: View {
                         .foregroundStyle(Color.rickTextTertiary)
                 }
                 Spacer(minLength: 0)
-                NewChatButton(action: onNewChat).disabled(!idle)
+                NewChatButton(busy: !idle, action: onNewChat).disabled(!idle)
             }
             .padding(.bottom, RickSpacing.sm)
 
@@ -372,12 +460,21 @@ private struct ConversationCard: View {
     let segment: SessionManager.SegmentSummary
     var snippet: AttributedString? = nil
     var isCurrent = false
+    /// False while a reply is being written: opening or continuing another chat waits for it.
+    var switchable = true
     let open: () -> Void
     let rename: () -> Void
     let delete: () -> Void
     var continueAction: (() -> Void)? = nil
+    /// Background tasks of a side chat that are still working.
+    var running = 0
+    /// Archives or restores a side chat; nil for any other chat.
+    var toggleArchive: (() -> Void)? = nil
+    /// Saves a side chat's pinned facts; nil for any other chat.
+    var savePinned: (([String]) -> Void)? = nil
 
     @State private var isHovering = false
+    @State private var editingPinned = false
 
     var body: some View {
         Button(action: open) {
@@ -403,6 +500,14 @@ private struct ConversationCard: View {
                         Text(segment.startedAt.formatted(date: .abbreviated, time: .shortened))
                         Text("·")
                         Text("\(segment.messageCount) messages")
+                        if running > 0 {
+                            Text("·")
+                            Text("\(running) running")
+                        }
+                        if !segment.pinnedFacts.isEmpty {
+                            Text("·")
+                            Text("\(segment.pinnedFacts.count) pinned")
+                        }
                     }
                     .font(.rickFootnote)
                     .monospacedDigit()
@@ -410,30 +515,15 @@ private struct ConversationCard: View {
                 }
                 Spacer()
 
-                // Hover-revealed management, mirrored in the context menu.
+                // Hover-revealed management, mirrored in the context menu and the accessibility actions.
                 if isHovering {
                     HStack(spacing: RickSpacing.hair) {
-                        Button(action: rename) {
-                            Image(systemName: "pencil")
-                                .font(.rickCaptionMedium)
-                                .foregroundStyle(Color.rickTextSecondary)
-                                .frame(width: RickSize.iconAction, height: RickSize.iconAction)
-                                .contentShape(Circle())
+                        if savePinned != nil { IconAction(symbol: "pin", label: "Pinned facts") { editingPinned = true } }
+                        IconAction(symbol: "pencil", label: "Rename conversation", action: rename)
+                        if let toggleArchive {
+                            IconAction(symbol: segment.archived ? "tray.and.arrow.up" : "archivebox", label: segment.archived ? "Unarchive side chat" : "Archive side chat", action: toggleArchive)
                         }
-                        .buttonStyle(.rick(.ghost, size: .bare))
-                        .pointerStyle(.link)
-                        .accessibilityLabel("Rename conversation")
-
-                        Button(action: delete) {
-                            Image(systemName: "trash")
-                                .font(.rickCaptionMedium)
-                                .foregroundStyle(Color.rickTextSecondary)
-                                .frame(width: RickSize.iconAction, height: RickSize.iconAction)
-                                .contentShape(Circle())
-                        }
-                        .buttonStyle(.rick(.ghost, size: .bare))
-                        .pointerStyle(.link)
-                        .accessibilityLabel("Delete conversation")
+                        IconAction(symbol: "trash", label: "Delete conversation", action: delete)
                     }
                     .transition(.opacity)
                 }
@@ -457,10 +547,21 @@ private struct ConversationCard: View {
                 Button("Continue chat", action: continueAction)
             }
             Button("Rename…", action: rename)
+            if savePinned != nil { Button("Pinned facts…") { editingPinned = true } }
+            if let toggleArchive { Button(segment.archived ? "Unarchive" : "Archive", action: toggleArchive) }
             Button("Delete", role: .destructive, action: delete)
+        }
+        .popover(isPresented: $editingPinned) {
+            PinnedFactsEditor(facts: segment.pinnedFacts, save: { savePinned?($0); editingPinned = false }, cancel: { editingPinned = false })
         }
         .onHover { hovering in
             withAnimation(RickMotion.micro) { isHovering = hovering }
         }
+        .opacity(switchable ? 1 : RickOpacity.dimmed)
+        .help(switchable ? "" : String(localized: "Available when Rick finishes its reply"))
+        .accessibilityAction(named: Text("Rename")) { rename() }
+        .accessibilityAction(named: Text("Delete")) { delete() }
+        .accessibilityAction(named: Text("Pinned facts")) { if savePinned != nil { editingPinned = true } }
+        .accessibilityAction(named: Text(segment.archived ? "Unarchive" : "Archive")) { toggleArchive?() }
     }
 }

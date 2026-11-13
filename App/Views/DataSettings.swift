@@ -11,6 +11,8 @@ struct DataSettingsView: View {
     @State private var usage: StorageUsage?
     @State private var pass = 0
     @State private var confirming = false
+    @State private var legacyBytes: Int64?
+    @State private var confirmingLegacy = false
 
     private struct Measure: Hashable { let hidden: Bool; let pass: Int }
 
@@ -25,6 +27,13 @@ struct DataSettingsView: View {
                 SettingsMenu(selection: Binding(get: { core.settingsFile.value.undoRetentionDays }, set: { value in report.perform { try await core.setUndoRetentionDays(value) } }),
                              options: [7, 30, 90, 365], title: Self.days)
             }
+            if let legacyBytes {
+                SettingsRow("Old Time Travel data", footnote: "Screens and search data from Time Travel, which Rick no longer uses. \(Self.size(legacyBytes)) on this Mac.") {
+                    Button("Delete…", role: .destructive) { confirmingLegacy = true }
+                        .buttonStyle(.rick(.destructive, size: .compact))
+                        .accessibilityLabel("Delete old Time Travel data")
+                }
+            }
             SettingsRow("Delete all data", footnote: "Erases your chats, memory, tasks, logs, attachments, browser copies, undo copies and settings, then restarts Rick.") {
                 Button("Delete…", role: .destructive) { confirming = true }
                     .buttonStyle(.rick(.destructive, size: .compact))
@@ -37,7 +46,22 @@ struct DataSettingsView: View {
             let work = Task.detached(priority: .utility) { StorageUsage.measure(home) }
             let measured = await withTaskCancellationHandler { await work.value } onCancel: { work.cancel() }
             if !Task.isCancelled { usage = measured }
+            let oldWork = Task.detached(priority: .utility) { LegacyTimelineData.isPresent(in: home) ? LegacyTimelineData.byteCount(in: home) : nil }
+            let old = await withTaskCancellationHandler { await oldWork.value } onCancel: { oldWork.cancel() }
+            if !Task.isCancelled { legacyBytes = old }
         }
+        .holdsNotchOpen(confirming || confirmingLegacy)
+        .confirmationDialog("Delete old Time Travel data?", isPresented: $confirmingLegacy) {
+            Button("Delete", role: .destructive) {
+                let home = core.home
+                report.perform {
+                    try await Task.detached(priority: .utility) { try LegacyTimelineData.remove(in: home) }.value
+                    legacyBytes = nil
+                    LegacyTimelineOffer.settle(center: core.proactive)
+                    pass += 1
+                }
+            }
+        } message: { Text("This permanently deletes the saved screens and search data. Nothing else changes.") }
         .sheet(isPresented: $confirming) { EraseAllDataSheet(core: core) }
     }
 
@@ -73,7 +97,6 @@ struct DataSettingsView: View {
         case .logs: String(localized: "Logs")
         case .browser: String(localized: "Browser copies")
         case .undo: String(localized: "Undo copies")
-        case .timeline: String(localized: "Time Travel screens")
         case .meetings: String(localized: "Meetings")
         case .other: String(localized: "Memory, skills, models and settings")
         }

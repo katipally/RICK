@@ -16,6 +16,9 @@ final class RoutinesModel {
     /// The words last handed to Rick to set up as a routine, until the person starts something else.
     private(set) var asked: String?
     static let historyLimit = 10
+    /// How long "Started" and "Asked" stay up before they clear themselves.
+    var noticeLifetime = Duration.seconds(12)
+    @ObservationIgnored private var expiry: Task<Void, Never>?
     let store: RoutineStore?
     private let delegate: () -> (any TaskDelegating)?
 
@@ -41,11 +44,20 @@ final class RoutinesModel {
     /// Hands plain words to Rick as a task the person is here for. Rick sets the routine up with its schedule tool, and the card that asks them to approve it shows in Chat.
     func ask(_ words: String) async -> Bool {
         guard let delegate = delegate() else { error = String(localized: "Rick cannot start a task right now."); return false }
-        do { _ = try await delegate.start(brief: Self.setupBrief(words), userWords: words, history: [], from: nil); asked = words; started = nil; error = nil; return true } catch { self.error = error.localizedDescription; return false }
+        do { _ = try await delegate.start(brief: Self.setupBrief(words), userWords: words, history: [], from: nil); asked = words; started = nil; error = nil; expireNotices(); return true } catch { self.error = error.localizedDescription; return false }
+    }
+
+    private func expireNotices() {
+        expiry?.cancel()
+        expiry = Task { [noticeLifetime] in
+            try? await Task.sleep(for: noticeLifetime)
+            guard !Task.isCancelled else { return }
+            started = nil; asked = nil
+        }
     }
 
     static func setupBrief(_ words: String) -> String {
-        "The user wants a routine, a task that repeats on its own. Create it now with the schedule tool, action routine: a short title, when it first runs, how it repeats, and in note what to do each time. Their words: \(words)"
+        "\(words)\n\nThe user wants a routine, a task that repeats on its own. Create it now with the schedule tool, action routine: a short title, when it first runs, how it repeats, and in note what to do each time. The first line is their words."
     }
 
     /// A routine's newest runs, newest first.
@@ -54,11 +66,13 @@ final class RoutinesModel {
     func setEnabled(_ routine: Routine, _ enabled: Bool) async { await change { try await $0.setEnabled(routine.id, enabled) } }
     func runNow(_ routine: Routine) async { await change { try await $0.runNow(routine.id) } }
     func remove(_ routine: Routine) async { await change { try await $0.remove(routine.id) } }
+    /// Takes one grant back from the routine, or all of them when none is named.
+    func revoke(_ routine: Routine, grant: ApprovalGrant? = nil) async { await change { try await $0.revoke(routine.id, grants: grant.map { [$0.id] }) } }
 
     /// Runs the prompt as a task the person is here for, so what needs an approval asks them instead of being declined.
     func runWithMe(_ routine: Routine) async {
         guard let delegate = delegate() else { error = String(localized: "Rick cannot start a task right now."); return }
-        do { _ = try await delegate.start(brief: routine.prompt, userWords: "", history: [], from: nil); started = routine.name; error = nil } catch { self.error = error.localizedDescription }
+        do { _ = try await delegate.start(routine: routine.id, brief: "\(routine.name)\n\n\(routine.prompt)", from: nil); started = routine.name; error = nil; expireNotices() } catch { self.error = error.localizedDescription }
     }
 
     private func change(_ body: (RoutineStore) async throws -> Void) async {
@@ -205,6 +219,14 @@ struct RoutineForm: Equatable {
     var path = ""
     var lookAheadHours = RoutineCheck.defaultLookAhead
 
+    /// Why a quiet check on a file cannot be saved yet.
+    var problem: String? {
+        guard watching, watch == .file else { return nil }
+        let file = (path as NSString).expandingTildeInPath
+        if file.isEmpty { return String(localized: "Choose the file to watch.") }
+        return FileManager.default.fileExists(atPath: file) ? nil : String(localized: "Rick can’t find that file.")
+    }
+
     func draft(calendar: Calendar = .current) -> RoutineDraft {
         let schedule: RoutineSchedule
         switch kind {
@@ -259,7 +281,7 @@ struct RoutineFormFields: View {
         let draft = form.draft()
         VStack(alignment: .leading, spacing: RickSpacing.sm) {
             TextField("Name", text: $form.name).rickField()
-            TextField("What should Rick do?", text: $form.prompt, axis: .vertical).lineLimit(2...6).rickField()
+            TextField("What should Rick do?", text: $form.prompt, axis: .vertical).lineLimit(2...6).rickField().writingToolsBehavior(.complete)
             RickSegmented(label: "Schedule", options: RoutineForm.Kind.allCases, selection: $form.kind, title: \.title)
             schedule
             if let line = RoutinesModel.preview(draft.schedule, in: draft.zone.flatMap(TimeZone.init(identifier:)) ?? .autoupdatingCurrent) { Text(line).settingsFootnote(.rickTextSecondary) }
@@ -309,6 +331,7 @@ struct RoutineFormFields: View {
                     if panel.runModal() == .OK, let url = panel.url { form.path = url.path }
                 }
             }
+            if let problem = form.problem { Text(problem).font(.rickFootnote).foregroundStyle(Color.rickWarning) }
         case .calendar:
             SettingsRow("Look ahead") { RickStepper(label: "Look ahead", value: $form.lookAheadHours, range: 1...RoutineCheck.maxLookAhead, format: { String(localized: "\($0) hours", comment: "Look-ahead window of a calendar check") }) }
             Text("Uses the Calendar access Rick already has. Without it the check stays quiet.").font(.rickFootnote).foregroundStyle(Color.rickTextTertiary)

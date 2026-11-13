@@ -1,3 +1,4 @@
+import RChat
 import RStore
 import SwiftUI
 
@@ -60,13 +61,24 @@ struct RoutineRow: View {
             RoutineFormFields(form: $form)
             HStack(spacing: RickSpacing.sm) {
                 Button("Run now") { Task { await model.runNow(routine) } }.disabled(!routine.enabled)
+                    .help(routine.enabled ? "" : String(localized: "Turn the routine on to run it now."))
                 Button("Run with me") { Task { await model.runWithMe(routine) } }
                 Spacer(minLength: 0)
                 Button("Remove", role: .destructive, action: onRemove)
                 Button("Save") { Task { if await model.update(routine, form.draft()) { saved = form } } }
-                    .buttonStyle(.rick(.primary)).disabled(form == saved)
+                    .buttonStyle(.rick(.primary)).disabled(form == saved || form.problem != nil)
             }.controlSize(.small)
+            grants
             history
+        }
+    }
+
+    private var grants: some View {
+        let live = routine.grants.filter { $0.isLive(at: .now) }
+        return VStack(alignment: .leading, spacing: RickSpacing.xs) {
+            RickSectionHeader(title: "Allowed while you’re away", actionTitle: live.isEmpty ? nil : "Remove all") { Task { await model.revoke(routine) } }
+            if live.isEmpty { Text("Nothing allowed yet. Routines stop when they need you.").settingsFootnote() }
+            ForEach(live) { grant in GrantChip(grant: grant) { Task { await model.revoke(routine, grant: grant) } } }
         }
     }
 
@@ -90,6 +102,31 @@ struct RoutineRow: View {
                 }
             }
         }
+    }
+}
+
+/// One thing a routine may do on its own, tinted warning when it ends on its own.
+private struct GrantChip: View {
+    let grant: ApprovalGrant
+    let onRemove: () -> Void
+
+    private var tone: SettingsTone { if case .until = grant.lifetime { .warning } else { .neutral } }
+
+    var body: some View {
+        HStack(spacing: RickSpacing.xxs) {
+            Text(grant.title).font(.rickCaption).lineLimit(2).truncationMode(.middle)
+            if case .until(let end) = grant.lifetime { Text("until \(end.formatted(date: .omitted, time: .shortened))").font(.rickFootnote) }
+            Button(action: onRemove) {
+                Image(systemName: "xmark").font(.rickClose).frame(width: RickSize.iconButton, height: RickSize.iconButton).contentShape(Circle())
+            }
+            .buttonStyle(.rick(.ghost, size: .bare))
+            .accessibilityLabel("Remove \(grant.title)")
+        }
+        .foregroundStyle(tone.color)
+        .padding(.leading, RickSpacing.sm)
+        .padding(.trailing, RickSpacing.hair)
+        .padding(.vertical, RickSpacing.xxs)
+        .background(Capsule().fill(Color.rickSurface))
     }
 }
 

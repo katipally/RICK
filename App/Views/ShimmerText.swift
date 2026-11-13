@@ -49,18 +49,20 @@ struct ShimmerText: View {
     }
 }
 
-/// One repeating animation drives the opacity, so nothing is rebuilt per frame. Stopped, it holds at rest.
+/// Opacity is a function of the clock, so no transaction, layout pass or identity change can stall it. Stopped, it holds at rest.
 private struct Breathing: ViewModifier {
     let running: Bool
-    @State private var high = false
+    private let activity = RickActivity.shared
 
     func body(content: Content) -> some View {
-        content
-            .shadow(color: .white.opacity(RickMotion.StatusLabel.glowOpacity), radius: RickMotion.StatusLabel.glowRadius)
-            .opacity(running ? (high ? RickMotion.StatusLabel.breathHigh : RickMotion.StatusLabel.breathLow) : RickMotion.StatusLabel.rest)
-            // Implicit, since the transcript's transaction drops an inherited animation.
-            .animation(running ? .easeInOut(duration: RickMotion.StatusLabel.breathPeriod / 2).repeatForever(autoreverses: true) : nil, value: high)
-            .onChange(of: running, initial: true) { high = running }
+        let running = running && !activity.dormant && !activity.lowPower
+        TimelineView(.animation(minimumInterval: RickMotion.StatusLabel.breathFrameInterval, paused: !running)) { context in
+            let swell = 0.5 - 0.5 * cos(2 * Double.pi * context.date.timeIntervalSinceReferenceDate / RickMotion.StatusLabel.breathPeriod)
+            let low = RickMotion.StatusLabel.breathLow, high = RickMotion.StatusLabel.breathHigh
+            content
+                .shadow(color: .white.opacity(RickMotion.StatusLabel.glowOpacity), radius: RickMotion.StatusLabel.glowRadius)
+                .opacity(running ? low + (high - low) * swell : RickMotion.StatusLabel.rest)
+        }
     }
 }
 

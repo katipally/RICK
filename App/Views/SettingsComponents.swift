@@ -154,11 +154,11 @@ struct SettingsDisclosure<Content: View>: View {
                 HStack(spacing: RickSpacing.xs) {
                     Image(systemName: "chevron.right").font(.rickGlyph).rotationEffect(.degrees(open ? 90 : 0))
                     Text(title).font(.rickRow)
-                    Spacer(minLength: 0)
                 }
+                .frame(maxWidth: .infinity, alignment: .leading)
                 .foregroundStyle(Color.rickTextSecondary).contentShape(Rectangle())
             }
-            .buttonStyle(.plain)
+            .buttonStyle(.plain).contentShape(Rectangle())
             .accessibilityValue(open ? Text("Expanded") : Text("Collapsed"))
             if open { content().transition(.opacity) }
         }
@@ -196,14 +196,15 @@ struct SettingsMenu<Value: Hashable>: View {
                 .pickerStyle(.inline).labelsHidden()
         } label: {
             HStack(spacing: RickSpacing.xs) {
-                Text(title(selection)).lineLimit(1)
+                Text(title(selection)).lineLimit(1).truncationMode(.middle)
                 Image(systemName: "chevron.up.chevron.down").font(.rickGlyph).foregroundStyle(Color.rickTextTertiary)
             }
             .font(.rickCaption).foregroundStyle(Color.rickTextPrimary)
             .padding(.vertical, RickSpacing.xs).padding(.horizontal, RickSpacing.sm)
             .background(Capsule().fill(Color.rickSurface).overlay(Capsule().strokeBorder(Color.rickStroke)))
         }
-        .menuStyle(.button).menuIndicator(.hidden).buttonStyle(.plain).fixedSize()
+        .menuStyle(.button).menuIndicator(.hidden).buttonStyle(.plain).fixedSize(horizontal: false, vertical: true)
+        .help(title(selection))
     }
 }
 

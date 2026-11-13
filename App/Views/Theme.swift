@@ -59,8 +59,15 @@ enum NotchMetrics {
 extension NSColor {
     /// One role, two values: resolves against the appearance it is drawn in.
     static func rick(light: NSColor, dark: NSColor) -> NSColor {
-        NSColor(name: nil) { $0.bestMatch(from: [.darkAqua, .aqua]) == .darkAqua ? dark : light }
+        NSColor(name: nil) { appearance in
+            switch appearance.name {
+            case .darkAqua: dark
+            case .aqua: light
+            default: appearance.bestMatch(from: themes) == .darkAqua ? dark : light
+            }
+        }
     }
+    private static let themes: [NSAppearance.Name] = [.darkAqua, .aqua]
 }
 
 private extension Color {
@@ -366,6 +373,7 @@ struct RickSectionHeader: View {
                 .font(.rickCaption.weight(.semibold))
                 .foregroundStyle(Color.rickTextTertiary)
                 .tracking(0.5)
+                .accessibilityAddTraits(.isHeader)
             Spacer()
             if let actionTitle, let action {
                 Button(actionTitle, action: action)

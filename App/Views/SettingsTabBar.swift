@@ -1,7 +1,7 @@
 import SwiftUI
 
 enum SettingsTab: String, CaseIterable, Identifiable {
-    case general, brain, voice, privacy, skills
+    case general, brain, voice, privacy
 
     var id: String { rawValue }
     var index: Int { Self.allCases.firstIndex(of: self) ?? 0 }
@@ -12,7 +12,6 @@ enum SettingsTab: String, CaseIterable, Identifiable {
         case .brain: String(localized: "Brain", comment: "Settings tab")
         case .voice: String(localized: "Voice", comment: "Settings tab")
         case .privacy: String(localized: "Privacy", comment: "Settings tab")
-        case .skills: String(localized: "Skills", comment: "Settings tab")
         }
     }
 
@@ -22,7 +21,6 @@ enum SettingsTab: String, CaseIterable, Identifiable {
         case .brain: "brain"
         case .voice: "mic"
         case .privacy: "lock.shield"
-        case .skills: "puzzlepiece.extension"
         }
     }
 
