@@ -15,6 +15,14 @@ enum PushToTalkKey: String, CaseIterable, Identifiable {
     var flag: NSEvent.ModifierFlags {
         switch self { case .option, .rightOption: .option; case .control: .control; case .fn: .function }
     }
+
+    /// Two keys conflict when one physical key can press both, so Option and Right Option do.
+    func conflicts(with other: PushToTalkKey) -> Bool { !keyCodes.isDisjoint(with: other.keyCodes) }
+}
+
+struct KeyConflict: LocalizedError {
+    let key: PushToTalkKey
+    var errorDescription: String? { String(localized: "\(key.label) is already used for talking to Rick or for dictation. Pick another key.") }
 }
 
 /// Hold the chosen modifier alone for `holdDelay` to start listening, release to send, Esc to cancel.
@@ -34,6 +42,8 @@ final class PushToTalkMonitor {
     private let pollInterval: Duration
     private(set) var key = PushToTalkKey.option
     var onTap: (() -> Void)?
+    /// The bare press of an idle session, before the hold is decided, so what the reply needs, the speech output and the memory, can warm up meanwhile.
+    var onPress: (() -> Void)?
     private var monitors: [Any] = []
     private var holding = false
     private var listeningByHold = false
@@ -77,7 +87,7 @@ final class PushToTalkMonitor {
         let idle = voice.phase == .idle || voice.phase == .notice
         guard !holding, idle || onTap != nil else { return }
         holding = true
-        if idle { voice.listenAhead() }
+        if idle { voice.listenAhead(); onPress?() }
         holdTask = Task { [weak self, holdDelay, sleep] in
             try? await sleep(holdDelay)
             guard let self, !Task.isCancelled, holding else { return }

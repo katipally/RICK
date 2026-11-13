@@ -10,6 +10,7 @@ final class SpokenAnnouncer {
 
     private let replies: SpokenReplies
     private let enabled: () -> Bool
+    private let taskResults: () -> Bool
     private let chatIdle: () -> Bool
     private let voiceIdle: () -> Bool
     private let approvalsIdle: () -> Bool
@@ -20,21 +21,29 @@ final class SpokenAnnouncer {
     private var lastProgress: [TaskID: ContinuousClock.Instant] = [:]
     private var polling: Task<Void, Never>?
 
-    /// `enabled` is voice on and the task results setting on.
-    init(replies: SpokenReplies, enabled: @escaping () -> Bool, chatIdle: @escaping () -> Bool, voiceIdle: @escaping () -> Bool, approvalsIdle: @escaping () -> Bool,
+    /// `enabled` is voice ready; `taskResults` is the speak task results setting, which only gates `enqueue`.
+    init(replies: SpokenReplies, enabled: @escaping () -> Bool, taskResults: @escaping () -> Bool, chatIdle: @escaping () -> Bool, voiceIdle: @escaping () -> Bool, approvalsIdle: @escaping () -> Bool,
          now: @escaping () -> ContinuousClock.Instant = { .now }, recheck: Duration = .seconds(1)) {
-        self.replies = replies; self.enabled = enabled; self.chatIdle = chatIdle; self.voiceIdle = voiceIdle
+        self.replies = replies; self.enabled = enabled; self.taskResults = taskResults; self.chatIdle = chatIdle; self.voiceIdle = voiceIdle
         self.approvalsIdle = approvalsIdle; self.now = now; self.recheck = recheck
     }
 
     func enqueue(_ notice: BackgroundNotice) {
-        guard enabled(), let line = Self.line(for: notice) else { return }
+        guard enabled(), taskResults(), let line = Self.line(for: notice) else { return }
+        if case .finished = notice.kind { lastProgress[notice.taskID] = nil }
         if case .progress = notice.kind {
             if let last = lastProgress[notice.taskID], now() - last < Self.progressGap { return }
             lastProgress[notice.taskID] = now()
         }
         queue = Array((queue + [line]).suffix(Self.queueLimit))
         if case .question = notice.kind { asking = true }
+        flush()
+    }
+
+    /// Queues a line that is not a task notice, such as a finished timer.
+    func say(_ line: String) {
+        guard enabled() else { return }
+        queue = Array((queue + [line]).suffix(Self.queueLimit))
         flush()
     }
 

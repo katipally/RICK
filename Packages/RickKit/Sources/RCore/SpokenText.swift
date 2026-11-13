@@ -2,43 +2,54 @@ import Foundation
 import NaturalLanguage
 import RHome
 
+/// Phrase lists that come from the String Catalog, one string per list with phrases separated by `|`, so a locale adds its own words without code changes.
+public enum PhraseList {
+    /// The words of `text` joined by single spaces, compared the way the current locale compares: case- and accent-insensitive.
+    /// Curly apostrophes read as straight ones and punctuation separates words.
+    public static func normalize(_ text: String) -> String { words(text).joined(separator: " ") }
+
+    public static func words(_ text: String) -> [String] {
+        text.replacingOccurrences(of: "\u{2019}", with: "'").folding(options: [.caseInsensitive, .diacriticInsensitive], locale: .current)
+            .split(whereSeparator: { !($0.isLetter || $0.isNumber || $0 == "'") }).map(String.init)
+    }
+
+    /// The phrases of one `a|b|c` string, each normalized the same way as the text it will be compared with.
+    public static func set(_ list: String) -> Set<String> {
+        Set(list.split(separator: "|").map { normalize(String($0)) }.filter { !$0.isEmpty })
+    }
+}
+
 /// What a person said to a read-back. Approval needs the whole utterance to be an approving phrase, after leading filler (um, so, well) and hedges (okay, sure, fine), which never decide on their own.
 /// "yes, delete everything" and "yes no" are unclear. A refusal only needs to start the utterance, because a wrong "no" costs a repeat and a wrong "yes" costs an action.
 public enum SpokenAnswer: Equatable, Sendable {
     case confirm, deny, unclear
 
-    private static let skipped: Set<String> = ["um", "uh", "er", "so", "well", "hmm", "okay", "ok", "sure", "fine"]
-    private static let approving: Set<String> = ["confirm", "yes", "yeah", "yep", "yup", "allow", "approve", "approved", "go ahead", "do it", "yes please", "please do"]
-    private static let denyingWords: Set<String> = ["no", "nope", "don't", "dont", "stop", "deny", "cancel", "never"]
-    private static let denyingPhrases = ["do not", "skip it"]
+    private static let skipped = PhraseList.set(String(localized: "spoken.answer.filler", defaultValue: "um|uh|er|so|well|hmm|okay|ok|sure|fine", bundle: .module, comment: "Filler and hedge words, separated by |, lowercase, no punctuation. A reply to an approval question may start with these; they never approve or deny on their own."))
+    private static let approving = PhraseList.set(String(localized: "spoken.answer.approving", defaultValue: "confirm|yes|yeah|yep|yup|allow|approve|approved|go ahead|do it|yes please|please do", bundle: .module, comment: "Whole replies that approve an action, separated by |, lowercase, no punctuation. The person's entire reply must equal one of these, so only list phrases that are unmistakably a yes by themselves."))
+    private static let denyingWords = PhraseList.set(String(localized: "spoken.answer.denyingWords", defaultValue: "no|nope|don't|dont|stop|deny|cancel|never", bundle: .module, comment: "Single words that refuse an action when a reply starts with one, separated by |, lowercase, no punctuation."))
+    private static let denyingPhrases = PhraseList.set(String(localized: "spoken.answer.denyingPhrases", defaultValue: "do not|skip it", bundle: .module, comment: "Multi-word openings that refuse an action when a reply starts with one, separated by |, lowercase, no punctuation."))
 
     public init(heard: String) {
-        let words = heard.lowercased().replacingOccurrences(of: "\u{2019}", with: "'")
-            .split(whereSeparator: { !($0.isLetter || $0.isNumber || $0 == "'") }).map(String.init).drop(while: Self.skipped.contains)
-        let said = words.joined(separator: " ")
-        if Self.approving.contains(said) { self = .confirm }
-        else if words.first.map(Self.denyingWords.contains) == true || Self.denyingPhrases.contains(where: { said == $0 || said.hasPrefix($0 + " ") }) { self = .deny }
+        let words = Array(PhraseList.words(heard).drop(while: Self.skipped.contains))
+        let rest = words.joined(separator: " ")
+        if Self.approving.contains(rest) { self = .confirm }
+        else if words.first.map(Self.denyingWords.contains) == true || Self.denyingPhrases.contains(where: { rest == $0 || rest.hasPrefix($0 + " ") }) { self = .deny }
         else { self = .unclear }
     }
 }
 
 /// A message that only says to stop. Only a whole utterance that is exactly a stop phrase stops the run; "stop the music" or "no" is a new instruction.
 public enum SpokenStop {
-    private static let phrases: Set<String> = ["stop", "cancel", "stop it", "never mind", "nevermind", "abort"]
+    private static let phrases = PhraseList.set(String(localized: "spoken.stop.phrases", defaultValue: "stop|cancel|stop it|never mind|nevermind|abort", bundle: .module, comment: "Whole messages that only tell Rick to stop its reply, separated by |, lowercase, no punctuation. Anything longer is a new instruction, so list only phrases that mean stop by themselves."))
 
-    public static func matches(_ heard: String) -> Bool {
-        var said = heard.lowercased().trimmingCharacters(in: .whitespacesAndNewlines)
-        while let last = said.last, last.isPunctuation || last.isWhitespace { said.removeLast() }
-        return phrases.contains(said)
-    }
+    public static func matches(_ heard: String) -> Bool { phrases.contains(PhraseList.normalize(heard)) }
 
-    private static let everythingPhrases: Set<String> = ["stop everything", "stop everything now", "stop all", "emergency stop"]
-    private static let addressing: Set<String> = ["rick", "hey", "ok", "okay", "please"]
+    private static let everythingPhrases = PhraseList.set(String(localized: "spoken.stop.everything", defaultValue: "stop everything|stop everything now|stop all|emergency stop", bundle: .module, comment: "Whole messages that stop all of Rick's activity, separated by |, lowercase, no punctuation."))
+    private static let addressing = PhraseList.set(String(localized: "spoken.stop.addressing", defaultValue: "rick|hey|ok|okay|please", bundle: .module, comment: "Words that may come before a stop-everything phrase to address Rick, separated by |, lowercase, no punctuation."))
 
     /// Stops all of Rick's activity, not just the reply. The whole utterance must be the phrase, optionally addressed to Rick: "stop everything in this folder" is a new instruction.
     public static func everything(_ heard: String) -> Bool {
-        var words = heard.lowercased().replacingOccurrences(of: "\u{2019}", with: "'")
-            .split(whereSeparator: { !($0.isLetter || $0.isNumber || $0 == "'") }).map(String.init)[...]
+        var words = PhraseList.words(heard)[...]
         while let first = words.first, addressing.contains(first) { words.removeFirst() }
         return everythingPhrases.contains(words.joined(separator: " "))
     }
@@ -162,7 +173,7 @@ public enum SpokenText {
 /// the tool dropping it, a second piece, the end of the reply or `holdFor` passing releases it. At most `budget` characters and `maxSentences` sentences are said per reply.
 /// Every byte of the text is looked at once, so a reply costs O(n) however it is split into snapshots.
 public struct SpokenStream: Sendable {
-    public static let holdFor = Duration.milliseconds(900)
+    public static let holdFor = Duration.milliseconds(400)
     public static let tail = "The rest is on screen."
     /// Characters of a sentence before a comma may end a spoken piece.
     static let clauseFrom = 80

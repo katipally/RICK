@@ -85,6 +85,7 @@ private final class Playback {
     private var started = false
     private var stopped = false
     private var tail: CheckedContinuation<Void, Never>?
+    private var change: CheckedContinuation<Void, Never>?
 
     init(audio: VoiceAudioEngine) {
         self.audio = audio
@@ -100,7 +101,17 @@ private final class Playback {
 
     /// Waits until the audio still to play is short enough for the next line to be made.
     func room() async throws {
-        while queued > Self.ahead { try await Task.sleep(for: .milliseconds(40)) }
+        while queued > Self.ahead, !stopped { await untilChange() }
+        try Task.checkCancellation()
+    }
+
+    /// Suspends until a piece of audio finishes, the playback stops, or `wake` is called. The caller checks its condition again.
+    func untilChange() async { await withCheckedContinuation { change = $0 } }
+
+    func wake() {
+        let waiting = change
+        change = nil
+        waiting?.resume()
     }
 
     /// Plays what is left, then returns once the speakers have finished it. Returns at once if stopped.
@@ -122,6 +133,7 @@ private final class Playback {
         queued = 0
         lease.release()
         release()
+        wake()
     }
 
     private func release() {
@@ -143,7 +155,12 @@ private final class Playback {
         }
         let frames = Int(chunk.frameLength)
         queued += frames
-        audio.play(chunk) { [weak self] in self?.queued -= frames }
+        audio.play(chunk) { [weak self] in self?.finished(frames) }
+    }
+
+    private func finished(_ frames: Int) {
+        queued -= frames
+        wake()
     }
 }
 
@@ -219,6 +236,7 @@ final class NeuralSpeechOutput: SpeechOutput {
         lines.append(text)
         queuedWords += WordPacer.wordCount(text)
         if run == nil { start() }
+        playback?.wake()
     }
 
     func drained() async -> Bool {
@@ -302,7 +320,8 @@ final class NeuralSpeechOutput: SpeechOutput {
             }
             do {
                 // Lines that arrive while the audio plays are made at once, so the next one is ready before the last ends.
-                while mine.isPlaying, lines.isEmpty { try await Task.sleep(for: .milliseconds(40)) }
+                while mine.isPlaying, lines.isEmpty { await mine.untilChange() }
+                try Task.checkCancellation()
                 if lines.isEmpty { try await mine.finish() }
             } catch {
                 guard !Task.isCancelled else { return false }

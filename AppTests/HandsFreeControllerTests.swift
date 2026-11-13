@@ -118,12 +118,21 @@ final class HandsFreeControllerTests: XCTestCase {
         XCTAssertTrue(handsFree.canOpenMic)
     }
 
-    func testASpokenReplyAndAnAnnouncementNeverOpenTheMicrophone() async {
-        replies.sentByVoice(during: 1)
-        replies.settled(run: 1, reply: "All done.")
+    func testASpokenReplyOpensTheMicrophoneForAnAnswerButAnAnnouncementDoesNot() async {
         replies.announce("A task finished.")
         await settle()
         handsFree.chatBecameIdle()
+        await settle()
+        XCTAssertTrue(engines.isEmpty)
+        replies.sentByVoice(during: 1)
+        replies.settled(run: 1, reply: "All done.")
+        await eventually(timeout: .seconds(3)) { voice.phase == .preparing }
+    }
+
+    func testASpokenReplyDoesNotOpenTheMicrophoneWhenHandsFreeIsOff() async {
+        settings.enabled = false
+        replies.sentByVoice(during: 1)
+        replies.settled(run: 1, reply: "All done.")
         await settle()
         XCTAssertTrue(engines.isEmpty)
     }
@@ -201,6 +210,26 @@ final class HandsFreeControllerTests: XCTestCase {
         XCTAssertEqual(speech.stops, 1)
         await eventually(timeout: .milliseconds(200)) { voice.phase == .preparing }
         XCTAssertEqual(voice.source, .click)
+    }
+
+    func testSpeakingOverRickSilencesTheVoiceButLeavesTheReplyRunningUntilWordsAreHeard() async {
+        var interrupts = 0
+        handsFree.interrupt = { interrupts += 1 }
+        let probe = VoiceController(makeEngine: { [unowned self] in let engine = FakeEngine(); engines.append(engine); return engine },
+                                    send: { _ in true }, interrupt: { interrupts += 1 }, noticeDuration: .milliseconds(20))
+        handsFree = HandsFreeController(voice: probe, replies: replies, settings: { [unowned self] in settings }, approvalsIdle: { true }, chatIdle: { false }, canHear: { true })
+        handsFree.interrupt = { interrupts += 1 }
+        settings.bargeIn = true
+        speech.holdOpen = true
+        replies.announce("A long announcement.")
+        await eventually { replies.isSpeaking }
+        handsFree.bargedIn()
+        await eventually { probe.phase == .preparing }
+        XCTAssertEqual(speech.stops, 1)
+        XCTAssertEqual(interrupts, 0, "sound alone does not end the reply")
+        engines[0].emit(.listening)
+        engines[0].emit(.partial("hold on"))
+        await eventually { interrupts == 1 }
     }
 
     func testSpeakingOverRickDoesNothingWhenNothingIsSpoken() async {

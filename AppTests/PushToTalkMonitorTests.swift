@@ -66,6 +66,15 @@ final class PushToTalkMonitorTests: XCTestCase {
         await eventually { sent == ["hello"] }
     }
 
+    func testTheBarePressWarmsTheSpeechOutputBeforeTheHoldIsDecided() async {
+        var presses = 0
+        monitor.onPress = { presses += 1 }
+        monitor.flagsChanged(keyCode: 58, flags: .option)
+        XCTAssertEqual(presses, 1)
+        XCTAssertEqual(voice.phase, .idle)
+        monitor.flagsChanged(keyCode: 58, flags: [])
+    }
+
     func testATapDiscardsWhatWasHeardAndNeverStartsATurn() async {
         var taps = 0
         monitor.onTap = { taps += 1 }

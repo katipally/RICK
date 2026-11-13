@@ -12,6 +12,8 @@ final class FakeEngine: TranscriberEngine, @unchecked Sendable {
     private let events: AsyncStream<TranscriptEvent>
     private var counts = (stops: 0, starts: 0, aheads: 0, discards: 0)
     var heard: String
+    private var words: [String] = []
+    var vocabulary: [String] { lock.withLock { words } }
 
     init(heard: String = "") {
         self.heard = heard
@@ -26,6 +28,7 @@ final class FakeEngine: TranscriberEngine, @unchecked Sendable {
     func end() { output.finish() }
     func start(locale: Locale) -> AsyncStream<TranscriptEvent> { lock.withLock { counts.starts += 1 }; return events }
     func listenAhead() { lock.withLock { counts.aheads += 1 } }
+    func setVocabulary(_ terms: [String]) { lock.withLock { words = terms } }
     func discard() async {
         lock.withLock { counts.discards += 1 }
         _ = await stop()
@@ -81,6 +84,59 @@ final class VoiceControllerTests: XCTestCase {
         XCTAssertEqual(voice.phase, .preparing)
         engine.emit(.listening)
         await eventually { voice.phase == .listening }
+    }
+
+    private func interruptible() -> (VoiceController, FakeEngine, () -> Int) {
+        let engine = FakeEngine()
+        var count = 0
+        let voice = VoiceController(makeEngine: { engine }, send: { _ in true }, interrupt: { count += 1 }, noticeDuration: .milliseconds(40))
+        return (voice, engine, { count })
+    }
+
+    func testHeardWordsGetTheDictionarySpellings() async {
+        let engine = FakeEngine(heard: "ask kubernetis")
+        let voice = VoiceController(makeEngine: { engine }, dictionary: { ["Kubernetes"] }, send: { [unowned self] in sent.append($0); return true }, noticeDuration: .milliseconds(40))
+        await listening(voice, engine)
+        voice.finish()
+        await eventually { !self.sent.isEmpty }
+        XCTAssertEqual(sent, ["ask Kubernetes"])
+    }
+
+    func testTheRealEngineTakesTheDictionaryAndLaterWords() {
+        let engine = SpeechAnalyzerEngine(audio: VoiceAudioEngine(), vocabulary: ["Priya"])
+        XCTAssertEqual(engine.vocabulary, ["Priya"])
+        engine.setVocabulary(["Priya", "Stripe"])
+        XCTAssertEqual(engine.vocabulary, ["Priya", "Stripe"])
+    }
+
+    func testAKeyOrClickInterruptsTheReplyAtOnce() {
+        let (voice, _, interrupts) = interruptible()
+        voice.begin()
+        XCTAssertEqual(interrupts(), 1)
+    }
+
+    func testSoundAloneNeverInterruptsTheReplyButWordsDoOnce() async {
+        let (voice, engine, interrupts) = interruptible()
+        voice.begin(confirmed: false)
+        engine.emit(.listening)
+        await eventually { voice.phase == .listening }
+        engine.emit(.partial("..."))
+        engine.emit(.partial(" "))
+        try? await Task.sleep(for: .milliseconds(30))
+        XCTAssertEqual(interrupts(), 0, "noise or an echo with no word is not the person")
+        engine.emit(.partial("wait"))
+        await eventually { interrupts() == 1 }
+        engine.emit(.partial("wait stop"))
+        try? await Task.sleep(for: .milliseconds(30))
+        XCTAssertEqual(interrupts(), 1)
+    }
+
+    func testAnEngineFailureAfterSoundAloneLeavesTheReplyRunning() async {
+        let (voice, engine, interrupts) = interruptible()
+        voice.begin(confirmed: false)
+        engine.emit(.failed("Voice input stopped unexpectedly."))
+        await eventually { voice.phase == .notice }
+        XCTAssertEqual(interrupts(), 0)
     }
 
     func testEndpointingSendsOnceTheTranscriptHasBeenQuietAndKeepsTheStopControl() async {
@@ -268,6 +324,25 @@ final class VoiceControllerTests: XCTestCase {
         XCTAssertEqual(voice.phase, .idle)
         await eventually { engine.stops == 1 }
         XCTAssertTrue(sent.isEmpty)
+    }
+
+    func testCancelTellsTheOwnerSoAPendingGlanceCanBeDropped() async {
+        let (voice, engine) = makeVoice(heard: "never sent")
+        var cancels = 0
+        voice.onCancel = { cancels += 1 }
+        await listening(voice, engine)
+        voice.cancel()
+        XCTAssertEqual(cancels, 1)
+    }
+
+    func testHearingNothingTellsTheOwnerSoAPendingGlanceCanBeDropped() async {
+        let (voice, engine) = makeVoice(heard: "")
+        var cancels = 0
+        voice.onCancel = { cancels += 1 }
+        await listening(voice, engine)
+        voice.finish()
+        await eventually { voice.phase == .notice }
+        XCTAssertEqual(cancels, 1)
     }
 
     func testCancelWhileFinishingDropsTheTranscript() async {

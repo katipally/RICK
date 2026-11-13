@@ -1,6 +1,7 @@
 import AppKit
 import Observation
 import RChat
+import RHome
 
 /// One dictation session: starts the engine, streams the live transcript and speech bands for the notch,
 /// and on finish sends what was heard. Every failure ends in a short notice, never a stuck state.
@@ -37,18 +38,24 @@ final class VoiceController {
     /// The session's engine was listening before `begin`, so a release while it is still starting has audio to transcribe.
     @ObservationIgnored private var heardAhead = false
     @ObservationIgnored private var capture: Capture?
+    /// A session ended without sending, by Esc, silence or a failure.
+    @ObservationIgnored var onCancel: (() -> Void)?
     @ObservationIgnored private var endpointer: Endpointer?
     @ObservationIgnored private var endpointTask: Task<Void, Never>?
     @ObservationIgnored private let makeCapture: () -> Capture?
+    @ObservationIgnored private let interrupt: () -> Void
+    /// A session opened by sound alone has not interrupted the reply yet: it does once the transcript holds a word, so noise and engine restarts never do.
+    @ObservationIgnored private var interruptsOnWords = false
     @ObservationIgnored private let makeEngine: () -> any TranscriberEngine
     @ObservationIgnored private let send: (String) -> Bool
+    @ObservationIgnored private let dictionary: () -> [String]
     @ObservationIgnored private let noticeDuration: Duration
     @ObservationIgnored private let stopLimit: Duration
 
-    /// `stopLimit` is how long finishing waits on the engine; the words streamed so far are sent when it runs out.
-    init(makeEngine: @escaping () -> any TranscriberEngine,
-         send: @escaping (String) -> Bool, capture: @escaping () -> Capture? = { nil }, noticeDuration: Duration = .seconds(3), stopLimit: Duration = .seconds(2)) {
-        self.makeEngine = makeEngine; self.send = send; makeCapture = capture
+    /// `stopLimit` is how long finishing waits on the engine; the words streamed so far are sent when it runs out. `dictionary` is the person's spellings, applied to what was heard.
+    init(makeEngine: @escaping () -> any TranscriberEngine, dictionary: @escaping () -> [String] = { [] },
+         send: @escaping (String) -> Bool, capture: @escaping () -> Capture? = { nil }, interrupt: @escaping () -> Void = {}, noticeDuration: Duration = .seconds(3), stopLimit: Duration = .seconds(2)) {
+        self.makeEngine = makeEngine; self.dictionary = dictionary; self.send = send; makeCapture = capture; self.interrupt = interrupt
         self.noticeDuration = noticeDuration; self.stopLimit = stopLimit
     }
 
@@ -83,12 +90,15 @@ final class VoiceController {
     }
 
     /// With `endpointing` the session ends by itself: it sends when the transcript has stayed quiet long enough, and closes silently when nothing is said.
-    func begin(source: Source = .click, endpointing: Endpointer? = nil) {
+    /// `confirmed` is false when only sound started it: the reply keeps going until words are heard.
+    func begin(source: Source = .click, endpointing: Endpointer? = nil, confirmed: Bool = true) {
         guard phase == .idle || phase == .notice else { return discardAhead() }
         noticeTask?.cancel()
         self.source = source
         endpointer = endpointing
         displayID = Self.displayUnderMouse()
+        interruptsOnWords = !confirmed
+        if confirmed { interrupt() }
         capture = makeCapture()
         (finalized, partial, modelProgress, notice, noticeAction) = ("", "", nil, nil, nil)
         queued.removeAll()
@@ -140,13 +150,14 @@ final class VoiceController {
         session = Task { [weak self, stopLimit] in
             let heard = await bounded(by: stopLimit, fallback: "") { await engine?.stop() ?? "" }
             guard let self, !Task.isCancelled else { return }
-            let final = heard.trimmingCharacters(in: .whitespacesAndNewlines)
-            let text = (final.isEmpty ? transcript : final).trimmingCharacters(in: .whitespacesAndNewlines)
+            let words = dictionary()
+            let final = DictionaryCorrector.correct(heard.trimmingCharacters(in: .whitespacesAndNewlines), using: words)
+            let text = DictionaryCorrector.correct((final.isEmpty ? transcript : final).trimmingCharacters(in: .whitespacesAndNewlines), using: words)
             // A transcript that never finalized may end mid-word ("yes..."), so it is good enough to send but never to answer a question.
-            if text.isEmpty { show(String(localized: "Didn't catch that.")) }
+            if text.isEmpty { onCancel?(); show(String(localized: "Didn't catch that.")) }
             else if let capture = takeCapture() { if let line = capture.heard(final) { show(line) } else { reset() } }
             else if send(text) { reset() }
-            else { show(String(localized: "Couldn't send. Your words are in the composer.")) }
+            else { onCancel?(); show(String(localized: "Couldn't send. Your words are in the composer.")) }
         }
     }
 
@@ -161,13 +172,19 @@ final class VoiceController {
         switch event {
         case .preparing(let fraction): modelProgress = fraction
         case .listening: modelProgress = nil; phase = .listening; endpointer?.feed(transcript)
-        case .partial(let text): partial = text; endpointer?.feed(transcript)
-        case .final(let text): finalized = text; partial = ""; endpointer?.feed(transcript)
+        case .partial(let text): partial = text; endpointer?.feed(transcript); interruptIfWords(text)
+        case .final(let text): finalized = text; partial = ""; endpointer?.feed(transcript); interruptIfWords(text)
         case .bands(let value):
             queued.append((max(Self.now, (queued.last?.due ?? 0) + BandAnalyzer.playoutSpacing), value))
             if queued.count > Self.queueLimit { queued.removeFirst() }
         case .failed(let message, let action): fail(message, action: action)
         }
+    }
+
+    private func interruptIfWords(_ text: String) {
+        guard interruptsOnWords, text.contains(where: { $0.isLetter || $0.isNumber }) else { return }
+        interruptsOnWords = false
+        interrupt()
     }
 
     private func fail(_ message: String, action: NoticeAction? = nil) {
@@ -183,6 +200,7 @@ final class VoiceController {
     private func stopEngine() {
         endpointTask?.cancel()
         takeCapture()?.abandoned()
+        onCancel?()
         session?.cancel()
         let engine = engine
         self.engine = nil

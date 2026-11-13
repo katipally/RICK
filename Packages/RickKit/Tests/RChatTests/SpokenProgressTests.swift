@@ -4,17 +4,17 @@ import Testing
 struct SpokenProgressTests {
     private let t0 = ContinuousClock.now
 
-    @Test func theFirstNoteWaitsTwentySecondsThenNotesKeepThirtySecondsApartUpToThree() {
+    @Test func theFirstNoteWaitsThreeSecondsThenNotesKeepThirtySecondsApartUpToThree() {
         var progress = SpokenProgress()
         func note(_ seconds: Int, label: String = "web", spoken: Bool = false) -> String? {
             progress.note(label: label, elapsed: .seconds(seconds), spokenSoFar: spoken, now: t0 + .seconds(seconds))
         }
-        #expect(note(19) == nil)
-        #expect(note(20) == "Still searching the web.")
-        #expect(note(49) == nil)
-        #expect(note(50, label: "computer") == "Still using your Mac.")
-        #expect(note(79) == nil)
-        #expect(note(80, label: "") == "Still working on it.")
+        #expect(note(2) == nil)
+        #expect(note(3) == "Still searching the web.")
+        #expect(note(32) == nil)
+        #expect(note(33, label: "computer") == "Still using your Mac.")
+        #expect(note(62) == nil)
+        #expect(note(63, label: "") == "Still working on it.")
         #expect(note(200) == nil, "at most three per run")
     }
 

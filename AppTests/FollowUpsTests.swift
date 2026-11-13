@@ -4,18 +4,12 @@ import RChat
 import RHome
 import REngine
 import RStore
-import RTimeline
 import XCTest
 
 @MainActor
 final class FollowUpsTests: XCTestCase {
     /// A Wednesday evening; tomorrow 9:00 is 2026-11-05T09:00Z.
     nonisolated private static let now = try! Date("2026-11-04T18:00:00Z", strategy: .iso8601)
-    nonisolated private static let calendar: Calendar = {
-        var calendar = Calendar(identifier: .gregorian)
-        calendar.timeZone = TimeZone(identifier: "UTC")!
-        return calendar
-    }()
 
     private final class Clock: @unchecked Sendable {
         var now: Date
@@ -35,24 +29,18 @@ final class FollowUpsTests: XCTestCase {
         var followUps: FollowUps
         var tasks: TaskStore
         var opened: Box<FollowUps.Target>
-        var scheduled: Box<String>
-        var whens: Box<Date>
     }
 
     @MainActor final class Box<T> {
         var values: [T] = []
     }
 
-    private func rig(_ center: ProactiveCenter, on: Bool = true) throws -> Rig {
+    private func rig(_ center: ProactiveCenter) throws -> Rig {
         let tasks = TaskStore(database: try .inMemory())
-        let (opened, scheduled, whens) = (Box<FollowUps.Target>(), Box<String>(), Box<Date>())
-        let followUps = FollowUps(center: center, tasks: tasks, isOn: { on }, schedule: { goal, note, when in scheduled.values.append(goal + "|" + note); whens.values.append(when) },
-                                  open: { opened.values.append($0) }, now: { Self.now }, calendar: { Self.calendar })
-        return Rig(followUps: followUps, tasks: tasks, opened: opened, scheduled: scheduled, whens: whens)
-    }
-
-    private func loop(_ text: String = "waiting for Sam's reply about the contract", kind: DigestItem.Kind = .openLoop, confidence: Double = 0.8) -> DigestItem {
-        DigestItem(id: "loop-1", kind: kind, text: text, quote: text, confidence: confidence, segmentID: 1, frameID: 5, bundleID: "com.example.mail", appName: "Mail", time: Self.now)
+        let opened = Box<FollowUps.Target>()
+        let followUps = FollowUps(center: center, tasks: tasks,
+                                  open: { opened.values.append($0) }, now: { Self.now })
+        return Rig(followUps: followUps, tasks: tasks, opened: opened)
     }
 
     /// A task that ended its turn with `report`, as the engine writes it.
@@ -124,7 +112,7 @@ final class FollowUpsTests: XCTestCase {
     func testTheTaskEventsReachTheWatcherThroughTheStore() async throws {
         let center = center(), rig = try rig(center)
         rig.followUps.expect(task: "t4", note: "check")
-        rig.followUps.start(items: nil)
+        rig.followUps.start()
         _ = try await rig.tasks.create(TaskRecord(id: "t4", origin: TaskRecord.backgroundOrigin, goal: "Follow up", status: .running), events: [.taskCreated(goal: "Follow up", origin: TaskRecord.backgroundOrigin)])
         try await Task.sleep(for: .milliseconds(100))
         _ = try await rig.tasks.update("t4") { record in
@@ -136,73 +124,5 @@ final class FollowUpsTests: XCTestCase {
         XCTAssertTrue(seen)
         XCTAssertEqual(center.current?.title, "Still nothing. Draft a nudge?")
         rig.followUps.stop()
-    }
-
-    // MARK: Waiting on someone
-
-    func testAnOpenLoopAboutWaitingBecomesAQuietOfferToCheckTomorrowAtNine() throws {
-        let (s, goal, note, when) = try XCTUnwrap(FollowUps.offer(for: loop(), now: Self.now, calendar: Self.calendar))
-        XCTAssertEqual(s.kind, .followUp)
-        XCTAssertEqual(s.audience, .fyi)
-        XCTAssertEqual(s.urgency, .low)
-        XCTAssertEqual(s.title, "Want me to check on this tomorrow?")
-        XCTAssertEqual(s.detail, "Mail: waiting for Sam's reply about the contract")
-        XCTAssertEqual(s.links.frameId, "5")
-        XCTAssertEqual(s.id, "follow-up.loop.loop-1")
-        XCTAssertLessThanOrEqual(try XCTUnwrap(s.expires).timeIntervalSince(Self.now), FollowUps.offerLifetime)
-        XCTAssertEqual(when, try Date("2026-11-05T09:00:00Z", strategy: .iso8601))
-        XCTAssertTrue(goal.hasPrefix("Follow up:") && note.contains("waiting for Sam's reply"))
-    }
-
-    func testOtherItemsAreNotOffered() {
-        XCTAssertNil(FollowUps.offer(for: loop("Meeting moved to 3pm"), now: Self.now, calendar: Self.calendar), "not waiting on anyone")
-        XCTAssertNil(FollowUps.offer(for: loop(kind: .promise), now: Self.now, calendar: Self.calendar))
-        XCTAssertNil(FollowUps.offer(for: loop(confidence: 0.5), now: Self.now, calendar: Self.calendar))
-    }
-
-    func testYesSchedulesTheFollowUpAndOnlyOnceForTheSameItem() async throws {
-        let center = center(), rig = try rig(center)
-        rig.followUps.consider([loop(), loop()])
-        let held = try XCTUnwrap(center.briefQueue.first, "fyi goes to the brief, not a pill")
-        XCTAssertEqual(center.briefQueue.count, 1)
-        await center.perform("yes", on: held.id)
-        XCTAssertEqual(rig.scheduled.values.count, 1)
-        XCTAssertTrue(rig.scheduled.values[0].contains("Follow up: waiting for Sam's reply"))
-        XCTAssertEqual(rig.whens.values, [try Date("2026-11-05T09:00:00Z", strategy: .iso8601)])
-    }
-
-    func testTheFollowUpsSwitchAndTheWatchersGateKeepOffersQuiet() async throws {
-        var settings = ProactiveSettings()
-        settings.followUps = false
-        let off = center(settings), a = try rig(off)
-        a.followUps.consider([loop()])
-        XCTAssertTrue(off.briefQueue.isEmpty)
-        XCTAssertEqual(off.history.last?.reason, "source")
-        let gate = center(), b = try rig(gate, on: false)
-        b.followUps.consider([loop()])
-        XCTAssertTrue(gate.history.isEmpty)
-    }
-
-    // MARK: Parking
-
-    func testParkingMakesAWaitingTaskWithAFollowUpThatContinuesIt() async throws {
-        let root = FileManager.default.temporaryDirectory.appendingPathComponent("rick-followups-test-\(UUID().uuidString)")
-        let home = RickHome(root: root)
-        try home.prepare()
-        defer { try? FileManager.default.removeItem(at: root) }
-        let core = RickCore(database: try RickDatabase.inMemory(), home: home)
-        let when = Date().addingTimeInterval(3_600)
-        try await FollowUps.park(goal: "Follow up: Sam's reply", note: "Check whether this has been answered yet: Sam's reply", when: when, core: core)
-        let waits = try await core.waitStore.list().filter { $0.state == .pending }
-        let wait = try XCTUnwrap(waits.first)
-        XCTAssertTrue(wait.summary.hasPrefix(ScheduleService.followUpSummary))
-        let found = try await core.taskStore.task(wait.taskID)
-        let task = try XCTUnwrap(found)
-        XCTAssertEqual(task.status, .waiting)
-        XCTAssertEqual(task.origin, TaskRecord.backgroundOrigin, "a background task: its approvals and Sentinel rules apply")
-        let tooFar = Date().addingTimeInterval(400 * 86_400)
-        do { try await FollowUps.park(goal: "g", note: "n", when: tooFar, core: core); XCTFail("more than a year away is refused") } catch {}
-        let cancelled = try await core.taskStore.recent(limit: 10).filter { $0.status == .cancelled }
-        XCTAssertEqual(cancelled.count, 1, "a task that could not be given its follow-up does not wait for good")
     }
 }

@@ -2,7 +2,7 @@ import RChat
 
 /// Starts and ends listening without a held key. A tap of the push-to-talk key toggles it: while Rick speaks it cuts the speech and listens,
 /// while it listens it sends early. The microphone does not open while Rick speaks, so Rick does not hear itself, unless Speak over Rick is on: then `AmbientListener` watches for the person talking over Rick and calls `bargedIn`.
-/// A task's spoken question reopens it once too when tap to talk is on, so the answer can be spoken.
+/// A spoken reply or a task's spoken question reopens it once too when tap to talk is on, so the answer can be spoken without another press.
 @MainActor
 final class HandsFreeController {
     /// How long after Rick stops speaking before the microphone opens, so the end of the speech is not heard as the person.
@@ -39,20 +39,21 @@ final class HandsFreeController {
     }
 
     /// Someone spoke over Rick. The speech is cut and the microphone opens at once, with no settle: the voice heard is theirs, not the tail of the reply.
+    /// Sound alone only silences the speech; the reply itself is interrupted once the transcript shows words, so a noise or an echo never ends it.
     func bargedIn() {
         guard settings().bargeIn, replies.isSpeaking else { return }
-        cut()
+        replies.cutOff()
         spokeAt = nil
-        open(noSpeech: settings().conversationWindow, allowed: { [weak self] in self?.settings().bargeIn == true })
+        open(noSpeech: settings().conversationWindow, confirmed: false, allowed: { [weak self] in self?.settings().bargeIn == true })
     }
 
     /// A message was sent, so the question it may have answered is no longer waiting.
     func userSent() { disarm(); opening?.cancel() }
 
-    /// Rick finished saying what it had queued. A spoken task question is the cue to listen.
+    /// Rick finished saying what it had queued. A spoken reply or task question is the cue to listen.
     func finishedSpeaking() {
         spokeAt = now()
-        armed = replies.asked
+        armed = replies.asked || replies.replied
         reopenIfDue()
     }
 
@@ -80,7 +81,7 @@ final class HandsFreeController {
 
     /// Opens the microphone once it is allowed; a window passed in closes quietly when nothing is said in it.
     /// `allowed` replaces the check that a tap or a spoken question makes, for a caller with its own setting.
-    private func open(noSpeech: Duration?, allowed: (() -> Bool)? = nil) {
+    private func open(noSpeech: Duration?, confirmed: Bool = true, allowed: (() -> Bool)? = nil) {
         opening?.cancel()
         let wait = spokeAt.map { Self.settle - (now() - $0) } ?? .zero
         opening = Task { [weak self] in
@@ -88,7 +89,7 @@ final class HandsFreeController {
             guard let self, !Task.isCancelled, canOpenMic, canHear(), voice.phase == .idle || voice.phase == .notice,
                   allowed?() ?? (settings().enabled && (noSpeech == nil || chatIdle())) else { return }
             let endpoint = settings().endpoint
-            voice.begin(source: .click, endpointing: noSpeech.map { Endpointer(quiet: endpoint, noSpeech: $0) } ?? Endpointer(quiet: endpoint))
+            voice.begin(source: .click, endpointing: noSpeech.map { Endpointer(quiet: endpoint, noSpeech: $0) } ?? Endpointer(quiet: endpoint), confirmed: confirmed)
         }
     }
 }

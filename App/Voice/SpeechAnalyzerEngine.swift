@@ -80,7 +80,13 @@ final class SpeechAnalyzerEngine: TranscriberEngine, @unchecked Sendable {
     /// Locales whose model this run has seen installed, so a hold does not ask the system again. Cleared for a locale when the analyzer fails to start.
     private static let installed = OSAllocatedUnfairLock(initialState: Set<String>())
 
-    init(audio: VoiceAudioEngine) { self.audio = audio }
+    /// Words to favour. `SpeechTranscriber` ignores contextual strings, so a session with any runs on `DictationTranscriber`, which honours them.
+    private var words: [String]
+    var vocabulary: [String] { lock.withLock { words } }
+
+    init(audio: VoiceAudioEngine, vocabulary: [String] = []) { self.audio = audio; words = vocabulary }
+
+    func setVocabulary(_ terms: [String]) { lock.withLock { words = terms } }
 
     func start(locale: Locale) -> AsyncStream<TranscriptEvent> {
         let (events, out) = AsyncStream<TranscriptEvent>.makeStream()
@@ -158,8 +164,22 @@ final class SpeechAnalyzerEngine: TranscriberEngine, @unchecked Sendable {
 
     private func run(locale: Locale, out: AsyncStream<TranscriptEvent>.Continuation) async throws {
         try await Self.authorize()
-        guard let supported = await SpeechTranscriber.supportedLocale(equivalentTo: locale) else { throw VoiceError.unsupportedLocale }
-        let transcriber = SpeechTranscriber(locale: supported, transcriptionOptions: [], reportingOptions: [.volatileResults], attributeOptions: [])
+        let vocabulary = self.vocabulary
+        if vocabulary.isEmpty {
+            guard let supported = await SpeechTranscriber.supportedLocale(equivalentTo: locale) else { throw VoiceError.unsupportedLocale }
+            let transcriber = SpeechTranscriber(locale: supported, transcriptionOptions: [], reportingOptions: [.volatileResults], attributeOptions: [])
+            try await run(transcriber, locale: supported, context: nil, out: out) { String($0.text.characters) }
+        } else {
+            guard let supported = await DictationTranscriber.supportedLocale(equivalentTo: locale) else { throw VoiceError.unsupportedLocale }
+            let transcriber = DictationTranscriber(locale: supported, contentHints: [], transcriptionOptions: [.punctuation], reportingOptions: [.volatileResults], attributeOptions: [])
+            let context = AnalysisContext()
+            context.contextualStrings[.general] = vocabulary
+            try await run(transcriber, locale: supported, context: context, out: out) { String($0.text.characters) }
+        }
+    }
+
+    private func run<Module: LocaleDependentSpeechModule>(_ transcriber: Module, locale supported: Locale, context: AnalysisContext?, out: AsyncStream<TranscriptEvent>.Continuation,
+                                                           text: @escaping (Module.Result) -> String) async throws {
         try await Self.installModel(for: transcriber, locale: supported, out: out)
         try Task.checkCancellation()
 
@@ -167,6 +187,7 @@ final class SpeechAnalyzerEngine: TranscriberEngine, @unchecked Sendable {
         let converter = try await AnalyzerInputConverter.converter(compatibleWith: [transcriber])
         let (inputs, builder) = AsyncStream<AnalyzerInput>.makeStream()
         lock.withLock { self.analyzer = analyzer; input = builder }
+        if let context { try await analyzer.setContext(context) }
 
         // The microphone may already be open from `listenAhead`; otherwise it starts now, while the analyzer loads its model. What it hears waits in `preRoll` until the analyzer takes it.
         let microphone = openMicrophone()
@@ -186,7 +207,7 @@ final class SpeechAnalyzerEngine: TranscriberEngine, @unchecked Sendable {
         }
 
         for try await result in transcriber.results {
-            let text = String(result.text.characters)
+            let text = text(result)
             if result.isFinal {
                 let all = lock.withLock { finalized += text; volatile = ""; return finalized }
                 out.yield(.final(all))
@@ -236,9 +257,10 @@ final class SpeechAnalyzerEngine: TranscriberEngine, @unchecked Sendable {
         }
     }
 
-    private static func installModel(for transcriber: SpeechTranscriber, locale: Locale, out: AsyncStream<TranscriptEvent>.Continuation) async throws {
-        if installed.withLock({ $0.contains(locale.identifier) }) { return }
-        if await AssetInventory.status(forModules: [transcriber]) == .installed { installed.withLock { _ = $0.insert(locale.identifier) }; return }
+    private static func installModel(for transcriber: some SpeechModule, locale: Locale, out: AsyncStream<TranscriptEvent>.Continuation) async throws {
+        let key = "\(type(of: transcriber)) \(locale.identifier)"
+        if installed.withLock({ $0.contains(key) }) { return }
+        if await AssetInventory.status(forModules: [transcriber]) == .installed { installed.withLock { _ = $0.insert(key) }; return }
         guard let request = try await AssetInventory.assetInstallationRequest(supporting: [transcriber]) else { return }
         let progress = Task {
             while !Task.isCancelled {
@@ -248,6 +270,6 @@ final class SpeechAnalyzerEngine: TranscriberEngine, @unchecked Sendable {
         }
         defer { progress.cancel() }
         try await request.downloadAndInstall()
-        installed.withLock { _ = $0.insert(locale.identifier) }
+        installed.withLock { _ = $0.insert(key) }
     }
 }

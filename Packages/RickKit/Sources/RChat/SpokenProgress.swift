@@ -1,7 +1,7 @@
 /// When a long run should say it is still going. Silence for a while after a request reads as a hang, but chatter during a short one is noise.
 /// The words come from the tool's name alone, never its arguments, so nothing private is said.
 public struct SpokenProgress: Sendable {
-    public static let first = Duration.seconds(20)
+    public static let first = Duration.seconds(3)
     public static let gap = Duration.seconds(30)
     public static let limit = 3
 
@@ -16,9 +16,10 @@ public struct SpokenProgress: Sendable {
         case "reminders": return String(localized: "Still checking your reminders.", bundle: .module, comment: comment)
         case "apps": return String(localized: "Still checking your apps.", bundle: .module, comment: comment)
         case "shortcuts": return String(localized: "Still running a shortcut.", bundle: .module, comment: comment)
+        case "automation": return String(localized: "Still running an automation.", bundle: .module, comment: comment)
         case "mail": return String(localized: "Still working with your mail.", bundle: .module, comment: comment)
         case "messages": return String(localized: "Still working with your messages.", bundle: .module, comment: comment)
-        case "timeline", "meeting_search": return String(localized: "Still searching your timeline.", bundle: .module, comment: comment)
+        case "meeting_search": return String(localized: "Still searching your meetings.", bundle: .module, comment: comment)
         case "chat_search": return String(localized: "Still searching your past chats.", bundle: .module, comment: comment)
         case "brief": return String(localized: "Still gathering your day.", bundle: .module, comment: comment)
         case "contacts": return String(localized: "Still looking up contacts.", bundle: .module, comment: comment)

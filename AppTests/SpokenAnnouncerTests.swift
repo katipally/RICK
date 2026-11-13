@@ -8,13 +8,13 @@ final class SpokenAnnouncerTests: XCTestCase {
     private let speech = RecordingSpeech()
     private var replies: SpokenReplies!
     private var announcer: SpokenAnnouncer!
-    private var enabled = true, chatIdle = true, voiceIdle = true, approvalsIdle = true
+    private var enabled = true, taskResults = true, chatIdle = true, voiceIdle = true, approvalsIdle = true
     private var offset = Duration.zero
     private let start = ContinuousClock.now
 
     override func setUp() async throws {
         replies = SpokenReplies(speech: speech, enabled: { true })
-        announcer = SpokenAnnouncer(replies: replies, enabled: { [unowned self] in enabled }, chatIdle: { [unowned self] in chatIdle },
+        announcer = SpokenAnnouncer(replies: replies, enabled: { [unowned self] in enabled }, taskResults: { [unowned self] in taskResults }, chatIdle: { [unowned self] in chatIdle },
                                     voiceIdle: { [unowned self] in voiceIdle }, approvalsIdle: { [unowned self] in approvalsIdle },
                                     now: { [unowned self] in start + offset }, recheck: .milliseconds(10))
     }
@@ -29,6 +29,22 @@ final class SpokenAnnouncerTests: XCTestCase {
         announcer.enqueue(notice(.finished(ok: true, summary: "Sent to alex.")))
         await eventually { !speech.said.isEmpty }
         XCTAssertEqual(speech.said, ["Your task Weekly report finished. Sent to alex."])
+    }
+
+    func testSaysAPlainLineWhenQuietAndNothingWhenDisabled() async {
+        announcer.say("Timer done: Tea")
+        await eventually { speech.said == ["Timer done: Tea"] }
+        enabled = false
+        announcer.say("Timer done: Eggs")
+        await quiet()
+        XCTAssertEqual(speech.said, ["Timer done: Tea"])
+    }
+
+    func testSpeakTaskResultsOffSilencesTasksButNotPlainLines() async {
+        taskResults = false
+        announcer.enqueue(notice(.finished(ok: true, summary: "Done.")))
+        announcer.say("Timer done: Tea")
+        await eventually { speech.said == ["Timer done: Tea"] }
     }
 
     func testClearDropsWhatIsWaitingSoNothingIsSpokenLater() async {

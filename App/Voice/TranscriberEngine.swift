@@ -41,12 +41,15 @@ protocol TranscriberEngine: Sendable {
     @discardableResult func stop() async -> String
     /// Opens the microphone before `start` and keeps what it hears in memory, so words said while the session starts are not lost. Nothing is transcribed until `start`.
     func listenAhead()
+    /// Replaces the words to favour. Takes effect only when called before `start`.
+    func setVocabulary(_ terms: [String])
     /// Releases the microphone and throws away everything heard, transcribed or not.
     func discard() async
 }
 
 extension TranscriberEngine {
     func listenAhead() {}
+    func setVocabulary(_ terms: [String]) {}
     func discard() async { await stop() }
 }
 

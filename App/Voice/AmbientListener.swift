@@ -89,7 +89,7 @@ final class AmbientListener {
             if ticker == nil {
                 ticker = Task { [weak self, poll] in
                     while !Task.isCancelled {
-                        try? await Task.sleep(for: poll)
+                        try? await Task.sleep(for: poll, tolerance: poll / 4)
                         guard let self, !Task.isCancelled else { return }
                         reconcile()
                     }
