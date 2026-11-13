@@ -200,6 +200,37 @@ class ZeroAndHugeTests(unittest.TestCase):
         self.assertEqual((stats["count"], stats["p50"], stats["max"]), (200000, 500, 1000))
 
 
+PERF_LOG = """\
+2026-11-04T10:00:00Z INFO perf turn.prep 120.5 ms budget 150.0 tool=x
+2026-11-04T10:00:01Z NOTICE perf turn.prep 300.0 ms budget 150.0
+2026-11-04T10:00:02Z NOTICE perf turn.prep 400.0 ms budget 150.0 k=v w=1
+2026-11-04T10:00:03Z INFO perf tool.call 60 ms tool=read_file
+2026-11-04T10:00:04Z INFO perf bogus line
+"""
+
+
+class PerfTests(unittest.TestCase):
+    def test_spans_get_percentiles_a_budget_and_an_over_budget_count(self):
+        perf = report(PERF_LOG)["perf"]
+        prep = perf["turn.prep"]
+        self.assertEqual((prep["count"], prep["p50"], prep["p95"], prep["max"], prep["budget"], prep["over_budget"]), (3, 300.0, 400.0, 400.0, 150.0, 2))
+        call = perf["tool.call"]
+        self.assertEqual((call["count"], call["max"], call["budget"], call["over_budget"]), (1, 60.0, None, 0))
+        self.assertNotIn("bogus", perf)
+
+    def test_markdown_lists_the_spans_and_an_empty_log_has_no_perf_section(self):
+        text = latency.render(report(PERF_LOG))
+        self.assertIn("| turn.prep | 3 | 300.0 | 400.0 | 400.0 | 150.0 | 2 |", text)
+        self.assertIn("| tool.call | 1 | 60.0 | 60.0 | 60.0 | n/a | 0 |", text)
+        self.assertNotIn("Perf spans", latency.render(report("")))
+        self.assertEqual(report("")["perf"], {})
+
+    def test_the_check_names_only_spans_whose_p95_is_over_budget(self):
+        self.assertEqual(latency.over_budget_spans(report(PERF_LOG)), ["turn.prep"])
+        fine = "2026-11-04T10:00:00Z INFO perf turn.prep 100.0 ms budget 150.0\n"
+        self.assertEqual(latency.over_budget_spans(report(fine)), [])
+
+
 class CliTests(unittest.TestCase):
     def run_cli(self, *args):
         env = dict(os.environ, PYTHONDONTWRITEBYTECODE="1")
@@ -230,6 +261,17 @@ class CliTests(unittest.TestCase):
             done = self.run_cli(str(empty))
             self.assertEqual(done.returncode, 0)
             self.assertIn("0 log line(s)", done.stdout)
+
+    def test_check_exits_three_on_a_p95_over_budget_and_zero_otherwise(self):
+        with tempfile.TemporaryDirectory() as folder:
+            log = Path(folder) / "rick.log"
+            log.write_text(PERF_LOG)
+            done = self.run_cli(str(log), "--check")
+            self.assertEqual(done.returncode, 3)
+            self.assertIn("turn.prep", done.stderr)
+            self.assertEqual(self.run_cli(str(log)).returncode, 0)
+            log.write_text(FIXTURE)
+            self.assertEqual(self.run_cli(str(log), "--check").returncode, 0)
 
     def test_a_bad_window_exits_two(self):
         self.assertEqual(self.run_cli("--since", "yesterday-ish").returncode, 2)

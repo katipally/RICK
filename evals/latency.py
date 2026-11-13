@@ -1,9 +1,10 @@
-"""Latency report from rick.log: model first token, first spoken sentence, first audio, and an end to end voice estimate.
+"""Latency report from rick.log: model first token, first spoken sentence, first audio, an end to end voice estimate, and Perf spans.
 
-Usage: python3 evals/latency.py [LOG ...] [--since WHEN] [--until WHEN] [--json PATH|-] [--max-gap SECONDS]
+Usage: python3 evals/latency.py [LOG ...] [--since WHEN] [--until WHEN] [--json PATH|-] [--max-gap SECONDS] [--check]
 LOG defaults to ~/.rick/logs/rick.log; pass rick.log.1 before rick.log to cover a rotation. WHEN is an ISO date or time (UTC when
 it has no offset) or an age such as 90m, 24h, 7d. --since is inclusive, --until exclusive. --json PATH also writes the JSON report,
-and --json - prints it instead of the Markdown. The log is read once, line by line. Exit code: 0, or 2 when a log cannot be read.
+and --json - prints it instead of the Markdown. The log is read once, line by line. Exit code: 0, 2 when a log cannot be read, or 3 with
+--check when a Perf span's p95 is over the budget its own log lines carry (the Swift side, RickLimits.Budget, owns every budget).
 
 Lines the report reads (Packages/RickKit/Sources/RChat/TurnLoop.swift, VoiceApprovals.swift, App/Voice/*), each ending with
 ", turn <id>" when the turn has a task id, and the two model round lines also with ", round <n>":
@@ -11,6 +12,7 @@ Lines the report reads (Packages/RickKit/Sources/RChat/TurnLoop.swift, VoiceAppr
   model round finished|failed|cancelled: ..., first token N ms|never
   Spoken reply: first sentence queued N ms after the first token
   Natural voice|System voice: first audio N ms after the first line was queued
+  perf <span> <ms> ms [budget <ms>] [k=v ...]   (Packages/RickKit/Sources/RHome/Perf.swift; logged at 50 ms or more, over budget, or always with RICK_PERF=all)
 
 Lines that carry a turn id are joined by it: a round end to its start by (turn, round), and a spoken reply and its first audio
 to each other by turn. Lines without one (older logs, a resumed turn, progress phrases) fall back to order among themselves: the model round that
@@ -39,6 +41,7 @@ ROUND_START = re.compile(r"^model round on (.+?), tools \d+, mode .*?" + TAG)
 ROUND_END = re.compile(r"^model round(?: (finished|failed|cancelled))?: .*first token (never|[\d.,\s\u00a0\u202f]+?\s*ms)" + TAG)
 SENTENCE = re.compile(r"^Spoken reply: first sentence queued (\d+) ms after the first token(?:, turn (?P<turn>[^\s,]+))?\s*$")
 AUDIO = re.compile(r"^(Natural|System) voice: first audio (\d+) ms after the first line was queued(?:, turn (?P<turn>[^\s,]+))?(?:, round \d+)?\s*$")
+PERF = re.compile(r"^perf (\S+) (\d+(?:\.\d+)?) ms(?: budget (\d+(?:\.\d+)?))?(?: (.*))?$")
 AGE = re.compile(r"^(\d+)([mhd])$")
 
 
@@ -80,6 +83,9 @@ class Report:
         self.sentence = array("q")
         self.audio = defaultdict(lambda: array("q"))
         self.turns = defaultdict(lambda: array("q"))
+        self.perf = defaultdict(lambda: array("d"))
+        self.perf_budget = {}
+        self.perf_over = defaultdict(int)
         self.turn_count = self.incomplete = self.unjoined_audio = 0
         self.lines = 0
         self.round = None
@@ -127,10 +133,21 @@ class Report:
             found = SENTENCE.match(message)
             if found:
                 self.start_turn(stamp, int(found[1]), found["turn"])
+        elif message.startswith("perf "):
+            found = PERF.match(message)
+            if found:
+                self.add_perf(found[1], float(found[2]), found[3])
         elif "voice: first audio" in message:
             found = AUDIO.match(message)
             if found:
                 self.join_audio(stamp, found[1], int(found[2]), found["turn"])
+
+    def add_perf(self, name, ms, budget):
+        self.perf[name].append(ms)
+        if budget:
+            self.perf_budget[name] = float(budget)
+            if ms > float(budget):
+                self.perf_over[name] += 1
 
     def start_turn(self, stamp, sentence, turn_id):
         if self.turn and not self.turn["id"]:
@@ -196,6 +213,8 @@ class Report:
                 **{voice: summarize(self.turns[voice]) for voice in voices},
                 "spoken_turns": self.turn_count, "incomplete_turns": self.incomplete, "unjoined_audio_lines": self.unjoined_audio,
             },
+            "perf": {name: {**summarize(self.perf[name]), "budget": self.perf_budget.get(name), "over_budget": self.perf_over[name]}
+                     for name in sorted(self.perf)},
         }
 
 
@@ -205,6 +224,11 @@ def cell(value):
 
 def row(name, stats, *extra):
     return f"| {name} | {stats['count']} | {cell(stats['p50'])} | {cell(stats['p95'])} | {cell(stats['max'])} |" + "".join(f" {e} |" for e in extra)
+
+
+def over_budget_spans(result):
+    """Names of Perf spans whose p95 is over the budget their lines carry."""
+    return [name for name, stats in result["perf"].items() if stats["budget"] is not None and stats["p95"] > stats["budget"]]
 
 
 def render(result):
@@ -224,6 +248,13 @@ def render(result):
     lines += ["", f"Spoken turns {e2e['spoken_turns']}, without every part {e2e['incomplete_turns']}, audio lines not joined to a turn "
               f"{e2e['unjoined_audio_lines']}. The estimate is first token + first sentence queued + first audio, counted from the "
               "start of the model round, so it excludes speech recognition and end-of-speech detection.", ""]
+    if result["perf"]:
+        lines += ["## Perf spans", "", "Only spans that ran 50 ms or more, went over budget, or were logged with RICK_PERF=all are counted.", "",
+                  "| Span | n | p50 ms | p95 ms | max ms | budget ms | over budget |", "| --- | ---: | ---: | ---: | ---: | ---: | ---: |"]
+        for name, stats in result["perf"].items():
+            budget = "n/a" if stats["budget"] is None else f"{stats['budget']:.1f}"
+            lines.append(f"| {name} | {stats['count']} | {stats['p50']:.1f} | {stats['p95']:.1f} | {stats['max']:.1f} | {budget} | {stats['over_budget']} |")
+        lines.append("")
     return "\n".join(lines)
 
 
@@ -234,6 +265,7 @@ def main(argv=None):
     parser.add_argument("--until", help="end of the window, exclusive")
     parser.add_argument("--json", dest="json_out", help="also write the JSON report to this path; - prints JSON instead of Markdown")
     parser.add_argument("--max-gap", type=int, default=MAX_GAP, help="seconds a voice line may trail its spoken reply line and still join it")
+    parser.add_argument("--check", action="store_true", help="exit 3 when a Perf span's p95 is over its budget")
     args = parser.parse_args(argv)
     try:
         since = stamp_of(args.since) if args.since else None
@@ -253,7 +285,10 @@ def main(argv=None):
     if args.json_out and args.json_out != "-":
         Path(args.json_out).write_text(json.dumps(result, indent=2) + "\n", encoding="utf-8")
     print(json.dumps(result, indent=2) if args.json_out == "-" else render(result))
-    return 0
+    over = over_budget_spans(result) if args.check else []
+    if over:
+        print(f"latency.py: p95 over budget: {', '.join(over)}", file=sys.stderr)
+    return 3 if over else 0
 
 
 if __name__ == "__main__":

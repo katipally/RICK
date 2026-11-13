@@ -2,6 +2,7 @@ import Foundation
 import os
 
 /// `os.Logger` plus an append-only file at `logs/rick.log`, rotated to `rick.log.1` past 5 MB.
+/// File lines are batched and written every 200 ms; an error or fault, `flush()` and a normal exit write at once, so a hard crash loses at most 200 ms of lower levels (os.Logger still has them).
 /// Each message is filed under the module that logged it (`RChat`, `REngine`, ...) as its os category.
 public enum RickLog {
     /// The one subsystem for every logger and signposter in the app.
@@ -21,12 +22,19 @@ public enum RickLog {
     }
 
     private static let loggers = OSAllocatedUnfairLock<[String: Logger]>(initialState: [:])
-    private static let file = OSAllocatedUnfairLock<URL?>(initialState: nil)
+    private static let sink = OSAllocatedUnfairLock<Sink?>(initialState: nil)
     static let rotationLimit = 5_000_000
+    private static let exitHook: Void = { _ = atexit { RickLog.flush() } }()
     private static let recentErrorLimit = 20
     private static let recentErrors = OSAllocatedUnfairLock(initialState: (logged: 0, lines: [String]()))
 
-    public static func use(file url: URL) { file.withLock { $0 = url } }
+    public static func use(file url: URL) {
+        _ = exitHook
+        sink.withLock { $0?.flush(); $0 = Sink(url: url, limit: rotationLimit) }
+    }
+
+    /// Writes every pending line to the file now. Runs by itself at normal exit; call it before reading the file back.
+    public static func flush() { sink.withLock { $0 }?.flush() }
 
     /// How many errors and faults have been logged so far. Take it before an operation, then pass it to `errors(since:)` to read what the operation logged.
     public static var errorCount: Int { recentErrors.withLock { $0.logged } }
@@ -54,29 +62,92 @@ public enum RickLog {
             return made
         }
         logger.log(level: level.type, "\(message, privacy: .public)")
-        let line = "\(Date.now.formatted(.iso8601)) \(level.rawValue) \(message)\n"
-        file.withLock { if let url = $0 { append(line, to: url, limit: rotationLimit) } }
-        if level == .error || level == .fault {
-            recentErrors.withLock { state in
-                state.logged += 1
-                state.lines.append(line.trimmingCharacters(in: .newlines))
-                if state.lines.count > recentErrorLimit { state.lines.removeFirst() }
-            }
+        let file = sink.withLock { $0 }
+        let now = Date.now
+        guard level == .error || level == .fault else { file?.append(level.rawValue, message, at: now); return }
+        file?.appendNow(level.rawValue, message, at: now)
+        recentErrors.withLock { state in
+            state.logged += 1
+            state.lines.append(Sink.line(level.rawValue, message, at: now).trimmingCharacters(in: .newlines))
+            if state.lines.count > recentErrorLimit { state.lines.removeFirst() }
         }
     }
 
-    static func append(_ line: String, to url: URL, limit: Int) {
-        let fm = FileManager.default
-        let size = (try? fm.attributesOfItem(atPath: url.path)[.size] as? Int) ?? 0
-        if size > limit {
-            let previous = url.appendingPathExtension("1")
-            try? fm.removeItem(at: previous)
-            try? fm.moveItem(at: url, to: previous)
+    /// The open log file. It is opened once and kept, with all state on one serial queue; `O_APPEND` keeps another process's writes whole.
+    /// A flush is one `write` plus one `fstat` and one `stat`, which notice a rotation or removal made by someone else. O(1) amortized per line.
+    final class Sink: @unchecked Sendable {  // every stored property is touched only on `queue`
+        private let queue = DispatchQueue(label: "com.rick.log", qos: .utility)
+        private let url: URL
+        private let limit: Int
+        private var fd: Int32 = -1
+        private var pending = [UInt8]()
+        private var flushArmed = false
+        /// Set after one notice that the disk is full, so a full disk costs one os log line instead of one per message.
+        private var diskFullNoticed = false
+        private static let flushDelay = DispatchTimeInterval.milliseconds(200)
+        private static let style = Date.ISO8601FormatStyle()
+
+        init(url: URL, limit: Int) { self.url = url; self.limit = limit }
+
+        deinit { if fd >= 0 { close(fd) } }
+
+        static func line(_ level: String, _ message: String, at date: Date) -> String { "\(date.formatted(style)) \(level) \(message)" }
+
+        /// Queues a line for the next batch.
+        func append(_ level: String, _ message: String, at date: Date) {
+            queue.async { [self] in
+                pending.append(contentsOf: (Self.line(level, message, at: date) + "\n").utf8)
+                guard !flushArmed else { return }
+                flushArmed = true
+                queue.asyncAfter(deadline: .now() + Self.flushDelay) { [self] in flushPending() }
+            }
         }
-        if !fm.fileExists(atPath: url.path) { fm.createFile(atPath: url.path, contents: nil) }
-        guard let handle = try? FileHandle(forWritingTo: url) else { return }
-        defer { try? handle.close() }
-        _ = try? handle.seekToEnd()
-        try? handle.write(contentsOf: Data(line.utf8))
+
+        /// Writes the line and everything queued before it.
+        func appendNow(_ level: String, _ message: String, at date: Date) {
+            queue.sync {
+                pending.append(contentsOf: (Self.line(level, message, at: date) + "\n").utf8)
+                flushPending()
+            }
+        }
+
+        func flush() { queue.sync { flushPending() } }
+
+        private func flushPending() {
+            flushArmed = false
+            guard !pending.isEmpty else { return }
+            defer { pending.removeAll(keepingCapacity: true) }
+            guard openCurrent() else { return }
+            var offset = 0
+            while offset < pending.count {
+                let written = pending[offset...].withUnsafeBytes { Foundation.write(fd, $0.baseAddress, $0.count) }
+                if written >= 0 { offset += written; continue }
+                if errno == EINTR { continue }
+                if errno == ENOSPC {
+                    if !diskFullNoticed {
+                        diskFullNoticed = true
+                        Logger(subsystem: RickLog.subsystem, category: "RHome").error("Disk is full: log lines are being dropped until space is freed")
+                    }
+                } else { close(fd); fd = -1 }
+                return
+            }
+            diskFullNoticed = false
+        }
+
+        /// Makes `fd` the file at `url`: reopened when another process moved or removed it, and rotated when it is over the limit.
+        private func openCurrent() -> Bool {
+            var mine = stat(), onDisk = stat()
+            if fd >= 0 {
+                if fstat(fd, &mine) == 0, stat(url.path, &onDisk) == 0, mine.st_ino == onDisk.st_ino {
+                    if mine.st_size <= limit { return true }
+                    let previous = url.appendingPathExtension("1")
+                    try? FileManager.default.removeItem(at: previous)
+                    try? FileManager.default.moveItem(at: url, to: previous)
+                }
+                close(fd)
+            }
+            fd = open(url.path, O_WRONLY | O_APPEND | O_CREAT | O_CLOEXEC, 0o600)
+            return fd >= 0
+        }
     }
 }
