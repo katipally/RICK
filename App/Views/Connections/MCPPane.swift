@@ -1,0 +1,102 @@
+import RMCP
+import SwiftUI
+
+struct MCPPane: View {
+    @Bindable var core: RickCore
+    @Bindable var draft: SettingsDraft
+    @Environment(\.settingsReport) private var report
+    @State private var testing: Set<String> = []
+    @State private var pendingRemoval: String?
+    @State private var secretName = ""
+    @State private var secretValue = ""
+
+    var body: some View {
+        SettingsSection("MCP connections", actionTitle: "Add…") { draft.showMCPImport.toggle() } content: {
+            Text("Connect external tools while keeping AI inference local. Local stdio servers run installed commands; remote servers receive tool arguments. Each tool call is reviewable before it is sent.")
+                .settingsFootnote(.rickTextSecondary)
+            if core.mcpServers.isEmpty { Text("No MCP servers added").settingsFootnote() }
+            ForEach(core.mcpServers) { server in
+                VStack(alignment: .leading, spacing: RickSpacing.xs) {
+                    HStack(spacing: RickSpacing.sm) {
+                        SettingsToggle("\(server.name)", footnote: "\(server.account.isEmpty ? "" : server.account + " · ")\(server.transport.rawValue) · MCP \(server.protocolVersion)",
+                                       isOn: Binding(get: { server.enabled }, set: { value in report.perform { try await core.setMCPEnabled(server.name, value) } }))
+                        Button(testing.contains(server.name) ? LocalizedStringKey("Testing…") : "Test") {
+                            testing.insert(server.name)
+                            Task { await core.testMCP(server.name); testing.remove(server.name) }
+                        }.disabled(!server.enabled || testing.contains(server.name))
+                        if server.transport == .http {
+                            Button("Sign out") { report.perform { try await core.signOutMCP(server.name) } }.help("Forget the saved sign-in for this server")
+                        }
+                        Button { pendingRemoval = server.name } label: { Image(systemName: "trash") }
+                            .buttonStyle(.rick(.ghost, size: .bare)).help("Remove connection").accessibilityLabel("Remove \(server.name)")
+                    }
+                    if let status = core.mcpStatus[server.name] { StatusLabel(text: "\(status.text)", tone: Self.tone(of: status)) }
+                    if server.transport == .http { MCPClientFields(core: core, server: server) }
+                }
+            }
+            if !core.mcpLiteralSecrets.isEmpty {
+                Text("These values in mcp.json look like secrets and are stored in plain text: \(core.mcpLiteralSecrets.joined(separator: ", ")).").settingsFootnote(.rickTextSecondary)
+                Button("Move to Keychain") { report.perform { try await core.moveMCPSecretsToKeychain() } }.font(.rickCaption)
+            }
+            Text("Keychain secrets").settingsFootnote(.rickTextSecondary)
+            HStack {
+                TextField("Name", text: $secretName).rickField()
+                SecureField("Value", text: $secretValue).rickField()
+                Button("Save") { report.perform { try MCPSecrets.set(secretValue, named: secretName); secretName = ""; secretValue = "" } }.disabled(secretName.isEmpty || secretValue.isEmpty)
+            }.font(.rickCaption)
+            Text("Use a saved secret in headers or env as keychain:NAME, or ${keychain:NAME} inside a longer value.").settingsFootnote()
+            if draft.showMCPImport {
+                Text("Paste an mcpServers JSON configuration").settingsFootnote(.rickTextSecondary)
+                TextEditor(text: $draft.mcpJSON).font(.rickMono).writingToolsBehavior(.disabled).frame(height: RickSize.editorTall)
+                    .scrollContentBackground(.hidden).rickCard(padding: RickSpacing.sm, radius: RickRadius.control)
+                HStack {
+                    Button("Example") { draft.mcpJSON = "{\n  \"mcpServers\": {\n    \"my-server\": {\n      \"command\": \"/absolute/path/to/server\",\n      \"args\": [],\n      \"protocolVersion\": \"2025-11-25\"\n    }\n  }\n}" }
+                    Button("Add servers") { report.perform { try await core.addMCPs(draft.mcpJSON); draft.mcpJSON = ""; draft.showMCPImport = false } }.disabled(draft.mcpJSON.isEmpty)
+                }.font(.rickCaption)
+                Text("Use command/args/env for stdio, or url/headers for Streamable HTTP. protocolVersion defaults to 2025-11-25; 2026-07-28 is also supported. Values are saved in ~/.rick/mcp.json, not encrypted. Use ${ENV_VAR} references for secrets available in Rick’s launch environment, or keychain:NAME for secrets saved below. Remote servers that need OAuth open a sign-in sheet on the first call. Add an \"account\" label to list one service twice. Remote servers can ask you for typed values; each request shows which server asked. Resources and prompts are not supported yet.")
+                    .settingsFootnote()
+            }
+        }
+        .holdsNotchOpen(pendingRemoval != nil)
+        .confirmationDialog("Remove this MCP connection?", isPresented: Binding(get: { pendingRemoval != nil }, set: { if !$0 { pendingRemoval = nil } })) {
+            if let name = pendingRemoval { Button("Remove \(name)", role: .destructive) { report.perform { try await core.removeMCP(name) }; pendingRemoval = nil } }
+            Button("Cancel", role: .cancel) { pendingRemoval = nil }
+        }
+    }
+
+    private static func tone(of status: MCPTestStatus) -> SettingsTone {
+        switch status {
+        case .connected: .success
+        case .connecting: .neutral
+        case .failed: .error
+        }
+    }
+}
+
+/// The OAuth client for servers that issue one by hand. Left empty, Rick registers itself.
+private struct MCPClientFields: View {
+    @Bindable var core: RickCore
+    let server: MCPServerConfig
+    @Environment(\.settingsReport) private var report
+    @State private var open = false
+    @State private var clientID = ""
+    @State private var secretName = ""
+
+    private static func secretName(of server: MCPServerConfig) -> String { String(server.clientSecret.dropFirst("keychain:".count)) }
+
+    var body: some View {
+        DisclosureGroup("Advanced", isExpanded: $open) {
+            VStack(alignment: .leading, spacing: RickSpacing.xs) {
+                TextField("OAuth client ID", text: $clientID).rickField()
+                TextField("Client secret, as a Keychain name (optional)", text: $secretName).rickField()
+                Text("Use these when the service gave you a client ID instead of letting Rick register. Save the secret under Keychain secrets first. Rick signs in at rick://oauth/callback in the app and at a local http://127.0.0.1 address from the command line, so register both with the service.")
+                    .settingsFootnote()
+                Button("Save") { report.perform { try await core.setMCPClient(server.name, id: clientID, secretName: secretName) } }
+                    .disabled(clientID == server.clientID && secretName == Self.secretName(of: server))
+            }
+            .font(.rickCaption)
+        }
+        .font(.rickCaption)
+        .onAppear { clientID = server.clientID; secretName = Self.secretName(of: server) }
+    }
+}

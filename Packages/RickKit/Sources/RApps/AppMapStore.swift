@@ -1,0 +1,117 @@
+import Foundation
+
+/// The generated app CLIs under `~/.rick/apps`, one `<bundle id>.json` each.
+public actor AppMapStore {
+    public static let maxMapBytes = 256 * 1024, maxMaps = 300
+    public nonisolated let directory: URL
+    public init(directory: URL) { self.directory = directory }
+
+    /// Every readable map, sorted by app name then bundle id. Unreadable or oversized files are skipped.
+    public func list() -> [AppMap] {
+        let files = (try? FileManager.default.contentsOfDirectory(at: directory, includingPropertiesForKeys: nil)) ?? []
+        return files.filter { $0.pathExtension == "json" && !$0.lastPathComponent.hasPrefix(".") }.sorted { $0.path < $1.path }.prefix(Self.maxMaps)
+            .compactMap { try? read($0) }
+            .sorted { ($0.appName.lowercased(), $0.bundleID) < ($1.appName.lowercased(), $1.bundleID) }
+    }
+
+    public func map(for bundleID: String) -> AppMap? {
+        guard Self.safe(bundleID) else { return nil }
+        return try? read(file(bundleID))
+    }
+
+    /// Finds a map by bundle id, then app name, then kebab-case app name, ignoring case: what `rick app <app>` receives. `id:<bundle id>` matches only a bundle id.
+    /// Throws `AppsError.ambiguous` when a name or slug fits several apps, so a command never lands on the wrong one.
+    public func find(_ query: String) throws -> AppMap? {
+        let maps = list(), lower = query.lowercased(), wanted = Self.slug(query)
+        let byID = { (id: String) in maps.first { $0.bundleID.lowercased() == id } }
+        if lower.hasPrefix("id:") { return byID(String(lower.dropFirst(3))) }
+        if let hit = byID(lower) { return hit }
+        for hits in [maps.filter { $0.appName.lowercased() == lower }, wanted.isEmpty ? [] : maps.filter { Self.slug($0.appName) == wanted }] {
+            if hits.count > 1 { throw AppsError.ambiguous(query, hits.map(\.bundleID)) }
+            if let hit = hits.first { return hit }
+        }
+        return nil
+    }
+
+    /// Replaces any earlier map for the same app. Atomic and owner-only.
+    public func install(_ map: AppMap) throws {
+        guard Self.safe(map.bundleID) else { throw AppsError.invalidMap("bundle id is not a safe file name") }
+        guard map.schemaVersion == AppMap.currentSchema else { throw AppsError.invalidMap("unsupported schema version \(map.schemaVersion)") }
+        guard !map.commands.isEmpty else { throw AppsError.invalidMap("it has no commands") }
+        let data = try map.json()
+        guard data.count <= Self.maxMapBytes else { throw AppsError.invalidMap("it is larger than \(Self.maxMapBytes / 1024) KB") }
+        if !FileManager.default.fileExists(atPath: file(map.bundleID).path), list().count >= Self.maxMaps { throw AppsError.invalidMap("at most \(Self.maxMaps) apps can have a CLI") }
+        try FileManager.default.createDirectory(at: directory, withIntermediateDirectories: true, attributes: [.posixPermissions: 0o700])
+        let target = file(map.bundleID)
+        try data.write(to: target, options: .atomic)
+        try FileManager.default.setAttributes([.posixPermissions: 0o600], ofItemAtPath: target.path)
+    }
+
+    public func remove(bundleID: String) throws {
+        guard Self.safe(bundleID), FileManager.default.fileExists(atPath: file(bundleID).path) else { return }
+        try FileManager.default.removeItem(at: file(bundleID))
+    }
+
+    public func setEnabled(bundleID: String, command: String, _ enabled: Bool) throws {
+        guard var map = map(for: bundleID) else { throw AppsError.notFound(bundleID) }
+        var found = false
+        for g in map.groups.indices { for c in map.groups[g].commands.indices where map.groups[g].commands[c].name == command { map.groups[g].commands[c].enabled = enabled; found = true } }
+        guard found else { throw AppsError.notFound(command) }
+        try install(map)
+    }
+
+    private func file(_ bundleID: String) -> URL { directory.appendingPathComponent(bundleID + ".json") }
+
+    private func read(_ url: URL) throws -> AppMap {
+        guard let size = try url.resourceValues(forKeys: [.fileSizeKey]).fileSize, size <= Self.maxMapBytes else { throw AppsError.invalidMap("file too large") }
+        let map = try AppMap.decode(Data(contentsOf: url))
+        guard map.schemaVersion == AppMap.currentSchema, url.lastPathComponent == map.bundleID + ".json" else { throw AppsError.invalidMap("unsupported or misnamed map") }
+        return map
+    }
+
+    static func safe(_ bundleID: String) -> Bool { bundleID.wholeMatch(of: /[A-Za-z0-9][A-Za-z0-9._\-]{0,127}/) != nil && !bundleID.contains("..") }
+    static func slug(_ text: String) -> String { text.lowercased().split { !$0.isLetter && !$0.isNumber }.joined(separator: "-") }
+}
+
+/// Text renderings of maps, shared by the agent tool and `rick app ... --help`.
+public enum AppMapText {
+    /// The installed apps for the system prompt. Depends only on the maps and `budget` (characters), never on the turn, so the cached prefix holds.
+    /// Sorted by app name; apps with no enabled command are left out; whatever does not fit becomes a `+N more` note. O(n log n).
+    public static func index(of maps: [AppMap], budget: Int = 2_000) -> String {
+        let usable = maps.filter { $0.commands.contains(where: \.enabled) }.sorted { ($0.appName.lowercased(), $0.bundleID) < ($1.appName.lowercased(), $1.bundleID) }
+        var lines: [String] = [], used = 0
+        for map in usable {
+            let groups = map.groups.filter { $0.commands.contains(where: \.enabled) }.map(\.name).joined(separator: ", ")
+            let when = map.useWhen.prefix(3).joined(separator: "; ")
+            let line = "\(map.appName) (\(map.bundleID)): \(map.summary.oneLine.clipped(100))" + (when.isEmpty ? "" : " Use for: \(when.clipped(120)).") + " Groups: \(groups)"
+            guard used + line.count + 1 <= budget else { continue }
+            lines.append(line); used += line.count + 1
+        }
+        guard !lines.isEmpty else { return "" }
+        return "App CLIs (typed commands for installed apps; try before driving the UI):\n" + lines.joined(separator: "\n")
+            + (lines.count < usable.count ? "\n+\(usable.count - lines.count) more apps." : "")
+    }
+
+    /// CLI-help style text: the whole map, or one command when `command` is given. Disabled commands are marked, not hidden.
+    public static func help(for map: AppMap, command name: String? = nil) -> String {
+        let app = AppMapStore.slug(map.appName)
+        if let name {
+            guard let command = map.command(named: name) else { return "No command \(name) in \(map.appName).\n" + help(for: map) }
+            let usage = command.args.map { arg in arg.required ? "--\(arg.name) <\(typeLabel(arg))>" : "[--\(arg.name) <\(typeLabel(arg))>]" }.joined(separator: " ")
+            var lines = ["rick app \(app) \(command.name)" + (usage.isEmpty ? "" : " " + usage), "", command.summary, "", "risk: \(command.risk.rawValue)" + (command.enabled ? "" : " (turned off)")]
+            if !command.args.isEmpty {
+                lines += ["", "Options:"] + command.args.map { "  --\($0.name) <\(typeLabel($0))>  " + ($0.required ? "(required) " : "") + $0.summary }
+            }
+            return lines.joined(separator: "\n")
+        }
+        var lines = ["\(map.appName) (\(map.bundleID))" + (map.appVersion.isEmpty ? "" : " \(map.appVersion)"), map.summary, "", "Usage: rick app \(app) <command> [--option value ...]", "       rick app \(app) <command> --help"]
+        for group in map.groups {
+            lines += ["", "\(group.name)" + (group.summary.isEmpty ? "" : ": \(group.summary)")]
+            let width = (group.commands.map(\.name.count).max() ?? 0) + 2
+            lines += group.commands.map { "  " + $0.name.padding(toLength: width, withPad: " ", startingAt: 0) + $0.summary + ($0.risk == .read ? "" : " [\($0.risk.rawValue)]") + ($0.enabled ? "" : " (off)") }
+        }
+        return lines.joined(separator: "\n")
+    }
+
+    private static func typeLabel(_ arg: AppArg) -> String { arg.type == .enumeration ? arg.choices.joined(separator: "|") : arg.type.rawValue }
+}
