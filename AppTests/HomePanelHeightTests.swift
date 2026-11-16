@@ -37,7 +37,7 @@ final class HomePanelHeightTests: XCTestCase {
         XCTAssertLessThan(status, 124 + NotchViewModel.chatsBarReserve)
         XCTAssertGreaterThanOrEqual(status, vm.closedNotchSize.height + 2 * NotchMetrics.cornerOpen.bottom)
         vm.homeBodyHeight = 100_000
-        XCTAssertEqual(vm.openContentSize(for: .chats).height, vm.homeMaxHeight)
-        XCTAssertLessThanOrEqual(vm.homeMaxHeight + NotchMetrics.trayGap + vm.trayHeight + NotchMetrics.shadowPadding, screen.visibleFrame.height)
+        XCTAssertEqual(vm.openContentSize(for: .chats).height, vm.panelMaxHeight)
+        XCTAssertLessThanOrEqual(vm.panelMaxHeight + NotchMetrics.trayGap + vm.trayHeight + NotchMetrics.shadowPadding, screen.visibleFrame.height)
     }
 }

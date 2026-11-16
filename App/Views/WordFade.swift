@@ -390,7 +390,8 @@ final class StreamFlow {
 /// A reply's Markdown text. While it streams, `StreamFlow` paces its words and each newly released word comes into focus.
 /// Every piece is the same view whether it is live, settled or finished, so no identity changes when a piece settles
 /// or the stream starts or ends; only the live tail repaints per frame. Under Reduce Motion words and sweeps only fade.
-/// Every text part of the reply this run streamed gets a `StreamFlow`, so it comes in word by word even when it first shows already finished.
+/// Every text part of the reply this run streamed gets a `StreamFlow`, so it comes in word by word even when it first shows already finished,
+/// unless an earlier view already showed it whole, such as the reply a new turn moves into the history, which has nothing left to reveal and measures nothing.
 /// Any other reply shows its text as the one piece, swept in the first time the newest reply is seen whole.
 struct FadingMarkdown: View {
     let text: String
@@ -407,6 +408,7 @@ struct FadingMarkdown: View {
     @State private var sweepEnd = Date.distantPast
     @Environment(\.accessibilityReduceMotion) private var reduceMotion
     @Environment(\.replyPaceSource) private var paceSource
+    @Environment(\.rickContentHidden) private var hidden
 
     private var live: Bool { message != nil && paceSource?.liveReplyID == message }
     private var shownBefore: String { message.flatMap { paceSource?.shown(part: part, of: $0) } ?? "" }
@@ -418,7 +420,8 @@ struct FadingMarkdown: View {
         let stack = VStack(alignment: .leading, spacing: 0) {
             ForEach(pieces.indices, id: \.self) { piece in
                 let live = box != nil && piece == pieces.count - 1
-                TimelineView(FadeSchedule(until: live ? fadeEnd : .distantPast)) { context in
+                // Out of sight nothing is drawn, so the frames stop; `measure` below keeps the reveal's bookkeeping going.
+                TimelineView(FadeSchedule(until: live && !hidden ? fadeEnd : .distantPast)) { context in
                     ReplyMarkdown(text: pieces[piece].text).equatable()
                         .textRenderer(WordFadeRenderer(box: live ? box : nil, frame: live ? Int(context.date.timeIntervalSinceReferenceDate * FadeSchedule.rate) : 0, blur: blur))
                 }
@@ -429,7 +432,7 @@ struct FadingMarkdown: View {
             if let box {
                 stack
                     .onPreferenceChange(Text.LayoutKey.self) { layouts in MainActor.assumeIsolated { measure(layouts) } }
-                    .onGeometryChange(for: ClosedRange<Double>.self, of: Self.visibleShare) { share in box.state.withLock { $0.visible = share } }
+                    .onGeometryChange(for: ClosedRange<Double>.self, of: { [hidden] in hidden ? 0...1 : Self.visibleShare($0) }) { share in box.state.withLock { $0.visible = share } }
             } else {
                 stack
             }
@@ -454,7 +457,7 @@ struct FadingMarkdown: View {
         let flow: StreamFlow
         if let existing = self.flow {
             flow = existing
-        } else if streaming || live {
+        } else if streaming || live && shownBefore.utf8.count < text.utf8.count {
             let shown = shownBefore
             flow = StreamFlow(text: text, streaming: true, shown: shown)
             self.flow = flow

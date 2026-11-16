@@ -95,7 +95,7 @@ public actor SessionManager {
         let found = try await database.writer.mappedWrite { db -> (id: String, session: String)? in
             guard let row = try Row.fetchOne(db, sql: "SELECT id, session_id FROM segment WHERE day = ? AND side = 0 ORDER BY started_at DESC LIMIT 1", arguments: [day]) else { return nil }
             try db.execute(sql: "UPDATE segment SET ended_at = NULL, close_reason = NULL WHERE id = ?", arguments: [row["id"] as String])
-            return (row["id"], row["session_id"])
+            return (try row.decode(forColumn: "id"), try row.decode(forColumn: "session_id"))
         }
         sessionID = found?.session
         return found?.id
@@ -116,7 +116,7 @@ public actor SessionManager {
     public func recoverOrphanedSegments(now: Date = .now) async throws {
         let touched = try await database.writer.mappedWrite { db -> Set<String> in
             var touched: Set<String> = []
-            for var record in try MessageRecord.filter(Column("status") == MessageRecord.Status.streaming.rawValue).fetchAll(db) {
+            for var record in try MessageRecord.readable(MessageRecord.filter(Column("status") == MessageRecord.Status.streaming.rawValue), in: db) {
                 var reply = Reply(blocks: decodeContent(record.contentJson), end: nil)
                 reply.finish(.interrupted)
                 record.status = MessageRecord.Status.interrupted.rawValue
@@ -155,10 +155,9 @@ public actor SessionManager {
             segment.endedAt = nil
             segment.closeReason = nil
             try segment.update(db)
-            let records = try MessageRecord.filter(Column("segment_id") == id)
+            let records = try MessageRecord.readable(MessageRecord.filter(Column("segment_id") == id)
                 .filter(Column("active") == true)
-                .order(Column("seq"))
-                .fetchAll(db)
+                .order(Column("seq")), in: db)
             return (try Self.stored(records, in: db), segment.side || (byDay && segment.day != today), segment.day)
         }
         segmentID = id
@@ -294,6 +293,13 @@ public actor SessionManager {
         if let owner { await changed(owner, partial: status == .streaming) }
     }
 
+    /// Keeps what Rick added to the newest user message of `segment` when it was sent, so the conversation replays that message as the model read it. An empty `context` clears it.
+    public func setTurnContext(_ context: String, inSegment segment: String) async throws {
+        try await database.writer.mappedWrite { db in
+            try db.execute(sql: "UPDATE message SET context = ? WHERE id = (SELECT id FROM message WHERE segment_id = ? AND role = 'user' AND kind = 'chat' AND active = 1 ORDER BY seq DESC LIMIT 1)", arguments: [context.isEmpty ? nil : context, segment])
+        }
+    }
+
     public func deactivateMessage(_ id: String) async throws {
         let owner = try await database.writer.mappedWrite { db -> String? in
             let owner = try String.fetchOne(db, sql: "SELECT segment_id FROM message WHERE id = ?", arguments: [id])
@@ -305,9 +311,10 @@ public actor SessionManager {
     }
 
     /// Records the facts that shaped each of these replies, replacing what was recorded before, so an empty list clears them. Rows of a deleted message cascade away.
+    /// A stopped reply keeps its note, so this lands even when the calling task was cancelled.
     public func recordMemory(_ used: [MemoryUsed], for messageIDs: [String]) async throws {
         guard !messageIDs.isEmpty else { return }
-        try await database.writer.mappedWrite { db in
+        try await database.writer.shieldedWrite { db in
             for id in messageIDs {
                 try db.execute(sql: "DELETE FROM message_memory WHERE message_id = ?", arguments: [id])
                 for item in used {
@@ -317,9 +324,20 @@ public actor SessionManager {
         }
     }
 
+    /// The memory block the conversation's first turn read, which later turns keep in its prompt so the cached prefix holds. Nil for a conversation that has none stored.
+    public func memoryBlock(for segment: String) async -> String? {
+        try? await database.reader.read { db in try String.fetchOne(db, sql: "SELECT memory FROM segment WHERE id = ?", arguments: [segment]) }
+    }
+
+    public func setMemoryBlock(_ block: String, for segment: String) async throws {
+        try await database.writer.mappedWrite { db in try db.execute(sql: "UPDATE segment SET memory = ? WHERE id = ?", arguments: [block, segment]) }
+    }
+
     /// Blanks this fact's text in the memory note of every reply that used it, since the person forgot it. The notes still say a memory was used. O(replies that used it).
+    /// A stored memory block cannot be edited per fact, so every one is dropped and a conversation reads its memory again.
     public func scrubMemory(factID: String) async throws {
         try await database.writer.mappedWrite { db in
+            try db.execute(sql: "UPDATE segment SET memory = NULL WHERE memory IS NOT NULL")
             try db.execute(sql: "UPDATE message_memory SET text = '' WHERE fact_id = ? AND text != ''", arguments: [factID])
         }
     }
@@ -372,10 +390,22 @@ public actor SessionManager {
         return String(localized: "\(stored ?? id) (deleted agent)", bundle: .module, comment: "Title of the chat thread of a deleted named agent; the argument is the agent's last name")
     }
 
-    private static func summary(_ row: Row) -> SegmentSummary {
-        SegmentSummary(id: row["id"], startedAt: row["started_at"], title: title(row["title"], source: row["source"]), preview: row["preview"],
-                       messageCount: row["message_count"], lastActivityAt: row["last_activity_at"], source: row["source"],
-                       side: row["side"], pinnedFacts: (row["pinned_facts"] as String?).flatMap { $0.data(using: .utf8) }.flatMap { try? JSONDecoder().decode([String].self, from: $0) } ?? [], archived: row["archived"])
+    private static func summary(_ row: Row) throws -> SegmentSummary {
+        SegmentSummary(id: try row.decode(forColumn: "id"), startedAt: try row.decode(forColumn: "started_at"), title: title(try row.decode(forColumn: "title"), source: try row.decode(forColumn: "source")),
+                       preview: try row.decode(forColumn: "preview"), messageCount: try row.decode(forColumn: "message_count"), lastActivityAt: try row.decode(forColumn: "last_activity_at"), source: try row.decode(forColumn: "source"),
+                       side: try row.decode(forColumn: "side"), pinnedFacts: (row["pinned_facts"] as String?).flatMap { $0.data(using: .utf8) }.flatMap { try? JSONDecoder().decode([String].self, from: $0) } ?? [], archived: try row.decode(forColumn: "archived"))
+    }
+
+    private static func cursor(_ row: Row) -> SegmentCursor? {
+        guard let at = try? row.decode(Date.self, forColumn: "last_activity_at"), let id = try? row.decode(String.self, forColumn: "id") else { return nil }
+        return SegmentCursor(lastActivityAt: at, id: id)
+    }
+
+    /// A row that no longer decodes is skipped and logged, so one bad conversation cannot empty a list.
+    private static func summaries(_ rows: [Row]) -> [SegmentSummary] {
+        rows.compactMap { row in
+            do { return try summary(row) } catch { RickLog.error("Skipped unreadable conversation \(row["id"] as String? ?? "?"): \(error.localizedDescription)"); return nil }
+        }
     }
 
     // MARK: - Side chats
@@ -425,7 +455,7 @@ public actor SessionManager {
     /// Side chats, newest activity first, kept apart from the paged list so an old one still shows. O(log S + L) on the `segment_side` index.
     public func sideChats(limit: Int = 100) async throws -> [SegmentSummary] {
         try await database.reader.read { db in
-            try Row.fetchAll(db, sql: "SELECT \(Self.summaryColumns) FROM segment WHERE side = 1 ORDER BY last_activity_at DESC, id DESC LIMIT ?", arguments: [limit]).map(Self.summary)
+            try Self.summaries(Row.fetchAll(db, sql: "SELECT \(Self.summaryColumns) FROM segment WHERE side = 1 ORDER BY last_activity_at DESC, id DESC LIMIT ?", arguments: [limit]))
         }
     }
 
@@ -441,9 +471,11 @@ public actor SessionManager {
             }
             sql += " ORDER BY last_activity_at DESC, id DESC LIMIT ?"
             arguments += [limit + 1]
-            let rows = try Row.fetchAll(db, sql: sql, arguments: arguments).map(Self.summary)
-            let items = Array(rows.prefix(limit))
-            return SegmentPage(items: items, next: rows.count > limit ? items.last.map { SegmentCursor(lastActivityAt: $0.lastActivityAt, id: $0.id) } : nil)
+            let rows = try Row.fetchAll(db, sql: sql, arguments: arguments)
+            let page = rows.prefix(limit)
+            // From the rows fetched, not the readable ones, so a page of damaged rows still leads to the next.
+            let next = rows.count > limit ? page.reversed().lazy.compactMap(Self.cursor).first : nil
+            return SegmentPage(items: Self.summaries(Array(page)), next: next)
         }
     }
 
@@ -497,15 +529,15 @@ public actor SessionManager {
             }
             sql += " ORDER BY last_activity_at DESC, id DESC LIMIT ? OFFSET ?"
             arguments += [limit + 1, max(offset, 0)]
-            let rows = try Row.fetchAll(db, sql: sql, arguments: arguments).map(Self.summary)
-            let items = Array(rows.prefix(limit))
+            let rows = try Row.fetchAll(db, sql: sql, arguments: arguments)
+            let items = Self.summaries(Array(rows.prefix(limit)))
             let hits = try items.compactMap { item -> SearchHit? in
                 guard let best = try Row.fetchOne(db, sql: """
                     SELECT m.id, m.seq, snippet(message_fts, 0, ?, ?, '…', 16) AS snippet FROM message m
                     CROSS JOIN message_key k ON k.message_id = m.id CROSS JOIN message_fts ON message_fts.rowid = k.id
                     WHERE m.segment_id = ? AND message_fts MATCH ? ORDER BY m.seq LIMIT 1
                     """, arguments: [Self.highlightStart, Self.highlightEnd, item.id, pattern]) else { return nil }
-                return SearchHit(summary: item, messageID: best["id"], messageSeq: best["seq"], snippet: best["snippet"])
+                return SearchHit(summary: item, messageID: try best.decode(forColumn: "id"), messageSeq: try best.decode(forColumn: "seq"), snippet: try best.decode(forColumn: "snippet"))
             }
             return SearchPage(hits: hits, next: rows.count > limit ? items.last.map { SegmentCursor(lastActivityAt: $0.lastActivityAt, id: $0.id) } : nil)
         }
@@ -520,7 +552,7 @@ public actor SessionManager {
     public func excerpt(inSegment id: String, around seq: Int, radius: Int) async throws -> (summary: SegmentSummary, messages: [StoredMessage])? {
         try await database.reader.read { db in
             guard let summary = try Row.fetchOne(db, sql: "SELECT \(Self.summaryColumns) FROM segment WHERE id = ?", arguments: [id]).map(Self.summary) else { return nil }
-            let records = try MessageRecord.filter(sql: "segment_id = ? AND seq BETWEEN ? AND ? AND \(Self.displayable)", arguments: [id, seq - radius, seq + radius]).order(Column("seq")).fetchAll(db)
+            let records = try MessageRecord.readable(MessageRecord.filter(sql: "segment_id = ? AND seq BETWEEN ? AND ? AND \(Self.displayable)", arguments: [id, seq - radius, seq + radius]).order(Column("seq")), in: db)
             return (summary, records.map(Self.stored))
         }
     }
@@ -546,6 +578,8 @@ public actor SessionManager {
         public let createdAt: Date
         public let kind: String
         public let provider: String?
+        /// What Rick added to a user message when it was sent, which the model reads with it each time the conversation is replayed.
+        public let context: String?
         /// The facts this reply drew on, in the order they were recorded.
         public var memory: [MemoryUsed] = []
 
@@ -559,16 +593,19 @@ public actor SessionManager {
             return Reply(blocks: content, end: ReplyEnd(status: status, failure: failure), provider: provider)
         }
 
-        public var transcriptMessage: NeutralMessage? { RStore.transcriptMessage(role: role, content: content, status: status) }
+        public var transcriptMessage: NeutralMessage? {
+            var message = RStore.transcriptMessage(role: role, content: content, status: status)
+            message?.context = context
+            return message
+        }
     }
 
     public func messages(inSegment id: String) async -> [StoredMessage] {
         (try? await database.reader.read { db -> [StoredMessage] in
-            let records = try MessageRecord
+            let records = try MessageRecord.readable(MessageRecord
                 .filter(Column("segment_id") == id)
                 .filter(Column("active") == true)
-                .order(Column("seq"))
-                .fetchAll(db)
+                .order(Column("seq")), in: db)
             return try Self.stored(records, in: db)
         }) ?? []
     }
@@ -583,7 +620,10 @@ public actor SessionManager {
                 source.base64Data = data.base64EncodedString()
                 return .image(source)
             }
-            return content.isEmpty ? nil : NeutralMessage(role: message.role, content: content)
+            guard !content.isEmpty else { return nil }
+            var loaded = NeutralMessage(role: message.role, content: content)
+            loaded.context = message.context
+            return loaded
         }
     }
 
@@ -617,13 +657,13 @@ public actor SessionManager {
 
     private static func header(_ db: Database, _ id: String) throws -> SegmentHeader? {
         try Row.fetchOne(db, sql: "SELECT id, started_at, last_activity_at FROM segment WHERE id = ?", arguments: [id])
-            .map { ($0["id"], $0["started_at"], $0["last_activity_at"]) }
+            .map { (try $0.decode(forColumn: "id"), try $0.decode(forColumn: "started_at"), try $0.decode(forColumn: "last_activity_at")) }
     }
 
     /// Up to `want` messages below `seq`, oldest first, and whether the segment has nothing older.
     private static func older(_ db: Database, _ segment: SegmentHeader, below seq: Int, want: Int) throws -> (rows: [HistoryRow], isFirst: Bool) {
-        let records = try MessageRecord.filter(sql: "segment_id = ? AND seq < ? AND \(displayable)", arguments: [segment.id, seq])
-            .order(Column("seq").desc).limit(want + 1).fetchAll(db)
+        let records = try MessageRecord.readable(MessageRecord.filter(sql: "segment_id = ? AND seq < ? AND \(displayable)", arguments: [segment.id, seq])
+            .order(Column("seq").desc).limit(want + 1), in: db)
         let isFirst = records.count <= want
         let messages = try stored(Array(records.prefix(want).reversed()), in: db)
         let rows = messages.enumerated().map { index, message in
@@ -661,7 +701,12 @@ public actor SessionManager {
                         next = nil
                         break
                     }
-                    target = ((row["id"], row["started_at"], row["last_activity_at"]), Int.max)
+                    do { target = ((try row.decode(forColumn: "id"), try row.decode(forColumn: "started_at"), try row.decode(forColumn: "last_activity_at")), Int.max) } catch {
+                        RickLog.error("Skipped unreadable conversation \(row["id"] as String? ?? "?") in history: \(error.localizedDescription)")
+                        guard let lastActivity = try? row.decode(forColumn: "last_activity_at") as Date, let id = try? row.decode(forColumn: "id") as String else { next = nil; break }
+                        after = (lastActivity, id)
+                        continue
+                    }
                 }
                 guard let (segment, bound) = target else { break }
                 after = (segment.lastActivityAt, segment.id)
@@ -687,8 +732,8 @@ public actor SessionManager {
     public func page(inSegment id: String, after seq: Int, limit: Int = 30) async throws -> (rows: [HistoryRow], hasMore: Bool) {
         try await database.reader.read { db in
             guard let segment = try Self.header(db, id) else { return ([], false) }
-            let records = try MessageRecord.filter(sql: "segment_id = ? AND seq > ? AND \(Self.displayable)", arguments: [id, seq])
-                .order(Column("seq")).limit(limit + 1).fetchAll(db)
+            let records = try MessageRecord.readable(MessageRecord.filter(sql: "segment_id = ? AND seq > ? AND \(Self.displayable)", arguments: [id, seq])
+                .order(Column("seq")).limit(limit + 1), in: db)
             let rows = try Self.stored(Array(records.prefix(limit)), in: db).map { HistoryRow(message: $0, segmentID: id, segmentStartedAt: segment.startedAt, startsSegment: false) }
             return (rows, records.count > limit)
         }
@@ -701,7 +746,10 @@ public actor SessionManager {
         for start in stride(from: 0, to: replies.count, by: 500) {
             let ids = replies[start..<min(start + 500, replies.count)]
             let rows = try Row.fetchAll(db, sql: "SELECT message_id, fact_id, text, recalled FROM message_memory WHERE message_id IN (\(databaseQuestionMarks(count: ids.count))) ORDER BY rowid", arguments: StatementArguments(ids))
-            for row in rows { used[row["message_id"], default: []].append(MemoryUsed(factID: row["fact_id"], text: row["text"], recalled: row["recalled"])) }
+            for row in rows {
+                do { used[try row.decode(forColumn: "message_id"), default: []].append(MemoryUsed(factID: try row.decode(forColumn: "fact_id"), text: try row.decode(forColumn: "text"), recalled: try row.decode(forColumn: "recalled"))) }
+                catch { RickLog.error("Skipped unreadable memory use: \(error.localizedDescription)") }
+            }
         }
         return records.map { var message = stored($0); message.memory = used[$0.id] ?? []; return message }
     }
@@ -715,7 +763,8 @@ public actor SessionManager {
             status: MessageRecord.Status(rawValue: r.status) ?? .complete,
             createdAt: r.createdAt,
             kind: r.kind,
-            provider: r.provider
+            provider: r.provider,
+            context: r.context
         )
     }
 
@@ -749,19 +798,23 @@ extension ReplyEnd {
     }
 }
 
-/// What the model sees of a stored message: a reply's text and tool steps, not its thinking. A stopped or interrupted
-/// reply counts because the user saw it; failed and empty replies do not.
+/// What the model sees of a stored message: a reply's text and tool steps, and the replay of what it was sent. A stopped or interrupted
+/// reply counts because the user saw it, even when all it did was run tool steps; failed and empty replies do not.
 public func transcriptMessage(role: MessageRole, content: [ContentBlock], status: MessageRecord.Status) -> NeutralMessage? {
     guard status != .error, status != .streaming else { return nil }
     guard role == .assistant else { return content.isEmpty ? nil : NeutralMessage(role: role, content: content) }
-    let message = NeutralMessage(role: .assistant, content: content.filter { block in
+    // A card is for the person, except that an undone one tells the model the reply's earlier words no longer hold, which the replay of what it was sent cannot say.
+    let undone = content.contains { if case .widget(let card) = $0 { card.undoneNote != nil } else { false } }
+    let message = NeutralMessage(role: .assistant, content: content.compactMap { block in
         switch block {
-        case .text: true
-        case .tool(let step): !step.isTaskReport
-        default: false
+        case .text: block
+        case .tool(let step): step.isTaskReport ? nil : block
+        case .widget(let card): card.undoneNote.map(ContentBlock.text)
+        case .replay: undone ? nil : block
+        default: nil
         }
     })
-    return message.plainText.isEmpty ? nil : message
+    return message.plainText.isEmpty && !message.content.contains { if case .tool = $0 { true } else { false } } ? nil : message
 }
 
 // Content (de)serialization: kept free-standing so both actor and helpers share it.
@@ -807,5 +860,16 @@ extension SessionManager: ChatSearching {
         guard segment != excluding, let found = try await excerpt(inSegment: segment, around: seq, radius: radius) else { return nil }
         return ChatExcerpt(title: found.summary.title ?? found.summary.preview, started: found.summary.startedAt,
                            lines: found.messages.map { ChatExcerpt.Line(fromUser: $0.role == .user, text: $0.reply.text, isMatch: $0.seq == seq) }.filter { !$0.text.isEmpty })
+    }
+}
+
+extension MessageRecord {
+    /// The rows of `request` that decode. A damaged one is logged and left out, so it cannot hide the rest of its conversation or stop it from opening.
+    static func readable(_ request: QueryInterfaceRequest<MessageRecord>, in db: Database) throws -> [MessageRecord] {
+        try Row.fetchAll(db, request).compactMap(readable)
+    }
+
+    static func readable(_ row: Row) -> MessageRecord? {
+        do { return try MessageRecord(row: row) } catch { RickLog.error("Skipped unreadable message \(row["id"] as String? ?? "?"): \(error.localizedDescription)"); return nil }
     }
 }

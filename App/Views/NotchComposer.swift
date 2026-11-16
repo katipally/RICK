@@ -42,7 +42,9 @@ struct NotchComposer: View {
     var onBackToLatest: () -> Void = {}
     /// The tallest the text field has been, for the zone the panel reserves under it.
     var onTrayHeight: (CGFloat) -> Void = { _ in }
-    /// The `@` list is showing, so the panel keeps its zone and room for it.
+    /// The composer's height as it is now, and zero once it leaves.
+    var onHeight: (CGFloat) -> Void = { _ in }
+    /// The `@` list, the `/` list or the `/routine` form is showing, so the panel keeps its zone and room for it.
     var onMentionOpen: (Bool) -> Void = { _ in }
 
     /// Size is one value and the buttons rest or merge with it, so everything that moves does so in one transaction on one curve.
@@ -57,6 +59,7 @@ struct NotchComposer: View {
     @State private var editor = ComposerEditor()
     /// The typed text from the last chip to the caret, which the `@` token is read from.
     @State private var mentionContext = ""
+    @State private var triggers = ComposerTriggers()
     /// What is drawn, which trails `state` by the fade-out; nil until the first frame.
     @State private var shown: PillState?
     @State private var layout = Layout()
@@ -83,6 +86,9 @@ struct NotchComposer: View {
     @State private var highlighted: String?
     /// Esc hides the list for the token being typed; the next token brings it back.
     @State private var mentionDismissed = false
+    /// The open `/routine` form, which takes the list's place under the field.
+    @State private var slashForm: RoutineSlashForm?
+    @State private var creating = false
     @ScaledMetric(relativeTo: .body) private var markSide = RickSize.fieldMark
     @Environment(\.accessibilityReduceMotion) private var reduceMotion
     @Environment(\.notchHost) private var host
@@ -108,7 +114,7 @@ struct NotchComposer: View {
     /// The `@` token being typed, while the field is up, uncovered and not dismissed.
     private var mention: MentionTrigger? {
         guard inComposer, !covered, !mentionDismissed else { return nil }
-        return MentionTrigger.parse(mentionContext)
+        return triggers.mention(in: mentionContext)
     }
     private var fileQuery: String? {
         guard let query = mention?.query, !query.isEmpty else { return nil }
@@ -120,7 +126,16 @@ struct NotchComposer: View {
         return MentionMatcher.rows(for: query, in: files + skills + AppCatalog.shared.apps + categories)
     }
     private var mentionSeams: MentionSeams { .live(database: chat.core.database, store: AttachmentStore(directory: chat.core.home.attachments)) }
-    private var activeRow: MentionRow? { mentionRows.first { $0.id == highlighted } ?? mentionRows.first }
+    /// The `/` word being typed, while the field is up, uncovered and not dismissed. A word that names no command shows no list and stays text.
+    private var slash: SlashTrigger? {
+        guard inComposer, !covered, !mentionDismissed, slashForm == nil else { return nil }
+        return triggers.slash(in: chat.draft)
+    }
+    private var slashRows: [MentionRow] { slash.map { SlashCommand.rows(for: $0.query) } ?? [] }
+    private var picking: Bool { mention != nil || !slashRows.isEmpty }
+    private var pickerRows: [MentionRow] { slash == nil ? mentionRows : slashRows }
+    private var activeRow: MentionRow? { active(in: pickerRows) }
+    private func active(in rows: [MentionRow]) -> MentionRow? { rows.first { $0.id == highlighted } ?? rows.first }
     /// The list sits under the field and may use what the canvas leaves below it, less the gap.
     private var mentionMaxHeight: CGFloat { max(0, min(NotchMetrics.mentionMaxHeight, attachRoom.below - rowHeight - RickSpacing.xs)) }
 
@@ -137,7 +152,7 @@ struct NotchComposer: View {
                     Spacer(minLength: 0)
                     trailing
                 }
-                .accessibilityHidden(detached)
+                .accessibilityHidden(true, isEnabled: detached)
             }
             .frame(width: span)
             .onHover { pointer.set($0) }
@@ -151,14 +166,20 @@ struct NotchComposer: View {
         }
         .overlay(alignment: .topLeading) {
             Group {
-                if mention != nil {
-                    MentionList(rows: mentionRows, highlighted: activeRow?.id, maxHeight: mentionMaxHeight,
+                if picking {
+                    // Matching runs over every file, app and skill, so the rows are made once per draw.
+                    let rows = pickerRows
+                    MentionList(rows: rows, highlighted: active(in: rows)?.id, maxHeight: mentionMaxHeight,
                                 onHover: { highlighted = $0 }, onPick: accept)
+                        .frame(width: width)
+                        .offset(y: rowHeight + RickSpacing.xs)
+                } else if slashForm != nil {
+                    RoutineSlashFormView(form: formBinding, maxHeight: mentionMaxHeight, creating: creating, onCreate: createRoutine, onCancel: closeForm)
                         .frame(width: width)
                         .offset(y: rowHeight + RickSpacing.xs)
                 }
             }
-            .rickAnimation(RickMotion.content, value: mention != nil)
+            .rickAnimation(RickMotion.content, value: picking || slashForm != nil)
         }
         .frame(width: span)
         // Outside the row's glass container, so the sheet never fuses with it.
@@ -183,7 +204,7 @@ struct NotchComposer: View {
             focus()
         }
         .onChange(of: state) { _, new in morph(to: new) }
-        .onChange(of: inputFocused) { _, focused in if focused { chat.core.warmMemory() } }
+        .onChange(of: inputFocused) { _, focused in if focused { chat.core.warmForTurn() } }
         .onChange(of: ideal) {
             if !placed { place() } else { refit() }
         }
@@ -200,18 +221,24 @@ struct NotchComposer: View {
             }
         }
         .onChange(of: canFocus) { focus() }
+        .onChange(of: host?.chatsMode) { refocus() }
         .onChange(of: card?.isPicking) { _, picking in
             if picking == false { focus() }
         }
-        .onChange(of: MentionTrigger.parse(mentionContext)) { old, new in
+        .onChange(of: triggers.mention(in: mentionContext)) { old, new in
             if let old, let new, new.isSameToken(as: old) { return }
             mentionDismissed = false
         }
-        .onChange(of: mention != nil, initial: true) { _, open in
+        .onChange(of: triggers.slash(in: chat.draft)) { old, new in
+            if let old, let new, new.isSameToken(as: old) { return }
+            mentionDismissed = false
+        }
+        .onChange(of: picking || slashForm != nil, initial: true) { _, open in
             onMentionOpen(open)
             if !open { (highlighted, savedAttachments) = (nil, nil) }
         }
-        .onDisappear { onMentionOpen(false) }
+        .onChange(of: layout.size.height, initial: true) { onHeight(layout.size.height) }
+        .onDisappear { onMentionOpen(false); onHeight(0) }
         .task(id: fileQuery) {
             guard let fileQuery else { files = []; return }
             guard (try? await Task.sleep(for: .milliseconds(150))) != nil else { return }
@@ -312,15 +339,15 @@ struct NotchComposer: View {
             .frame(height: inComposer ? nil : 0)
             .opacity(inComposer ? 1 : 0)
             .allowsHitTesting(inComposer && !covered)
-            .accessibilityHidden(!inComposer)
+            .accessibilityHidden(true, isEnabled: !inComposer)
     }
 
     // The keys the editor hands up: Return sends (Shift+Return is a newline, which the editor handles), Tab, arrows and Esc work the `@` list.
 
     private func submit() -> Bool {
         if state != .composer { return false }
-        if let mention, let row = activeRow,
-           MentionMatcher.returnAccepts(query: mention.query, chosen: row.id == highlighted) {
+        if let query = mention?.query ?? slash?.query, let row = activeRow,
+           MentionMatcher.returnAccepts(query: query, chosen: row.id == highlighted) {
             accept(row)
             return true
         }
@@ -335,7 +362,8 @@ struct NotchComposer: View {
     }
 
     private func dismissMention() -> Bool {
-        guard mention != nil else { return false }
+        if slashForm != nil { closeForm(); return true }
+        guard picking else { return false }
         mentionDismissed = true
         return true
     }
@@ -353,21 +381,26 @@ struct NotchComposer: View {
         }
     }
 
-    /// With nothing to send, hovering the row while Rick works or speaks turns the end button into Stop.
+    /// With nothing to send, hovering the row while Rick works or speaks turns the end button into Stop. Assistive tech cannot hover, so it always gets Stop while something can be stopped.
     private var trailing: some View {
+        let action = EndAction(stoppable: stoppable, hovered: hovered, canSend: chat.canSend, hasVoice: voice != nil)
+        let spoken = EndAction(stoppable: stoppable, hovered: true, canSend: chat.canSend, hasVoice: voice != nil)
         let dictate: LocalizedStringKey = chat.core.voiceEnabled ? "Click to dictate, or hold \(chat.core.voiceKey.label)" : "Click to dictate"
-        if stoppable, hovered, !chat.canSend {
-            return button(symbol: "stop.fill", label: "Stop", help: "Stop (Esc)", side: -1, action: onStop)
-        }
-        return button(symbol: micMode ? "mic.fill" : "arrow.up", label: micMode ? "Dictate" : "Send message",
-                      help: micMode ? dictate : nil, tint: micMode || !chat.canSend ? nil : .rickAccent, enabled: micMode || chat.canSend, side: -1) {
-            if micMode { voice?.begin() } else { send() }
+        return button(symbol: action.symbol, label: spoken.label,
+                      help: action == .stop ? "Stop (Esc)" : action == .dictate ? dictate : action.label,
+                      tint: action == .send && chat.canSend ? .rickAccent : nil, enabled: action != .send || chat.canSend || spoken == .stop, side: -1,
+                      assistive: spoken == .stop && action != .stop ? onStop : nil) {
+            switch action {
+            case .stop: onStop()
+            case .dictate: voice?.begin()
+            case .send: if chat.canSend { send() }
+            }
         }
     }
 
     /// `side` is the pill's direction from the button. A button rests at the composer's end and buds out of the pill, merging into its middle.
     private func button(symbol: String, label: LocalizedStringKey, help: LocalizedStringKey?, tint: Color? = nil, enabled: Bool = true,
-                        side: CGFloat, action: @escaping () -> Void) -> some View {
+                        side: CGFloat, assistive: (() -> Void)? = nil, action: @escaping () -> Void) -> some View {
         let rest = layout.buttons
         let away = rest || reduceMotion
         return Button(action: action) {
@@ -381,6 +414,7 @@ struct NotchComposer: View {
                 .frame(width: NotchMetrics.composerButton, height: NotchMetrics.composerButton)
                 .rickGlass(Circle(), tint: tint?.opacity(rest ? 1 : 0), interactive: true)
                 .contentShape(Circle())
+                .accessibilityHidden(true)
         }
         .buttonStyle(.plain)
         .disabled(!enabled || !rest || state != .composer)
@@ -390,6 +424,9 @@ struct NotchComposer: View {
         .covered(covered || reduceMotion && !rest)
         .help(help ?? label)
         .accessibilityLabel(label)
+        .accessibilityAction(.default) { (assistive ?? action)() }
+        // A button resting inside the pill, or still moving out of it, shares its frame with the other one.
+        .accessibilityHidden(true, isEnabled: !rest || morphing)
     }
 
     private func send() {
@@ -399,7 +436,7 @@ struct NotchComposer: View {
     }
 
     private func moveHighlight(_ step: Int) -> Bool {
-        let rows = mentionRows
+        let rows = pickerRows
         guard !rows.isEmpty else { return recallLastPrompt(step) }
         let index = rows.firstIndex { $0.id == highlighted } ?? 0
         highlighted = rows[min(max(index + step, 0), rows.count - 1)].id
@@ -416,6 +453,7 @@ struct NotchComposer: View {
     /// A file becomes an attachment chip when the attachment loader takes it; anything else, or a file too big for it, becomes a file chip that gives the agent's tools its path.
     /// An app or skill becomes a chip whose text is what the model reads: `$name` is how a skill is picked in a message.
     private func accept(_ row: MentionRow) {
+        if let command = SlashCommand.command(for: row) { open(command); return }
         guard let mention else { return }
         guard row.item.access == .ready else { resolveAccess(row.item); return }
         highlighted = nil
@@ -434,6 +472,7 @@ struct NotchComposer: View {
             }
         case .skills: insert([.mention(Mention(kind: .skill, name: row.item.title, text: "$\(row.item.title)")), .text(" ")], at: anchor)
         case .apps: insert([.mention(Mention(kind: .app, name: row.item.title, text: "Use the \(row.item.title) app")), .text(" ")], at: anchor)
+        case .commands: break
         case .attachments, .people, .photos, .windows:
             let (item, draft, seams) = (row.item, chat.draftID, mentionSeams)
             let (vision, characters) = (chat.core.supportsImages, MentionCategories.characters(contextTokens: chat.core.contextSize))
@@ -442,10 +481,37 @@ struct NotchComposer: View {
                 guard chat.draftID == draft else { return }
                 var chips: [ComposerSegment] = []
                 if chat.phase == .idle { chips = payload.attachments.flatMap { [.attachment($0), .text(" ")] } }
-                if !payload.text.isEmpty { chips += [.mention(Mention(kind: item.group.mentionKind, name: item.title, text: payload.text)), .text(" ")] }
+                if let kind = item.group.mentionKind, !payload.text.isEmpty { chips += [.mention(Mention(kind: kind, name: item.title, text: payload.text)), .text(" ")] }
                 insert(chips, at: anchor)
             }
         }
+        focus()
+    }
+
+    /// A command takes the typed word with it and opens what it names under the field. Another command is another case here.
+    private func open(_ command: SlashCommand) {
+        chat.draft = []
+        highlighted = nil
+        inputFocused = false
+        if command == .routine { slashForm = RoutineSlashForm() }
+    }
+
+    /// SwiftUI still reads the form once after it closes, while the sheet animates out; that read gets a blank form instead of unwrapping nil.
+    private var formBinding: Binding<RoutineSlashForm> {
+        Binding(get: { slashForm ?? RoutineSlashForm() }, set: { if slashForm != nil { slashForm = $0 } })
+    }
+
+    private func createRoutine() {
+        guard let form = slashForm, form.canCreate, !creating else { return }
+        creating = true
+        Task {
+            if await chat.runDirect(form.action(), line: form.line) { closeForm() }
+            creating = false
+        }
+    }
+
+    private func closeForm() {
+        slashForm = nil
         focus()
     }
 
@@ -468,6 +534,9 @@ struct NotchComposer: View {
     }
 
     private func focus() { if canFocus, state == .composer, !covered { inputFocused = true } }
+
+    /// After the field's resign has reached `inputFocused`, which it does on a task of its own.
+    private func refocus() { Task { focus() } }
 }
 
 // MARK: - Detach
@@ -755,6 +824,31 @@ final class ComposerDetach {
     }
 }
 
+/// What the composer's end button does, which is the one source of its glyph and its spoken name.
+enum EndAction: Equatable {
+    case stop, dictate, send
+
+    init(stoppable: Bool, hovered: Bool, canSend: Bool, hasVoice: Bool) {
+        self = stoppable && hovered && !canSend ? .stop : !canSend && hasVoice ? .dictate : .send
+    }
+
+    var symbol: String {
+        switch self {
+        case .stop: "stop.fill"
+        case .dictate: "mic.fill"
+        case .send: "arrow.up"
+        }
+    }
+
+    var label: LocalizedStringKey {
+        switch self {
+        case .stop: "Stop"
+        case .dictate: "Dictate"
+        case .send: "Send message"
+        }
+    }
+}
+
 /// Whether the pointer is over something, letting go `hold` after it leaves and not at all if it comes back first.
 @MainActor @Observable
 final class HoverHold {
@@ -810,6 +904,8 @@ final class ClosedPill {
     static let secondsPerWord = 0.3
     /// A reply that has no text in the pill stays long enough to be noticed and hovered.
     static let readySeconds = 5.0
+    /// A card in the pill is for acting on, so it stays longer than a line of words, and longer still while the pointer is on it.
+    static let cardSeconds = 8.0
     static let hintDelay = 1.0
     /// The shortest any ended turn's pill stays; after it, a click or key elsewhere ends it.
     static let minimumSeconds = 2.0
@@ -841,7 +937,8 @@ final class ClosedPill {
     static func dwell(_ state: PillState) -> TimeInterval? {
         switch state {
         case .reply(let text): noticeSeconds + secondsPerWord * Double(WordPacer.wordCount(PillReply.plain(text)))
-        case .replyReady: readySeconds
+        case .replyReady, .cardReady: readySeconds
+        case .card: cardSeconds
         default: nil
         }
     }
@@ -863,7 +960,7 @@ final class ClosedPill {
         target = floating
         if ended {
             let held = atLimit ? PillState.limited : answer() ?? .done
-            target = said && held == .replyReady ? nil : held
+            target = said && held.isChip ? nil : held
         }
         if let target { shown = target }
         guard ended, let target else { return }
@@ -879,7 +976,7 @@ final class ClosedPill {
             try? await Task.sleep(for: .seconds(Self.tick))
             guard !Task.isCancelled else { return }
             waited += Self.tick
-            if state == .replyReady, waited >= Self.hintDelay, !hint { hint = true }
+            if state.isChip, waited >= Self.hintDelay, !hint { hint = true }
             guard !pointerOver else { continue }
             if waited >= minimum, idleSince() < waited - minimum { break }
             left -= Self.tick / (userActive() ? Self.busyStretch : 1)
@@ -893,5 +990,26 @@ private extension View {
     /// Leaves the glass group and fades out while the attach sheet covers the row. The text keeps its layout, so nothing shifts.
     func covered(_ covered: Bool) -> some View {
         rickGlassHidden(covered).allowsHitTesting(!covered)
+    }
+}
+
+/// The `@` token and `/` word the draft holds. Each is parsed when its input changes, and every reader in the same pass shares that parse.
+@MainActor
+final class ComposerTriggers {
+    private var context: String?
+    private var token: MentionTrigger?
+    private var draft: [ComposerSegment]?
+    private var word: SlashTrigger?
+    /// How many parses ran, for the tests.
+    private(set) var parses = 0
+
+    func mention(in context: String) -> MentionTrigger? {
+        if context != self.context { (self.context, token) = (context, MentionTrigger.parse(context)); parses += 1 }
+        return token
+    }
+
+    func slash(in draft: [ComposerSegment]) -> SlashTrigger? {
+        if draft != self.draft { (self.draft, word) = (draft, SlashTrigger.parse(draft)); parses += 1 }
+        return word
     }
 }

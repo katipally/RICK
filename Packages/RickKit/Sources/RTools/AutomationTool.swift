@@ -16,13 +16,16 @@ import RHome
 }
 
 /// Rung 1 of the ladder: reach an app through its scripting verbs or URL scheme, with no UI and no focus change.
-public struct AutomationTool: Tool {
+public struct AutomationTool: Tool, ReadOnlyCall {
     public let name = "automation"
     public let description = "Try before UI: script runs AppleScript in an app, dictionary lists its verbs, openURL opens its URL scheme. Asks unless read-only."
     let gate: ToolGate
     let process: any ProcessRunning
     var locate: @Sendable (String) -> URL? = { NSWorkspace.shared.urlForApplication(withBundleIdentifier: $0) }
     var open: @Sendable (URL) async throws -> Void = { try await BackgroundOpen.open($0) }
+
+    /// script is left out: whether it only reads takes the app's dictionary, which a synchronous check cannot reach.
+    public func isReadOnly(_ a: AutomationArguments) -> Bool { a.action == .dictionary }
 
     public func call(arguments a: AutomationArguments) async throws -> String {
         switch a.action {

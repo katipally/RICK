@@ -1,6 +1,7 @@
 import Foundation
 import FoundationModels
 import RChat
+import RHome
 import os
 
 /// What differs between Anthropic's Messages API and a server that copies it.
@@ -94,7 +95,7 @@ struct AnthropicModel: LanguageModel {
 
             enum Block { case text(String), thinking(String), tool(id: String, name: String, sent: Int) }
             var blocks: [Int: Block] = [:]
-            var input = LanguageModelExecutorGenerationChannel.Usage.Input(totalTokenCount: 0, cachedTokenCount: 0), output = 0, reasoning = 0
+            var input = LanguageModelExecutorGenerationChannel.Usage.Input(totalTokenCount: 0, cachedTokenCount: 0), output = 0, reasoning = 0, written = 0
             let callsID = UUID().uuidString
             func usage() -> LanguageModelExecutorGenerationChannel.Response.Action {
                 .updateUsage(input: input, output: .init(totalTokenCount: output, reasoningTokenCount: reasoning))
@@ -103,7 +104,9 @@ struct AnthropicModel: LanguageModel {
                 let index = event["index"] as? Int ?? 0
                 switch event["type"] as? String {
                 case "message_start":
-                    input = Self.input(from: (event["message"] as? [String: Any])?["usage"] as? [String: Any]) ?? input
+                    let started = (event["message"] as? [String: Any])?["usage"] as? [String: Any]
+                    input = Self.input(from: started) ?? input
+                    written = started?["cache_creation_input_tokens"] as? Int ?? written
                     await channel.send(.response(action: usage()))
                 case "content_block_start":
                     let block = event["content_block"] as? [String: Any] ?? [:]
@@ -139,6 +142,7 @@ struct AnthropicModel: LanguageModel {
                     // Only the last message_delta carries the breakdown.
                     reasoning = (used?["output_tokens_details"] as? [String: Any])?["thinking_tokens"] as? Int ?? reasoning
                     input = Self.input(from: used) ?? input
+                    written = used?["cache_creation_input_tokens"] as? Int ?? written
                     await channel.send(.response(action: usage()))
                     if (event["delta"] as? [String: Any])?["stop_reason"] as? String == "max_tokens" {
                         // The cut falls in the last block, so only that one can be a call with half its arguments.
@@ -152,6 +156,7 @@ struct AnthropicModel: LanguageModel {
                 default: break
                 }
             }
+            RickLog.info("cache on \(configuration.dialect.provider.rawValue): \(input.cachedTokenCount) read, \(written) written, \(input.totalTokenCount - input.cachedTokenCount - written) uncached\(TurnTag.logSuffix)")
         }
 
         /// A request that nothing will follow up on: no tools, one prompt, and no earlier reply or tool round. Caching it would only pay the write.
@@ -168,8 +173,8 @@ struct AnthropicModel: LanguageModel {
             return prompts <= 1
         }
 
-        /// The Messages request for one model round. Only the latest tool-using turn replays its thinking, which the API requires there
-        /// and ignores elsewhere, so a compacted history never carries a block the provider has not seen in that position.
+        /// The Messages request for one model round. Every thinking block of the history is sent back as it came, which the API requires in the turn in progress and keeps or drops by model for earlier ones;
+        /// a block that no longer follows what it followed is refused or dropped by the API, which `respond` answers with `ThinkingBinding`.
         /// A picture in a tool result goes inside the `tool_result` for Anthropic. MiniMax documents images only as message content, so its pictures follow the round's results as image blocks of the same user message.
         /// Without `vision` the pictures are left out and the tool's text stands alone.
         static func body(_ request: LanguageModelExecutorGenerationRequest, model: String, dialect: AnthropicDialect = .anthropic, dropMismatched: Bool = false, effort: Effort = .default, sendsToolChoice: Bool = true, ttl: CacheTTL = .fiveMinutes, vision: Bool = true) -> [String: Any] {
@@ -190,16 +195,18 @@ struct AnthropicModel: LanguageModel {
                 add("user", pictures)
                 pictures = []
             }
-            let lastPrompt = request.transcript.lastIndex { if case .prompt = $0 { true } else { false } } ?? -1
-            for (position, entry) in request.transcript.enumerated() {
+            var turnStart = -1
+            for entry in request.transcript {
                 if case .toolOutput = entry {} else { addPictures() }
                 switch entry {
                 case .instructions(let item): system.append(Wire.text(item.segments))
-                case .prompt(let item): add("user", parts(item.segments))
+                case .prompt(let item):
+                    add("user", parts(item.segments))
+                    if let last = messages.last, last.role == "user", !last.content.contains(where: { $0["type"] as? String == "tool_result" }) { turnStart = messages.count - 1 }
                 case .response(let item): add("assistant", parts(item.segments).filter { $0["type"] as? String == "text" })
                 case .reasoning(let item):
                     let signature = item.signature.flatMap { String(data: $0, encoding: .utf8) }
-                    if position > lastPrompt, signature != nil || dialect == .minimax {
+                    if signature != nil || dialect == .minimax {
                         var block: [String: Any] = ["type": "thinking", "thinking": Wire.text(item.segments)]
                         block["signature"] = signature
                         add("assistant", [block])
@@ -217,17 +224,21 @@ struct AnthropicModel: LanguageModel {
             }
             addPictures()
             if messages.first?.role == "assistant" { messages.insert(("user", [["type": "text", "text": "(The conversation so far was shortened.)"]]), at: 0) }
-            // Up to four breakpoints: the last tool (tools cache as one prefix), the system prompt, and the last two messages, which each round moves forward so the next reads back what this one wrote.
+            // Up to four breakpoints: the last tool (tools cache as one prefix), the system prompt, the last message, which each round moves forward so the next reads back what this one wrote,
+            // and the message the turn before this one last sent, which lasts as long as the tools do so a pause between messages keeps the history. With no turn before, the message ahead of the last takes that mark.
+            // That message is two before `turnStart`, not the reply between them: the reply was never sent, so a 1h mark on it is a miss, and a miss at a 1h mark discards the 5m entries before it, which rewrote the whole
+            // last turn every turn. Source: platform.claude.com prompt-caching, mixing TTLs, 2026-11-15.
             // Prompts under the model's minimum are simply not cached. A thinking block cannot carry one, so a message that is only thinking gets none.
             let caches = dialect == .minimax || !isOneShot(request)
-            func mark(_ message: Int) {
+            let stable = (dialect == .anthropic ? ttl : .fiveMinutes).marker
+            func mark(_ message: Int, _ marker: [String: String] = CacheTTL.fiveMinutes.marker) {
                 if messages.indices.contains(message), let block = messages[message].content.lastIndex(where: { $0["type"] as? String != "thinking" }) {
-                    messages[message].content[block]["cache_control"] = CacheTTL.fiveMinutes.marker
+                    messages[message].content[block]["cache_control"] = marker
                 }
             }
             if caches {
                 mark(messages.count - 1)
-                if dialect == .anthropic { mark(messages.count - 2) }
+                if dialect == .anthropic { turnStart > 1 ? mark(turnStart - 2, stable) : mark(messages.count - 2) }
             }
             var body: [String: Any] = [
                 "model": model, "stream": true,
@@ -236,7 +247,6 @@ struct AnthropicModel: LanguageModel {
             ]
             body["thinking"] = dialect.thinking(model: model, dropMismatched: dropMismatched, effort: effort)
             if dialect == .anthropic, let level = effort.anthropicEffort { body["output_config"] = ["effort": level] }
-            let stable = (dialect == .anthropic ? ttl : .fiveMinutes).marker
             if !system.isEmpty {
                 var block: [String: Any] = ["type": "text", "text": system.joined(separator: "\n\n")]
                 if caches { block["cache_control"] = stable }

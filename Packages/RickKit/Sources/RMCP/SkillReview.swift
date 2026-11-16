@@ -82,7 +82,7 @@ extension SkillLibrary {
     static let maxLearned = 30
     static let maxLearnedCharacters = 2_500
     private static let learnedMarker = "LEARNED"
-    private static let privateData = NSRegularExpression.constant(#"[\w.+-]+@[\w-]+\.[\w.-]+|\+?\d[\d ()-]{8,}\d|/Users/[^\s/]+|~/[^\s]+"#)
+    static let privateData = NSRegularExpression.constant(#"[\w.+-]+@[\w-]+\.[\w.-]+|\+?\d[\d ()-]{8,}\d|/Users/[^\s/]+|~/[^\s]+"#)
 
     /// Saves a skill the model wrote about a finished task. It must be new, short, and free of secrets and personal data (the memory
     /// store's guard, plus emails, phone numbers and paths under a home folder). Learned skills are capped; undo is `remove(name:)`.

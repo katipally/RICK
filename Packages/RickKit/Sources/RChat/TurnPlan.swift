@@ -1,11 +1,23 @@
 import Foundation
 import FoundationModels
+import os
 
 @Generable public enum PlanStatus: String, Sendable { case pending, in_progress, completed }
+
+@Generable public enum PlanCheckKind: String, Sendable { case element, value, file, frontmost }
+
+/// A condition the host reads itself before a step may be completed, so the model's word is never the only evidence.
+@Generable public struct PlanCheck: Sendable, Equatable {
+    public var kind: PlanCheckKind
+    @Guide(description: "App bundle ID or name; element, value, frontmost") public var app: String
+    @Guide(description: "element, value: control label. file: path") public var target: String
+    @Guide(description: "value: exact text the control holds") public var expected: String
+}
 
 @Generable public struct PlanStep: Sendable {
     @Guide(description: "What this step does") public var step: String
     public var status: PlanStatus
+    @Guide(description: "Optional proof the host checks before the step may be completed") public var done_when: PlanCheck?
 }
 
 @Generable public struct UpdatePlanArguments: Sendable {
@@ -15,4 +27,108 @@ import FoundationModels
 extension UpdatePlanArguments {
     public static let toolName = "update_plan"
     public static let maxSteps = 12, maxStepCharacters = 160
+}
+
+/// A tool that holds the turn's plan, so the turn loop can read it without seeing inside the tool.
+public protocol PlanCarrying: Tool {
+    var plan: PlanState { get }
+}
+
+/// The turn's plan, held by the host: the steps, the proof each one passed, and the calls that did the work.
+/// `update_plan` writes it and the turn loop reads it, so open steps, failures and a finished plan are facts of the host, not of the model's say-so.
+public final class PlanState: Sendable {
+    public enum Proof: Sendable, Equatable {
+        case none
+        /// The host's own check passed; the text is what it saw.
+        case checked(String)
+        /// Completed with no check, or one the host could not judge.
+        case unverified(String)
+    }
+
+    /// One call that did a step's work, as the model made it. `app` is the bundle ID or name the call named.
+    public struct Action: Sendable, Equatable {
+        public let tool: String
+        public let arguments: String
+        public let app: String?
+        public init(tool: String, arguments: String, app: String?) { self.tool = tool; self.arguments = arguments; self.app = app }
+    }
+
+    public struct Item: Sendable, Equatable {
+        public var step: String
+        public var status: PlanStatus
+        public var check: PlanCheck?
+        public var proof = Proof.none
+        public var actions: [Action] = []
+        public var failures = 0
+        public init(step: String, status: PlanStatus, check: PlanCheck? = nil, proof: Proof = .none, actions: [Action] = [], failures: Int = 0) {
+            self.step = step; self.status = status; self.check = check; self.proof = proof; self.actions = actions; self.failures = failures
+        }
+    }
+
+    /// A finished plan: every step completed, with its proof and the calls that did it, in order. What a skill store saves.
+    public struct Completion: Sendable, Equatable {
+        public let steps: [Item]
+        /// Every app the calls named, once each, in first-use order.
+        public var apps: [String] { steps.flatMap(\.actions).compactMap(\.app).reduce(into: [String]()) { if !$0.contains($1) { $0.append($1) } } }
+        /// Whether every step passed a check of the host's own, with none taken on trust.
+        public var verified: Bool { steps.allSatisfy { if case .checked = $0.proof { true } else { false } } }
+    }
+
+    /// Routes to try for one step before it counts as exhausted: an API or app CLI, an accessibility action, the pointer.
+    public static let routesPerStep = 3
+    public static let routeOrder = "an API or app CLI first, then an accessibility action, then the pointer"
+
+    private struct State { var items: [Item] = [], reminded = false }
+    private let state = OSAllocatedUnfairLock(initialState: State())
+
+    public init() {}
+
+    public var items: [Item] { state.withLock { $0.items } }
+
+    /// The plan once every step is completed; nil while any is open or there is no plan. O(steps).
+    public var completion: Completion? {
+        state.withLock { $0.items.isEmpty || $0.items.contains { $0.status != .completed } ? nil : Completion(steps: $0.items) }
+    }
+
+    public func replace(_ items: [Item]) { state.withLock { $0.items = items } }
+
+    private static func current(_ items: [Item]) -> Int? {
+        items.firstIndex { $0.status == .in_progress } ?? items.firstIndex { $0.status == .pending }
+    }
+
+    /// Files a successful call under the step in progress, else the next one waiting. A call with no plan, or after the last step, is dropped.
+    public func record(_ action: Action) {
+        state.withLock { if let at = Self.current($0.items) { $0.items[at].actions.append(action) } }
+    }
+
+    /// Counts a failed call against the current step and says what to do next; nil when no step is open. The result of the call itself is the evidence.
+    public func failure() -> String? {
+        state.withLock { state in
+            guard let at = Self.current(state.items) else { return nil }
+            state.items[at].failures += 1
+            let (number, name, tries) = (at + 1, state.items[at].step, state.items[at].failures)
+            if tries >= Self.routesPerStep {
+                return "Step \(number) (\(name)) failed on \(tries) routes. Routes are exhausted: tell the user what failed and what you need, or skip the step if the goal still holds without it."
+            }
+            return "Step \(number) (\(name)) failed. Read the evidence above, then revise the step with update_plan or try the next route: \(Self.routeOrder). Do not stop to report yet."
+        }
+    }
+
+    /// What a repeat warning adds while a plan is open, so a stuck route becomes a replan and not a halt.
+    public var replanHint: String {
+        state.withLock { state in
+            guard let at = Self.current(state.items) else { return "" }
+            return " Your plan is open at step \(at + 1) (\(state.items[at].step)): treat this route as failed, revise that step with update_plan and use the next route (\(Self.routeOrder))."
+        }
+    }
+
+    /// The one reminder for a reply that ends with steps still open; nil after it was given, and when none is open.
+    public func reminder() -> String? {
+        state.withLock { state in
+            guard !state.reminded, let at = Self.current(state.items) else { return nil }
+            state.reminded = true
+            let open = state.items.filter { $0.status != .completed }.count
+            return "Your plan still has \(open) open step\(open == 1 ? "" : "s"), next: step \(at + 1) (\(state.items[at].step)). Continue it, or revise the plan if it no longer fits. If a step failed, try the next route (\(Self.routeOrder)). Finish with a final answer only when every step is done, or you are blocked by a permission, a login, a CAPTCHA or an action the user must confirm: then say which step and why."
+        }
+    }
 }

@@ -34,7 +34,7 @@ struct InlineApprovalTraceTests {
 
     @Test func stopDeniesAndTheStepEndsStopped() async {
         let (log, _) = await step { _, task in task.cancel() }
-        #expect(log.statuses == [.failed])
+        #expect(log.statuses == [.cancelled])
         #expect(log.results == ["Stopped"])
     }
 }

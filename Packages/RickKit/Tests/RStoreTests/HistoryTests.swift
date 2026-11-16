@@ -4,12 +4,13 @@ import RChat
 import RHome
 import Testing
 @testable import RStore
+import RTestSupport
 
 private let hour: TimeInterval = 3600
 private let origin = Date(timeIntervalSince1970: 1_800_000_000)
 
 private func tempDirectory() -> URL {
-    FileManager.default.temporaryDirectory.appendingPathComponent("rick-history-\(UUID().uuidString)", isDirectory: true)
+    TestScratch.url("rick-history-\(UUID().uuidString)")
 }
 
 private func image(_ seed: Int, size: Int = 64) -> ImageSource {
@@ -569,4 +570,28 @@ private func sessionsWithStore(_ database: RickDatabase) -> (SessionManager, Att
     defer { try? FileManager.default.removeItem(at: directory) }
     let file = try await RickDatabase.open(directory: directory)
     #expect(try await file.reader.read { try Int.fetchOne($0, sql: "PRAGMA synchronous") } == 1)
+}
+
+@Test func aConversationWithAnUnreadableDateIsSkippedAndPagingStillWorks() async throws {
+    let database = try RickDatabase.inMemory()
+    let sessions = SessionManager(database: database)
+    let start = Date(timeIntervalSince1970: 1_700_000_000)
+    let old = try await converse(sessions, at: start, ["one"]), bad = try await converse(sessions, at: start + 86_400 * 2, ["two"]), fresh = try await converse(sessions, at: start + 86_400 * 4, ["three"])
+    try await database.writer.write { db in try db.execute(sql: "UPDATE segment SET started_at = 'garbage' WHERE id = ?", arguments: [bad]) }
+    #expect(try await sessions.segments().items.map(\.id) == [fresh, old])
+    #expect(await sessions.segment(bad) == nil)
+    #expect(try await sessions.earlierMessages(excluding: fresh).rows.count == 1, "history walks past the bad conversation to the older one")
+}
+
+@Test func aPageOfOnlyUnreadableConversationsStillLeadsToTheNextPage() async throws {
+    let database = try RickDatabase.inMemory()
+    let sessions = SessionManager(database: database)
+    let start = Date(timeIntervalSince1970: 1_700_000_000)
+    let old = try await converse(sessions, at: start, ["one"]), bad = try await converse(sessions, at: start + 86_400 * 2, ["two"]), fresh = try await converse(sessions, at: start + 86_400 * 4, ["three"])
+    try await database.writer.write { db in try db.execute(sql: "UPDATE segment SET started_at = 'garbage' WHERE id = ?", arguments: [bad]) }
+    let first = try await sessions.segments(limit: 1)
+    #expect(first.items.map(\.id) == [fresh])
+    let middle = try await sessions.segments(after: first.next, limit: 1)
+    #expect(middle.items.isEmpty && middle.next != nil, "the damaged row is skipped but paging goes on")
+    #expect(try await sessions.segments(after: middle.next, limit: 1).items.map(\.id) == [old])
 }

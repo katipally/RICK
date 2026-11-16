@@ -16,15 +16,13 @@ import RChat
 }
 
 /// Siri-style Mac controls in one call. Each is reversible, so it runs without a card; a read-only turn still refuses every change.
-public struct SystemTool: Tool {
+public struct SystemTool: Tool, ReadOnlyCall {
     public let name = "system"
     public let description = "Mac controls: volume, mute, brightness, dark mode, media, Do Not Disturb, timers, lock. Prefer over computer or shortcuts."
     static let volumeStep = 10
     /// Brightness keys move a sixteenth of the range each, so a few presses make a visible change.
     static let brightnessPresses = 4
     static let longestTimer = 86_400
-    /// Timers are reminders titled with this prefix: a reminder carries no kind or tag, and the app reads it to speak the end of one.
-    public static let timerPrefix = "Timer: "
     static let reads: Set<SystemAction> = [.volume_get, .timer_list]
     let gate: ToolGate
     let controls: any SystemControlling
@@ -32,6 +30,8 @@ public struct SystemTool: Tool {
     let scheduler: (any Scheduling)?
     let calendar: Calendar
     let now: @Sendable () -> Date
+
+    public func isReadOnly(_ a: SystemArguments) -> Bool { Self.reads.contains(a.action) }
 
     public func call(arguments a: SystemArguments) async throws -> String {
         try await gate.run(name, a.action.rawValue, a.label ?? a.value.map(String.init) ?? "", ask: {
@@ -128,11 +128,11 @@ public struct SystemTool: Tool {
 
     // MARK: timers
 
-    /// Timers are Rick's own reminders, so one that ends fires through the same notification and spoken path.
+    /// Timers are once reminders marked as timers, so one that ends fires through the same notification and spoken path.
     /// A fired reminder stays live until someone marks it done, so only a timer whose end is still ahead counts as running.
     private func timers() async throws -> [ScheduleEntry] {
         guard let scheduler else { throw ChatError.unavailable("Timers are not available here.") }
-        return try await scheduler.list().filter { $0.kind == .remind && $0.title.hasPrefix(Self.timerPrefix) && ($0.next.first ?? .distantPast) > now() }
+        return try await scheduler.list().filter { $0.isTimer && ($0.next.first ?? .distantPast) > now() }
     }
 
     private func startTimer(_ a: SystemArguments) async throws -> String {
@@ -140,14 +140,14 @@ public struct SystemTool: Tool {
         guard let seconds = a.value, seconds >= 1 else { throw ChatError.invalidRequest("Give value, the timer length in seconds.") }
         guard seconds <= Self.longestTimer else { throw ChatError.invalidRequest("Timers run up to 24 hours. Use schedule for a later reminder.") }
         let length = Duration.seconds(seconds).formatted(.units(allowed: [.hours, .minutes, .seconds], width: .wide))
-        let added = try await scheduler.add(ScheduleRequest(kind: .remind, title: Self.timerPrefix + (a.label.nonEmpty.map { Page.clip($0, 80) } ?? length), when: now().addingTimeInterval(Double(seconds))))
+        let added = try await scheduler.add(ScheduleRequest(kind: .remind, title: a.label.nonEmpty.map { Page.clip($0, 80) } ?? length, when: now().addingTimeInterval(Double(seconds)), timer: true))
         try? await gate.journal(name, "Start a timer", .cancelScheduled(id: added.id))
         return "Timer \(added.id) set for \(length). Rick notifies you when it ends."
     }
 
     private func listTimers() async throws -> String {
         let running = try await timers()
-        return running.isEmpty ? "No timers are running." : running.map { "\($0.id) | \(Page.clip(String($0.title.dropFirst(Self.timerPrefix.count)), 80)) | ends \($0.next.first.map { calendar.compact($0) } ?? "soon")" }.joined(separator: "\n")
+        return running.isEmpty ? "No timers are running." : running.map { "\($0.id) | \(Page.clip($0.title, 80)) | ends \($0.next.first.map { calendar.compact($0) } ?? "soon")" }.joined(separator: "\n")
     }
 
     private func cancelTimer(_ a: SystemArguments) async throws -> String {

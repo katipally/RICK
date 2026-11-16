@@ -184,7 +184,7 @@ actor SpotlightSync {
     private func syncRoutines() async {
         guard !stopped else { return }
         do {
-            let all = try await routines.list()
+            let all = try await routines.list(promptsOnly: true)
             let mark = all.reduce(into: Hasher()) { $0.combine($1.id); $0.combine($1.name); $0.combine($1.prompt); $0.combine($1.lastRun?.startedAt) }.finalize()
             guard mark != routineMark else { return }
             try writable()

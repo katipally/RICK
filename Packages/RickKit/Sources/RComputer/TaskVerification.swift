@@ -47,7 +47,7 @@ struct VerifiedWorkerResult: Sendable, PromptRepresentable {
     var promptRepresentation: Prompt { Prompt(text) }
 }
 
-struct TaskVerificationTool: Tool {
+struct TaskVerificationTool: Tool, ReadOnlyCall {
     let name = "verify_task"
     let description = "Read one exact accessible control and test literal value/title equality. No input. Use after the final action with the user's requested end state. Ambiguous, secure, oversized or incomplete reads refuse. A matching field alone does not prove saving/sending succeeded."
     let session: ComputerUseSession

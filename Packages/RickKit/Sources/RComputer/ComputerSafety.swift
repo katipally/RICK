@@ -5,19 +5,32 @@ enum ComputerSafety {
     /// Word stems, folded for case and accents, in the languages Mac UIs ship most. A stem matches the start
     /// of any word, so "Deleting…" and "Supprimer" both ask.
     private static let stems: Set<String> = [
-        "delet", "remov", "send", "pay", "buy", "purchas", "submit", "quit", "eras", "trash",
-        "supprim", "retir", "envoy", "paiem", "paie", "achet", "soumett", "effac",
-        "elimin", "borr", "enviar", "pagar", "compra", "salir",
+        "delet", "remov", "purchas", "submit", "quit", "eras",
+        "supprim", "retir", "paiem", "paie", "achet", "soumett", "effac",
+        "elimin", "enviar", "pagar", "compra", "salir",
         "losch", "entfern", "absenden", "bezahl", "kauf", "beend",
-        "cancella", "rimuov", "invia", "paga", "acquist", "esci",
+        "cancella", "rimuov", "acquist", "esci",
         "excluir", "sair", "verwijder", "verzend", "betaal", "koop", "afsluit",
-        "discard", "uninstall", "overwrit", "empty", "shut", "restart",
-        "sell", "transfer", "checkout", "subscrib"
+        "discard", "uninstall", "overwrit", "restart",
+        "transfer", "checkout", "subscrib"
     ]
+    /// Words that are a verb only when whole: "send" must not match "Sender" or "Send to Back", "pay" not "Payload", "borrar" (delete) not "borrador" (draft), "envoyer" not the "Envoyés" folder.
+    private static let words: Set<String> = [
+        "send", "sending", "sends", "pay", "pays", "paying", "buy", "buying", "sell", "selling", "shut",
+        "envoyer", "borrar", "borra", "borrado", "borrada", "invia", "inviare", "paga"
+    ]
+    /// Cut out before matching, because the words in them name something else.
+    private static let harmless = ["send to back", "send to front", "send backward", "send forward", "send later", "send a copy",
+                                   "送信済", "送信履歴", "已发送", "已發送", "보낸"]
     private static let scriptStems = ["削除", "删除", "刪除", "送信", "发送", "發送", "購入", "购买", "支払", "支付", "終了", "退出", "삭제", "보내기", "결제",
-                                      "ゴミ箱", "废纸篓", "廢紙簍", "휴지통", "移除", "消去", "破棄", "丢弃", "捨棄", "清空"]
+                                      "移除", "消去", "破棄", "丢弃", "捨棄", "清空"]
+    /// Moving to the trash or emptying it is destructive; a button or sidebar item that only names the Trash folder is not.
     private static let phrases = ["don't save", "don’t save", "dont save", "do not save", "place order", "place your order", "complete order", "order now",
-                                 "accept terms", "i agree", "agree and", "accept and"]
+                                 "accept terms", "i agree", "agree and", "accept and",
+                                 "move to trash", "move to bin", "move to recycle bin", "empty trash", "empty bin", "empty the trash", "empty recycle bin",
+                                 "mover a la papelera", "vaciar papelera", "vaciar la papelera", "placer dans la corbeille", "vider la corbeille", "in den papierkorb", "papierkorb leeren",
+                                 "sposta nel cestino", "svuota cestino", "verplaats naar prullenbak", "prullenbak legen", "mover para a lixeira", "esvaziar lixeira",
+                                 "ゴミ箱に入れ", "ゴミ箱に移動", "ゴミ箱を空", "移到废纸篓", "移到廢紙簍", "清倒废纸篓", "清倒廢紙簍", "휴지통으로", "휴지통 비우기"]
     private static let shellApps = KnownApps.terminals.union(["com.apple.scripteditor2", "com.apple.automator"])
     /// Apps whose links come from other people, so a click is a decision for the user.
     private static let linkGuardedApps: Set<String> = ["com.apple.mail", "com.apple.mobilesms", "com.apple.preview", "com.microsoft.outlook"]
@@ -27,10 +40,9 @@ enum ComputerSafety {
 
     static func isDestructive(_ texts: [String]) -> Bool {
         texts.contains { text in
-            let folded = text.folded
+            let folded = harmless.reduce(text.folded) { $0.replacingOccurrences(of: $1, with: " ") }
             if scriptStems.contains(where: folded.contains) || phrases.contains(where: folded.contains) { return true }
-            let words = folded.split { !$0.isLetter && !$0.isNumber }
-            return words.contains { word in stems.contains { word.hasPrefix($0) } }
+            return folded.split { !$0.isLetter && !$0.isNumber }.contains { word in words.contains(String(word)) || stems.contains { word.hasPrefix($0) } }
         }
     }
 

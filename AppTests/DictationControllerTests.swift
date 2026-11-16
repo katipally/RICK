@@ -1,15 +1,16 @@
 @testable import Rick
 import RHome
+import ApplicationServices
 import RStore
 import XCTest
 
 @MainActor
 final class DictationControllerTests: XCTestCase {
-    private struct Fake: TextInserter {
-        let lands: Bool
+    private struct Scripted: TextInserter {
+        let outcome: InsertOutcome
         let log: Log
         let name: String
-        func insert(_ text: String, into field: FocusedField) async -> Bool { log.add(name); return lands }
+        func insert(_ text: String, into field: FocusedField) async -> InsertOutcome { log.add(name); return outcome }
     }
     private final class Log: @unchecked Sendable {
         private let lock = NSLock()
@@ -23,6 +24,7 @@ final class DictationControllerTests: XCTestCase {
 
     func testKeyConflictIsRefusedBothWays() throws {
         let root = FileManager.default.temporaryDirectory.appendingPathComponent("rick-dict-test-\(UUID().uuidString)")
+        defer { try? FileManager.default.removeItem(at: root) }
         let home = RickHome(root: root)
         try home.prepare()
         let core = RickCore(database: try RickDatabase.inMemory(), home: home)
@@ -33,28 +35,140 @@ final class DictationControllerTests: XCTestCase {
         XCTAssertThrowsError(try core.setVoice(enabled: true, key: .control))
     }
 
-    func testLadderStopsAtTheFirstInserterThatLands() async {
+    private func rungs(_ log: Log, _ outcomes: InsertOutcome...) -> [any TextInserter] {
+        outcomes.enumerated().map { Scripted(outcome: $1, log: log, name: ["ax", "paste", "type"][$0]) }
+    }
+
+    private func insert(_ rungs: [any TextInserter], before: String? = "abc", verify: Bool = false, shows: [String?] = []) async -> Insertion {
+        let reads = Reads(shows)
+        return await DictationController.insert("hi", into: field(), before: before, verify: verify, using: rungs, readBack: { reads.next() }, polls: 2, gap: .zero)
+    }
+
+    private final class Reads: @unchecked Sendable {
+        private let lock = NSLock()
+        private var queue: [String?]
+        init(_ values: [String?]) { queue = values }
+        func next() -> String? { lock.withLock { queue.isEmpty ? nil : queue.removeFirst() } }
+    }
+
+    func testAHardErrorFallsThroughExactlyOnce() async {
         let log = Log()
-        let rungs: [any TextInserter] = [Fake(lands: false, log: log, name: "ax"), Fake(lands: true, log: log, name: "paste"), Fake(lands: true, log: log, name: "type")]
-        let used = await DictationController.insert("hi", into: field(), using: rungs)
-        XCTAssertEqual(used, 1)
+        let result = await insert(rungs(log, .failed, .handed, .handed))
+        XCTAssertEqual(result, .inserted(after: nil))
         XCTAssertEqual(log.all, ["ax", "paste"])
     }
 
-    func testLadderReportsNoneWhenEveryRungFails() async {
+    func testAnInsertionThatWentInNeverRunsAnotherInserter() async {
         let log = Log()
-        let rungs: [any TextInserter] = [Fake(lands: false, log: log, name: "ax"), Fake(lands: false, log: log, name: "paste"), Fake(lands: false, log: log, name: "type")]
-        let used = await DictationController.insert("hi", into: field(), using: rungs)
-        XCTAssertNil(used)
+        _ = await insert(rungs(log, .handed, .handed, .handed))
+        XCTAssertEqual(log.all, ["ax"])
+    }
+
+    func testEveryInserterIsTriedOnlyWhenEveryOneHitsAHardError() async {
+        let log = Log()
+        let result = await insert(rungs(log, .failed, .failed, .failed))
+        XCTAssertEqual(result, .failed)
         XCTAssertEqual(log.all, ["ax", "paste", "type"])
     }
 
+    func testASlowAppThatAppliedTheTextButAnsweredWithAnErrorIsNotPastedInto() async {
+        let log = Log()
+        let result = await insert(rungs(log, .unsure, .handed, .handed), verify: true, shows: ["abc", "abchi"])
+        XCTAssertEqual(result, .inserted(after: "abchi"))
+        XCTAssertEqual(log.all, ["ax"], "the field showed the text on the second look, so no paste followed")
+    }
+
+    func testAnAmbiguousAnswerWhoseTextNeverShowsFallsThroughToThePaste() async {
+        let log = Log()
+        let result = await insert(rungs(log, .unsure, .handed), verify: true, shows: ["abc", "abc", "abc", "abchi"])
+        XCTAssertEqual(result, .inserted(after: "abchi"))
+        XCTAssertEqual(log.all, ["ax", "paste"])
+    }
+
+    func testAnAccessibilitySuccessIsVerifiedAndAFieldThatNeverShowsTheTextFallsThrough() async {
+        let log = Log()
+        let result = await insert(rungs(log, .handed, .handed, .handed), verify: true, shows: ["abc", "abc", "abc", "abc", "abc", "abc"])
+        XCTAssertEqual(result, .failed, "a success that left the field unchanged, three times over, is a failure the person is told about")
+        XCTAssertEqual(log.all, ["ax", "paste", "type"])
+    }
+
+    func testAFieldThatCannotBeReadBackTrustsACleanAnswerAndNeverAnAmbiguousOne() async {
+        let log = Log()
+        let clean = await insert(rungs(log, .handed, .handed), before: nil, verify: false)
+        XCTAssertEqual(clean, .inserted(after: nil))
+        XCTAssertEqual(log.all, ["ax"])
+        let again = Log()
+        _ = await insert(rungs(again, .unsure, .handed), before: nil, verify: false)
+        XCTAssertEqual(again.all, ["ax", "paste"], "with nothing to read back, an error is treated as nothing having gone in")
+    }
+
+    func testAPartialRunIsReportedAsPartialAndNothingTriesToAddTheRest() async {
+        let log = Log()
+        let result = await insert(rungs(log, .failed, .failed, .partial(landed: 12, total: 40, reason: "The app lost the front")))
+        XCTAssertEqual(result, .partial(landed: 12, total: 40, reason: "The app lost the front"))
+        let after = Log()
+        let first = await insert(rungs(after, .partial(landed: 3, total: 9, reason: nil), .handed))
+        XCTAssertEqual(first, .partial(landed: 3, total: 9, reason: nil))
+        XCTAssertEqual(after.all, ["ax"])
+    }
+
+    func testWithoutAccessibilityTheKeyPressSaysSoAndNeverStartsListening() async throws {
+        var told: [String] = []
+        var asked = 0
+        let controller = DictationController(settings: { DictationSettings() }, busy: { false }, sensitive: { _ in false }, makeEngine: { _ in fatalError("never listens") },
+                                             notify: { told.append($0) }, suggest: { _ in }, inspect: { nil }, trusted: { asked += 1; return false })
+        controller.flagsChanged(keyCode: 59, flags: [.control])
+        XCTAssertEqual(told, ["Dictation needs Accessibility."])
+        XCTAssertEqual(asked, 1)
+        XCTAssertEqual(controller.phase, .idle)
+    }
+
+    func testWithAccessibilityTheKeyPressGoesOnToLookAtTheField() async throws {
+        var told: [String] = []
+        let controller = DictationController(settings: { DictationSettings() }, busy: { false }, sensitive: { _ in false }, makeEngine: { _ in fatalError("never listens") },
+                                             notify: { told.append($0) }, suggest: { _ in }, inspect: { nil }, trusted: { true })
+        controller.flagsChanged(keyCode: 59, flags: [.control])
+        try await Task.sleep(for: .milliseconds(100))
+        XCTAssertEqual(told, ["No text field is focused."])
+    }
+
+    func testNativeFieldsTryAccessibilityFirstAndEverythingElsePastes() {
+        XCTAssertTrue(DictationController.ladder(native: true).map { "\(type(of: $0))" } == ["AccessibilityInserter", "PasteInserter", "TypingInserter"])
+        XCTAssertTrue(DictationController.ladder(native: false).map { "\(type(of: $0))" } == ["PasteInserter", "TypingInserter"])
+    }
+
+    func testOnlyANativeTextRoleWithAnElementInsertsThroughAccessibility() {
+        XCTAssertFalse(field().insertsNatively)
+        var group = field()
+        group.element = AXUIElementCreateApplication(1)
+        group.role = "AXGroup"
+        XCTAssertFalse(group.insertsNatively)
+    }
+
+    func testTheSameFieldSurvivesANewElementForItInTheSameWindow() {
+        let window = AXUIElementCreateApplication(9)
+        var before = field(), after = field()
+        (before.element, before.role, before.window) = (AXUIElementCreateApplication(2), "AXTextArea", window)
+        (after.element, after.role, after.window) = (AXUIElementCreateApplication(3), "AXTextArea", window)
+        XCTAssertTrue(before.isSame(as: after))
+        after.role = "AXGroup"
+        XCTAssertFalse(before.isSame(as: after))
+        after.role = "AXTextArea"
+        after.window = AXUIElementCreateApplication(10)
+        XCTAssertFalse(before.isSame(as: after))
+        after.pid = 2
+        after.window = window
+        XCTAssertFalse(before.isSame(as: after))
+    }
+
     func testSlowCleanupFallsBackToRawText() async {
+        let started = ContinuousClock.now
         let text = await DictationController.prepared("um hello there", cleanup: true, screen: nil, dictionary: [], timeout: .milliseconds(50)) { _, _ in
             try? await Task.sleep(for: .seconds(5))
             return "Hello there."
         }
         XCTAssertEqual(text, "um hello there")
+        XCTAssertLessThan(ContinuousClock.now - started, .seconds(2))
     }
 
     func testFastCleanupIsUsedAndOffMeansUntouched() async {
@@ -91,6 +205,8 @@ final class DictationControllerTests: XCTestCase {
         XCTAssertFalse(DictationController.landed("hi", before: "abc", after: "abc"))
         XCTAssertTrue(DictationController.landed("hi", before: "abc", after: "abchi"))
         XCTAssertTrue(DictationController.landed("hi", before: nil, after: "Hi,"))
+        XCTAssertTrue(DictationController.landed("hello", before: "a ", after: "a hello"))
+        XCTAssertFalse(DictationController.landed("hello", before: "abc", after: "ab"))
     }
 
     func testKeyCodeIsReadOnlyFromKeyEvents() throws {

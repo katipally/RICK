@@ -265,4 +265,16 @@ final class PillClockFuzzTests: XCTestCase {
             XCTAssertGreaterThan(try lit(), 20, "run \(run) after \(trail) left the pill with nothing visible")
         }
     }
+
+    func testTheTriggersAreParsedOncePerChangeNoMatterHowManyReadThem() {
+        let triggers = ComposerTriggers()
+        for _ in 0..<5 { XCTAssertEqual(triggers.mention(in: "see @fi")?.query, "fi") }
+        XCTAssertEqual(triggers.parses, 1)
+        for _ in 0..<5 { XCTAssertEqual(triggers.slash(in: [.text("/rou")])?.query, "rou") }
+        XCTAssertEqual(triggers.parses, 2)
+        XCTAssertNil(triggers.mention(in: "no token"))
+        XCTAssertEqual(triggers.parses, 3, "a changed context is parsed again")
+        XCTAssertNil(triggers.slash(in: [.text("plain")]))
+        XCTAssertEqual(triggers.parses, 4)
+    }
 }

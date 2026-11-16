@@ -24,6 +24,8 @@ public struct RickHome: Sendable, Equatable {
     public var skills: URL { root.appendingPathComponent("skills", isDirectory: true) }
     /// One `<bundle id>.json` command map per app that has a generated CLI.
     public var apps: URL { root.appendingPathComponent("apps", isDirectory: true) }
+    /// The routes Rick learned from its own verified runs, one JSON file.
+    public var routes: URL { root.appendingPathComponent("routes.json") }
     public var memory: URL { root.appendingPathComponent("memory", isDirectory: true) }
     /// One folder per named agent, `agents/<id>`, which is also where its files live. `agents.json` lists them.
     public var agents: URL { root.appendingPathComponent("agents", isDirectory: true) }

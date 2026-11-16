@@ -99,3 +99,40 @@ private func refused(_ json: String) -> String? {
     #expect(fallback.contains("Next") && fallback.contains("[live calendar list]") && !fallback.contains("Event 0"))
     #expect(tree.text.contains("- Event 0: Today") && tree.text.contains("As of "))
 }
+
+private let toggle = #"{"type":"button","text":"spoken progress","action":"spoken_progress","mode":"toggle","value":1,"run":{"tool":"settings","args":{"action":"set","key":"spoken_progress","value":"$value"}}}"#
+
+private func bound(_ extra: String = #","source":{"kind":"setting","target":"spoken_progress"}"#) throws -> WidgetTree {
+    try WidgetTree(root: JSONDecoder().decode(WidgetNode.self, from: Data(String(toggle.dropLast() + extra + "}").utf8)))
+}
+
+@Test func aSettingSourceBelongsOnAControlThatChangesTheSettingAndNeverOnAModelsCard() throws {
+    #expect(try bound().sources.first?.kind == .setting)
+    for json in [#"{"type":"list","items":[],"source":{"kind":"setting","target":"spoken_progress"}}"#, #"{"type":"text","text":"x","source":{"kind":"setting","target":"spoken_progress"}}"#] {
+        #expect(throws: WidgetError.self, "only a control that changes a setting shows one") { try WidgetTree(root: JSONDecoder().decode(WidgetNode.self, from: Data(json.utf8))) }
+    }
+    #expect(throws: WidgetError.self) { try bound(#","source":{"kind":"setting"}"#) }
+    #expect(throws: WidgetError.self) { try bound(#","source":{"kind":"calendar"}"#) }
+    let written = try WidgetTree(json: String(toggle.dropLast() + #","source":{"kind":"setting","target":"spoken_progress"}}"#))
+    #expect(written.sources.isEmpty && written.root.value == 1, "what a model writes is its own card, bound to nothing")
+}
+
+@Test func aBoundControlShowsTheValueReadNowAndLeavesTheRestOfItAlone() async throws {
+    let tree = try bound()
+    #expect(tree.root.value == 1)
+    let (off, changed) = await tree.filled(at: at) { _ in SourceReading(items: [], total: 0, value: 0) }
+    #expect(changed && off.root.value == 0 && off.root.run == tree.root.run && off.root.mode == .toggle && off.root.source?.asOf == at)
+    let (same, unchanged) = await off.filled(at: at.addingTimeInterval(5)) { _ in SourceReading(items: [], total: 0, value: 0) }
+    #expect(!unchanged && same.root.value == 0, "a read that finds the same value is no change, so the card is not redrawn for it")
+    let (kept, none) = await off.filled(at: at.addingTimeInterval(9)) { _ in nil }
+    #expect(kept == off && !none, "an unreadable setting keeps what the card last showed")
+    let stored = try JSONDecoder().decode(WidgetTree.self, from: JSONEncoder().encode(off))
+    #expect(stored == off)
+}
+
+@Test func aControlWithAPicksOptionsKeepsThemWhenItsValueIsRead() async throws {
+    let json = #"{"type":"choice","name":"volume","mode":"segments","items":[{"title":"off"},{"title":"low"}],"value":0,"run":{"tool":"settings","args":{"action":"set","key":"volume","value":"$value"}}"#
+    let tree = try WidgetTree(root: JSONDecoder().decode(WidgetNode.self, from: Data((json + #","source":{"kind":"setting","target":"volume"}}"#).utf8)))
+    let read = await tree.filled(at: at) { _ in SourceReading(items: [], total: 0, value: 1) }.tree
+    #expect(read.root.value == 1 && read.root.items?.map(\.title) == ["off", "low"])
+}

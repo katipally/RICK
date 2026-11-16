@@ -3,17 +3,17 @@ import RChat
 import RStore
 import RTools
 
-/// What the `schedule` tool reaches, built for one turn: Rick's reminders, the waits that continue a chat or task, and routines.
+/// What the `schedule` tool reaches, built for one turn. Reminders, timers, follow-ups and routines are all routines in one store, told apart by what they do:
+/// a reminder surfaces a notice, a routine runs a prompt, and a follow-up is a prompt that continues the task that set it.
 /// The scheduler in the app's engine is the only thing that fires them, so there is one owner of every timer.
 public struct ScheduleService: Scheduling {
-    /// Next fire times shown for a request, and how far ahead a follow-up may be.
+    /// Next fire times shown for a request, and how far ahead anything may be set.
     static let shown = 3
     /// Runs of a routine the tool reports.
     static let recentRuns = 10
+    /// Items `list` reads, soonest first. The tool shows fewer.
+    static let listed = 200
     static let horizon: TimeInterval = 366 * 86_400
-    /// Starts the summary of every follow-up's wait, which is how the scheduler knows a time wait is one.
-    public static let followUpSummary = "your follow-up: "
-    let reminders: ReminderStore
     let waits: WaitStore
     let routines: RoutineStore
     let tasks: TaskStore
@@ -23,28 +23,41 @@ public struct ScheduleService: Scheduling {
     let now: @Sendable () -> Date
     let zone: @Sendable () -> TimeZone
 
-    public init(reminders: ReminderStore, waits: WaitStore, routines: RoutineStore, tasks: TaskStore, taskID: TaskID?, attended: (any TaskDelegating)? = nil, now: @escaping @Sendable () -> Date = { Date() }, zone: @escaping @Sendable () -> TimeZone = { .autoupdatingCurrent }) {
-        self.reminders = reminders; self.waits = waits; self.routines = routines; self.tasks = tasks; self.taskID = taskID; self.attended = attended; self.now = now; self.zone = zone
+    public init(waits: WaitStore, routines: RoutineStore, tasks: TaskStore, taskID: TaskID?, attended: (any TaskDelegating)? = nil, now: @escaping @Sendable () -> Date = { Date() }, zone: @escaping @Sendable () -> TimeZone = { .autoupdatingCurrent }) {
+        self.waits = waits; self.routines = routines; self.tasks = tasks; self.taskID = taskID; self.attended = attended; self.now = now; self.zone = zone
     }
 
     // MARK: planning
 
-    public func plan(_ request: ScheduleRequest) throws -> ScheduleEntry {
+    public func plan(_ request: ScheduleRequest) throws -> ScheduleEntry { try resolve(request).entry }
+
+    /// What a request means: the entry it would make and the schedule its repeat words read as, checked, so `add` stores what `plan` showed.
+    private func resolve(_ request: ScheduleRequest) throws -> (entry: ScheduleEntry, repeating: RoutineSchedule?) {
         let zone = zone(), repeating = try request.repeats.map { try Self.recurrence($0, at: request.when, zone: zone) }
         guard request.when <= now().addingTimeInterval(Self.horizon) else { throw ChatError.invalidRequest("That is more than a year away.") }
         do {
             switch request.kind {
-            case .remind: try ReminderStore.validate(ReminderDraft(title: request.title, dueAt: request.when, recurrence: repeating))
+            case .remind: break
             case .followUp:
                 guard taskID != nil else { throw ChatError.invalidRequest("A follow-up needs a chat or task to continue.") }
-                guard repeating == nil else { throw ChatError.invalidRequest("A follow-up happens once. Use routine for a repeat.") }
-            case .routine:
-                try ScheduleTool.checkAllowed(request.allow)
-                try RoutineStore.validate(RoutineDraft(name: request.title, prompt: request.note, schedule: repeating ?? .once(request.when)), now: now())
+                guard repeating == nil else { throw ChatError.invalidRequest("A follow-up happens once. Use run for a repeat.") }
+            case .routine: try ScheduleTool.checkAllowed(request.allow)
             }
+            try RoutineStore.validate(draft(request, repeating: repeating, chat: nil), now: now())
         } catch let error as RoutineError { throw ChatError.invalidRequest(error.message) }
-        let first = request.kind == .routine ? (repeating ?? .once(request.when)).next(after: now(), in: zone) : request.when
-        return ScheduleEntry(id: "", kind: request.kind, title: request.title, summary: repeating?.summary(in: zone) ?? "once", next: Self.fires(first, repeating, in: zone))
+        let first = request.kind == .remind ? request.when : (repeating ?? .once(request.when)).next(after: now(), in: zone)
+        return (ScheduleEntry(id: "", kind: request.kind, title: Self.title(request), summary: repeating?.summary(in: zone) ?? "once", next: Self.fires(first, repeating, in: zone), isTimer: request.timer, repeats: repeating.map(Self.pattern) ?? .once), repeating)
+    }
+
+    private static func title(_ request: ScheduleRequest) -> String { request.kind == .followUp ? request.note.clipped(characters: RoutineStore.maxName) : request.title }
+
+    private func draft(_ request: ScheduleRequest, repeating: RoutineSchedule?, chat: String?) -> RoutineDraft {
+        let schedule = repeating ?? .once(request.when)
+        switch request.kind {
+        case .remind: return RoutineDraft(name: request.title, prompt: request.note, schedule: schedule, action: .remind, timer: request.timer, chatID: chat, taskID: taskID)
+        case .followUp: return RoutineDraft(name: Self.title(request), prompt: String(request.note.prefix(RoutineStore.maxWhy)), schedule: schedule, chatID: chat, taskID: taskID)
+        case .routine: return RoutineDraft(name: request.title, prompt: request.note, schedule: schedule)
+        }
     }
 
     /// The model's words for a repeat as a schedule: `every 2 hours`, `daily`, `weekdays`, `weekends`, `weekly` (the day of `when`) or day names. Daily rules keep the clock time of `when`.
@@ -76,94 +89,64 @@ public struct ScheduleService: Scheduling {
     // MARK: acting
 
     public func add(_ request: ScheduleRequest) async throws -> ScheduleEntry {
-        let planned = try plan(request), zone = zone(), repeating = try request.repeats.map { try Self.recurrence($0, at: request.when, zone: zone) }
+        let (planned, repeating) = try resolve(request), zone = zone()
         do {
-            switch request.kind {
-            case .remind:
-                let chat = try? await taskID.asyncFlatMap { try await tasks.task($0)?.conversation }
-                let added = try await reminders.add(ReminderDraft(title: request.title, dueAt: request.when, recurrence: repeating, why: request.note, chatID: chat, taskID: taskID), now: now())
-                return ScheduleEntry(id: added.id, kind: .remind, title: added.title, summary: planned.summary, next: planned.next)
-            case .followUp:
-                guard let taskID else { throw ChatError.invalidRequest("A follow-up needs a chat or task to continue.") }
-                let spec = WaitSpec(kind: .time, text: String(request.note.prefix(500)), until: request.when)
-                let wait = try await waits.add(task: taskID, kind: spec.kind.rawValue, spec: String(decoding: try JSONEncoder().encode(spec), as: UTF8.self), summary: Self.followUpSummary + String(request.note.prefix(80)),
-                                               deadline: request.when, checkEvery: max(Int(request.when.timeIntervalSince(now())), WaitProbe.localEvery), now: now())
-                return ScheduleEntry(id: wait.id, kind: .followUp, title: String(request.note.prefix(80)), summary: "once", next: [request.when])
-            case .routine:
-                let added = try await routines.add(RoutineDraft(name: request.title, prompt: request.note, schedule: repeating ?? .once(request.when)), now: now(), system: zone)
-                if !request.allow.isEmpty {
-                    let grants = request.allow.map { name in
-                        let parts = name.split(separator: ".", maxSplits: 1).map(String.init)
-                        return ApprovalGrant(tool: parts[0], action: parts[1], ceiling: .reversibleWrite, lifetime: .thisRoutine(added.id), createdAt: now(), source: "creation")
-                    }
-                    try await routines.grant(added.id, grants, now: now())
+            let chat = request.kind == .routine ? nil : try await taskID.asyncFlatMap { try await tasks.task($0)?.conversation }
+            let added = try await routines.add(draft(request, repeating: repeating, chat: chat), now: now(), system: zone)
+            if request.kind == .routine, !request.allow.isEmpty {
+                let grants = request.allow.map { name in
+                    let parts = name.split(separator: ".", maxSplits: 1).map(String.init)
+                    return ApprovalGrant(tool: parts[0], action: parts[1], ceiling: .reversibleWrite, lifetime: .thisRoutine(added.id), createdAt: now(), source: "creation")
                 }
-                return ScheduleEntry(id: added.id, kind: .routine, title: added.name, summary: planned.summary, next: added.nextAt.map { Self.fires($0, added.schedule, in: zone) } ?? [])
+                try await routines.grant(added.id, grants, now: now())
             }
+            return ScheduleEntry(id: added.id, kind: request.kind, title: added.name, summary: planned.summary, next: planned.next, isTimer: added.timer, repeats: planned.repeats)
         } catch let error as RoutineError { throw ChatError.invalidRequest(error.message) }
     }
 
     public func list() async throws -> [ScheduleEntry] {
         let zone = zone()
-        let remind = try await reminders.live(limit: 50).map { Self.entry($0, in: zone) }
-        let follow = try await waits.list().compactMap(Self.entry)
-        let routine = try await routines.list().map { Self.entry($0, system: zone) }
-        return (remind + follow + routine).sorted { ($0.next.first ?? .distantFuture, $0.id) < ($1.next.first ?? .distantFuture, $1.id) }
+        return try await routines.soonest(limit: Self.listed).map { Self.entry($0, system: zone) }
     }
 
     public func entry(_ id: String) async throws -> ScheduleEntry? {
-        let zone = zone()
-        if id.hasPrefix("rm_") { return try await reminders.reminder(id).flatMap { $0.isLive ? Self.entry($0, in: zone) : nil } }
-        if id.hasPrefix("w_") { return try await waits.wait(id).flatMap(Self.entry) }
-        if id.hasPrefix("r_") { return try await routines.routine(id).map { Self.entry($0, system: zone) } }
-        return nil
+        try await routines.routine(id).flatMap { $0.isLive ? Self.entry($0, system: zone()) : nil }
     }
 
-    private static func entry(_ reminder: Reminder, in zone: TimeZone) -> ScheduleEntry {
-        ScheduleEntry(id: reminder.id, kind: .remind, title: reminder.title, summary: reminder.recurrence?.summary(in: zone) ?? "once", next: fires(reminder.dueAt, reminder.recurrence, in: zone))
-    }
+    private static func kind(_ routine: Routine) -> ScheduleRequest.Kind { routine.action == .remind ? .remind : routine.isFollowUp ? .followUp : .routine }
 
-    /// Nil unless it is a pending follow-up, the only kind of wait `schedule` shows.
-    private static func entry(_ wait: WaitRecord) -> ScheduleEntry? {
-        guard wait.state == .pending, wait.kind == WaitSpec.Kind.time.rawValue else { return nil }
-        let spec = try? JSONDecoder().decode(WaitSpec.self, from: Data(wait.spec.utf8))
-        return ScheduleEntry(id: wait.id, kind: .followUp, title: spec?.text ?? wait.summary, summary: "once", next: [spec?.until ?? wait.deadlineAt])
-    }
-
+    /// A reminder surfaced and not yet finished says it is due, whether or not it repeats.
     private static func entry(_ routine: Routine, system: TimeZone) -> ScheduleEntry {
         let zone = routine.timeZone(system: system)
-        return ScheduleEntry(id: routine.id, kind: .routine, title: routine.name, summary: (routine.enabled ? "" : "off, ") + routine.schedule.summary(in: zone),
-                             next: routine.enabled ? routine.nextAt.map { fires($0, routine.schedule, in: zone) } ?? [] : [])
+        let summary = (routine.enabled ? "" : "off, ") + (routine.notifiedAt != nil ? "due, " : "") + (routine.repeats ? routine.schedule.summary(in: zone) : "once")
+        return ScheduleEntry(id: routine.id, kind: kind(routine), title: routine.name, summary: summary, next: routine.enabled ? routine.nextAt.map { fires($0, routine.schedule, in: zone) } ?? [] : [], isTimer: routine.timer,
+                             repeats: pattern(routine.schedule), enabled: routine.enabled)
+    }
+
+    static func pattern(_ schedule: RoutineSchedule) -> ScheduleRepeat {
+        switch schedule {
+        case .once: .once
+        case .every: .interval
+        case .daily(_, _, let weekdays): weekdays.isEmpty ? .daily : Set(weekdays) == [2, 3, 4, 5, 6] ? .weekdays : .weekly
+        }
     }
 
     public func cancel(_ id: String) async throws -> ScheduleEntry? {
         let zone = zone()
-        if id.hasPrefix("rm_") {
-            guard let gone = try await reminders.dismiss(id, now: now()) else { return nil }
-            return ScheduleEntry(id: id, kind: .remind, title: gone.title, summary: "", next: [])
-        }
-        if id.hasPrefix("w_") {
-            guard let wait = try await waits.wait(id), wait.kind == WaitSpec.Kind.time.rawValue, try await waits.end(id, .cancelled, result: "Cancelled.", now: now()) else { return nil }
-            // Nothing is left to wake the chat or task that parked on it, so it ends instead of waiting for good.
-            if try await waits.pending(of: wait.taskID).isEmpty {
-                _ = try await tasks.update(wait.taskID) { record in
-                    guard record.status == .waiting else { return [] }
-                    record.status = .completed; record.outcome = .completed; record.progress = "The follow-up was cancelled."; record.updatedAt = now()
-                    return [.turnEnded(status: .completed, outcome: .completed), .taskStatus(status: .completed, reason: "follow-up cancelled")]
-                }
-            }
-            return ScheduleEntry(id: id, kind: .followUp, title: (try? JSONDecoder().decode(WaitSpec.self, from: Data(wait.spec.utf8)))?.text ?? wait.summary, summary: "", next: [])
-        }
-        if id.hasPrefix("r_") {
-            guard let routine = try await routines.routine(id) else { return nil }
-            try await routines.remove(id)
+        guard let routine = try await routines.routine(id), routine.isLive else { return nil }
+        let gone = ScheduleEntry(id: id, kind: Self.kind(routine), title: routine.name, summary: "", next: [], isTimer: routine.timer)
+        if routine.action == .prompt, !routine.isFollowUp {
+            try await routines.remove(id, stopping: attended)
             return ScheduleEntry(id: id, kind: .routine, title: routine.name, summary: routine.schedule.summary(in: zone), next: [])
         }
-        return nil
+        guard try await routines.dismiss(id, now: now()) != nil else { return nil }
+        // Nothing is left to wake the chat or task that parked on a follow-up, so it ends instead of waiting for good.
+        if let task = routine.taskID, routine.isFollowUp { await waits.releaseIfIdle(task, tasks: tasks, reason: "The follow-up was cancelled.", now: now()) }
+        return gone
     }
 
     public func runs(of id: String) async throws -> [ScheduleRun]? {
-        guard id.hasPrefix("r_"), try await routines.routine(id) != nil else { return nil }
+        guard try await routines.routine(id) != nil else { return nil }
         return try await routines.runs(of: id, limit: Self.recentRuns).map { ScheduleRun(at: $0.startedAt, result: Self.result($0), taskID: $0.taskID) }
     }
 
@@ -176,18 +159,19 @@ public struct ScheduleService: Scheduling {
     }
 
     public func setEnabled(_ id: String, _ enabled: Bool) async throws -> ScheduleEntry? {
-        guard id.hasPrefix("r_"), try await routines.routine(id) != nil else { return nil }
+        guard try await routines.routine(id) != nil else { return nil }
         do { try await routines.setEnabled(id, enabled, now: now(), system: zone()) } catch let error as RoutineError { throw ChatError.invalidRequest(error.message) }
-        guard let routine = try await routines.routine(id) else { return nil }
-        let zone = routine.timeZone(system: zone())
-        return ScheduleEntry(id: id, kind: .routine, title: routine.name, summary: routine.schedule.summary(in: zone), next: routine.nextAt.map { Self.fires($0, routine.schedule, in: zone) } ?? [])
+        return try await routines.routine(id).map { Self.entry($0, system: zone()) }
     }
 
     public func edit(_ id: String, _ change: ScheduleEdit) async throws -> ScheduleEntry? {
-        guard id.hasPrefix("r_"), let routine = try await routines.routine(id) else { return nil }
+        guard let routine = try await routines.routine(id), routine.isLive else { return nil }
         let system = zone(), routineZone = routine.timeZone(system: system)
+        var change = change
+        if change.repeats != nil { change.when = change.when ?? routine.nextAt }
         do {
-            let draft = RoutineDraft(name: change.title ?? routine.name, prompt: change.note ?? routine.prompt, schedule: try Self.schedule(after: change, was: routine.schedule, in: routineZone), zone: routine.zone, missed: routine.missed, check: routine.check)
+            let draft = RoutineDraft(name: change.title ?? routine.name, prompt: change.note ?? routine.prompt, schedule: try Self.schedule(after: change, was: routine.schedule, in: routineZone), zone: routine.zone, missed: routine.missed, check: routine.check,
+                                     action: routine.action, timer: routine.timer, chatID: routine.chatID, meetingID: routine.meetingID, taskID: routine.taskID)
             return Self.entry(try await routines.update(id, draft, now: now(), system: system), system: system)
         } catch let error as RoutineError { throw ChatError.invalidRequest(error.message) }
     }
@@ -198,7 +182,7 @@ public struct ScheduleService: Scheduling {
             if change.repeats != nil { throw ChatError.invalidRequest("Give when with repeats, the first time it runs.") }
             return old
         }
-        if let repeats = change.repeats { return try recurrence(repeats, at: when, zone: zone) }
+        if let repeats = change.repeats { return repeats == "once" ? .once(when) : try recurrence(repeats, at: when, zone: zone) }
         switch old {
         case .once: return .once(when)
         case .daily(_, _, let weekdays):
@@ -212,8 +196,8 @@ public struct ScheduleService: Scheduling {
 
     public func runNow(_ id: String) async throws -> BackgroundSummary? {
         guard let attended else { throw ChatError.invalidRequest("Run now needs a chat with the user in it, so it is not available from a task or a routine. Tell the user to use Run now with me in the Routines tab.") }
-        guard id.hasPrefix("r_"), let routine = try await routines.routine(id) else { return nil }
-        return try await attended.start(routine: routine.id, brief: routine.prompt, from: taskID)
+        guard try await routines.routine(id) != nil else { return nil }
+        do { return try await routines.startNow(id, via: attended, from: taskID, now: now()) } catch let error as RoutineError { throw ChatError.invalidRequest(error.message) }
     }
 
     /// Cancels by id for an undo and says what it was, nil when it was already gone.

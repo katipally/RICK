@@ -46,7 +46,7 @@ public enum HelperChoice: Sendable, Equatable {
     }
 
     /// Tools whose results hold meeting or screen text.
-    public static let screenTextTools: Set<String> = ["meeting_search", "brief", "screen_context", "computer", "personal"]
+    public static let screenTextTools: Set<String> = ["meeting_search", "meetings", "brief", "screen_context", "computer", "personal"]
 
     /// The tool results a summary of the chat must leave out before this choice reads it. Only a helper that answers off this Mac somewhere the chat route does not (`chatOffMac`, by target name)
     /// is held back: the chat route was never allowed to send those results anywhere else.

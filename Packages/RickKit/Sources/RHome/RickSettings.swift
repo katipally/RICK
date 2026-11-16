@@ -17,8 +17,8 @@ public struct RickSettings: Codable, Sendable, Equatable {
     public var neverAllow: [String] = []
     /// Bundle IDs of apps Rick asks about on every computer-use action, in addition to its built-in list of password managers, banks, brokerages and crypto apps. Never remembered.
     public var sensitiveApps: [String] = []
-    /// `askOnce` (the default) prompts for an action that is not remembered. `auto` never prompts, so Settings says plainly what it risks.
-    public var approvalMode = ApprovalMode.askOnce
+    /// `auto` (the default) never prompts in an attended turn, including for computer use, so Settings says plainly what it risks. `askOnce` prompts for an action that is not remembered.
+    public var approvalMode = ApprovalMode.auto
     /// Hold-to-talk. The microphone and speech prompts wait for the first use, and Accessibility is only needed for the key to work outside Rick.
     public var voiceEnabled = true
     /// `PushToTalkKey` raw value; an unknown one selects Option.
@@ -126,6 +126,9 @@ public struct RickSettings: Codable, Sendable, Equatable {
         /// Spelled the way `convertFromSnakeCase` reads `cloud_base_urls`, which would not match `URLs`.
         case cloudBaseURLs = "cloudBaseUrls"
     }
+    /// The top-level keys of `settings.json`, snake_case, for a check that every one has a row in `SettingsSchema`.
+    public static var keyNames: [String] { CodingKeys.allCases.map { IgnoredKeys.snakeCased($0.rawValue) } }
+
     /// Read only to carry an older file forward; never written.
     private enum LegacyKeys: String, CodingKey { case route, fallbackToLocal, helperModel, imageRoute }
     /// Switches that no longer exist; a rewrite drops them.
@@ -256,7 +259,7 @@ final class IgnoredKeys: @unchecked Sendable {
     }
 
     /// The spelling a person types in the JSON file.
-    private static func snakeCased(_ name: String) -> String {
+    static func snakeCased(_ name: String) -> String {
         name.reduce(into: "") { $0 += $1.isUppercase ? "_" + $1.lowercased() : String($1) }
     }
 }

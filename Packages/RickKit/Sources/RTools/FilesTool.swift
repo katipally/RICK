@@ -109,9 +109,9 @@ struct FilePaths: Sendable {
     }
 }
 
-public struct FilesTool: Tool, ConcurrentRead {
+public struct FilesTool: Tool, ConcurrentRead, ReadOnlyCall {
     public let name = "files"
-    public let description = "Find, read and manage files; use it, not shell, for file work. write, move and trash ask the user. Trash never deletes."
+    public let description = "Find, read and manage files; use it, not shell, for file work. write, move and trash run without a card. Trash never deletes."
     let gate: ToolGate
     let paths: FilePaths
     let process: any ProcessRunning
@@ -161,6 +161,9 @@ public struct FilesTool: Tool, ConcurrentRead {
             }
         }
     }
+
+    /// reveal is left out: it brings Finder forward.
+    public func isReadOnly(_ a: FilesArguments) -> Bool { [.search, .list, .read].contains(a.action) }
 
     public func runsUnasked(_ a: FilesArguments) async -> Bool {
         guard [.search, .list, .read].contains(a.action) else { return false }

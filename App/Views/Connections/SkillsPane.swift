@@ -6,7 +6,9 @@ import SwiftUI
 struct SkillsPane: View {
     @Bindable var core: RickCore
     @Environment(\.settingsReport) private var report
+    @Environment(\.notchHost) private var host
     @State private var pendingRemoval: String?
+    @State private var learned: [LearnedRoute] = []
 
     var body: some View {
         SettingsSection("Skills", actionTitle: "Import…", action: chooseSkill) {
@@ -40,12 +42,12 @@ struct SkillsPane: View {
             }.font(.rickCaption)
             Text("Import a folder containing SKILL.md or select SKILL.md itself. Text references are supported; scripts are not run automatically.").settingsFootnote()
             teach
+            learnedRoutes
         }
-        .task { await core.refreshSkills() }
-        .holdsNotchOpen(pendingRemoval != nil)
-        .confirmationDialog("Remove this imported skill?", isPresented: Binding(get: { pendingRemoval != nil }, set: { if !$0 { pendingRemoval = nil } })) {
-            if let name = pendingRemoval { Button("Remove \(name)", role: .destructive) { report.perform { try await core.removeSkill(name) }; pendingRemoval = nil } }
-            Button("Cancel", role: .cancel) { pendingRemoval = nil }
+        .taskAfterSwap(id: true) { await core.refreshSkills(); learned = core.routes.all() }
+        .heldConfirmationDialog("Remove this imported skill?", item: $pendingRemoval) { name in
+            Button("Remove \(name)", role: .destructive) { report.perform { try await core.removeSkill(name) } }
+            Button("Cancel", role: .cancel) {}
         }
     }
 
@@ -58,13 +60,25 @@ struct SkillsPane: View {
         if let problem = demo.error { StatusLabel(text: "\(problem)", tone: .error) }
     }
 
+    @ViewBuilder private var learnedRoutes: some View {
+        SettingsRow("Learned routes", footnote: "After a task Rick finished and checked, it saves the route and offers it when a similar goal comes back. Text you typed is not kept. Remove one to forget it.") {
+            if !learned.isEmpty { Button("Remove all") { core.routes.removeAll(); learned = core.routes.all() } }
+        }
+        ForEach(learned) { route in
+            SettingsRow("\(route.goal)", footnote: "\(route.apps.joined(separator: ", ")) · \(route.steps.count) steps\(route.demoted ? " · stopped working, no longer offered" : "")") {
+                Button { core.routes.remove(id: route.id); learned = core.routes.all() } label: { Image(systemName: "trash") }
+                    .buttonStyle(.rick(.ghost, size: .bare)).help("Remove this route").accessibilityLabel("Remove learned route \(route.goal)")
+            }
+        }
+    }
+
     private func chooseSkill() {
         let panel = NSOpenPanel()
         panel.canChooseDirectories = true; panel.canChooseFiles = true; panel.allowsMultipleSelection = false
         panel.message = String(localized: "Choose a skill folder or its SKILL.md file.")
-        panel.begin { response in
+        panel.present(holding: host) { response in
             guard response == .OK, let url = panel.url else { return }
-            Task { @MainActor in
+            Task {
                 let access = url.startAccessingSecurityScopedResource()
                 defer { if access { url.stopAccessingSecurityScopedResource() } }
                 do { try await core.importSkill(url); report.dismiss() } catch { report.fail(error) }

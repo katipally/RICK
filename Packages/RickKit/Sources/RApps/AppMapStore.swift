@@ -1,22 +1,38 @@
+import AppKit
 import Foundation
 
 /// The generated app CLIs under `~/.rick/apps`, one `<bundle id>.json` each.
 public actor AppMapStore {
     public static let maxMapBytes = 256 * 1024, maxMaps = 300
     public nonisolated let directory: URL
-    public init(directory: URL) { self.directory = directory }
+    private let defaults: [String: AppMap]
+    private let isInstalled: @Sendable (String) -> Bool
 
-    /// Every readable map, sorted by app name then bundle id. Unreadable or oversized files are skipped.
+    /// `defaults` apply until the user has their own map for that bundle id, and only while `isInstalled` says the app is there.
+    public init(directory: URL, defaults: [AppMap] = [], isInstalled: @escaping @Sendable (String) -> Bool = { NSWorkspace.shared.urlForApplication(withBundleIdentifier: $0) != nil }) {
+        self.directory = directory; self.isInstalled = isInstalled
+        self.defaults = Dictionary(defaults.map { ($0.bundleID, $0) }, uniquingKeysWith: { first, _ in first })
+    }
+
+    /// The maps shipped in the package, decoded once. A file that does not decode or is misnamed is skipped.
+    public static let bundled: [AppMap] = {
+        let folder = Bundle.module.resourceURL?.appendingPathComponent("AppMaps")
+        let files = folder.flatMap { try? FileManager.default.contentsOfDirectory(at: $0, includingPropertiesForKeys: nil) } ?? []
+        return files.filter { $0.pathExtension == "json" }.sorted { $0.path < $1.path }.compactMap { try? read($0) }
+    }()
+
+    /// Every readable map plus the installed defaults the user has not replaced, sorted by app name then bundle id. Unreadable or oversized files are skipped.
     public func list() -> [AppMap] {
-        let files = (try? FileManager.default.contentsOfDirectory(at: directory, includingPropertiesForKeys: nil)) ?? []
-        return files.filter { $0.pathExtension == "json" && !$0.lastPathComponent.hasPrefix(".") }.sorted { $0.path < $1.path }.prefix(Self.maxMaps)
-            .compactMap { try? read($0) }
+        let own = ownFiles().sorted { $0.path < $1.path }.prefix(Self.maxMaps)
+            .compactMap { try? Self.read($0) }
+        let owned = Set(own.map(\.bundleID))
+        return (own + defaults.values.filter { !owned.contains($0.bundleID) && isInstalled($0.bundleID) })
             .sorted { ($0.appName.lowercased(), $0.bundleID) < ($1.appName.lowercased(), $1.bundleID) }
     }
 
     public func map(for bundleID: String) -> AppMap? {
         guard Self.safe(bundleID) else { return nil }
-        return try? read(file(bundleID))
+        return (try? Self.read(file(bundleID))) ?? defaults[bundleID].flatMap { isInstalled(bundleID) ? $0 : nil }
     }
 
     /// Finds a map by bundle id, then app name, then kebab-case app name, ignoring case: what `rick app <app>` receives. `id:<bundle id>` matches only a bundle id.
@@ -40,7 +56,7 @@ public actor AppMapStore {
         guard !map.commands.isEmpty else { throw AppsError.invalidMap("it has no commands") }
         let data = try map.json()
         guard data.count <= Self.maxMapBytes else { throw AppsError.invalidMap("it is larger than \(Self.maxMapBytes / 1024) KB") }
-        if !FileManager.default.fileExists(atPath: file(map.bundleID).path), list().count >= Self.maxMaps { throw AppsError.invalidMap("at most \(Self.maxMaps) apps can have a CLI") }
+        if !FileManager.default.fileExists(atPath: file(map.bundleID).path), ownFiles().count >= Self.maxMaps { throw AppsError.invalidMap("at most \(Self.maxMaps) apps can have a CLI") }
         try FileManager.default.createDirectory(at: directory, withIntermediateDirectories: true, attributes: [.posixPermissions: 0o700])
         let target = file(map.bundleID)
         try data.write(to: target, options: .atomic)
@@ -60,10 +76,15 @@ public actor AppMapStore {
         try install(map)
     }
 
+    private func ownFiles() -> [URL] {
+        let files = (try? FileManager.default.contentsOfDirectory(at: directory, includingPropertiesForKeys: nil)) ?? []
+        return files.filter { $0.pathExtension == "json" && !$0.lastPathComponent.hasPrefix(".") }
+    }
+
     private func file(_ bundleID: String) -> URL { directory.appendingPathComponent(bundleID + ".json") }
 
-    private func read(_ url: URL) throws -> AppMap {
-        guard let size = try url.resourceValues(forKeys: [.fileSizeKey]).fileSize, size <= Self.maxMapBytes else { throw AppsError.invalidMap("file too large") }
+    private static func read(_ url: URL) throws -> AppMap {
+        guard let size = try url.resourceValues(forKeys: [.fileSizeKey]).fileSize, size <= maxMapBytes else { throw AppsError.invalidMap("file too large") }
         let map = try AppMap.decode(Data(contentsOf: url))
         guard map.schemaVersion == AppMap.currentSchema, url.lastPathComponent == map.bundleID + ".json" else { throw AppsError.invalidMap("unsupported or misnamed map") }
         return map

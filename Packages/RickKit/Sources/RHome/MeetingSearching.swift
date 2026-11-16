@@ -102,3 +102,10 @@ public protocol MeetingSearching: Sendable {
     /// The meeting with this id, nil when it was deleted.
     func meeting(id: String) async throws -> MeetingDetail?
 }
+
+/// What the `meetings` tool changes, beside what it reads. `RMeetings.MeetingStore` is the implementation.
+public protocol MeetingManaging: MeetingSearching {
+    func setActionItem(id: Int64, status: MeetingActionItem.Status) async throws
+    /// Removes the meeting with its transcript, summary and audio. Nothing brings it back.
+    func delete(id: String) async throws
+}

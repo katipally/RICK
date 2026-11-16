@@ -50,8 +50,7 @@ struct DataSettingsView: View {
             let old = await withTaskCancellationHandler { await oldWork.value } onCancel: { oldWork.cancel() }
             if !Task.isCancelled { legacyBytes = old }
         }
-        .holdsNotchOpen(confirming || confirmingLegacy)
-        .confirmationDialog("Delete old Time Travel data?", isPresented: $confirmingLegacy) {
+        .heldConfirmationDialog("Delete old Time Travel data?", isPresented: $confirmingLegacy) {
             Button("Delete", role: .destructive) {
                 let home = core.home
                 report.perform {
@@ -62,7 +61,7 @@ struct DataSettingsView: View {
                 }
             }
         } message: { Text("This permanently deletes the saved screens and search data. Nothing else changes.") }
-        .sheet(isPresented: $confirming) { EraseAllDataSheet(core: core) }
+        .heldSheet(isPresented: $confirming) { EraseAllDataSheet(core: core) }
     }
 
     @ViewBuilder private var storage: some View {

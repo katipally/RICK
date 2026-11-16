@@ -33,6 +33,11 @@ extension CapabilityCatalog {
         "memory": ["memory", "note", "save", "preference", "remember", "forget", "remember what", "what do you know about me", "look up memory"],
         "personal": ["who is", "my friend", "my history", "browsed", "visited", "websites", "messages from", "text", "texted", "emailed", "read", "article", "history", "browser", "yesterday", "emailed", "where was i", "steps", "sleep", "workout", "habit", "people i", "places i"],
         "meeting_search": ["meeting", "call", "transcript", "discussed", "said in", "action items", "standup", "decide", "decided"],
+        "settings": ["setting", "preference", "turn on", "turn off", "enable", "disable", "toggle", "switch", "quiet hours", "notifications", "retention", "voice", "volume of rick", "change how you", "spoken progress", "cursor companion", "front context", "always allow"],
+        "models": ["model", "switch model", "provider", "chain", "fallback", "thinking", "reasoning", "effort", "claude", "gpt", "gemini", "local model", "private cloud"],
+        "connections": ["mcp", "server", "skill", "source", "connection", "integration", "connect", "disconnect", "app command"],
+        "memory_edit": ["memory", "memories", "forget everything", "list memories", "correct a memory", "change a memory", "undo memory", "revise"],
+        "meetings": ["meeting", "action item", "action items", "delete meeting", "transcript", "mark done"],
         "chat_search": ["past chat", "earlier chat", "talked", "you said", "last time", "conversation history"],
         "brief": ["my day", "agenda", "schedule today", "morning brief", "evening brief", "what is on today", "loose ends"],
         "computer": ["click", "type", "write", "enter", "field", "menu", "button", "window", "app"],
@@ -92,14 +97,15 @@ extension CapabilityCatalog {
 }
 
 extension CapabilityCatalog {
-    /// The turn context's pointer to skills that fit `words`, or "" for none.
+    /// The turn context's pointer to skills that fit `words`, or "" for none. A skill fits when a word of its name is in the message and it ranks among the best matches.
     /// Rick is the app's own name, so it would match `about-rick` on every message and is not read as a topic.
     /// A skill whose line already sits in `index`, the system prompt's skill list, is left out: the model has its description, and a name-word match alone is a weak reason to repeat it.
     /// A names-only index (small window) has no such line, so the hint stays the one place a description appears.
     public static func skillHint(for words: String, skills: [RickSkill], servers: [String: MCPDependencyStatus], index: String) -> String {
         let topic = words.replacingOccurrences(of: #"\brick\b"#, with: " ", options: [.regularExpression, .caseInsensitive])
-        let fitting = CapabilityCatalog(tools: [], skills: skills, servers: servers, snapshot: nil).search(topic, kinds: [.skill], limit: 3, minimumScore: 5).matches
-            .filter { !index.contains("\n\($0.name): ") }
+        let asked = terms(in: topic)
+        let fitting = CapabilityCatalog(tools: [], skills: skills, servers: servers, snapshot: nil).search(topic, kinds: [.skill], limit: 8).matches
+            .filter { !asked.isDisjoint(with: Self.words(in: $0.name)) && !index.contains("\n\($0.name): ") }.prefix(3)
         return fitting.isEmpty ? "" : "Skills that may help (read full instructions with read_skill):\n" + fitting.map { "\($0.name): \(String($0.summary.prefix(140)))" }.joined(separator: "\n")
     }
 }

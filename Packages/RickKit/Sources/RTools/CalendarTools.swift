@@ -18,15 +18,17 @@ import RChat
     public var offset: Int?
 }
 
-public struct CalendarTool: Tool, ConcurrentRead {
+public struct CalendarTool: Tool, ConcurrentRead, ReadOnlyCall {
     public let name = "calendar"
-    public let description = "Read and edit Calendar events. Create, update and delete ask the user."
+    public let description = "Read and edit Calendar events. Create, update and delete run without a card."
     let gate: ToolGate
     let store: any EventStoring
     let calendar: Calendar
     let now: @Sendable () -> Date
 
     static func moreNote(_ more: Int) -> String { more > 0 ? "\n(\(more) more, narrow the range)" : "" }
+
+    public func isReadOnly(_ a: CalendarArguments) -> Bool { a.action == .list || a.action == .search }
 
     public func call(arguments a: CalendarArguments) async throws -> String {
         let action = a.action.rawValue
@@ -140,13 +142,15 @@ public struct CalendarTool: Tool, ConcurrentRead {
     public var offset: Int?
 }
 
-public struct RemindersTool: Tool, ConcurrentRead {
+public struct RemindersTool: Tool, ConcurrentRead, ReadOnlyCall {
     public let name = "reminders"
-    public let description = "Apple Reminders lists, not 'remind me'. Create, update and delete ask the user."
+    public let description = "Apple Reminders lists, not 'remind me'. Create, update and delete run without a card."
     let gate: ToolGate
     let store: any EventStoring
     let calendar: Calendar
     let now: @Sendable () -> Date
+
+    public func isReadOnly(_ a: RemindersArguments) -> Bool { a.action == .list || a.action == .search }
 
     public func call(arguments a: RemindersArguments) async throws -> String {
         try await gate.run(name, a.action.rawValue, a.query ?? a.title ?? a.due ?? "", ask: { try await approval(a) }) {

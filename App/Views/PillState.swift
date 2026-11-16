@@ -1,5 +1,6 @@
 import AppKit
 import RCore
+import os
 import SwiftUI
 
 /// What the one pill shows. It is chosen in `resolve`, except `done` and the finished-reply states (`reply`, `replyReady`) once speech is over, which only a closed notch holds (see `ClosedPill`); text such as the tool label or the notice is read live by the content.
@@ -22,6 +23,10 @@ enum PillState: Equatable {
     case reply(String)
     /// A longer reply waits in the panel; the closed pill says so, and the notch opens on hover.
     case replyReady
+    /// A small card, such as a change with its Undo, shown and tappable in the closed pill. `id` is the card's; the pill reads the card from the chat. See `PillReply`.
+    case card(String)
+    /// A card too big for the pill waits in the panel; the closed pill is a chip that opens Chat.
+    case cardReady
     /// A background task is waiting on an answer.
     case question
     /// The person's own mouse or keyboard stopped Rick while it used the real input: Resume and Stop.
@@ -40,7 +45,12 @@ enum PillState: Equatable {
     case suggestion, suggestionCard
 
     /// A card that spans the composer's width, not a label.
-    var isCard: Bool { self == .approval || self == .question || self == .suggestionCard }
+    var isCard: Bool {
+        switch self {
+        case .approval, .question, .suggestionCard, .card: true
+        default: false
+        }
+    }
 
     var isVoice: Bool {
         switch self {
@@ -52,10 +62,13 @@ enum PillState: Equatable {
     /// A reply the closed pill holds once the run is over.
     var isAnswer: Bool {
         switch self {
-        case .reply, .replyReady: true
+        case .reply, .replyReady, .card, .cardReady: true
         default: false
         }
     }
+
+    /// A chip that says an answer waits in the panel.
+    var isChip: Bool { self == .replyReady || self == .cardReady }
 
     /// A closed notch floats what the user watches or answers; the composer and the browsing states belong to the open panel.
     var floatsWhenClosed: Bool {
@@ -72,7 +85,7 @@ enum PillState: Equatable {
     /// Without it they fall back to a name that stays the same while the detail changes, so it also tells whether a new state began. Nil where the state's own controls speak.
     func spoken(detail: String? = nil) -> String? {
         switch self {
-        case .hidden, .composer, .approval, .countdown, .question, .meetingPrompt, .latest, .continueChat, .suggestionCard: nil
+        case .hidden, .composer, .approval, .countdown, .question, .meetingPrompt, .latest, .continueChat, .suggestionCard, .card: nil
         case .paused: String(localized: "Paused, you took over", comment: "Pill: Rick stopped because the person moved the mouse or pressed a key while it was using them")
         case .suggestion: detail ?? String(localized: "Rick has a suggestion", comment: "Pill: Rick offers something unprompted")
         case .meetingRecording: String(localized: "Recording a meeting", comment: "Pill: a meeting is being recorded")
@@ -84,11 +97,11 @@ enum PillState: Equatable {
         case .working: detail ?? String(localized: "Working")
         case .writing: detail ?? WorkingStatus.writing.title
         case .speaking: detail ?? String(localized: "Speaking", comment: "Pill: Rick is reading a reply aloud")
-        case .countdown: detail ?? String(localized: "About to act, cancel to stop it", comment: "Pill: an allowed action runs in a few seconds unless the person cancels")
         case .failure: detail.map { String(localized: "Couldn’t finish: \($0)") } ?? String(localized: "Couldn’t finish")
         case .done: String(localized: "Done", comment: "Pill: the reply finished")
         case .reply(let text): PillReply.plain(text)
         case .replyReady: String(localized: "Reply ready", comment: "Pill: a longer reply is waiting in the notch")
+        case .cardReady: String(localized: "Open chat", comment: "Pill: a card too big for the pill waits in the chat; a tap opens it")
         case .taskDone: detail ?? String(localized: "Task done")
         case .limited: String(localized: "Stopped at its limit", comment: "Pill: the reply used up its budget")
         }
@@ -194,7 +207,7 @@ enum PillFit {
         switch state {
         case .composer:
             return CGSize(width: NotchComposer.pillWidth(in: maxWidth), height: max(NotchMetrics.composerButton, fieldHeight))
-        case .approval, .question, .suggestionCard:
+        case .approval, .question, .suggestionCard, .card:
             return CGSize(width: max(least, maxWidth), height: min(max(least, ideal.height), max(least, maxHeight)))
         default:
             return CGSize(width: min(max(least, ideal.width), max(least, maxWidth)), height: max(least, ideal.height))
@@ -204,19 +217,25 @@ enum PillFit {
 
 /// Which finished replies the closed pill shows whole. A reply is short when it is one run of plain text, with no card, picture, code, list, table or heading,
 /// that fits `glanceLines` lines of what the pill's width leaves for text; the pill shows it in one rolling line. Any other reply with text is `replyReady`.
+/// A reply whose one card is compact (`WidgetTree.isCompact`, measured from the card itself) and whose words, if any, are short shows that card in the pill, tappable; any other card waits behind the `cardReady` chip.
 enum PillReply {
     static let glanceLines = 2
     /// No glyph of the pill's font averages narrower than this many ems, which bounds what could fit before anything is measured.
     private static let leastAdvance: CGFloat = 0.35
 
-    /// What a finished reply holds the closed pill in, or nil when it has no text.
+    /// What a finished reply holds the closed pill in, or nil when it has no text and no card.
     static func state(for reply: Reply, maxWidth: CGFloat) -> PillState? {
         let texts = reply.parts.compactMap { part -> String? in
             if case .text(let text) = part, !text.isEmpty { text } else { nil }
         }
-        guard let text = texts.first else { return nil }
-        let plainOnly = !reply.parts.contains { switch $0 { case .widget, .image: true; default: false } }
-        return texts.count == 1 && plainOnly && fits(text, width: PillFit.textWidth(maxWidth: maxWidth)) ? PillState.reply(text) : PillState.replyReady
+        let cards = reply.parts.compactMap { part -> WidgetCard? in
+            if case .widget(let card) = part { card } else { nil }
+        }
+        let pictures = reply.parts.contains { if case .image = $0 { true } else { false } }
+        if let card = cards.first, cards.count == 1, card.tree.isCompact, !pictures, texts.count <= 1, texts.allSatisfy({ fits($0, width: PillFit.textWidth(maxWidth: maxWidth)) }) { return .card(card.id) }
+        guard let text = texts.first else { return cards.isEmpty ? nil : .cardReady }
+        if !cards.isEmpty { return .cardReady }
+        return texts.count == 1 && !pictures && fits(text, width: PillFit.textWidth(maxWidth: maxWidth)) ? PillState.reply(text) : PillState.replyReady
     }
 
     /// The text as the pill shows it: inline markup read, line breaks as spaces.
@@ -225,8 +244,25 @@ enum PillReply {
         return read.split(whereSeparator: \.isNewline).joined(separator: " ").trimmingCharacters(in: .whitespaces)
     }
 
-    /// O(text) for text under the bound, O(1) above it.
+    private struct Fit: Equatable {
+        let text: String
+        let width: CGFloat
+        let pointSize: CGFloat
+        let fits: Bool
+    }
+    /// The last answer. The pill is asked about the same reply on every redraw, and a reply that is still the same is not measured again.
+    private static let lastFit = OSAllocatedUnfairLock<Fit?>(initialState: nil)
+
+    /// O(text) for text under the bound, O(1) above it, and O(1) again for the text last asked about.
     private static func fits(_ text: String, width: CGFloat) -> Bool {
+        let pointSize = NSFont.preferredFont(forTextStyle: .title2).pointSize
+        if let last = lastFit.withLock({ $0 }), last.text == text, last.width == width, last.pointSize == pointSize { return last.fits }
+        let result = measuredFit(text, width: width)
+        lastFit.withLock { $0 = Fit(text: text, width: width, pointSize: pointSize, fits: result) }
+        return result
+    }
+
+    private static func measuredFit(_ text: String, width: CGFloat) -> Bool {
         let font = NSFont.preferredFont(forTextStyle: .title2)
         guard width > 0, text.utf16.count <= Int(CGFloat(glanceLines) * width / (font.pointSize * leastAdvance)), !hasBlocks(text) else { return false }
         let lineHeight = (font.ascender - font.descender + font.leading).rounded(.up)

@@ -1,3 +1,4 @@
+import AppKit
 import SwiftUI
 
 struct RickTabItem<ID: Hashable>: Identifiable {
@@ -239,22 +240,24 @@ struct RickTabs<ID: Hashable>: View {
         Cell(title: item.title, selected: item.id == selection) {
             if style != .header { focused = true }
             selection = item.id
-        } face: { lit in
-            face(item, width: width, labeled: labeled, ink: lit ? Color.rickTextPrimary : Color.rickTextSecondary)
+        } face: { ink in
+            face(item, width: width, labeled: labeled, ink: ink)
         }
     }
 
     /// Owns its own pointer state, so the pointer crossing the row redraws the cell it enters or leaves and not the whole control.
+    /// The lit ink is a second copy of the face that fades in over the first: fading a color re-resolves two dynamic colors and redraws the glyphs every frame, a fade of opacity does neither.
     private struct Cell<Face: View>: View {
         let title: String
         let selected: Bool
         let action: () -> Void
-        @ViewBuilder let face: (_ lit: Bool) -> Face
+        @ViewBuilder let face: (_ ink: Color) -> Face
         @State private var lit = false
 
         var body: some View {
             Button(action: action) {
-                face(lit)
+                face(Color.rickTextSecondary)
+                    .overlay { face(Color.rickTextPrimary).opacity(lit ? 1 : 0).accessibilityHidden(true) }
                     .background { Capsule().fill(Color.rickSurfaceHover).opacity(lit && !selected ? 1 : 0) }
                     .contentShape(Capsule())
             }
@@ -309,24 +312,38 @@ struct RickTabs<ID: Hashable>: View {
 }
 
 extension View {
-    /// Content swap for a tab body: blur-through plus a small directional slide; forward = moving to a later tab.
+    /// Content swap for a tab body: a fade plus a small directional slide; forward = moving to a later tab.
     /// Put it on the body inside a container that stays, such as a `ZStack`, so the old body leaves as the new one arrives.
-    func rickSwap<V: Hashable>(_ value: V, forward: Bool) -> some View {
-        modifier(RickSwap(value: value, forward: forward))
+    /// `animated` false swaps at once, for a change that happens while the body is out of sight.
+    func rickSwap<V: Hashable>(_ value: V, forward: Bool, animated: Bool = true) -> some View {
+        modifier(RickSwap(value: value, forward: forward, animated: animated))
+    }
+
+    /// `task` that waits out the tab swap first, so a refresh's redraw never lands in the middle of the transition. Cancelled and restarted when `id` changes.
+    /// `waits` false starts at once, for a view with nothing to show yet, where the wait is only a longer spinner.
+    func taskAfterSwap<ID: Equatable>(id: ID, waits: Bool = true, _ action: @escaping @MainActor () async -> Void) -> some View {
+        modifier(TaskAfterSwap(id: id, waits: waits, action: action))
+    }
+
+    /// A tab body that stays mounted while another shows, so coming back to it rebuilds nothing. Out of sight it fades and slides out to `slide`
+    /// points, takes no input, is hidden from VoiceOver and reads as hidden (`rickContentHidden`), so its animations and polling stop.
+    func rickKept(shown: Bool, slide: CGFloat) -> some View {
+        modifier(RickKept(shown: shown, slide: slide))
     }
 }
 
-/// The new body sharpens in while it slides from the side it comes from, after the old one has cleared. The old one only fades.
+/// The new body slides in from the side it comes from after the old one has cleared. The old one only fades.
 private struct RickSwap<V: Hashable>: ViewModifier {
     let value: V
     let forward: Bool
+    let animated: Bool
     @Environment(\.accessibilityReduceMotion) private var reduceMotion
 
     func body(content: Content) -> some View {
         content
             .id(value)
             .transition(transition)
-            .animation(RickMotion.animation(.reveal, reduceMotion: reduceMotion), value: value)
+            .animation(animated ? RickMotion.animation(.reveal, reduceMotion: reduceMotion) : nil, value: value)
     }
 
     private var transition: AnyTransition {
@@ -337,13 +354,107 @@ private struct RickSwap<V: Hashable>: ViewModifier {
     }
 }
 
+private struct TaskAfterSwap<ID: Equatable>: ViewModifier {
+    let id: ID
+    let waits: Bool
+    let action: @MainActor () async -> Void
+    @Environment(\.accessibilityReduceMotion) private var reduceMotion
+
+    func body(content: Content) -> some View {
+        content.task(id: id) {
+            if waits { try? await Task.sleep(for: RickMotion.swapSettle(reduceMotion: reduceMotion)) }
+            guard !Task.isCancelled else { return }
+            await action()
+        }
+    }
+}
+
+private struct RickKept: ViewModifier {
+    let shown: Bool
+    let slide: CGFloat
+    @Environment(\.accessibilityReduceMotion) private var reduceMotion
+    /// Out of sight for good: the fade-out is over, so the AppKit views behind it can leave the accessibility tree.
+    @State private var retired = false
+    @State private var fence = AppKitFence()
+
+    func body(content: Content) -> some View {
+        content
+            .transformEnvironment(\.rickContentHidden) { $0 = $0 || !shown }
+            .opacity(shown ? 1 : 0)
+            .offset(x: shown || reduceMotion ? 0 : slide)
+            .allowsHitTesting(shown)
+            // Never `accessibilityHidden(false)`: an enclosing false un-hides everything hidden beneath it.
+            .accessibilityHidden(true, isEnabled: !shown)
+            .animation(RickMotion.animation(shown ? .reveal : .dismiss, reduceMotion: reduceMotion), value: shown)
+            .background(AppKitFenceMarker(fence: fence, retired: retired, isStart: true))
+            .overlay(AppKitFenceMarker(fence: fence, retired: retired, isStart: false))
+            .task(id: shown) {
+                if shown { retired = false; return }
+                try? await Task.sleep(for: RickMotion.swapSettle(reduceMotion: reduceMotion))
+                if !Task.isCancelled { retired = true }
+            }
+    }
+}
+
+/// The AppKit views a SwiftUI subtree puts in its window, which `accessibilityHidden` leaves exposed (a scroll view, a text field). SwiftUI adds them to the hosting
+/// view in the order the subtree draws, so those between a marker drawn first and one drawn last are the subtree's own.
+@MainActor
+final class AppKitFence {
+    private weak var start: NSView?
+    private weak var end: NSView?
+    private var hidden: [WeakView] = []
+
+    private struct WeakView { weak var view: NSView? }
+
+    func mark(_ view: NSView, isStart: Bool, retired: Bool) {
+        if isStart { start = view } else { end = view }
+        guard !isStart else { return }
+        if retired { hideBetween() } else { hidden.forEach { $0.view?.isHidden = false }; hidden = [] }
+    }
+
+    /// O(views in the hosting view), once per change of `retired`.
+    private func hideBetween() {
+        guard let start, let end, let common = start.commonAncestor(with: end) else { return }
+        let ordered = common.subviews
+        guard let first = ordered.firstIndex(where: { start.isDescendant(of: $0) }), let last = ordered.firstIndex(where: { end.isDescendant(of: $0) }), first < last else { return }
+        for view in ordered[(first + 1)..<last] where !view.isHidden {
+            view.isHidden = true
+            hidden.append(WeakView(view: view))
+        }
+    }
+}
+
+private extension NSView {
+    func commonAncestor(with other: NSView) -> NSView? {
+        var up: NSView? = self
+        while let view = up {
+            if other.isDescendant(of: view) { return view }
+            up = view.superview
+        }
+        return nil
+    }
+}
+
+private struct AppKitFenceMarker: NSViewRepresentable {
+    let fence: AppKitFence
+    let retired: Bool
+    let isStart: Bool
+
+    func makeNSView(context: Context) -> NSView {
+        let view = NSView()
+        view.setAccessibilityElement(false)
+        return view
+    }
+
+    func updateNSView(_ view: NSView, context: Context) { fence.mark(view, isStart: isStart, retired: retired) }
+}
+
 private struct SwapIn: Transition {
     let slide: CGFloat
 
     func body(content: Content, phase: TransitionPhase) -> some View {
         content
             .opacity(phase.isIdentity ? 1 : 0)
-            .blur(radius: phase.isIdentity ? 0 : RickMotion.swapBlur)
             .offset(x: phase.isIdentity ? 0 : slide)
     }
 }

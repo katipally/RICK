@@ -31,10 +31,10 @@ struct DisplayMessage: Identifiable, Equatable {
     }
 
     var text: String { reply.text }
-    /// A background task's note in the chat that started it, drawn as a tool step.
+    /// A background task's note in the chat that started it, drawn as a tool step, or the step, with the card or words, a card's tap left; neither is a reply to retry or answer.
     var isNote: Bool {
-        guard role == .assistant, reply.parts.count == 1, case .tool(let step) = reply.parts[0] else { return false }
-        return step.isTaskReport
+        guard role == .assistant, case .tool(let step)? = reply.parts.first else { return false }
+        return reply.parts.count == 1 ? step.isTaskReport || step.isCardAction : step.isCardAction && reply.parts.count == 2
     }
     /// `!text.isEmpty` without joining the segments.
     var hasText: Bool { reply.parts.contains { if case .text(let text) = $0 { !text.isEmpty } else { false } } }
@@ -106,7 +106,7 @@ final class ChatStore {
     @ObservationIgnored private var retryShown = false
     private var lastSkillName: String?
     /// The window in front when the person began speaking, captured beside the microphone starting up. The next spoken turn takes it; a press that is cancelled leaves it for the next press to replace.
-    @ObservationIgnored private var glance: Task<ImageSource?, Never>?
+    @ObservationIgnored private var glance: Task<Glance, Never>?
     private static let glancePixels = 1_048_576
     /// A capture slower than this is left behind, so the turn never waits on the screen.
     private static let glanceWait = Duration.milliseconds(1500)
@@ -116,7 +116,7 @@ final class ChatStore {
     /// The finished-tasks line the last message carried. Asking for it clears it, so a retry reuses this copy instead of losing it.
     private var lastReportLine = ""
     private var lastResumeCheckpointID: String?
-    private(set) var phase: Phase = .idle
+    var phase: Phase = .idle
     /// Live "what Rick is doing" for the compact notch and the chat. Held for `minimumWorking` so fast replies still show it.
     private(set) var foregroundStatus: WorkingStatus?
     @ObservationIgnored private var workingSince = ContinuousClock.now
@@ -127,7 +127,7 @@ final class ChatStore {
     var canStop: Bool { foregroundStatus != nil && holdTask == nil }
     static let minimumWorking = Duration.milliseconds(500)
     /// Counts runs so a late open request from an earlier run is dropped.
-    private(set) var runID = 0
+    var runID = 0
     /// The task the current run records under, once it has one, so its log lines can be told from the next run's.
     @ObservationIgnored private(set) var turnID: TaskID?
     /// Asks the notch to open for a finished answer; the run it belongs to comes with it.
@@ -139,7 +139,7 @@ final class ChatStore {
     /// Alive for the `replyInterval` after a reply was drawn; replies arriving meanwhile wait in `pendingReply`.
     @ObservationIgnored private var replyTimer: Task<Void, Never>?
     private static let replyInterval = Duration.milliseconds(33)
-    private(set) var activeSegmentID: String?
+    var activeSegmentID: String?
     /// Messages sent during a reply. They join it at the next safe step, or start the next turn if the reply ends first.
     @ObservationIgnored private let steer = SteerQueue()
     private(set) var queued: [SteerQueue.Item] = []
@@ -152,7 +152,7 @@ final class ChatStore {
     /// What the newest reply on screen has shown of each of its text parts, by the part's index, reported by the view as it shows words. Empty while nothing is showing.
     @ObservationIgnored private var revealed: [Int: String] = [:]
     /// The reply this run streamed, so its parts come in word by word even when one first shows already finished, and a view made again resumes where the last left off.
-    @ObservationIgnored private(set) var liveReplyID: String?
+    @ObservationIgnored var liveReplyID: String?
     /// `revealed` as it was when the person interrupted. The reply keeps no more than this, and its text parts stop showing words at once.
     @ObservationIgnored private var frozen: [Int: String]?
     /// Spoken words that interrupted a reply. They go out as a new message once it has ended.
@@ -208,10 +208,10 @@ final class ChatStore {
     }
     /// The newest reply ended with text to read: cleanly, or at its limit.
     var endedWithAnswer: Bool { (endedCleanly || endedAtLimit) && latestAssistant?.hasText == true }
-    /// The finished answer opens the notch by itself: the setting is on and the person typed, or the reply holds a card or picture that the pill cannot show. A spoken turn is answered in the pill.
+    /// The finished answer opens the notch by itself: the setting is on and the person typed, or the reply holds a card too big for the pill, or a picture. A spoken turn is answered in the pill.
     var answerOpensNotch: Bool {
         guard core.autoOpenOnAnswer else { return false }
-        return lastSource != .voice || latestAssistant?.reply.parts.contains { switch $0 { case .widget, .image: true; default: false } } == true
+        return lastSource != .voice || latestAssistant?.reply.parts.contains { switch $0 { case .widget(let card): !card.tree.isCompact; case .image: true; default: false } } == true
     }
     /// The run ended without an answer: a reply that failed, or an error before one began. The pill offers Retry (unless the message was never saved) until it is dismissed or another run starts.
     var showsFailure: Bool {
@@ -289,11 +289,14 @@ final class ChatStore {
     func attach(items: [DropIntake.Item]) {
         guard phase == .idle else { contextNotice = Self.stillReplying; return }
         let (accepted, refused) = DropIntake.screen(items, room: DropIntake.maxAttachments - attachments.count)
+        let draft = draftID
         Task {
             var notes = refused
             for item in accepted {
                 guard attachments.count < DropIntake.maxAttachments else { notes.append(String(localized: "A message holds \(DropIntake.maxAttachments) attachments at most.")); break }
                 let attachment = await DropIntake.load(item, characters: attachCharacters)
+                // A send or a new chat while the file loaded made a different draft, which this drop was not meant for.
+                guard draftID == draft else { return }
                 guard phase == .idle else { contextNotice = Self.stillReplying; return }
                 if let attachment { addAttachment(attachment) } else { notes.append(String(localized: "Couldn’t read \(Self.name(of: item)). Use an image, a document or a text file.")) }
             }
@@ -337,14 +340,24 @@ final class ChatStore {
         return true
     }
 
-    func beginGlance() {
-        glance?.cancel()
-        glance = core.settingsFile.value.frontContext ? Task { await FrontSnapshot.screenshot(maxPixels: Self.glancePixels).map { ImageSource(mediaType: "image/jpeg", base64Data: $0.base64EncodedString()) } } : nil
+    /// What the person was looking at when they began speaking.
+    private struct Glance: Sendable {
+        var image: ImageSource?
+        var front: String?
     }
 
-    private static func settled(_ shot: Task<ImageSource?, Never>?) async -> ImageSource? {
+    func beginGlance() {
+        glance?.cancel()
+        glance = core.settingsFile.value.frontContext ? Task {
+            async let line = FrontSnapshot.current()?.line
+            async let shot = FrontSnapshot.screenshot(maxPixels: Self.glancePixels)
+            return await Glance(image: shot.map { ImageSource(mediaType: "image/jpeg", base64Data: $0.base64EncodedString()) }, front: line)
+        } : nil
+    }
+
+    private static func settled(_ shot: Task<Glance, Never>?) async -> Glance? {
         guard let shot else { return nil }
-        let (first, out) = AsyncStream<ImageSource?>.makeStream()
+        let (first, out) = AsyncStream<Glance?>.makeStream()
         Task { out.yield(await shot.value) }
         let timer = Task { try? await Task.sleep(for: glanceWait); out.yield(nil) }
         defer { shot.cancel(); timer.cancel() }
@@ -458,14 +471,15 @@ final class ChatStore {
                 var job = TurnJob(taskID: recorder?.taskID, source: source, prompt: words, content: content, userWords: words,
                                   revealed: { [weak self] in await self?.visibleReply }, steer: steer,
                                   skill: skillName, resuming: resumeID, report: lastReportLine)
-                job.glance = await Self.settled(shot)
+                let glance = await Self.settled(shot)
+                (job.glance, job.front) = (glance?.image, glance?.front)
                 let firstNew = messages.count
                 turnID = job.taskID
                 let result = await runner.run(job, in: opened.segmentID, recorder: recorder) { update in
                     switch update {
                     case .event(let event): flushReply(); handle(event, run: run)
                     case .userMessage(let id, let content): flushReply(); messages.append(.user(id: id, content: content))
-                    case .replyStarted(let id): flushReply(); (revealed, liveReplyID) = ([:], id); messages.append(DisplayMessage(id: id, role: .assistant))
+                    case .replyStarted(let id): beginReply(id)
                     case .reply(let id, let reply): show(reply, id: id)
                     }
                 }
@@ -488,6 +502,12 @@ final class ChatStore {
                 if !userPersisted { (draft, unsentRun) = (restore, runID) }
             }
         }
+    }
+
+    func beginReply(_ id: String) {
+        flushReply()
+        (revealed, liveReplyID) = ([:], id)
+        messages.append(DisplayMessage(id: id, role: .assistant))
     }
 
     /// Streamed replies draw at most once per `replyInterval`: the first at once, the newest of the rest when it ends. A finished reply always draws at once.

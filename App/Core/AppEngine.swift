@@ -18,7 +18,7 @@ final class AppEngine {
     private let awake = StayAwake()
     private var observers: [(center: NotificationCenter, token: any NSObjectProtocol)] = []
 
-    init(core: RickCore) throws {
+    init(core: RickCore, policy: PeerPolicy) throws {
         self.core = core
         let tools: @Sendable (TaskID?) async -> [any Tool] = { taskID in
             // A task started by `rick mcp serve` has the origin `mcp:NAME`; its audit rows say who asked.
@@ -32,7 +32,6 @@ final class AppEngine {
         host.skillEnabled = { name in await MainActor.run { core.enabledSkills.contains { $0.name == name } } }
         host.routines = core.routineStore
         host.waits = core.waitStore
-        host.reminders = core.reminderStore
         host.fireReminders = { due, now in await core.fireReminders(due, now) }
         host.followUpResumed = { id, note in await core.followUpResumed(id, note) }
         host.routineBlocked = { routine, asked in await core.routineBlocked(routine, asked) }
@@ -55,6 +54,7 @@ final class AppEngine {
             return skill.name
         }
         host.removeSkill = { name in try await core.removeSkill(name) }
+        host.routes = core.routes
         host.addMCP = { server in try await core.addMCP(server) }
         host.removeMCP = { name in try await core.removeMCP(name) }
         host.testMCP = { name in try await core.mcpTools(name) }
@@ -71,10 +71,9 @@ final class AppEngine {
         }
         host.login = { await LoginItem.perform($0) }
         host.scriptsMayAnswer = { await MainActor.run { core.settingsFile.value.scriptsMayAnswerApprovals } }
-        host.quit = { Task { @MainActor in NSApp.terminate(nil) } }
+        host.quit = { Task { @MainActor in AppDelegate.requestQuit() } }
         host.stopEverything = { await core.stopEverything?() }
         host.version = Bundle.main.object(forInfoDictionaryKey: "CFBundleShortVersionString") as? String ?? "dev"
-        let policy = PeerPolicy.sameTeam(identifiers: Self.clientIdentifiers)
         host.peers = policy.description
         engine = Engine(host: host)
         core.delegate = EngineTaskDelegate(engine: engine, store: core.taskStore)
@@ -82,9 +81,11 @@ final class AppEngine {
         core.onQuiesce { [weak self] in await self?.stop() }
     }
 
-    /// Starts accepting clients, then reruns tasks the restart policy queued. Throws when another Rick already serves.
+    /// Starts accepting clients, then reruns tasks the restart policy queued and starts the scheduler. Throws when another Rick already serves, before anything runs.
+    /// Any other socket failure is thrown at the end instead, so routines and reminders still fire without clients.
     func start() async throws {
-        try server.start()
+        var socketFailure: (any Error)?
+        do { try server.start() } catch let error as EngineError where error.message == EngineServer.alreadyRunning { throw error } catch { socketFailure = error }
         core.backgroundTasks.start()
         await engine.resumeQueued()
         await engine.startScheduler()
@@ -93,6 +94,7 @@ final class AppEngine {
         let workspace = NSWorkspace.shared.notificationCenter, center = NotificationCenter.default
         observers = [(workspace, workspace.addObserver(forName: NSWorkspace.didWakeNotification, object: nil, queue: nil, using: nudge))]
             + [NSNotification.Name.NSSystemClockDidChange, .NSSystemTimeZoneDidChange].map { (center, center.addObserver(forName: $0, object: nil, queue: nil, using: nudge)) }
+        if let socketFailure { throw socketFailure }
     }
 
     /// Leaves running tasks running in the store so they resume at the next launch.
@@ -131,10 +133,12 @@ final class AppEngine {
         return DoctorCheck("route", levels.contains(.fail) ? .fail : levels.contains(.warn) ? .warn : .ok, steps.map(\.detail).joined(separator: " > "))
     }
 
+    /// Probing the Dock waits on another process, and reading the signing identity verifies the signature chain, which Security refuses to do on the main thread.
+    @concurrent private static func computerFacts() async -> (permissions: ComputerPermissions, identity: ComputerAppIdentity) { (.current, .current) }
+
     private static func checks(_ core: RickCore) async -> [DoctorCheck] {
         let model = core.modelStatus
-        let permissions = ComputerPermissions.current
-        let identity = ComputerAppIdentity.current
+        let (permissions, identity) = await computerFacts()
         let snapshot = await core.probes.refresh()
         let findings = ProbeSnapshot.findings(snapshot)
         let probes = ProbeFinding.Group.allCases.map { group -> DoctorCheck in
@@ -142,8 +146,7 @@ final class AppEngine {
             let detail = group == .apps ? items.map(\.detail).joined(separator: " ") : items.map { "\($0.name) \($0.state.word)" }.joined(separator: ", ")
             return DoctorCheck("probe \(group.rawValue)", items.allSatisfy { $0.state == .ok || $0.state == .absent } ? .ok : .warn, detail)
         }
-        var states: [String: MCPDependencyStatus] = [:]
-        for server in core.mcpServers { states[server.name] = await core.mcp.status(of: server.name) }
+        let states = await core.mcp.statuses(of: core.mcpServers.map(\.name))
         let tools = RickTools.make(core.toolSystem, approver: core.approver, trace: ToolTrace())
         let blocked = CapabilityCatalog(tools: tools, skills: core.enabledSkills, servers: states, snapshot: snapshot).entries
             .filter { !$0.status.isReady && [.tool, .skill, .mcp].contains($0.kind) }

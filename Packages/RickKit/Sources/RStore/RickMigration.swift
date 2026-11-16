@@ -6,7 +6,8 @@ import RHome
 /// The old database and installed skills are left in place. Settings are read before the new database's migrations drop the `setting` table.
 public enum RickMigration {
     /// Returns the live database. If copying fails, the old database stays in use so no chats are hidden.
-    public static func run(home: RickHome, legacy: URL = RickHome.legacyDirectory) async throws -> RickDatabase {
+    /// `@concurrent`: the folder creation and file checks block, and a plain async function would run them on the caller's actor, the main one at launch.
+    @concurrent public static func run(home: RickHome, legacy: URL = RickHome.legacyDirectory) async throws -> RickDatabase {
         try home.prepare()
         var directory = home.data
         var keepsSettingTable = false
@@ -56,7 +57,10 @@ public enum RickMigration {
         return try await RickDatabase.offCooperativePool {
             try DatabaseQueue(path: file.path, configuration: RickDatabase.configuration).read { db in
                 guard try db.tableExists("setting") else { return [] }
-                return try Row.fetchAll(db, sql: "SELECT key, value_json FROM setting").map { ($0["key"], $0["value_json"]) }
+                return try Row.fetchAll(db, sql: "SELECT key, value_json FROM setting").compactMap { row in
+                    do { return (key: try row.decode(forColumn: "key"), valueJson: try row.decode(forColumn: "value_json")) }
+                    catch { RickLog.error("Skipped unreadable setting: \(error.localizedDescription)"); return nil }
+                }
             }
         }
     }

@@ -107,7 +107,7 @@ private struct SuspendedComputerTool: Tool {
 }
 
 @Test @MainActor func workerCallsCannotOverlapAndReleaseTheirSlotOnStop() async throws {
-    let budget = WorkerToolBudget()
+    let budget = WorkerToolBudget(limit: 12)
     var entered = false
     let tool = WorkerTool(base: SuspendedComputerTool(started: { entered = true }), budget: budget)
     let first = Task { try await tool.call(arguments: ComputerAction(operation: .look)) }

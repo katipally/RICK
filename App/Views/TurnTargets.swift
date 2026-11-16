@@ -102,11 +102,11 @@ enum TurnPictures {
         NSPasteboard.general.writeObjects([image])
     }
 
-    @MainActor static func save(_ file: URL) {
+    @MainActor static func save(_ file: URL, host: NotchViewModel?) {
         let panel = NSSavePanel()
         panel.nameFieldStringValue = "Rick image." + file.pathExtension
         panel.allowedContentTypes = UTType(filenameExtension: file.pathExtension).map { [$0] } ?? []
-        panel.begin { response in
+        panel.present(holding: host) { response in
             guard response == .OK, let destination = panel.url, destination != file else { return }
             do {
                 // The panel has already asked about replacing an existing file.

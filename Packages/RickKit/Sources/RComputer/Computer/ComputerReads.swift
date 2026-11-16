@@ -135,11 +135,19 @@ extension RickComputerDriver {
             if let scope = done.scope, let refusal = Self.scopeRefusal(scope, pid: request.pid, windowID: request.windowID) { throw refusal }
             walk = done
         }
-        let shot = await screenshot
+        var shot = await screenshot
         // The bounds a pixel call maps onto must be from after the capture: a window that moved or resized while it was taken would skew every click.
-        let settled = request.wantScreenshot ? host.windows() : records
-        let record = settled.first { $0.windowID == request.windowID } ?? records.first { $0.windowID == request.windowID }
-        return try await composeWindowState(request, walk: walk, shot: shot, window: record)
+        var settled = request.wantScreenshot ? host.windows() : records
+        func current() -> WindowRecord? { settled.first { $0.windowID == request.windowID } ?? records.first { $0.windowID == request.windowID } }
+        if case .shot(let taken) = shot, let bounds = current()?.bounds, !taken.matches(bounds) {
+            // The capture was sized from a frame the window no longer has, so its pixels do not map linearly onto the window. Once more, now that the window has settled.
+            shot = await Self.screenshot(capture, windowID: windowID, maxEdge: maxEdge, wanted: true)
+            settled = host.windows()
+            if case .shot(let again) = shot, let bounds = current()?.bounds, !again.matches(bounds) {
+                shot = .failed("The window was being resized while it was captured, so the screenshot does not fit its frame and nothing could be aimed from it. Look again once it has stopped changing size.")
+            }
+        }
+        return try await composeWindowState(request, walk: walk, shot: shot, window: current())
     }
 
     private static func screenshot(_ capture: @Sendable (Int, Int?) async throws -> WindowShot, windowID: Int, maxEdge: Int?, wanted: Bool) async -> ScreenshotResult {
@@ -198,6 +206,7 @@ extension RickComputerDriver {
             let bounds = window?.bounds ?? .zero
             let capture = ComputerCapture(id: "c" + String(format: "%08x", ElementToken.mint()), pid: request.pid, windowID: request.windowID, bounds: bounds, pixelSize: image.pixelSize)
             store.record(capture, session: request.session)
+            if let local = image.image { LocalShots.put(capture.id, local) }
             images = [image.png]
             size = image.pixelSize
             data["capture_id"] = .string(capture.id)

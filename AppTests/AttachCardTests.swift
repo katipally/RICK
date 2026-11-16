@@ -150,7 +150,7 @@ final class AttachCardTests: XCTestCase {
             XCTAssertLessThanOrEqual(bottom, screen.frame.maxY - screen.visibleFrame.minY)
             if height > 0 { XCTAssertLessThanOrEqual(bottom, vm.windowSize.height - NotchMetrics.shadowPadding) }
         }
-        XCTAssertLessThanOrEqual(vm.windowSize.height, max(vm.homeMaxHeight + NotchMetrics.trayGap + vm.trayHeight + NotchMetrics.shadowPadding,
+        XCTAssertLessThanOrEqual(vm.windowSize.height, max(vm.panelMaxHeight + NotchMetrics.trayGap + vm.trayHeight + NotchMetrics.shadowPadding,
                                                            screen.frame.maxY - screen.visibleFrame.minY))
     }
 

@@ -125,7 +125,7 @@ struct SystemComputerBackend: ComputerBackend {
     /// O(running apps) plus one window-list read and one accessibility read per accessory app.
     func apps() -> [RunningApp] {
         let own = ProcessInfo.processInfo.processIdentifier
-        let front = NSWorkspace.shared.frontmostApplication?.processIdentifier
+        let front = ScreenContextMonitor.frontPID
         let windowed = Set(WindowCatalog.all(onScreenOnly: true).filter { $0.layer == 0 && $0.bounds.width > 40 && $0.bounds.height > 40 }.map(\.pid))
         return NSWorkspace.shared.runningApplications.compactMap { app -> RunningApp? in
             let pid = app.processIdentifier
@@ -258,8 +258,6 @@ struct SystemComputerBackend: ComputerBackend {
         guard let app = NSRunningApplication(processIdentifier: pid), let bundle = app.bundleURL else { return nil }
         return (try? FileManager.default.contentsOfDirectory(atPath: bundle.appendingPathComponent("Contents/Frameworks").path)) ?? []
     }
-
-    static func isElectron(pid: pid_t) -> Bool { frameworks(of: pid)?.contains("Electron Framework.framework") == true }
 
     /// Chromium-derived engines (Chrome, Electron, CEF hosts) build their web tree lazily; a WebKit host exposes its web area at once. Judged by the frameworks
     /// the bundle ships, not a bundle-id list.

@@ -36,6 +36,23 @@ struct KeyEvent: Equatable, Sendable {
     var index: Int
 }
 
+/// The keys of a typing run that are down right now, so a run that stops for any reason lets every one go.
+struct HeldKeys {
+    private var down: [CGKeyCode: KeyEvent] = [:]
+
+    mutating func note(_ event: KeyEvent) { down[event.code] = event.down ? event : nil }
+
+    /// The key-ups that undo what is down: keys before modifiers, so a held Shift does not leak into the last key's release.
+    var releases: [KeyEvent] {
+        down.values.sorted { ($0.isModifier ? 1 : 0, $0.code) < ($1.isModifier ? 1 : 0, $1.code) }.map { held in
+            var up = held
+            up.down = false
+            up.flags = []
+            return up
+        }
+    }
+}
+
 /// Plans a typing run at a person's rhythm: about 150 words a minute, faster on common letter pairs, slower around digits and symbols, pauses after
 /// spaces and punctuation, keys held for a moment, an occasional next key down before the last is up, Shift and Option pressed as real keys and
 /// held across neighbours that need them. Pure: no clock, no events.

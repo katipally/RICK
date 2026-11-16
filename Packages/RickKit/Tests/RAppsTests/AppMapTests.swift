@@ -1,3 +1,4 @@
+import AppKit
 import Foundation
 import Testing
 import RTools
@@ -186,4 +187,45 @@ func problems(_ command: AppCommand, in app: FakeApp, terms: ScriptTerms = fakeT
     #expect(result.map.groups.map(\.name) == ["things"] && result.issues.contains { $0.contains("Bad Group!") && $0.contains("kebab") })
     #expect(!result.map.appName.contains("\n") && result.map.appName.count <= 60 && result.map.appVersion.count <= 40 && result.map.useWhen.count == 8 && result.map.useWhen.allSatisfy { $0.count <= 100 })
     #expect(cleaned.summary.count <= 120 && !cleaned.summary.contains("\n") && cleaned.choices.count == AppMapValidator.maxChoices && cleaned.choices.allSatisfy { $0.count <= AppMapValidator.maxChoiceLength && !$0.contains("\n") })
+}
+
+@Test func bundledMapsPassTheRunnersValidation() async throws {
+    #expect(Set(AppMapStore.bundled.map(\.bundleID)) == ["com.apple.finder", "com.apple.Notes", "com.apple.iWork.Keynote", "com.apple.iWork.Numbers"])
+    for map in AppMapStore.bundled {
+        #expect(map.schemaVersion == AppMap.currentSchema)
+        #expect(Set(map.commands.map(\.name)).count == map.commands.count)
+        guard let appURL = NSWorkspace.shared.urlForApplication(withBundleIdentifier: map.bundleID), let terms = await SdefTermsCache.shared.terms(of: appURL, process: LiveProcessRunner()) else { continue }
+        for command in map.commands {
+            #expect(AppMapValidator.problems(in: command, bundleID: map.bundleID, appURL: appURL, terms: terms).isEmpty, "\(map.bundleID) \(command.name)")
+            #expect(AppMapValidator.risk(of: command) <= command.risk, "\(map.bundleID) \(command.name) risk")
+        }
+        let result = try await AppMapValidator().validate(map, appURL: appURL, terms: terms)
+        #expect(result.issues.isEmpty, "\(map.bundleID): \(result.issues)")
+    }
+}
+
+@Test func userMapBeatsBundledDefault() async throws {
+    let dir = FileManager.default.temporaryDirectory.appendingPathComponent("rapps-\(UUID().uuidString)", isDirectory: true)
+    defer { try? FileManager.default.removeItem(at: dir) }
+    let store = AppMapStore(directory: dir, defaults: AppMapStore.bundled, isInstalled: { $0 != "com.apple.Notes" })
+    let ids = await store.list().map(\.bundleID)
+    #expect(ids.contains("com.apple.finder") && !ids.contains("com.apple.Notes"))
+    var mine = try #require(await store.map(for: "com.apple.finder"))
+    mine.summary = "mine"
+    try await store.install(mine)
+    #expect(await store.list().filter { $0.bundleID == "com.apple.finder" }.map(\.summary) == ["mine"])
+}
+
+@Test func bundledDefaultsDoNotCountAgainstTheMapCap() async throws {
+    let dir = FileManager.default.temporaryDirectory.appendingPathComponent("rapps-\(UUID().uuidString)", isDirectory: true)
+    defer { try? FileManager.default.removeItem(at: dir) }
+    try FileManager.default.createDirectory(at: dir, withIntermediateDirectories: true)
+    for i in 0..<(AppMapStore.maxMaps - 1) { try Data().write(to: dir.appendingPathComponent("filler\(i).json")) }
+    let store = AppMapStore(directory: dir, defaults: AppMapStore.bundled, isInstalled: { _ in true })
+    var mine = try #require(await store.map(for: "com.apple.finder"))
+    mine.summary = "mine"
+    try await store.install(mine)
+    var other = mine
+    other.bundleID = "com.example.other"
+    await #expect(throws: AppsError.self) { try await store.install(other) }
 }

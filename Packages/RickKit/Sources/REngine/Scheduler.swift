@@ -4,17 +4,20 @@ import RHome
 import RStore
 import RTools
 
-/// Fires routines and ends waits, in code. A tick that finds nothing due is two indexed reads and no model call.
+/// Fires routines and ends waits, in code. A routine is a reminder, a prompt to run or a follow-up to continue, by its action. A tick that finds nothing due is a few indexed reads and no model call.
 ///
 /// Time is read from `host.now` on every tick and nothing is trusted from the last one, so sleep, wake and a changed clock or zone need no special path:
 /// a routine that came due while Rick was off or asleep runs once or is skipped, by its own policy, and never once per missed time.
 ///
-/// The loop sleeps until the earliest routine, wait or reminder comes due, and wakes early on `nudge`, which every schedule change, wake and clock or zone change sends. An overdue item that could not run yet
-/// (the concurrency limit, or a wait whose task is still running) is tried again every `retryNap`. `longestNap` bounds a nap as a safety net, and with nothing scheduled the loop sleeps `idleNap`.
+/// The loop sleeps until the earliest routine or wait comes due, and wakes early on `nudge`, which every schedule change, wake and clock or zone change sends. An overdue item that could not run yet
+/// (the concurrency limit, a follow-up whose chat is still answering, or a wait whose task is still running) is tried again after `retryNap`, doubling up to `retryCeiling` while it stays blocked.
+/// `longestNap` bounds a nap as a safety net, and with nothing scheduled the loop sleeps `idleNap`.
 /// Naps carry timer leeway so the system can fold the wake into others.
 actor Scheduler {
     static let maxConcurrent = 3
+    static let reminderPage = 50
     static let retryNap: TimeInterval = 5
+    static let retryCeiling: TimeInterval = 30
     static let longestNap: TimeInterval = 600
     static let idleNap: TimeInterval = 3600
     private let host: EngineHost
@@ -26,6 +29,7 @@ actor Scheduler {
     private var ticking = false
     private var napping: Task<Void, Never>?
     private var nudged = false
+    private var blockedNaps = 0
 
     init(host: EngineHost, launch: @escaping @Sendable (Routine) async throws -> TaskID, resume: @escaping @Sendable (TaskID, String) async -> Void, hasRoom: @escaping @Sendable () async -> Bool = { true }) {
         self.host = host; self.launch = launch; self.resume = resume; self.hasRoom = hasRoom
@@ -33,7 +37,7 @@ actor Scheduler {
 
     /// Leftovers of a process that quit mid-claim: runs that never got a task, and waits whose task ended.
     func recover() async {
-        do { try await host.routines?.reconcile() } catch { RickLog.error("Could not reconcile routine runs: \(error.localizedDescription)") }
+        do { try await host.routines?.reconcile(now: host.now()) } catch { RickLog.error("Could not reconcile routine runs: \(error.localizedDescription)") }
         do { try await host.waits?.reconcile(now: host.now()) } catch { RickLog.error("Could not reconcile waits: \(error.localizedDescription)") }
     }
 
@@ -51,6 +55,7 @@ actor Scheduler {
     /// Ends the current nap, or skips the next one, so the loop plans again. Safe to call at any time.
     func nudge() {
         nudged = true
+        blockedNaps = 0
         napping?.cancel()
     }
 
@@ -62,12 +67,20 @@ actor Scheduler {
         napping = nil
     }
 
-    /// O(log n) on the routine and reminder indexes plus O(pending waits), at most `WaitStore.total`.
-    private func delayUntilNextDue() async -> Duration {
-        let routine = try? await host.routines?.nextDue(), wait = try? await host.waits?.nextDue(), reminder = try? await host.reminders?.nextDue()
-        guard let next = [routine, wait, reminder].compactMap({ $0 }).min() else { return .seconds(Self.idleNap) }
+    /// O(log n) on the routine index plus O(pending waits), at most `WaitStore.total`. A store that cannot be read is retried on the backoff, not slept on as if nothing were scheduled.
+    func delayUntilNextDue() async -> Duration {
+        let routine: Date?, wait: Date?
+        do { (routine, wait) = (try await host.routines?.nextDue(), try await host.waits?.nextDue()) }
+        catch { RickLog.error("Could not read when the next routine or wait is due: \(error.localizedDescription)"); return backoff() }
+        guard let next = [routine, wait].compactMap({ $0 }).min() else { blockedNaps = 0; return .seconds(Self.idleNap) }
         let until = next.timeIntervalSince(host.now())
-        return .seconds(min(until > 0 ? until : Self.retryNap, Self.longestNap))
+        guard until <= 0 else { blockedNaps = 0; return .seconds(min(until, Self.longestNap)) }
+        return backoff()
+    }
+
+    private func backoff() -> Duration {
+        defer { blockedNaps += 1 }
+        return .seconds(min(Self.retryNap * Double(1 << min(blockedNaps, 4)), Self.retryCeiling))
     }
 
     func tick() async {
@@ -81,46 +94,84 @@ actor Scheduler {
                 if let last = lastTick, now < last { try await routines.reanchor(now: now, system: zone) }
                 try await routines.rezone(now: now, system: zone)
                 lastTick = now
-                for routine in try await routines.due(now: now) { try await fire(routine, routines, now: now, zone: zone) }
+                await surfaceReminders(routines, now: now, zone: zone)
+                for routine in try await routines.due(now: now) { _ = await attempt(routine, routines, now: now, zone: zone) }
             } catch { RickLog.error("Routine tick failed: \(error.localizedDescription)") }
         }
         if let waits = host.waits {
             do { for wait in try await waits.due(now: now) { try await settle(wait, waits, now: now) } } catch { RickLog.error("Wait tick failed: \(error.localizedDescription)") }
         }
-        if let reminders = host.reminders {
-            do {
-                let due = try await reminders.claimDue(now: now)
-                if !due.isEmpty { await host.fireReminders(due, now) }
-            } catch { RickLog.error("Reminder tick failed: \(error.localizedDescription)") }
-        }
     }
 
-    private func fire(_ routine: Routine, _ store: RoutineStore, now: Date, zone: TimeZone) async throws {
-        guard let slot = routine.nextAt else { return }
-        let next = routine.schedule.next(after: now, in: routine.timeZone(system: zone))
+    /// Claims every reminder that came due, a page at a time so a Mac that slept for days with thousands due costs one pass, and hands them to the app together, soonest first.
+    /// Each claim moves its reminder out of the due set, so the loop ends, except a reminder that failed to claim: it stays due, so a page with one ends the pass and the next tick tries it again.
+    /// What was claimed is always handed over, even when a later claim or read failed. O(due).
+    private func surfaceReminders(_ store: RoutineStore, now: Date, zone: TimeZone) async {
+        var surfaced: [Routine] = []
+        do {
+            pages: while case let page = try await store.dueReminders(now: now, limit: Self.reminderPage), !page.isEmpty {
+                var failed = false
+                for routine in page {
+                    if let shown = await attempt(routine, store, now: now, zone: zone) { if shown { surfaced.append(routine) } } else { failed = true }
+                }
+                if failed || page.count < Self.reminderPage { break pages }
+            }
+        } catch { RickLog.error("Could not read the reminders that are due: \(error.localizedDescription)") }
+        if !surfaced.isEmpty { await host.fireReminders(surfaced, now) }
+    }
+
+    /// `fire`, with a failure logged and kept to this routine, so one bad row never stops the others. Nil when it failed.
+    private func attempt(_ routine: Routine, _ store: RoutineStore, now: Date, zone: TimeZone) async -> Bool? {
+        do { return try await fire(routine, store, now: now, zone: zone) }
+        catch { RickLog.error("Routine \(routine.id) could not fire: \(error.localizedDescription)"); return nil }
+    }
+
+    /// Whether the routine was a reminder that is now to be shown.
+    private func fire(_ routine: Routine, _ store: RoutineStore, now: Date, zone: TimeZone) async throws -> Bool {
+        guard let slot = routine.nextAt else { return false }
+        let next = routine.schedule.next(after: now, slot: slot, in: routine.timeZone(system: zone))
         func claim(_ kind: RoutineRun.Kind, _ note: String, checkState: String? = nil) async throws -> Int64? {
             try await store.settle(routine.id, slot: slot, next: next, kind: kind, note: note, checkState: checkState, now: now)
         }
         let late = now.timeIntervalSince(slot) > Routine.grace
         let clock = Date.FormatStyle(date: .abbreviated, time: .shortened, timeZone: routine.timeZone(system: zone))
-        if late, routine.missed == .skip { _ = try await claim(.skipped, "Skipped: Rick was off or asleep at \(slot.formatted(clock))."); return }
-        if try await store.isRunning(routine.id) { _ = try await claim(.skipped, "Skipped: the previous run was still going."); return }
+        if late, routine.missed == .skip { _ = try await claim(.skipped, "Skipped: Rick was off or asleep at \(slot.formatted(clock))."); return false }
+        if routine.action == .remind { return try await claim(.ran, late ? "Late: Rick was off or asleep at \(slot.formatted(clock))." : "") != nil }
+        if let task = routine.taskID { try await continueFollowUp(routine, task: task, claim: claim); return false }
+        if try await store.isRunning(routine.id) { _ = try await claim(.skipped, "Skipped: the previous run was still going."); return false }
         var changed: String?
         if let check = routine.check {
             let seen: String
             switch await reading(check, now: now) {
-            case .unavailable(let why): _ = try await claim(.quiet, why); return
+            case .unavailable(let why): _ = try await claim(.quiet, why); return false
             case .state(let state): seen = state
             }
             let before = try await store.checkState(routine.id)
-            if seen == before { _ = try await claim(.quiet, RoutineRun.nothingChanged); return }
-            if before == nil { _ = try await claim(.quiet, "Watching from now.", checkState: seen); return }
+            if seen == before { _ = try await claim(.quiet, RoutineRun.nothingChanged); return false }
+            if before == nil { _ = try await claim(.quiet, "Watching from now.", checkState: seen); return false }
             changed = seen
         }
-        guard try await store.runningCount() < Self.maxConcurrent, await hasRoom() else { return }
-        guard let run = try await claim(.ran, late ? "Ran late: Rick was off or asleep at \(slot.formatted(clock))." : "", checkState: changed) else { return }
-        do { try await store.attach(run, task: try await launch(routine)) }
-        catch { try await store.attach(run, task: nil, failure: "Could not start: \(error.localizedDescription)") }
+        guard try await store.runningCount() < Self.maxConcurrent, await hasRoom() else { return false }
+        guard let run = try await claim(.ran, late ? "Ran late: Rick was off or asleep at \(slot.formatted(clock))." : "", checkState: changed) else { return false }
+        let task: TaskID
+        do { task = try await launch(routine) } catch { try await store.attach(run, task: nil, failure: "Could not start: \(error.localizedDescription)"); return false }
+        try await store.attach(run, task: task)
+        return false
+    }
+
+    /// Continues the chat or task that set a follow-up. It is claimed once the task has parked: one still answering is tried again at the next nap,
+    /// and one that ended or is gone cannot continue, so the follow-up is skipped.
+    private func continueFollowUp(_ routine: Routine, task: TaskID, claim: (RoutineRun.Kind, String, String?) async throws -> Int64?) async throws {
+        let status = try await host.store.task(task)?.status
+        switch status {
+        case .waiting: break
+        case .queued?, .running?, .needsApproval?, .needsInput?, .paused?: return
+        default: _ = try await claim(.skipped, "Skipped: the chat or task it continues has ended.", nil); return
+        }
+        guard let run = try await claim(.ran, "", nil), let store = host.routines else { return }
+        try await store.attach(run, task: task)
+        await host.followUpResumed(task, routine.prompt)
+        await resume(task, "[The wait you set for \(RoutineStore.followUpLabel)\(routine.name) ended. The time has come. Your note to yourself: \(routine.prompt) \(FollowUpReply.instruction)]")
     }
 
     private func reading(_ check: RoutineCheck, now: Date) async -> RoutineProbe.Reading {
@@ -136,13 +187,10 @@ actor Scheduler {
     private func settle(_ wait: WaitRecord, _ store: WaitStore, now: Date) async throws {
         let outcome: (WaitState, String)?
         let spec = try? JSONDecoder().decode(WaitSpec.self, from: Data(wait.spec.utf8))
-        let isFollowUp = wait.summary.hasPrefix(ScheduleService.followUpSummary)
-        if let spec, spec.kind == .time, let until = spec.until, now >= until {
-            outcome = (.met, "The time has come." + (spec.text.map { " Your note to yourself: \($0)" } ?? "") + (isFollowUp ? " " + FollowUpReply.instruction : ""))
-        } else if now >= wait.deadlineAt {
+        if now >= wait.deadlineAt {
             outcome = (.timedOut, "It did not happen within \(max(Int(wait.deadlineAt.timeIntervalSince(wait.createdAt) / 3600), 1)) hours.")
         } else if let spec {
-            let base = spec.kind == .time ? max(Int((spec.until?.timeIntervalSince(now) ?? 0).rounded(.up)), WaitProbe.localEvery) : WaitProbe.interval(spec.kind)
+            let base = WaitProbe.interval(spec.kind)
             switch await host.waitProbe.check(spec) {
             case .met(let text): outcome = (.met, text)
             case .pending: try await store.reschedule(wait.id, every: base, failures: 0, now: now); outcome = nil
@@ -153,7 +201,6 @@ actor Scheduler {
             }
         } else { outcome = (.cancelled, "The wait could not be read.") }
         guard let (state, text) = outcome, try await store.end(wait.id, state, result: text, now: now) else { return }
-        if isFollowUp, state == .met { await host.followUpResumed(wait.taskID, spec?.text ?? "") }
         await resume(wait.taskID, "[The wait you set for \(wait.summary) ended. \(text)]")
     }
 }

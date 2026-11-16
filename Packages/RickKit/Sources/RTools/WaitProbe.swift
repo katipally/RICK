@@ -4,7 +4,7 @@ import RHome
 
 /// What a task is waiting for. Every kind is decided in code: no model runs between setting a wait and its firing.
 public struct WaitSpec: Codable, Sendable, Equatable {
-    public enum Kind: String, Codable, Sendable { case fileExists, fileChanged, urlContains, processExit, time }
+    public enum Kind: String, Codable, Sendable { case fileExists, fileChanged, urlContains, processExit }
     public var kind: Kind
     public var path: String?
     public var url: String?
@@ -14,11 +14,9 @@ public struct WaitSpec: Codable, Sendable, Equatable {
     public var started: Int64?
     /// What the file looked like when the wait was set.
     public var baseline: String?
-    /// `time`: when to continue. The scheduler compares it with the clock, so no probe runs.
-    public var until: Date?
 
-    public init(kind: Kind, path: String? = nil, url: String? = nil, text: String? = nil, pid: Int32? = nil, started: Int64? = nil, baseline: String? = nil, until: Date? = nil) {
-        self.kind = kind; self.path = path; self.url = url; self.text = text; self.pid = pid; self.started = started; self.baseline = baseline; self.until = until
+    public init(kind: Kind, path: String? = nil, url: String? = nil, text: String? = nil, pid: Int32? = nil, started: Int64? = nil, baseline: String? = nil) {
+        self.kind = kind; self.path = path; self.url = url; self.text = text; self.pid = pid; self.started = started; self.baseline = baseline
     }
 }
 
@@ -46,8 +44,6 @@ public struct WaitProbe: Sendable {
         case .fileChanged:
             let path = spec.path ?? ""
             return FileFingerprint.of(path) != spec.baseline ? .met("\(Self.shown(path)) changed.") : .pending
-        case .time:
-            return .pending
         case .processExit:
             guard let pid = spec.pid else { return .met("No process was named.") }
             return Self.startTime(of: pid) == spec.started ? .pending : .met("Process \(pid) has exited.")

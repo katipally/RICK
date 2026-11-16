@@ -1,3 +1,4 @@
+import Accelerate
 import CryptoKit
 import Foundation
 import os
@@ -36,7 +37,7 @@ struct MemoryVectors: Sendable {
 
     /// Cosine similarity of two unit vectors, nil when they come from models of different sizes.
     static func similarity(_ a: [Float], _ b: [Float]) -> Float? {
-        a.count == b.count ? zip(a, b).reduce(0) { $0 + $1.0 * $1.1 } : nil
+        a.count == b.count ? vDSP.dot(a, b) : nil
     }
 
     /// The result of `work`, or nil when it returns nil or takes longer than `limit`. A late `work` still finishes, off the caller's task, and so can still fill the cache.

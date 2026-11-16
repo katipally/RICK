@@ -79,39 +79,48 @@ extension MarkdownUI.Theme {
     }
 }
 
-/// Hugs its longest line up to the offered width, then scrolls with a fade at the edge that still has more. Copy shows on hover or keyboard focus.
+/// Fills the width offered and scrolls its lines sideways, with a fade at each edge that still has more. Copy shows on hover or keyboard focus.
+/// One scroll view whatever the length, so no measured width decides whether a line fits.
 private struct RickCodeBlock: View {
+    /// Which sides of the visible part have more text beyond them.
+    private struct Overflow: Equatable {
+        var before = false
+        var after = false
+    }
+
     let code: String
     let label: MarkdownUI.CodeBlockConfiguration.Label
     @State private var hovering = false
     @State private var copied = false
-    @State private var moreToRight = false
+    @State private var overflow = Overflow()
     @FocusState private var focused: Bool
 
     var body: some View {
-        let text = label
-            .markdownTextStyle { FontFamilyVariant(.monospaced); FontSize(.em(0.92)) }
-            .fixedSize(horizontal: true, vertical: false)
-            .padding(RickSpacing.sm)
-        ViewThatFits(in: .horizontal) {
-            text
-            ScrollView(.horizontal, showsIndicators: false) { text }
-                .onScrollGeometryChange(for: Bool.self) { $0.contentSize.width - $0.contentOffset.x - $0.containerSize.width > 1 } action: { _, more in
-                    moreToRight = more
-                }
-                .overlay(alignment: .trailing) {
-                    LinearGradient(colors: [.rickSurface.opacity(0), .rickSurface], startPoint: .leading, endPoint: .trailing)
-                        .frame(width: RickSpacing.xl)
-                        .opacity(moreToRight ? 1 : 0)
-                        .rickAnimation(.snap, value: moreToRight)
-                        .allowsHitTesting(false)
-                }
+        ScrollView(.horizontal, showsIndicators: false) {
+            label
+                .markdownTextStyle { FontFamilyVariant(.monospaced); FontSize(.em(0.92)) }
+                .fixedSize(horizontal: true, vertical: false)
+                .padding(RickSpacing.sm)
         }
+        .scrollBounceBehavior(.basedOnSize)
+        .onScrollGeometryChange(for: Overflow.self) { Overflow(before: $0.contentOffset.x > 1, after: $0.contentSize.width - $0.contentOffset.x - $0.containerSize.width > 1) } action: { _, now in
+            overflow = now
+        }
+        .overlay(alignment: .leading) { fade(atLeading: true, shown: overflow.before) }
+        .overlay(alignment: .trailing) { fade(atLeading: false, shown: overflow.after) }
         .background(Color.rickSurface)
         .clipShape(RoundedRectangle(cornerRadius: RickRadius.control, style: .continuous))
         .overlay(alignment: .topTrailing) { copyButton }
         .onHover { hovering = $0 }
         .markdownMargin(top: 6, bottom: 6)
+    }
+
+    private func fade(atLeading: Bool, shown: Bool) -> some View {
+        LinearGradient(colors: [.rickSurface.opacity(0), .rickSurface], startPoint: atLeading ? .trailing : .leading, endPoint: atLeading ? .leading : .trailing)
+            .frame(width: RickSpacing.xl)
+            .opacity(shown ? 1 : 0)
+            .rickAnimation(.snap, value: shown)
+            .allowsHitTesting(false)
     }
 
     private var copyButton: some View {

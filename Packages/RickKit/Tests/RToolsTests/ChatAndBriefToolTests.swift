@@ -30,6 +30,13 @@ struct ChatSearchToolTests {
         ChatSearchTool(gate: gate ?? h.gate, chats: chats, calendar: h.system.calendar, now: h.system.now, current: current)
     }
 
+    @Test func everyCallIsReadOnly() {
+        let h = Harness()
+        defer { h.cleanUp() }
+        let tool = tool(h, FakeChats())
+        #expect(tool.isReadOnly(.init(query: "plan")) && tool.isReadOnly(.init(open: "c1:1")))
+    }
+
     @Test func descriptionIsShortAndHasNoEmDash() {
         let h = Harness()
         defer { h.cleanUp() }

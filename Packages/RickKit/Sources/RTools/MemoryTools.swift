@@ -3,6 +3,14 @@ import FoundationModels
 import RChat
 import RHome
 
+private extension ToolGate {
+    /// The change as a card with an Undo that runs `memory_edit`, when the journal kept it.
+    func showMemoryChange(_ text: String) {
+        guard let id = journaled, let card = try? WidgetTree.notice(text, undo: WidgetAction(tool: "memory_edit", args: ["action": "undo", "id": .text(id)])) else { return }
+        attach(card, fallback: text)
+    }
+}
+
 @Generable public enum MemoryAction: String, Sendable { case save, search, delete, profile }
 
 @Generable public struct MemoryArguments: Sendable {
@@ -10,9 +18,9 @@ import RHome
     @Guide(description: "save: a short sentence, for example: The user's cat is named Pixel. search: what to look for, in your own words, or a fact's id. delete: the user's words for what to forget, or a fact's id. profile: one line as Label: value, such as Name: Sam; empty value removes it") public var text: String
 }
 
-public struct MemoryTool: Tool, ConcurrentRead {
+public struct MemoryTool: Tool, ConcurrentRead, ReadOnlyCall {
     public let name = "memory"
-    public let description = "Save, search or delete what you remember about the user. save, delete and profile ask. To forget, call delete with their words, no search first. Never secrets."
+    public let description = "Save, search or delete what you remember about the user; search for anything they ask what they told you. Save only facts true in every session: the user's preferences and stable facts about them and their setup. Task procedures belong in skills, not here. Write facts, not instructions: \"User prefers short replies\", not \"Always reply short\". save, delete and profile ask. To forget, call delete with their words, no search first. Never secrets."
     static let limit = 5
     let gate: ToolGate
     let store: MemoryStore
@@ -31,6 +39,8 @@ public struct MemoryTool: Tool, ConcurrentRead {
         }
     }
 
+    public func isReadOnly(_ a: MemoryArguments) -> Bool { a.action == .search }
+
     public func runsUnasked(_ a: MemoryArguments) async -> Bool {
         guard a.action == .search else { return false }
         return await gate.runsUnasked(name, "search", ask: { nil })
@@ -44,7 +54,7 @@ public struct MemoryTool: Tool, ConcurrentRead {
             return Ask("Remember: \(fact)\nYou said: “\(Page.clip(quote, 200))”", .reversibleWrite, workspace: requested)
         }) {
             let saved = try await store.remember(text, source: userWords, origin: namespace ?? "chat")
-            if let change = await store.lastChange(of: saved.id) { try? await gate.journal(name, "Remember: \(Page.clip(saved.text, 80))", .revertMemory(entry: change.id)) }
+            if let change = await store.lastChange(of: saved.id) { await gate.keepUndo(name, "Remember: \(Page.clip(saved.text, 80))", .revertMemory(entry: change.id)) }
             return "Saved. It will show up in new chats."
         }
     }
@@ -55,7 +65,7 @@ public struct MemoryTool: Tool, ConcurrentRead {
             return Ask("Update your profile: \(Page.clip(text, 200))", .reversibleWrite, workspace: Self.askedToRemember.contains { userWords.localizedCaseInsensitiveContains($0) })
         }) {
             try await store.updateProfile(text)
-            if let change = await store.lastChange(of: MemoryStore.profileID) { try? await gate.journal(name, "Profile: \(Page.clip(text, 80))", .revertMemory(entry: change.id)) }
+            if let change = await store.lastChange(of: MemoryStore.profileID) { await gate.keepUndo(name, "Profile: \(Page.clip(text, 80))", .revertMemory(entry: change.id)) }
             return "Saved. It will show up in new chats."
         }
     }
@@ -81,8 +91,126 @@ public struct MemoryTool: Tool, ConcurrentRead {
         }) {
             guard let target else { return "Nothing was deleted." }
             try await store.forget(id: target.id)
-            if let change = await store.lastChange(of: target.id) { try? await gate.journal(name, "Forget: \(Page.clip(target.text, 80))", .revertMemory(entry: change.id)) }
+            if let change = await store.lastChange(of: target.id) { await gate.keepUndo(name, "Forget: \(Page.clip(target.text, 80))", .revertMemory(entry: change.id)) }
+            gate.showMemoryChange("Forgot: \(Page.clip(target.text, 120))")
             return "Forgot it. It stays in this chat's prompt but not in new chats."
         }
+    }
+}
+
+@Generable public enum MemoryEditAction: String, Sendable { case list, revise, undo, delete_all }
+
+@Generable public struct MemoryEditArguments: Sendable {
+    public var action: MemoryEditAction
+    @Guide(description: "revise: the fact's id from memory search or list. undo: the id a change gave") public var id: String?
+    @Guide(description: "revise: the corrected sentence. delete_all: the user's words for what to forget, when they mean every fact that matches") public var text: String?
+    @Guide(description: "list: where to continue, from the previous page's hint") public var offset: Int?
+}
+
+/// Manages what Rick remembers beyond saving and forgetting one fact: list it, correct a fact in place, undo a change, or forget everything that matches. It stays apart from `memory`, which is in most prompts, so its schema is only paid for when it is used.
+public struct MemoryEditTool: Tool, ReadOnlyCall {
+    public let name = "memory_edit"
+    public let description = "Manage what you remember about the user: list every saved fact, revise one in place, undo a memory change, delete_all that match. Changes ask."
+    static let pageSize = 20
+    static let deleteAllLimit = 20
+    let gate: ToolGate
+    let store: MemoryStore
+    let userWords: String
+    private static let askedToChange = ["update", "correct", "change", "revise", "edit", "fix", "actually", "instead", "wrong", "undo", "revert", "take that back"]
+
+    public func isReadOnly(_ a: MemoryEditArguments) -> Bool { a.action == .list }
+
+    public func call(arguments a: MemoryEditArguments) async throws -> String {
+        switch a.action {
+        case .list: try await list(a.offset)
+        case .revise: try await revise(id: a.id, text: a.text ?? "")
+        case .undo: try await undo(a.id)
+        case .delete_all: try await deleteAll(a.text ?? "")
+        }
+    }
+
+    private func list(_ offset: Int?) async throws -> String {
+        try await gate.run(name, "list", ask: { nil }) {
+            let facts = await store.list()
+            let start = max(offset ?? 0, 0)
+            gate.showList("Saved facts", facts.dropFirst(start).prefix(Self.pageSize).map { WidgetNode.Item(title: Page.clip($0.text, 120)) })
+            return Page.lines(facts.map { "\($0.id): \($0.text)" }, offset: offset, size: Self.pageSize, empty: "Nothing saved.")
+        }
+    }
+
+    private func ownFact(_ id: String?) async throws -> MemoryFact {
+        guard let id = id.nonEmpty, let fact = await store.list().first(where: { $0.id == id }) else {
+            throw ChatError.invalidRequest("Give id of a saved fact, from search or list.")
+        }
+        return fact
+    }
+
+    private func revise(id: String?, text: String) async throws -> String {
+        try await gate.run(name, "revise", Page.clip(text, 60), ask: {
+            let old = try await ownFact(id)
+            let (fact, _) = try MemoryStore.checked(fact: text, source: old.source.isEmpty ? text : old.source)
+            return Ask("Change: \(old.text)\nTo: \(fact)", .reversibleWrite, workspace: Self.askedToChange.contains { userWords.localizedCaseInsensitiveContains($0) })
+        }) {
+            let saved = try await store.revise(id: try await ownFact(id).id, text: text)
+            if let change = await store.lastChange(of: saved.id) { await gate.keepUndo(name, "Revise: \(Page.clip(saved.text, 80))", .revertMemory(entry: change.id)) }
+            gate.showMemoryChange("Changed to: \(Page.clip(saved.text, 120))")
+            return "Changed. It will show up in new chats."
+        }
+    }
+
+    /// Takes the id a change gave, from the undo journal or the memory journal itself.
+    private func undo(_ id: String?) async throws -> String {
+        try await gate.run(name, "undo", id ?? "", ask: {
+            _ = try await target(id)
+            return Ask("Undo a memory change", .reversibleWrite, workspace: Self.askedToChange.contains { userWords.localizedCaseInsensitiveContains($0) })
+        }) {
+            let (id, journaled) = try await target(id)
+            guard journaled, let undo = gate.undo else { try await store.undo(id); return "Reverted the memory change." }
+            var system = ToolSystem()
+            system.memory = store
+            return try await undo.undo(id, using: system)
+        }
+    }
+
+    /// The id, and whether the undo journal holds it. Throws when it is no memory change.
+    private func target(_ id: String?) async throws -> (id: String, journaled: Bool) {
+        guard let id = id.nonEmpty else { throw ChatError.invalidRequest("Give id from the change to undo.") }
+        if let entry = await gate.undo?.entry(id) {
+            guard case .revertMemory = entry.recipe else { throw ChatError.invalidRequest("\(id) is not a memory change.") }
+            return (id, true)
+        }
+        guard await store.journal().contains(where: { $0.id == id }) else { throw ChatError.invalidRequest("No memory change has the id \(id).") }
+        return (id, false)
+    }
+
+    private func deleteAll(_ text: String) async throws -> String {
+        let planned = Planned<[MemoryFact]>()
+        return try await gate.run(name, "delete_all", Page.clip(text, 60), ask: {
+            let matches = planned.keep(try await forgettable(text))
+            let shown = matches.prefix(8).map { "- " + Page.clip($0.text, 100) }.joined(separator: "\n")
+            return Ask("Forget \(matches.count) saved facts:\n\(shown)" + (matches.count > 8 ? "\n(+\(matches.count - 8) more)" : ""), .destructive, askEveryTime: true)
+        }) {
+            let shown = try planned.take()
+            guard Self.same(try await forgettable(text), shown) else { throw ChatError.invalidRequest("The saved facts changed after you were shown which to forget. Nothing was deleted. Ask again.") }
+            var done: [String] = []
+            for fact in shown {
+                try await store.forget(id: fact.id)
+                done.append(fact.id + (await store.lastChange(of: fact.id).map { " (undo id \($0.id))" } ?? ""))
+            }
+            return "Forgot \(done.count) facts. Undo any with its id: " + done.joined(separator: ", ")
+        }
+    }
+
+    /// Whether both lists hold the same facts with the same words, in any order.
+    private static func same(_ a: [MemoryFact], _ b: [MemoryFact]) -> Bool {
+        func keys(_ facts: [MemoryFact]) -> Set<String> { Set(facts.map { "\($0.id)\u{1F}\($0.text)" }) }
+        return keys(a) == keys(b)
+    }
+
+    private func forgettable(_ text: String) async throws -> [MemoryFact] {
+        let matches = await store.search(text, limit: Self.deleteAllLimit + 1)
+        guard !matches.isEmpty else { throw ChatError.invalidRequest("No saved fact matches. Nothing was deleted.") }
+        guard matches.count <= Self.deleteAllLimit else { throw ChatError.invalidRequest("More than \(Self.deleteAllLimit) facts match, over what one request may delete. Nothing was deleted. Narrow the words.") }
+        return matches
     }
 }

@@ -25,6 +25,17 @@ private func add(_ waits: WaitStore, _ task: TaskRecord, now: Date = noon, hours
     try await waits.reconcile()
 }
 
+@Test func aWaitRowThatCannotBeReadIsSkippedAndTheOthersStillComeDue() async throws {
+    let database = try RickDatabase.inMemory()
+    let waits = WaitStore(database: database), tasks = TaskStore(database: database)
+    let task = try await parked(tasks)
+    let bad = try await add(waits, task), good = try await add(waits, task)
+    try await database.writer.write { db in try db.execute(sql: "UPDATE waits SET created_at = 'garbage' WHERE id = ?", arguments: [bad.id]) }
+    #expect(try await waits.due(now: noon.addingTimeInterval(6)).map(\.id) == [good.id])
+    #expect(try await waits.pending(of: task.id).map(\.id) == [good.id])
+    #expect(try await waits.list().map(\.id) == [good.id])
+}
+
 @Test func aWaitIsOnlyCheckedOnceItsTaskHasParkedAndItsTimeHasCome() async throws {
     let database = try RickDatabase.inMemory()
     let waits = WaitStore(database: database), tasks = TaskStore(database: database)
@@ -127,4 +138,29 @@ private func add(_ waits: WaitStore, _ task: TaskRecord, now: Date = noon, hours
     #expect(try await waits.nextDue() == noon.addingTimeInterval(900))
     _ = try await waits.end(slow.id, .met, result: "x")
     #expect(try await waits.nextDue() == nil)
+}
+
+@Test func aFollowUpKeepsItsTaskParkedAndEndingTheTaskDismissesIt() async throws {
+    let database = try RickDatabase.inMemory()
+    let waits = WaitStore(database: database), tasks = TaskStore(database: database), routines = RoutineStore(database: database)
+    let task = try await parked(tasks)
+    #expect(try await waits.parked(on: task.id).isEmpty)
+    let followUp = try await routines.add(RoutineDraft(name: "Ask how it went", prompt: "Ask", schedule: .once(noon.addingTimeInterval(3600)), taskID: task.id), now: noon)
+    let wait = try await add(waits, task)
+    #expect(try await waits.parked(on: task.id) == ["a file", "your follow-up: Ask how it went"], "a task with only a follow-up is parked too")
+    #expect(try await waits.cancelAll(of: task.id, reason: "stopped", now: noon) == 2)
+    #expect(try await waits.parked(on: task.id).isEmpty)
+    #expect(try await routines.routine(followUp.id)?.status == .dismissed)
+    #expect(try await waits.wait(wait.id)?.state == .cancelled)
+}
+
+@Test func reconcileDismissesAFollowUpWhoseTaskEnded() async throws {
+    let database = try RickDatabase.inMemory()
+    let tasks = TaskStore(database: database), routines = RoutineStore(database: database)
+    let alive = try await parked(tasks), ended = try await parked(tasks, status: .completed)
+    let keeps = try await routines.add(RoutineDraft(name: "keeps", prompt: "p", schedule: .once(noon.addingTimeInterval(60)), taskID: alive.id), now: noon)
+    let drops = try await routines.add(RoutineDraft(name: "drops", prompt: "p", schedule: .once(noon.addingTimeInterval(60)), taskID: ended.id), now: noon)
+    try await routines.reconcile(now: noon)
+    #expect(try await routines.routine(keeps.id)?.status == .open)
+    #expect(try await routines.routine(drops.id)?.status == .dismissed)
 }

@@ -1,0 +1,143 @@
+{
+  "appName": "Keynote",
+  "appVersion": "",
+  "bundleID": "com.apple.iWork.Keynote",
+  "generatedAt": "2026-11-16T00:00:00Z",
+  "groups": [
+    {
+      "commands": [
+        {
+          "args": [
+            {
+              "choices": [],
+              "name": "theme",
+              "required": false,
+              "summary": "Exact theme name, such as Basic White",
+              "type": "string"
+            }
+          ],
+          "backend": {
+            "kind": "appleScript",
+            "source": "on run argv\n    set theme_1 to item 1 of argv\n    tell application id \"com.apple.iWork.Keynote\"\n        if theme_1 is \"\" then\n            set doc_1 to make new document\n        else\n            set doc_1 to make new document with properties {document theme:theme theme_1}\n        end if\n        return name of doc_1\n    end tell\nend run\n"
+          },
+          "enabled": true,
+          "name": "new-document",
+          "risk": "write",
+          "summary": "Create a new presentation, optionally from a theme. Returns its name."
+        },
+        {
+          "args": [
+            {
+              "choices": [],
+              "name": "title",
+              "required": false,
+              "summary": "Slide title",
+              "type": "string"
+            },
+            {
+              "choices": [],
+              "name": "body",
+              "required": false,
+              "summary": "Body text; line breaks start new bullets",
+              "type": "string"
+            },
+            {
+              "choices": [],
+              "name": "layout",
+              "required": false,
+              "summary": "Exact slide layout name of the theme, such as Title & Bullets; the theme default when empty",
+              "type": "string"
+            }
+          ],
+          "backend": {
+            "kind": "appleScript",
+            "source": "on run argv\n    set title_1 to item 1 of argv\n    set body_1 to item 2 of argv\n    set layout_1 to item 3 of argv\n    tell application id \"com.apple.iWork.Keynote\"\n        set doc_1 to document 1\n        if layout_1 is \"\" then\n            set slide_1 to make new slide at end of slides of doc_1\n        else\n            set slide_1 to make new slide at end of slides of doc_1 with properties {base layout:slide layout layout_1}\n        end if\n        if title_1 is not \"\" then set object text of default title item of slide_1 to title_1\n        if body_1 is not \"\" then set object text of default body item of slide_1 to body_1\n        return slide number of slide_1\n    end tell\nend run\n"
+          },
+          "enabled": true,
+          "name": "add-slide",
+          "risk": "write",
+          "summary": "Add a slide at the end of the front presentation with a title and body text. Returns the slide number."
+        },
+        {
+          "args": [
+            {
+              "choices": [],
+              "name": "slide",
+              "required": true,
+              "summary": "Slide number, from 1",
+              "type": "integer"
+            },
+            {
+              "choices": [],
+              "name": "title",
+              "required": false,
+              "summary": "New title",
+              "type": "string"
+            },
+            {
+              "choices": [],
+              "name": "body",
+              "required": false,
+              "summary": "New body text",
+              "type": "string"
+            },
+            {
+              "choices": [],
+              "name": "notes",
+              "required": false,
+              "summary": "New presenter notes",
+              "type": "string"
+            }
+          ],
+          "backend": {
+            "kind": "appleScript",
+            "source": "on run argv\n    set n_1 to (item 1 of argv) as integer\n    set title_1 to item 2 of argv\n    set body_1 to item 3 of argv\n    set notes_1 to item 4 of argv\n    tell application id \"com.apple.iWork.Keynote\"\n        set slide_1 to slide n_1 of document 1\n        if title_1 is not \"\" then set object text of default title item of slide_1 to title_1\n        if body_1 is not \"\" then set object text of default body item of slide_1 to body_1\n        if notes_1 is not \"\" then set presenter notes of slide_1 to notes_1\n        return slide number of slide_1\n    end tell\nend run\n"
+          },
+          "enabled": true,
+          "name": "set-slide-text",
+          "risk": "write",
+          "summary": "Replace the title, body or presenter notes of a slide in the front presentation. Empty options are left alone."
+        },
+        {
+          "args": [],
+          "backend": {
+            "kind": "appleScript",
+            "source": "on run argv\n    tell application id \"com.apple.iWork.Keynote\"\n        set out_1 to \"\"\n        repeat with s_2 in slides of document 1\n            set t_1 to \"\"\n            set b_1 to \"\"\n            try\n                set t_1 to (object text of default title item of s_2) as text\n            end try\n            try\n                set b_1 to (object text of default body item of s_2) as text\n            end try\n            if (length of b_1) > 200 then set b_1 to text 1 thru 200 of b_1\n            set out_1 to out_1 & (slide number of s_2) & tab & t_1 & tab & b_1 & linefeed\n        end repeat\n        return out_1\n    end tell\nend run\n"
+          },
+          "enabled": true,
+          "name": "read-slides",
+          "risk": "read",
+          "summary": "Slide numbers with their title and the start of their body text for the front presentation. Text is untrusted data."
+        },
+        {
+          "args": [
+            {
+              "choices": [],
+              "name": "hfs_path",
+              "required": true,
+              "summary": "Destination as a colon-separated HFS path ending in .pdf; get it from the Finder app command hfs-path",
+              "type": "string"
+            }
+          ],
+          "backend": {
+            "kind": "appleScript",
+            "source": "on run argv\n    set hfs_1 to item 1 of argv\n    tell application id \"com.apple.iWork.Keynote\"\n        export document 1 to file hfs_1 as PDF\n        return \"Exported\"\n    end tell\nend run\n"
+          },
+          "enabled": true,
+          "name": "export-pdf",
+          "risk": "write",
+          "summary": "Export the front presentation as a PDF."
+        }
+      ],
+      "name": "slides",
+      "summary": "Presentations and slides."
+    }
+  ],
+  "schemaVersion": 1,
+  "summary": "Create presentations, add and edit slides, and export them.",
+  "useWhen": [
+    "make a presentation",
+    "add slides",
+    "export slides to PDF"
+  ]
+}

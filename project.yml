@@ -131,6 +131,8 @@ targets:
     deploymentTarget: "27.0"
     sources:
       - path: AppTests
+        excludes:
+          - PromptSurface
     dependencies:
       - target: Rick
     settings:
@@ -154,6 +156,7 @@ schemes:
         RICK_HOME: /tmp/rick-apphost-tests-$(USER)
         RICK_RUN_BACKGROUND_FIXTURE_TESTS: $(RICK_RUN_BACKGROUND_FIXTURE_TESTS)
         RICK_BACKGROUND_EVALUATION_OUT: $(RICK_BACKGROUND_EVALUATION_OUT)
+        RICK_RECORD_PROMPT_SURFACE: $(RICK_RECORD_PROMPT_SURFACE)
       targets:
         - RickAppTests
         - package: RickKit/RCoreTests

@@ -9,23 +9,19 @@ struct BackgroundTasksStrip: View {
     /// Opens the Tasks list, on the given task when one was clicked.
     var onOpen: (TaskID?) -> Void = { _ in }
 
-    private static let keepFinished: TimeInterval = 300
-    private static let rows = 3
+    static let keepFinished: TimeInterval = 300
+    static let rows = 3
 
     @ScaledMetric(relativeTo: .body) private var iconSide = RickSize.rowMark
 
-    /// Read at render time, so a row ages out the next time anything changes.
-    private var mine: [BackgroundSummary] {
-        tasks.items.filter { $0.conversation != nil && $0.conversation == chat }.filter { $0.isActive || Date.now.timeIntervalSince($0.updatedAt) < Self.keepFinished }
-    }
-
-    var shown: [BackgroundSummary] { Array(mine.prefix(Self.rows)) }
+    private var mine: [BackgroundSummary] { tasks.handedOff(by: chat) }
+    var shown: [BackgroundSummary] { tasks.shown(in: chat) }
     var hiddenCount: Int { max(mine.count - Self.rows, 0) }
 
     var body: some View {
-        let rows = shown
+        let all = mine
+        let rows = Array(all.prefix(Self.rows))
         if !rows.isEmpty {
-            let all = mine
             VStack(spacing: RickSpacing.xs) {
                 if all.contains(where: \.isActive) {
                     HStack {
@@ -112,4 +108,14 @@ struct BackgroundTasksStrip: View {
         default: .rickTextSecondary
         }
     }
+}
+
+extension BackgroundTasks {
+    /// The tasks `chat` handed off that are active or ended in the last few minutes. Read at render time, so a row ages out the next time anything changes.
+    func handedOff(by chat: String?) -> [BackgroundSummary] {
+        items.filter { $0.conversation != nil && $0.conversation == chat }.filter { $0.isActive || Date.now.timeIntervalSince($0.updatedAt) < BackgroundTasksStrip.keepFinished }
+    }
+
+    /// What the strip shows for `chat`: the first rows of `handedOff(by:)`.
+    func shown(in chat: String?) -> [BackgroundSummary] { Array(handedOff(by: chat).prefix(BackgroundTasksStrip.rows)) }
 }

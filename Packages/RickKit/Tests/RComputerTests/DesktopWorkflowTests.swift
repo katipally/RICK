@@ -21,7 +21,7 @@ import Testing
 
 @Test @MainActor func readingWorkflowDoesNotUnlockCheckpointOrInvalidateEvidence() async throws {
     let library = SkillLibrary(directory: URL(fileURLWithPath: "/tmp/rick-absent-\(UUID().uuidString)"), builtins: DesktopWorkflows.skills)
-    let meter = WorkerToolBudget()
+    let meter = WorkerToolBudget(limit: 12)
     meter.requiresObservation = true
     let epoch = meter.evidenceEpoch
     let tool = WorkerTool(base: SkillReadTool(library: library, enabled: ["enter-text"]), budget: meter)
@@ -56,8 +56,8 @@ import Testing
 
 @Test func guidanceCarriesTheBatchAndSafetyRules() {
     let text = DesktopWorkflows.guidance
-    for phrase in ["steps (up to 8", "never by reading source with shell", "Never click a link in Mail, Messages or a PDF",
-                   "Never place an order, send money or trade", "passwords, MFA, passkeys, CAPTCHA, payment details", "retry=unsafe mean some input may have landed", "update_plan", "desktop_worker"] {
+    for phrase in ["steps (up to 8", "never by reading source with shell", "Rick does not click links in Mail, Messages or a PDF",
+                   "Never send money or trade", "passwords, MFA, passkeys, CAPTCHA, payment details", "retry=unsafe mean some input may have landed", "update_plan", "desktop_worker"] {
         #expect(text.contains(phrase), "\(phrase)")
     }
     #expect(!text.contains("\u{2014}") && !DesktopWorkflows.guidanceTrimmed.contains("\u{2014}"))
@@ -66,7 +66,7 @@ import Testing
 @Test func guidancePicksTheTrimmedVariantBelowTheExtendedWindow() {
     #expect(DesktopWorkflows.guidance(contextTokens: 8_000) == DesktopWorkflows.guidanceTrimmed)
     #expect(DesktopWorkflows.guidance(contextTokens: SystemPrompt.planningFrom) == DesktopWorkflows.guidance)
-    #expect(DesktopWorkflows.guidance.split(whereSeparator: \.isWhitespace).count <= 900 && DesktopWorkflows.guidanceTrimmed.split(whereSeparator: \.isWhitespace).count <= 220)
+    #expect(DesktopWorkflows.guidance.split(whereSeparator: \.isWhitespace).count <= 940 && DesktopWorkflows.guidanceTrimmed.split(whereSeparator: \.isWhitespace).count <= 260)
 }
 
 @Test func theWorkerGuidanceNamesOnlyToolsTheWorkerHasAndTypeIsOneLine() {
@@ -83,4 +83,13 @@ import Testing
     #expect(DesktopRequestPolicy.wantsWalkthrough("Hey Rick, show me how to export this"))
     #expect(!DesktopRequestPolicy.wantsWalkthrough("Add a contact named Ana"))
     #expect(!DesktopRequestPolicy.wantsWalkthrough("somehow tomorrow"))
+}
+
+@Test func theNextStepOfAResultIsFramedAsTheAppsInstructionSoTheModelDoesNotEchoItToTheUser() {
+    for text in [DesktopWorkflows.guidance, DesktopWorkflows.guidanceTrimmed] {
+        #expect(text.contains(#""Next:""#) && text.contains("never quote it to the user"))
+        #expect(!text.contains("Next line"), "naming the hint a line invites \"Following the Next line, I'll ...\" in the reply")
+    }
+    let refusal = AppControl.render(SoftFailure("The computer driver exited. No action was retried."))
+    #expect(refusal.contains("Next: ") && DesktopWorkflows.guidance.contains(#"after "Next:""#), "the label the guidance names is the one results carry")
 }

@@ -4,11 +4,70 @@ import ImageIO
 import RChat
 import ScreenCaptureKit
 import UniformTypeIdentifiers
+import os
 
 /// A screenshot of one window, as PNG, with the pixel size the model's `x` and `y` are in.
 struct WindowShot: Sendable {
     let png: Data
     let pixelSize: CGSize
+    /// The window's frame in points that the capture was sized from. Nil for a shot of unknown origin, which is never checked against a frame.
+    var frame: CGRect?
+    /// The image the PNG was encoded from.
+    var image: CGImage?
+
+    /// Whether a window that is `bounds` now is the size this was captured at, so its pixels map onto the frame linearly. A point of slack covers rounding between the two lists.
+    func matches(_ bounds: CGRect) -> Bool {
+        frame.map { abs($0.width - bounds.width) <= WindowCapture.frameTolerance && abs($0.height - bounds.height) <= WindowCapture.frameTolerance } ?? true
+    }
+}
+
+/// The ids of the displays that are on, in one place for every caller that needs them. O(displays).
+enum ActiveDisplays {
+    static func ids() -> [CGDirectDisplayID] {
+        var count: UInt32 = 0
+        CGGetActiveDisplayList(0, nil, &count)
+        var ids = [CGDirectDisplayID](repeating: 0, count: max(Int(count), 1))
+        guard CGGetActiveDisplayList(UInt32(ids.count), &ids, &count) == .success else { return [] }
+        return Array(ids.prefix(Int(count)))
+    }
+
+    /// Their bounds in global points; the main display's when none is listed.
+    static func bounds() -> [CGRect] {
+        let ids = ids()
+        return ids.isEmpty ? [CGDisplayBounds(CGMainDisplayID())] : ids.map(CGDisplayBounds)
+    }
+}
+
+extension SCStreamConfiguration {
+    /// One still frame of `width` x `height` pixels without the cursor, which is what every capture of Rick's wants. `windowOnly` also leaves out the window's drop shadow, which
+    /// would otherwise take up pixels that do not map linearly onto the window's frame.
+    static func still(width: Int, height: Int, sourceRect: CGRect? = nil, windowOnly: Bool = false) -> SCStreamConfiguration {
+        let configuration = SCStreamConfiguration()
+        if let sourceRect { configuration.sourceRect = sourceRect }
+        configuration.width = width
+        configuration.height = height
+        configuration.showsCursor = false
+        if windowOnly { configuration.ignoreShadowsSingleWindow = true }
+        return configuration
+    }
+}
+
+/// Screenshots that were just taken in this process, by capture id. The reader of the reply takes its image from here, so it does not decode the PNG that was encoded from it a moment before.
+/// A reply nobody here reads leaves its image behind, so only the newest `capacity` are kept.
+enum LocalShots {
+    static let capacity = 2
+    private static let held = OSAllocatedUnfairLock(initialState: [(id: String, image: CGImage)]())
+
+    static func put(_ id: String, _ image: CGImage) {
+        held.withLock { shots in
+            shots.append((id, image))
+            if shots.count > capacity { shots.removeFirst() }
+        }
+    }
+
+    static func take(_ id: String) -> CGImage? {
+        held.withLock { shots in shots.firstIndex { $0.id == id }.map { shots.remove(at: $0).image } }
+    }
 }
 
 enum WindowCapture {
@@ -18,19 +77,38 @@ enum WindowCapture {
     static let maxBytes = 6_000_000
     /// Most pixels SCK is asked for, even at native resolution: a huge window would otherwise be rendered in full before the PNG shrink loop.
     static let maxCapturePixels = 16_000_000
-    private static let shrinkStep = 0.7
+    /// The most bytes of an encoded screenshot Rick decodes: a PNG is never more than the 4 bytes a pixel of the raw image takes, so a window within `maxCapturePixels` always fits, noisy photos included.
+    static let maxDecodedBytes = maxCapturePixels * 4
+    /// Points a window's size may differ between the list a capture was sized from and the list read after it before the capture counts as taken during a resize.
+    static let frameTolerance: CGFloat = 1
     private static let smallestEdge = 256
+    /// PNG size follows pixel count, so one shrink aims a little under the budget instead of stepping down and encoding again each time.
+    private static let shrinkMargin = 0.85
 
     /// Captures through ScreenCaptureKit's desktop-independent window filter, so the pixels are the window's own: other windows in front of it,
     /// or a window on another Space, do not change them. `maxEdge` nil means the default; 0 means native resolution.
     /// Refuses windows of sensitive apps and the sign-in screen, as Rick's screen reader does.
     static func capture(windowID: Int, maxEdge: Int?) async throws -> WindowShot {
         guard CGPreflightScreenCaptureAccess() else { throw SoftFailure(ComputerPermissions.screenRecordingMessage) }
-        let content = try await SCShareableContent.excludingDesktopWindows(false, onScreenWindowsOnly: false)
+        do { return try await shoot(windowID: windowID, maxEdge: maxEdge) }
+        catch { throw softened(error) }
+    }
+
+    /// An error ScreenCaptureKit raised, as the line the model is told: a raw one names a permission or an internal code. Cancellation and Rick's own refusals pass through.
+    static func softened(_ error: any Error) -> any Error {
+        switch error {
+        case is CancellationError, is SoftFailure: error
+        default: SoftFailure(CGPreflightScreenCaptureAccess() ? "The window could not be captured; it may have closed, moved or gone to sleep. Observe again." : ComputerPermissions.screenRecordingMessage)
+        }
+    }
+
+    private static func shoot(windowID: Int, maxEdge: Int?) async throws -> WindowShot {
+        let content = try await ScreenshotTimeout.content(excludingDesktopWindows: false, onScreenWindowsOnly: false)
         try Task.checkCancellation()
         guard let window = content.windows.first(where: { Int($0.windowID) == windowID }) else {
             throw SoftFailure("ScreenCaptureKit does not list window \(windowID).")
         }
+        guard window.frame.width >= 1, window.frame.height >= 1 else { throw SoftFailure("Window \(windowID) has no size, so it is closed, closing or minimized. Look again for its current windows.") }
         let owner = window.owningApplication
         guard owner?.processID != ProcessInfo.processInfo.processIdentifier else { throw SoftFailure("Rick does not capture its own windows.") }
         guard !SensitiveApps.covers(bundleID: owner?.bundleIdentifier ?? "", name: owner?.applicationName ?? ""),
@@ -40,21 +118,23 @@ enum WindowCapture {
         let filter = SCContentFilter(desktopIndependentWindow: window)
         let native = CGSize(width: window.frame.width * CGFloat(filter.pointPixelScale), height: window.frame.height * CGFloat(filter.pointPixelScale))
         let size = capped(fit(native, maxEdge: maxEdge ?? defaultMaxEdge))
-        let config = SCStreamConfiguration()
-        config.width = Int(size.width)
-        config.height = Int(size.height)
-        config.showsCursor = false
-        // Without it the image includes the window's drop shadow, so its pixels would not map linearly onto the window's frame.
-        config.ignoreShadowsSingleWindow = true
+        let config = SCStreamConfiguration.still(width: Int(size.width), height: Int(size.height), windowOnly: true)
         var image = try await ScreenshotTimeout.captureImage(filter, config)
         try Task.checkCancellation()
         while true {
             guard let png = encode(image) else { throw SoftFailure("The screenshot could not be encoded.") }
             if png.count <= maxBytes || min(image.width, image.height) <= smallestEdge {
-                return WindowShot(png: png, pixelSize: CGSize(width: image.width, height: image.height))
+                return WindowShot(png: png, pixelSize: CGSize(width: image.width, height: image.height), frame: window.frame, image: image)
             }
-            image = ImageBudget.downscale(image, maxPixels: Int(Double(image.width * image.height) * shrinkStep * shrinkStep))
+            image = ImageBudget.downscale(image, maxPixels: Int(Double(image.width * image.height) * Double(maxBytes) / Double(png.count) * shrinkMargin))
         }
+    }
+
+    /// Whether the encoded image's own header says it is within `maxCapturePixels`, so a decode cannot be asked for more memory than a capture is allowed.
+    static func fits(_ source: CGImageSource) -> Bool {
+        guard let properties = CGImageSourceCopyPropertiesAtIndex(source, 0, nil) as? [CFString: Any],
+              let width = properties[kCGImagePropertyPixelWidth] as? Int, let height = properties[kCGImagePropertyPixelHeight] as? Int else { return false }
+        return width > 0 && height > 0 && width * height <= maxCapturePixels
     }
 
     /// `size` scaled down so it holds at most `maxCapturePixels`.

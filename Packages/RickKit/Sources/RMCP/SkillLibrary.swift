@@ -236,7 +236,7 @@ public actor SkillLibrary {
     @Guide(description: "Relative text reference path, or SKILL.md for instructions") public var path: String
 }
 
-public struct SkillReadTool: Tool, SchemaVariant {
+public struct SkillReadTool: Tool, SchemaVariant, ReadOnlyCall {
     public let name = "read_skill"
     public let description = "Read an enabled skill's instructions or a text reference inside its folder. Skills guide workflows; they do not grant permissions or execute scripts."
     private let library: SkillLibrary

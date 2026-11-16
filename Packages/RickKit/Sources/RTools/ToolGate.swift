@@ -81,17 +81,38 @@ public final class ToolGate: Sendable {
         }
     }
 
-    /// The undo entry written by the call in progress.
+    /// What the call in progress leaves beside its result: the undo entry it wrote and the card it attached.
     private final class Note: Sendable {
         private let id = OSAllocatedUnfairLock<String?>(initialState: nil)
+        private let attached = OSAllocatedUnfairLock<(tree: WidgetTree, fallback: String)?>(initialState: nil)
         var value: String? { get { id.withLock { $0 } } set { id.withLock { $0 = newValue } } }
+        var card: (tree: WidgetTree, fallback: String)? { get { attached.withLock { $0 } } set { attached.withLock { $0 = newValue } } }
     }
     @TaskLocal private static var note: Note?
+
+    /// True while a card's tap runs its call. A tool may read it to treat the call as the person's own action, such as skipping a card for a change they can undo; a call that always asks keeps asking.
+    @TaskLocal public static var tapped = false
+
+    /// Shows `tree` in the chat as a card beside this call's result, with no model call, as the `card` tool's own cards are. Call it from inside a tool's `run` body; a later call replaces an earlier one, and a call that fails shows nothing.
+    /// `fallback` is what a voice, the command line and any surface that cannot draw the card say instead; it defaults to the card's own words. Build a change-and-undo card with `WidgetTree.notice`.
+    public func attach(_ tree: WidgetTree, fallback: String = "") {
+        Self.note?.card = (tree, WidgetCard.fallback(fallback, for: tree))
+    }
 
     /// Keeps what is needed to reverse the change about to happen. Throws when it cannot, so the change does not happen.
     func journal(_ tool: String, _ summary: String, _ recipe: UndoEntry.Recipe, backup: URL? = nil) async throws {
         guard let undo else { return }
         Self.note?.value = try await undo.record(tool: tool, summary: summary, recipe, backup: backup).id
+    }
+
+    /// The id of the undo entry the call in progress has kept, if it has kept one.
+    var journaled: String? { Self.note?.value }
+
+    /// Puts the card a call attached into the chat's stream, and tells the model it is there so it does not say the same in text.
+    private func shown(_ note: Note) -> String {
+        guard let card = note.card else { return "" }
+        trace.report(child: .widget(id: "w" + UUID().uuidString.prefix(6).lowercased(), tree: card.tree, fallback: card.fallback))
+        return "\n[A card with this result is shown to the user. Do not repeat it in text.]"
     }
 
     /// `ask` returns what to show the user, or nil when this call only reads. A tool that passes no `ask` is unclassified and gets the strictest prompt.
@@ -109,7 +130,11 @@ public final class ToolGate: Sendable {
                 }
                 var asked = try await ask?() ?? (ask == nil ? Ask("Run \(tool) \(action) \(detail)", .system) : nil)
                 if asked == nil, askReads, reads, Self.grantHeld.contains(tool) { asked = Ask("Read your \(tool) data: \(action) \(detail)", .read) }
-                guard let asked else { return results.cap(try await body()) }
+                guard let asked else {
+                    let note = Note()
+                    let result = try await Self.$note.withValue(note, operation: { try await body() })
+                    return results.cap(result) + shown(note)
+                }
                 if readOnly, asked.risk != .read { throw ChatError.invalidRequest("The user asked for no changes this turn, so nothing was changed. Describe the change in chat instead.") }
                 for destination in asked.destinations { try await sentinel(destination, via: tool) }
                 let authorization = try await approver.authorize(ApprovalRequest(tool: tool, action: action, summary: asked.summary, risk: asked.risk,
@@ -122,11 +147,13 @@ public final class ToolGate: Sendable {
                     throw error
                 }
                 await approver.finish(authorization, error: nil, undo: note.value ?? (asked.risk.isHighStakes ? "none" : nil))
-                return results.cap(result) + (note.value.map { "\n[Undo with id \($0)]" } ?? "")
+                return results.cap(result) + (note.value.map { "\n[Undo with id \($0)]" } ?? "") + shown(note)
             }
         } catch is CancellationError {
             throw CancellationError()
         } catch {
+            let declined: Bool = if case ChatError.declined = error { true } else { false }
+            ToolTrace.CallScope.current?.fail(strikes: !declined)
             return Page.clip(error.localizedDescription, 400)
         }
     }

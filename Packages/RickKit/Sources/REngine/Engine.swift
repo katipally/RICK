@@ -15,14 +15,18 @@ public struct PreparedTurn: Sendable {
     public var cleanup: @Sendable () async -> Void
     /// Told of a task's turn once it ended on its own, with the steps it took, so the app can review it for a skill.
     public var reviewed: (@Sendable (SkillReview.Turn) async -> Void)?
+    /// Told how any turn ended, with the person's own words when they typed the request, so the app can learn the route of a verified run and score the routes the turn was offered.
+    public var learned: (@Sendable (ReplyEnd, String?) async -> Void)?
     /// Filled by `ask_user` during a background turn. A turn that ends with a question in it parks until the person answers.
     public var question: QuestionBox?
     /// The context lines the turn's message carried, which a conversation keeps on the message.
     public var context: String
     /// The remembered facts the turn read, which a conversation keeps for its whole length.
     public var memory: String
-    public init(model: any ChatModel, request: ModelRequest, context: String = "", memory: String = "", cleanup: @escaping @Sendable () async -> Void = {}, reviewed: (@Sendable (SkillReview.Turn) async -> Void)? = nil, question: QuestionBox? = nil) {
-        self.model = model; self.request = request; self.context = context; self.memory = memory; self.cleanup = cleanup; self.reviewed = reviewed; self.question = question
+    /// The newest message exactly as the model was sent it, when that holds more than the stored one does (a glance picture and its note ride only the request). The conversation keeps it in memory so a later turn replays it.
+    public var sent: NeutralMessage?
+    public init(model: any ChatModel, request: ModelRequest, context: String = "", memory: String = "", sent: NeutralMessage? = nil, cleanup: @escaping @Sendable () async -> Void = {}, reviewed: (@Sendable (SkillReview.Turn) async -> Void)? = nil, question: QuestionBox? = nil, learned: (@Sendable (ReplyEnd, String?) async -> Void)? = nil) {
+        self.model = model; self.request = request; self.context = context; self.memory = memory; self.sent = sent; self.cleanup = cleanup; self.reviewed = reviewed; self.question = question; self.learned = learned
     }
 }
 
@@ -66,6 +70,8 @@ public struct EngineHost: Sendable {
     public var undo: @Sendable (String) async throws -> String = { _ in throw EngineError(.unsupported, "Undo is not available here.") }
     public var installSkill: (@Sendable (URL) async throws -> String)?
     public var removeSkill: (@Sendable (String) async throws -> Void)?
+    /// The routes Rick learned from its own verified runs; `rick routes` lists and removes them.
+    public var routes: LearnedRoutes?
     public var addMCP: (@Sendable (MCPServerConfig) async throws -> Void)?
     public var removeMCP: (@Sendable (String) async throws -> Void)?
     public var testMCP: (@Sendable (String) async throws -> [MCPToolInfo])?
@@ -75,9 +81,8 @@ public struct EngineHost: Sendable {
     public var agents = AgentCatalog()
     public var routines: RoutineStore?
     public var waits: WaitStore?
-    public var reminders: ReminderStore?
-    /// Surfaces reminders that came due, soonest first, at the time given. Already marked as surfaced, so it is called once per reminder. A reminder later than `Reminder.grace` after its time was missed.
-    public var fireReminders: @Sendable ([Reminder], Date) async -> Void = { _, _ in }
+    /// Surfaces reminders that came due, soonest first, at the time given. Already marked as surfaced, so it is called once per reminder. Each routine's `nextAt` is the time it was due, and one later than `Routine.grace` after it was missed.
+    public var fireReminders: @Sendable ([Routine], Date) async -> Void = { _, _ in }
     /// Told that a follow-up's time came and its task is about to continue with its note, so the app can offer a draft when the turn ends.
     public var followUpResumed: @Sendable (TaskID, String) async -> Void = { _, _ in }
     /// Told that a routine's run ended with approvals declined that could be granted to the routine, so the app can offer them.
@@ -114,17 +119,17 @@ extension WaitStore {
     @MainActor public func tool(system: ToolSystem, approver: Approver, trace: ToolTrace, taskID: TaskID, caller: String) -> WaitTool {
         WaitTool(system: system, approver: approver, trace: trace, taskID: taskID, caller: caller) { spec, summary, deadline in
             let json = String(decoding: try JSONEncoder().encode(spec), as: UTF8.self)
-            return try await self.add(task: taskID, kind: spec.kind.rawValue, spec: json, summary: summary, deadline: deadline, checkEvery: spec.kind == .time ? max(Int((spec.until?.timeIntervalSince(system.now()) ?? 0).rounded(.up)), WaitProbe.localEvery) : WaitProbe.interval(spec.kind), now: system.now()).id
+            return try await self.add(task: taskID, kind: spec.kind.rawValue, spec: json, summary: summary, deadline: deadline, checkEvery: WaitProbe.interval(spec.kind), now: system.now()).id
         }
     }
 }
 
 extension WaitStore {
-    /// A turn that ended with a wait pending is not finished: the task shows as waiting and continues when the wait ends.
+    /// A turn that ended with a wait or a follow-up pending is not finished: the task shows as waiting and continues when it ends.
     /// The Notch's chat turns end here too, so a wait set in either place is kept the same way.
     public func park(_ id: TaskID, recorder: TurnRecorder, text: String, store: TaskStore) async -> Bool {
-        guard let pending = try? await pending(of: id), !pending.isEmpty else { return false }
-        let progress = "Waiting for " + pending.map(\.summary).joined(separator: ", and ")
+        guard let pending = try? await parked(on: id), !pending.isEmpty else { return false }
+        let progress = "Waiting for " + pending.joined(separator: ", and ")
         await recorder.record(.textSnapshot(text: text))
         await recorder.record(.notice(text: progress))
         do {
@@ -138,6 +143,16 @@ extension WaitStore {
         } catch {
             RickLog.error("Could not park task \(id) on its wait: \(error.localizedDescription)")
             return false
+        }
+    }
+
+    /// Ends a task that is waiting only on something that was just cancelled, so it does not wait for good. A task still waiting on anything else, or no longer waiting, is left alone.
+    public func releaseIfIdle(_ id: TaskID, tasks: TaskStore, reason: String, now: Date = .now) async {
+        guard let remaining = try? await parked(on: id), remaining.isEmpty else { return }
+        _ = try? await tasks.update(id) { record in
+            guard record.status == .waiting else { return [] }
+            record.status = .completed; record.outcome = .completed; record.progress = reason; record.updatedAt = now
+            return [.turnEnded(status: .completed, outcome: .completed), .taskStatus(status: .completed, reason: reason)]
         }
     }
 }
@@ -386,14 +401,22 @@ public actor Engine: EngineBackend {
             return .conversations(try await sessions.segments(limit: min(max(limit, 1), 200)).items.map { ConversationInfo(id: $0.id, source: $0.source, title: $0.title ?? $0.preview, messageCount: $0.messageCount, lastActivityAt: $0.lastActivityAt) })
         case .conversation(let id):
             guard let sessions = runner.sessions, await sessions.segment(id) != nil else { throw EngineError(.notFound, "No conversation \(id).") }
-            return .text(await sessions.messages(inSegment: id).filter { $0.kind == "chat" && ($0.role == .user || $0.role == .assistant) }.map { message in
-                "\(message.role.rawValue): " + message.content.map { block -> String in
+            return .text(await sessions.messages(inSegment: id).filter { $0.kind == "chat" && ($0.role == .user || $0.role == .assistant) }.compactMap { message in
+                let words = message.content.map { block -> String in
                     switch block {
                     case .text(let text): text
                     case .mention(let mention): mention.text
                     default: ""
                     }
                 }.joined()
+                if words.isEmpty, message.role == .assistant {
+                    guard message.reply.parts.contains(where: { if case .tool = $0 { true } else { false } }),
+                          message.status == .aborted || message.status == .interrupted else { return nil }
+                    let steps = message.reply.parts.finishedSteps
+                    if steps == 0 { return "assistant: [interrupted]" }
+                    return "assistant: [\(message.status == .aborted ? "stopped" : "interrupted") after \(steps) step\(steps == 1 ? "" : "s")]"
+                }
+                return "\(message.role.rawValue): " + words
             }.joined(separator: "\n\n"))
         case .taskRemove(let id, let surface, let human):
             guard case .socket = channel, human else { throw EngineError(.usage, "Removing a session needs a person at a terminal. Run: rick sessions rm ID") }
@@ -440,6 +463,11 @@ public actor Engine: EngineBackend {
         case .skillRemove(let name):
             if let remove = host.removeSkill { try await remove(name) } else { try await host.skills.remove(name: name) }
             return .none
+        case .routes:
+            return .named((host.routes?.all() ?? []).map { NamedInfo(name: $0.id, detail: "\($0.goal) (\($0.apps.joined(separator: ", ")); \($0.steps.count) steps\($0.demoted ? "; demoted" : ""))") })
+        case .routeRemove(let id):
+            guard host.routes?.remove(id: id) == true else { throw EngineError(.notFound, "No learned route \(id).") }
+            return .none
         case .mcpAdd(let server):
             guard let add = host.addMCP else { throw EngineError(.unsupported, "MCP servers are not available in this build.") }
             try await confirm("mcp", "add", try Self.mcpCard(server))
@@ -463,18 +491,22 @@ public actor Engine: EngineBackend {
             return .awake(since: try await host.stayAwake(action))
         case .routines:
             return .routines(try await routineStore().list())
-        case .routineAdd(let draft):
+        case .routineAdd(let sent):
+            // A client names no chat, task or timer: those links belong to what Rick sets up itself.
+            let draft = RoutineDraft(name: sent.name, prompt: sent.prompt, schedule: sent.schedule, zone: sent.zone, missed: sent.missed, check: sent.check, action: sent.action)
             try await routineGuard { _ in try RoutineStore.validate(draft, now: host.now()) }
-            if case .socket = channel { try await confirmRoutine("Add routine \"\(draft.name)\"", draft.prompt, when: draft.schedule.summary(in: draft.zone.flatMap(TimeZone.init(identifier:)) ?? host.systemZone()) + (draft.check.map { " " + $0.summary } ?? ""), action: "add") }
+            if case .socket = channel, draft.action == .prompt { try await confirmRoutine("Add routine \"\(draft.name)\"", draft.prompt, when: draft.schedule.summary(in: draft.zone.flatMap(TimeZone.init(identifier:)) ?? host.systemZone()) + (draft.check.map { " " + $0.summary } ?? ""), action: "add") }
             return .routine(try await routineGuard { try await $0.add(draft, now: host.now(), system: host.systemZone()) })
         case .routineSet(let id, let enabled):
-            if enabled, case .socket = channel, let routine = try await routineStore().list().first(where: { $0.id == id }) {
+            if enabled, case .socket = channel, let routine = try await routineStore().routine(id), routine.action == .prompt {
                 try await confirmRoutine("Switch on routine \"\(routine.name)\"", routine.prompt, when: routine.schedule.summary(in: routine.timeZone(system: host.systemZone())) + (routine.check.map { " " + $0.summary } ?? ""), action: "enable")
             }
             try await routineGuard { try await $0.setEnabled(id, enabled, now: host.now(), system: host.systemZone()) }
             return .none
         case .routineRemove(let id):
+            let removed = try await routineStore().routine(id)
             try await routineGuard { try await $0.remove(id) }
+            if let task = removed?.taskID, removed?.isFollowUp == true { await host.waits?.releaseIfIdle(task, tasks: host.store, reason: "The follow-up was removed.", now: host.now()) }
             return .none
         case .routineRun(let id):
             try await routineGuard { try await $0.runNow(id, now: host.now()) }
@@ -607,8 +639,8 @@ public actor Engine: EngineBackend {
             startingBackground += 1
         }
         defer { if background { startingBackground -= 1 } }
-        if afterWait == nil, record.status == .waiting, try await host.waits?.pending(of: id).isEmpty == false {
-            throw EngineError(.usage, "Task \(id) is waiting and continues by itself. Cancel the wait with: rick waits cancel ID")
+        if afterWait == nil, record.status == .waiting, try await host.waits?.parked(on: id).isEmpty == false {
+            throw EngineError(.usage, "Task \(id) is waiting and continues by itself. Cancel the wait with: rick waits cancel ID, or a follow-up with: rick routines rm ID")
         }
         let events = (try? await host.store.events(of: id, limit: 1000).events) ?? []
         if let trail = Self.agentTrail(in: events) { return try await resumeAgent(record, trail, unattended: unattended) }

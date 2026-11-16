@@ -142,7 +142,7 @@ public struct FoundationChatModel: ChatModel {
                     }
                     let replyBudget = Self.replyBudget(requested: request.maxTokens, contextSize: backend.contextSize, reasoning: backend.reasons)
                     let limit = backend.contextSize - replyBudget - 64
-                    let prepared = try LocalTranscript.prepare(request, limit: limit, replaying: backend.keeper == nil ? Set(tools.map(\.name)) : nil)
+                    let prepared = try LocalTranscript.prepare(request, limit: limit, replaying: backend.keeper == nil ? Set(tools.map(\.name)) : nil, provider: backend.provider)
                     let backend = backend, tools = tools, summarizer = summarizer, withholding = summaryWithholds
                     let compactor = ContextCompactor(limit: limit, count: { entries in
                         do { return try await backend.tokenCount(entries, tools) }
@@ -155,7 +155,7 @@ public struct FoundationChatModel: ChatModel {
                         }
                     }, summarize: { try await Self.summary(of: $0, using: await summarizer?() ?? backend) }, memory: request.folds, summarizedTurns: prepared.foldedTurns, withholding: withholding)
                     let options = backend.options(maximumResponseTokens: replyBudget)
-                    let loop = TurnLoop(model: backend.model, tools: tools, options: options, reasons: backend.reasons, budget: { var budget = request.budget ?? TurnBudget(); budget.modelStall = backend.modelStall; return budget }(), context: compactor, steer: steer, sessions: backend.keeper ?? SessionKeeper(), turn: request.turnID) { event in
+                    let loop = TurnLoop(model: backend.model, tools: tools, options: options, reasons: backend.reasons, budget: { var budget = request.budget ?? TurnBudget(); budget.modelStall = backend.modelStall; return budget }(), context: compactor, steer: steer, sessions: backend.keeper ?? SessionKeeper(), turn: request.turnID, provider: backend.provider, haltsOnLoop: request.haltsOnLoop) { event in
                         continuation.yield(event)
                     }
                     stage = "generate a response"
@@ -177,9 +177,17 @@ public struct FoundationChatModel: ChatModel {
 
     /// Warms the session the next turn on `backend` will take, built from the instructions and tools that turn will have.
     /// Call it a second or two ahead. Best effort: it does nothing for a model that keeps no session, or while a turn runs.
-    public static func prewarm(backend: LocalBackend, system: String, tools: [any Tool]) {
-        backend.keeper?.prewarm(model: backend.model, system: system, tools: tools)
+    /// Returns whether the session parked for `backend` and `tools` is warm now.
+    @discardableResult
+    public static func prewarm(backend: LocalBackend, system: String, tools: [any Tool]) -> Bool {
+        backend.keeper?.prewarm(model: backend.model, system: system, tools: tools) ?? false
     }
+
+    /// True while a session is parked for the next turn: one a warm-up made or one a turn left. It goes with the idle period and under memory pressure.
+    public static var holdsParkedSession: Bool { SessionKeeper.shared.holdsSession }
+
+    /// True when the parked session is the one a turn on Apple's model with `tools` takes, so it keeps the warm cache.
+    public static func holdsParkedSession(for tools: [any Tool]) -> Bool { SessionKeeper.shared.holdsSession(model: SystemLanguageModel.default, tools: tools) }
 
     /// How long the session parked for the next turn is kept. Its idle clock starts when it is parked.
     public static func keepParkedSession(for idle: Duration) { SessionKeeper.shared.keepParked(for: idle) }
@@ -261,8 +269,8 @@ struct LocalTranscript {
     var foldedTurns = 0
 
     /// `limit` is the context this turn may fill: an earlier fold is reused unless that fold was written for a smaller one.
-    /// `replaying` names the tools this turn declares, or is nil for a model that takes earlier tool use as text only.
-    static func prepare(_ request: ModelRequest, limit: Int = .max, replaying: Set<String>? = nil) throws -> LocalTranscript {
+    /// `replaying` names the tools this turn declares, or is nil for a model that takes earlier tool use as text only. `provider` is who answers, which decides whose thinking blocks are replayed.
+    static func prepare(_ request: ModelRequest, limit: Int = .max, replaying: Set<String>? = nil, provider: String? = nil) throws -> LocalTranscript {
         guard let latest = request.messages.last, latest.role == .user else {
             throw ChatError.invalidRequest("A local chat request must end with your message.")
         }
@@ -271,10 +279,12 @@ struct LocalTranscript {
         ]
         var history: [Transcript.Entry] = []
         for message in request.messages.dropLast() {
+            if message.role == .assistant, let tools = replaying, let exact = replayed(message.content, tools: tools, budget: ResultBudget(contextTokens: limit), provider: provider) { history += exact; continue }
             let segments = try segments(for: message.content)
-            guard !segments.isEmpty else { continue }
             switch message.role {
-            case .user: history.append(.prompt(.init(segments: segments + (message.context.map { [contextSegment($0)] } ?? []))))
+            case .user:
+                guard !segments.isEmpty else { continue }
+                history.append(.prompt(.init(segments: segments + (message.context.map { [contextSegment($0)] } ?? []))))
             case .assistant:
                 for entry in try assistantEntries(message.content, replaying: replaying, budget: ResultBudget(contextTokens: limit)) {
                     if case .response(let next) = entry, case .response(let last)? = history.last {
@@ -328,9 +338,37 @@ struct LocalTranscript {
         return entries
     }
 
+    /// An earlier reply as the model was sent it: its entries as the turn recorded them, with the provider's own call ids, its parallel calls together and its tool results whole.
+    /// Nil when the reply has no record, or one that cannot be repeated now: a tool this turn lacks, a result over `budget`, or arguments that are not an object.
+    /// Thinking from another provider is left out, since only its own provider reads it. O(entries).
+    static func replayed(_ content: [ContentBlock], tools: Set<String>, budget: ResultBudget, provider: String?) -> [Transcript.Entry]? {
+        guard let replay = content.lazy.compactMap({ if case .replay(let replay) = $0 { replay } else { nil } }).first else { return nil }
+        func segments(_ text: String) -> [Transcript.Segment] { [.text(.init(content: text))] }
+        var entries: [Transcript.Entry] = []
+        for entry in replay.entries {
+            switch entry {
+            case .prompt(let text): entries.append(.prompt(.init(segments: segments(text))))
+            case .reasoning(let text, let signature, let producer):
+                if producer == provider { entries.append(.reasoning(.init(segments: segments(text), signature: signature.map { Data($0.utf8) }))) }
+            case .response(let text): entries.append(.response(.init(segments: segments(text))))
+            case .calls(let calls):
+                var kept: [Transcript.ToolCall] = []
+                for call in calls {
+                    guard tools.contains(call.name), (try? JSONSerialization.jsonObject(with: Data(call.arguments.utf8))) is [String: Any], let arguments = try? GeneratedContent(json: call.arguments) else { return nil }
+                    kept.append(.init(id: call.id, toolName: call.name, arguments: arguments))
+                }
+                entries.append(.toolCalls(.init(kept)))
+            case .output(let id, let tool, let text):
+                guard budget.cap(text) == text else { return nil }
+                entries.append(.toolOutput(.init(id: id, toolName: tool, segments: segments(text))))
+            }
+        }
+        return entries
+    }
+
     private static func note(for step: ToolStep) -> String {
         let outcome = switch step.status {
-        case .failed: "failed: " + step.result
+        case .failed, .cancelled: "failed: " + step.result
         case .denied: "denied: " + step.result
         default: step.result
         }
@@ -447,7 +485,7 @@ struct LocalTranscript {
             case .image(let source): return .attachment(.init(content: .image(.init(try image(source)))))
             case .widget(let card): return .text(.init(content: card.fallback))
             case .mention(let mention): return mention.text.isEmpty ? nil : .text(.init(content: mention.text))
-            case .thinking, .tool, .failure: return nil
+            case .thinking, .tool, .failure, .replay: return nil
             }
         }
     }

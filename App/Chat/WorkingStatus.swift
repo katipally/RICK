@@ -85,6 +85,8 @@ struct WorkingStatus: Equatable {
         case "task": (argument.hasPrefix("start") ? String(localized: "Handing off a task") : String(localized: "Working with a task"), .none)
         case "card": (String(localized: "Making a card"), .none)
         case "update_plan": (String(localized: "Planning"), .none)
+        case "keep": (String(localized: "Keeping a note"), .none)
+        case "resolve": (String(localized: "Looking something up"), .none)
         case "board": (argument.hasPrefix("clear") ? String(localized: "Clearing your screen") : String(localized: "Marking your screen"), .none)
         case "verify", "verify_task", "verify_window_dom": (String(localized: "Checking the result"), .none)
         case "desktop_worker": (String(localized: "Delegating"), .whole)

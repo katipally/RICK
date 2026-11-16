@@ -4,6 +4,7 @@ import RHome
 import Testing
 import os
 @testable import RChat
+import RTestSupport
 
 /// What a scripted model was asked, one transcript per model request.
 private final class RequestLog: Hashable, @unchecked Sendable {
@@ -112,7 +113,7 @@ private struct ToolScriptModel: LanguageModel {
 @Generable private struct ProbeArguments { var query: String; var action: String? }
 
 /// Records every real run, in order, and answers `RESULT:<query>` unless told to do something else.
-private final class ProbeTool: Tool, ConcurrentRead, @unchecked Sendable {
+private final class ProbeTool: Tool, ConcurrentRead, RepeatTolerant, ReadOnlyCall, @unchecked Sendable {
     typealias Arguments = ProbeArguments
     let name: String
     let description = "Looks something up."
@@ -121,17 +122,43 @@ private final class ProbeTool: Tool, ConcurrentRead, @unchecked Sendable {
     private let behavior: @Sendable (String) async throws -> String
     /// Whether a call is a read that needs no approval; a probe is a write unless it is given `reads`.
     private let reads: @Sendable (ProbeArguments) async -> Bool
+    /// Whether a repeat of the call is expected, as a poll's is.
+    private let tolerant: @Sendable (ProbeArguments) -> Bool
     init(name: String = "probe", behavior: @escaping @Sendable (String) async throws -> String = { "RESULT:\($0)" }) {
-        self.name = name; self.behavior = behavior; reads = { _ in false }
+        self.name = name; self.behavior = behavior; reads = { _ in false }; tolerant = { _ in false }
+    }
+    init(name: String = "probe", tolerates: @escaping @Sendable (ProbeArguments) -> Bool) {
+        self.name = name; behavior = { "RESULT:\($0)" }; reads = { _ in false }; tolerant = tolerates
     }
     init(name: String, reads: @escaping @Sendable (ProbeArguments) async -> Bool, behavior: @escaping @Sendable (String) async throws -> String = { "RESULT:\($0)" }) {
-        self.name = name; self.behavior = behavior; self.reads = reads
+        self.name = name; self.behavior = behavior; self.reads = reads; tolerant = { _ in false }
     }
+    /// A lookup only reads, so its repeats are judged by their results. `acting()` makes a probe one with an effect, such as a send, judged by its arguments alone.
+    private var readsOnly = true
+    func acting() -> ProbeTool { readsOnly = false; return self }
+    func isReadOnly(_ arguments: ProbeArguments) -> Bool { readsOnly }
     func runsUnasked(_ arguments: ProbeArguments) async -> Bool { await reads(arguments) }
+    func toleratesRepeat(_ arguments: ProbeArguments) -> Bool { tolerant(arguments) }
     var ran: [String] { lock.withLock { queries } }
     func call(arguments: ProbeArguments) async throws -> String {
         lock.withLock { queries.append(arguments.query) }
         return try await behavior(arguments.query)
+    }
+}
+
+/// A read that answers the same words with a picture, so only the picture can tell one answer from another.
+private final class PictureTool: Tool, ReadOnlyCall, @unchecked Sendable {
+    typealias Arguments = ProbeArguments
+    let name = "shot"
+    let description = "Looks at the screen."
+    private let lock = NSLock()
+    private var calls = 0
+    private let picture: @Sendable () -> String
+    init(picture: @escaping @Sendable () -> String) { self.picture = picture }
+    var ran: Int { lock.withLock { calls } }
+    func call(arguments: ProbeArguments) async throws -> PictureResult {
+        lock.withLock { calls += 1 }
+        return PictureResult("Window: Mail", images: [ImageSource(mediaType: "image/png", base64Data: Data(picture().utf8).base64EncodedString())])
     }
 }
 
@@ -188,8 +215,8 @@ private let promptEntry = Transcript.Entry.prompt(.init(segments: [.text(.init(c
         #expect(standard.rounds == 48 && standard.toolCalls == 120 && standard.checkpoint == .seconds(180))
     }
 
-    private func loop(_ model: ToolScriptModel, _ tools: [any Tool], budget: TurnBudget = TurnBudget(), sessions: SessionKeeper = SessionKeeper(), _ emitted: Emitted = Emitted()) -> TurnLoop {
-        TurnLoop(model: model, tools: tools, options: GenerationOptions(), reasons: true, budget: budget, sessions: sessions) { emitted.add($0) }
+    private func loop(_ model: ToolScriptModel, _ tools: [any Tool], budget: TurnBudget = TurnBudget(), sessions: SessionKeeper = SessionKeeper(), halts: Bool = true, _ emitted: Emitted = Emitted()) -> TurnLoop {
+        TurnLoop(model: model, tools: tools, options: GenerationOptions(), reasons: true, budget: budget, sessions: sessions, haltsOnLoop: halts) { emitted.add($0) }
     }
 
     private func run(_ loop: TurnLoop, history: [Transcript.Entry] = []) async throws -> TurnLoop.Outcome {
@@ -229,8 +256,8 @@ private let promptEntry = Transcript.Entry.prompt(.init(segments: [.text(.init(c
         let model = ToolScriptModel(rounds: [[call("c1", "alpha")], [.say("")], [.say("It says alpha.")]], byRequest: true)
         let emitted = Emitted()
         let outcome = try await run(loop(model, [ProbeTool()], emitted))
-        let nudge = "P:" + TurnLoop.emptyAfterToolsNudge
-        #expect(TurnLoop.finalAnswerNudge.hasPrefix("Note from Rick:") && TurnLoop.emptyAfterToolsNudge.hasPrefix("Note from Rick:"))
+        let nudge = "P:" + TurnLoop.degenerateFinalNudge
+        #expect(TurnLoop.finalAnswerNudge.hasPrefix("Note from Rick:") && TurnLoop.degenerateFinalNudge.hasPrefix("Note from Rick:"))
         #expect(shape(outcome.added) == ["P:Look up alpha", "C:c1=probe", "O:c1=RESULT:alpha", nudge, "R:It says alpha."])
         #expect(model.log.all.count == 3 && shape(model.log.all[2]).last == nudge)
         #expect(emitted.texts.last == "It says alpha.")
@@ -241,7 +268,7 @@ private let promptEntry = Transcript.Entry.prompt(.init(segments: [.text(.init(c
         let emitted = Emitted()
         let outcome = try await run(loop(model, [ProbeTool()], emitted))
         let notice = "The model returned an empty reply. Ask again, or switch to another model."
-        #expect(shape(outcome.added) == ["P:Look up alpha", "C:c1=probe", "O:c1=RESULT:alpha", "P:" + TurnLoop.emptyAfterToolsNudge, "P:" + TurnLoop.finalAnswerNudge, "R:" + notice])
+        #expect(shape(outcome.added) == ["P:Look up alpha", "C:c1=probe", "O:c1=RESULT:alpha", "P:" + TurnLoop.degenerateFinalNudge, "P:" + TurnLoop.finalAnswerNudge, "R:" + notice])
         #expect(model.log.all.count == 4 && emitted.texts.last == notice)
     }
 
@@ -257,28 +284,163 @@ private let promptEntry = Transcript.Entry.prompt(.init(segments: [.text(.init(c
         let emitted = Emitted()
         let outcome = try await run(loop(model, [ProbeTool()], emitted))
         let notice = "The model returned an empty reply. Ask again, or switch to another model."
-        #expect(shape(outcome.added) == ["P:Look up alpha", "C:c1=probe", "O:c1=RESULT:alpha", "P:" + TurnLoop.emptyAfterToolsNudge, "P:" + TurnLoop.finalAnswerNudge, "R:" + notice])
+        #expect(shape(outcome.added) == ["P:Look up alpha", "C:c1=probe", "O:c1=RESULT:alpha", "P:" + TurnLoop.degenerateFinalNudge, "P:" + TurnLoop.finalAnswerNudge, "R:" + notice])
         #expect(model.log.all.count == 4)
         #expect(emitted.texts.last == notice)
     }
 
-    @Test func aReplyThatPromisesAnActionWithoutCallingGetsANudgeAndTheCallRuns() async throws {
-        let model = ToolScriptModel(rounds: [[call("c1", "alpha")], [.say("Now I will check beta.")], [call("c2", "beta")], [.say("Both done.")]], byRequest: true)
-        let outcome = try await run(loop(model, [ProbeTool()]))
-        #expect(shape(outcome.added).contains("P:" + TurnLoop.droppedActionNudge) && shape(outcome.added).last == "R:Both done.")
+    @Test func aShortReplyThatEndsOnAnAnnouncedNextActionGetsANudgeAndTheCallRuns() async throws {
+        let model = ToolScriptModel(rounds: [[call("c1", "alpha")], [.say("Found alpha. Now I will check beta.")], [call("c2", "beta")], [.say("Both done.")]], byRequest: true)
+        let emitted = Emitted()
+        let outcome = try await run(loop(model, [ProbeTool()], emitted))
+        #expect(shape(outcome.added).contains("P:" + TurnLoop.continueNudge) && shape(outcome.added).last == "R:Both done.")
+        #expect(TurnLoop.continueNudge.hasPrefix("Note from Rick:") && TurnLoop.continueNudge.contains("Continue now"))
         #expect(model.log.all.count == 4)
+        #expect(emitted.texts.last == "Found alpha. Now I will check beta.\n\nBoth done.", "the words already shown stay")
     }
 
-    @Test func announcedActionsAreToldApartFromFinishedAnswers() {
-        #expect(TurnLoop.announcesAction("Let me check the screen.", afterTools: false))
-        #expect(TurnLoop.announcesAction("Opened Notes. Now I need to type the text.", afterTools: true))
-        #expect(TurnLoop.announcesAction("Next, I will click Save.", afterTools: true))
-        #expect(TurnLoop.announcesAction("Here is what I found:", afterTools: false))
-        #expect(!TurnLoop.announcesAction("I'll write that up.", afterTools: false))
-        #expect(!TurnLoop.announcesAction("It says alpha. Let me know if you want more.", afterTools: true))
-        #expect(!TurnLoop.announcesAction("I'll be here if you need anything.", afterTools: true))
-        #expect(!TurnLoop.announcesAction("Want me to open it?", afterTools: true))
-        #expect(!TurnLoop.announcesAction("  ", afterTools: true))
+    @Test func aPromiseInTheMiddleOfTheReplyIsNeverNudged() async throws {
+        let long = String(repeating: "The result is in the log above. ", count: 14) + "Let me now check beta"
+        for reply in ["I will check beta later, but alpha is 1.", "Let me now check beta. The answer is alpha.", "I'll remind you at 5 PM.", "Next, I will click Save. Done, it is saved.", "Shall I now check beta?", long] {
+            let model = ToolScriptModel(rounds: [[call("c1", "alpha")], [.say(reply)]], byRequest: true)
+            let outcome = try await run(loop(model, [ProbeTool()]))
+            #expect(model.log.all.count == 2 && !shape(outcome.added).contains { $0.hasPrefix("P:Note from Rick") }, "\(reply)")
+        }
+    }
+
+    @Test func theAnnouncedActionNudgeAlsoFiresBeforeAnyToolRan() async throws {
+        let model = ToolScriptModel(rounds: [[.say("Let me go ahead and look that up.")], [call("c1", "alpha")], [.say("It says alpha.")]], byRequest: true)
+        let outcome = try await run(loop(model, [ProbeTool()]))
+        #expect(shape(outcome.added).prefix(2) == ["P:Look up alpha", "R:Let me go ahead and look that up."] && shape(outcome.added).contains("P:" + TurnLoop.continueNudge))
+    }
+
+    @Test func theTailCueReadsOnlyShortRepliesAndOnlyTheirEnd() {
+        for text in ["Let me now check beta.", "I'll now open the file", "I will now run it:", "Done with alpha. Now I'll check beta\u{2026}", "Now I will click Save.", "Next, I will click Save", "Next: I will check beta.", "Next, I\u{2019}ll click Save", "Next, I am going to click Save.", "Okay, let me go ahead and send it.", "LET ME NOW LOOK", "I\u{2019}ll now check\n"] {
+            #expect(ReplyText.announcesNextStep(text), "\(text)")
+        }
+        for text in ["", "  ", "I will check beta.", "I'll look at it later.", "Let me now check beta. Beta is 2.", "Let me know if you want more.", "Should I now check it?", "Next, I recommend restarting Safari.", "Next: I check beta.", "Next, I'd restart Safari.", "Now I need to restart Safari.", "Let me now check beta and then tell you what I found, which is that\nbeta is 2", "I'm ill now."] {
+            #expect(!ReplyText.announcesNextStep(text), "\(text)")
+        }
+        let limit = RickLimits.Reply.shortReply
+        #expect(ReplyText.announcesNextStep(String(repeating: "x", count: limit - 30) + " Let me now check it."))
+        #expect(!ReplyText.announcesNextStep(String(repeating: "x", count: limit) + " Let me now check it."), "a reply past the limit is an answer")
+        #expect(RickLimits.Reply.shortReply == 400 && RickLimits.Reply.tail == 160)
+    }
+
+    @Test func oneCapOfTwoNudgesIsSharedByEveryKindAndTheTurnThenEnds() async throws {
+        #expect(TurnLoop.nudgeCap == 2)
+        let announce = ToolScriptModel(rounds: [[call("c1", "alpha")], [.say("Let me now check beta.")]], byRequest: true)
+        let outcome = try await run(loop(announce, [ProbeTool()]))
+        #expect(shape(outcome.added).filter { $0 == "P:" + TurnLoop.continueNudge }.count == 2 && announce.log.all.count == 4 && outcome.limit == nil)
+
+        let mixed = ToolScriptModel(rounds: [[call("c1", "alpha")], [.say("")], [.say("Let me now check beta.")], [.say("Let me now check gamma.")]], byRequest: true)
+        let second = try await run(loop(mixed, [ProbeTool()]))
+        let notes = shape(second.added).filter { $0.hasPrefix("P:Note from Rick") }
+        #expect(notes == ["P:" + TurnLoop.degenerateFinalNudge, "P:" + TurnLoop.continueNudge] && mixed.log.all.count == 4, "an empty reply and a promise draw on the same two")
+        #expect(shape(second.added).last == "R:Let me now check gamma.")
+    }
+
+    @Test func aFragmentAfterToolWorkGetsTheSendItAgainWordingAndKeepsWhatWasShown() async throws {
+        let model = ToolScriptModel(rounds: [[call("c1", "alpha")], [.say("?warming")], [.say("Alpha is warm.")]], byRequest: true)
+        let emitted = Emitted()
+        let outcome = try await run(loop(model, [ProbeTool()], emitted))
+        #expect(TurnLoop.degenerateFinalNudge.contains("send it again exactly as before") && !TurnLoop.degenerateFinalNudge.lowercased().contains("rewrite"))
+        #expect(shape(outcome.added) == ["P:Look up alpha", "C:c1=probe", "O:c1=RESULT:alpha", "R:?warming", "P:" + TurnLoop.degenerateFinalNudge, "R:Alpha is warm."])
+        #expect(emitted.texts.last == "?warming\n\nAlpha is warm.")
+    }
+
+    @Test func aFragmentSentAgainAfterTheNudgeEndsTheTurnAndIsShownOnce() async throws {
+        let model = ToolScriptModel(rounds: [[call("c1", "alpha")], [.say("?warming")], [.say(" ?warming\n")]], byRequest: true)
+        let emitted = Emitted()
+        let outcome = try await run(loop(model, [ProbeTool()], emitted))
+        #expect(model.log.all.count == 3 && outcome.limit == nil && shape(outcome.added).last == "R: ?warming\n")
+        #expect(emitted.texts.last == "?warming", "the re-sent copy is not added to what the person reads")
+    }
+
+    @Test func aFragmentIsToldApartFromATerseAnswer() {
+        for text in ["?warming", ")done"] { #expect(ReplyText.isFragment(text), "\(text)") }
+        for text in ["\u{3C0}", "\u{3053}\u{3093}\u{306B}\u{3061}\u{306F}", "\u{43F}\u{430}\u{440}", "\u{4F60}\u{597D}", "42", "SQLite", "report.csv", "$12.50", "Done.", ":8080", "\u{4F60}\u{597D}\u{3002}", "Is it done?", "", "x" + String(repeating: "y", count: RickLimits.Reply.fragment)] { #expect(!ReplyText.isFragment(text), "\(text)") }
+    }
+
+    @Test func aRunawayRepetitionIsCutOffAndNeverReplayedToTheModelOrShown() async throws {
+        let loopText = String(repeating: "the quick brown fox jumps over the lazy dog again and again, ", count: 300)
+        let model = ToolScriptModel(rounds: [[call("c1", "alpha")], [.say("Alpha is 1. " + loopText)]], byRequest: true)
+        let emitted = Emitted()
+        let outcome = try await run(loop(model, [ProbeTool()], emitted))
+        let notice = "The model's reply degenerated into a repetition loop and was cut off. Ask again, or switch to another model."
+        #expect(shape(outcome.added).last == "R:" + notice && !shape(outcome.added).contains { $0.contains("quick brown fox") })
+        #expect(emitted.texts.last == notice)
+    }
+
+    @Test func aFinishedReplyThatRepeatsOnPurposeButStaysShortIsDelivered() async throws {
+        let asked = (1...30).map { _ in "Hello again, this is the same greeting line, said once more for you." }.joined(separator: "\n")
+        #expect(asked.count > RickLimits.Reply.repeatFrom && asked.count < RickLimits.Reply.discardFrom && ReplyText.isRunaway(asked))
+        let model = ToolScriptModel(rounds: [[call("c1", "alpha")], [.say(asked)]], byRequest: true)
+        let outcome = try await run(loop(model, [ProbeTool()]))
+        #expect(shape(outcome.added).last == "R:" + asked)
+    }
+
+    @Test func runawayRepetitionNeedsLongVerbatimRepeatsAcrossMostOfALongReply() {
+        let phrase = "the quick brown fox jumps over the lazy dog again and again, "
+        #expect(ReplyText.isRunaway(String(repeating: phrase, count: 12)))
+        #expect(ReplyText.isRunaway(String(repeating: "same line over and over and over again, as long as sixty chars\n", count: 10)))
+        #expect(!ReplyText.isRunaway(String(repeating: phrase, count: 5)), "under 400 characters is never judged")
+        let rows = (1...40).map { "- Invoice \($0): the quarterly statement for the Marigold account is attached" }.joined(separator: "\n")
+        #expect(rows.count >= RickLimits.Reply.repeatFrom && !ReplyText.isRunaway(rows), "distinct rows that share a prefix are a list, not a loop")
+        let prose = (1...30).map { "Sentence number \($0) says something different about topic \($0 * 7)." }.joined(separator: " ")
+        #expect(prose.count >= RickLimits.Reply.repeatFrom && !ReplyText.isRunaway(prose))
+        let limits = RickLimits.Reply.self
+        #expect(limits.repeatWindow == 60 && limits.repeatCount == 5 && limits.repeatShare == 0.5 && limits.repeatFrom == 400 && limits.discardFrom == 16_000 && limits.distinctLines == 0.5)
+    }
+
+    @Test func aLaterRoundIsShownAsTheModelSaidItEvenWhenItRepeatsAnEarlierOne() async throws {
+        let paragraph = "The first paragraph says that octopuses are soft bodied molluscs of the class Cephalopoda with eight limbs."
+        let model = ToolScriptModel(rounds: [[call("c1", "alpha")], [.say(paragraph), call("c2", "beta")], [.say(paragraph + " Also, beta is 2.")]], byRequest: true)
+        let emitted = Emitted()
+        let outcome = try await run(loop(model, [ProbeTool()], emitted))
+        #expect(emitted.texts.last == paragraph + paragraph + " Also, beta is 2.")
+        #expect(shape(outcome.added).last == "R:" + paragraph + " Also, beta is 2.")
+    }
+
+    @Test func aReplyThatEndsTheTurnAfterANudgeIsShownEvenWhenItSaysTheSameAgain() async throws {
+        let answer = "Let me now check beta."
+        let model = ToolScriptModel(rounds: [[call("c1", "alpha")], [.say(answer)], [.say(answer)], [.say(answer)]], byRequest: true)
+        let emitted = Emitted()
+        _ = try await run(loop(model, [ProbeTool()], emitted))
+        #expect(emitted.texts.last == answer + "\n\n" + answer + "\n\n" + answer)
+    }
+
+    @Test func aPromiseThatNeedsAFollowUpKeepsTheNewWordsAfterTheNudge() async throws {
+        let model = ToolScriptModel(rounds: [[call("c1", "alpha")], [.say("Now I will check beta.")], [.say("Beta is 2.")]], byRequest: true)
+        let emitted = Emitted()
+        _ = try await run(loop(model, [ProbeTool()], emitted))
+        #expect(emitted.texts.last == "Now I will check beta.\n\nBeta is 2.")
+    }
+
+    private func failsOnBad() -> ProbeTool {
+        ProbeTool { query in
+            if query == "bad" { throw SoftFailure("Give id from list.") }
+            return "RESULT:" + query
+        }
+    }
+
+    @Test func aSuccessClaimAfterAFailedCallIsLeftToThePromptAndTheModelNotANudge() async throws {
+        let model = ToolScriptModel(rounds: [[call("c1", "bad")], [.say("You're all set, you'll be reminded in 10 minutes.")]], byRequest: true)
+        let outcome = try await run(loop(model, RecoveringTools.wrap([failsOnBad()])))
+        #expect(!shape(outcome.added).contains { $0.hasPrefix("P:Note from Rick") } && model.log.all.count == 2)
+        #expect(shape(outcome.added).last == "R:You're all set, you'll be reminded in 10 minutes.")
+    }
+
+    @Test func aReplyThatEndsWithOpenPlanStepsIsNudgedOnce() async throws {
+        let model = ToolScriptModel(rounds: [[planCall([("Read", "completed"), ("Write", "pending")])], [.say("Read it.")], [.say("Read it.")]], byRequest: true)
+        let outcome = try await run(loop(model, [PlanProbe()]))
+        #expect(model.log.all.count == 3 && shape(outcome.added).filter { $0.hasPrefix("P:Note from Rick: Your plan still has 1 open step") }.count == 1)
+    }
+
+    @Test func aFinishedPlanIsNotNudged() async throws {
+        let model = ToolScriptModel(rounds: [[planCall([("Read", "completed"), ("Write", "completed")])], [.say("Done.")]], byRequest: true)
+        let outcome = try await run(loop(model, [PlanProbe()]))
+        #expect(model.log.all.count == 2 && !shape(outcome.added).contains { $0.hasPrefix("P:Note from Rick") })
     }
 
     @Test func aFirstRoundWithNoReplyAlsoGetsTheError() async throws {
@@ -373,7 +535,7 @@ private let promptEntry = Transcript.Entry.prompt(.init(segments: [.text(.init(c
     }
 
     @Test func aFailingReadDoesNotBreakTheOneBesideIt() async throws {
-        let model = ToolScriptModel(rounds: [[call("c1", "a", tool: "memory"), call("c2", "b", tool: "chat_search")], [.say("Done.")]])
+        let model = ToolScriptModel(rounds: [[call("c1", "a", tool: "memory"), call("c2", "b", tool: "chat_search")], [.say("Memory is offline.")]])
         let tools = [ProbeTool(name: "memory", reads: searches) { _ in throw ChatError.invalidRequest("store offline") }, ProbeTool(name: "chat_search", reads: searches)]
         let outcome = try await run(loop(model, tools))
         let outputs = shape(outcome.added).filter { $0.hasPrefix("O:") }
@@ -412,7 +574,7 @@ private let promptEntry = Transcript.Entry.prompt(.init(segments: [.text(.init(c
     }
 
     @MainActor private func sentinelApprover(_ presenter: OverlapPresenter, allow: [String]) throws -> Approver {
-        let file = ConfigFile(url: FileManager.default.temporaryDirectory.appending(path: "rick-loop-\(UUID().uuidString).json"), fallback: RickSettings(), decode: RickSettings.decode, encode: { try $0.encoded() })
+        let file = ConfigFile(url: TestScratch.url("rick-loop-\(UUID().uuidString).json"), fallback: RickSettings(), decode: RickSettings.decode, encode: { try $0.encoded() })
         try file.update { $0.sentinelMode = .all; $0.sentinelAllow = allow }
         return Approver(settings: file, presenter: presenter, sessionPass: .declined)
     }
@@ -465,18 +627,19 @@ private let promptEntry = Transcript.Entry.prompt(.init(segments: [.text(.init(c
         let model = ToolScriptModel(rounds: [[.call(id: "c1", tool: "probe", json: first), .call(id: "c2", tool: "probe", json: second), .call(id: "c3", tool: "probe", json: first)], [.say("Done.")]])
         let tool = ProbeTool()
         let outcome = try await run(loop(model, [tool]))
-        #expect(tool.ran == ["a", "a"])
-        #expect(shape(outcome.added).contains { $0.hasPrefix("O:c3=You called probe with the same arguments 3 times") })
+        #expect(tool.ran == ["a", "a", "a"])
+        #expect(output("c3", in: outcome).contains("probe gave the same result 3 times in a row"))
     }
 
     @Test func identicalTaskSteersAreCaughtButPollingATaskIsNot() async throws {
         func calls(_ action: String) -> [Move] { ["c1", "c2", "c3"].map { .call(id: $0, tool: "task", json: #"{"action":"\#(action)","query":"a"}"#) } }
-        let steer = ProbeTool(name: "task")
+        let following: @Sendable (ProbeArguments) -> Bool = { $0.action != "steer" }
+        let steer = ProbeTool(name: "task", tolerates: following)
         let steered = try await run(loop(ToolScriptModel(rounds: [calls("steer"), [.say("Done.")]]), [steer]))
-        #expect(steer.ran == ["a", "a"] && shape(steered.added).contains { $0.hasPrefix("O:c3=You called task with the same arguments 3 times") })
-        let status = ProbeTool(name: "task")
+        #expect(steer.ran.count == 3 && output("c3", in: steered).contains("task gave the same result 3 times"))
+        let status = ProbeTool(name: "task", tolerates: following)
         let polled = try await run(loop(ToolScriptModel(rounds: [calls("status"), [.say("Done.")]]), [status]))
-        #expect(status.ran.count == 3 && !shape(polled.added).contains { $0.contains("same arguments") })
+        #expect(status.ran.count == 3 && !shape(polled.added).contains { $0.contains("same result") })
     }
 
     @Test func readsRunTogetherStillCountAgainstTheToolBudget() async throws {
@@ -493,8 +656,8 @@ private let promptEntry = Transcript.Entry.prompt(.init(segments: [.text(.init(c
         let model = ToolScriptModel(rounds: [[call("c1", "a", tool: "chat_search"), call("c2", "a", tool: "chat_search"), call("c3", "a", tool: "chat_search")], [.say("Done.")]])
         let tool = ProbeTool(name: "chat_search", reads: searches)
         let outcome = try await run(loop(model, [tool]))
-        #expect(tool.ran == ["a", "a"])
-        #expect(shape(outcome.added).contains { $0.hasPrefix("O:c3=You called chat_search with the same arguments 3 times") })
+        #expect(tool.ran == ["a", "a", "a"])
+        #expect(output("c3", in: outcome).contains("chat_search gave the same result 3 times in a row"))
     }
 
     @Test func aDeniedCallBecomesOutputAndTheModelKeepsGoing() async throws {
@@ -535,7 +698,7 @@ private let promptEntry = Transcript.Entry.prompt(.init(segments: [.text(.init(c
         #expect(tool.ran == [""])
         let shaped = shape(outcome.added)
         #expect(shaped[2] == "O:c1=RESULT:")
-        #expect(shaped[3] == "O:c2=There is no tool named nope. Use only the tools you were given.")
+        #expect(shaped[3] == "O:c2=There is no tool named nope. Closest tools: probe.")
         #expect(shaped.last == "R:Ok.")
     }
 
@@ -544,7 +707,21 @@ private let promptEntry = Transcript.Entry.prompt(.init(segments: [.text(.init(c
         let tool = ProbeTool()
         let shaped = shape(try await run(loop(model, [tool])).added)
         #expect(tool.ran.isEmpty)
-        #expect(shaped == ["P:Look up alpha", "C:c1=nope", "O:c1=There is no tool named nope. Use only the tools you were given.", "R:Ok."])
+        #expect(shaped == ["P:Look up alpha", "C:c1=nope", "O:c1=There is no tool named nope. Closest tools: probe.", "R:Ok."])
+    }
+
+    @Test func aBlankToolNameGetsATerseErrorThatListsNoTools() async throws {
+        let model = ToolScriptModel(rounds: [[.call(id: "c1", tool: "", json: "{}")], [.say("Ok.")]])
+        let shaped = shape(try await run(loop(model, [ProbeTool()])).added)
+        #expect(shaped[2] == "O:c1=" + ToolNames.unknown("", among: ["probe"]) && !shaped[2].contains("probe"))
+    }
+
+    @Test func aToolCalledByItsOwnNameWhenUseToolIsThereRunsThroughUseTool() async throws {
+        let model = ToolScriptModel(rounds: [[.call(id: "c1", tool: "deferred", json: #"{"query":"x"}"#)], [.say("Ok.")]])
+        let bridge = UseToolStub(reply: "RESULT:routed")
+        let shaped = shape(try await run(loop(model, [ProbeTool(), bridge])).added)
+        #expect(bridge.ran == 1 && bridge.received.first?.hasPrefix("deferred ") == true && bridge.received.first?.contains(#""query""#) == true)
+        #expect(shaped == ["P:Look up alpha", "C:c1=deferred", "O:c1=RESULT:routed", "R:Ok."])
     }
 
     @Test func anUnknownToolNameBeforeAValidCallStillRunsTheValidCall() async throws {
@@ -552,7 +729,7 @@ private let promptEntry = Transcript.Entry.prompt(.init(segments: [.text(.init(c
         let tool = ProbeTool()
         let shaped = shape(try await run(loop(model, [tool])).added)
         #expect(tool.ran == ["alpha"])
-        #expect(shaped == ["P:Look up alpha", "C:c1=nope,c2=probe", "O:c1=There is no tool named nope. Use only the tools you were given.", "O:c2=RESULT:alpha", "R:Ok."])
+        #expect(shaped == ["P:Look up alpha", "C:c1=nope,c2=probe", "O:c1=There is no tool named nope. Closest tools: probe.", "O:c2=RESULT:alpha", "R:Ok."])
     }
 
     @Test func aCallMissingARequiredArgumentRunsWithItEmptyInsteadOfCostingARound() async throws {
@@ -607,16 +784,137 @@ private let promptEntry = Transcript.Entry.prompt(.init(segments: [.text(.init(c
         #expect(text.content.contains("used its limit of 2 model rounds"))
     }
 
-    @Test func theThirdIdenticalCallIsWarnedAboutNotRunAndTheFourthEndsTheTurn() async throws {
+    @Test func theThirdIdenticalResultIsWarnedAboutAndTheFourthEndsAnUnattendedTurn() async throws {
         let model = ToolScriptModel(rounds: [[call("c", "again")]])
         let tool = ProbeTool()
         let emitted = Emitted()
         let outcome = try await run(loop(model, [tool], emitted))
-        #expect(tool.ran.count == 2 && model.log.all.count == 5 && outcome.limit == .repeated)
+        #expect(tool.ran.count == 4 && model.log.all.count == 6 && outcome.limit == .repeated)
         #expect(emitted.texts.last?.contains("I got stuck repeating the same probe call, so I stopped.") == true)
         let outputs = shape(outcome.added).filter { $0.hasPrefix("O:c=") }
-        #expect(outputs[2] == "O:c=You called probe with the same arguments 3 times; the result will not change. Try a different approach or answer with what you have.")
-        #expect(outputs[3] == "O:c=Not run: the same probe call was made 3 times in a row.")
+        #expect(outputs[2].hasPrefix("O:c=RESULT:again\n\n") && outputs[2].contains("probe gave the same result 3 times in a row"))
+        #expect(outputs[4] == "O:c=Not run: the same call kept giving the same result after a warning.")
+    }
+
+    @Test func aChatTurnIsOnlyWarnedWhileATaskIsHalted() async throws {
+        #expect(!TurnSource.notch.haltsOnLoop && !TurnSource.voice.haltsOnLoop && !TurnSource.cli.haltsOnLoop)
+        #expect(TurnSource.task.haltsOnLoop && TurnSource.routine.haltsOnLoop)
+        let model = ToolScriptModel(rounds: Array(repeating: [call("c", "again")], count: 8) + [[.say("Done.")]])
+        let chat = ProbeTool()
+        let chatted = try await run(loop(model, [chat], halts: TurnSource.notch.haltsOnLoop))
+        #expect(chat.ran.count == 8 && chatted.limit == nil && shape(chatted.added).filter { $0.contains("same result") }.count == 6)
+        #expect(!shape(chatted.added).contains { $0.contains("Not run") })
+        let task = ProbeTool()
+        let stopped = try await run(loop(model, [task], halts: TurnSource.task.haltsOnLoop))
+        #expect(task.ran.count == 4 && stopped.limit == .repeated)
+    }
+
+    @Test func aPollWhoseResultChangesIsProgressButTheSameResultIsARepeat() async throws {
+        let counter = OSAllocatedUnfairLock(initialState: 0)
+        let changing = ProbeTool(behavior: { _ in "state \(counter.withLock { $0 += 1; return $0 })" })
+        let outcome = try await run(loop(ToolScriptModel(rounds: Array(repeating: [call("c", "poll")], count: 9) + [[.say("Done.")]]), [changing]))
+        #expect(changing.ran.count == 9 && outcome.limit == nil && !shape(outcome.added).contains { $0.contains("same result") || $0.contains("cycle rather than progress") })
+        let flat = ProbeTool()
+        let same = try await run(loop(ToolScriptModel(rounds: Array(repeating: [call("c", "poll")], count: 3) + [[.say("Done.")]]), [flat]))
+        #expect(output("c", in: same).hasPrefix("O:c=RESULT:poll") && shape(same.added).filter { $0.contains("same result 3 times") }.count == 1)
+    }
+
+    @Test func aToolThatToleratesRepeatsIsNeverWarnedOrHalted() async throws {
+        let tool = ProbeTool(tolerates: { _ in true })
+        let outcome = try await run(loop(ToolScriptModel(rounds: Array(repeating: [call("c", "again")], count: 9) + [[.say("Done.")]]), [tool]))
+        #expect(tool.ran.count == 9 && outcome.limit == nil && !shape(outcome.added).contains { $0.contains("same result") })
+    }
+
+    @Test func aLargeResultThatComesBackIdenticalBecomesAReferenceAndASmallOneStays() async throws {
+        let big = String(repeating: "line of output\n", count: RickLimits.Loop.stubFrom)
+        let tool = ProbeTool(behavior: { $0 == "big" ? big : "small" })
+        let model = ToolScriptModel(rounds: [[call("c1", "big")], [call("c2", "small")], [call("c3", "big")], [call("c4", "small")], [.say("Done.")]])
+        let outcome = try await run(loop(model, [tool]))
+        #expect(output("c1", in: outcome) == "O:c1=" + big)
+        #expect(output("c3", in: outcome) == #"O:c3=[Same result as call 1: probe {"query": "big"}. Use that result.]"#)
+        #expect(output("c4", in: outcome) == "O:c4=small")
+    }
+
+    @Test func aSendThatKeepsGivingANewResultIsRefusedAtTheRepeatLimitInEverySource() async throws {
+        #expect(TurnLoop.repeatLimit == 3)
+        for source in [TurnSource.notch, .voice, .cli, .task, .routine] {
+            let sent = OSAllocatedUnfairLock(initialState: 0)
+            let send = ProbeTool(name: "mail", behavior: { _ in "Sent, id \(sent.withLock { $0 += 1; return $0 })" }).acting()
+            let model = ToolScriptModel(rounds: Array(repeating: [call("c", "same body", tool: "mail")], count: 6) + [[.say("Done.")]])
+            let outcome = try await run(loop(model, [send], halts: source.haltsOnLoop))
+            let outputs = shape(outcome.added).filter { $0.hasPrefix("O:c=") }
+            #expect(send.ran.count == TurnLoop.repeatLimit - 1 && outputs.count == 6, "\(source)")
+            #expect(outputs.dropFirst(2).allSatisfy { $0.hasPrefix("O:c=Not run: the same call already ran 2 times in a row.") }, "\(source)")
+            #expect(outcome.limit == nil && shape(outcome.added).last == "R:Done.", "\(source)")
+        }
+    }
+
+    @Test func anActWithOtherArgumentsOrAnotherCallBetweenIsNotARepeatAndAReadThatChangesStillIs() async throws {
+        let send = ProbeTool(name: "mail").acting()
+        let model = ToolScriptModel(rounds: [[call("c1", "a", tool: "mail"), call("c2", "a", tool: "mail"), call("c3", "b", tool: "mail"), call("c4", "a", tool: "mail"), call("c5", "a", tool: "mail")], [.say("Done.")]])
+        let outcome = try await run(loop(model, [send]))
+        #expect(send.ran == ["a", "a", "b", "a", "a"] && outcome.limit == nil)
+    }
+
+    @Test func aTolerantPollThroughAWrapperIsExemptAndAnActThroughOneIsNot() async throws {
+        let poll = ProbeTool(name: "poll", tolerates: { _ in true })
+        let wrapped = RecoveringTools.wrap([poll, ProbeTool(name: "mail").acting()])
+        let model = ToolScriptModel(rounds: Array(repeating: [call("p", "x", tool: "poll"), call("m", "x", tool: "mail")], count: 4) + [[.say("Done.")]])
+        let outcome = try await run(loop(model, wrapped))
+        #expect(poll.ran.count == 4 && !shape(outcome.added).filter { $0.hasPrefix("O:p=") }.contains { $0.contains("Not run") || $0.contains("same result") })
+        #expect(shape(outcome.added).filter { $0.hasPrefix("O:m=") }.filter { $0.contains("Not run") }.count == 2)
+    }
+
+    @Test func aStubNeverPointsAtAResultCompactionRemoved() async throws {
+        let big = String(repeating: "line of output\n", count: RickLimits.Loop.stubFrom)
+        let tool = ProbeTool { _ in big }
+        let model = ToolScriptModel(rounds: [[call("c1", "big")], [call("c2", "big")], [.say("Done.")]])
+        let plain = try await run(loop(model, [tool]))
+        #expect(output("c2", in: plain).contains("Same result as call 1"), "without compaction the repeat is a reference")
+        let count: @Sendable ([Transcript.Entry]) async throws -> Int = { $0.reduce(0) { total, entry in total + "\(entry)".count / 4 } }
+        let trimmed = Emitted()
+        let outcome = try await run(recovering(ToolScriptModel(rounds: [[call("c1", "big")], [call("c2", "big")], [.say("Done.")]]), [ProbeTool { _ in big }], context: ContextCompactor(limit: 700, count: count), trimmed))
+        #expect(output("c2", in: outcome) == "O:c2=" + big, "the first result was trimmed, so the repeat carries its own copy")
+    }
+
+    @Test func aScreenWithTheSameWordsButAChangedPictureIsNotARepeat() async throws {
+        let frame = OSAllocatedUnfairLock(initialState: 0)
+        func rounds() -> [[Move]] { Array(repeating: [call("s", "look", tool: "shot")], count: 4) + [[.say("Done.")]] }
+        let moving = PictureTool { frame.withLock { $0 += 1; return "frame\($0)" } }
+        let changed = try await run(loop(ToolScriptModel(rounds: rounds()), [moving]))
+        #expect(moving.ran == 4 && !shape(changed.added).contains { $0.contains("same result") })
+        let still = PictureTool { "frame" }
+        let same = try await run(loop(ToolScriptModel(rounds: rounds()), [still]))
+        #expect(shape(same.added).filter { $0.contains("same result 3 times") }.count == 1)
+    }
+
+    @Test func aNudgedRoundThatEndsSilentLeavesOneBlankLineBeforeTheNotice() async throws {
+        let model = ToolScriptModel(rounds: [[call("c1", "alpha")], [.say("Let me now check beta.")], [.say("")], [.say("")]], byRequest: true)
+        let emitted = Emitted()
+        _ = try await run(loop(model, [ProbeTool()], emitted))
+        #expect(emitted.texts.last == "Let me now check beta.\n\nThe model returned an empty reply. Ask again, or switch to another model.")
+        let ended = ToolScriptModel(rounds: [[.say("Partial.\n"), call("c1", "alpha")], [.say("")]], byRequest: true)
+        let stopped = Emitted()
+        _ = try await run(loop(ended, [ProbeTool()], budget: TurnBudget(toolCalls: 0), stopped))
+        #expect((stopped.texts.last ?? "").hasPrefix("Partial.\n\nI stopped before finishing") && !(stopped.texts.last ?? "").contains("\n\n\n"))
+    }
+
+    @Test func aShortAnswerInAnyScriptAfterToolWorkIsNotNudged() async throws {
+        for answer in ["\u{3C0}", "\u{3053}\u{3093}\u{306B}\u{3061}\u{306F}", "\u{4F60}\u{597D}"] {
+            let model = ToolScriptModel(rounds: [[call("c1", "alpha")], [.say(answer)]], byRequest: true)
+            let outcome = try await run(loop(model, [ProbeTool()]))
+            #expect(model.log.all.count == 2 && shape(outcome.added).last == "R:" + answer, "\(answer)")
+        }
+    }
+
+    @Test func aLongSingleLinePayloadThatRepeatsItsShapeIsDeliveredButARealLoopOnOneLineIsNot() async throws {
+        let json = "[" + (1...220).map { #"{"id":\#($0),"name":"Marigold quarterly statement account attached for review","ok":true}"# }.joined(separator: ",") + "]"
+        #expect(json.count > RickLimits.Reply.discardFrom && !json.contains("\n") && !ReplyText.isRunaway(json))
+        let model = ToolScriptModel(rounds: [[call("c1", "alpha")], [.say(json)]], byRequest: true)
+        let outcome = try await run(loop(model, [ProbeTool()]))
+        #expect(shape(outcome.added).last == "R:" + json)
+        let loopText = String(repeating: "the quick brown fox jumps over the lazy dog again and again, ", count: 300)
+        #expect(!loopText.contains("\n") && ReplyText.isRunaway(loopText))
     }
 
     @Test func differentArgumentsOrAnotherCallBetweenAreNotARepeat() async throws {
@@ -634,22 +932,25 @@ private let promptEntry = Transcript.Entry.prompt(.init(segments: [.text(.init(c
         ToolScriptModel(rounds: (1...count).map { [call("c\($0)", "q\($0)", tool: tool($0))] } + [[.say("Done.")]])
     }
 
-    @Test func oneToolUsedAgainAndAgainWithNewArgumentsGetsANoteThenEndsTheTurnOnTheNextWindow() async throws {
-        let model = distinctCalls(12)
-        let tool = ProbeTool()
-        let emitted = Emitted()
-        let outcome = try await run(loop(model, [tool], emitted))
-        #expect(output("c4", in: outcome) == "O:c4=RESULT:q4")
-        #expect(output("c5", in: outcome).contains("RESULT:q5") && output("c5", in: outcome).contains("a cycle rather than progress") && output("c5", in: outcome).contains("probe x5"))
-        #expect(tool.ran.count == 9 && outcome.limit == .repeated)
-        #expect(output("c10", in: outcome).contains("Not run: this turn kept cycling"))
-        #expect(emitted.texts.last?.contains("I got stuck repeating the same steps (probe x5), so I stopped.") == true)
+    private func script(_ queries: [String], tool: String = "probe", finish: String = "Done.") -> ToolScriptModel {
+        ToolScriptModel(rounds: queries.enumerated().map { [call("c\($0.offset + 1)", $0.element, tool: tool)] } + [[.say(finish)]])
     }
 
-    @Test func twoToolsTakingTurnsThreeTimesIsACycleEvenWithNewArgumentsEachTime() async throws {
-        let model = distinctCalls(6) { $0 % 2 == 0 ? "other" : "probe" }
+    @Test func oneOperationComingBackBetweenOthersGetsANoteThenEndsTheTurnOnTheNextWindow() async throws {
+        let tool = ProbeTool()
+        let emitted = Emitted()
+        let outcome = try await run(loop(script((0..<15).map { ["a", "a", "b"][$0 % 3] }), [tool], emitted))
+        #expect(output("c6", in: outcome) == "O:c6=RESULT:b")
+        #expect(output("c7", in: outcome).contains("RESULT:a") && output("c7", in: outcome).contains("a cycle rather than progress") && output("c7", in: outcome).contains("probe x7"))
+        #expect(tool.ran.count == 14 && outcome.limit == .repeated)
+        #expect(output("c15", in: outcome).contains("Not run: this turn kept cycling"))
+        #expect(emitted.texts.last?.contains("I got stuck repeating the same steps (probe x7), so I stopped.") == true)
+    }
+
+    @Test func twoOperationsTakingTurnsThreeTimesIsACycle() async throws {
+        let model = ToolScriptModel(rounds: (1...6).map { [call("c\($0)", "q", tool: $0 % 2 == 0 ? "other" : "probe")] } + [[.say("Done.")]])
         let outcome = try await run(loop(model, [ProbeTool(), ProbeTool(name: "other")]))
-        #expect(output("c5", in: outcome) == "O:c5=RESULT:q5" && output("c6", in: outcome).contains("probe x3, other x3"))
+        #expect(output("c5", in: outcome) == "O:c5=RESULT:q" && output("c6", in: outcome).contains("probe x3, other x3"))
         #expect(outcome.limit == nil)
     }
 
@@ -660,19 +961,47 @@ private let promptEntry = Transcript.Entry.prompt(.init(segments: [.text(.init(c
         #expect(outcome.limit == nil && !shape(outcome.added).contains { $0.contains("cycle rather than progress") })
     }
 
-    @Test func aMultiActionToolMayRunManyTimesInARowWithNewArgumentsWithoutBeingCalledOveruse() async throws {
-        let model = distinctCalls(14) { _ in "computer" }
-        let tool = ProbeTool(name: "computer")
-        let outcome = try await run(loop(model, [tool]))
-        #expect(tool.ran.count == 14 && outcome.limit == nil)
+    @Test func manyCallsOfOneToolWithDifferentArgumentsAreWorkNotOveruse() async throws {
+        let fetches = (1...6).map { Move.call(id: "c\($0)", tool: "web", json: #"{"action":"fetch","query":"https://example.com/\#($0)"}"#) }
+        let tool = ProbeTool(name: "web")
+        let outcome = try await run(loop(ToolScriptModel(rounds: fetches.map { [$0] } + [[.say("Done.")]]), [tool]))
+        #expect(tool.ran.count == 6 && outcome.limit == nil)
         #expect(!shape(outcome.added).contains { $0.contains("cycle rather than progress") })
-        #expect(shape(outcome.added).last == "R:Done.")
+        let many = distinctCalls(14)
+        let probe = ProbeTool()
+        let all = try await run(loop(many, [probe]))
+        #expect(probe.ran.count == 14 && all.limit == nil && shape(all.added).last == "R:Done.")
     }
 
-    @Test func twoMultiActionToolsTakingTurnsAreStillACycle() async throws {
-        let model = distinctCalls(6) { $0 % 2 == 0 ? "browse" : "computer" }
-        let outcome = try await run(loop(model, [ProbeTool(name: "computer"), ProbeTool(name: "browse")]))
-        #expect(output("c5", in: outcome) == "O:c5=RESULT:q5" && output("c6", in: outcome).contains("computer x3, browse x3"))
+    private func repeatedThenVaried(_ varied: Int) -> [String] { ["r", "r", "r"] + (1...varied).map { "v\($0)" } + ["r", "r", "r"] }
+
+    @Test func aRepeatWarningExpiresAfterAFullWindowOfOtherCallsSoALaterRepeatIsWarnedAgain() async throws {
+        let tool = ProbeTool()
+        let outcome = try await run(loop(script(repeatedThenVaried(20), finish: "Understood."), [tool]))
+        #expect(output("c3", in: outcome).contains("probe gave the same result 3 times") && output("c26", in: outcome).contains("probe gave the same result 3 times"))
+        #expect(outcome.limit == nil && shape(outcome.added).last == "R:Understood.")
+    }
+
+    @Test func aRepeatWarningThatHasNotExpiredEndsTheTurnOnTheNextRepeat() async throws {
+        let outcome = try await run(loop(script(repeatedThenVaried(5) + ["next"]), [ProbeTool()]))
+        #expect(output("c12", in: outcome) == "O:c12=Not run: the same call kept giving the same result after a warning." && outcome.limit == .repeated)
+    }
+
+    @Test func aCycleWarningExpiresToo() async throws {
+        let cycle = ["a", "b", "a", "b", "a", "b"]
+        let outcome = try await run(loop(script(cycle + (1...14).map { "v\($0)" } + cycle), [ProbeTool()]))
+        #expect(output("c6", in: outcome).contains("a cycle rather than progress") && output("c26", in: outcome).contains("a cycle rather than progress"))
+        #expect(outcome.limit == nil && !shape(outcome.added).contains { $0.contains("Not run: this turn kept cycling") })
+    }
+
+    @Test func everyNoteTheAppWritesIntoTheConversationOpensTheSameWay() async throws {
+        let notes = [TurnLoop.finalAnswerNudge, TurnLoop.continueNudge, TurnLoop.degenerateFinalNudge]
+        #expect(notes.allSatisfy { $0.hasPrefix(SystemPrompt.notePrefix + " ") })
+        let model = script(["a", "b", "a", "b", "a", "b"])
+        let outcome = try await run(loop(model, [ProbeTool()]))
+        #expect(output("c6", in: outcome).contains("\n\n" + SystemPrompt.notePrefix + " your recent calls were"))
+        let checkpointed = try await run(loop(script(["a"]), [ProbeTool()], budget: TurnBudget(checkpoint: .zero)))
+        #expect(output("c1", in: checkpointed).hasSuffix("\n\n" + SystemPrompt.notePrefix + " this is taking long. Finish, or tell the user what is blocking you."))
     }
 
     private func wrapUpFor(_ clause: String) -> String { "P:Note from Rick: this turn \(clause), so no more tools can run. In a short reply, say what you finished, what is left, and how the user can continue." }
@@ -692,10 +1021,10 @@ private let promptEntry = Transcript.Entry.prompt(.init(segments: [.text(.init(c
 
     @Test func aLoopEndsWithTheModelsOwnWrapUpToo() async throws {
         let summary = "I kept asking the same thing. Tell me what to try instead."
-        let model = ToolScriptModel(rounds: Array(repeating: [call("c", "again")], count: 4) + [[.say(summary)]], byRequest: true)
+        let model = ToolScriptModel(rounds: Array(repeating: [call("c", "again")], count: 5) + [[.say(summary)]], byRequest: true)
         let tool = ProbeTool()
         let outcome = try await run(loop(model, [tool]))
-        #expect(tool.ran.count == 2 && model.log.all.count == 5 && outcome.limit == .repeated)
+        #expect(tool.ran.count == 4 && model.log.all.count == 6 && outcome.limit == .repeated)
         #expect(shape(outcome.added).suffix(2) == [wrapUpFor("kept repeating the same steps"), "R:" + summary])
     }
 
@@ -715,24 +1044,28 @@ private let promptEntry = Transcript.Entry.prompt(.init(segments: [.text(.init(c
         let model = ToolScriptModel(rounds: [[call("c1", "again")], [call("c2", "again")], [call("c3", "again")], [call("c4", "other")], [.say("Done.")]])
         let tool = ProbeTool()
         let outcome = try await run(loop(model, [tool]))
-        #expect(tool.ran == ["again", "again", "other"] && outcome.limit == nil)
-        #expect(output("c3", in: outcome) == "O:c3=You called probe with the same arguments 3 times; the result will not change. Try a different approach or answer with what you have.")
+        #expect(tool.ran == ["again", "again", "again", "other"] && outcome.limit == nil)
+        #expect(output("c3", in: outcome).contains("probe gave the same result 3 times"))
         #expect(shape(outcome.added).last == "R:Done.")
     }
 
     @Test func aPollingToolMayBeCalledAgainWithTheSameArgumentsWithoutBeingCalledALoop() async throws {
         let model = ToolScriptModel(rounds: Array(repeating: [call("w", "same", tool: "wait_until")], count: 6) + [[.say("Done.")]])
-        let tool = ProbeTool(name: "wait_until")
+        let tool = ProbeTool(name: "wait_until", tolerates: { _ in true })
         let outcome = try await run(loop(model, [tool]))
         #expect(tool.ran.count == 6 && outcome.limit == nil)
         #expect(shape(outcome.added).filter { $0.hasPrefix("O:w=") }.allSatisfy { $0 == "O:w=RESULT:same" })
         #expect(shape(outcome.added).last == "R:Done.")
     }
 
-    private struct PlanProbe: Tool {
+    private struct PlanProbe: PlanCarrying {
         let name = UpdatePlanArguments.toolName
         let description = "Keeps a plan."
-        func call(arguments: UpdatePlanArguments) async throws -> String { "Plan updated." }
+        let plan = PlanState()
+        func call(arguments: UpdatePlanArguments) async throws -> String {
+            plan.replace(arguments.plan.map { PlanState.Item(step: $0.step, status: $0.status) })
+            return "Plan updated."
+        }
     }
 
     private func planJSON(_ steps: [(String, String)]) -> String {
@@ -747,60 +1080,25 @@ private let promptEntry = Transcript.Entry.prompt(.init(segments: [.text(.init(c
     @Generable struct UseToolStubArguments { var tool: String; var argumentsJSON: String }
 
     /// Stands in for `use_tool`, which lives in RTools: it answers every call with `reply` and counts the runs.
-    private final class UseToolStub: Tool, @unchecked Sendable {
+    private final class UseToolStub: Tool, RepeatTolerant, @unchecked Sendable {
         typealias Arguments = UseToolStubArguments
         let name = "use_tool"
         let description = "Runs a deferred tool."
         private let lock = NSLock()
         private var runs = 0
+        private var seen: [String] = []
         private let reply: String
         init(reply: String) { self.reply = reply }
         var ran: Int { lock.withLock { runs } }
-        func call(arguments: UseToolStubArguments) async throws -> String { lock.withLock { runs += 1 }; return reply }
+        var received: [String] { lock.withLock { seen } }
+        func call(arguments: UseToolStubArguments) async throws -> String { lock.withLock { runs += 1; seen.append(arguments.tool + " " + arguments.argumentsJSON) }; return reply }
+        /// The real bridge asks the tool it reaches; the stand-in has none, so it says a poll is one.
+        func toleratesRepeat(_ arguments: UseToolStubArguments) -> Bool { arguments.tool == "wait_until" }
     }
 
     private func useToolCall(_ id: String, _ tool: String, _ arguments: String) -> Move {
         let json = (try? JSONEncoder().encode(["tool": tool, "argumentsJSON": arguments])).map { String(decoding: $0, as: UTF8.self) } ?? ""
         return .call(id: id, tool: "use_tool", json: json)
-    }
-
-    @Test func aTurnThatEndsWithPlanStepsOpenIsNudgedOnceToFinishThem() async throws {
-        let model = ToolScriptModel(rounds: [[planCall([("Read", "completed"), ("Write", "pending"), ("Send", "in_progress")])], [.say("Read it.")], [.say("All done.")]], byRequest: true)
-        let emitted = Emitted()
-        let outcome = try await run(loop(model, [PlanProbe()], emitted))
-        let nudge = "These plan steps are not done: Write; Send. Finish them, or say why they can't be done."
-        #expect(shape(outcome.added) == ["P:Look up alpha", "C:p1=update_plan", "O:p1=Plan updated.", "R:Read it.", "P:" + nudge, "R:All done."])
-        #expect(model.log.all.count == 3 && shape(model.log.all[2]).last == "P:" + nudge)
-        #expect(emitted.texts.last == "Read it.\n\nAll done.")
-    }
-
-    @Test func aPlanMadeThroughUseToolIsTrackedAndNudgedOnceToo() async throws {
-        let model = ToolScriptModel(rounds: [[useToolCall("p1", UpdatePlanArguments.toolName, planJSON([("Read", "completed"), ("Write", "pending")]))], [.say("Read it.")], [.say("All done.")]], byRequest: true)
-        let outcome = try await run(loop(model, [UseToolStub(reply: "Plan updated:\n[x] Read\n[ ] Write")]))
-        let nudge = "These plan steps are not done: Write. Finish them, or say why they can't be done."
-        #expect(model.log.all.count == 3 && shape(outcome.added).filter { $0 == "P:" + nudge }.count == 1)
-        #expect(shape(outcome.added).last == "R:All done.")
-    }
-
-    @Test func aPlanThatFailedThroughUseToolIsNotTracked() async throws {
-        let model = ToolScriptModel(rounds: [[useToolCall("p1", UpdatePlanArguments.toolName, planJSON([("Write", "pending")]))], [.say("Done.")]], byRequest: true)
-        let outcome = try await run(loop(model, [UseToolStub(reply: "update_plan failed: Give 1 to 12 steps.")]))
-        #expect(model.log.all.count == 2 && !shape(outcome.added).contains { $0.hasPrefix("P:These plan steps") })
-    }
-
-    @Test func theNudgeNeverRepeatsEvenIfTheStepsStayOpen() async throws {
-        let model = ToolScriptModel(rounds: [[planCall([("Write", "pending")])], [.say("First.")], [.say("Second.")], [.say("Third.")]], byRequest: true)
-        let outcome = try await run(loop(model, [PlanProbe()]))
-        #expect(model.log.all.count == 3 && shape(outcome.added).filter { $0.hasPrefix("P:These plan steps") }.count == 1)
-    }
-
-    @Test func aFinishedPlanOrNoPlanAtAllNeverGetsANudge() async throws {
-        let finished = ToolScriptModel(rounds: [[planCall([("Read", "completed"), ("Write", "completed")])], [.say("Done.")]], byRequest: true)
-        let outcome = try await run(loop(finished, [PlanProbe()]))
-        #expect(finished.log.all.count == 2 && !shape(outcome.added).contains { $0.hasPrefix("P:These plan steps") })
-        let none = ToolScriptModel(rounds: [[call("c1", "alpha")], [.say("Done.")]], byRequest: true)
-        _ = try await run(loop(none, [ProbeTool()]))
-        #expect(none.log.all.count == 2)
     }
 
     @Test func aPollingToolCalledThroughUseToolIsExemptFromTheIdenticalCallRule() async throws {

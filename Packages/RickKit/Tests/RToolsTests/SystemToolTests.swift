@@ -21,7 +21,7 @@ private final class FakeControls: SystemControlling, @unchecked Sendable {
 private final class FakeTimers: Scheduling, @unchecked Sendable {
     var entries: [ScheduleEntry] = []
     var added: [ScheduleRequest] = []
-    func plan(_ request: ScheduleRequest) throws -> ScheduleEntry { ScheduleEntry(id: "", kind: request.kind, title: request.title, summary: "once", next: [request.when]) }
+    func plan(_ request: ScheduleRequest) throws -> ScheduleEntry { ScheduleEntry(id: "", kind: request.kind, title: request.title, summary: "once", next: [request.when], isTimer: request.timer) }
     func add(_ request: ScheduleRequest) async throws -> ScheduleEntry {
         added.append(request)
         var entry = try plan(request)
@@ -120,10 +120,10 @@ struct SystemToolTests {
         let h = Harness()
         defer { h.cleanUp() }
         let timers = FakeTimers()
-        timers.entries = [ScheduleEntry(id: "rm_1", kind: .remind, title: "Timer: Eggs", summary: "once", next: [h.system.now().addingTimeInterval(-180)])]
+        timers.entries = [ScheduleEntry(id: "rm_1", kind: .remind, title: "Eggs", summary: "once", next: [h.system.now().addingTimeInterval(-180)], isTimer: true)]
         let system = tool(h, timers: timers)
         #expect(try await system.call(arguments: .init(action: .timer_list)) == "No timers are running.")
-        timers.entries.append(ScheduleEntry(id: "rm_2", kind: .remind, title: "Timer: Tea", summary: "once", next: [h.system.now().addingTimeInterval(60)]))
+        timers.entries.append(ScheduleEntry(id: "rm_2", kind: .remind, title: "Tea", summary: "once", next: [h.system.now().addingTimeInterval(60)], isTimer: true))
         let listed = try await system.call(arguments: .init(action: .timer_list))
         #expect(listed.contains("Tea") && !listed.contains("Eggs"))
     }
@@ -136,7 +136,7 @@ struct SystemToolTests {
         let system = tool(h, timers: timers)
         let started = try await system.call(arguments: .init(action: .timer_start, value: 600, label: "Pasta"))
         #expect(started.contains("rm_1") && started.contains(Duration.seconds(600).formatted(.units(allowed: [.hours, .minutes, .seconds], width: .wide))))
-        #expect(timers.added.first?.title == "Timer: Pasta" && timers.added.first?.kind == .remind)
+        #expect(timers.added.first?.title == "Pasta" && timers.added.first?.kind == .remind && timers.added.first?.timer == true)
         #expect(timers.added.first?.when == h.system.now().addingTimeInterval(600))
         #expect(started.contains("[Undo with id"))
         let listed = try await system.call(arguments: .init(action: .timer_list))

@@ -106,6 +106,8 @@ public struct MessageRecord: Codable, Sendable, Identifiable, FetchableRecord, P
     /// False for rows replaced by a compaction summary: kept, never deleted.
     public var active: Bool
     public var kind: String
+    /// What Rick added to this user message when it was sent, such as the time, kept so the message replays as the model read it. Nil on rows saved before it was kept.
+    public var context: String?
 
     public init(
         id: String = UUID().uuidString,
@@ -121,7 +123,8 @@ public struct MessageRecord: Codable, Sendable, Identifiable, FetchableRecord, P
         outputTokens: Int? = nil,
         createdAt: Date = .now,
         active: Bool = true,
-        kind: Kind = .chat
+        kind: Kind = .chat,
+        context: String? = nil
     ) {
         self.id = id
         self.segmentId = segmentId
@@ -137,5 +140,6 @@ public struct MessageRecord: Codable, Sendable, Identifiable, FetchableRecord, P
         self.createdAt = createdAt
         self.active = active
         self.kind = kind.rawValue
+        self.context = context
     }
 }

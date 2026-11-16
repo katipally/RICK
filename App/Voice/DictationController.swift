@@ -14,24 +14,65 @@ struct FocusedField: @unchecked Sendable {
     var windowTitle: String?
     var isSecure: Bool
     var element: AXUIElement?
+    var role: String?
+    var window: AXUIElement?
+
+    /// How long one Accessibility call may wait on an app that has stopped answering.
+    static let messagingTimeout: Float = 0.2
+    /// A browser builds its accessibility tree a moment after being asked, so `current` looks again this many times, `treePoll` apart. Not measured; it bounds the wait on a field that is not there.
+    private static let treePolls = 5
+    private static let treePoll = Duration.milliseconds(40)
+    private static let nativeTextRoles: Set<String> = [kAXTextFieldRole, kAXTextAreaRole, kAXComboBoxRole]
+    /// Native fields sit a few levels under their window; a page nests deeper, so a chain this long without reaching the window is taken as one.
+    private static let maxAncestors = 64
 
     func read() -> String? {
         var value: CFTypeRef?
-        guard let element, AXUIElementCopyAttributeValue(element, kAXValueAttribute as CFString, &value) == .success else { return nil }
+        guard let element else { return nil }
+        AXUIElementSetMessagingTimeout(element, Self.messagingTimeout)
+        guard AXUIElementCopyAttributeValue(element, kAXValueAttribute as CFString, &value) == .success else { return nil }
         return value as? String
+    }
+
+    /// True for a plain Cocoa text control, which takes its text straight through Accessibility. A web page or an Electron field has a web area above it whatever the app is, and gets a paste.
+    var insertsNatively: Bool {
+        guard let element, let role, Self.nativeTextRoles.contains(role) else { return false }
+        var node = element
+        for _ in 0..<Self.maxAncestors {
+            AXUIElementSetMessagingTimeout(node, Self.messagingTimeout)
+            guard let parent = Self.elementAttribute(node, kAXParentAttribute) else { return true }
+            AXUIElementSetMessagingTimeout(parent, Self.messagingTimeout)
+            switch Self.textAttribute(parent, kAXRoleAttribute) {
+            case "AXWebArea": return false
+            case kAXWindowRole: return true
+            default: node = parent
+            }
+        }
+        return false
+    }
+
+    private static func textAttribute(_ owner: AXUIElement, _ attribute: String) -> String? {
+        var value: CFTypeRef?
+        return AXUIElementCopyAttributeValue(owner, attribute as CFString, &value) == .success ? value as? String : nil
+    }
+
+    private static func elementAttribute(_ owner: AXUIElement, _ attribute: String) -> AXUIElement? {
+        var value: CFTypeRef?
+        guard AXUIElementCopyAttributeValue(owner, attribute as CFString, &value) == .success, let value, CFGetTypeID(value) == AXUIElementGetTypeID() else { return nil }
+        return (value as! AXUIElement)
     }
 
     /// Up to `limit` characters on each side of the caret, or nil for a secure field or one that holds no readable text.
     nonisolated func caretContext(limit: Int) -> CaretContext? {
         guard !isSecure, let element else { return nil }
-        AXUIElementSetMessagingTimeout(element, 0.2)
+        AXUIElementSetMessagingTimeout(element, Self.messagingTimeout)
         var value: CFTypeRef?, selection: CFTypeRef?
         guard AXUIElementCopyAttributeValue(element, kAXValueAttribute as CFString, &value) == .success, let text = value as? String, !text.isEmpty else { return nil }
         let count = text.utf16.count
         var (caret, selectedEnd) = (count, count)
         if AXUIElementCopyAttributeValue(element, kAXSelectedTextRangeAttribute as CFString, &selection) == .success, let selection, CFGetTypeID(selection) == AXValueGetTypeID() {
             var range = CFRange()
-            if AXValueGetValue(unsafeBitCast(selection, to: AXValue.self), .cfRange, &range) {
+            if AXValueGetValue(selection as! AXValue, .cfRange, &range) {
                 caret = min(max(range.location, 0), count)
                 selectedEnd = min(max(range.location + range.length, caret), count)
             }
@@ -41,77 +82,98 @@ struct FocusedField: @unchecked Sendable {
         return CaretContext(before: (String(text.utf16[..<end]) ?? text).suffix(limit).description, after: (String(text.utf16[resume...]) ?? "").prefix(limit).description)
     }
 
+    /// `read` off the main actor: each Accessibility call to an app that has stopped answering waits up to `messagingTimeout`.
+    @concurrent func value() async -> String? { read() }
+
+    /// Puts `text` in as the whole value of the field, off the main actor like `value`.
+    @concurrent func replace(with text: String) async -> Bool {
+        guard let element else { return false }
+        AXUIElementSetMessagingTimeout(element, Self.messagingTimeout)
+        return AXUIElementSetAttributeValue(element, kAXValueAttribute as CFString, text as CFString) == .success
+    }
+
+    /// A page can answer with a new element for the same field, so the same role in the same window counts as the same field.
     func isSame(as other: FocusedField) -> Bool {
         guard pid == other.pid else { return false }
-        guard let element, let other = other.element else { return element == nil && other.element == nil }
-        return CFEqual(element, other)
+        guard let element, let otherElement = other.element else { return element == nil && other.element == nil }
+        if CFEqual(element, otherElement) { return true }
+        switch (window, other.window) {
+        case let (a?, b?): return role == other.role && CFEqual(a, b)
+        case (nil, nil): return role == other.role
+        default: return false
+        }
     }
 
     /// The focused field of the app in front. A browser shows none until its accessibility tree is switched on, so that is asked for once.
-    @MainActor static func current() -> FocusedField? {
+    /// Off the main actor: it makes up to a dozen Accessibility calls, and each waits up to `messagingTimeout` on an app that has stopped answering.
+    @concurrent static func current() async -> FocusedField? {
         guard let app = NSWorkspace.shared.frontmostApplication else { return nil }
         let root = AXUIElementCreateApplication(app.processIdentifier)
-        func focused() -> AXUIElement? {
-            var value: CFTypeRef?
-            guard AXUIElementCopyAttributeValue(root, kAXFocusedUIElementAttribute as CFString, &value) == .success, let value, CFGetTypeID(value) == AXUIElementGetTypeID() else { return nil }
-            return unsafeBitCast(value, to: AXUIElement.self)
-        }
-        var element = focused()
-        if element == nil {
-            AXUIElementSetAttributeValue(root, "AXManualAccessibility" as CFString, kCFBooleanTrue)
-            element = focused()
+        AXUIElementSetMessagingTimeout(root, messagingTimeout)
+        var element = elementAttribute(root, kAXFocusedUIElementAttribute)
+        // Only an app that accepts the request has a tree to wait for.
+        if element == nil, AXUIElementSetAttributeValue(root, "AXManualAccessibility" as CFString, kCFBooleanTrue) == .success {
+            for _ in 0..<treePolls where element == nil {
+                try? await Task.sleep(for: treePoll)
+                element = elementAttribute(root, kAXFocusedUIElementAttribute)
+            }
         }
         guard let element else { return nil }
-        func text(_ owner: AXUIElement, _ attribute: String) -> String? {
-            var value: CFTypeRef?
-            return AXUIElementCopyAttributeValue(owner, attribute as CFString, &value) == .success ? value as? String : nil
-        }
-        var window: CFTypeRef?
-        var title: String?
-        if AXUIElementCopyAttributeValue(root, kAXFocusedWindowAttribute as CFString, &window) == .success, let window, CFGetTypeID(window) == AXUIElementGetTypeID() {
-            title = text(unsafeBitCast(window, to: AXUIElement.self), kAXTitleAttribute)
-        }
-        let secure = text(element, kAXSubroleAttribute) == kAXSecureTextFieldSubrole || text(element, kAXRoleDescriptionAttribute)?.localizedCaseInsensitiveContains("secure") == true
-        return FocusedField(pid: app.processIdentifier, bundleID: app.bundleIdentifier ?? "", appName: app.localizedName ?? "", windowTitle: title, isSecure: secure, element: element)
+        let window = elementAttribute(root, kAXFocusedWindowAttribute)
+        let secure = textAttribute(element, kAXSubroleAttribute) == kAXSecureTextFieldSubrole || textAttribute(element, kAXRoleDescriptionAttribute)?.localizedCaseInsensitiveContains("secure") == true
+        return FocusedField(pid: app.processIdentifier, bundleID: app.bundleIdentifier ?? "", appName: app.localizedName ?? "", windowTitle: window.flatMap { textAttribute($0, kAXTitleAttribute) },
+                            isSecure: secure, element: element, role: textAttribute(element, kAXRoleAttribute), window: window)
     }
 }
 
-/// One way of getting text into a field. True only when the field was read back and holds the text.
+/// How one way of inserting went.
+enum InsertOutcome: Equatable, Sendable {
+    /// The app was handed all of the text without an error. Whether it went in is for a read of the field to say, where the field can be read.
+    case handed
+    /// The app answered with an error that does not say whether it applied the text, as a slow one does. The text may be in.
+    case unsure
+    /// Part of the text went in and the rest did not, so no other way may add it again.
+    case partial(landed: Int, total: Int, reason: String?)
+    /// Nothing went in.
+    case failed
+}
+
+/// One way of getting text into a field.
 @MainActor protocol TextInserter {
-    func insert(_ text: String, into field: FocusedField) async -> Bool
-}
-
-/// Reads the field back for up to about 600 ms, since some apps apply an insertion a moment later.
-@MainActor private func landed(_ text: String, in field: FocusedField, before: String?, unreadable: Bool) async -> Bool {
-    for _ in 0..<12 {
-        try? await Task.sleep(for: .milliseconds(50))
-        guard let after = field.read() else { return unreadable }
-        if DictationController.landed(text, before: before, after: after) { return true }
-    }
-    return false
+    func insert(_ text: String, into field: FocusedField) async -> InsertOutcome
 }
 
 struct AccessibilityInserter: TextInserter {
-    func insert(_ text: String, into field: FocusedField) async -> Bool {
-        guard let element = field.element, AXUIElementSetAttributeValue(element, kAXSelectedTextAttribute as CFString, text as CFString) == .success else { return false }
-        return await landed(text, in: field, before: field.read(), unreadable: false)
+    @concurrent func insert(_ text: String, into field: FocusedField) async -> InsertOutcome {
+        guard let element = field.element else { return .failed }
+        AXUIElementSetMessagingTimeout(element, FocusedField.messagingTimeout)
+        switch AXUIElementSetAttributeValue(element, kAXSelectedTextAttribute as CFString, text as CFString) {
+        case .success: return .handed
+        case .cannotComplete, .failure: return .unsure
+        default: return .failed
+        }
     }
 }
 
 struct PasteInserter: TextInserter {
-    func insert(_ text: String, into field: FocusedField) async -> Bool {
-        let before = field.read()
-        guard (try? await DictationInput.paste(text, into: field.pid)) == true else { return false }
-        return await landed(text, in: field, before: before, unreadable: true)
+    func insert(_ text: String, into field: FocusedField) async -> InsertOutcome {
+        (try? await DictationInput.paste(text, into: field.pid)) == true ? .handed : .failed
     }
 }
 
 struct TypingInserter: TextInserter {
-    func insert(_ text: String, into field: FocusedField) async -> Bool {
-        let before = field.read()
-        do { try await DictationInput.type(text, into: field.pid) } catch { return false }
-        return await landed(text, in: field, before: before, unreadable: true)
+    func insert(_ text: String, into field: FocusedField) async -> InsertOutcome {
+        guard let run = try? await DictationInput.type(text, into: field.pid) else { return .failed }
+        return run.isWhole ? .handed : run.landed == 0 ? .failed : .partial(landed: run.landed, total: run.total, reason: run.stopped)
     }
+}
+
+/// How a dictation ended up in the field.
+enum Insertion: Equatable {
+    /// In, and `after` is what the field then held, or nil where the field cannot be read back.
+    case inserted(after: String?)
+    case partial(landed: Int, total: Int, reason: String?)
+    case failed
 }
 
 /// Hold a key, speak, let go: the words land in the focused field of any app. Text goes in on release, never live, and only into the field that was focused when the key went down.
@@ -122,6 +184,11 @@ final class DictationController {
     static let maxCleanupCharacters = 3_000
     static let maxRecording = Duration.seconds(300)
     static let learnDelay = Duration.seconds(4)
+    /// How long a read of the field, or of whether it takes Accessibility text, may hold up the words. Past it the field is treated as one that needs a paste, with no caret context.
+    static let lookupTimeout = Duration.milliseconds(150)
+    /// Some apps apply an insertion a moment later, so a field is read back this many times, `readBackGap` apart, before the text is taken as not there. Not measured.
+    static let readBackPolls = 12
+    static let readBackGap = Duration.milliseconds(50)
     private static let tracked: NSEvent.ModifierFlags = [.shift, .control, .option, .command, .function]
     private static let undoKey = (code: 6, modifiers: controlKey | optionKey | cmdKey)
 
@@ -133,13 +200,14 @@ final class DictationController {
     private let busy: () -> Bool
     private let sensitive: (FocusedField) -> Bool
     private let makeEngine: ([String]) -> any TranscriberEngine
-    private let inspect: () -> FocusedField?
+    private let inspect: () async -> FocusedField?
     private let readContext: @Sendable (FocusedField) -> CaretContext?
-    private let inserters: [any TextInserter]
+    private let inserters: @MainActor (_ native: Bool) -> [any TextInserter]
     private let cleaner: Cleaner
     private let notify: (String) -> Void
     private let suggest: ([String]) -> Void
     private let heldModifiers: () -> NSEvent.ModifierFlags
+    private let trusted: () -> Bool
     private let holdDelay: Duration
     private var key = PushToTalkKey.control
     private var monitors: [Any] = []
@@ -158,13 +226,14 @@ final class DictationController {
 
     init(settings: @escaping () -> DictationSettings, busy: @escaping () -> Bool, sensitive: @escaping (FocusedField) -> Bool,
          makeEngine: @escaping ([String]) -> any TranscriberEngine, notify: @escaping (String) -> Void, suggest: @escaping ([String]) -> Void,
-         inspect: @escaping () -> FocusedField? = { FocusedField.current() },
+         inspect: @escaping () async -> FocusedField? = { await FocusedField.current() },
          readContext: @escaping @Sendable (FocusedField) -> CaretContext? = { $0.caretContext(limit: DictationVocabulary.maxScan) },
-         inserters: [any TextInserter] = [AccessibilityInserter(), PasteInserter(), TypingInserter()],
+         inserters: @escaping @MainActor (_ native: Bool) -> [any TextInserter] = DictationController.ladder,
          cleaner: @escaping Cleaner = { await DictationCleanup.run($0, screen: $1) },
-         holdDelay: Duration = .milliseconds(350), heldModifiers: @escaping () -> NSEvent.ModifierFlags = { NSEvent.modifierFlags }) {
+         holdDelay: Duration = .milliseconds(350), heldModifiers: @escaping () -> NSEvent.ModifierFlags = { NSEvent.modifierFlags },
+         trusted: @escaping () -> Bool = { ComputerPermissions.cached.accessibility }) {
         self.settings = settings; self.busy = busy; self.sensitive = sensitive; self.makeEngine = makeEngine; self.notify = notify; self.suggest = suggest
-        self.inspect = inspect; self.readContext = readContext; self.inserters = inserters; self.cleaner = cleaner; self.holdDelay = holdDelay; self.heldModifiers = heldModifiers
+        self.inspect = inspect; self.readContext = readContext; self.inserters = inserters; self.cleaner = cleaner; self.holdDelay = holdDelay; self.heldModifiers = heldModifiers; self.trusted = trusted
     }
 
     var isRecording: Bool { phase != .idle }
@@ -188,16 +257,45 @@ final class DictationController {
         return nil
     }
 
+    /// The ways to insert, in the order tried. A plain Cocoa field takes Accessibility text; everything else gets a paste. Typing is for when a paste could not be posted at all.
+    static func ladder(native: Bool) -> [any TextInserter] {
+        native ? [AccessibilityInserter(), PasteInserter(), TypingInserter()] : [PasteInserter(), TypingInserter()]
+    }
+
     /// The field changed by the text, or by something close to it when the app rewrites what it is given (autocorrect, smart quotes).
     static func landed(_ text: String, before: String?, after: String) -> Bool {
         guard after != before else { return false }
         return after.contains(text) || after.count > (before?.count ?? 0)
     }
 
-    /// Tries each inserter in order until one lands the text. Which one, or nil when none did.
-    static func insert(_ text: String, into field: FocusedField, using inserters: [any TextInserter]) async -> Int? {
-        for (index, inserter) in inserters.enumerated() {
-            if await inserter.insert(text, into: field) { return index }
+    /// Tries each inserter in order until the text is in, and runs no later one after that, so it is never put in twice. With `verify`, a field that can be read back decides: an app that
+    /// answered with an error, or with success, but whose field does not show the text is tried with the next way; one that answered with an error and whose field shows the text is done.
+    /// Without it, only a clean answer counts, since a field that cannot be read back may still hold the text.
+    static func insert(_ text: String, into field: FocusedField, before: String?, verify: Bool, using inserters: [any TextInserter],
+                       readBack: (() async -> String?)? = nil, polls: Int = readBackPolls, gap: Duration = readBackGap) async -> Insertion {
+        let read = readBack ?? { await field.value() }
+        for inserter in inserters {
+            let outcome = await inserter.insert(text, into: field)
+            switch outcome {
+            case .failed: continue
+            case .partial(let landed, let total, let reason): return .partial(landed: landed, total: total, reason: reason)
+            case .handed, .unsure:
+                guard verify else {
+                    if outcome == .handed { return .inserted(after: nil) }
+                    continue
+                }
+                if let after = await shown(text, before: before, polls: polls, gap: gap, read: read) { return .inserted(after: after) }
+            }
+        }
+        return .failed
+    }
+
+    /// What the field holds once it shows `text`, read back for up to `polls` x `gap`; nil when it never does.
+    static func shown(_ text: String, before: String?, polls: Int, gap: Duration, read: () async -> String?) async -> String? {
+        for _ in 0..<polls {
+            try? await Task.sleep(for: gap)
+            guard let after = await read() else { return nil }
+            if landed(text, before: before, after: after) { return after }
         }
         return nil
     }
@@ -237,26 +335,27 @@ final class DictationController {
 
     private func press() {
         guard !holding, phase == .idle, !busy() else { return }
-        guard ComputerPermissions.current.accessibility else { return notify(String(localized: "Dictation needs Accessibility.")) }
-        let target = inspect()
-        if let reason = Self.refusal(for: target, sensitive: target.map(sensitive) ?? false) { return notify(reason) }
+        guard trusted() else { return notify(String(localized: "Dictation needs Accessibility.")) }
         holding = true
-        field = target
-        let current = settings()
-        let dictionary = Array(current.dictionary)
-        let engine = makeEngine(dictionary)
-        self.engine = engine
-        engine.listenAhead()
-        // Runs while the pre-roll fills, so it never delays the microphone.
-        contextTask = target.flatMap { target in
-            Task.detached(priority: .userInitiated) { [recent = vocabulary, readContext, screenAware = current.screenAware] in
-                let caret = target.isSecure ? nil : readContext(target)
-                return HeardContext(terms: screenAware ? Self.contextualStrings(for: target, dictionary: dictionary, screenAware: true, recent: recent, read: { _ in caret?.before }) : nil, caret: caret)
-            }
-        }
-        holdTask = Task { [weak self, holdDelay] in
-            try? await Task.sleep(for: holdDelay)
+        holdTask = Task { [weak self, inspect, holdDelay] in
+            let target = await inspect()
             guard let self, !Task.isCancelled, holding else { return }
+            if let reason = Self.refusal(for: target, sensitive: target.map(sensitive) ?? false) { holding = false; return notify(reason) }
+            field = target
+            let current = settings()
+            let dictionary = Array(current.dictionary)
+            let engine = makeEngine(dictionary)
+            self.engine = engine
+            engine.listenAhead()
+            // Runs while the pre-roll fills, so it never delays the microphone.
+            contextTask = target.flatMap { target in
+                Task.detached(priority: .userInitiated) { [recent = vocabulary, readContext, screenAware = current.screenAware] in
+                    let caret = target.isSecure ? nil : readContext(target)
+                    return HeardContext(terms: screenAware ? Self.contextualStrings(for: target, dictionary: dictionary, screenAware: true, recent: recent, read: { _ in caret?.before }) : nil, caret: caret)
+                }
+            }
+            try? await Task.sleep(for: holdDelay)
+            guard !Task.isCancelled, holding else { return }
             listen(with: engine)
         }
     }
@@ -267,7 +366,7 @@ final class DictationController {
         let context = contextTask
         events = Task { [weak self] in
             // The hold delay has passed, so this is normally ready; a slow app is not waited on for long.
-            if let context, let terms = await bounded(by: .milliseconds(150), fallback: nil, { await context.value })?.terms { engine.setVocabulary(terms) }
+            if let context, let terms = await bounded(by: Self.lookupTimeout, fallback: nil, { await context.value })?.terms { engine.setVocabulary(terms) }
             for await event in engine.start(locale: .current) {
                 guard case .failed(let message, _) = event, let self else { continue }
                 abandon()
@@ -305,31 +404,63 @@ final class DictationController {
 
     private func finish(engine: any TranscriberEngine, field: FocusedField) async {
         defer { if phase == .finishing { (phase, self.engine, self.field) = (.idle, nil, nil) } }
-        let raw = await engine.stop()
+        // Both were started while the person spoke or are cheap reads, so they run beside the engine winding down.
+        let heard = contextTask
+        async let caretContext = Perf.measure(.dictationCaret) { await bounded(by: Self.lookupTimeout, fallback: nil, { await heard?.value })?.caret }
+        async let native = bounded(by: Self.lookupTimeout, fallback: false, { field.insertsNatively })
+        let raw = await Perf.measure(.dictationStop) { await engine.stop() }
         events?.cancel()
         guard phase == .finishing else { return }
         let current = settings()
         let screen = current.screenAware && current.cleanup ? [field.appName, field.windowTitle].compactMap { $0 }.joined(separator: ": ") : nil
-        let spoken = await Self.prepared(raw, cleanup: current.cleanup, screen: screen, dictionary: current.dictionary, timeout: Self.cleanupTimeout, cleaner: cleaner)
+        let spoken = await Perf.measure(.dictationCleanup) { await Self.prepared(raw, cleanup: current.cleanup, screen: screen, dictionary: current.dictionary, timeout: Self.cleanupTimeout, cleaner: cleaner) }
         // After cleanup, so the model cannot rewrite an expansion, and so spacing sees the final words.
-        let heard = contextTask
-        let caret = await bounded(by: .milliseconds(150), fallback: nil, { await heard?.value })?.caret
+        let caret = await caretContext
         let text = spoken.isEmpty ? spoken : DictationText.process(spoken, context: caret, settings: current)
         guard phase == .finishing else { return }
         guard !text.isEmpty else { return notify(String(localized: "Heard nothing.")) }
-        guard let now = inspect(), now.isSame(as: field), !now.isSecure, !sensitive(now) else { return notify(String(localized: "The focus moved, so nothing was typed.")) }
-        let before = field.read()
-        guard await Self.insert(text, into: field, using: inserters) != nil else { return notify(String(localized: "Rick could not type into \(field.appName).")) }
-        last = (field, before, field.read() ?? "")
+        // Focus is checked again here: the key-down check is seconds old, and a dialog can take focus while the person speaks.
+        let now = await inspect()
+        guard phase == .finishing else { return }
+        guard let now, now.isSame(as: field), !now.isSecure, !sensitive(now) else { return notify(String(localized: "The focus moved, so nothing was typed.")) }
+        // Keys that Accessibility no longer allows are dropped without an error, so the grant is looked at again just before the text goes out.
+        guard trusted() else { return notify(String(localized: "Dictation needs Accessibility.")) }
+        let before = await field.value()
+        let isNative = await native
+        let ways = inserters(isNative)
+        let result = await Perf.measure(.dictationInsert) { await Self.insert(text, into: field, before: before, verify: isNative && before != nil, using: ways) }
+        switch result {
+        case .failed: return notify(String(localized: "Rick could not type into \(field.appName)."))
+        case .partial(let landed, let total, let reason):
+            notify(String(localized: "Only \(landed) of \(total) characters went into \(field.appName)\(reason.map { ": \($0)" } ?? "")."))
+            return await remember(in: field, before: before)
+        case .inserted(let after):
+            if let after { last = (field, before, after) } else { confirm(text, in: field, before: before) }
+            guard after != nil || trusted() else { return notify(String(localized: "Accessibility was turned off while Rick typed, so the text may not have gone into \(field.appName).")) }
+        }
         if current.screenAware { vocabulary.remember(text) } else { vocabulary.forget() }
         learn(from: text, in: field)
+    }
+
+    /// Keeps what the field holds now for undo, when it differs from what it held before.
+    private func remember(in field: FocusedField, before: String?) async {
+        last = nil
+        if let after = await field.value(), after != before { last = (field, before, after) }
+    }
+
+    /// Reads the field back in the background and keeps what it holds for undo. Says nothing when the field cannot be read or never shows the text.
+    private func confirm(_ text: String, in field: FocusedField, before: String?) {
+        last = nil
+        Task { [weak self] in
+            if let after = await Self.shown(text, before: before, polls: Self.readBackPolls, gap: Self.readBackGap, read: { await field.value() }) { self?.last = (field, before, after) }
+        }
     }
 
     /// A few seconds on, reads the field again; words the person changed by hand become suggestions, never dictionary entries on their own.
     private func learn(from inserted: String, in field: FocusedField) {
         Task { [weak self] in
             try? await Task.sleep(for: Self.learnDelay)
-            guard let self, let after = field.read() else { return }
+            guard let self, let after = await field.value() else { return }
             let words = DictionaryCorrector.learned(inserted: inserted, after: after, known: settings().dictionary)
             if !words.isEmpty { suggest(words) }
         }
@@ -337,9 +468,11 @@ final class DictationController {
 
     /// Puts back what the field held before the last dictation, if nothing else has changed it since.
     func undoLast() {
-        guard let last, let before = last.before, let element = last.field.element, last.field.read() == last.after,
-              AXUIElementSetAttributeValue(element, kAXValueAttribute as CFString, before as CFString) == .success else { return notify(String(localized: "Nothing to undo.")) }
-        self.last = nil
+        guard let last, let before = last.before else { return notify(String(localized: "Nothing to undo.")) }
+        Task { [weak self] in
+            if await last.field.value() == last.after, await last.field.replace(with: before) { self?.last = nil }
+            else { self?.notify(String(localized: "Nothing to undo.")) }
+        }
     }
 
     // MARK: Monitors

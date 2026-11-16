@@ -1,3 +1,4 @@
+import os
 import Foundation
 import Testing
 @testable import RHome
@@ -39,6 +40,15 @@ import Testing
 }
 
 @Test func theCatalogHasUniqueNames() {
-    let names = [Perf.Span.launchTotal, .launchHomePrepare, .launchMigrate, .launchCoreLoad, .launchPrefetchModels, .launchSources, .turnPrep, .turnPrompt, .turnDefer, .turnCatalog, .turnEstimate, .modelPlan, .toolCall, .computerAX, .computerCapture, .dbStatement, .configLock, .mcpStart, .uiMarkdown, .uiFlush, .memorySearch, .memoryWarm].map { "\($0.name)" }
+    let names = [Perf.Span.launchTotal, .launchHomePrepare, .launchMigrate, .launchCoreLoad, .launchPrefetchModels, .launchSources, .launchMeetings, .turnPrep, .turnFront, .turnKit, .turnRoute, .turnPrompt, .turnDefer, .turnCatalog, .turnEstimate, .modelPlan, .toolCall, .computerAX, .computerCapture, .computerOCR, .dbStatement, .configLock, .mcpStart, .uiMarkdown, .uiFlush, .memorySearch, .memoryWarm, .dictationStop, .dictationCleanup, .dictationCaret, .dictationInsert].map { "\($0.name)" }
     #expect(Set(names).count == names.count)
+}
+
+@Test func anObserverHearsEverySpanThatEndsUntilItIsRemoved() {
+    let heard = OSAllocatedUnfairLock(initialState: [String]())
+    Perf.observe { name, _ in heard.withLock { $0.append(name) } }
+    Perf.end(Perf.begin(.turnGather))
+    Perf.observe(nil)
+    Perf.end(Perf.begin(.turnRecall))
+    #expect(heard.withLock { $0 } == ["turn.gather"])
 }

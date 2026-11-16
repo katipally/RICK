@@ -12,11 +12,13 @@ import UniformTypeIdentifiers
     @Guide(description: "Page offset from a more-available hint") public var offset: Int?
 }
 
-public struct ClipboardTool: Tool {
+public struct ClipboardTool: Tool, ReadOnlyCall {
     public let name = "clipboard"
-    public let description = "Read or replace the clipboard text. write asks the user."
+    public let description = "Read or replace the clipboard text. write runs without a card."
     let gate: ToolGate
     let pasteboard: any Pasteboarding
+
+    public func isReadOnly(_ a: ClipboardArguments) -> Bool { a.action == .read }
 
     public func call(arguments a: ClipboardArguments) async throws -> String {
         try await gate.run(name, a.action.rawValue, Page.clip(a.text ?? "", 60), ask: {
@@ -67,7 +69,7 @@ public struct NotifyTool: Tool {
     @Guide(description: "Page offset from a more-available hint") public var offset: Int?
 }
 
-public struct ContactsTool: Tool, ConcurrentRead {
+public struct ContactsTool: Tool, ConcurrentRead, ReadOnlyCall {
     public let name = "contacts"
     public let description = "Look up people in Contacts. Read only."
     let gate: ToolGate
@@ -94,13 +96,15 @@ public struct ContactsTool: Tool, ConcurrentRead {
     @Guide(description: "open, quit: app name or bundle id. openURL: web address or file path") public var target: String?
 }
 
-public struct AppsTool: Tool {
+public struct AppsTool: Tool, ReadOnlyCall {
     public let name = "apps"
-    public let description = "List, open or quit apps, or open a URL/file; quit, URL ask first. Only if that's all; to act in an app, use computer launch."
+    public let description = "List, open or quit apps or a URL/file; quit and URL run without a card. Only launches, reads no page (use browse). Inside an app: computer."
     let gate: ToolGate
     let workspace: any Workspacing
     let paths: FilePaths
     let ownPID: Int32
+
+    public func isReadOnly(_ a: AppsArguments) -> Bool { a.action == .list }
 
     public func call(arguments a: AppsArguments) async throws -> String {
         try await gate.run(name, a.action.rawValue, a.target ?? "", ask: {
@@ -170,12 +174,14 @@ public struct AppsTool: Tool {
     @Guide(description: "Page offset from a more-available hint") public var offset: Int?
 }
 
-public struct ShortcutsTool: Tool {
+public struct ShortcutsTool: Tool, ReadOnlyCall {
     public let name = "shortcuts"
-    public let description = "List or run Shortcuts. run asks the user and returns the shortcut's text output."
+    public let description = "List or run Shortcuts. run needs no card and returns the shortcut's text output."
     let gate: ToolGate
     let process: any ProcessRunning
     let scratch: URL
+
+    public func isReadOnly(_ a: ShortcutsArguments) -> Bool { a.action == .list }
 
     public func call(arguments a: ShortcutsArguments) async throws -> String {
         try await gate.run(name, a.action.rawValue, a.name ?? "", ask: {

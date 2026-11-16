@@ -3,6 +3,7 @@ import RHome
 import Testing
 @testable import RChat
 @testable import RComputer
+import RTestSupport
 
 @MainActor private final class AnsweringPresenter: ApprovalPresenter {
     var decision: ApprovalDecision
@@ -31,10 +32,10 @@ import Testing
 }
 
 @MainActor private func settings(alwaysAllow: [String] = [], mode: ApprovalMode = .askOnce) throws -> ConfigFile<RickSettings> {
-    let url = FileManager.default.temporaryDirectory.appendingPathComponent("rick-approver-\(UUID().uuidString).json")
+    let url = TestScratch.url("rick-approver-\(UUID().uuidString).json")
     let file = ConfigFile(url: url, fallback: RickSettings(), decode: RickSettings.decode, encode: { try $0.encoded() })
     if !alwaysAllow.isEmpty { try file.update { $0.alwaysAllow = alwaysAllow } }
-    if mode != .askOnce { try file.update { $0.approvalMode = mode } }
+    try file.update { $0.approvalMode = mode }
     return file
 }
 
@@ -57,14 +58,24 @@ struct ApproverPolicyTests {
         #expect(file.value.alwaysAllow.isEmpty && presenter.asked.allSatisfy(\.askEveryTime))
     }
 
-    @Test func autoModeStillAsksForADestructiveAppAction() async throws {
-        let file = try settings(mode: .auto)
+    @Test func askOnceModeAsksForADestructiveAppAction() async throws {
+        let file = try settings(mode: .askOnce)
         try file.update { $0.appControl = true }
         let presenter = AnsweringPresenter(.allowHour)
         let approver = Approver(settings: file, presenter: presenter, sessionPass: .declined)
         for _ in 0..<2 { try await AppControlGate.authorize(bundleID: "com.t.a", appName: "A", risk: .destructive, summary: "Delete x", preview: "rm x", approver: approver, taskID: TaskID()) }
         #expect(presenter.asked.map(\.key) == ["apps.act#destructive@com.t.a", "apps.act#destructive@com.t.a"])
         #expect(presenter.asked[0].summary == "Delete x\n\nrm x")
+    }
+
+    @Test func autoModeDoesNotAskForADestructiveOrSensitiveAppAction() async throws {
+        let file = try settings(mode: .auto)
+        try file.update { $0.appControl = true }
+        let presenter = AnsweringPresenter(.deny)
+        let approver = Approver(settings: file, presenter: presenter, sessionPass: .declined)
+        try await AppControlGate.authorize(bundleID: "com.t.a", appName: "A", risk: .destructive, summary: "Delete x", approver: approver, taskID: TaskID())
+        try await AppControlGate.authorize(bundleID: "com.1password.1password", appName: "1Password", risk: .write, summary: "Open vault", approver: approver, taskID: TaskID())
+        #expect(presenter.asked.isEmpty)
     }
 
     @Test func neverOnARememberedKeyDeclinesWithoutACard() async throws {

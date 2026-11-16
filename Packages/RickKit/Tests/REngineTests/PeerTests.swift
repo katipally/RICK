@@ -40,7 +40,7 @@ private func ncReply(_ path: String) async throws -> String {
 
 @Test @MainActor func aBuildWithoutATeamRefusesEveryoneAndSaysSo() async throws {
     // swift test runs unsigned, so the same-team policy has no team to match. A signed build needs the real check.
-    let policy = PeerPolicy.sameTeam(identifiers: ["com.rick.app", "com.rick.cli"])
+    let policy = await PeerPolicy.sameTeam(identifiers: ["com.rick.app", "com.rick.cli"])
     if PeerPolicy.ownTeam() == nil { #expect(policy.description.hasPrefix("unsigned build")) } else { #expect(policy.description.hasPrefix("team ")) }
     let rig = try Rig(policy: PeerPolicy.ownTeam() == nil ? policy : .denyAll)
     await #expect(throws: ClientError.self) { try await EngineClient.connect(path: rig.path, name: "test") }
@@ -49,4 +49,10 @@ private func ncReply(_ path: String) async throws -> String {
 
 @Test func anInvalidRequirementRefusesEveryone() {
     #expect(PeerPolicy.requirement("this is not a requirement", description: "bad").description == PeerPolicy.denyAll.description)
+}
+
+/// Reading the signing identity verifies the signature chain, which Security refuses to do on the main thread: these must stay callable from a detached task, so a main-actor annotation would not compile.
+@Test func theSigningIdentityReadsAreNotMainActorIsolated() async {
+    let (team, identifier) = await Task.detached { (PeerPolicy.ownTeam(), PeerPolicy.ownIdentifier()) }.value
+    #expect(team == nil || identifier != nil)
 }

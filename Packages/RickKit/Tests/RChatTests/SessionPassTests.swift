@@ -3,6 +3,7 @@ import RHome
 import RStore
 import Testing
 @testable import RChat
+import RTestSupport
 
 @MainActor private final class Answering: ApprovalPresenter {
     var decision: ApprovalDecision
@@ -19,7 +20,7 @@ import Testing
 }
 
 @MainActor private func settings() -> ConfigFile<RickSettings> {
-    ConfigFile(url: FileManager.default.temporaryDirectory.appendingPathComponent("rick-pass-\(UUID().uuidString).json"), fallback: RickSettings(), decode: RickSettings.decode, encode: { try $0.encoded() })
+    ConfigFile(url: TestScratch.url("rick-pass-\(UUID().uuidString).json"), fallback: RickSettings(), decode: RickSettings.decode, encode: { try $0.encoded() })
 }
 
 private func request(_ tool: String, _ action: String, _ risk: Risk, askEveryTime: Bool = false, taskID: TaskID? = nil, caller: String = "chat", summary: String = "Do it") -> ApprovalRequest {

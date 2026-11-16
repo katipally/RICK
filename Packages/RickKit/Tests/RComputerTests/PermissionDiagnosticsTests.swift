@@ -1,6 +1,7 @@
 import ApplicationServices
 import Foundation
 import Testing
+import os
 @testable import RChat
 @testable import RComputer
 
@@ -28,4 +29,50 @@ import Testing
     #expect(!ComputerPermissions.accessibilityWorks(trusted: true, probe: { .apiDisabled }))
     #expect(!ComputerPermissions.accessibilityWorks(trusted: true, probe: { .cannotComplete }))
     #expect(!ComputerPermissions.accessibilityWorks(trusted: false, probe: { Issue.record("An untrusted process must not be probed"); return .success }))
+}
+
+/// Records where the probe ran, and lets a test flip the system's trust flag.
+private final class ProbeRecord: @unchecked Sendable {
+    private let lock = OSAllocatedUnfairLock(initialState: (onMain: 0, off: 0, trusted: true, result: AXError.success))
+    var onMain: Int { lock.withLock { $0.onMain } }
+    var off: Int { lock.withLock { $0.off } }
+    var trusted: Bool { get { lock.withLock { $0.trusted } } set { lock.withLock { $0.trusted = newValue } } }
+    var result: AXError { get { lock.withLock { $0.result } } set { lock.withLock { $0.result = newValue } } }
+    func probed() -> AXError {
+        lock.withLock { if Thread.isMainThread { $0.onMain += 1 } else { $0.off += 1 }; return $0.result }
+    }
+    func cache() -> PermissionCache { PermissionCache(trusted: { self.trusted }, probe: { self.probed() }, screen: { false }, screenGranted: {}, interval: .seconds(60)) }
+}
+
+@MainActor @Test func theCachedGrantsNeverProbeAccessibilityOnTheMainThread() async throws {
+    let record = ProbeRecord()
+    let cache = record.cache()
+    #expect(cache.read().accessibility, "a first read answers from the trust flag alone, at once")
+    for _ in 0..<50 { _ = cache.read() }
+    try await Task.sleep(for: .milliseconds(200))
+    #expect(record.onMain == 0, "reading never asks the Dock on the caller's thread, which is the main actor on every key press")
+    #expect(record.off == 1, "the one refresh a cold cache asks for ran in the background")
+    _ = await cache.refresh()
+    #expect(record.onMain == 0 && record.off == 2, "an explicit refresh runs off the main actor too")
+}
+
+@Test func aGrantSwitchedOffIsSeenAtOnceAndAStaleOneAfterTheNextProbe() async {
+    let record = ProbeRecord()
+    let cache = record.cache()
+    #expect(await cache.refresh().accessibility)
+    record.result = .cannotComplete
+    #expect(cache.read().accessibility, "a stale grant is only known once probed again")
+    #expect(!(await cache.refresh().accessibility) && !cache.read().accessibility)
+    record.trusted = false
+    record.result = .success
+    #expect(!cache.read().accessibility, "revoked: the live flag says so without a probe")
+    _ = await cache.refresh()
+    record.trusted = true
+    #expect(cache.read().accessibility, "granted again: an older failed probe does not count against the new grant")
+}
+
+/// Reading Rick's own signing identity verifies the signature chain, which Security refuses to do on the main thread, and the grant probe waits on the Dock: both must stay callable from a detached task, so a main-actor annotation would not compile.
+@Test func theIdentityAndGrantReadsAreNotMainActorIsolated() async {
+    let identity = await Task.detached { _ = ComputerPermissions.current; return ComputerAppIdentity.current }.value
+    #expect(!identity.path.isEmpty)
 }

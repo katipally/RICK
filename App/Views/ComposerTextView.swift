@@ -25,6 +25,8 @@ enum ComposerStorage {
     /// Text between chips and the chips themselves, in order. A foreign attachment is dropped. O(length).
     static func segments(from text: NSAttributedString) -> [ComposerSegment] {
         let string = text.string as NSString
+        // Most drafts hold no chip, and then there is nothing to enumerate.
+        if string.range(of: chipCharacter).location == NSNotFound { return string.length == 0 ? [] : [.text(string as String)] }
         var segments: [ComposerSegment] = []
         var read = 0
         text.enumerateAttribute(.attachment, in: NSRange(location: 0, length: text.length)) { value, range, _ in
@@ -59,7 +61,10 @@ enum ComposerStorage {
 
 final class ComposerNSTextView: NSTextView {
     var onPaste: ((NSPasteboard) -> Bool)?
+    override func acceptsFirstMouse(for event: NSEvent?) -> Bool { true }
     var onFocusChange: (() -> Void)?
+    /// The system's dictation is not tied to focus: it keeps listening, with its orb over the panel, after the field resigns. `stopDictation:` is the action of the Edit menu's Stop Dictation item and has no public API.
+    var stopDictation: () -> Void = { NSApp.sendAction(Selector(("stopDictation:")), to: nil, from: nil) }
     private let placeholder = NSAttributedString(string: String(localized: "Ask Rick…"), attributes: [.font: NSFont.rickInput, .foregroundColor: NSColor.white.withAlphaComponent(0.45)])
 
     static let font = NSFont.rickInput
@@ -72,16 +77,40 @@ final class ComposerNSTextView: NSTextView {
     static let firstLineHeight = lineHeight + 2 * verticalInset
     private var scale: CGFloat { window?.backingScaleFactor ?? NSScreen.main?.backingScaleFactor ?? 2 }
 
+    /// Bumped by everything that can change how the text lays out, so a height measured for one version is known good until the next.
+    private var layoutVersion = 0
+    private var fitted: (width: CGFloat, version: Int, height: CGFloat)?
+    /// How many times the whole text was laid out to measure it, for the tests.
+    private(set) var measurements = 0
+
     /// The text's height at `width`, one line to three like the field it replaces; the text scrolls beyond that.
+    /// Laid out once per width and text version: the host asks on every frame of a morph, with the same answer.
     func height(fitting width: CGFloat) -> CGFloat {
+        if let fitted, fitted.width == width, fitted.version == layoutVersion { return fitted.height }
         let insets = 2 * textContainerInset.height
         guard let layout = textLayoutManager, let container = textContainer else { return Self.lineHeight + insets }
         container.size = NSSize(width: max(width - 2 * textContainerInset.width, 0), height: .greatestFiniteMagnitude)
         layout.ensureLayout(for: layout.documentRange)
-        return min(max(layout.usageBoundsForTextContainer.height, Self.lineHeight), 3 * Self.lineHeight) + insets
+        measurements += 1
+        let height = min(max(layout.usageBoundsForTextContainer.height, Self.lineHeight), 3 * Self.lineHeight) + insets
+        fitted = (width, layoutVersion, height)
+        return height
     }
 
+    /// Ends the system's dictation and keeps what it heard in the field as ordinary text.
+    func endDictation() {
+        stopDictation()
+        if hasMarkedText() { unmarkText() }
+    }
+
+    override func keyDown(with event: NSEvent) {
+        if event.keyCode == Self.escapeKeyCode { stopDictation() }
+        super.keyDown(with: event)
+    }
+    private static let escapeKeyCode: UInt16 = 53
+
     func rebuild(_ draft: [ComposerSegment]) {
+        layoutVersion &+= 1
         textStorage?.setAttributedString(ComposerStorage.attributed(draft, attributes: Self.attributes, font: Self.font, scale: scale))
         typingAttributes = Self.attributes
         setSelectedRange(NSRange(location: textStorage?.length ?? 0, length: 0))
@@ -154,11 +183,13 @@ final class ComposerNSTextView: NSTextView {
 
     override func didChangeText() {
         super.didChangeText()
+        layoutVersion &+= 1
         needsDisplay = true
     }
 
     override func viewDidChangeBackingProperties() {
         super.viewDidChangeBackingProperties()
+        layoutVersion &+= 1
         guard let storage = textStorage, let layout = textLayoutManager else { return }
         storage.enumerateAttribute(.attachment, in: NSRange(location: 0, length: storage.length)) { value, _, _ in
             (value as? ChipAttachment)?.render(font: Self.font, scale: scale)

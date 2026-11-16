@@ -51,6 +51,8 @@ public struct TurnJob: Sendable {
     public var pinnedNotes: String?
     /// A screenshot of the window the person was looking at when they began speaking. It is sent only when the turn's route already reads images, and it is never saved with the message.
     public var glance: ImageSource?
+    /// The front-app line read together with `glance`, so the two describe the same moment. A turn without it reads the front app when it is prepared.
+    public var front: String?
 
     public init(taskID: TaskID?, source: TurnSource, prompt: String, content: [ContentBlock]? = nil, userWords: String, intentWords: String? = nil, history: [NeutralMessage] = [], budget: TurnBudget? = nil,
                 model: ModelArgument? = nil, revealed: @escaping @Sendable () async -> [Int: String]? = { nil }, steer: SteerQueue = SteerQueue(), storedPrompt: Bool = false, skill: String? = nil, resuming: TaskID? = nil, report: String? = nil, role: String? = nil) {
@@ -235,6 +237,19 @@ public final class TurnRunner: Sendable {
         return true
     }
 
+    /// Stores `content` as a reply in a conversation that no reply is writing into, and in what the next turn reads, for something done outside a turn, such as a tap on a card. Nil, with nothing written, while the conversation is replying.
+    public func appendReply(_ content: [ContentBlock], to segment: String) async throws -> String? {
+        guard let sessions, await sessions.segment(segment) != nil else { return nil }
+        try await load(segment, from: sessions)
+        guard state.withLock({ $0.claim(segment) }) else { return nil }
+        defer { release(segment) }
+        let id = try await sessions.append(role: .assistant, content: content, status: .complete, to: segment)
+        state.withLock { state in
+            if let message = transcriptMessage(role: .assistant, content: content, status: .complete) { state.conversations[segment]?.transcript.append(message) }
+        }
+        return id
+    }
+
     /// Lets go of a conversation `open` claimed, when its turn never reached `run`.
     public func release(_ segment: String) { state.withLock { $0.conversations[segment]?.busy = false } }
 
@@ -254,7 +269,8 @@ public final class TurnRunner: Sendable {
     private func load(_ segment: String, from sessions: SessionManager) async throws {
         if state.withLock({ $0.touch(segment) }) { return }
         let transcript = await sessions.modelTranscript(from: await sessions.messages(inSegment: segment))
-        state.withLock { if $0.conversations[segment] == nil { $0.install(Conversation(transcript: transcript), for: segment) } }
+        let memory = await sessions.memoryBlock(for: segment)
+        state.withLock { if $0.conversations[segment] == nil { $0.install(Conversation(transcript: transcript, memory: memory), for: segment) } }
     }
 
     // MARK: running
@@ -314,11 +330,21 @@ public final class TurnRunner: Sendable {
             var request = ready.request
             request.turnID = job.taskID
             if let segment {
+                // Only the message this turn answers carries the context it was sent with; a turn that goes on from a reply answers none.
+                let answering = state.withLock { $0.conversations[segment]?.transcript.last?.role == .user }
+                let remembered = state.withLock { state in
+                    guard state.conversations[segment]?.memory == nil else { return false }
+                    state.conversations[segment]?.memory = ready.memory
+                    return true
+                }
                 request.folds = state.withLock { state in
-                    if !ready.context.isEmpty, let latest = state.conversations[segment]?.transcript.lastIndex(where: { $0.role == .user }) { state.conversations[segment]?.transcript[latest].context = ready.context }
-                    if state.conversations[segment]?.memory == nil { state.conversations[segment]?.memory = ready.memory }
+                    if answering, let latest = state.conversations[segment]?.transcript.indices.last {
+                        if let sent = ready.sent { state.conversations[segment]?.transcript[latest] = sent } else { state.conversations[segment]?.transcript[latest].context = ready.context.isEmpty ? nil : ready.context }
+                    }
                     return state.conversations[segment]?.folds
                 }
+                if remembered { try? await sessions?.setMemoryBlock(ready.memory, for: segment) }
+                if answering { try? await sessions?.setTurnContext(ready.context, inSegment: segment) }
             }
             let engine = ChatEngine(model: ready.model)
             running = engine
@@ -344,6 +370,7 @@ public final class TurnRunner: Sendable {
                 case .steered(let text):
                     let unseen = await job.revealed().map { reply.cut(toShown: $0) } ?? false
                     reply.finish(unseen ? .stopped : .complete)
+                    reply.attach(running?.takeReplay())
                     if let live { await observe(.reply(id: live, reply)) }
                     let (status, blocks) = (MessageRecord.Status(reply.end), reply.blocks)
                     earlier = (earlier ?? "") + reply.text
@@ -395,6 +422,7 @@ public final class TurnRunner: Sendable {
         if !stopped, !parked, failure == nil, text.isEmpty { failure = Self.noAnswer }
         let end: ReplyEnd = parked ? .complete : stopped ? .stopped : failure.map(unavailable ? ReplyEnd.unavailable : ReplyEnd.failed) ?? (limited ? .limited : cutOff ? .cutOff : .complete)
         reply.finish(end)
+        reply.attach(running?.takeReplay())
         if !parked, let recorder {
             await recorder.finish(end)
             await state.withLock { $0.ended }?(recorder.taskID)
@@ -410,9 +438,11 @@ public final class TurnRunner: Sendable {
             remember(transcriptMessage(role: .assistant, content: blocks, status: status))
         }
         // A person's own words are what a learned skill may come from; a task or routine request is not theirs. A mention holds text from a window title or a contact, not the person's.
-        if end == .complete, job.source.isPersonsOwnRequest, !job.userWords.isEmpty, !job.content.contains(where: { if case .mention = $0 { true } else { false } }) {
+        let typed = job.source.isPersonsOwnRequest && !job.userWords.isEmpty && !job.content.contains(where: { if case .mention = $0 { true } else { false } })
+        if end == .complete, typed {
             await prepared?.reviewed?(SkillReview.Turn(request: job.userWords, steps: reply.parts.compactMap { if case .tool(let step) = $0 { step } else { nil } }, reply: text))
         }
+        await prepared?.learned?(end, typed ? job.userWords : nil)
         return TurnResult(end: end, failure: failure, saveError: saveError, replyStored: live != nil)
     }
 

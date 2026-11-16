@@ -12,7 +12,7 @@ import RChat
     @Guide(description: "Literal expected string, or true/false for checked") var expected: String
 }
 
-struct WindowDOMVerificationTool: Tool {
+struct WindowDOMVerificationTool: Tool, ReadOnlyCall {
     let name = "verify_window_dom"
     let description = "Read a fresh complete snapshot of an exactly bound tab and test a page URL/title, visible element name, or checkbox state. Never sends input. Requires the exact expected page URL and a unique named role for element checks. A matching URL/title does not prove saving or sending."
     let session: WindowDOMSession

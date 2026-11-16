@@ -322,7 +322,10 @@ public final class Approver {
         }
     }
 
-    private func isAuto(_ request: ApprovalRequest) -> Bool { settings.value.approvalMode == .auto && !request.askEveryTime }
+    /// Auto covers the app-control cards too, since "Let Rick control apps" is the switch for those. Every other ask-every-time card (settings, routines, delegation) still shows.
+    private func isAuto(_ request: ApprovalRequest) -> Bool { settings.value.approvalMode == .auto && (!request.askEveryTime || Self.appControlTools.contains(request.tool)) }
+
+    private static let appControlTools: Set<String> = ["computer", "apps"]
 
     private func isNeverAllowed(_ request: ApprovalRequest) -> Bool { !request.askEveryTime && settings.value.neverAllow.contains(request.key) }
 
@@ -524,6 +527,8 @@ public final class Approver {
                 record.status = status; record.updatedAt = .now
                 return [event, .taskStatus(status: status, reason: "approval")]
             }
+            // A helper's card is also shown on the task the person follows, since the CLI and the eval runner subscribe to that one only.
+            if let parent = request.parentTaskID, parent != id { _ = try await tasks.update(parent) { _ in [event] } }
         } catch { RickLog.error("Could not publish an approval event: \(error.localizedDescription)") }
     }
 }

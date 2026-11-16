@@ -13,7 +13,7 @@ final class ToolFailureLedger: Sendable {
         "\(tool) failed: \(error.localizedDescription.brief(300)) Tell the user what went wrong or try a different approach. Do not repeat the same call unchanged."
     }
     static func blockedMessage(_ tool: String) -> String {
-        "\(tool) failed \(limit) times in a row and is paused for this reply. Do not call it again. Explain the problem to the user."
+        "\(tool) failed \(limit) times in a row and is paused for this reply. Do not call it again. Reach the goal another way; explain the problem to the user only when no other route is left."
     }
 }
 
@@ -30,14 +30,21 @@ struct RecoveringTool<Base: Tool>: Tool, SchemaVariant {
 
     func call(arguments: Base.Arguments) async throws -> Base.Output {
         try Task.checkCancellation()
-        if ledger.isBlocked(name) { return try result(ToolFailureLedger.blockedMessage(name)) }
+        let scope = ToolTrace.CallScope.current
+        if ledger.isBlocked(name) {
+            scope?.fail(strikes: false)
+            return try result(ToolFailureLedger.blockedMessage(name))
+        }
         do {
             let output = try await base.call(arguments: arguments)
-            ledger.record(name, failed: false)
+            // A tool that reports a failure as its result, as `ToolGate.run` does, says so through the scope.
+            ledger.record(name, failed: scope?.takeStrike() ?? false)
             return output
         } catch is CancellationError { throw CancellationError()
         } catch ChatError.declined(let reason) { throw ChatError.declined(reason)
         } catch {
+            scope?.fail()
+            _ = scope?.takeStrike()
             ledger.record(name, failed: true)
             return try result(ToolFailureLedger.failureMessage(name, error), or: error)
         }
@@ -53,6 +60,14 @@ extension RecoveringTool: ConcurrentRead where Base: ConcurrentRead {
     func runsUnasked(_ arguments: Base.Arguments) async -> Bool { await base.runsUnasked(arguments) }
 }
 
+extension RecoveringTool: RepeatTolerant where Base: RepeatTolerant {
+    func toleratesRepeat(_ arguments: Base.Arguments) -> Bool { base.toleratesRepeat(arguments) }
+}
+
+extension RecoveringTool: ReadOnlyCall where Base: ReadOnlyCall {
+    func isReadOnly(_ arguments: Base.Arguments) -> Bool { base.isReadOnly(arguments) }
+}
+
 public enum RecoveringTools {
     /// Wraps every tool with one shared ledger. Call once per run.
     public static func wrap(_ tools: [any Tool]) -> [any Tool] {
@@ -64,4 +79,12 @@ public enum RecoveringTools {
 
 extension String {
     package func brief(_ limit: Int) -> String { count > limit ? String(prefix(limit)) + "…" : self }
+}
+
+extension RecoveringTool: PlanCarrying where Base: PlanCarrying {
+    var plan: PlanState { base.plan }
+}
+
+extension RecoveringTool: ValueCarrying where Base: ValueCarrying {
+    var values: TurnValues { base.values }
 }

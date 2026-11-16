@@ -4,35 +4,115 @@ import REngine
 import RStore
 import SwiftUI
 
+/// Where a snoozed reminder comes back.
+enum SnoozeChoice: CaseIterable, Identifiable {
+    case quarterHour, hour, tomorrow
+    var id: Self { self }
+
+    var label: String {
+        switch self {
+        case .quarterHour: String(localized: "In 15 minutes")
+        case .hour: String(localized: "In 1 hour")
+        case .tomorrow: String(localized: "Tomorrow morning")
+        }
+    }
+
+    /// Tomorrow morning is 9:00 the next day in `calendar`.
+    func until(from now: Date, calendar: Calendar = .current) -> Date {
+        switch self {
+        case .quarterHour: now.addingTimeInterval(900)
+        case .hour: now.addingTimeInterval(3600)
+        case .tomorrow: calendar.date(bySettingHour: 9, minute: 0, second: 0, of: calendar.date(byAdding: .day, value: 1, to: now) ?? now) ?? now.addingTimeInterval(86_400)
+        }
+    }
+}
+
+/// Everything Rick does at a set time, a page at a time so thousands of reminders cost no more than a screenful: what is due, what is coming (routines that repeat among it) and what is finished.
 @MainActor @Observable
 final class RoutinesModel {
-    private(set) var routines: [Routine] = []
+    struct Bucket: Equatable {
+        var items: [Routine] = []
+        var total = 0
+        var hasMore: Bool { items.count < total }
+    }
+
+    static let pageSize = 50
+    private(set) var due = Bucket()
+    private(set) var upcoming = Bucket()
+    private(set) var finished = Bucket()
     private(set) var loaded = false
     var error: String?
     /// The routine just saved, until the person answers the offer to run it once with them.
     var added: Routine?
     /// The routine last started with the person here, for the pane to say so.
     private(set) var started: String?
-    /// The words last handed to Rick to set up as a routine, until the person starts something else.
-    private(set) var asked: String?
     static let historyLimit = 10
-    /// How long "Started" and "Asked" stay up before they clear themselves.
+    /// How long "Started" stays up before they clear themselves.
     var noticeLifetime = Duration.seconds(12)
     @ObservationIgnored private var expiry: Task<Void, Never>?
     let store: RoutineStore?
     private let delegate: () -> (any TaskDelegating)?
+    /// Ends the chat or task a removed follow-up was holding, so it does not wait for good.
+    private let release: (TaskID) async -> Void
+    @ObservationIgnored private let now: () -> Date
+    @ObservationIgnored private var loading: Set<RoutineStore.Scope> = []
 
-    init(store: RoutineStore?, delegate: @escaping () -> (any TaskDelegating)? = { nil }) { self.store = store; self.delegate = delegate }
+    init(store: RoutineStore?, delegate: @escaping () -> (any TaskDelegating)? = { nil }, release: @escaping (TaskID) async -> Void = { _ in }, now: @escaping () -> Date = { Date() }) {
+        self.store = store; self.delegate = delegate; self.release = release; self.now = now
+    }
 
+    /// Every routine on screen, due first.
+    var routines: [Routine] { due.items + upcoming.items + finished.items }
+    var isEmpty: Bool { due.total + upcoming.total + finished.total == 0 }
+    /// Only a load that came back empty says nothing is scheduled; before it, and while a refresh runs over rows already shown, the last list stays.
+    var showsEmptyState: Bool { loaded && isEmpty }
+    /// The soonest time an upcoming item comes due, which moves it to Due with no event to say so.
+    var nextDueAt: Date? { upcoming.items.lazy.filter(\.enabled).compactMap(\.nextAt).first }
+
+    func bucket(_ scope: RoutineStore.Scope) -> Bucket {
+        switch scope { case .due: due; case .upcoming: upcoming; case .finished: finished }
+    }
+
+    /// Reads again what is on screen: the first page of each part, or as many rows as were already loaded, so a change does not scroll the list back. O(rows shown), compared in O(rows shown).
     func load() async {
-        do { routines = try await store?.list() ?? [] } catch { self.error = error.localizedDescription }
-        loaded = true
+        guard let store else { loaded = true; return }
+        let moment = now()
+        do {
+            let counts = try await store.counts(now: moment)
+            async let due = fetch(.due, total: counts.due, at: moment), upcoming = fetch(.upcoming, total: counts.upcoming, at: moment), finished = fetch(.finished, total: counts.finished, at: moment)
+            let (newDue, newUpcoming, newFinished) = try await (due, upcoming, finished)
+            // An @Observable setter notifies even for an equal value, and a quiet refresh would redraw every row for nothing.
+            if self.due != newDue { self.due = newDue }
+            if self.upcoming != newUpcoming { self.upcoming = newUpcoming }
+            if self.finished != newFinished { self.finished = newFinished }
+        } catch { self.error = error.localizedDescription }
+        if !loaded { loaded = true }
+    }
+
+    private func fetch(_ scope: RoutineStore.Scope, total: Int, at moment: Date) async throws -> Bucket {
+        Bucket(items: try await store?.page(scope, now: moment, limit: max(bucket(scope).items.count, Self.pageSize)) ?? [], total: total)
+    }
+
+    /// Appends the next page of one part. Called as its last row appears.
+    func loadMore(_ scope: RoutineStore.Scope) {
+        let current = bucket(scope)
+        guard current.hasMore, loading.insert(scope).inserted else { return }
+        Task {
+            defer { loading.remove(scope) }
+            guard let page = try? await store?.page(scope, now: now(), limit: Self.pageSize, offset: current.items.count), !page.isEmpty else { return }
+            let known = Set(bucket(scope).items.map(\.id))
+            switch scope {
+            case .due: due.items += page.filter { !known.contains($0.id) }
+            case .upcoming: upcoming.items += page.filter { !known.contains($0.id) }
+            case .finished: finished.items += page.filter { !known.contains($0.id) }
+            }
+        }
     }
 
     /// Whether the routine was saved. A refusal says why in `error`.
     func add(_ draft: RoutineDraft) async -> Bool {
         defer { Task { await load() } }
-        do { added = try await store?.add(draft); started = nil; error = nil; return true } catch { self.error = error.localizedDescription; return false }
+        do { let saved = try await store?.add(draft); added = saved?.action == .prompt ? saved : nil; started = nil; error = nil; return true } catch { self.error = error.localizedDescription; return false }
     }
 
     /// Whether a routine's fields were replaced. A refusal says why in `error`.
@@ -41,39 +121,36 @@ final class RoutinesModel {
         do { _ = try await store?.update(routine.id, draft); error = nil; return true } catch { self.error = error.localizedDescription; return false }
     }
 
-    /// Hands plain words to Rick as a task the person is here for. Rick sets the routine up with its schedule tool, and the card that asks them to approve it shows in Chat.
-    func ask(_ words: String) async -> Bool {
-        guard let delegate = delegate() else { error = String(localized: "Rick cannot start a task right now."); return false }
-        do { _ = try await delegate.start(brief: Self.setupBrief(words), userWords: words, history: [], from: nil); asked = words; started = nil; error = nil; expireNotices(); return true } catch { self.error = error.localizedDescription; return false }
-    }
-
     private func expireNotices() {
         expiry?.cancel()
         expiry = Task { [noticeLifetime] in
             try? await Task.sleep(for: noticeLifetime)
             guard !Task.isCancelled else { return }
-            started = nil; asked = nil
+            started = nil
         }
-    }
-
-    static func setupBrief(_ words: String) -> String {
-        "\(words)\n\nThe user wants a routine, a task that repeats on its own. Create it now with the schedule tool, action routine: a short title, when it first runs, how it repeats, and in note what to do each time. The first line is their words."
     }
 
     /// A routine's newest runs, newest first.
     func runs(of routine: Routine) async -> [RoutineRun] { (try? await store?.runs(of: routine.id, limit: Self.historyLimit)) ?? [] }
 
     func setEnabled(_ routine: Routine, _ enabled: Bool) async { await change { try await $0.setEnabled(routine.id, enabled) } }
-    func runNow(_ routine: Routine) async { await change { try await $0.runNow(routine.id) } }
-    func remove(_ routine: Routine) async { await change { try await $0.remove(routine.id) } }
+    /// A reminder comes up now. A routine runs its prompt now as a task the person is here for, so what needs an approval asks them, whatever its check would find and whether or not it is switched on.
+    func runNow(_ routine: Routine) async {
+        guard routine.action == .prompt else { return await change { try await $0.runNow(routine.id, now: self.now()) } }
+        guard let delegate = delegate() else { error = String(localized: "Rick cannot start a task right now."); return }
+        await change { _ = try await $0.startNow(routine.id, via: delegate, now: self.now()); self.started = routine.name; self.expireNotices() }
+    }
+    func complete(_ routine: Routine) async { await change { _ = try await $0.complete(routine.id, now: self.now()) } }
+    func snooze(_ routine: Routine, _ choice: SnoozeChoice) async { await change { try await $0.snooze(routine.id, until: choice.until(from: self.now()), now: self.now()) } }
+    func remove(_ routine: Routine) async {
+        await change { try await $0.remove(routine.id, stopping: self.delegate()) }
+        if error == nil, routine.isFollowUp, let task = routine.taskID { await release(task) }
+    }
     /// Takes one grant back from the routine, or all of them when none is named.
     func revoke(_ routine: Routine, grant: ApprovalGrant? = nil) async { await change { try await $0.revoke(routine.id, grants: grant.map { [$0.id] }) } }
 
-    /// Runs the prompt as a task the person is here for, so what needs an approval asks them instead of being declined.
-    func runWithMe(_ routine: Routine) async {
-        guard let delegate = delegate() else { error = String(localized: "Rick cannot start a task right now."); return }
-        do { _ = try await delegate.start(routine: routine.id, brief: "\(routine.name)\n\n\(routine.prompt)", from: nil); started = routine.name; error = nil; expireNotices() } catch { self.error = error.localizedDescription }
-    }
+    /// The same as `runNow`: a run is always with the person.
+    func runWithMe(_ routine: Routine) async { await runNow(routine) }
 
     private func change(_ body: (RoutineStore) async throws -> Void) async {
         guard let store else { return }
@@ -82,7 +159,7 @@ final class RoutinesModel {
     }
 
     /// What a run did, in the words of the mockup: a quiet check says nothing changed, and a run says how it ended.
-    static func outcome(_ run: RoutineRun, check: RoutineCheck?) -> String {
+    static func outcome(_ run: RoutineRun, check: RoutineCheck?, action: RoutineAction = .prompt) -> String {
         switch run.kind {
         case .quiet:
             return run.note == RoutineRun.nothingChanged || run.note.isEmpty
@@ -99,7 +176,7 @@ final class RoutinesModel {
             case .completed: check == nil ? String(localized: "Ran") : String(localized: "Quiet check, changed")
             case .failed: run.taskOutcome == .interrupted ? String(localized: "Interrupted") : run.taskOutcome == .limitReached ? String(localized: "Stopped at its limit") : String(localized: "Failed")
             case .cancelled: String(localized: "Stopped")
-            case nil: String(localized: "Ran")
+            case nil: action == .remind ? String(localized: "Reminded") : String(localized: "Ran")
             }
             return how
         }
@@ -108,7 +185,7 @@ final class RoutinesModel {
     static func lastLine(_ routine: Routine) -> String {
         guard let run = routine.lastRun else { return String(localized: "Has not run yet") }
         let when = run.startedAt.formatted(date: .abbreviated, time: .shortened)
-        return String(localized: "\(outcome(run, check: routine.check)) · \(when)", comment: "A routine's last run: what happened, then when")
+        return String(localized: "\(outcome(run, check: routine.check, action: routine.action)) · \(when)", comment: "A routine's last run: what happened, then when")
     }
 
     /// How a run ended, for the dot beside it.
@@ -159,10 +236,27 @@ final class RoutinesModel {
         return String(localized: "Next: \(list)", comment: "Next few times a routine runs")
     }
 
+    /// Where an item stands: finished, snoozed, off, waiting on the person, or when it comes next.
     static func nextLine(_ routine: Routine, system: TimeZone = .autoupdatingCurrent) -> String {
+        let zone = routine.timeZone(system: system)
+        let style = Date.FormatStyle(date: .abbreviated, time: .shortened, timeZone: zone)
+        switch routine.status {
+        case .done: return String(localized: "Done \((routine.completedAt ?? routine.createdAt).formatted(style))")
+        case .dismissed: return String(localized: "Dismissed")
+        case .snoozed where routine.nextAt != nil: return String(localized: "Snoozed until \(routine.nextAt!.formatted(style))")
+        case .open, .snoozed: break
+        }
         guard routine.enabled else { return String(localized: "Off") }
-        guard let next = routine.nextAt else { return String(localized: "Done") }
-        return String(localized: "Next run \(next.formatted(Date.FormatStyle(date: .abbreviated, time: .shortened, timeZone: routine.timeZone(system: system))))")
+        // The schedule summary beside this line already gives a daily time, so a date on that time needs only the date.
+        func stamp(_ date: Date) -> String {
+            guard routine.repeats, case .daily(let hour, let minute, _) = routine.schedule else { return date.formatted(style) }
+            var calendar = Calendar(identifier: .gregorian)
+            calendar.timeZone = zone
+            return date.formatted(calendar.component(.hour, from: date) == hour && calendar.component(.minute, from: date) == minute ? Date.FormatStyle(date: .abbreviated, time: .omitted, timeZone: zone) : style)
+        }
+        if routine.action == .remind, let surfaced = routine.notifiedAt { return String(localized: "Due \(stamp(surfaced))") }
+        guard let next = routine.nextAt else { return String(localized: "Nothing more") }
+        return routine.action == .remind ? String(localized: "Reminds \(stamp(next))") : String(localized: "Next run \(stamp(next))")
     }
 }
 
@@ -202,6 +296,18 @@ struct RoutineForm: Equatable {
             }
         }
     }
+    enum Does: String, CaseIterable, Identifiable {
+        case remind, prompt
+        var id: String { rawValue }
+        var title: String {
+            switch self {
+            case .remind: String(localized: "Remind me", comment: "Routine action: a notice at the time")
+            case .prompt: String(localized: "Ask Rick", comment: "Routine action: Rick does a task at the time")
+            }
+        }
+        var action: RoutineAction { self == .remind ? .remind : .prompt }
+    }
+    var does = Does.prompt
     var name = ""
     var prompt = ""
     var kind = Kind.daily
@@ -221,7 +327,7 @@ struct RoutineForm: Equatable {
 
     /// Why a quiet check on a file cannot be saved yet.
     var problem: String? {
-        guard watching, watch == .file else { return nil }
+        guard does == .prompt, watching, watch == .file else { return nil }
         let file = (path as NSString).expandingTildeInPath
         if file.isEmpty { return String(localized: "Choose the file to watch.") }
         return FileManager.default.fileExists(atPath: file) ? nil : String(localized: "Rick can’t find that file.")
@@ -240,7 +346,7 @@ struct RoutineForm: Equatable {
         case .calendar: .calendarChanged(hours: lookAheadHours)
         case .tasks: .taskFinished
         }
-        return RoutineDraft(name: name, prompt: prompt, schedule: schedule, zone: pinZone ? pinnedZone ?? calendar.timeZone.identifier : nil, missed: runWhenMissed ? .run : .skip, check: watching ? check : nil)
+        return RoutineDraft(name: name, prompt: prompt, schedule: schedule, zone: pinZone ? pinnedZone ?? calendar.timeZone.identifier : nil, missed: runWhenMissed ? .run : .skip, check: does == .prompt && watching ? check : nil, action: does.action)
     }
 }
 
@@ -248,6 +354,7 @@ extension RoutineForm {
     /// The form of a saved routine, so editing it starts from what it does now.
     init(_ routine: Routine, calendar: Calendar = .current) {
         self.init()
+        does = routine.action == .remind ? .remind : .prompt
         name = routine.name; prompt = routine.prompt
         runWhenMissed = routine.missed == .run
         pinZone = routine.zone != nil; pinnedZone = routine.zone
@@ -276,19 +383,30 @@ extension RoutineForm {
 /// Every field a routine takes, for the Add form and for editing one in place.
 struct RoutineFormFields: View {
     @Binding var form: RoutineForm
+    @Environment(\.notchHost) private var host
 
     var body: some View {
         let draft = form.draft()
         VStack(alignment: .leading, spacing: RickSpacing.sm) {
-            TextField("Name", text: $form.name).rickField()
-            TextField("What should Rick do?", text: $form.prompt, axis: .vertical).lineLimit(2...6).rickField().writingToolsBehavior(.complete)
+            RickSegmented(label: "What happens", options: RoutineForm.Does.allCases, selection: $form.does, title: \.title)
+            if form.does == .remind {
+                RickTextField("What to remind you of", text: $form.name, lines: 1...3)
+                RickTextField("Note (optional)", text: $form.prompt, lines: 1...4, returnInsertsNewline: true, writingTools: true)
+            } else {
+                RickTextField("Name", text: $form.name)
+                RickTextField("What should Rick do?", text: $form.prompt, lines: 2...6, returnInsertsNewline: true, writingTools: true)
+            }
             RickSegmented(label: "Schedule", options: RoutineForm.Kind.allCases, selection: $form.kind, title: \.title)
             schedule
             if let line = RoutinesModel.preview(draft.schedule, in: draft.zone.flatMap(TimeZone.init(identifier:)) ?? .autoupdatingCurrent) { Text(line).settingsFootnote(.rickTextSecondary) }
             Toggle("Keep \(form.pinnedZone ?? TimeZone.autoupdatingCurrent.identifier) when I travel", isOn: $form.pinZone)
-            Toggle("If Rick was off at that time, run once when it is back", isOn: $form.runWhenMissed)
-            Toggle("Quiet check: only run when something changes", isOn: $form.watching)
-            if form.watching { check }
+            if form.does == .remind {
+                Toggle("If Rick was off at that time, remind me once when it is back", isOn: $form.runWhenMissed)
+            } else {
+                Toggle("If Rick was off at that time, run once when it is back", isOn: $form.runWhenMissed)
+                Toggle("Quiet check: only run when something changes", isOn: $form.watching)
+                if form.watching { check }
+            }
         }
     }
 
@@ -324,11 +442,11 @@ struct RoutineFormFields: View {
         switch form.watch {
         case .file:
             HStack {
-                TextField("File path", text: $form.path).rickField()
+                RickTextField("File path", text: $form.path)
                 Button("Choose…") {
                     let panel = NSOpenPanel()
                     panel.canChooseDirectories = false
-                    if panel.runModal() == .OK, let url = panel.url { form.path = url.path }
+                    if panel.runModal(holding: host) == .OK, let url = panel.url { form.path = url.path }
                 }
             }
             if let problem = form.problem { Text(problem).font(.rickFootnote).foregroundStyle(Color.rickWarning) }
@@ -349,9 +467,6 @@ struct RoutineNotices: View {
         if let added = model.added { offer(added) }
         if let started = model.started {
             Text("Started “\(started)” with you here. Anything it needs approval for asks you.").settingsFootnote(.rickTextSecondary)
-        }
-        if let asked = model.asked {
-            Text("Asked Rick to set up “\(asked)”. Approve the card in Chat and it shows here.").settingsFootnote(.rickTextSecondary)
         }
     }
 

@@ -3,6 +3,7 @@ import FoundationModels
 import os
 import Testing
 @testable import RChat
+import RHome
 @testable import RMCP
 @testable import RTools
 
@@ -276,16 +277,58 @@ private func catalog(tools: [any Tool] = [], skills: [RickSkill] = [], servers: 
     #expect(none.direct.isEmpty && none.deferred.count == all.count && ToolDeferral.split([], budgetTokens: 10).direct.isEmpty)
 }
 
-@MainActor @Test func thePlanToolIsPinnedFromTheWindowThatCanSpareItAndFindableBelow() {
+@MainActor @Test func thePlanToolIsPinnedAtEveryWindow() {
     let h = Harness()
     let all = tools(h) + [RickTools.plan(approver: h.approver, trace: h.trace)]
-    let none = ToolDeferral.split(all, budgetTokens: 0, contextTokens: SystemPrompt.planningFrom)
+    let none = ToolDeferral.split(all, budgetTokens: 0, planning: true)
     #expect(none.direct.map(\.name) == ["update_plan"] && none.deferred.count == all.count - 1)
-    let small = ToolDeferral.split(all, budgetTokens: 700, contextTokens: SystemPrompt.planningFrom)
+    let small = ToolDeferral.split(all, budgetTokens: 700, planning: true)
     #expect(small.direct.first?.name == "update_plan" && !small.deferred.map(\.name).contains("update_plan"))
-    let tiny = ToolDeferral.split(all, budgetTokens: 0, contextTokens: SystemPrompt.planningFrom - 1)
-    #expect(tiny.direct.isEmpty && tiny.deferred.map(\.name).contains("update_plan"))
-    #expect(ToolDeferral.split(all, budgetTokens: 0, contextTokens: 8_192).direct.isEmpty)
+    #expect(ToolDeferral.split(all, window: SystemPrompt.planningFrom).direct.first?.name == "update_plan")
+    #expect(ToolDeferral.split(all, window: SystemPrompt.planningFrom - 1).direct.first?.name == "update_plan")
+    #expect(ToolDeferral.split(all, budgetTokens: 0).direct.map(\.name) == ["update_plan"])
+}
+
+@MainActor @Test func theSplitDependsOnTheWindowAndTheToolsAndNothingElse() {
+    let h = Harness()
+    let all = tools(h)
+    for window in [2_048, 8_192, 16_384, SystemPrompt.largeFrom, 200_000] {
+        let first = ToolDeferral.split(all, window: window), second = ToolDeferral.split(all.reversed(), window: window)
+        #expect(first.direct.map(\.name).sorted() == second.direct.map(\.name).sorted(), "\(window)")
+        #expect(first.direct.reduce(0) { $0 + ToolDeferral.cost($1) } <= RickLimits.Context.tools(window: window), "\(window)")
+    }
+    #expect(ToolDeferral.split(all, window: 200_000).deferred.isEmpty)
+}
+
+@MainActor @Test func theManifestNamesTheDeferredToolsWithinItsBudgetAndNeverChanges() {
+    let h = Harness()
+    let all = tools(h)
+    let deferred = ToolDeferral.split(all, window: 4_096).deferred
+    #expect(deferred.count > 5)
+    let roomy = ToolDeferral.manifest(of: deferred, tokens: 4_000)
+    #expect(roomy.contains("- notify: ") && deferred.allSatisfy { roomy.contains($0.name) })
+    #expect(roomy == ToolDeferral.manifest(of: deferred.reversed(), tokens: 4_000), "the order the tools were given in does not matter")
+    let listed = deferred.map(\.name).joined(separator: ", ")
+    let names = ToolDeferral.manifest(of: deferred, tokens: Int(RickLimits.Tokens.tokens(characters: Double(listed.count))) + 1)
+    #expect(names == listed, "names alone when the lines do not fit")
+    let cut = ToolDeferral.manifest(of: deferred, tokens: 12)
+    #expect(cut.hasSuffix(" more") && RickLimits.Tokens.tokens(characters: Double(cut.count)) <= 12 + 4)
+    #expect(ToolDeferral.manifest(of: [], tokens: 100).isEmpty)
+    #expect(ToolDeferral.manifestTokens(window: 8_192) == 409 && ToolDeferral.manifestTokens(window: 1_000_000) == 4_000)
+}
+
+@MainActor @Test func theBridgeCarriesTheManifestAndUseToolOnlyWhenSomethingWasDeferred() throws {
+    let h = Harness()
+    let all = tools(h)
+    let small = ToolBridge.list(all, window: 4_096) { catalog(tools: $0) }
+    let find = try #require(small.tools.first { $0.name == "find_tools" })
+    #expect(small.tools.map(\.name).suffix(2) == ["find_tools", "use_tool"])
+    #expect(find.description.contains("- notify: ") && find.description.contains("use"), "the deferred names ride the bridge description")
+    #expect(find.description == (ToolBridge.list(all, window: 4_096) { catalog(tools: $0) }.tools.first { $0.name == "find_tools" })?.description)
+    let large = ToolBridge.list(all, window: 200_000) { catalog(tools: $0) }
+    #expect(large.tools.map(\.name).suffix(1) == ["find_tools"] && !large.tools.map(\.name).contains("use_tool"))
+    #expect(large.tools.last?.description.contains("- ") == false)
+    #expect(small.catalog.entry(.tool, "notify") != nil && small.catalog.entry(.tool, "files") != nil, "the catalog indexes direct and deferred tools alike")
 }
 
 @MainActor @Test func findToolsShowsTheSchemaOfADeferredToolAndTheReasonAnUnusableOneIsBlocked() async throws {
@@ -306,10 +349,7 @@ private func catalog(tools: [any Tool] = [], skills: [RickSkill] = [], servers: 
 @MainActor @Test func useToolRunsADeferredToolThroughItsOwnGateSoAChangeStillAsks() async throws {
     let h = Harness([.deny])
     let all = tools(h)
-    let c = catalog(tools: all)
-    let found = FoundTools()
-    _ = try await FindToolsTool(catalog: c, deferred: all, found: found).call(arguments: .init(query: "notification", offset: 0))
-    let use = UseToolTool(catalog: c, deferred: all, found: found)
+    let use = UseToolTool(catalog: catalog(tools: all), deferred: all)
     _ = try? await use.call(arguments: .init(tool: "notify", argumentsJSON: #"{"title":"Hi"}"#))
     #expect(h.presenter.asked.count == 1 && h.notifier.titles.isEmpty)
     h.presenter.decisions = [.allowOnce]
@@ -317,39 +357,71 @@ private func catalog(tools: [any Tool] = [], skills: [RickSkill] = [], servers: 
     #expect(h.notifier.titles == ["Hi"] && !result.text.isEmpty)
 }
 
+@MainActor @Test func aDeferredToolNeedsNoSearchFirstAndItsNameMayDifferInCase() async throws {
+    let h = Harness([.allowOnce])
+    let all = tools(h)
+    let use = UseToolTool(catalog: catalog(tools: all), deferred: all)
+    _ = try await use.call(arguments: .init(tool: " Notify ", argumentsJSON: #"{"title":"Hi"}"#))
+    #expect(h.notifier.titles == ["Hi"])
+}
+
 @MainActor @Test func useToolRefusesUnknownToolsBadJSONWrongArgumentsAndToolsThatAreNotWorking() async throws {
     let h = Harness()
     let all = tools(h)
     var snapshot = ProbeSnapshot(); snapshot.grants = [.calendar: .denied]
-    let c = catalog(tools: all, snapshot: snapshot)
-    let found = FoundTools()
-    _ = try await FindToolsTool(catalog: c, deferred: all, found: found).call(arguments: .init(query: "notification", offset: 0))
-    let use = UseToolTool(catalog: c, deferred: all, found: found)
+    let use = UseToolTool(catalog: catalog(tools: all, snapshot: snapshot), deferred: all.filter { $0.name != "files" })
     func message(_ name: String, _ json: String) async -> String {
         do { _ = try await use.call(arguments: .init(tool: name, argumentsJSON: json)); return "ran" } catch { return error.localizedDescription }
     }
-    #expect(await message("nope", "{}").contains("No tool named nope"))
+    #expect(await message("notfy", "{}").contains("There is no tool named notfy. Closest tools: notify"))
     #expect(await message("notify", "{not json").contains("not valid JSON"))
-    #expect(await message("notify", #"{"wrong":1}"#).contains("do not match"))
+    let wrong = await message("notify", #"{"wrong":1}"#)
+    #expect(wrong.contains("do not match") && wrong.contains("title"), "the schema comes back with the refusal")
     #expect(await message("calendar", #"{"action":"list"}"#).contains("not working right now"))
+    #expect(await message("files", "{}").contains("already in your tool list"))
     #expect(h.presenter.asked.isEmpty && h.notifier.titles.isEmpty)
 }
 
-@MainActor @Test func useToolRefusesADeferredToolUntilFindToolsHasShownItThisTurn() async throws {
-    let h = Harness([.allowOnce])
+@MainActor @Test func aBlankToolNameGetsATerseRefusalThatListsNoTools() async throws {
+    let h = Harness()
     let all = tools(h)
-    let c = catalog(tools: all)
-    let found = FoundTools()
-    let use = UseToolTool(catalog: c, deferred: all, found: found)
-    do { _ = try await use.call(arguments: .init(tool: "notify", argumentsJSON: #"{"title":"Hi"}"#)); Issue.record("ran an unfound tool") }
-    catch { #expect(error.localizedDescription.contains("Run find_tools for notify first")) }
-    #expect(h.presenter.asked.isEmpty && h.notifier.titles.isEmpty)
-    _ = try await FindToolsTool(catalog: c, deferred: all, found: found).call(arguments: .init(query: "mail", offset: 0))
-    do { _ = try await use.call(arguments: .init(tool: "notify", argumentsJSON: #"{"title":"Hi"}"#)); Issue.record("another tool's search unlocked notify") }
-    catch { #expect(error.localizedDescription.contains("find_tools")) }
-    _ = try await FindToolsTool(catalog: c, deferred: all, found: found).call(arguments: .init(query: "notification", offset: 0))
-    _ = try await use.call(arguments: .init(tool: "notify", argumentsJSON: #"{"title":"Hi"}"#))
-    #expect(h.notifier.titles == ["Hi"])
+    let use = UseToolTool(catalog: catalog(tools: all), deferred: all)
+    do { _ = try await use.call(arguments: .init(tool: "  ", argumentsJSON: "{}")); Issue.record("ran a blank name") }
+    catch { #expect(error.localizedDescription.contains("name was empty") && !error.localizedDescription.contains("notify") && error.localizedDescription.count < 160) }
+}
+
+@MainActor @Test func theIndexIsBuiltOnceForOneCatalogAndAgainWhenTheCatalogChanges() {
+    let h = Harness()
+    let all = tools(h)
+    let cache = CatalogCache()
+    func inputs(_ tools: [any Tool]) -> CatalogCache.Inputs { .init(tools: tools.flatMap { [$0.name, $0.description] }, skills: [], servers: [:], snapshot: nil, appCLIs: []) }
+    let first = cache.catalog(for: inputs(all)) { catalog(tools: all) }
+    #expect(cache.catalog(for: inputs(all)) { catalog(tools: all) }.entries == first.entries && cache.built == 1, "the same inputs reuse the index")
+    let fewer = Array(all.dropLast())
+    let second = cache.catalog(for: inputs(fewer)) { catalog(tools: fewer) }
+    #expect(cache.built == 2 && second.entries.count == all.count - 1, "a tool less is a new catalog")
+    #expect(second.search(all.last!.name, kinds: [.tool]).matches.first?.name != all.last!.name)
+    #expect(first.search(all.last!.name, kinds: [.tool]).matches.first?.name == all.last!.name)
+    let withApp = Capability(kind: .cli, name: "rick app fake", summary: "Fake app commands")
+    let third = cache.catalog(for: .init(tools: inputs(all).tools, skills: [], servers: [:], snapshot: nil, appCLIs: [withApp])) { CapabilityCatalog(first.entries + [withApp]) }
+    #expect(cache.built == 3 && third.search("fake").matches.first?.name == "rick app fake", "a new app command is searchable at once")
+    _ = cache.catalog(for: inputs(all)) { catalog(tools: all) }
+    #expect(cache.built == 3, "an earlier catalog is still kept")
+}
+
+@Test func searchStemsWordsSoPluralsAndVerbEndingsMeet() {
+    #expect(["reminders", "reminding", "reminded", "remind"].map(CapabilityCatalog.stem).allSatisfy { $0 == "remind" })
+    #expect(["schedule", "schedules", "scheduled", "scheduling"].map(CapabilityCatalog.stem).allSatisfy { $0 == "schedul" })
+    #expect(CapabilityCatalog.stem("files") == CapabilityCatalog.stem("file") && CapabilityCatalog.stem("running") == "run" && CapabilityCatalog.stem("call") == "call")
+    let c = CapabilityCatalog([Capability(kind: .tool, name: "schedule", summary: "Plans later work"), Capability(kind: .tool, name: "files", summary: "Reads folders")])
+    #expect(c.search("scheduling").matches.first?.name == "schedule" && c.search("file").matches.first?.name == "files")
+}
+
+@Test func aRarerWordOutranksACommonOneAndAnExactNameOutranksBoth() {
+    let common = (0..<8).map { Capability(kind: .tool, name: "tool\($0)", summary: "Open the document and send it") }
+    let c = CapabilityCatalog(common + [Capability(kind: .tool, name: "zebra", summary: "Draws stripes"), Capability(kind: .tool, name: "open", summary: "Another")])
+    #expect(c.search("send document stripes").matches.first?.name == "zebra", "BM25 weighs the word few entries have")
+    #expect(c.search("Open").matches.first?.name == "open")
 }
 
 // MARK: Findings for Settings and doctor

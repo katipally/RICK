@@ -5,6 +5,7 @@ import RHome
 import Testing
 @testable import RChat
 @testable import RMCP
+import RTestSupport
 
 // MARK: Frontmatter
 
@@ -161,6 +162,8 @@ private func content(_ json: String) throws -> GeneratedContent { try GeneratedC
     #expect(await fixture.registry.status(of: "ghost") == .missing)
     #expect(await fixture.registry.status(of: "off") == .disabled)
     if case .error = await fixture.registry.status(of: "broken") {} else { Issue.record("A failed connect is an error status") }
+    let batch = await fixture.registry.statuses(of: ["ghost", "off", "ghost"])
+    #expect(batch == ["ghost": .missing, "off": .disabled])
     await fixture.registry.closeAll()
 }
 
@@ -500,7 +503,7 @@ private func recordedPID(_ fixture: Fixture) async throws -> pid_t {
 @Test @MainActor func aRememberedMCPServerIsNotAskedAgainAcrossCalls() async throws {
     let fixture = await Fixture.make().start()
     defer { try? FileManager.default.removeItem(at: fixture.state) }
-    let settings = ConfigFile(url: FileManager.default.temporaryDirectory.appendingPathComponent("rick-mcp-\(UUID().uuidString).json"), fallback: RickSettings(), decode: RickSettings.decode, encode: { try $0.encoded() })
+    let settings = ConfigFile(url: TestScratch.url("rick-mcp-\(UUID().uuidString).json"), fallback: RickSettings(), decode: RickSettings.decode, encode: { try $0.encoded() })
     let presenter = AlwaysAllowing()
     let approve = Approver(settings: settings, presenter: presenter, sessionPass: .declined).approval(tool: "mcp", action: "call", risk: .system)
     let args = JSONValue.object(["path": .string("/tmp/x")])

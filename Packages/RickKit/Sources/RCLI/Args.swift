@@ -5,7 +5,7 @@ import RStore
 
 /// A command line split into words and flags. Only the flags below exist, and there is no flag that skips one of Rick's approvals.
 struct Args {
-    static let switches: Set<String> = ["json", "stream-json", "no-wait", "unattended", "last", "allow", "deny", "follow", "help", "no-launch", "approve-only", "all"]
+    static let switches: Set<String> = ["json", "stream-json", "no-wait", "unattended", "last", "allow", "deny", "follow", "help", "no-launch", "approve-only", "all", "remind"]
     static let valued: Set<String> = ["since", "limit", "budget", "model", "agent", "cwd", "every", "at", "days", "zone", "once", "missed", "watch", "when", "ahead", "for", "key", "key-id", "team-id", "bundle-id", "out", "protocol", "client-id", "client-secret", "session"]
 
     var words: [String] = []
@@ -96,6 +96,7 @@ struct Args {
     }
 
     /// The routine a `rick routines add` line describes. `NAME` and the prompt are words; the schedule is one of --every, --at (with --days) or --once, and --watch or --when adds a code check.
+    /// With --remind the line sets a reminder instead: `NAME` is its words, the rest an optional note, and nothing runs, so there is no check.
     func routine(name: String, prompt: String) throws -> RoutineDraft {
         let zone = values["zone"]
         if let zone, TimeZone(identifier: zone) == nil { throw Invalid(message: "--zone takes a name such as Europe/Berlin.") }
@@ -107,7 +108,10 @@ struct Args {
             guard let policy = MissedPolicy(rawValue: text) else { throw Invalid(message: "--missed takes run (once, on return) or skip.") }
             return policy
         }
-        return RoutineDraft(name: name, prompt: prompt, schedule: schedules[0], zone: zone, missed: missed ?? .run, check: try check())
+        let remind = flags.contains("remind")
+        let check = try check()
+        guard !remind || check == nil else { throw Invalid(message: "--remind sets a reminder, which runs nothing, so it takes no --watch or --when.") }
+        return RoutineDraft(name: name, prompt: prompt, schedule: schedules[0], zone: zone, missed: missed ?? .run, check: check, action: remind ? .remind : .prompt)
     }
 
     /// `--watch FILE`, or `--when calendar-changes [--ahead HOURS]` or `--when task-finished`: the code check that decides whether a routine runs the model.

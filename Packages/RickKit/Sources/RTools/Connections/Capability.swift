@@ -28,35 +28,62 @@ public struct Capability: Sendable, Equatable, Identifiable {
 }
 
 /// Every capability by name and meaning, searchable without sending any of their schemas to the model.
-/// Built once per turn; a search costs the postings of the query's words, not the size of the catalog.
+/// The index is built once, when the catalog is: BM25 over stemmed words, where a word in the name or the keywords counts three times a word in the description.
 public struct CapabilityCatalog: Sendable {
     public let entries: [Capability]
-    /// Word to (entry, weight), with `words` as the sorted keys so a prefix is a binary search.
-    private let postings: [String: [(entry: Int, weight: Int)]]
+    /// Stemmed word to (entry, weighted count), with `words` as the sorted keys so a prefix is a binary search.
+    private let postings: [String: [(entry: Int, count: Double)]]
     private let words: [String]
+    /// Weighted words per entry, and their mean.
+    private let lengths: [Double]
+    private let meanLength: Double
+    private static let nameWeight = 3.0, keywordWeight = 3.0, summaryWeight = 1.0
+    private static let saturation = 1.5, lengthEffect = 0.75
+    /// How much of a word's score a longer word it begins earns, so "cal" reaches "calendar".
+    private static let prefixShare = 0.5
 
-    /// O(total words in all entries).
+    /// O(total words in all entries + distinct words x log distinct words).
     public init(_ entries: [Capability]) {
-        var postings: [String: [(entry: Int, weight: Int)]] = [:]
+        var postings: [String: [(entry: Int, count: Double)]] = [:]
+        var lengths: [Double] = []
         for (index, entry) in entries.enumerated() {
-            var best: [String: Int] = [:]
-            for (text, weight) in [(entry.name, 4), (entry.keywords.joined(separator: " "), 3), (entry.summary, 1)] {
-                for word in Self.words(in: text) { best[word] = max(best[word] ?? 0, weight) }
+            var counts: [String: Double] = [:]
+            for (text, weight) in [(entry.name, Self.nameWeight), (entry.keywords.joined(separator: " "), Self.keywordWeight), (entry.summary, Self.summaryWeight)] {
+                for word in Self.words(in: text) { counts[word, default: 0] += weight }
             }
-            for (word, weight) in best { postings[word, default: []].append((index, weight)) }
+            for (word, count) in counts { postings[word, default: []].append((index, count)) }
+            lengths.append(counts.values.reduce(0, +))
         }
         self.entries = entries; self.postings = postings; words = postings.keys.sorted()
+        self.lengths = lengths; meanLength = max(lengths.reduce(0, +) / Double(max(lengths.count, 1)), 1)
     }
 
     /// Words that say nothing about which capability is meant, so a query such as "what is on my calendar" does not match a name that contains "on".
     private static let stopWords: Set<String> = ["the", "and", "for", "with", "you", "are", "not", "this", "that", "from", "into", "what", "how", "can", "all", "any", "has", "have", "was", "but", "use", "via", "on", "to", "my", "do", "is", "of", "in", "it", "me", "an", "or"]
 
+    /// The distinct stemmed words of `text` that say something about what is meant.
+    static func terms(in text: String) -> Set<String> { Set(words(in: text).filter { !stopWords.contains($0) }) }
+
     static func words(in text: String) -> [String] {
         text.lowercased().split { !$0.isLetter && !$0.isNumber }.compactMap { piece in
-            let word = String(piece)
-            guard word.count > 1 else { return nil }
-            return word.count > 3 && word.hasSuffix("s") ? String(word.dropLast()) : word
+            piece.count > 1 ? stem(String(piece)) : nil
         }
+    }
+
+    /// Plural and verb endings off, so "reminders", "reminding" and "remind" meet. Query and index use the same rules, so a stem need not be a word.
+    static func stem(_ word: String) -> String {
+        var stem = word
+        for (suffix, replacement, shortest) in [("ies", "y", 5), ("sses", "ss", 6), ("ches", "ch", 6), ("shes", "sh", 6), ("xes", "x", 5)] where stem.count >= shortest && stem.hasSuffix(suffix) {
+            return String(stem.dropLast(suffix.count)) + replacement
+        }
+        if stem.count > 3, stem.hasSuffix("s"), !stem.hasSuffix("ss"), !stem.hasSuffix("us"), !stem.hasSuffix("is") { stem.removeLast() }
+        for (suffix, shortest) in [("ing", 6), ("ed", 5), ("er", 7)] where stem.count >= shortest && stem.hasSuffix(suffix) {
+            stem.removeLast(suffix.count)
+            if suffix != "er", let last = stem.last, last == stem.dropLast().last, !"aeioulsz".contains(last) { stem.removeLast() }
+            return stem
+        }
+        if stem.count > 3, stem.hasSuffix("e") { stem.removeLast() }
+        return stem
     }
 
     public struct Page: Sendable, Equatable {
@@ -66,24 +93,35 @@ public struct CapabilityCatalog: Sendable {
         public var end: Bool { offset + matches.count >= total }
     }
 
-    /// Entries that share words with `query`, best first; ready ones ahead of blocked ones at equal score. An empty query lists everything ready first.
-    /// A word also matches longer words it begins, at half weight. Entries scoring below `minimumScore` are left out; a name or keyword hit scores 6 or 8, a word in the summary 2.
-    /// O(postings of the query's words and their prefixes, sorted).
-    public func search(_ query: String, kinds: Set<Capability.Kind> = Set(Capability.Kind.allCases), offset: Int = 0, limit: Int = 8, minimumScore: Int = 0) -> Page {
-        var score: [Int: Int] = [:]
-        let asked = Self.words(in: query).filter { !Self.stopWords.contains($0) }
+    /// Entries that share words with `query`, best BM25 score first; ready ones ahead of blocked ones at equal score, and an entry named exactly as the query first of all.
+    /// An empty query lists everything ready first. A word also matches longer words it begins, at half weight. Entries scoring below `minimumScore` are left out.
+    /// O(postings of the query's words and their prefixes + matches x log matches).
+    public func search(_ query: String, kinds: Set<Capability.Kind> = Set(Capability.Kind.allCases), offset: Int = 0, limit: Int = 8, minimumScore: Double = 0) -> Page {
+        var score: [Int: Double] = [:]
+        let asked = Self.terms(in: query)
+        func add(_ word: String, share: Double) {
+            guard let hits = postings[word] else { return }
+            let idf = log(1 + (Double(entries.count) - Double(hits.count) + 0.5) / (Double(hits.count) + 0.5))
+            for hit in hits {
+                let frequency = hit.count * (Self.saturation + 1) / (hit.count + Self.saturation * (1 - Self.lengthEffect + Self.lengthEffect * lengths[hit.entry] / meanLength))
+                score[hit.entry, default: 0] += share * idf * frequency
+            }
+        }
         for word in asked {
-            if let hits = postings[word] { for hit in hits { score[hit.entry, default: 0] += hit.weight * 2 } }
+            add(word, share: 1)
             guard word.count >= 3 else { continue }
             var at = words.partitionPoint { $0 < word }
             while at < words.count, words[at].hasPrefix(word) {
-                if words[at] != word, let hits = postings[words[at]] { for hit in hits { score[hit.entry, default: 0] += hit.weight } }
+                if words[at] != word { add(words[at], share: Self.prefixShare) }
                 at += 1
             }
         }
+        let exact = query.trimmingCharacters(in: .whitespacesAndNewlines).lowercased()
         let candidates = asked.isEmpty ? Array(entries.indices) : Array(score.keys)
         let ranked = candidates.filter { kinds.contains(entries[$0].kind) && score[$0, default: 0] >= minimumScore }.sorted {
             let (a, b) = (entries[$0], entries[$1])
+            let (named, other) = (a.name.lowercased() == exact, b.name.lowercased() == exact)
+            if named != other { return named }
             if score[$0] != score[$1] { return score[$0, default: 0] > score[$1, default: 0] }
             if a.status.isReady != b.status.isReady { return a.status.isReady }
             return (a.name, $0) < (b.name, $1)

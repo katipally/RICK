@@ -44,12 +44,14 @@ The prompt asks every time and does nothing on its own. Not now snoozes that cal
 ## After the meeting
 
 1. Summary and action items from the on-device model, chunked when the transcript outgrows its context.
-2. "Add N action items to Reminders?" is one approval, then each item is added and keeps its `reminder_id`.
+2. "Add N action items to Reminders?" is one approval, then each item is added and keeps its `reminder_id`, which is a routine id for Rick's own reminders (the `rm_` ids from before reminders became routines still resolve) or an Apple Reminders id.
 3. Rick proposes memory facts one by one. Each needs its own tap and is saved with the transcript words as its source.
 
 ## Tool
 
 `meeting_search` takes `query`, `from`, `to` and returns up to 5 meetings with title, time, summary and the best lines tagged Me or Them. It is a read, and its result is marked as untrusted data. It is not offered on a turn that leaves this Mac. Over `rick mcp serve` every read asks first (`ToolGate.grantHeld`).
+
+The `meetings` tool manages them from chat: `list`, `items` (a meeting's action items, or the open ones across recent meetings), `done` (marks one item done; `undo` reopens it) and `delete`. `delete` always shows a card and cannot be undone. Neither it nor `meeting_search` is offered on a turn that leaves this Mac. `meetings_retention_days` and `meetings_enabled` are settings the `settings` tool handles.
 
 ## Settings
 

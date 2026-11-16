@@ -48,14 +48,27 @@ struct SegmentDivider: View {
 
     func scrolled(to y: CGFloat) { offset = y }
 
+    private var pending: Task<Void, Never>?
+
+    /// Runs `load` once the offset has held still for a beat. While the lazy stack realizes the rows of a freshly opened chat the offset jumps several times a frame,
+    /// and a page inserted into that churn is a second update on top of it, which SwiftUI reports as a layout feeding back into itself.
+    func loadOlder(when wanted: Bool, _ load: @escaping () -> Void) {
+        pending?.cancel()
+        pending = wanted ? Task {
+            try? await Task.sleep(for: .milliseconds(100))
+            if !Task.isCancelled { load() }
+        } : nil
+    }
+
     /// Call in the same step that inserts rows above the viewport.
     func willInsertAbove() { restore = (offset, rowsHeight, .now + .milliseconds(600)) }
 
     /// Feed the height of the container holding those rows. Returns the offset to scroll to when the height changed because of an insert.
-    /// Layout can settle over a few passes, so every pass in the window targets the same place.
+    /// Answers once per insert: the height of a lazy stack follows the rows it has realized, so a scroll that answers every change moves what is realized and never settles.
     func rowsResized(to height: CGFloat) -> CGFloat? {
         defer { rowsHeight = height }
         guard let restore, .now < restore.until, height != restore.height else { return nil }
+        self.restore = nil
         return restore.offset + height - restore.height
     }
 }
@@ -70,7 +83,7 @@ extension View {
     func pagesAbove(_ keeper: PrependKeeper, hasMore: Bool, load: @escaping () -> Void) -> some View {
         onScrollGeometryChange(for: TopDistance.self) { TopDistance(offset: $0.contentOffset.y, viewport: $0.containerSize.height) } action: { _, top in
             keeper.scrolled(to: top.offset)
-            if hasMore && top.offset < top.viewport * 2 { load() }
+            keeper.loadOlder(when: hasMore && top.offset < top.viewport * 2, load)
         }
     }
 }

@@ -103,3 +103,15 @@ private let used = [
     let memory = await sessions.messages(inSegment: segment).filter { $0.role == .assistant }.map { $0.memory.first { $0.factID == "b" }?.text }
     #expect(memory == ["", "The user drinks green tea."], "only the replies recorded before the scrub lose the text")
 }
+
+@Test func theFactsAReplyUsedAreSavedEvenWhenTheStopCancelledTheTask() async throws {
+    let sessions = SessionManager(database: try RickDatabase.inMemory())
+    let (segment, id) = try await reply(sessions)
+    let work = Task {
+        while !Task.isCancelled { await Task.yield() }
+        try await sessions.recordMemory(used, for: [id])
+    }
+    work.cancel()
+    try await work.value
+    #expect(await sessions.messages(inSegment: segment).last?.memory == used)
+}

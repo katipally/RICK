@@ -18,8 +18,8 @@ import os
 struct RickApp: App {
     @NSApplicationDelegateAdaptor(AppDelegate.self) private var delegate
     var body: some Scene {
-        Window("Rick", id: "placeholder") { EmptyView() }
-            .defaultLaunchBehavior(.suppressed)
+        // A scene with no window of its own: a URL or Spotlight open instantiates a window scene, and `AppDelegate.application(_:open:)` already handles the link.
+        Settings { EmptyView() }
             .commands {
                 CommandGroup(replacing: .appSettings) {
                     Button("Settings…") { delegate.openSettings() }.keyboardShortcut(",")
@@ -96,12 +96,15 @@ final class AppDelegate: NSObject, NSApplicationDelegate, NSMenuDelegate, Observ
             guard let self else { return }
             do {
                 let home = RickHome.resolved()
-                try await Perf.measure(.launchHomePrepare) { try home.prepare() }
+                // Reading the team verifies the signature chain, which must not run on the main actor; it overlaps the steps below and is awaited where the engine is built.
+                async let peers = PeerPolicy.sameTeam(identifiers: AppEngine.clientIdentifiers)
+                try await Perf.measure(.launchHomePrepare) { try await Self.prepared(home) }
                 RickLog.use(file: home.logFile)
                 Diagnostics.start(home: home)
+                async let meetingsDatabase = Perf.measure(.launchMeetings) { try await MeetingDatabase.open(directory: home.meetings) }
                 let database = try await Perf.measure(.launchMigrate) { try await RickMigration.run(home: home) }
                 var meetingStore: MeetingStore?
-                do { meetingStore = MeetingStore(database: try await MeetingDatabase.open(directory: home.meetings), directory: home.meetings) }
+                do { meetingStore = MeetingStore(database: try await meetingsDatabase, directory: home.meetings) }
                 catch { RickLog.error("Meetings could not open its store: \(error.localizedDescription)") }
                 let core = RickCore(database: database, home: home, meetings: meetingStore)
                 let attachments = AttachmentStore(directory: home.attachments)
@@ -122,7 +125,10 @@ final class AppDelegate: NSObject, NSApplicationDelegate, NSMenuDelegate, Observ
                 afterLaunch.run {
                     Task { await Perf.measure(.launchPrefetchModels) { await core.prefetchModels() } }
                     core.watchNetwork()
-                    core.warmMemory()
+                    core.warmForTurn()
+                    DesktopOCR.warm()
+                    ComputerPermissions.watch()
+                    RickCore.installedApps.watch()
                     Task.detached(priority: .utility) { _ = LoginShellPath.directories }
                 }
                 try await sessions.recoverOrphanedSegments()
@@ -164,11 +170,11 @@ final class AppDelegate: NSObject, NSApplicationDelegate, NSMenuDelegate, Observ
                                             notchOpen: { [weak self] in self?.manager?.isShowingTasks ?? false }, open: { [weak self] in self?.manager?.openTask($0) })
                 notifier.start()
                 self.notifier = notifier
-                notifier.onReminder = { [weak self] in self?.manager?.openReminders() }
-                let pills = ReminderPills(center: core.proactive, store: core.reminderStore)
+                notifier.onReminder = { [weak self] in self?.manager?.openRoutines() }
+                let pills = ReminderPills(center: core.proactive, store: core.routineStore)
                 pills.start()
                 core.onQuiesce { pills.stop() }
-                core.fireReminders = { [weak self] due, now in ReminderFiring.fire(due, at: now, center: core.proactive, store: core.reminderStore, pills: pills, notify: { due, now in Task { await notifier.remind(due, at: now) } }, openList: { self?.manager?.openReminders() }) }
+                core.fireReminders = { [weak self] due, now in ReminderFiring.fire(due, at: now, center: core.proactive, store: core.routineStore, pills: pills, notify: { due, now in Task { await notifier.remind(due, at: now) } }, openList: { self?.manager?.openRoutines() }) }
                 core.proactive.onShown = { if let line = SpokenProactive.line(for: $0), core.speakProactive || SpokenProactive.isTimer($0) { announcer.say(line) } }
                 core.backgroundTasks.onNotice = { announcer.enqueue($0); notifier.consider($0) }
                 core.backgroundTasks.onStarted = { notifier.requestAccess() }
@@ -182,7 +188,7 @@ final class AppDelegate: NSObject, NSApplicationDelegate, NSMenuDelegate, Observ
                 ambient.onBargeIn = { handsFree.bargedIn() }
                 core.ambient = ambient
                 pushToTalk.onTap = { handsFree.tapped() }
-                pushToTalk.onPress = { core.warmMemory(); if core.voiceReady { speech.prewarm() } }
+                pushToTalk.onPress = { core.warmForTurn(); if core.voiceReady { speech.prewarm() } }
                 chat.onUserSend = { replies.cutOff(); handsFree.userSent() }
                 chat.onInterrupt = { replies.cutOff() }
                 replies.onIdle = { handsFree.finishedSpeaking(); announcer.flush() }
@@ -258,8 +264,8 @@ final class AppDelegate: NSObject, NSApplicationDelegate, NSMenuDelegate, Observ
                 core.onQuiesce { proactive.stop(); proactive.clearPending() }
                 proactive.start()
                 Task { await LegacyTimelineOffer.present(home: home, center: proactive) }
-                let promises = PromiseWatcher(center: proactive, reminders: core.reminderStore, isOn: { [unowned core] in core.settingsFile.value.proactive.enabled && core.settingsFile.value.proactive.promises },
-                                              openReminders: { [weak manager] in manager?.openReminders() })
+                let promises = PromiseWatcher(center: proactive, routines: core.routineStore, isOn: { [unowned core] in core.settingsFile.value.proactive.enabled && core.settingsFile.value.proactive.promises },
+                                              openRoutines: { [weak manager] in manager?.openRoutines() })
                 let sideChats = SideChatOffer(center: proactive, sessions: chat.sessions, tasks: core.taskStore, isOn: { [unowned core] in core.settingsFile.value.proactive.enabled && core.settingsFile.value.proactive.sideChats },
                                               move: { [weak chat] topic, keywords, chatID in await chat?.moveTopic(topic, keywords: keywords, from: chatID) })
                 chat.onUserWords = { [weak promises] words, chatID in
@@ -285,10 +291,12 @@ final class AppDelegate: NSObject, NSApplicationDelegate, NSMenuDelegate, Observ
                 followUps.start()
                 core.followUpResumed = { [weak followUps] id, note in followUps?.expect(task: id, note: note) }
                 core.onQuiesce { followUps.stop() }
-                // Each source starts only when its switch is on; with all of them off the service only waits.
-                let opened = await Perf.measure(.launchSources) { await SourcesLive.start(core: core, home: home, meetings: meetingStore) }
-                if let personal = opened {
-                    let habits = HabitSuggester(center: proactive, sources: personal, routines: core.routineStore, isOn: { [unowned core] in core.settingsFile.value.sources.habits })
+                // Each source starts only when its switch is on; with all of them off the service only waits. Nothing below needs it, so it opens beside the engine and Spotlight start.
+                let meetingsStore = meetingStore, settingsFile = core.settingsFile
+                Task {
+                    let opened = await Perf.measure(.launchSources) { await SourcesLive.start(core: core, home: home, meetings: meetingsStore) }
+                    guard let personal = opened else { return }
+                    let habits = HabitSuggester(center: proactive, sources: personal, routines: core.routineStore, isOn: { settingsFile.value.sources.habits })
                     habits.start()
                     core.onQuiesce { habits.stop() }
                 }
@@ -299,7 +307,7 @@ final class AppDelegate: NSObject, NSApplicationDelegate, NSMenuDelegate, Observ
                     for await state in Observations({ CompanionState.resolve(voiceReady: core.voiceReady && core.cursorCompanion, voice: voice.phase, responding: chat.phase == .responding, spokenTurn: chat.lastTurnWasSpoken, speaking: speech.isSpeaking) }) { companion.show(state) }
                 }
                 core.onQuiesce { companionWatch.cancel(); Board.shared.onPoint = nil; companion.show(nil) }
-                let engine = try AppEngine(core: core)
+                let engine = try AppEngine(core: core, policy: await peers)
                 self.engine = engine
                 do {
                     try await engine.start()
@@ -308,7 +316,7 @@ final class AppDelegate: NSObject, NSApplicationDelegate, NSMenuDelegate, Observ
                         await LoginItem.ensureRegistered()
                     }
                 } catch let error as EngineError where error.message == EngineServer.alreadyRunning {
-                    NSApp.terminate(nil)
+                    Self.requestQuit()
                     return
                 } catch {
                     RickLog.error("The engine socket did not start: \(error.localizedDescription)")
@@ -394,6 +402,9 @@ final class AppDelegate: NSObject, NSApplicationDelegate, NSMenuDelegate, Observ
         }
     }
     @objc private func quit() { NSApp.terminate(nil) }
+
+    /// Quits from code that runs inside a main-queue block, such as a main-actor task. `terminate` called there starts a `.terminateLater` wait that never lets main-actor work run, so it is posted as a run-loop source instead.
+    static func requestQuit() { RunLoop.main.perform { MainActor.assumeIsolated { NSApp.terminate(nil) } } }
     @objc private func endFreeMode() { core?.approver.endSessionPass() }
     @objc fileprivate func stopEverythingNow() { Task { await stopEverything() } }
 
@@ -429,6 +440,9 @@ final class AppDelegate: NSObject, NSApplicationDelegate, NSMenuDelegate, Observ
     /// Longest a quit waits for shutdown before the app goes anyway.
     private static let quitDeadline: Duration = .seconds(5)
 
+    /// Creates the home folders off the main actor, which `Perf.measure` would otherwise run them on.
+    @concurrent private static func prepared(_ home: RickHome) async throws { try home.prepare() }
+
     /// Runs `steps` in order and returns the name of the one still running when `limit` passes, or nil when all finished. Steps after a missed deadline never start.
     static func runQuitSteps(within limit: Duration, _ steps: [(name: String, run: @Sendable () async -> Void)]) async -> String? {
         let current = OSAllocatedUnfairLock<String?>(initialState: nil)
@@ -446,9 +460,9 @@ final class AppDelegate: NSObject, NSApplicationDelegate, NSMenuDelegate, Observ
         guard let chat else { return .terminateNow }
         switch quitGate.request() {
         case .proceed: return .terminateNow
-        case .wait: return .terminateCancel
+        case .wait: return .terminateLater
         case .shutDown:
-            // Shutdown cannot ride on `.terminateLater`: its nested event loop does not run the main queue, so main-actor work and the deadline timer never fire. Cancel, run it in the normal loop, then terminate again.
+            // Cancelling and terminating again would answer a quit Apple event with "User canceled (-128)", so the reply is held until shutdown ends. The nested loop of `.terminateLater` runs main-actor work only when `terminate` came from a run-loop source, never from inside a main-queue block: see `requestQuit`.
             chat.interrupt()
             chat.core.approvals.cancelAll()
             voice?.cancel()
@@ -490,29 +504,30 @@ final class AppDelegate: NSObject, NSApplicationDelegate, NSMenuDelegate, Observ
                     chat.core.mcp.killAllNow()
                     chat.core.toolSystem.browser?.killNow()
                 }
-                quitGate.shutdownEnded()
-                NSApp.terminate(nil)
+                for _ in 0..<quitGate.shutdownEnded() { NSApp.reply(toApplicationShouldTerminate: true) }
             }
-            return .terminateCancel
+            return .terminateLater
         }
     }
     func applicationShouldTerminateAfterLastWindowClosed(_ sender: NSApplication) -> Bool { false }
 }
 
-/// Quit takes two passes: the first request starts shutdown and is cancelled, the request that follows shutdown goes through. Requests during shutdown change nothing.
+/// The first quit request starts shutdown and its reply is held until it ends. A request during shutdown is held too, and answered when shutdown ends: cancelling it would answer a quit Apple event with -128 and refuse a logout. One after it goes through.
 struct QuitGate {
     enum Verdict { case shutDown, wait, proceed }
     private enum Phase { case idle, shuttingDown, readyToQuit }
     private var phase = Phase.idle
+    private var waiting = 0
 
     mutating func request() -> Verdict {
         switch phase {
         case .idle: phase = .shuttingDown; return .shutDown
-        case .shuttingDown: return .wait
+        case .shuttingDown: waiting += 1; return .wait
         case .readyToQuit: return .proceed
         }
     }
-    mutating func shutdownEnded() { phase = .readyToQuit }
+    /// How many held requests to answer: the first and every one that came during shutdown.
+    mutating func shutdownEnded() -> Int { phase = .readyToQuit; return 1 + waiting }
 }
 
 /// The one point where work that nothing waits for starts: once the notch is up and the launch has had a moment to settle, so none of it competes with the first paint or the first answer.

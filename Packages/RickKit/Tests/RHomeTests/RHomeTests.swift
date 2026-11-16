@@ -39,7 +39,7 @@ private func settingsFile(_ home: RickHome) -> ConfigFile<RickSettings> {
 
 @Test func aKeyOfTheWrongTypeOrOutOfRangeOnlyAffectsItself() throws {
     let s = try RickSettings.decode(Data(#"{"session_gap_minutes":"soon","voice_enabled":false,"approval_mode":7,"model_chain":"x","proactive":{"enabled":"no","quiet_hours":true},"fan_out_limit":0,"long_job_minutes":999999}"#.utf8))
-    #expect(s.sessionGapMinutes == 0 && !s.voiceEnabled && s.approvalMode == .askOnce && s.modelChain == ["local"])
+    #expect(s.sessionGapMinutes == 0 && !s.voiceEnabled && s.approvalMode == .auto && s.modelChain == ["local"])
     #expect(s.proactive.enabled && s.proactive.quietHours)
     #expect(s.fanOutLimit == 1 && s.longJobMinutes == 1440)
 }
@@ -279,6 +279,21 @@ func anOldHelperAndImageRouteBecomeAuxModels(json: String, aux: [String: String]
     #expect(seen == [5, 60, 15])
 }
 
+@MainActor @Test func everyWriterOfTheFileSignalsOneChangeAndAnUnchangedWriteSignalsNone() async throws {
+    let home = tempHome()
+    defer { try? FileManager.default.removeItem(at: home.root) }
+    try home.prepare()
+    let file = settingsFile(home)
+    file.start()
+    var changes = file.changes().makeAsyncIterator()
+    try file.update { $0.sessionGapMinutes = 15 }
+    #expect(await changes.next() != nil, "a write from the app")
+    try file.update { $0.sessionGapMinutes = 15 }
+    try Data(#"{"session_gap_minutes": 45}"#.utf8).write(to: home.settings)
+    #expect(await changes.next() != nil, "an edit by hand, seen by the file watch, and not the unchanged write before it")
+    #expect(file.value.sessionGapMinutes == 45)
+}
+
 @Test func logRotatesPastTheLimit() throws {
     let folder = FileManager.default.temporaryDirectory.appendingPathComponent("rick-log-\(UUID().uuidString)", isDirectory: true)
     defer { try? FileManager.default.removeItem(at: folder) }
@@ -353,9 +368,9 @@ func anOldHelperAndImageRouteBecomeAuxModels(json: String, aux: [String: String]
     #expect(try RickSettings.decode(Data(text.utf8)) == custom)
 }
 
-@Test func approvalModeDefaultsToAskOnceAndSurvivesARoundTrip() throws {
-    #expect(try RickSettings.decode(Data("{}".utf8)).approvalMode == .askOnce)
-    #expect(try RickSettings.decode(Data(#"{"approval_mode":"bogus"}"#.utf8)).approvalMode == .askOnce)
+@Test func approvalModeDefaultsToAutoAndSurvivesARoundTrip() throws {
+    #expect(try RickSettings.decode(Data("{}".utf8)).approvalMode == .auto)
+    #expect(try RickSettings.decode(Data(#"{"approval_mode":"bogus"}"#.utf8)).approvalMode == .auto)
     let auto = try RickSettings.decode(Data(#"{"approval_mode":"auto"}"#.utf8))
     #expect(auto.approvalMode == .auto)
     let text = String(decoding: try auto.encoded(), as: UTF8.self)

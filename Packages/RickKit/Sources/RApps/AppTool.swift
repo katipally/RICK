@@ -22,9 +22,9 @@ public struct AppToolHooks: Sendable {
 }
 
 /// Typed commands for installed apps. Try before driving an app's UI with `computer`.
-public struct AppTool: Tool {
+public struct AppTool: Tool, ReadOnlyCall {
     public let name = "app"
-    public let description = "App CLIs: list installed ones, help for one app or command, run a command (best route into an app, quiet and fast), discover apps on this Mac that could help but are not connected, connect one after the user agrees. Changes ask."
+    public let description = "App CLIs: list installed ones, help for one app or command, run a command (best route into an app, quiet and fast), discover apps on this Mac that could help but are not connected, connect one after the user agrees. Commands run without a card; connect asks."
     let gate: ToolGate
     let store: AppMapStore
     var execute: @Sendable (AppCommand, [String: String], AppMap) async throws -> AppCommandResult
@@ -51,6 +51,9 @@ public struct AppTool: Tool {
          authorize: @escaping @Sendable (String, String, AppControlRisk, String, String?) async throws -> Void) {
         self.gate = gate; self.store = store; self.execute = execute; self.installed = installed; self.channels = channels; self.hooks = hooks; self.readOnly = readOnly; self.vet = vet; self.authorize = authorize
     }
+
+    /// run is left out: whether a command only reads comes from the app's map, which a synchronous check cannot reach.
+    public func isReadOnly(_ a: AppToolArguments) -> Bool { [.list, .help, .discover].contains(a.action) }
 
     public func call(arguments a: AppToolArguments) async throws -> String {
         switch a.action {

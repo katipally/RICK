@@ -12,7 +12,7 @@ final class HistoryBrowser {
         var id: String { summary.id }
     }
 
-    private(set) var entries: [Entry] = []
+    private(set) var entries: [Entry] = [] { didSet { revision &+= 1 } }
     /// Every side chat, kept apart from the paged list so an old one still shows. Empty while searching.
     private(set) var sideEntries: [Entry] = []
     private(set) var hasMore = false
@@ -25,6 +25,11 @@ final class HistoryBrowser {
     @ObservationIgnored private var cursor: SessionManager.SegmentCursor?
     @ObservationIgnored private var isLoading = false
     @ObservationIgnored private var generation = 0
+    /// Counts changes to `entries`, which is what the grouped list is cached against.
+    @ObservationIgnored private var revision = 0
+    @ObservationIgnored fileprivate var groupCache: GroupCache?
+    /// How many times the grouping was built, not served from the cache.
+    @ObservationIgnored private(set) var groupBuilds = 0
 
     init(sessions: SessionManager) { self.sessions = sessions }
 
@@ -124,11 +129,24 @@ struct DayGroup: Identifiable {
     var id: DayBucket { bucket }
 }
 
+fileprivate struct GroupCache {
+    let revision: Int
+    let excluding: String?
+    let day: Date
+    let calendar: Calendar
+    let groups: [DayGroup]
+}
+
 extension HistoryBrowser {
-    /// `entries` split by day in their order, skipping `excluding`. O(entries).
+    /// `entries` split by day in their order, skipping `excluding`. O(entries) the first time it is asked after `entries` or the day changed, O(1) after.
     func grouped(excluding id: String?, now: Date = .now, calendar: Calendar = .current) -> [DayGroup] {
+        let day = calendar.startOfDay(for: now)
+        if let cache = groupCache, cache.revision == revision, cache.excluding == id, cache.day == day, cache.calendar == calendar { return cache.groups }
         var buckets: [DayBucket: [Entry]] = [:]
         for entry in entries where entry.id != id && !entry.summary.side { buckets[.of(entry.summary.lastActivityAt, now: now, calendar: calendar), default: []].append(entry) }
-        return DayBucket.allCases.compactMap { bucket in buckets[bucket].map { DayGroup(bucket: bucket, entries: $0) } }
+        let groups = DayBucket.allCases.compactMap { bucket in buckets[bucket].map { DayGroup(bucket: bucket, entries: $0) } }
+        groupCache = GroupCache(revision: revision, excluding: id, day: day, calendar: calendar, groups: groups)
+        groupBuilds += 1
+        return groups
     }
 }

@@ -28,6 +28,18 @@ private let schedule = #"""
     #expect(try JSONDecoder().decode(WidgetTree.self, from: JSONEncoder().encode(tree)) == tree)
 }
 
+@Test func anImageOnlyCardIsSpokenByItsCaptionItsSymbolOrItsCount() throws {
+    func spoken(_ json: String) throws -> String { WidgetCard.fallback("", for: try WidgetTree(json: json)) }
+    #expect(try spoken(#"{"type":"image","symbol":"calendar","text":"Next week"}"#) == "Next week")
+    #expect(try spoken(#"{"type":"image","symbol":"calendar.badge.clock"}"#) == "calendar badge clock")
+    #expect(try spoken(#"{"type":"row","children":[{"type":"image","symbol":"sun.max"},{"type":"image","symbol":"moon"}]}"#) == "sun max\nmoon")
+    #expect(try spoken(#"{"type":"image","mode":"gallery","items":[{"title":"","symbol":"photo"},{"title":"","symbol":"photo"}]}"#) == "Pictures: 2 images")
+    #expect(try spoken(#"{"type":"image","mode":"gallery","items":[{"title":"","symbol":"photo"}]}"#) == "Pictures: 1 image")
+    #expect(try spoken(#"{"type":"image","mode":"gallery","items":[{"title":"Sunset","symbol":"photo"},{"title":"Dawn","symbol":"photo"}]}"#) == "Pictures: Sunset, Dawn")
+    #expect(try spoken(#"{"type":"image","mode":"people","items":[{"title":"Ana"},{"title":"Bo"}]}"#) == "People: Ana, Bo")
+    #expect(WidgetCard.fallback("A chart of sales.", for: try WidgetTree(json: #"{"type":"image","symbol":"star"}"#)) == "A chart of sales.")
+}
+
 @Test func everyLimitIsRefusedWithAMessageThatNamesIt() throws {
     #expect(refused(texts(1, size: WidgetLimits.bytes))?.contains("32000") == true)
     #expect(refused(texts(WidgetLimits.nodes))?.contains("250") == true)

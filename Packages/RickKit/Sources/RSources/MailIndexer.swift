@@ -31,16 +31,19 @@ struct MailIndexer: Sendable {
         var stored = 0
         for _ in 0..<Self.batchesPerPass {
             try Task.checkCancellation()
-            let rows = try await source.read { [after] db in
-                try Array(Row.fetchCursor(db, sql: """
+            let scan = try await source.read { [after] db in
+                try SourceScan(Row.fetchCursor(db, sql: """
                     SELECT m.ROWID AS id, m.date_received AS ts, coalesce(a.address, '') AS sender, coalesce(a.comment, '') AS name, coalesce(s.subject, '') AS subject, coalesce(b.url, '') AS mailbox
                     FROM messages m LEFT JOIN subjects s ON s.ROWID = m.subject LEFT JOIN addresses a ON a.ROWID = m.sender LEFT JOIN mailboxes b ON b.ROWID = m.mailbox
                     WHERE m.ROWID > ? AND m.deleted = 0 ORDER BY m.ROWID LIMIT ?
-                    """, arguments: [after, Self.batch]).map { Envelope(id: $0["id"], at: $0["ts"], sender: $0["sender"], name: $0["name"], subject: $0["subject"], mailbox: $0["mailbox"]) })
+                    """, arguments: [after, Self.batch]), "mail envelope") { row in
+                    Envelope(id: try row.decode(forColumn: "id"), at: try row.decode(forColumn: "ts"), sender: try row.decode(forColumn: "sender"), name: try row.decode(forColumn: "name"),
+                             subject: try row.decode(forColumn: "subject"), mailbox: try row.decode(forColumn: "mailbox"))
+                }
             }
-            guard let last = rows.last?.id else { break }
+            guard let last = scan.lastID else { break }
             var tally: [String: (name: String, count: Int, last: Int64)] = [:]
-            let kept = rows.filter { $0.at >= floor }.map { envelope in
+            let kept = scan.items.filter { $0.at >= floor }.map { envelope in
                 var redacted = envelope
                 redacted.subject = redactor.redact(String(envelope.subject.prefix(300)))
                 redacted.mailbox = URL(string: envelope.mailbox)?.lastPathComponent.removingPercentEncoding ?? ""

@@ -259,27 +259,97 @@ private func cachingModel(_ session: URLSession, key: String, id: String, learne
     OpenAIChatModel(transport: CloudTransport(session: session) { key }, modelID: id, baseURL: URL(string: "https://openrouter.test/api/v1")!, quirks: OpenAIQuirks(effortObject: true, cachesAnthropic: true), learned: learned)
 }
 
-@Test func anAnthropicModelOnOpenRouterAsksForCachingAndOthersDoNot() async throws {
-    for id in ["anthropic/claude-sonnet-5.5", "~anthropic/claude-sonnet-latest"] {
-        let body = try await firstBody(openAIText("ok")) { cachingModel($0, key: $1, id: id) }
-        #expect(body["cache_control"] as? [String: String] == ["type": "ephemeral"], "\(id)")
+private func openRouterModel(_ session: URLSession, key: String, id: String = "anthropic/claude-sonnet-5.5", ttl: CacheTTL = .fiveMinutes) -> OpenAIChatModel {
+    var model = cachingModel(session, key: key, id: id)
+    model.ttl = ttl
+    return model
+}
+
+private func cacheParts(_ body: [String: Any]) -> [[String: Any]] {
+    (body["messages"] as? [[String: Any]] ?? []).flatMap { $0["content"] as? [[String: Any]] ?? [] }.filter { $0["cache_control"] != nil }
+}
+
+/// Two rounds of one turn, the first calling a tool, as the raw bytes each request sent.
+private func twoRounds(_ model: (URLSession, String) -> OpenAIChatModel, instructions: String = "You are Rick.") async throws -> [Data] {
+    let key = freshKey("sk-test-"), sent = Sent()
+    let session = StubCloud.session(key: key) { _, body in
+        sent.add(body)
+        return sent.bodies.count == 1 ? StubCloud.Reply(chunks: openAIToolCall(id: "call_1", name: "probe", json: [#"{"query":"alpha"}"#])) : StubCloud.Reply(chunks: openAIText("Found alpha."))
     }
+    let entry = Transcript.Entry.instructions(.init(segments: [.text(.init(content: instructions))], toolDefinitions: []))
+    _ = try await runCloud(cloudLoop(model(session, key), tools: [CloudProbe()]), history: [entry])
+    return sent.bodies
+}
+
+private final class Sent: @unchecked Sendable {
+    private let lock = NSLock()
+    private var all: [Data] = []
+    func add(_ body: Data) { lock.withLock { all.append(body) } }
+    var bodies: [Data] { lock.withLock { all } }
+}
+
+@Test(arguments: [CacheTTL.hour, .fiveMinutes]) func anAnthropicModelOnOpenRouterMarksTheSystemPromptAndTheLastTwoMessages(ttl: CacheTTL) async throws {
+    let bodies = try await twoRounds { openRouterModel($0, key: $1, ttl: ttl) }.map(decoded)
+    let standard = ["type": "ephemeral"]
+    for body in bodies {
+        #expect(body["cache_control"] == nil, "a top-level marker would take a breakpoint and fix every one at 5 minutes")
+        let messages = try #require(body["messages"] as? [[String: Any]])
+        let system = try #require(messages.first?["content"] as? [[String: Any]])
+        #expect(messages.first?["role"] as? String == "system" && system.count == 1 && system[0]["text"] as? String == "You are Rick.")
+        #expect(system[0]["cache_control"] as? [String: String] == (ttl == .hour ? ["type": "ephemeral", "ttl": "1h"] : standard), "the long lifetime goes on the stable prefix")
+        #expect(messages.dropFirst().flatMap { $0["content"] as? [[String: Any]] ?? [] }.allSatisfy { $0["cache_control"] == nil || $0["cache_control"] as? [String: String] == standard }, "messages keep the cheaper 5 minutes")
+    }
+    #expect(cacheParts(bodies[0]).count == 2 && cacheParts(bodies[1]).count == 3, "the system prompt and the last two messages: within Anthropic's four")
+    let second = try #require(bodies[1]["messages"] as? [[String: Any]])
+    #expect(second.map { $0["role"] as? String } == ["system", "user", "assistant", "tool"])
+    #expect(second[1]["content"] is [[String: Any]] && second[2]["content"] is NSNull && (second[3]["content"] as? [[String: Any]])?.last?["cache_control"] != nil, "the breakpoint follows the newest tool result and skips a turn with no text")
+}
+
+@Test func othersOnOpenRouterAndPlainServersAreSentNoMarkers() async throws {
     for id in ["openai/gpt-6.1-sol", "google/gemini-3.8-flash", "deepseek/deepseek-v4-pro", "notanthropic/model"] {
-        #expect(try await firstBody(openAIText("ok")) { cachingModel($0, key: $1, id: id) }["cache_control"] == nil, "\(id) caches by itself")
+        let body = decoded(try await twoRounds { openRouterModel($0, key: $1, id: id) }[0])
+        #expect(body["cache_control"] == nil && cacheParts(body).isEmpty && (body["messages"] as? [[String: Any]])?.first?["content"] is String, "\(id) caches by itself")
     }
-    #expect(try await firstBody(openAIText("ok")) { openAIModel($0, key: $1) }["cache_control"] == nil, "a plain server is never sent it")
+    let plain = decoded(try await twoRounds { openAIModel($0, key: $1) }[0])
+    #expect(plain["cache_control"] == nil && cacheParts(plain).isEmpty && plain["prompt_cache_key"] == nil, "a plain server is never sent them")
+}
+
+@Test func aRequestNothingWillFollowUpCarriesNoMarker() async throws {
+    let body = try await firstBody(openAIText("ok"), tools: []) { openRouterModel($0, key: $1, ttl: .hour) }
+    #expect(cacheParts(body).isEmpty && (body["messages"] as? [[String: Any]])?.allSatisfy { $0["content"] is String } == true)
+}
+
+@Test func twoSuccessiveRequestsShareTheirPrefixByteForByte() async throws {
+    let bodies = try await twoRounds { openRouterModel($0, key: $1, ttl: .hour) }
+    let first = try #require(String(data: bodies[0], encoding: .utf8)), second = try #require(String(data: bodies[1], encoding: .utf8))
+    let end = try #require(first.range(of: #"],"model":"#))
+    #expect(second.hasPrefix(String(first[..<end.lowerBound])), "everything the first round sent, markers included, opens the second")
+    func encoded(_ value: Any?) throws -> Data { try JSONSerialization.data(withJSONObject: [value as Any], options: .sortedKeys) }
+    let (one, two) = (decoded(bodies[0]), decoded(bodies[1]))
+    #expect(try encoded(one["tools"]) == encoded(two["tools"]), "tool definitions encode identically each round")
+    #expect(try encoded((one["messages"] as? [Any])?.first) == encoded((two["messages"] as? [Any])?.first), "so does the system prompt")
+    let again = try await twoRounds { openRouterModel($0, key: $1, ttl: .hour) }
+    #expect(again == bodies, "the same turn encodes to the same bytes in a new request")
+}
+
+@Test func theOpenAICacheKeyFollowsTheSystemPromptAcrossRounds() async throws {
+    let bodies = try await twoRounds { openAIModel($0, key: $1, quirks: .openAI) }.map(decoded)
+    let key = try #require(bodies[0]["prompt_cache_key"] as? String)
+    #expect(key.hasPrefix("rick-") && bodies[1]["prompt_cache_key"] as? String == key)
+    let other = decoded(try await twoRounds({ openAIModel($0, key: $1, quirks: .openAI) }, instructions: "You are someone else.")[0])
+    #expect(other["prompt_cache_key"] as? String != key)
 }
 
 @Test func aServerThatRefusesCacheControlIsAskedAgainWithoutItAndRemembersIt() async throws {
     let key = freshKey("sk-test-"), seen = Seen(), learned = LearnedQuirks(), base = URL(string: "https://openrouter.test/api/v1")!
     let session = StubCloud.session(key: key) { request, body in
         seen.add(request, body)
-        return decoded(body)["cache_control"] != nil ? error(400, "Unrecognized key(s) in object: 'cache_control'") : StubCloud.Reply(chunks: openAIText("ok"))
+        return String(decoding: body, as: UTF8.self).contains("cache_control") ? error(400, "Unrecognized key(s) in object: 'cache_control'") : StubCloud.Reply(chunks: openAIText("ok"))
     }
     let model = cachingModel(session, key: key, id: "anthropic/claude-sonnet-5.5", learned: learned)
-    _ = try await runCloud(cloudLoop(model, tools: []))
-    #expect(seen.requests.map { $0.body["cache_control"] != nil } == [true, false])
-    _ = try await runCloud(cloudLoop(model, tools: []))
+    _ = try await runCloud(cloudLoop(model, tools: [CloudProbe()]))
+    #expect(seen.requests.map { String(decoding: try! JSONSerialization.data(withJSONObject: $0.body), as: UTF8.self).contains("cache_control") } == [true, false])
+    _ = try await runCloud(cloudLoop(model, tools: [CloudProbe()]))
     #expect(seen.count == 3 && !learned.quirks(base, "anthropic/claude-sonnet-5.5", default: OpenAIQuirks()).cachesAnthropic, "later rounds do not pay for the same 400")
 }
 

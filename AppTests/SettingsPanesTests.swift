@@ -262,6 +262,21 @@ final class SettingsPanesTests: XCTestCase {
         XCTAssertEqual(ModelsPane.override("gpt-5.6-sol", default: "gpt-5.6-terra"), "gpt-5.6-sol")
     }
 
+    func testErasingTheKeysLeavesNoKeyedProviderBehindWithoutARestart() async throws {
+        let root = folder()
+        let home = RickHome(root: root)
+        try home.prepare()
+        defer { try? FileManager.default.removeItem(at: root) }
+        let core = RickCore(database: try RickDatabase.inMemory(), home: home)
+        try core.connect(.openai, key: "sk-test-\(UUID().uuidString)")
+        try core.connect(.anthropic, key: "sk-test-\(UUID().uuidString)")
+        XCTAssertEqual(core.keyedProviders, [.openai, .anthropic])
+        try await core.forgetAllKeys()
+        XCTAssertTrue(core.keyedProviders.isEmpty)
+        await core.refreshKeyedProviders()
+        XCTAssertTrue(core.keyedProviders.isEmpty, "the Keychain agrees with the set")
+    }
+
     func testConnectingNeedsAKeyAndAgreementTogetherAndDisconnectingRemovesBoth() throws {
         let root = folder()
         let home = RickHome(root: root)

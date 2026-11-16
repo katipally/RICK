@@ -154,7 +154,7 @@ private struct DenyingModel: ChatModel {
     reply.apply(.started(id: "s", name: "tool", argument: ""))
     reply.finish(.stopped)
     guard case .tool(let step) = reply.parts[0] else { Issue.record("Expected a step"); return }
-    #expect(step.status == .failed && step.result == "Stopped")
+    #expect(step.status == .cancelled && step.result == "Stopped")
     #expect(reply.end == .stopped)
 }
 

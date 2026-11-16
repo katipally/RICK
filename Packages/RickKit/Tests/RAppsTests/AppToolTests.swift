@@ -82,6 +82,13 @@ private func call(_ tool: AppTool, _ action: AppToolAction, app: String? = nil, 
 }
 
 @MainActor struct AppToolTests {
+    @Test func onlyListHelpAndDiscoverAreReadOnlyCalls() {
+        let rig = ToolRig(); defer { rig.cleanUp() }
+        let tool = rig.tool()
+        #expect([AppToolAction.list, .help, .discover].allSatisfy { tool.isReadOnly(.init(action: $0)) })
+        #expect([AppToolAction.run, .connect].allSatisfy { !tool.isReadOnly(.init(action: $0)) })
+    }
+
     @Test func listAndHelpNeedNoGate() async throws {
         let rig = ToolRig(); defer { rig.cleanUp() }
         let empty = try await call(rig.tool(), .list)

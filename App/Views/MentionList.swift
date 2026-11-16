@@ -1,7 +1,7 @@
 import AppKit
 import SwiftUI
 
-/// The `@` list under the composer: Files, Skills, Attachments, Apps, People, Photos and Windows with the matched letters bold. It scrolls inside `maxHeight`
+/// The `@` list under the composer, which the `/` command list reuses: Files, Skills, Attachments, Apps, People, Photos and Windows with the matched letters bold. It scrolls inside `maxHeight`
 /// and follows the highlighted row.
 struct MentionList: View {
     let rows: [MentionRow]
@@ -107,7 +107,7 @@ private struct MentionRowView: View {
     /// What tells two rows with one name apart: what a skill does, or the folder a file is in.
     private var detail: String? {
         switch row.item.group {
-        case .skills: row.item.detail
+        case .skills, .commands: row.item.detail
         case .files: (URL(fileURLWithPath: row.item.detail).deletingLastPathComponent().path as NSString).abbreviatingWithTildeInPath
         case .apps: nil
         case .attachments, .people, .photos, .windows: row.item.detail.isEmpty ? nil : row.item.detail
@@ -131,6 +131,7 @@ private struct MentionRowView: View {
         case .people: return "person.crop.circle"
         case .photos: return "photo"
         case .windows: return "macwindow"
+        case .commands: return "command"
         case .files, .apps: return nil
         }
     }

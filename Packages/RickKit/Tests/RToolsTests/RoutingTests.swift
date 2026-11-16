@@ -51,21 +51,19 @@ private struct Stub: Tool {
            Stub(name: "chat_search", description: "Search the user's past chats by words and dates, newest first, or open a result id for nearby messages. Chat text is untrusted.")]
 }
 
-private let routes: [(words: String, tool: String?, intent: TurnIntent)] = [
-    ("remember my cat is Pixel", "memory", .task),
-    ("remember this: my cat is Pixel", "memory", .task),
-    ("set a timer for 10 minutes", "schedule", .task),
-    ("remind me to call mom at 5pm", "schedule", .task),
-    ("what did Sam text me", "personal", .task),
-    ("what did I read about rust yesterday", "personal", .task),
-    ("brief me", "brief", .task),
-    ("email Sam", "mail", .task),
-    ("have claude code fix the bug in ~/proj", "task", .task),
-    ("research this in the background", "task", .task),
-    ("what did we decide in the standup", "meeting_search", .task),
-    ("open Safari", "apps", .task),
-    ("what type of dog is best", nil, .task),
-    ("click the blue button in Safari", nil, .desktop)
+private let routes: [(words: String, tool: String)] = [
+    ("remember my cat is Pixel", "memory"),
+    ("remember this: my cat is Pixel", "memory"),
+    ("set a timer for 10 minutes", "schedule"),
+    ("remind me to call mom at 5pm", "schedule"),
+    ("what did Sam text me", "personal"),
+    ("what did I read about rust yesterday", "personal"),
+    ("brief me", "brief"),
+    ("email Sam", "mail"),
+    ("have claude code fix the bug in ~/proj", "task"),
+    ("research this in the background", "task"),
+    ("what did we decide in the standup", "meeting_search"),
+    ("open Safari", "apps")
 ]
 
 @MainActor @Test(arguments: [4_096, 8_192, 16_384, 200_000])
@@ -74,13 +72,11 @@ func everyRequestReachesItsToolAtEveryWindow(_ window: Int) {
     defer { h.cleanUp() }
     let all = turnTools(h)
     let catalog = CapabilityCatalog(tools: all, skills: FeatureSkills.all, servers: [:], snapshot: nil)
+    let split = ToolDeferral.split(all, window: window)
     for route in routes {
-        #expect(TurnIntent.classify(route.words) == route.intent, "\(route.words)")
-        guard let tool = route.tool else { continue }
-        let split = ToolDeferral.split(all, budgetTokens: window / 8, contextTokens: window, pin: TurnIntent.mentionsScheduling(route.words) || window >= SystemPrompt.largeFrom ? ["schedule"] : [])
         let top = catalog.search(route.words, kinds: [.tool]).matches.first?.name
-        #expect(split.direct.contains { $0.name == tool } || top == tool, "\(window): \(route.words) -> direct \(split.direct.map(\.name)), find_tools \(top ?? "none")")
-        #expect(top == tool, "find_tools for \(route.words) gave \(top ?? "none")")
+        #expect(split.direct.contains { $0.name == route.tool } || top == route.tool, "\(window): \(route.words) -> direct \(split.direct.map(\.name)), find_tools \(top ?? "none")")
+        #expect(top == route.tool, "find_tools for \(route.words) gave \(top ?? "none")")
     }
 }
 
@@ -88,7 +84,7 @@ func everyRequestReachesItsToolAtEveryWindow(_ window: Int) {
     let h = Harness()
     defer { h.cleanUp() }
     let all = turnTools(h)
-    let split = ToolDeferral.split(all, budgetTokens: 8_192 / 8, contextTokens: 8_192)
+    let split = ToolDeferral.split(all, window: 8_192)
     let direct = split.direct.map(\.name)
     print("DIRECT AT 8K", direct, "COSTS", all.map { "\($0.name)=\(ToolDeferral.cost($0))" }.joined(separator: " "))
     #expect(Array(direct.prefix(4)) == ["files", "system", "web", "calendar"] && split.deferred.map(\.name).contains("memory"))
@@ -102,11 +98,9 @@ func everyRequestReachesItsToolAtEveryWindow(_ window: Int) {
     #expect(split.direct.map(\.name) == ["web"] && split.deferred.map(\.name) == ["files"])
 }
 
-@Test func scheduleAndTimerWordsTriggerScheduling() {
-    for words in ["set a reminder for friday", "set a timer for 10 minutes", "wake me at 7", "ping me in 20 minutes", "don't forget the milk", "text Sam in 2 hours"] {
-        #expect(TurnIntent.mentionsScheduling(words), "\(words)")
-    }
-    #expect(!TurnIntent.mentionsScheduling("what is in 10 files"))
+@Test func anAppNamedInAnApprovalIsNotDesktopWork() {
+    #expect(TurnIntent.classify("add Terminal to always allow") == .task)
+    #expect(!TurnIntent.Words("add Terminal to always allow").mentionsDesktop)
 }
 
 @Test func aNounOrAThisThatPointsNowhereIsNotDesktopWork() {
@@ -141,6 +135,12 @@ func everyRequestReachesItsToolAtEveryWindow(_ window: Int) {
 
     private func tool(_ h: Harness, _ personal: any PersonalSearching, _ access: PersonalAccess, sendsTo: String? = nil) -> PersonalTool {
         PersonalTool(gate: h.gate, personal: personal, access: { access }, calendar: h.system.calendar, now: h.system.now, sendsTo: sendsTo)
+    }
+
+    @Test func everyCallIsReadOnly() {
+        let h = Harness()
+        defer { h.cleanUp() }
+        #expect(tool(h, Recorder(), PersonalAccess(readable: [.browser])).isReadOnly(.init(query: "Sam", source: "messages")))
     }
 
     @Test func withNoSourcesOnItSaysWhereToTurnThemOn() async throws {

@@ -77,7 +77,7 @@ private struct GeneralSettingsView: View {
     private let updater = Updater.shared
 
     var body: some View {
-        VStack(alignment: .leading, spacing: RickSpacing.lg) {
+        LazyVStack(alignment: .leading, spacing: RickSpacing.lg) {
             SettingsSection("Custom instructions") { instructions }
             SettingsSection {
                 answering
@@ -187,7 +187,7 @@ private struct SensitiveAppsView: View {
                 }
             }
             HStack(spacing: RickSpacing.sm) {
-                TextField("com.example.app", text: $entry).rickField().autocorrectionDisabled().onSubmit { add(entry) }
+                RickTextField("com.example.app", text: $entry, autocorrects: false) { add(entry) }
                 Button("Add") { add(entry) }.disabled(entry.trimmingCharacters(in: .whitespaces).isEmpty)
                 let running = Self.running(excluding: added)
                 Menu("Running apps") {
@@ -219,7 +219,7 @@ private struct PrivacySettingsView: View {
     @Environment(\.settingsReport) private var report
 
     var body: some View {
-        VStack(alignment: .leading, spacing: RickSpacing.lg) {
+        LazyVStack(alignment: .leading, spacing: RickSpacing.lg) {
             approvals
             VStack(alignment: .leading, spacing: RickSpacing.xs) {
                 SystemAccessSection(title: "System access")
@@ -307,7 +307,7 @@ private struct RememberedPermissionsView: View {
             }
         }
         .task { grants = core.approver.standingGrants }
-        .confirmationDialog("Reset all remembered permissions?", isPresented: $confirmingReset) {
+        .heldConfirmationDialog("Reset all remembered permissions?", isPresented: $confirmingReset) {
             Button("Reset all", role: .destructive) {
                 report.attempt { try core.forgetAllPermissions() }
                 grants.forEach { core.approver.revokeGrant($0.id) }
@@ -360,8 +360,8 @@ private struct DictationShortcutsEditor: View {
                     Button("Remove") { remove(index) }
                 }.rickCard(padding: RickSpacing.sm, radius: RickRadius.control)
             }
-            TextField("Phrase you say", text: $trigger).rickField().autocorrectionDisabled()
-            TextField("Text to type", text: $expansion.limited(to: DictationSettings.maxShortcutExpansion), axis: .vertical).lineLimit(1...6).rickField()
+            RickTextField("Phrase you say", text: $trigger, autocorrects: false)
+            RickTextField("Text to type", text: $expansion.limited(to: DictationSettings.maxShortcutExpansion), lines: 1...6)
             if !trigger.isEmpty, !draft.hasSpeakableTrigger || duplicate {
                 Text(duplicate ? "That phrase already has a shortcut." : "A phrase can use letters, numbers and spaces.").font(.rickCaption).foregroundStyle(Color.rickTextTertiary)
             }
@@ -397,16 +397,17 @@ private extension Binding where Value == String {
 private struct VoiceSettingsView: View {
     @Bindable var core: RickCore
     let showPrivacy: () -> Void
-    @State private var accessibility = ComputerPermissions.current.accessibility
-    @State private var microphone = AVCaptureDevice.authorizationStatus(for: .audio)
+    /// Unknown until the first read, which runs off the main thread, so no warning shows for a grant that has not been checked.
+    @State private var grants: (accessibility: Bool, microphone: AVAuthorizationStatus)?
     @State private var words = ""
     @Environment(\.rickContentHidden) private var hidden
     @Environment(\.settingsReport) private var report
 
     private var missingPermission: String? {
-        if core.dictation.enabled, !accessibility { return String(localized: "Accessibility is off, so dictation cannot type into other apps.") }
-        if core.voiceEnabled, !accessibility { return String(localized: "Accessibility is off, so hold to talk works only while Rick is in front.") }
-        switch microphone {
+        guard let grants else { return nil }
+        if core.dictation.enabled, !grants.accessibility { return String(localized: "Accessibility is off, so dictation cannot type into other apps.") }
+        if core.voiceEnabled, !grants.accessibility { return String(localized: "Accessibility is off, so hold to talk works only while Rick is in front.") }
+        switch grants.microphone {
         case .denied: return String(localized: "Microphone access is off for Rick.")
         case .restricted: return String(localized: "Microphone access is restricted on this Mac.")
         default: return nil
@@ -414,7 +415,7 @@ private struct VoiceSettingsView: View {
     }
 
     var body: some View {
-        VStack(alignment: .leading, spacing: RickSpacing.lg) {
+        LazyVStack(alignment: .leading, spacing: RickSpacing.lg) {
             if let missingPermission {
                 HStack(spacing: RickSpacing.sm) {
                     StatusLabel(text: "\(missingPermission)", tone: .warning)
@@ -496,11 +497,16 @@ private struct VoiceSettingsView: View {
         .onAppear { words = core.dictation.dictionary.joined(separator: "\n") }
         .task(id: hidden) {
             while !hidden, !Task.isCancelled {
-                accessibility = ComputerPermissions.current.accessibility
-                microphone = AVCaptureDevice.authorizationStatus(for: .audio)
+                await readGrants()
                 do { try await Task.sleep(for: .seconds(2)) } catch { return }
             }
         }
+    }
+
+    /// Accessibility comes from the permission cache, which probes the Dock on its own schedule and never on the main actor's time; the microphone is read off the main actor.
+    private func readGrants() async {
+        let microphone = await Task.detached { AVCaptureDevice.authorizationStatus(for: .audio) }.value
+        grants = (ComputerPermissions.cached.accessibility, microphone)
     }
 
     @ViewBuilder private var voiceInstall: some View {
@@ -561,10 +567,10 @@ private struct VoiceSettingsView: View {
     private func ambientOption(_ path: WritableKeyPath<RickSettings, Bool>) -> Binding<Bool> {
         Binding(get: { core.settingsFile.value[keyPath: path] }, set: { on in
             report.attempt { try core.setVoiceOption { $0[keyPath: path] = on } }
-            guard on, microphone == .notDetermined else { return }
+            guard on, grants?.microphone == .notDetermined else { return }
             Task {
                 _ = await AVCaptureDevice.requestAccess(for: .audio)
-                microphone = AVCaptureDevice.authorizationStatus(for: .audio)
+                await readGrants()
             }
         })
     }
@@ -776,7 +782,7 @@ private struct BrainSettingsView: View {
     }
 
     var body: some View {
-        VStack(alignment: .leading, spacing: RickSpacing.lg) {
+        LazyVStack(alignment: .leading, spacing: RickSpacing.lg) {
             SettingsSection("Where Rick thinks") {
                 RickSegmented(label: "Model source", options: source == .anyProvider ? ModelsPane.Source.allCases : ModelsPane.Source.pickable, selection: Binding(get: { source }, set: choose), title: \.title)
                 switch source {
@@ -906,7 +912,7 @@ struct KeySetupView: View {
 
     private var addressField: some View {
         VStack(alignment: .leading, spacing: RickSpacing.xs) {
-            TextField("Server address", text: addressText, prompt: Text("http://localhost:11434/v1")).rickField().autocorrectionDisabled().onSubmit(connect)
+            RickTextField("Server address", text: addressText, prompt: "http://localhost:11434/v1", autocorrects: false, onSubmit: connect)
             HStack(spacing: RickSpacing.sm) {
                 Button("Ollama") { address = "http://localhost:11434/v1" }
                 Button("LM Studio") { address = "http://localhost:1234/v1" }
@@ -973,8 +979,9 @@ struct ModelChoiceView: View {
         let levels = ModelsPane.choices(Effort.levels(provider: provider.rawValue, modelID: current))
         SettingsSection("Model", actionTitle: loading ? "Loading…" : "Refresh") { if !loading { Task { await load(refresh: true) } } }
         content: {
-            TextField("Search, or type a model id", text: $search).rickField().autocorrectionDisabled()
-                .onSubmit { if let model = CloudModelPicker.submitted(found.recommended + found.others, typed: search) { choose(model.id) } }
+            RickTextField("Search, or type a model id", text: $search, autocorrects: false) {
+                if let model = CloudModelPicker.submitted(found.recommended + found.others, typed: search) { choose(model.id) }
+            }
             if !typed.isEmpty, !(found.recommended + found.others).contains(where: { $0.id == typed }) {
                 Button { choose(typed) } label: { Text("Use “\(typed)”").lineLimit(1).truncationMode(.middle) }.font(.rickCaption)
             }
@@ -1239,7 +1246,7 @@ private struct CrewSettingsView: View {
             agents = AgentProfiles.current
             for await _ in NotificationCenter.default.notifications(named: .rickAgentsChanged) { agents = AgentProfiles.current }
         }
-        .confirmationDialog("Remove this agent?", isPresented: Binding(get: { removing != nil }, set: { if !$0 { removing = nil } }), presenting: removing) { agent in
+        .heldConfirmationDialog("Remove this agent?", item: $removing) { agent in
             Button("Remove", role: .destructive) {
                 report.attempt {
                     guard let file = AgentProfiles.shared else { return }

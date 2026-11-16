@@ -127,6 +127,11 @@ final class SessionKeeper: Sendable {
 
     var isRunning: Bool { state.withLock { $0.running > 0 } }
     var holdsSession: Bool { state.withLock { $0.parked != nil } }
+    /// True when the parked session is the one a turn on `model` with `tools` would take.
+    func holdsSession(model: some LanguageModel, tools: [any Tool]) -> Bool {
+        let key = Key(model, tools)
+        return state.withLock { $0.parked?.key == key }
+    }
     /// True from a memory warning until the system reports normal again. The system refuses new work to the model while it lasts.
     /// The system's own level is read as well as the last event, because a source reports changes, not the level it starts at.
     var isUnderPressure: Bool { state.withLock { $0.pressure != .normal } || Self.systemLevel() > Self.normalLevel }
@@ -189,21 +194,23 @@ final class SessionKeeper: Sendable {
 
     /// Warms the session the next turn takes, which pays off when the turn starts a second or two later. Does nothing while a turn runs,
     /// while the system is short of memory (it refuses the request), when the parked session is already warm (one that prewarm made was warmed then, and one a turn parked has run), when the gate is closed,
-    /// or within a minute of the last warm-up.
+    /// or within a minute of the last warm-up. Returns whether the session parked for this model and these tools is warm now.
     /// Without a prompt prefix the warmed cache cut the first token of a reply from about 1 s to about 0.45 s; with one it did not.
-    func prewarm(model: some LanguageModel, system: String, tools: [any Tool]) {
-        guard OnDeviceGate.shared.isOpen else { return }
+    @discardableResult
+    func prewarm(model: some LanguageModel, system: String, tools: [any Tool]) -> Bool {
+        guard OnDeviceGate.shared.isOpen else { return false }
         let key = Key(model, tools)
-        let session = state.withLock { state -> LanguageModelSession? in
-            guard state.running == 0, state.pressure == .normal else { return nil }
-            if let parked = state.parked, parked.key == key { return nil }
-            if let warmedAt = state.warmedAt, warmedAt.duration(to: .now) < Self.warmSpacing { return nil }
+        let (session, warm) = state.withLock { state -> (LanguageModelSession?, Bool) in
+            guard state.running == 0, state.pressure == .normal else { return (nil, false) }
+            if let parked = state.parked, parked.key == key { return (nil, true) }
+            if let warmedAt = state.warmedAt, warmedAt.duration(to: .now) < Self.warmSpacing { return (nil, false) }
             state.warmedAt = .now
             let instructions = Transcript.Entry.instructions(.init(segments: [.text(.init(content: system))], toolDefinitions: []))
             let made = TurnLoop.session(model, tools.map { YieldShim(base: $0) }, [instructions])
             park(&state, key, made, Self.unknownDensity)
-            return made
+            return (made, true)
         }
         session?.prewarm()
+        return warm
     }
 }

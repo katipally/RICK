@@ -21,11 +21,15 @@ public enum SecretGuard {
     private static let contextShapes = [
         #"(?i)\b(?:bearer|basic)\s+[A-Za-z0-9._~+/\-]{16,}"#,
         #"://[^/\s:@]+:[^/\s@]+@"#,
-        #"(?i)\b(?:\#(credentialCue))\b\s*(?:is|are|was|=|:|->)\s*\S+"#
+        #"(?i)\b(?:\#(credentialCue))\b\s*(?:is|are|was|=|:|->)\s*\S+"#,
+        #"(?i)(?:key|token|secret|pass(?:word|wd)?|auth|bearer|api|session|credential)\w{0,12}["']?[ \t]{0,4}[:=][ \t]{0,4}["']?(?:(?:bearer|basic)[ \t]+)?\#(uuid)"#
     ].map { NSRegularExpression.constant($0) }
 
     /// A word of at least this many letters and digits, mixed, is taken for a key.
     static let opaqueTokenLength = 24
+    private static let uuid = #"[0-9A-Fa-f]{8}(?:-[0-9A-Fa-f]{4}){3}-[0-9A-Fa-f]{12}"#
+    /// A calendar or reminder id: a UUID, with the start time a recurring event adds. Bare it carries no secret, but next to a credential label `contextShapes` still catches it.
+    private static let identifier = NSRegularExpression.constant("^" + uuid + #"(?:@\d{1,11})?$"#)
     /// Card numbers run 13 to 19 digits.
     static let cardDigits = 13...19
 
@@ -44,7 +48,7 @@ public enum SecretGuard {
     /// A long unbroken run of letters and digits, which in prose is almost always a key.
     private static func isOpaqueToken(_ word: Substring) -> Bool {
         let token = word.trimmingCharacters(in: .punctuationCharacters.subtracting(CharacterSet(charactersIn: "_-+=")))
-        return token.count >= opaqueTokenLength
+        return token.count >= opaqueTokenLength && !identifier.hasMatch(in: token)
             && token.allSatisfy { $0.isASCII && ($0.isLetter || $0.isNumber || "_-+=".contains($0)) }
             && token.contains { $0.isNumber } && token.contains { $0.isLetter }
     }

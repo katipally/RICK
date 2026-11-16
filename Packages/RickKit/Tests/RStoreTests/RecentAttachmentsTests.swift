@@ -60,4 +60,14 @@ import RChat
         #expect(SavedAttachment.split("Attached file: a b.txt\n\nx")?.text == "\nx")
         #expect(SavedAttachment.split("plain words") == nil)
     }
+
+    @Test func aMessageWithAnUnreadableDateIsSkippedNotFatal() async throws {
+        let (database, _, sessions, directory) = try make()
+        defer { try? FileManager.default.removeItem(at: directory) }
+        _ = try await sessions.beginUserTurn(now: Self.origin)
+        try await sessions.append(role: .user, content: [.text("Attached file: kept.md\nx")], status: .complete, now: Self.origin)
+        try await sessions.append(role: .user, content: [.text("Attached file: broken.md\nx")], status: .complete, now: Self.origin.addingTimeInterval(10))
+        try await database.writer.write { db in try db.execute(sql: "UPDATE message SET created_at = 'garbage' WHERE content_json LIKE '%broken.md%'") }
+        #expect(await RecentAttachments.list(in: database).map(\.name) == ["kept.md"])
+    }
 }

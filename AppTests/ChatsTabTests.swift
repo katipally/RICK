@@ -15,11 +15,22 @@ final class ChatsTabTests: XCTestCase {
         vm.open(on: .chats)
         XCTAssertEqual(vm.chatsMode, .live)
         vm.select(.settings)
-        XCTAssertEqual(vm.chatsMode, .list, "leaving Chats leaves the list for the way back")
+        XCTAssertEqual(vm.chatsMode, .live, "leaving Chats changes nothing in it, so the outgoing tab does no work while it swaps out")
         vm.select(.chats, landing: .list)
         XCTAssertEqual(vm.chatsMode, .list)
         vm.select(.chats)
         XCTAssertEqual(vm.chatsMode, .live)
+    }
+
+    func testLeavingChatsNeverFlipsItToTheListBeforeTheSwap() throws {
+        let vm = try makeVM()
+        vm.open(on: .chats)
+        for tab in [NotchViewModel.Tab.routines, .connections, .settings] {
+            vm.select(tab)
+            XCTAssertEqual(vm.chatsMode, .live, "the list is built when someone arrives asking for it, not as Chats leaves")
+        }
+        vm.select(.chats, landing: .list)
+        XCTAssertEqual(vm.chatsMode, .list)
     }
 
     func testOpeningTheClosedNotchLandsOnTheConversation() throws {
@@ -48,8 +59,21 @@ final class ChatsTabTests: XCTestCase {
         let vm = try makeVM()
         vm.homeBodyHeight = 100_000
         let list = vm.openContentSize(for: .chats, chats: .list)
-        XCTAssertLessThanOrEqual(list.height, vm.homeMaxHeight)
+        XCTAssertLessThanOrEqual(list.height, vm.panelMaxHeight)
         XCTAssertLessThanOrEqual(list.height, vm.openContentSize(for: .chats, chats: .live).height)
+    }
+
+    func testTheListsBottomInsetFollowsTheComposerHeightPlusTheFade() throws {
+        let vm = try makeVM()
+        XCTAssertEqual(vm.listBottomInset, RickSize.fadeEdge, "no composer, only the fade's own inset")
+        vm.noteComposerHeight(NotchMetrics.composerButton)
+        XCTAssertEqual(vm.listBottomInset, NotchMetrics.composerButton + RickSize.fadeEdge)
+        vm.noteComposerHeight(212)
+        XCTAssertEqual(vm.listBottomInset, 212 + RickSize.fadeEdge, "a multi-line draft pushes the inset up")
+        vm.noteComposerHeight(NotchMetrics.composerButton)
+        XCTAssertEqual(vm.listBottomInset, NotchMetrics.composerButton + RickSize.fadeEdge, "and sending it brings the inset back down")
+        vm.noteComposerHeight(0)
+        XCTAssertEqual(vm.listBottomInset, RickSize.fadeEdge)
     }
 
     func testSwitchingTabsRemembersWhichWayItMoved() throws {
@@ -69,5 +93,11 @@ final class ChatsTabTests: XCTestCase {
         XCTAssertEqual(DayBucket.of(now.addingTimeInterval(-3600), now: now, calendar: calendar), .yesterday, "an hour ago is before midnight")
         XCTAssertEqual(DayBucket.of(now.addingTimeInterval(-86_400), now: now, calendar: calendar), .yesterday)
         XCTAssertEqual(DayBucket.of(now.addingTimeInterval(-3 * 86_400), now: now, calendar: calendar), .earlier)
+    }
+
+    func testAnEditorInsideARowScrollsThatRowIntoViewAndTheNewSideChatEditorNeedsNoScroll() {
+        XCTAssertEqual(HistoryView.Inline.delete("a").revealID, "a")
+        XCTAssertEqual(HistoryView.Inline.rename("b").revealID, "b")
+        XCTAssertNil(HistoryView.Inline.newSideChat.revealID, "it sits above the list")
     }
 }

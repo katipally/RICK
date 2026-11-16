@@ -8,7 +8,7 @@ extension WidgetNode.Kind {
         case .date: [.slots, .strip, .range]
         case .slider: [.stepper, .range]
         case .input: [.amount]
-        case .button: [.hold]
+        case .button: [.hold, .toggle]
         case .image: [.gallery, .people]
         case .callout: [.outcome]
         case .text, .row, .col, .card, .list, .table, .chart, .progress, .html, .stat, .ring, .timeline, .steps, .rating, .sources, .heatmap, .flashcards, .prompts, .timer: []
@@ -51,12 +51,14 @@ extension WidgetNode {
             throw WidgetError(type.modes.isEmpty ? "A \(kind) cannot have a \"mode\"." : "A \(kind)'s \"mode\" is \(type.modes.map(\.rawValue).joined(separator: ", ")), or left out.")
         }
         guard step == nil || type == .slider else { throw WidgetError("Only a slider has a \"step\".") }
-        guard (from == nil && to == nil) || type == .date || type == .heatmap || type == .timer else { throw WidgetError("A \(kind) has no \"from\" or \"to\". Only date and heatmap take them.") }
+        guard (from == nil && to == nil) || type == .date || type == .heatmap || type == .timer || (type == .button && from == nil) else { throw WidgetError("A \(kind) has no \"from\" or \"to\". Only date and heatmap take them.") }
         switch type {
         case .chart:
             guard (text?.count ?? 0) <= WidgetLimits.titleChars, (unit?.count ?? 0) <= WidgetLimits.unitChars else { throw WidgetError("A chart's \"text\" is at most \(WidgetLimits.titleChars) characters and its \"unit\" at most \(WidgetLimits.unitChars).") }
         case .button:
             guard !(action?.hasPrefix("prompt.") ?? false) else { throw WidgetError("A button's \"action\" cannot start with \"prompt.\"; that is for prompt chips.") }
+            guard to.map({ WidgetDates.Moment($0)?.instant != nil }) ?? true else { throw WidgetError("A button's \"to\" is when it goes away, an ISO 8601 time like 2026-11-04T09:30:00Z.") }
+            guard mode != .toggle || (run != nil && (value.map { $0 == 0 || $0 == 1 } ?? true)) else { throw WidgetError("A toggle needs a \"run\" and a \"value\" of 0 (off) or 1 (on).") }
         case .callout where mode == .outcome:
             guard let tone, [.success, .error, .neutral].contains(tone) else { throw WidgetError("A callout in mode outcome needs \"tone\" success, error or neutral.") }
             guard (children?.count ?? 0) <= WidgetLimits.outcomeChildren else { throw WidgetError("A callout in mode outcome holds at most \(WidgetLimits.outcomeChildren) children.") }

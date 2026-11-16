@@ -112,3 +112,47 @@ private func at(_ day: Int, _ hour: Int, _ minute: Int = 0) -> Date {
     let stored = try await indexer.run([.init(id: "test", kind: .chromium, url: history)], since: .now.addingTimeInterval(-3600))
     #expect(stored == 1)
 }
+
+@Test func aPersonWithAnUnreadableDateIsSkippedFromTheGraphList() async throws {
+    let database = try SourceDatabase.inMemory()
+    let graph = PersonalGraph(database: database)
+    let now = Date()
+    try await graph.record([[Mention(kind: .person, key: "mail:good@example.com", name: "Good", origin: .mail, at: now, weight: 2)],
+                            [Mention(kind: .person, key: "mail:bad@example.com", name: "Bad", origin: .mail, at: now, weight: 1)]])
+    try await database.writer.write { db in try db.execute(sql: "UPDATE entities SET last_ts = 'garbage' WHERE name = 'Bad'") }
+    let found = try await graph.find("", kinds: [.person], allowed: PersonalOrigin.mask([.mail]), from: nil, to: nil, limit: 10)
+    #expect(found.map(\.name) == ["Good"])
+}
+
+@Test func aBrowserVisitWithNoURLIsSkippedAndTheCursorStillMovesPastIt() async throws {
+    let folder = FileManager.default.temporaryDirectory.appendingPathComponent("browser-\(UUID().uuidString)", isDirectory: true)
+    try FileManager.default.createDirectory(at: folder, withIntermediateDirectories: true)
+    defer { try? FileManager.default.removeItem(at: folder) }
+    let history = folder.appendingPathComponent("History")
+    var handle: OpaquePointer?
+    #expect(sqlite3_open(history.path, &handle) == SQLITE_OK)
+    let visitedAt = (Int64(Date.now.timeIntervalSince1970) + SQLiteAccess.webkitEpoch) * 1_000_000
+    let sql = """
+        CREATE TABLE urls (id INTEGER PRIMARY KEY, url TEXT, title TEXT);
+        CREATE TABLE visits (id INTEGER PRIMARY KEY, url INTEGER, visit_time INTEGER);
+        INSERT INTO urls VALUES (1, 'https://example.com/a', 'A'), (2, NULL, 'B');
+        INSERT INTO visits VALUES (1, 1, \(visitedAt)), (2, 2, \(visitedAt));
+        """
+    #expect(sqlite3_exec(handle, sql, nil, nil, nil) == SQLITE_OK)
+    sqlite3_close(handle)
+    let database = try SourceDatabase.inMemory()
+    let indexer = BrowserIndexer(database: database, graph: nil, redactor: Redactor())
+    let stored = try await indexer.run([.init(id: "test", kind: .chromium, url: history)], since: .now.addingTimeInterval(-3600))
+    #expect(stored == 1)
+    #expect(try await database.cursor("browser:test") == 2)
+}
+@Test func copiesLiveInAFolderOfTheirOwnSoOpeningTheIndexNeverListsTheTemporaryFolder() throws {
+    let fm = FileManager.default
+    #expect(SQLiteAccess.copyFolder.deletingLastPathComponent() == fm.temporaryDirectory)
+    try fm.createDirectory(at: SQLiteAccess.copyFolder, withIntermediateDirectories: true)
+    let stale = SQLiteAccess.copyFolder.appendingPathComponent(SQLiteAccess.copyPrefix + "stale-\(UUID().uuidString)")
+    try fm.createDirectory(at: stale, withIntermediateDirectories: true)
+    try fm.setAttributes([.modificationDate: Date(timeIntervalSinceNow: -2 * SQLiteAccess.staleCopyAge)], ofItemAtPath: stale.path)
+    SQLiteAccess.sweepStaleCopies()
+    #expect(!fm.fileExists(atPath: stale.path), "the default sweep reads the copy folder")
+}

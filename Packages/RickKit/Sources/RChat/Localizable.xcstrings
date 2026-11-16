@@ -1,11 +1,17 @@
 {
   "sourceLanguage" : "en",
   "strings" : {
+    "%@ does not have the chosen model. Pick another in Settings > Brain." : {
+      "comment" : "Chat error banner; the argument is a provider name"
+    },
     "%@ is having trouble right now. Try again shortly." : {
       "comment" : "Chat error banner"
     },
     "%@ is rate limiting Rick. Try again in a minute, or switch model in Settings." : {
       "comment" : "Chat error banner"
+    },
+    "%@ says the account is out of credit. Add credit with the provider, or pick another model in Settings > Brain." : {
+      "comment" : "Chat error banner; the argument is a provider name"
     },
     "%@ took too long to answer. Try again." : {
       "comment" : "Chat error banner"

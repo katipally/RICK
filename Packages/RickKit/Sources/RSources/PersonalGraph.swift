@@ -154,8 +154,10 @@ final class PersonalGraph: Sendable {
             try Row.fetchAll(db, sql: """
                 SELECT id, name, (SELECT key FROM entity_keys WHERE entity_id = entities.id LIMIT 1) AS key FROM entities WHERE resolved = 0 AND kind = 'person' ORDER BY id LIMIT ?
                 """, arguments: [limit]).compactMap { row -> (id: Int64, name: String, key: String)? in
-                guard let key: String = row["key"] else { return nil }
-                return (row["id"], row["name"], key)
+                row.readable("person") { row in
+                    guard let key: String = try row.decode(forColumn: "key") else { return nil }
+                    return (try row.decode(forColumn: "id"), try row.decode(forColumn: "name"), key)
+                }.flatMap { $0 }
             }
         }
     }
@@ -178,9 +180,9 @@ final class PersonalGraph: Sendable {
         var origins: Int
     }
 
-    private static func entity(_ row: Row) -> Entity {
-        Entity(id: row["id"], kind: PersonalKind(rawValue: row["kind"]) ?? .topic, name: row["name"], count: row["count"], first: SourceDatabase.date(row["first_ts"]),
-               last: SourceDatabase.date(row["last_ts"]), origins: row["origins"])
+    private static func entity(_ row: Row) throws -> Entity {
+        Entity(id: try row.decode(forColumn: "id"), kind: PersonalKind(rawValue: try row.decode(forColumn: "kind")) ?? .topic, name: try row.decode(forColumn: "name"), count: try row.decode(forColumn: "count"),
+               first: SourceDatabase.date(try row.decode(forColumn: "first_ts")), last: SourceDatabase.date(try row.decode(forColumn: "last_ts")), origins: try row.decode(forColumn: "origins"))
     }
 
     /// Entities of `kinds` whose name holds every word of `query`, seen inside `from...to`, most seen first. The first word picks candidates by prefix in `entity_names`,
@@ -198,7 +200,7 @@ final class PersonalGraph: Sendable {
             }
             sql += " ORDER BY count DESC, last_ts DESC LIMIT ?"
             arguments += [words.count > 1 ? 200 : limit]
-            let found = try Row.fetchAll(db, sql: sql, arguments: arguments).map(Self.entity)
+            let found = try Row.fetchAll(db, sql: sql, arguments: arguments).compactMap { $0.readable("entity", Self.entity) }
             return Array(found.filter { entity in
                 let name = Self.fold(entity.name)
                 return words.dropFirst().allSatisfy { name.contains($0) }
@@ -212,7 +214,7 @@ final class PersonalGraph: Sendable {
             try Row.fetchAll(db, sql: """
                 SELECT e.*, n.count AS seen FROM (SELECT b AS other, count FROM edges WHERE a = ?1 UNION ALL SELECT a AS other, count FROM edges WHERE b = ?1) n
                 JOIN entities e ON e.id = n.other WHERE e.origins & ?2 != 0 ORDER BY n.count DESC LIMIT ?3
-                """, arguments: [id, allowed, limit]).map { (Self.entity($0), $0["seen"]) }
+                """, arguments: [id, allowed, limit]).compactMap { row in row.readable("entity") { (try Self.entity($0), try $0.decode(forColumn: "seen")) } }
         }
     }
 
@@ -236,14 +238,15 @@ final class PersonalGraph: Sendable {
             var owners: [String: [Int64]] = [:]
             for chunk in Array(wanted.keys).chunked(200) {
                 for row in try Row.fetchAll(db, sql: "SELECT name, entity_id FROM entity_names WHERE name IN (\(databaseQuestionMarks(count: chunk.count)))", arguments: StatementArguments(chunk)) {
-                    owners[row["name"], default: []].append(row["entity_id"])
+                    if let name: String = try? row.decode(forColumn: "name"), let id: Int64 = try? row.decode(forColumn: "entity_id") { owners[name, default: []].append(id) }
+                    else { RickLog.error("Skipped unreadable entity name") }
                 }
             }
             let ids = Set(owners.compactMap { name, ids in wanted[name] == true || ids.count == 1 ? ids : nil }.joined())
             guard !ids.isEmpty else { return [] }
             let list = ids.sorted()
             return try Row.fetchAll(db, sql: "SELECT * FROM entities WHERE id IN (\(databaseQuestionMarks(count: list.count))) AND kind IN ('person', 'place') AND origins & ? != 0 ORDER BY count DESC LIMIT ?",
-                                    arguments: StatementArguments(list) + [allowed, limit]).map(Self.entity)
+                                    arguments: StatementArguments(list) + [allowed, limit]).compactMap { $0.readable("entity", Self.entity) }
         }
     }
 }

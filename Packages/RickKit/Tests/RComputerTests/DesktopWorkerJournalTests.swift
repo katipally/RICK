@@ -3,9 +3,10 @@ import RHome
 import Testing
 @testable import RChat
 @testable import RComputer
+import RTestSupport
 
 @Test @MainActor func resumedWorkersMustObserveBeforeAnyFurtherInput() async throws {
-    let budget = WorkerToolBudget()
+    let budget = WorkerToolBudget(limit: 12)
     budget.requiresObservation = true
     do { try await budget.before("computer.press", observation: false); Issue.record("Resume cannot start with input") }
     catch { #expect(error.localizedDescription.contains("Read current app/page state")) }
@@ -44,7 +45,7 @@ private struct ClaimingWorker: ChatModel {
     defer { try? FileManager.default.removeItem(at: root) }
     let journal = try await openJournal(in: root)
     let record = try await journal.start(goal: "Fixture")
-    let budget = WorkerToolBudget()
+    let budget = WorkerToolBudget(limit: 12)
     budget.journal = journal; budget.checkpointID = record.id
     try await budget.before("computer.inspect", observation: true)
     var now = try await journal.read(record.id)
@@ -115,7 +116,7 @@ private actor Events {
 
 @Test @MainActor func aSubAgentsApprovalsAreAuditedUnderTheChildTask() async throws {
     let audit = RecordingAudit()
-    let url = FileManager.default.temporaryDirectory.appendingPathComponent("rick-approver-\(UUID().uuidString).json")
+    let url = TestScratch.url("rick-approver-\(UUID().uuidString).json")
     let settings = ConfigFile(url: url, fallback: RickSettings(), decode: RickSettings.decode, encode: { try $0.encoded() })
     let approver = Approver(settings: settings, presenter: AlwaysAllow(), audit: audit, sessionPass: .declined)
     _ = try await SubAgentContext.$taskID.withValue("child-1") {

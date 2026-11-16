@@ -78,3 +78,16 @@ import Testing
         #expect(store.writer.configuration.readQoS.qosClass == .userInitiated)
     }
 }
+
+@Test func aWriteThatFindsTheDatabaseBusyOrLockedReadsAsAnActionableError() async throws {
+    let database = try RickDatabase.inMemory()
+    for code in [ResultCode.SQLITE_BUSY, .SQLITE_LOCKED] {
+        for write in [{ try await database.writer.mappedWrite { _ in throw DatabaseError(resultCode: code, message: "database is locked") } },
+                      { try await database.writer.shieldedWrite { _ in throw DatabaseError(resultCode: code, message: "database is locked") } }] {
+            do { try await write(); Issue.record("the write should have thrown") } catch {
+                #expect(error is DatabaseBusyError && error.localizedDescription == "Rick's database is busy in another process. Try again in a moment.", "\(error)")
+            }
+        }
+    }
+    do { try await database.writer.mappedWrite { _ in throw DatabaseError(resultCode: .SQLITE_CONSTRAINT, message: "unique") } } catch { #expect(error is DatabaseError, "other failures pass through") }
+}

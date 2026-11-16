@@ -40,7 +40,7 @@ struct MCPPane: View {
             }
             Text("Keychain secrets").settingsFootnote(.rickTextSecondary)
             HStack {
-                TextField("Name", text: $secretName).rickField()
+                RickTextField("Name", text: $secretName)
                 SecureField("Value", text: $secretValue).rickField()
                 Button("Save") { report.perform { try MCPSecrets.set(secretValue, named: secretName); secretName = ""; secretValue = "" } }.disabled(secretName.isEmpty || secretValue.isEmpty)
             }.font(.rickCaption)
@@ -57,10 +57,9 @@ struct MCPPane: View {
                     .settingsFootnote()
             }
         }
-        .holdsNotchOpen(pendingRemoval != nil)
-        .confirmationDialog("Remove this MCP connection?", isPresented: Binding(get: { pendingRemoval != nil }, set: { if !$0 { pendingRemoval = nil } })) {
-            if let name = pendingRemoval { Button("Remove \(name)", role: .destructive) { report.perform { try await core.removeMCP(name) }; pendingRemoval = nil } }
-            Button("Cancel", role: .cancel) { pendingRemoval = nil }
+        .heldConfirmationDialog("Remove this MCP connection?", item: $pendingRemoval) { name in
+            Button("Remove \(name)", role: .destructive) { report.perform { try await core.removeMCP(name) } }
+            Button("Cancel", role: .cancel) {}
         }
     }
 
@@ -87,8 +86,8 @@ private struct MCPClientFields: View {
     var body: some View {
         DisclosureGroup("Advanced", isExpanded: $open) {
             VStack(alignment: .leading, spacing: RickSpacing.xs) {
-                TextField("OAuth client ID", text: $clientID).rickField()
-                TextField("Client secret, as a Keychain name (optional)", text: $secretName).rickField()
+                RickTextField("OAuth client ID", text: $clientID)
+                RickTextField("Client secret, as a Keychain name (optional)", text: $secretName)
                 Text("Use these when the service gave you a client ID instead of letting Rick register. Save the secret under Keychain secrets first. Rick signs in at rick://oauth/callback in the app and at a local http://127.0.0.1 address from the command line, so register both with the service.")
                     .settingsFootnote()
                 Button("Save") { report.perform { try await core.setMCPClient(server.name, id: clientID, secretName: secretName) } }

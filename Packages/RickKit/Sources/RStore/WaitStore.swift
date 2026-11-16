@@ -1,6 +1,7 @@
 import Foundation
 import GRDB
 import RChat
+import RHome
 
 public enum WaitState: String, Codable, Sendable { case pending, met, timedOut, cancelled }
 
@@ -72,11 +73,19 @@ public actor WaitStore {
 
     /// Pending first, then the newest ended ones. At most `limit` rows.
     public func list(limit: Int = 100) async throws -> [WaitRecord] {
-        try await writer.shieldedRead { db in try Row.fetchAll(db, sql: "SELECT * FROM waits ORDER BY state = 'pending' DESC, COALESCE(ended_at, created_at) DESC, rowid DESC LIMIT ?", arguments: [max(limit, 0)]).map(Self.record) }
+        try await writer.shieldedRead { db in try Row.fetchAll(db, sql: "SELECT * FROM waits ORDER BY state = 'pending' DESC, COALESCE(ended_at, created_at) DESC, rowid DESC LIMIT ?", arguments: [max(limit, 0)]).compactMap(Self.readable) }
     }
 
     public func pending(of task: TaskID) async throws -> [WaitRecord] {
-        try await writer.shieldedRead { db in try Row.fetchAll(db, sql: "SELECT * FROM waits WHERE task_id = ? AND state = 'pending' ORDER BY created_at, rowid", arguments: [task]).map(Self.record) }
+        try await writer.shieldedRead { db in try Row.fetchAll(db, sql: "SELECT * FROM waits WHERE task_id = ? AND state = 'pending' ORDER BY created_at, rowid", arguments: [task]).compactMap(Self.readable) }
+    }
+
+    /// What keeps a task from ending with its turn: the summaries of its pending waits, then its follow-ups. O(log n) on `waits_task` and `routines_follow_up`.
+    public func parked(on task: TaskID) async throws -> [String] {
+        try await writer.shieldedRead { db in
+            try String.fetchAll(db, sql: "SELECT summary FROM waits WHERE task_id = ? AND state = 'pending' ORDER BY created_at, rowid", arguments: [task])
+                + String.fetchAll(db, sql: "SELECT ? || name FROM routines WHERE task_id = ? AND action = 'prompt' AND status IN ('open', 'snoozed') ORDER BY created_at, rowid", arguments: [RoutineStore.followUpLabel, task])
+        }
     }
 
     /// Pending waits whose task has stopped to wait and whose check or deadline has come. A wait set by a task that is still running is not checked,
@@ -87,7 +96,7 @@ public actor WaitStore {
                 SELECT w.* FROM waits w JOIN tasks t ON t.id = w.task_id
                 WHERE w.state = 'pending' AND t.status = 'waiting' AND (w.next_check_at <= ? OR w.deadline_at <= ?)
                 ORDER BY w.next_check_at LIMIT ?
-                """, arguments: [now, now, limit]).map(Self.record)
+                """, arguments: [now, now, limit]).compactMap(Self.readable)
         }
     }
 
@@ -111,13 +120,17 @@ public actor WaitStore {
         }
     }
 
-    /// Cancels every pending wait of a task. Returns how many.
+    /// Cancels every pending wait of a task, and dismisses its follow-ups. Returns how many.
     @discardableResult
     public func cancelAll(of task: TaskID, reason: String, now: Date = .now) async throws -> Int {
-        try await writer.shieldedWrite { db in
+        let ended = try await writer.shieldedWrite { db -> (waits: Int, followUps: Int) in
             try db.execute(sql: "UPDATE waits SET state = 'cancelled', result = ?, ended_at = ? WHERE task_id = ? AND state = 'pending'", arguments: [reason, now, task])
-            return db.changesCount
+            let waits = db.changesCount
+            try db.execute(sql: "UPDATE routines SET status = 'dismissed', next_at = NULL, completed_at = ?, updated_at = ? WHERE task_id = ? AND action = 'prompt' AND status IN ('open', 'snoozed')", arguments: [now, now, task])
+            return (waits, db.changesCount)
         }
+        if ended.followUps > 0 { NotificationCenter.default.post(name: .rickRoutinesChanged, object: nil) }
+        return ended.waits + ended.followUps
     }
 
     /// Cancels pending waits whose task is gone or has finished, which nothing could resume. O(pending).
@@ -131,9 +144,15 @@ public actor WaitStore {
         try Row.fetchOne(db, sql: "SELECT * FROM waits WHERE id = ?", arguments: [id]).map(record)
     }
 
+    /// A row that no longer decodes is skipped and logged, so one bad wait cannot abort a scheduler tick.
+    private static func readable(_ row: Row) -> WaitRecord? {
+        do { return try record(row) } catch { RickLog.error("Skipped unreadable wait \(row["id"] as String): \(error.localizedDescription)"); return nil }
+    }
+
     private static func record(_ row: Row) throws -> WaitRecord {
-        WaitRecord(id: row["id"], taskID: row["task_id"], kind: row["kind"], spec: row["spec"], summary: row["summary"], createdAt: row["created_at"], deadlineAt: row["deadline_at"],
-                   nextCheckAt: row["next_check_at"], checkEvery: row["check_every"], failures: row["failures"], state: WaitState(rawValue: row["state"]) ?? .cancelled,
-                   result: row["result"], endedAt: row["ended_at"])
+        WaitRecord(id: try row.decode(forColumn: "id"), taskID: try row.decode(forColumn: "task_id"), kind: try row.decode(forColumn: "kind"), spec: try row.decode(forColumn: "spec"),
+                   summary: try row.decode(forColumn: "summary"), createdAt: try row.decode(forColumn: "created_at"), deadlineAt: try row.decode(forColumn: "deadline_at"),
+                   nextCheckAt: try row.decode(forColumn: "next_check_at"), checkEvery: try row.decode(forColumn: "check_every"), failures: try row.decode(forColumn: "failures"),
+                   state: WaitState(rawValue: try row.decode(forColumn: "state")) ?? .cancelled, result: try row.decode(forColumn: "result"), endedAt: try row.decode(forColumn: "ended_at"))
     }
 }

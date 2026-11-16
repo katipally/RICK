@@ -17,14 +17,19 @@ private struct RickScrollEdges: ViewModifier {
     }
 
     @State private var reach = Reach()
+    @Environment(\.displayScale) private var displayScale
+    @Environment(\.rickContentHidden) private var hidden
 
     func body(content: Content) -> some View {
         content
-            .onScrollGeometryChange(for: Reach.self) { geometry in
-                let fade = RickSize.fadeEdge
+            .onScrollGeometryChange(for: Reach.self) { [pixel = 1 / displayScale, hidden] geometry in
+                // Out of sight the content is still being resized, and following each pass only churns the mask.
+                guard !hidden else { return Reach() }
+                // Whole device pixels, so sub-pixel drift while content streams in or the panel resizes never reads as a new value, and never rebuilds the mask.
+                func snapped(_ distance: CGFloat) -> CGFloat { (min(max(distance, 0), RickSize.fadeEdge) / pixel).rounded() * pixel }
                 let above = geometry.contentOffset.y + geometry.contentInsets.top
                 let below = geometry.contentSize.height + geometry.contentInsets.bottom - geometry.contentOffset.y - geometry.containerSize.height
-                return Reach(top: min(max(above, 0), fade), bottom: min(max(below, 0), fade))
+                return Reach(top: snapped(above), bottom: snapped(below))
             } action: { _, now in
                 reach = now
             }

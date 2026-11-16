@@ -150,55 +150,59 @@ Rick does not post a morning or evening brief by itself. "Brief me" calls the `b
 Rick sets things for later with these model tools. All of them live in `RTools` and are covered by `RToolsTests`, `RStoreTests` and `REngineTests`.
 
 ```
- schedule --> ScheduleService --> ReminderStore  (remind)   --+
-                              --> WaitStore      (follow_up) --+--> Scheduler tick --> fire
-                              --> RoutineStore   (routine)   --+
+ schedule --> ScheduleService --> RoutineStore  (every item, told apart by its action)  --> Scheduler tick --> fire
+                                                    remind  -> host.fireReminders (a notice)
+                                                    prompt  -> a task, or the chat it continues (follow-up)
+ wait_until --> WaitStore  (a file, a page or a process: a condition, not a time)
 ```
 
-### Rick's reminders
+### One list: routines
 
-A Rick-only list, kept apart from Apple Reminders (the `reminders` tool is unchanged). Table `reminders` in the main database (`rick.sqlite`), migration `v21_reminders`.
+Reminders, timers, follow-ups and routines are rows of one table, `routines` in the main database (`rick.sqlite`). A row is a schedule plus an action.
 
 | Field | Meaning |
 |---|---|
-| `id` | `rm_` and 8 hex, stable |
-| `title`, `why` | One line up to 200 characters; why Rick set it, up to 500 |
-| `due_at`, `recurrence_json` | When; `every` or `daily` rule, none for once |
+| `schedule_json` | `once`, `every` or `daily` (`RoutineSchedule`) |
+| `action` | `remind` shows a notice at the time and waits for the person to finish or snooze it; `prompt` runs `prompt` as a task (a routine), or, with `task_id` set, continues that chat or task once (a follow-up) |
+| `name`, `prompt` | A reminder's own words (one line, up to 200 characters) and its reason (up to 500, optional); a routine's name (80) and what it runs |
+| `status` | `open`, `snoozed`, `done`, `dismissed`. A repeating item stays open |
+| `timer` | A once reminder that is read aloud when it ends. `timer_start` of the `system` tool makes one |
+| `notified_at`, `completed_at` | When a reminder was last shown and is still waiting on the person; when it ended |
 | `chat_id`, `meeting_id`, `task_id` | What it links back to |
-| `status` | `open`, `done`, `snoozed`, `dismissed` |
-| `notified_at`, `created_at`, `completed_at` | Surfaced, made, ended |
 
-At most 2,000 are live and the newest 500 ended ones are kept. Indexes cover due, unfired and ended reads, so a page is O(log n + limit) and thousands cost no more than a screenful. Completing a repeating reminder moves it to its next time instead of ending it.
+IDs are `r_` and 8 hex. Reminders and follow-ups made before the merge keep their `rm_` and `w_` ids, so a meeting action item that points at one still finds it (`RoutineStore.owns`). At most 2,000 items are live; at most 100 of them are routines that start tasks of their own (follow-ups and reminders are not counted there); the newest 500 finished or dismissed once items are kept, older ones are removed with their runs. Partial indexes cover the due, awaiting and ended reads, so a page is O(log n + limit) and thousands cost no more than a screenful. Completing a repeating reminder moves it to its next time instead of ending it.
 
-**Firing.** The scheduler is the only timer. Each tick calls `ReminderStore.claimDue`, which marks every live reminder whose time has come as surfaced in the same write that returns it, so no relaunch, wake or race shows one twice. Time is read fresh on every tick, so a reminder that came due while Rick was asleep or quit fires on the first tick after, soonest first, and `Reminder.grace` (10 minutes) says it was missed. `EngineHost.fireReminders` is the one swappable function; the app sets it to `ReminderFiring.fire`.
+**Firing.** The scheduler is the only timer. Each tick surfaces every enabled `remind` item whose time has come, 50 at a time, and hands them together to `EngineHost.fireReminders` (the app sets it to `ReminderFiring.fire`). Claiming is `RoutineStore.settle`: it inserts the run row for that slot, which is unique, and moves `next_at` in one transaction, so no relaunch, wake or race shows one twice. A once item then keeps `notified_at` and waits for Done; a repeating one has its next time. Time is read fresh on every tick, so an item that came due while Rick was asleep fires on the first tick after, soonest first, once however many times were missed, and `Routine.grace` (10 minutes) says it was missed. An interval counts from the time it was due, not from when it ran, so its times stay on one grid and the ones missed meanwhile are skipped; a change of zone leaves it alone. A claim that fails is logged and left due for the next tick, and the reminders already claimed are still shown. A `prompt` item goes through the same tick: a routine starts a task, a follow-up waits until its chat or task has parked and then continues it with the note, and one whose chat or task has ended is skipped.
 
-`ReminderFiring` hands each reminder to the nudge engine as `Suggestion(kind: .reminder, urgency: .urgent)`: it breaks through the daily budget and the cooldown, waits out a meeting, a fullscreen app, an open notch, typing and Focus, and expires after 6 hours (it is then sent as a notification and stays listed as Due). A timer from the `system` tool (a reminder titled `Timer: <label>`) is also spoken as "Timer done: <label>" through `SpokenAnnouncer.say` when its pill is shown and voice with the task results setting is on. Any other reminder, a meeting or a follow-up is read as its title by the same path when `ProactiveCenter.onShown` reports it (after the policy let it in); memory, side chat, routine and promise suggestions are never spoken (`SpokenProactive`). The buttons are Done (primary), Snooze 1 hour, and the card's Not now (back in 20 minutes, urgent). The id carries the due time, so a repeating or snoozed reminder is a new suggestion each time and never a duplicate. More than 3 due at once, as after a sleep, become one roll-up whose button opens Routines > One-time. The `proactive.reminders` and master switches silence only the pill: the reminder is sent as a macOS notification instead (`TaskNotifier.remind`) and stays Due in One-time. Stop Everything and the master switch keep a pending reminder.
+`ReminderFiring` hands each reminder to the nudge engine as `Suggestion(kind: .reminder, urgency: .urgent)`: it breaks through the daily budget and the cooldown, waits out a meeting, a fullscreen app, an open notch, typing and Focus, and expires after 6 hours (it is then sent as a notification and stays listed as Due). A reminder or timer that comes up more than `RickLimits.Reminders.lateAfter` (60 seconds) after its time, as after a sleep, says when it was due (a timer reads "Timer ended: <label>"), has an id that starts with `late.` and is never read aloud. A timer on time is also spoken as "Timer done: <label>" through `SpokenAnnouncer.say` when its pill is shown and voice with the task results setting is on (its suggestion id starts with `timer.`). Any other reminder, a meeting or a follow-up is read as its title by the same path when `ProactiveCenter.onShown` reports it (after the policy let it in); memory, side chat, routine and promise suggestions are never spoken (`SpokenProactive`). The buttons are Done (primary), Snooze 1 hour, and the card's Not now (back in 20 minutes, urgent). The id carries the time it was due, so a snoozed or repeating reminder is a new suggestion each time.
 
-**Routines > One-time** holds Rick’s reminders: Due, Upcoming and Done, each loaded 50 rows at a time as its last row appears, refreshed when a reminder changes and every 30 seconds while visible. A row shows the title (3 lines), the time, why (3 lines), links to the chat and the task, and Done, Snooze (15 minutes, 1 hour, tomorrow 9:00) and Delete.
+**Routines** in the notch lists Due, Scheduled and Done, each loaded 50 rows at a time as its last row appears, refreshed when an item changes, at the next due time, and every 60 seconds while visible. Routines, reminders, timers and follow-ups sit together, and Once is one of the schedule choices in the form. A reminder row shows its words, the time, its reason, links to the chat and the task, and Done, Snooze (15 minutes, 1 hour, tomorrow 9:00) and Remove. A reminder opened from a notification or the `rick://reminders` link lands here.
+
+**Migration.** `routines_absorb_reminders_follow_ups` adds the columns, copies every `reminders` row into `routines` (a repeating one keeps its rule and next time, a snoozed one its snooze, a done one its end time, a `Timer: ` title becomes a timer) and every pending time wait into a once `prompt` item linked to its task and chat, then drops the `reminders` table and deletes the time waits. Rows move 500 at a time, so it is O(rows) in memory-bounded batches; it runs in one transaction, so a failure leaves the old tables as they were, and a database with no old rows, some of them or already merged runs the same. A fresh install never creates a `reminders` table.
 
 ### The `schedule` tool
 
-One tool, `action` of `remind`, `follow_up`, `routine`, `list` or `cancel`; `title`, `when`, `repeats`, `note`, `id` and `allow` are the rest. `when` takes words or ISO 8601; a bare day fires at 9:00; a past time or more than a year ahead is refused. `repeats` takes `daily`, `weekdays`, `weekends`, `weekly`, day names such as `mon,wed,fri` or `every 2h`.
+One tool, `action` of `add`, `list`, `cancel`, `runs`, `enable`, `disable`, `run_now` or `edit`. `add` takes `does` (`remind` by default, `run` or `follow_up`), `title`, `when`, `repeats`, `note` and `allow`; the rest take `id`. `when` takes words or ISO 8601; a bare day fires at 9:00; a past time or more than a year ahead is refused. `repeats` takes `daily`, `weekdays`, `weekends`, `weekly`, day names such as `mon,wed,fri` or `every 2h`; leave it out for once.
 
-| Action | Stores | Asks |
+| `add` does | Stores | Asks |
 |---|---|---|
-| `remind` | a reminder, linked to this chat and task | A card, skipped when the person's last message asked for a reminder; undoable |
-| `follow_up` | a wait of kind `time` on this chat or task | The same. At the time the chat or task resumes with the note, no model runs before |
-| `routine` | a routine, the same store and rules as `rick routines add`, plus its `allow` names (up to five `tool.action`, such as `files.write`) saved on that routine as grants for this routine | Always, with the whole prompt and the allowed names, as the CLI does; unattended runs deny anything needing an approval that no grant covers |
-| `list` | nothing | Never; reminders, pending follow-ups and routines, soonest first, 20 rows |
-| `cancel` | ends one by id | A routine asks every time; a reminder or follow-up is reversible and follows the usual approval mode |
+| `remind` | a `remind` item, linked to this chat and task | A card, skipped when the person's last message asked for a reminder; undoable |
+| `follow_up` | a once `prompt` item on this chat or task | The same. At the time the chat or task resumes with the note, no model runs before |
+| `run` | a `prompt` item, the same store and rules as `rick routines add`, plus its `allow` names (up to five `tool.action`, such as `files.write`) saved on it as grants | Always, with the whole prompt and the allowed names, as the CLI does; unattended runs deny anything needing an approval that no grant covers |
+
+`list` shows everything not finished, soonest first, 20 rows, and never asks. `cancel` ends one by id: a routine asks every time and is removed; a reminder or follow-up is reversible, is kept in Done and follows the usual approval mode. `enable`, `disable` and `edit` take any item; switching on or editing a routine shows its whole card, the rest are reversible. `run_now` is for routines only. It, the Routines tab's Run now and Run with me are one path, `RoutineStore.startNow`: it runs whatever its check or switch says, records a run, and refuses while the last run is still going. Removing a routine stops the task it still has going. A follow-up whose wake-up was lost when Rick quit is opened again at the next launch. The `system` tool's `timer_start`, `timer_list` and `timer_cancel` use the same store: a timer is a once reminder marked `timer`.
 
 Every card and the answer show the next three fire times and the rule, for example `Next: Fri 2026-11-06 09:00, Sat 2026-11-07 09:00, Sun 2026-11-08 09:00 (every day at 9:00 AM)`. Writes go through `ToolGate`, so a read-only turn changes nothing and an undo cancels what was added. `schedule` is not published by `rick mcp serve`: it needs a chat or task. It is pinned once a message is about later (`TurnIntent.mentionsScheduling`).
 
 **For wave 2.**
 
 ```swift
-// ReminderStore (RStore), an actor
-let r = try await core.reminderStore.add(ReminderDraft(title: "Reply to Alex", dueAt: friday, why: "You said you would send the deck", chatID: chat, meetingID: meeting))
-try await core.reminderStore.complete(r.id)            // or snooze(_:until:), dismiss(_:), remove(_:)
-let page = try await core.reminderStore.page(.due, limit: 50, offset: 0)   // .upcoming, .finished
+// RoutineStore (RStore), an actor
+let r = try await core.routineStore.add(RoutineDraft(name: "Reply to Alex", prompt: "You said you would send the deck", schedule: .once(friday), action: .remind, chatID: chat, meetingID: meeting))
+try await core.routineStore.complete(r.id)            // or snooze(_:until:), dismiss(_:), remove(_:)
+let page = try await core.routineStore.page(.due, limit: 50, offset: 0)   // .upcoming, .finished
 // the model's tool and the engine share ScheduleService
-let service = ScheduleService(reminders: core.reminderStore, waits: core.waitStore, routines: core.routineStore, tasks: core.taskStore, taskID: chatTask)
+let service = ScheduleService(waits: core.waitStore, routines: core.routineStore, tasks: core.taskStore, taskID: chatTask)
 let entry = try await service.add(ScheduleRequest(kind: .followUp, note: "Ask Alex about the deck", when: tomorrow9))
 ```
 
@@ -206,7 +210,7 @@ let entry = try await service.add(ScheduleRequest(kind: .followUp, note: "Ask Al
 
 ## Promises and follow-ups
 
-Rick offers a reminder for what you committed to, and checks back on what you are waiting for. Nothing is ever sent for you: Rick drafts, you send. Reminders go into Rick's own list (`ReminderStore`), not Apple Reminders. The code is `PromiseWatcher.swift` and `FollowUps.swift` (`App/Core`), `PromiseSpotter.swift` (`App/Chat`), and the pure parts in `RHome` (`PromiseTime.swift`, `Promises.swift`, `FollowUps.swift`).
+Rick offers a reminder for what you committed to, and checks back on what you are waiting for. Nothing is ever sent for you: Rick drafts, you send. Reminders go into Rick's own list (`RoutineStore`, as `remind` items), not Apple Reminders. The code is `PromiseWatcher.swift` and `FollowUps.swift` (`App/Core`), `PromiseSpotter.swift` (`App/Chat`), and the pure parts in `RHome` (`PromiseTime.swift`, `Promises.swift`, `FollowUps.swift`).
 
 ```
  chat turn (your own words)        meeting write-up (items for "Me")
@@ -220,8 +224,8 @@ Rick offers a reminder for what you committed to, and checks back on what you ar
               detail "Seen in Standup: "I'll send the deck to Sam by Friday""
                  [Yes]  [Change time]  (Not now, Never come from the engine)
                    |        |
-                   |        +--> makes it, opens Routines > One-time (no editor exists; snooze moves it)
-                   +--> ReminderStore.add(why = quote, chat / meeting links)
+                   |        +--> makes it, opens Routines (snooze or edit moves it)
+                   +--> RoutineStore.add(remind, prompt = quote, chat / meeting links)
 ```
 
 ### Where it comes from
@@ -263,9 +267,9 @@ Meeting detail has "Remind me (Rick)" beside "Add to Reminders" on each action i
 ### Follow-ups
 
 ```
- "check if Sam replied tomorrow 9am"  -> schedule tool, follow_up       
-        |  WaitSpec(.time) on the chat or task, summary "your follow-up: ..."
-        v  9:00: Scheduler.settle
+ "check if Sam replied tomorrow 9am"  -> schedule tool, add with does follow_up
+        |  a once prompt item linked to the chat or task
+        v  9:00: Scheduler.continueFollowUp
  note = "The time has come. Your note to yourself: ... Check it now. Never send or post anything
          yourself. If it has not happened, say so in one short sentence, then end your reply with
          a line starting Draft: ..."        host.followUpResumed(task, note)   -> FollowUps.expect
@@ -278,12 +282,12 @@ Meeting detail has "Remind me (Rick)" beside "Add to Reminders" on each action i
  otherwise          -> chat composer, "Tidy this nudge so I can send it: ...", you press send
 ```
 
-Only a follow-up's own wait is told to the app (a `wait_until` time wait is not), and only a completed turn with a `Draft:` line produces an offer; "Sam replied" produces nothing. The resumed task runs under the same rules as before: a chat follow-up is attended, so approvals ask the person, and `mail` and `messages` send always asks. A follow-up Rick parks itself runs as a background task, so the background Sentinel mode applies to it. `proactive.follow_ups` silences the offer; the resumed work still shows in the chat or Tasks.
+Only a follow-up is told to the app, and only a completed turn with a `Draft:` line produces an offer; "Sam replied" produces nothing. The resumed task runs under the same rules as before: a chat follow-up is attended, so approvals ask the person, and `mail` and `messages` send always asks. A follow-up Rick parks itself runs as a background task, so the background Sentinel mode applies to it. `proactive.follow_ups` silences the offer; the resumed work still shows in the chat or Tasks.
 
 ### Pill follows the reminder
 
-`ReminderPills` remembers the reminder and due time behind each reminder pill (at most 50) and, on every `rickRemindersChanged`, withdraws the pill of any that is no longer live or whose due time moved: done, dismissed, deleted or snoozed in One-time, whether the pill is showing, queued or waiting out a meeting. O(tracked) reads per change. The pill's own Done and Snooze end the suggestion first, so this changes nothing for them.
+`ReminderPills` remembers the reminder and the time it was shown behind each reminder pill (at most 50) and, on every `rickRoutinesChanged`, withdraws the pill of any that is no longer waiting on the person for that time: done, dismissed, deleted or snoozed in Routines, whether the pill is showing, queued or waiting out a meeting. O(tracked) reads per change. The pill's own Done and Snooze end the suggestion first, so this changes nothing for them.
 
 ### Cost
 
-The time reader is a handful of regex passes. The chat pass costs nothing unless the words have a first person commitment and a time, and then one short on-device call. The offer step is O(found * (offered + live reminders)) with both capped (200 offered, 500 reminders read). Nothing is stored beyond the engine's own ledger.
+The time reader is a handful of regex passes. The chat pass costs nothing unless the words have a first person commitment and a time, and then one short on-device call. The offer step is O(found * (offered + live reminders)) with both capped (200 offered, 500 items read). Nothing is stored beyond the engine's own ledger.

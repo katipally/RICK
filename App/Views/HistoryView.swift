@@ -10,7 +10,7 @@ final class HistoryUIState {
     var browser: HistoryBrowser?
     var selected: SessionManager.SegmentSummary?
     var detail: HistoryFeed?
-    var detailPosition = ScrollPosition(edge: .bottom)
+    var detailPosition = ScrollPosition()
     var filter = ChatsFilter.all
     /// The task a notification opened, shown expanded in Tasks.
     var focusedTask: String?
@@ -40,16 +40,31 @@ struct HistoryView: View {
     /// The message a search result opened, scrolled into view once the page arrives.
     @State private var focusedMessageID: String?
     /// Typed or confirmed in the list itself: a system dialog would pop at the screen's bottom and the notch would close.
-    private enum Inline: Equatable {
+    enum Inline: Equatable {
         case newSideChat
         case rename(String)
         case delete(String)
+
+        /// The list row that holds the editor, which scrolls into view. The new side chat's editor sits above the list.
+        var revealID: String? {
+            switch self {
+            case .newSideChat: nil
+            case .rename(let id), .delete(let id): id
+            }
+        }
     }
     @State private var inline: Inline?
     @State private var nameText = ""
     @State private var factsText = ""
     @ScaledMetric(relativeTo: .body) private var searchMin = 140
     @Environment(\.settingsReport) private var report
+    @Environment(\.notchHost) private var host
+
+    /// The list loads while it shows, and again each time it comes back into view.
+    private struct Load: Equatable {
+        let query: String
+        let hidden: Bool
+    }
 
     private var sessions: SessionManager { chat.sessions }
 
@@ -70,7 +85,9 @@ struct HistoryView: View {
         }
         .rickAnimation(RickMotion.content, value: ui.selected?.id)
         .rickAnimation(RickMotion.content, value: inline)
-        .task(id: ui.query) {
+        .holdsNotchOpen(inline != nil)
+        .task(id: Load(query: ui.query, hidden: hidden)) {
+            guard !hidden else { return }
             if !ui.query.isEmpty { try? await Task.sleep(for: .milliseconds(250)) }
             guard !Task.isCancelled else { return }
             let browser = ui.browser ?? HistoryBrowser(sessions: sessions)
@@ -90,10 +107,7 @@ struct HistoryView: View {
             Image(systemName: "magnifyingglass")
                 .font(.rickCaption)
                 .foregroundStyle(Color.rickTextTertiary)
-            TextField("Search conversations", text: $ui.query)
-                .textFieldStyle(.plain)
-                .font(.rickBody)
-                .foregroundStyle(Color.rickTextPrimary)
+            RickTextField("Search chats", text: $ui.query, prompt: "Search conversations", bare: true)
             if !ui.query.isEmpty {
                 Button { ui.query = "" } label: {
                     Image(systemName: "xmark.circle.fill")
@@ -112,13 +126,6 @@ struct HistoryView: View {
 
     private var searching: Bool { ui.browser?.isSearching == true }
     private var idle: Bool { chat.phase == .idle }
-
-    /// The live chat's name: its stored title, else how its first message begins.
-    private var currentTitle: String {
-        if let title = ui.browser?.entries.first(where: { $0.id == chat.activeSegmentID })?.summary.title { return title }
-        let first = chat.messages.first { $0.role == .user }?.text.split(whereSeparator: \.isNewline).first
-        return first.map(String.init) ?? String(localized: "Conversation")
-    }
 
     private func taskRows(_ kind: DelegateInbox.Section) -> [TaskRecord] { ui.filter == .all && !searching ? inbox.rows(kind) : [] }
 
@@ -167,13 +174,17 @@ struct HistoryView: View {
         }
     }
 
+    /// The live chat is only removed between runs: `onDelete` clears the transcript then, and a delete mid-run would leave it on screen with no stored chat behind it.
     private func delete(_ segment: SessionManager.SegmentSummary) {
+        let wasLive = segment.id == chat.activeSegmentID
+        guard idle || !wasLive else { return }
         inline = nil
         Task {
             do {
                 try await sessions.deleteSegment(segment.id)
                 onDelete(segment.id)
                 ui.browser?.remove(segment.id)
+                if wasLive { onShowLive() }
             } catch { report.fail(ChatStore.storageFailure(error)) }
         }
     }
@@ -191,21 +202,19 @@ struct HistoryView: View {
 
     @ViewBuilder
     private var currentRow: some View {
-        if let summary = currentSummary {
-            if inline == .rename(summary.id) {
-                InlineNameRow(placeholder: "Title", confirmTitle: "Rename", name: $nameText, confirm: { rename(summary) }, cancel: { inline = nil })
-            } else {
-                CurrentChatRow(
-                    title: currentTitle, messageCount: chat.messages.count, open: onShowLive,
-                    rename: { beginRename(summary) },
-                    toggleArchive: summary.side ? { toggleArchive(summary) } : nil,
-                    archived: summary.archived,
-                    savePinned: summary.side ? { savePinned($0, for: summary) } : nil,
-                    pinnedFacts: summary.pinnedFacts
-                )
-            }
+        let summary = currentSummary
+        if let summary, inline == .rename(summary.id) {
+            InlineNameRow(placeholder: "Title", confirmTitle: "Rename", name: $nameText, confirm: { rename(summary) }, cancel: { inline = nil })
+                .padding(.bottom, RickSize.fadeEdge)
+        } else if let summary, inline == .delete(summary.id) {
+            InlineDeleteRow(title: title(for: summary), confirm: { delete(summary) }, cancel: { inline = nil })
+                .padding(.bottom, RickSize.fadeEdge)
         } else {
-            CurrentChatRow(title: currentTitle, messageCount: chat.messages.count, open: onShowLive)
+            LiveChatRow(chat: chat, storedTitle: ui.browser?.entries.first(where: { $0.id == chat.activeSegmentID })?.summary.title, summary: summary, open: onShowLive,
+                        rename: summary.map { summary in { beginRename(summary) } },
+                        delete: idle ? summary.map { summary in { inline = .delete(summary.id) } } : nil,
+                        toggleArchive: summary.flatMap { summary in summary.side ? { toggleArchive(summary) } : nil },
+                        savePinned: summary.flatMap { summary in summary.side ? { savePinned($0, for: summary) } : nil })
         }
     }
 
@@ -244,38 +253,45 @@ struct HistoryView: View {
             RickEmptyState(symbol: browser.isSearching ? "magnifyingglass" : "clock.arrow.circlepath",
                            title: browser.isSearching ? "No matches" : "No conversations yet")
         } else {
-            ScrollView {
-                LazyVStack(alignment: .leading, spacing: RickSpacing.sm) {
-                    if currentID != nil {
-                        Section {
-                            currentRow
-                        } header: { sectionHeader("Now") }
-                    }
-                    taskSection(.needsYou, title: "Needs you")
-                    taskSection(.running, title: "Running")
-                    if let browser, browser.isLoaded {
-                        sideChatSection(browser.sideEntries.filter { !$0.summary.archived }, title: "Side chats", excluding: currentID, runningIn: runningIn)
-                        if searching {
-                            ForEach(browser.entries) { card($0) }
-                        } else {
-                            ForEach(browser.grouped(excluding: currentID)) { group in
-                                Section {
-                                    ForEach(group.entries) { card($0) }
-                                } header: { sectionHeader(group.bucket.title) }
+            ScrollViewReader { scroller in
+                ScrollView {
+                    LazyVStack(alignment: .leading, spacing: RickSpacing.sm) {
+                        if let currentID {
+                            Section {
+                                currentRow.id(currentID)
+                            } header: { sectionHeader("Now") }
+                        }
+                        taskSection(.needsYou, title: "Needs you")
+                        taskSection(.running, title: "Running")
+                        if let browser, browser.isLoaded {
+                            sideChatSection(browser.sideEntries.filter { !$0.summary.archived }, title: "Side chats", excluding: currentID, runningIn: runningIn)
+                            if searching {
+                                ForEach(browser.entries) { card($0) }
+                            } else {
+                                ForEach(browser.grouped(excluding: currentID)) { group in
+                                    Section {
+                                        ForEach(group.entries) { card($0) }
+                                    } header: { sectionHeader(group.bucket.title) }
+                                }
+                                sideChatSection(browser.sideEntries.filter { $0.summary.archived }, title: "Archived", excluding: currentID, runningIn: runningIn)
                             }
-                            sideChatSection(browser.sideEntries.filter { $0.summary.archived }, title: "Archived", excluding: currentID, runningIn: runningIn)
+                            if browser.hasMore {
+                                Color.clear.frame(height: 1).onAppear { browser.loadMore() }
+                            }
+                        } else {
+                            ProgressView().controlSize(.small).frame(maxWidth: .infinity).padding(.vertical, RickSpacing.lg)
                         }
-                        if browser.hasMore {
-                            Color.clear.frame(height: 1).onAppear { browser.loadMore() }
-                        }
-                    } else {
-                        ProgressView().controlSize(.small).frame(maxWidth: .infinity).padding(.vertical, RickSpacing.lg)
                     }
+                    .padding(.vertical, RickSpacing.md)
                 }
-                .padding(.vertical, RickSpacing.md)
+                .contentMargins(.bottom, host?.listBottomInset ?? RickSize.fadeEdge, for: .scrollContent)
+                .scrollIndicators(.hidden)
+                .rickScrollEdges()
+                .onChange(of: inline) { _, now in
+                    guard let id = now?.revealID else { return }
+                    withAnimation(RickMotion.content) { scroller.scrollTo(id) }
+                }
             }
-            .scrollIndicators(.hidden)
-            .rickScrollEdges()
         }
     }
 
@@ -332,8 +348,10 @@ struct HistoryView: View {
         switch inline {
         case .rename(entry.id):
             InlineNameRow(placeholder: "Title", confirmTitle: "Rename", name: $nameText, confirm: { rename(entry.summary) }, cancel: { inline = nil })
+                .padding(.bottom, RickSize.fadeEdge)
         case .delete(entry.id):
             InlineDeleteRow(title: title(for: entry.summary), confirm: { delete(entry.summary) }, cancel: { inline = nil })
+                .padding(.bottom, RickSize.fadeEdge)
         default:
             ConversationCard(
                 segment: entry.summary,
@@ -379,7 +397,7 @@ struct HistoryView: View {
     private func open(_ segment: SessionManager.SegmentSummary, focus hit: SessionManager.SearchHit? = nil) {
         let feed = HistoryFeed(sessions: sessions)
         ui.detail = feed
-        ui.detailPosition = ScrollPosition(edge: .bottom)
+        ui.detailPosition = ScrollPosition()
         detailKeeper = PrependKeeper()
         focusedMessageID = hit?.messageID
         ui.selected = segment
@@ -429,7 +447,7 @@ struct HistoryView: View {
                         VStack(alignment: .leading, spacing: 0) {
                             HistoryRows(items: detail.items, showsDividers: false)
                                 .onGeometryChange(for: CGFloat.self) { $0.size.height } action: { height in
-                                    if let y = detailKeeper.rowsResized(to: height) { ui.detailPosition.scrollTo(y: y) }
+                                    if let y = detailKeeper.rowsResized(to: height) { Task { ui.detailPosition.scrollTo(y: y) } }
                                 }
                             if detail.hasNewer {
                                 Color.clear.frame(height: 1).onAppear { detail.requestNewer() }
@@ -438,6 +456,7 @@ struct HistoryView: View {
                         .padding(.vertical, RickSpacing.xs)
                     }
                     .scrollPosition($ui.detailPosition)
+                    .defaultScrollAnchor(.bottom, for: .initialOffset)
                     .pagesAbove(detailKeeper, hasMore: detail.hasOlder) {
                         detail.requestOlder(beforeInsert: detailKeeper.willInsertAbove)
                     }
@@ -453,6 +472,31 @@ struct HistoryView: View {
                 Spacer()
             }
         }
+    }
+}
+
+/// The live chat's row, a view of its own: its title and message count read the transcript, which a streaming reply changes many times a second,
+/// and only this row should redraw for that, not the whole list.
+private struct LiveChatRow: View {
+    let chat: ChatStore
+    /// The title the store holds, which wins over how the first message begins.
+    let storedTitle: String?
+    let summary: SessionManager.SegmentSummary?
+    let open: () -> Void
+    var rename: (() -> Void)?
+    var delete: (() -> Void)?
+    var toggleArchive: (() -> Void)?
+    var savePinned: (([String]) -> Void)?
+
+    private var title: String {
+        if let storedTitle { return storedTitle }
+        let first = chat.messages.first { $0.role == .user }?.text.split(whereSeparator: \.isNewline).first
+        return first.map(String.init) ?? String(localized: "Conversation")
+    }
+
+    var body: some View {
+        CurrentChatRow(title: title, messageCount: chat.messages.count, open: open, rename: rename, delete: delete, toggleArchive: toggleArchive,
+                       archived: summary?.archived ?? false, savePinned: savePinned, pinnedFacts: summary?.pinnedFacts ?? [])
     }
 }
 
@@ -551,12 +595,10 @@ private struct ConversationCard: View {
             if let toggleArchive { Button(segment.archived ? "Unarchive" : "Archive", action: toggleArchive) }
             Button("Delete", role: .destructive, action: delete)
         }
-        .popover(isPresented: $editingPinned) {
+        .heldPopover(isPresented: $editingPinned) {
             PinnedFactsEditor(facts: segment.pinnedFacts, save: { savePinned?($0); editingPinned = false }, cancel: { editingPinned = false })
         }
-        .onHover { hovering in
-            withAnimation(RickMotion.micro) { isHovering = hovering }
-        }
+        .tracksHover($isHovering)
         .opacity(switchable ? 1 : RickOpacity.dimmed)
         .help(switchable ? "" : String(localized: "Available when Rick finishes its reply"))
         .accessibilityAction(named: Text("Rename")) { rename() }

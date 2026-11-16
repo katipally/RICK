@@ -154,12 +154,14 @@ public actor HistoryMirror {
     private nonisolated func write(_ id: String, replacing known: [String]) async throws -> String? {
         let rendered = try await database.reader.read { [home, timeZone] db -> (name: String, data: Data)? in
             guard let segment = try Segment.fetchOne(db, key: id) else { return nil }
-            let messages = try MessageRecord.filter(Column("segment_id") == id && Column("active") == true).order(Column("seq")).fetchCursor(db)
-            guard let first = try messages.next(), let fingerprint = try HistoryFile.fingerprints(db, segment: id)[id] else { return nil }
-            var data = HistoryFile.header(segment, fingerprint: fingerprint, timeZone: timeZone)
-            data.append(HistoryFile.message(first, home: home, timeZone: timeZone))
-            while let record = try messages.next() { data.append(HistoryFile.message(record, home: home, timeZone: timeZone)) }
-            return (HistoryFile.name(for: segment, timeZone: timeZone), data)
+            var body = Data()
+            // A row that does not decode is logged and left out, so one damaged message cannot stop the rest of its chat from being mirrored.
+            let rows = try Row.fetchCursor(db, MessageRecord.filter(Column("segment_id") == id && Column("active") == true).order(Column("seq")))
+            while let row = try rows.next() {
+                if let record = MessageRecord.readable(row) { body.append(HistoryFile.message(record, home: home, timeZone: timeZone)) }
+            }
+            guard !body.isEmpty, let fingerprint = try HistoryFile.fingerprints(db, segment: id)[id] else { return nil }
+            return (HistoryFile.name(for: segment, timeZone: timeZone), HistoryFile.header(segment, fingerprint: fingerprint, timeZone: timeZone) + body)
         }
         let name = rendered?.name
         if let rendered {

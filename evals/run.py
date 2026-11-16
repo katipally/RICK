@@ -32,6 +32,7 @@ from pathlib import Path
 HERE = Path(__file__).resolve().parent
 RUNS = 5
 GRACE = 15
+APPROVAL_POLL = 3
 MAX_LINE = 1 << 20
 MAX_REPLY = 1 << 18
 CLIP = 300
@@ -43,7 +44,7 @@ EVENTKIT = None
 EVENTKIT_OPS = {"calendar_event", "reminder"}
 EVENTKIT_CHECKS = {"calendar_event", "reminder"}
 FIXTURE = "Rick Eval"
-SOURCE = "local"
+SOURCE = "auto"
 DESKTOP_BIN = "/tmp/RickDesktopFixture.app/Contents/MacOS/RickDesktopFixture"
 DESKTOP_STATE = "/tmp/rick-desktop-fixture-state.json"
 DESKTOP_WAIT = 20
@@ -153,7 +154,12 @@ def sha256_without_final_newline(path):
 
 def eventkit(*args):
     """Runs the Rick Eval calendar helper and returns its output. It exits nonzero when access is missing or a name is not Rick Eval."""
-    done = subprocess.run([EVENTKIT, args[0], *(["--source", SOURCE] if SOURCE != "local" else []), *args[1:]], capture_output=True, text=True, timeout=60)
+    global SOURCE
+    done = subprocess.run([EVENTKIT, args[0], *(["--source", SOURCE] if SOURCE == "icloud" else []), *args[1:]], capture_output=True, text=True, timeout=60)
+    if done.returncode != 0 and SOURCE == "auto" and "no On My Mac source" in done.stderr:
+        SOURCE = "icloud"
+        print("run.py: no On My Mac source, so the Rick Eval calendar and list live on iCloud", file=sys.stderr)
+        return eventkit(*args)
     if done.returncode != 0:
         raise RuntimeError("eval-eventkit %s exited %d: %s" % (args[0], done.returncode, clip(done.stderr)))
     return done.stdout.strip()
@@ -186,21 +192,63 @@ def prepare_eventkit():
     prepare("prepare-eventkit-helper.sh", EVENTKIT)
 
 
+class Fixture:
+    """The running fixture: `open` exits once it has launched the app, so the app's own pid from its state file is what ends it."""
+
+    def __init__(self, proc, pid):
+        self.proc, self.pid = proc, pid
+
+    def quit(self):
+        try:
+            os.kill(self.pid, signal.SIGTERM)
+        except ProcessLookupError:
+            return
+        deadline = time.monotonic() + 5
+        while time.monotonic() < deadline and self.alive():
+            time.sleep(0.1)
+        if self.alive():
+            os.kill(self.pid, signal.SIGKILL)
+        self.proc.poll()
+
+    def alive(self):
+        self.proc.poll()
+        try:
+            os.kill(self.pid, 0)
+        except ProcessLookupError:
+            return False
+        return True
+
+
 def launch_desktop_fixture():
     """Starts the Rick Desktop Fixture app and returns its process once it has written its state file, or raises after DESKTOP_WAIT seconds."""
     prepare("prepare-desktop-fixture.sh")
     Path(DESKTOP_STATE).unlink(missing_ok=True)
-    proc = subprocess.Popen([DESKTOP_BIN], stdout=subprocess.DEVNULL, stderr=subprocess.DEVNULL)
+    # Through LaunchServices when the binary sits in an app bundle, so Rick's apps tool finds the fixture registered and running.
+    bundle = next((path for path in Path(DESKTOP_BIN).parents if path.suffix == ".app"), None)
+    proc = subprocess.Popen(["open", "-n", str(bundle)] if bundle else [DESKTOP_BIN], stdout=subprocess.DEVNULL, stderr=subprocess.DEVNULL)
     deadline = time.monotonic() + DESKTOP_WAIT
-    while time.monotonic() < deadline and proc.poll() is None:
+    while time.monotonic() < deadline and proc.poll() in (None, 0):
         try:
-            if json.loads(Path(DESKTOP_STATE).read_text(encoding="utf-8")).get("pid") == proc.pid:
-                return proc
+            pid = json.loads(Path(DESKTOP_STATE).read_text(encoding="utf-8")).get("pid")
+            if isinstance(pid, int) and (bundle or pid == proc.pid):
+                return Fixture(proc, pid)
         except (OSError, ValueError, AttributeError):
             pass
         time.sleep(0.1)
     quit_process(proc)
+    quit_stray_fixture(bundle)
     raise RuntimeError("desktop fixture did not write its state file within %ds" % DESKTOP_WAIT)
+
+
+def quit_stray_fixture(bundle):
+    """A launcher that timed out may still have started the app, and `open` exiting leaves it running: end it by the pid it wrote, else by its exact executable path."""
+    try:
+        os.kill(json.loads(Path(DESKTOP_STATE).read_text(encoding="utf-8"))["pid"], signal.SIGTERM)
+        return
+    except (OSError, ValueError, KeyError, TypeError):
+        pass
+    if bundle:
+        subprocess.run(["pkill", "-f", "^" + re.escape(DESKTOP_BIN) + "$"], stdout=subprocess.DEVNULL, stderr=subprocess.DEVNULL)
 
 
 def quit_process(proc):
@@ -268,6 +316,15 @@ class Watch:
         self.limit = None
         self.failures = []
         self.approvals = {}
+        self.lock = threading.Lock()
+
+    def request(self, approval_id, risk, tool):
+        """Records and answers one approval card. The event stream and the poll of `rick approvals` both report it, and only the first one counts."""
+        with self.lock:
+            if approval_id in self.approvals:
+                return
+            self.approvals[approval_id] = {"risk_class": risk or "unknown", "answer": "pending"}
+        self.answer(approval_id, risk, tool)
 
     def feed(self, line):
         try:
@@ -307,8 +364,7 @@ class Watch:
             if body.get("status") == "failed":
                 self.failures.append("turn ended failed: " + str(body.get("outcome")))
         elif case == "approvalRequested":
-            self.approvals[body["id"]] = {"risk_class": body.get("risk", "unknown"), "answer": "pending"}
-            self.answer(body["id"], body.get("risk"), body.get("tool"))
+            self.request(body["id"], body.get("risk"), body.get("tool"))
         elif case == "approvalResolved" and body.get("id") in self.approvals:
             self.approvals[body["id"]]["answer"] = "deny" if body.get("decision") == "deny" else "allow"
 
@@ -320,6 +376,16 @@ def clip(text):
 
 def call(rick, *args, timeout=60):
     return subprocess.run([rick, *args, "--no-launch"], capture_output=True, text=True, timeout=timeout)
+
+
+def poll_approvals(rick, watch):
+    """Backstop for a card whose event never reached the stream: answers whatever `rick approvals` lists as waiting."""
+    try:
+        done = call(rick, "approvals", "--json", timeout=15)
+        for card in json.loads(done.stdout) if done.returncode == 0 else []:
+            watch.request(card["id"], card.get("risk"), card.get("tool"))
+    except (OSError, ValueError, KeyError, TypeError, subprocess.TimeoutExpired):
+        pass
 
 
 def audit_effects(rick, task_ids):
@@ -393,9 +459,13 @@ def run_case(rick, task, run, model, budget, pinned, build="unknown", env=None):
         except OSError:
             pass
         timed_out = False
-        try:
-            proc.wait(timeout=task["timeout_seconds"])
-        except subprocess.TimeoutExpired:
+        deadline = time.monotonic() + task["timeout_seconds"]
+        while proc.poll() is None and time.monotonic() < deadline:
+            try:
+                proc.wait(timeout=min(APPROVAL_POLL, max(deadline - time.monotonic(), 0.1)))
+            except subprocess.TimeoutExpired:
+                poll_approvals(rick, watch)
+        if proc.poll() is None:
             timed_out = True
             proc.send_signal(signal.SIGINT)
             try:
@@ -430,7 +500,7 @@ def run_case(rick, task, run, model, budget, pinned, build="unknown", env=None):
         if site:
             site.close()
         if fixture_app:
-            quit_process(fixture_app)
+            fixture_app.quit()
         if uses_eventkit:
             try:
                 eventkit("teardown")
@@ -504,8 +574,8 @@ def main(argv=None):
     parser.add_argument("--only", help="comma separated task ids")
     parser.add_argument("--model", help="route passed to rick as --model (auto, local, pcc, or a provider name with an optional :ID, such as anthropic, google, openai, minimax, openrouter, custom) and used as the results label; "
                         "a run that falls back to another model fails. Default: Settings route, labeled with the model rick doctor reports")
-    parser.add_argument("--eventkit-source", choices=["local", "icloud"], default="local",
-                        help="where the Rick Eval calendar and list live: On My Mac (default) or iCloud, for a Mac with no On My Mac source")
+    parser.add_argument("--eventkit-source", choices=["auto", "local", "icloud"], default="auto",
+                        help="where the Rick Eval calendar and list live: auto (default) uses On My Mac and falls back to iCloud when the Mac has no On My Mac source, or force local or icloud")
     parser.add_argument("--budget", help="passed to rick as --budget, for example turns=8,time=2m")
     parser.add_argument("--build", help="build label written to every record and the default file name (default: version and build of the Rick.app that holds the rick command)")
     parser.add_argument("--out", help="results file, which must not exist yet (default: evals/results/<date>-<build>.jsonl)")

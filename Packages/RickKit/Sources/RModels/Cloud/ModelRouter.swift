@@ -394,11 +394,12 @@ public struct ModelRouter: Sendable {
             var quirks = profile.quirks
             if provider == .custom && base.host()?.localizedCaseInsensitiveContains("deepseek") == true { quirks.echoesReasoning = true }
             let wire = profile.wire == .openAIChat && ModelCatalog.traits(provider, id).responsesOnlyWithTools ? CloudWire.openAIResponses : profile.wire
+            let ttl: CacheTTL = profile.longCache && contextSize >= SystemPrompt.largeFrom && !machinePaced ? .hour : .fiveMinutes
             let model: any LanguageModel = switch wire {
-            case .anthropic: Self.recording(AnthropicModel(transport: transport, modelID: id, baseURL: base, dialect: profile.dialect, effort: effort(provider), ttl: profile.longCache && contextSize >= SystemPrompt.largeFrom && !machinePaced ? .hour : .fiveMinutes), box, label)
+            case .anthropic: Self.recording(AnthropicModel(transport: transport, modelID: id, baseURL: base, dialect: profile.dialect, effort: effort(provider), ttl: ttl), box, label)
             case .google: Self.recording(GoogleModel(transport: transport, modelID: id, effort: effort(provider), learned: learned), box, label)
             case .openAIResponses: Self.recording(OpenAIResponsesModel(transport: transport, modelID: id, baseURL: base, effort: effort(provider), vision: seesImages(provider)), box, label)
-            case .openAIChat: Self.recording(OpenAIChatModel(transport: transport, modelID: id, baseURL: base, quirks: quirks, learned: learned, effort: effort(provider), vision: seesImages(provider)), box, label)
+            case .openAIChat: Self.recording(OpenAIChatModel(transport: transport, modelID: id, baseURL: base, quirks: quirks, learned: learned, effort: effort(provider), ttl: ttl, vision: seesImages(provider)), box, label)
             }
             var backend = Self.overNetwork(LocalBackend(model: model, contextSize: contextSize, generationOptions: GenerationOptions(), tokenCount: { [estimate = TranscriptTokens()] in estimate.estimate($0, $1) }))
             backend.replyCeiling = RickLimits.Context.replyCeiling(window: backend.contextSize)

@@ -1,0 +1,265 @@
+import Foundation
+
+/// A setting's value as the `settings` tool reads and writes it.
+public enum SettingValue: Sendable, Equatable {
+    case bool(Bool), int(Int), text(String), list([String]), map([String: String])
+
+    public var display: String {
+        switch self {
+        case .bool(let on): on ? "on" : "off"
+        case .int(let number): String(number)
+        case .text(let text): text.isEmpty ? "(empty)" : text.redactingURLSecrets
+        case .list(let items): items.isEmpty ? "(none)" : items.map(\.redactingURLSecrets).joined(separator: ", ")
+        case .map(let pairs): pairs.isEmpty ? "(none)" : pairs.sorted { $0.key < $1.key }.map { "\($0.key)=\($0.value.redactingURLSecrets)" }.joined(separator: ", ")
+        }
+    }
+
+    var json: Any {
+        switch self {
+        case .bool(let on): on
+        case .int(let number): number
+        case .text(let text): text
+        case .list(let items): items
+        case .map(let pairs): pairs
+        }
+    }
+}
+
+extension String {
+    /// The text with what a URL can carry as a secret taken out: its user name and password, its query and its fragment. `https://me:pw@host/p?token=x` reads `https://…@host/p?…`.
+    /// This is the one place a setting's value is made fit for the model, so no key needs its own rule. O(length).
+    var redactingURLSecrets: String {
+        replacing(#/([A-Za-z][A-Za-z0-9+.\-]*://)(?:[^\s/?#]*(@))?([^\s/?#]*)([^\s?#]*)(\?[^\s#]*)?(#\S*)?/#) { match in
+            match.1 + (match.2 == nil ? "" : "…@") + match.3 + match.4 + (match.5 == nil ? "" : "?…") + (match.6 == nil ? "" : "#…")
+        }
+    }
+}
+
+/// Why a value was refused, in words for the model.
+public struct SettingProblem: LocalizedError, Equatable {
+    public let message: String
+    public var errorDescription: String? { message }
+}
+
+/// One key of `settings.json`: what it holds, who may change it, and how a change reaches the running app.
+public struct SettingSpec: Sendable, Equatable {
+    public enum Kind: Sendable, Equatable {
+        case bool, int(ClosedRange<Int>), text(maxLength: Int), choice([String]), list(maxCount: Int)
+        /// A table of text to text, written as a JSON object.
+        case map
+        /// A shape this tool does not edit.
+        case object
+    }
+
+    public enum Gate: Sendable, Equatable {
+        /// Applies at once and can be undone.
+        case free
+        /// Switching it on asks; switching it off applies at once.
+        case confirmOn
+        /// Every change asks.
+        case confirm
+        /// Governs what Rick may do or where data goes. Only the person changes it, in Settings.
+        case locked
+        /// Edited through another tool, named here.
+        case tool(String)
+    }
+
+    /// How a write reaches the running app. `plain` is a file write followed by the hook every settings change runs; the others go through the setter that checks or applies more.
+    public enum Route: Sendable, Equatable { case plain, voice, dictation, modelChain, cloudModels }
+
+    /// The snake_case path as `settings.json` spells it, `proactive.quiet_hours` for a nested one.
+    public let key: String
+    public let kind: Kind
+    public let doc: String
+    public let gate: Gate
+    public let route: Route
+
+    public init(_ key: String, _ kind: Kind, _ doc: String, gate: Gate = .free, route: Route = .plain) {
+        self.key = key; self.kind = kind; self.doc = doc; self.gate = gate; self.route = route
+    }
+
+    /// Whether setting `value` needs the person's answer first.
+    public func confirms(_ value: SettingValue) -> Bool {
+        switch gate {
+        case .confirm: true
+        case .confirmOn: value == .bool(true)
+        case .free, .locked, .tool: false
+        }
+    }
+
+    public func read(from settings: RickSettings) -> SettingValue? {
+        guard let json = settings.json(at: key) else { return nil }
+        switch kind {
+        case .bool: return (json as? NSNumber).map { .bool($0.boolValue) }
+        case .int: return (json as? NSNumber).map { .int($0.intValue) }
+        case .text, .choice: return (json as? String).map(SettingValue.text)
+        case .list: return (json as? [String]).map(SettingValue.list)
+        case .map: return (json as? [String: String]).map(SettingValue.map)
+        case .object: return nil
+        }
+    }
+
+    /// `settings` with this key set. The decode clamps and drops what it does not know, so a value `parse` let through lands as given.
+    public func write(_ value: SettingValue, into settings: RickSettings) throws -> RickSettings {
+        var object = try settings.jsonObject()
+        Self.assign(value.json, at: key.split(separator: ".").map(String.init)[...], in: &object)
+        return try RickSettings.decode(JSONSerialization.data(withJSONObject: object))
+    }
+
+    private static func assign(_ value: Any, at path: ArraySlice<String>, in object: inout [String: Any]) {
+        guard let head = path.first else { return }
+        if path.count == 1 { object[head] = value; return }
+        var child = object[head] as? [String: Any] ?? [:]
+        assign(value, at: path.dropFirst(), in: &child)
+        object[head] = child
+    }
+
+    /// The value `text` means for this key, or the reason it is refused.
+    public func parse(_ text: String) throws -> SettingValue {
+        guard text.utf8.count <= SettingsSchema.inputLimit else { throw SettingProblem(message: "\(key) takes at most \(SettingsSchema.inputLimit / 1024) KB of text.") }
+        let word = text.trimmingCharacters(in: .whitespacesAndNewlines)
+        switch kind {
+        case .bool:
+            switch word.lowercased() {
+            case "true", "on", "yes", "1", "enable", "enabled": return .bool(true)
+            case "false", "off", "no", "0", "disable", "disabled": return .bool(false)
+            default: throw SettingProblem(message: "\(key) takes on or off.")
+            }
+        case .int(let range):
+            guard let number = Int(word), range.contains(number) else { throw SettingProblem(message: "\(key) takes a whole number from \(range.lowerBound) to \(range.upperBound).") }
+            return .int(number)
+        case .text(let limit):
+            guard word.count <= limit, word.utf8.count <= limit * 4 else { throw SettingProblem(message: "\(key) takes at most \(limit) characters.") }
+            return .text(word)
+        case .choice(let choices):
+            guard let match = choices.first(where: { $0.caseInsensitiveCompare(word) == .orderedSame }) else { throw SettingProblem(message: "\(key) takes one of: \(choices.joined(separator: ", ")).") }
+            return .text(match)
+        case .list(let limit):
+            if word.hasPrefix("["), (try? JSONSerialization.jsonObject(with: Data(word.utf8))) as? [String] == nil { throw SettingProblem(message: "\(key) takes comma separated items or a JSON array of text.") }
+            let items = Self.items(of: word)
+            guard items.count <= limit else { throw SettingProblem(message: "\(key) takes at most \(limit) items.") }
+            guard items.allSatisfy({ $0.utf8.count <= SettingsSchema.textLimit * 4 }) else { throw SettingProblem(message: "Each item of \(key) takes at most \(SettingsSchema.textLimit) characters.") }
+            return .list(items)
+        case .map:
+            guard let data = word.data(using: .utf8), let pairs = (try? JSONSerialization.jsonObject(with: data)) as? [String: String] else { throw SettingProblem(message: "\(key) takes a JSON object of text values.") }
+            return .map(pairs)
+        case .object:
+            throw SettingProblem(message: "\(key) cannot be edited here.")
+        }
+    }
+
+    /// A JSON array of strings, or comma separated words; empty items go and a repeat is kept once.
+    private static func items(of text: String) -> [String] {
+        let raw = text.hasPrefix("[") ? (text.data(using: .utf8).flatMap { try? JSONSerialization.jsonObject(with: $0) as? [String] } ?? []) : text.split(separator: ",").map(String.init)
+        var seen = Set<String>()
+        return raw.map { $0.trimmingCharacters(in: .whitespacesAndNewlines) }.filter { !$0.isEmpty && seen.insert($0).inserted }
+    }
+}
+
+/// Every setting the `settings` tool knows. A test fails when a key of `RickSettings` has no row here, so a new setting has to say who may change it.
+public enum SettingsSchema {
+    /// Characters of free text a chat may write into a setting.
+    static let textLimit = 2_000
+    /// Bytes of text one value may arrive as, whatever its kind, so a pasted file is refused before it is parsed.
+    static let inputLimit = 64 * 1024
+
+    public static let all: [SettingSpec] = [
+        SettingSpec("session_gap_minutes", .int(0...10_080), "Idle minutes before a new chat starts; 0 keeps one chat per day."),
+        SettingSpec("day_start_hour", .int(0...12), "Hour a day's chat begins, so late nights stay in one chat."),
+        SettingSpec("custom_instructions", .text(maxLength: textLimit), "Standing instructions added to every chat.", gate: .confirm),
+        SettingSpec("disabled_skills", .list(maxCount: 200), "Skills switched off.", gate: .tool("connections")),
+        SettingSpec("always_allow", .list(maxCount: 500), "Actions never asked about again.", gate: .locked),
+        SettingSpec("never_allow", .list(maxCount: 500), "Actions always refused.", gate: .locked),
+        SettingSpec("sensitive_apps", .list(maxCount: 500), "Apps Rick asks about on every action.", gate: .locked),
+        SettingSpec("approval_mode", .choice(["askOnce", "auto"]), "Whether approvals are asked or skipped.", gate: .locked),
+        SettingSpec("voice_enabled", .bool, "Hold-to-talk voice.", route: .voice),
+        SettingSpec("voice_key", .text(maxLength: 16), "Push-to-talk key: option, rightOption, control or fn.", route: .voice),
+        SettingSpec("auto_open_on_answer", .bool, "A closed notch opens itself when an answer or approval needs to be seen."),
+        SettingSpec("browser_use_real_profile", .bool, "The chat browser may start from a copy of your browser logins.", gate: .confirmOn),
+        SettingSpec("browser_consent", .list(maxCount: 20), "Browsers whose logins may be copied.", gate: .locked),
+        SettingSpec("browser_extension", .list(maxCount: 20), "Browsers Rick may drive through its extension.", gate: .locked),
+        SettingSpec("model_chain", .list(maxCount: 20), "Where replies are generated, in order.", gate: .tool("models"), route: .modelChain),
+        SettingSpec("cloud_consent", .list(maxCount: 20), "Providers allowed to receive your data.", gate: .locked),
+        SettingSpec("cloud_models", .map, "Model id per cloud provider.", gate: .tool("models"), route: .cloudModels),
+        SettingSpec("aux_models", .map, "Where side jobs run, by slot.", gate: .tool("models")),
+        SettingSpec("crew_models", .map, "Where each crew helper role runs.", gate: .locked),
+        SettingSpec("fan_out_limit", .int(1...32), "Most background tasks and crew helpers working at once."),
+        SettingSpec("long_job_minutes", .int(1...1_440), "Wall time a long job may use, in minutes."),
+        SettingSpec("cloud_base_urls", .map, "Server address per cloud provider.", gate: .locked),
+        SettingSpec("reasoning_effort", .map, "Thinking level per provider.", gate: .tool("models")),
+        SettingSpec("image_output", .choice(["off", "openai", "google", "openrouter", "apple"]), "Where pictures are made; the prompt goes to that provider.", gate: .confirm),
+        SettingSpec("image_output_models", .map, "Image model per image provider."),
+        SettingSpec("scripts_may_answer_approvals", .bool, "Programs may answer approval cards.", gate: .locked),
+        SettingSpec("app_control", .bool, "Rick may operate apps for you.", gate: .locked),
+        SettingSpec("cancel_window", .bool, "Rick waits a few seconds, with a Cancel, before an allowed outward action.", gate: .confirm),
+        SettingSpec("front_context", .bool, "Chat turns carry the front app, window and selected text.", gate: .confirmOn),
+        SettingSpec("search_inside_files", .bool, "File search also finds words inside documents."),
+        SettingSpec("hands_free_enabled", .bool, "Start listening with a tap of the push-to-talk key."),
+        SettingSpec("hands_free_trigger", .choice(["tap"]), "How hands-free starts."),
+        SettingSpec("endpoint_ms", .int(500...2_000), "Silence that ends a spoken message, in milliseconds."),
+        SettingSpec("conversation_window_seconds", .int(3...15), "How long Rick waits for you to start talking after opening the microphone."),
+        SettingSpec("spoken_progress", .bool, "Rick says what a long task is doing."),
+        SettingSpec("speak_task_results", .bool, "A finished background task's result is read aloud."),
+        SettingSpec("notify_task_updates", .bool, "A task that ends, fails or needs you posts a notification."),
+        SettingSpec("barge_in_enabled", .bool, "Speaking over Rick cuts it off."),
+        SettingSpec("cursor_companion", .bool, "A small companion follows the cursor while Rick works."),
+        SettingSpec("speak_proactive", .bool, "A suggestion Rick shows on its own is also read aloud."),
+        SettingSpec("onboarding_completed", .bool, "First-run setup is done.", gate: .locked),
+        SettingSpec("audit_retention_days", .int(1...3_650), "Audit rows older than this many days are dropped.", gate: .confirm),
+        SettingSpec("undo_retention_days", .int(1...3_650), "Undo entries older than this many days are dropped.", gate: .confirm),
+        SettingSpec("memory_suggestions", .bool, "After a reply Rick may offer to remember a fact about you."),
+        SettingSpec("learn_automatically", .bool, "Rick saves low-stakes facts you state without asking.", gate: .confirmOn),
+        SettingSpec("meetings_enabled", .bool, "Meetings may be offered for recording.", gate: .confirmOn),
+        SettingSpec("meetings_retention_days", .int(1...365), "Meeting audio and transcripts older than this many days are dropped.", gate: .confirm),
+        SettingSpec("sentinel_mode", .choice(["background", "all", "off"]), "When Sentinel asks before a request leaves for a new domain.", gate: .locked),
+        SettingSpec("sentinel_allow", .list(maxCount: 500), "Domains Sentinel lets through.", gate: .locked),
+        SettingSpec("sentinel_block", .list(maxCount: 500), "Domains Sentinel always refuses.", gate: .locked),
+        SettingSpec("proactive.enabled", .bool, "Master switch for Rick's unprompted nudges and briefs."),
+        SettingSpec("proactive.volume", .choice(["off", "low", "normal", "high"]), "How much Rick may speak up."),
+        SettingSpec("proactive.reminders", .bool, "Offer reminders."),
+        SettingSpec("proactive.promises", .bool, "Offer to track promises you made."),
+        SettingSpec("proactive.follow_ups", .bool, "Offer follow-ups."),
+        SettingSpec("proactive.side_chats", .bool, "Offer side chats."),
+        SettingSpec("proactive.routines", .bool, "Offer routines."),
+        SettingSpec("proactive.quiet_hours", .bool, "Stay quiet between the quiet start and end."),
+        SettingSpec("proactive.quiet_start_minute", .int(0...1_439), "Quiet hours start, minutes after midnight."),
+        SettingSpec("proactive.quiet_end_minute", .int(0...1_439), "Quiet hours end, minutes after midnight."),
+        SettingSpec("proactive.respect_focus", .bool, "Stay quiet while a macOS Focus is on."),
+        SettingSpec("sources.enabled", .list(maxCount: 20), "Personal sources that are on.", gate: .tool("connections")),
+        SettingSpec("sources.graph", .bool, "Link up people, places and topics from the sources that are on.", gate: .confirmOn),
+        SettingSpec("sources.habits", .bool, "Offer a routine when an app opens at the same time most weekdays.", gate: .confirmOn),
+        SettingSpec("sources.retention_days", .int(7...730), "Source rows not seen for this many days are dropped.", gate: .confirm),
+        SettingSpec("sources.cloud", .map, "What a model off this Mac may read, per source.", gate: .locked),
+        SettingSpec("dictation.enabled", .bool, "System-wide dictation with a held key.", gate: .confirmOn, route: .dictation),
+        SettingSpec("dictation.key", .text(maxLength: 16), "Dictation key: option, rightOption, control or fn.", route: .dictation),
+        SettingSpec("dictation.cleanup", .bool, "Apple's on-device model tidies dictated text.", route: .dictation),
+        SettingSpec("dictation.screen_aware", .bool, "Cleanup also reads the front app and window title.", gate: .confirmOn, route: .dictation),
+        SettingSpec("dictation.dictionary", .list(maxCount: 100), "Names and terms the speech engine gets wrong.", route: .dictation),
+        SettingSpec("dictation.shortcuts", .object, "Spoken triggers and the text they type.", gate: .locked),
+        SettingSpec("dictation.spoken_punctuation", .bool, "Spoken \"comma\" and \"new line\" become symbols.", route: .dictation)
+    ]
+
+    public static let byKey: [String: SettingSpec] = Dictionary(all.map { ($0.key, $0) }, uniquingKeysWith: { first, _ in first })
+
+    /// Names a person would not want a chat to read or write, whatever the file holds.
+    private static let secretWords = ["secret", "password", "passwd", "token", "api_key", "apikey", "credential", "keychain"]
+    public static func looksSecret(_ key: String) -> Bool { secretWords.contains { key.lowercased().contains($0) } }
+
+    /// The specs whose key or doc holds every word of `query`, in table order; all of them for an empty query. O(specs x words).
+    public static func search(_ query: String) -> [SettingSpec] {
+        let words = query.lowercased().split { !$0.isLetter && !$0.isNumber }.map(String.init)
+        return all.filter { spec in
+            guard !looksSecret(spec.key) else { return false }
+            let text = (spec.key.replacingOccurrences(of: "_", with: " ") + " " + spec.doc).lowercased()
+            return words.allSatisfy(text.contains)
+        }
+    }
+}
+
+extension RickSettings {
+    func jsonObject() throws -> [String: Any] { try JSONSerialization.jsonObject(with: encoded()) as? [String: Any] ?? [:] }
+
+    func json(at key: String) -> Any? {
+        key.split(separator: ".").reduce(Optional<Any>.some((try? jsonObject()) ?? [:])) { ($0 as? [String: Any])?[String($1)] }
+    }
+}

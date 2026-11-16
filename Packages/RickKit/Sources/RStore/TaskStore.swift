@@ -139,9 +139,7 @@ public actor TaskStore: TaskStoring {
     public func recent(limit: Int, excluding origin: String? = nil) async throws -> [TaskRecord] {
         try await writer.shieldedRead { db in
             try Row.fetchAll(db, sql: "SELECT * FROM tasks \(origin == nil ? "" : "WHERE origin <> ? ")ORDER BY updated_at DESC, id DESC LIMIT ?",
-                             arguments: StatementArguments(origin.map { [$0] } ?? []) + [max(limit, 0)]).compactMap { row in
-                do { return try Self.record(row) } catch { RickLog.error("Skipped unreadable task row: \(error.localizedDescription)"); return nil }
-            }
+                             arguments: StatementArguments(origin.map { [$0] } ?? []) + [max(limit, 0)]).compactMap(Self.readable)
         }
     }
 
@@ -152,25 +150,25 @@ public actor TaskStore: TaskStoring {
 
     /// The helpers of crew `root`, oldest first. O(log n + k) on `tasks_root`.
     public func workers(of root: TaskID) async throws -> [TaskRecord] {
-        try await writer.shieldedRead { db in try Row.fetchAll(db, sql: "SELECT * FROM tasks WHERE root_id = ? AND role IS NOT NULL ORDER BY created_at, id", arguments: [root]).compactMap { try? Self.record($0) } }
+        try await writer.shieldedRead { db in try Row.fetchAll(db, sql: "SELECT * FROM tasks WHERE root_id = ? AND role IS NOT NULL ORDER BY created_at, id", arguments: [root]).compactMap(Self.readable) }
     }
 
     /// The helpers of every crew in `roots`, oldest first, in one query. O(log n + k) on `tasks_root`.
     public func workers(ofAny roots: [TaskID]) async throws -> [TaskRecord] {
         guard !roots.isEmpty else { return [] }
         return try await writer.shieldedRead { db in
-            try Row.fetchAll(db, sql: "SELECT * FROM tasks WHERE root_id IN (\(databaseQuestionMarks(count: roots.count))) AND role IS NOT NULL ORDER BY created_at, id", arguments: StatementArguments(roots)).compactMap { try? Self.record($0) }
+            try Row.fetchAll(db, sql: "SELECT * FROM tasks WHERE root_id IN (\(databaseQuestionMarks(count: roots.count))) AND role IS NOT NULL ORDER BY created_at, id", arguments: StatementArguments(roots)).compactMap(Self.readable)
         }
     }
 
     /// Tasks waiting to run again after a restart, oldest first. Scans the retained tasks, which retention bounds.
     public func queued() async throws -> [TaskRecord] {
-        try await writer.shieldedRead { db in try Row.fetchAll(db, sql: "SELECT * FROM tasks WHERE status = 'queued' ORDER BY created_at, id").compactMap { try? Self.record($0) } }
+        try await writer.shieldedRead { db in try Row.fetchAll(db, sql: "SELECT * FROM tasks WHERE status = 'queued' ORDER BY created_at, id").compactMap(Self.readable) }
     }
 
     /// Tasks paused on a wait or on the person's answer, oldest first. Scans the retained tasks, which retention bounds.
     public func parked() async throws -> [TaskRecord] {
-        try await writer.shieldedRead { db in try Row.fetchAll(db, sql: "SELECT * FROM tasks WHERE status IN ('waiting', 'needsInput') ORDER BY created_at, id").compactMap { try? Self.record($0) } }
+        try await writer.shieldedRead { db in try Row.fetchAll(db, sql: "SELECT * FROM tasks WHERE status IN ('waiting', 'needsInput') ORDER BY created_at, id").compactMap(Self.readable) }
     }
 
     /// O(k log n) for k running tasks, via the partial indexes `tasks_running` and `tasks_approving`. A running row that cannot be read is failed as interrupted.
@@ -262,9 +260,9 @@ public actor TaskStore: TaskStoring {
         let events = try Row.fetchAll(db, sql: "SELECT task_id, seq, turn_id, at, v, event_json FROM task_events WHERE \(task == nil ? "" : "task_id = ? AND ")seq > ? ORDER BY seq \(order) LIMIT ?",
                                       arguments: StatementArguments(task.map { [$0] } ?? []) + [Int64(clamping: since), max(limit, 0)]).compactMap { row -> EventEnvelope? in
             do {
-                return EventEnvelope(v: row["v"], seq: row["seq"], taskID: row["task_id"], turnID: row["turn_id"], at: row["at"],
-                                     event: try JSONDecoder().decode(RickEvent.self, from: Data((row["event_json"] as String).utf8)))
-            } catch { RickLog.error("Skipped unreadable event \(row["task_id"] as String)#\(row["seq"] as Int64): \(error.localizedDescription)"); return nil }
+                return EventEnvelope(v: try row.decode(forColumn: "v"), seq: try row.decode(forColumn: "seq"), taskID: try row.decode(forColumn: "task_id"), turnID: try row.decode(forColumn: "turn_id"), at: try row.decode(forColumn: "at"),
+                                     event: try JSONDecoder().decode(RickEvent.self, from: Data((try row.decode(forColumn: "event_json") as String).utf8)))
+            } catch { RickLog.error("Skipped unreadable event \(row["task_id"] as String? ?? "?")#\(row["seq"] as Int64? ?? 0): \(error.localizedDescription)"); return nil }
         }
         let pruned = try Int64.fetchOne(db, sql: task == nil ? "SELECT pruned_through FROM event_clock" : "SELECT pruned_through FROM tasks WHERE id = ?", arguments: task.map { [$0] } ?? []) ?? 0
         return EventPage(events: newest ? events.reversed() : events, truncated: Int64(clamping: since) < pruned)
@@ -308,17 +306,24 @@ public actor TaskStore: TaskStoring {
         return envelopes
     }
 
+    /// A row that no longer decodes is skipped and logged, so one bad task cannot hide the rest.
+    private static func readable(_ row: Row) -> TaskRecord? {
+        do { return try record(row) } catch { RickLog.error("Skipped unreadable task \(row["id"] as String? ?? "?"): \(error.localizedDescription)"); return nil }
+    }
+
     private static func record(_ row: Row) throws -> TaskRecord {
-        guard let status = TaskStatus(rawValue: row["status"]) else { throw DatabaseError(message: "Unknown task status \(row["status"] as String)") }
+        let rawStatus: String = try row.decode(forColumn: "status")
+        guard let status = TaskStatus(rawValue: rawStatus) else { throw DatabaseError(message: "Unknown task status \(rawStatus)") }
         let outcome = try (row["outcome"] as String?).map { value -> TaskOutcome in
             guard let outcome = TaskOutcome(rawValue: value) else { throw DatabaseError(message: "Unknown task outcome \(value)") }
             return outcome
         }
-        return TaskRecord(id: row["id"], origin: row["origin"], goal: row["goal"], status: status, outcome: outcome, progress: row["progress"], report: row["report"],
-                          attempts: row["attempts"], restarts: row["restarts"], pendingTool: row["pending_tool"], outwardAt: row["outward_at"],
+        return TaskRecord(id: try row.decode(forColumn: "id"), origin: try row.decode(forColumn: "origin"), goal: try row.decode(forColumn: "goal"), status: status, outcome: outcome,
+                          progress: try row.decode(forColumn: "progress"), report: try row.decode(forColumn: "report"), attempts: try row.decode(forColumn: "attempts"), restarts: try row.decode(forColumn: "restarts"),
+                          pendingTool: try row.decode(forColumn: "pending_tool"), outwardAt: try row.decode(forColumn: "outward_at"),
                           verification: (row["verification_json"] as String?).flatMap { try? JSONDecoder().decode(AgentTaskVerification.self, from: Data($0.utf8)) },
-                          lastSeq: UInt64(clamping: row["last_seq"] as Int64), createdAt: row["created_at"], updatedAt: row["updated_at"],
-                          parentID: row["parent_id"], rootID: row["root_id"], conversation: row["conversation"], role: row["role"])
+                          lastSeq: UInt64(clamping: try row.decode(forColumn: "last_seq") as Int64), createdAt: try row.decode(forColumn: "created_at"), updatedAt: try row.decode(forColumn: "updated_at"),
+                          parentID: try row.decode(forColumn: "parent_id"), rootID: try row.decode(forColumn: "root_id"), conversation: try row.decode(forColumn: "conversation"), role: try row.decode(forColumn: "role"))
     }
 }
 

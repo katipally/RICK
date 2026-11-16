@@ -143,8 +143,8 @@ extension Array where Element == ComposerSegment {
 }
 
 extension MentionItem.Group {
-    /// The chip a picked row leaves in the draft.
-    var mentionKind: Mention.Kind {
+    /// The chip a picked row leaves in the draft, or nil for a command, which opens something instead.
+    var mentionKind: Mention.Kind? {
         switch self {
         case .files, .attachments: .file
         case .skills: .skill
@@ -152,6 +152,7 @@ extension MentionItem.Group {
         case .people: .person
         case .photos: .photo
         case .windows: .window
+        case .commands: nil
         }
     }
 }

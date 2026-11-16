@@ -4,6 +4,7 @@ import RChat
 import RHome
 import Testing
 @testable import RStore
+import RTestSupport
 
 private func assistantRow(_ sessions: SessionManager) async throws -> String {
     _ = try await sessions.beginUserTurn()
@@ -31,7 +32,7 @@ private func partialReply() -> Reply {
     #expect(stored.reply.end == .interrupted)
     #expect(stored.reply.text == "Half an ans")
     guard case .tool(let step) = stored.reply.parts.last else { Issue.record("Expected the open step"); return }
-    #expect(step.status == .failed && step.result == "Interrupted")
+    #expect(step.status == .cancelled && step.result == "Interrupted")
     #expect(stored.transcriptMessage?.plainText == "Half an ans")
 }
 
@@ -113,14 +114,14 @@ private func segmentID(_ database: RickDatabase) async throws -> String {
     #expect(message?.content == [.text("Looking."), .tool(ToolStep(id: "s1", name: "files", argument: "read notes.txt", status: .done, result: "42 lines", duration: 0.1)), .text("Done.")])
 }
 
-@Test func stoppedRepliesJoinTheTranscriptOnlyWhenTheyHaveText() {
+@Test func stoppedRepliesJoinTheTranscriptWhenTheyHaveTextOrToolSteps() {
     let partial = transcriptMessage(role: .assistant, content: Reply(text: "Partial").blocks, status: .aborted)
     #expect(partial?.plainText == "Partial")
     #expect(transcriptMessage(role: .assistant, content: [], status: .aborted) == nil)
     var onlySteps = Reply()
     onlySteps.apply(.started(id: "s", name: "tool", argument: ""))
     onlySteps.finish(.stopped)
-    #expect(transcriptMessage(role: .assistant, content: onlySteps.blocks, status: .aborted) == nil)
+    #expect(transcriptMessage(role: .assistant, content: onlySteps.blocks, status: .aborted)?.content == onlySteps.blocks)
     #expect(transcriptMessage(role: .assistant, content: Reply(text: "Cut").blocks, status: .truncated)?.plainText == "Cut")
     #expect(transcriptMessage(role: .assistant, content: Reply(text: "Bad").blocks, status: .error) == nil)
     #expect(transcriptMessage(role: .user, content: [.text("Hi")], status: .complete)?.plainText == "Hi")
@@ -206,7 +207,7 @@ private func segmentID(_ database: RickDatabase) async throws -> String {
 }
 
 @MainActor @Test func anAgentHasOneThreadKeyedByItsIdThatFollowsRenameAndOutlivesDeletion() async throws {
-    let home = RickHome(root: FileManager.default.temporaryDirectory.appendingPathComponent("rick-agent-thread-\(UUID().uuidString)", isDirectory: true))
+    let home = RickHome(root: TestScratch.url("rick-agent-thread-\(UUID().uuidString)"))
     try home.prepare()
     let file = AgentProfiles.open(home: home)
     try AgentProfiles.update(file) { try _ = AgentProfiles.add(&$0, name: "Scout", baseRoleID: "researcher", prompt: "", toolAllowlist: [], home: home) }
@@ -224,4 +225,20 @@ private func segmentID(_ database: RickDatabase) async throws -> String {
     try AgentProfiles.update(file) { try _ = AgentProfiles.remove(&$0, "scout") }
     #expect(try await sessions.sideChats().first { $0.id == thread }?.title?.contains("scout") == false)
     #expect(try await sessions.sideChats().first { $0.id == thread }?.title?.contains("deleted") == true)
+}
+
+@Test func aMessageRowThatCannotBeDecodedIsSkippedAndTheConversationStillOpens() async throws {
+    let database = try RickDatabase.inMemory()
+    let manager = SessionManager(database: database)
+    let segment = try await manager.createSideChat(title: "Damaged", brief: "first")
+    try await manager.append(role: .assistant, content: [.text("kept reply")], status: .complete, to: segment)
+    let damaged = try await manager.append(role: .assistant, content: [.text("lost reply")], status: .complete, to: segment)
+    try await manager.append(role: .user, content: [.text("last")], status: .complete, to: segment)
+    try await database.writer.write { try $0.execute(sql: "UPDATE message SET created_at = 'yesterday' WHERE id = ?", arguments: [damaged]) }
+    let opened = try await manager.resumeConversation(segment)
+    #expect(opened.map(\.id).contains(damaged) == false && opened.count == 3)
+    #expect(await manager.messages(inSegment: segment).count == 3)
+    let page = try await manager.page(inSegment: segment, before: nil, limit: 30)
+    #expect(page.rows.count == 3 && !page.rows.contains { $0.message.id == damaged })
+    #expect(try await manager.excerpt(inSegment: segment, around: 1, radius: 3)?.messages.count == 3)
 }

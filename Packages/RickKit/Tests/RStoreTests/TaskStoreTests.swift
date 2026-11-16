@@ -286,3 +286,16 @@ private func counters(_ db: Database, _ id: String?) throws -> [Int64] {
     }
     #expect(plan.contains("tasks_updated"))
 }
+
+@Test func aTaskOrEventWithAnUnreadableDateIsSkippedInListsAndThrowsOnItsOwn() async throws {
+    let database = try RickDatabase.inMemory()
+    let store = TaskStore(database: database)
+    let good = try await started(store), bad = try await started(store, goal: "Bad")
+    try await database.writer.write { db in
+        try db.execute(sql: "UPDATE tasks SET updated_at = 'garbage' WHERE id = ?", arguments: [bad.id])
+        try db.execute(sql: "UPDATE task_events SET at = 'garbage' WHERE task_id = ? AND seq = (SELECT MIN(seq) FROM task_events WHERE task_id = ?)", arguments: [good.id, good.id])
+    }
+    #expect(try await store.recent(limit: 10).map(\.id) == [good.id])
+    await #expect(throws: (any Error).self) { try await store.task(bad.id) }
+    #expect(try await store.events(of: good.id).events.count == 1)
+}

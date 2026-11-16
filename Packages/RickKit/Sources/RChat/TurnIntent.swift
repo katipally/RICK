@@ -1,22 +1,14 @@
 import Foundation
 
-/// What one user message is for, decided once per turn from the words the person typed. It only chooses what the turn adds
-/// (the board rule, the screen hint, which tools are pinned); it never removes a tool from the turn, and the screen tools work on any intent.
+/// What one user message is for, decided once per turn from the words the person typed. It only chooses the notes a turn adds
+/// (the screen hint, the desktop guidance, skill hints); it never touches the tool list, which depends on the window alone.
 public enum TurnIntent: Sendable, Equatable {
-    case smallTalk, task, desktop
+    case task, desktop
 
     /// The tools that read or act on the Mac's apps and screen.
     public static let desktopTools: Set<String> = ["computer", "screen_context", "desktop_worker", "board", "walkthrough"]
 
-    /// Greetings, thanks and checks that Rick is there. A message is small talk only when every word is one of these, so any other word makes it a task.
-    private static let chatter: Set<String> = [
-        "hi", "hey", "hello", "hiya", "howdy", "yo", "sup", "thanks", "thank", "thx", "ty", "cheers", "cool", "nice", "great", "awesome", "perfect", "welcome",
-        "good", "morning", "afternoon", "evening", "night", "bye", "goodbye", "later", "you", "so", "much", "very", "a", "lot", "how", "are", "doing", "going",
-        "today", "hows", "how's", "what's", "whats", "up", "there", "can", "hear", "me", "it", "rick", "test", "testing", "lol", "haha"
-    ]
-    private static let smallTalkLimit = 8
-
-    /// Apps by name. A message that only starts or quits one is a job for the `apps` tool, not for the desktop tools.
+    /// Apps by name, which a launch is not about the screen for. "Open the browser" and "start Xcode" name an app without needing a list of them.
     private static let appWords: Set<String> = ["app", "finder", "browser", "safari", "chrome", "firefox", "xcode", "terminal", "slack", "textedit"]
     private static let desktopWords: Set<String> = appWords.union([
         "screen", "screenshot", "click", "window", "desktop", "press", "scroll", "menu", "button",
@@ -32,87 +24,99 @@ public enum TurnIntent: Sendable, Equatable {
     /// Running apps that have a tool of their own, so naming one is a question for that tool and not a sign the person is looking at the screen.
     private static let toolApps: Set<String> = ["calendar", "reminders", "contacts", "mail", "messages"]
     private static let launchVerbs: Set<String> = ["open", "launch", "quit", "start"]
-    private static let desktopPhrases = ["on screen", "looking at", "look at this", "can you see", "do you see", "see this", "fill out", "fill in", "text field", "the field", "the form", "the tab", "this tab", "new tab"]
-    /// "this week" points at a date, not at something on the screen.
-    private static let timeWords: Set<String> = ["week", "weekend", "month", "year", "morning", "afternoon", "evening", "time", "quarter", "weeks", "months", "years"]
+    private static let desktopPhrases = ["on screen", "looking at", "look at this", "can you see", "do you see", "see this", "fill out", "fill in", "text field", "the field", "the form", "the tab", "this tab", "new tab"].wholeWords
+    /// An app named here is an entry in Rick's own approval list, not an app to drive.
+    private static let approvalPhrases = ["always allow", "never allow", "always allowed", "never allowed"]
+    private static let approvalWords = approvalPhrases.wholeWords
 
-    /// The apps running now, ready to look for in a message. Build once per turn and reuse for every message of it.
+    /// One message, tokenized once and reused by every question asked of it. A word is letters and digits with inner apostrophes and hyphens, so "don't" and "follow-up" stay whole and a quote or dash at the edge goes.
+    public struct Words: Sendable, ExpressibleByStringLiteral {
+        let text: String
+        let tokens: [String]
+        /// The tokens with a space on each side, so a phrase held the same way matches whole words only.
+        let padded: String
+        /// Whether the message is about the screen or an app's controls. A plain launch ("open Safari") is not.
+        let mentionsDesktop: Bool
+        /// What follows a launch verb when the rest is not about the screen, else empty.
+        fileprivate let launchTarget: [String]
+
+        public init(_ text: String) {
+            self.text = text
+            tokens = text.lowercased().split { !$0.isLetter && !$0.isNumber && !"'\u{2019}-".contains($0) }
+                .map { $0.replacingOccurrences(of: "\u{2019}", with: "'").trimmingCharacters(in: ["'", "-"]) }.filter { !$0.isEmpty }
+            padded = " " + tokens.joined(separator: " ") + " "
+            let quiet = approvalWords.contains(where: padded.contains)
+            let phrased = desktopPhrases.contains(where: padded.contains)
+            let rest = tokens.first.map(launchVerbs.contains) == true ? Array(tokens.dropFirst()) : nil
+            let launches = rest.map { quiet || !phrased && !TurnIntent.drives($0, ignoring: appWords) } ?? false
+            launchTarget = launches ? rest ?? [] : []
+            mentionsDesktop = !quiet && !launches && (phrased || TurnIntent.drives(tokens))
+        }
+        public init(stringLiteral text: String) { self.init(text) }
+
+        func says(_ phrases: [String]) -> Bool { phrases.contains(where: padded.contains) }
+    }
+
+    /// The apps running or installed, ready to look for in a message. Build once per turn and reuse for every message of it.
     public struct AppNames: Sendable, ExpressibleByArrayLiteral {
-        /// What in a message names the app. A one-word name is often an ordinary word ("notes", "hey", "mail"), so it counts only inside a phrase about using the app.
-        fileprivate let phrases: [[String]]
+        /// What in a message names a running app. A one-word name is often an ordinary word ("notes", "hey", "mail"), so it counts only inside a phrase about using the app.
+        fileprivate let phrases: [String]
+        /// Every app a launch may name, whole.
+        fileprivate let launchable: [String]
 
-        /// O(total length of the names).
-        public init(_ names: [String]) {
-            phrases = names.compactMap { name in
-                let words = tokens(name)
-                let joined = words.joined(separator: " ")
-                guard !joined.isEmpty, !toolApps.contains(joined) else { return nil }
-                return words.count > 1 ? [joined] : ["in \(joined)", "\(joined) app", "the \(joined) window", "open \(joined)", "use \(joined)", "switch to \(joined)"]
-            }
+        /// `running` apps make naming one desktop work; `installed` ones are only something a launch may start. O(total length of the names).
+        public init(_ running: [String], installed: [String] = []) { self.init(running, installed: InstalledNames(installed)) }
+
+        /// The installed apps, tokenized once, so a turn does not tokenize hundreds of names that change only when an app is installed or removed.
+        public struct InstalledNames: Sendable {
+            fileprivate let phrases: [String]
+            public init(_ names: [String]) { phrases = names.map { Words($0).tokens.joined(separator: " ") }.filter { !$0.isEmpty }.wholeWords }
+        }
+
+        public init(_ running: [String], installed: InstalledNames) {
+            let names = running.map { Words($0).tokens.joined(separator: " ") }.filter { !$0.isEmpty }
+            phrases = names.filter { !toolApps.contains($0) }.flatMap { name in name.contains(" ") ? [name] : ["in \(name)", "\(name) app", "the \(name) window", "open \(name)", "use \(name)", "switch to \(name)"] }.wholeWords
+            launchable = names.wholeWords + installed.phrases
         }
         public init(arrayLiteral names: String...) { self.init(names) }
 
-        /// O(apps x phrases x length of the message).
-        fileprivate func named(in tokens: [String]) -> Bool {
-            let text = " " + tokens.joined(separator: " ") + " "
-            return phrases.contains { $0.contains { text.contains(" \($0) ") } }
+        /// O(phrases x length of the message).
+        fileprivate func named(in words: Words) -> Bool { words.says(phrases) }
+
+        /// Whether the words after a launch verb start with an app's name or a word that is an app by itself. O(apps).
+        fileprivate func opens(_ target: [String]) -> Bool {
+            let named = target.first == "the" ? Array(target.dropFirst()) : target
+            guard let first = named.first else { return false }
+            let padded = " " + named.joined(separator: " ") + " "
+            return appWords.contains(first) || launchable.contains(where: padded.hasPrefix)
         }
     }
 
     /// `desktop` is for a caller that already knows the turn is desktop work, such as a picked skill. `history` is the conversation so far.
     /// `apps` are the apps running now: using one ("make the title bold in Notion") is desktop work.
-    /// Desktop words win, then small talk, then a running app, then a conversation whose last two turns used a desktop tool; everything else is a task.
-    public static func classify(_ words: String, history: [NeutralMessage] = [], desktop: Bool = false, apps: AppNames = []) -> TurnIntent {
+    /// Desktop words win, then a running app, then a conversation whose last two turns used a desktop tool; everything else is a task.
+    public static func classify(_ words: Words, history: [NeutralMessage] = [], desktop: Bool = false, apps: AppNames = []) -> TurnIntent {
         if desktop { return .desktop }
-        let tokens = Self.tokens(words)
-        if launchesAnApp(tokens) { return .task }
-        if mentionsDesktop(tokens) { return .desktop }
-        if !tokens.isEmpty, tokens.count <= smallTalkLimit, tokens.allSatisfy(chatter.contains) { return .smallTalk }
-        if apps.named(in: tokens) { return .desktop }
+        if launchesAnApp(words, apps: apps) { return .task }
+        if words.mentionsDesktop { return .desktop }
+        if apps.named(in: words) { return .desktop }
         return continuesDesktopWork(history) ? .desktop : .task
+    }
+
+    public static func classify(_ words: String, history: [NeutralMessage] = [], desktop: Bool = false, apps: AppNames = []) -> TurnIntent {
+        classify(Words(words), history: history, desktop: desktop, apps: apps)
     }
 
     /// Turn context for a message that only starts or quits an app. The apps tool is usually behind find_tools, and the computer tools would also work but are the fallback.
     public static let appNote = "Call apps to open or quit an app; if apps is not listed, run find_tools with \"open app\", then use_tool. Use computer launch when you will then act inside the app."
 
-    /// Whether the message only starts or quits an app, such as "open Safari". O(words).
-    public static func launchesAnApp(_ words: String) -> Bool { launchesAnApp(tokens(words)) }
+    /// Whether the message only starts or quits an app, such as "open Safari": a launch verb, then an app, then nothing about the screen. Clicking or typing in the app is still desktop work.
+    public static func launchesAnApp(_ words: Words, apps: AppNames) -> Bool { apps.opens(words.launchTarget) }
 
-    /// Broad on purpose: a miss only leaves out the desktop notes, a false hit adds them to one turn. O(words + phrases x length).
-    public static func mentionsDesktop(_ words: String) -> Bool {
-        let tokens = tokens(words)
-        return !launchesAnApp(tokens) && mentionsDesktop(tokens)
-    }
+    /// The tools that change Rick itself.
+    public static let selfControlTools: Set<String> = ["settings", "models", "connections", "meetings", "memory_edit"]
 
-    private static let schedulingPhrases = ["remind me", "follow up", "follow-up", "check back", "ping me", "nudge me", "every morning", "every day", "every evening", "every week", "every hour", "schedule", "routine", "in an hour", "in a few minutes",
-                                             "set a reminder", "timer", "alarm", "wake me", "don't forget", "dont forget"]
-    private static let relativeTime = #"\bin \d+ ?(sec|second|min|minute|hour|hr|day)s?\b"#
-
-    /// Whether the message asks Rick to do something later or on a repeat, so `schedule` is worth a place in the prompt. O(words + phrases x length).
-    public static func mentionsScheduling(_ words: String) -> Bool { mentions(schedulingPhrases, in: words) || words.range(of: relativeTime, options: [.regularExpression, .caseInsensitive]) != nil }
-
-    private static func mentions(_ phrases: [String], in words: String) -> Bool {
-        let text = " " + tokens(words).joined(separator: " ") + " "
-        return phrases.contains { text.contains(" \($0) ") }
-    }
-
-    /// The part of a user message the person wrote: no attached file text and no card data.
-    public static func typedWords(of message: NeutralMessage) -> String {
-        message.content.typedWords
-    }
-
-    private static func tokens(_ words: String) -> [String] {
-        words.lowercased().split { !$0.isLetter && !$0.isNumber && !"'’-".contains($0) }
-            .map { $0.replacingOccurrences(of: "’", with: "'") }.filter { $0.contains { $0.isLetter || $0.isNumber } }
-    }
-
-    /// "open Safari", "quit Slack": a launch verb followed by nothing that is about the screen itself. Clicking or typing in the app is still desktop work.
-    private static func launchesAnApp(_ tokens: [String]) -> Bool {
-        guard let verb = tokens.first, launchVerbs.contains(verb) else { return false }
-        return !mentionsDesktop(Array(tokens.dropFirst()), ignoring: appWords)
-    }
-
-    private static func mentionsDesktop(_ tokens: [String], ignoring ignored: Set<String> = []) -> Bool {
+    private static func drives(_ tokens: [String], ignoring ignored: Set<String> = []) -> Bool {
         for (index, token) in tokens.enumerated() {
             let singular = token.hasSuffix("s") ? String(token.dropLast()) : token
             if (desktopWords.contains(token) && !ignored.contains(token)) || (desktopWords.contains(singular) && !ignored.contains(singular)) { return true }
@@ -120,8 +124,7 @@ public enum TurnIntent: Sendable, Equatable {
             if ["this", "these"].contains(token), screenNouns.contains(next) || screenNouns.contains(String(next.dropLast())) { return true }
             if token == "type", index == 0 || typeLeads.contains(tokens[index - 1]) { return true }
         }
-        let text = " " + tokens.joined(separator: " ") + " "
-        return desktopPhrases.contains { text.contains(" \($0) ") }
+        return false
     }
 
     /// A desktop tool finished in either of the two turns before this one, so a short follow-up such as "the second one" is still desktop work. O(messages).

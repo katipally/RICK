@@ -430,11 +430,11 @@ public final class SourcesService: Sendable {
         }
     }
 
-    public func habitState(_ key: String) async -> String? { (try? await habitOffers())?[key]?.state }
-
     private func habitOffers() async throws -> [String: (state: String, at: Date)] {
         try await database.writer.read { db in
-            try Row.fetchAll(db, sql: "SELECT key, state, at FROM habit_offers").reduce(into: [String: (state: String, at: Date)]()) { $0[$1["key"] as String] = ($1["state"] as String, SourceDatabase.date($1["at"])) }
+            try Row.fetchAll(db, sql: "SELECT key, state, at FROM habit_offers").reduce(into: [String: (state: String, at: Date)]()) { offers, row in
+                if let (key, offer) = row.readable("habit offer", { (try $0.decode(forColumn: "key") as String, (try $0.decode(forColumn: "state") as String, SourceDatabase.date(try $0.decode(forColumn: "at")))) }) { offers[key] = offer }
+            }
         }
     }
 
@@ -444,7 +444,12 @@ public final class SourcesService: Sendable {
         return try await database.writer.read { db in
             try Row.fetchAll(db, sql: """
                 SELECT host, min(ts) AS first FROM browser WHERE ts >= ? GROUP BY host, date(ts, 'unixepoch', 'localtime') HAVING count(*) >= 3
-                """, arguments: [since]).map { Use(key: "site:" + ($0["host"] as String), label: $0["host"], at: SourceDatabase.date($0["first"])) }
+                """, arguments: [since]).compactMap { row in
+                row.readable("site visit") { row in
+                    let host: String = try row.decode(forColumn: "host")
+                    return Use(key: "site:" + host, label: host, at: SourceDatabase.date(try row.decode(forColumn: "first")))
+                }
+            }
         }
     }
 

@@ -99,16 +99,23 @@ private struct WorkerModel: ChatModel {
     #expect(try await tool.call(arguments: DesktopWorkerArguments(task: "", checkpointID: nil, listCheckpoints: true)).contains("unavailable"))
 }
 
-@Test @MainActor func timedOutWorkerEndsComputerControlAndCannotBeRestarted() async throws {
+@Test @MainActor func onlyListingCheckpointsIsAReadOnlyWorkerCall() {
+    let tool = DesktopWorkerTool(session: DesktopWorkerSession(trace: ToolTrace(), stopComputer: {}) { _ in WorkerModel() })
+    #expect(tool.isReadOnly(DesktopWorkerArguments(task: "", checkpointID: nil, listCheckpoints: true)))
+    #expect(!tool.isReadOnly(DesktopWorkerArguments(task: "Type hello", checkpointID: nil, listCheckpoints: nil)))
+    #expect(!tool.isReadOnly(DesktopWorkerArguments(task: "Resume", checkpointID: "c1", listCheckpoints: false)))
+}
+
+@Test @MainActor func timedOutWorkerEndsOnlyItsRunAndKeepsComputerControl() async throws {
     var stopped = false
     let session = DesktopWorkerSession(trace: ToolTrace(), timeout: .milliseconds(30), stopComputer: { stopped = true }) { _ in WorkerModel(hangs: true) }
     let began = ContinuousClock.now
     do { _ = try await session.run("Wait forever"); Issue.record("Expected worker timeout") }
     catch { #expect(error.localizedDescription.contains("time limit")) }
-    #expect(stopped)
+    #expect(!stopped)
     #expect(ContinuousClock.now - began < .seconds(2))
-    do { _ = try await session.run("Retry"); Issue.record("Timed-out worker must stay quarantined") }
-    catch { #expect(error.localizedDescription.contains("session ended")) }
+    do { _ = try await session.run("Retry"); Issue.record("Expected a second timeout") }
+    catch { #expect(error.localizedDescription.contains("time limit")) }
 }
 
 @MainActor
@@ -235,4 +242,23 @@ private func window(_ id: Int, pid: pid_t, layer: Int = 0, width: Double = 800, 
                    window(6, pid: 10, layer: 3, width: 30), window(7, pid: 10)]
     #expect(ScreenTarget.panels(of: main, among: windows).map(\.id) == [2, 3])
     #expect(ScreenTarget.panels(of: main, among: [main]).isEmpty)
+}
+
+@Test @MainActor func aWrapperKeepsWhatTheLoopGuardAsksOfTheToolItHolds() {
+    let screen = ScreenContextSession(reader: FakeScreenReader(), trace: ToolTrace(), maxPixels: 100) { _, _ in "A window." }
+    let poll = GeneratedContent(properties: ["question": "what is on screen", "bundleID": ""])
+    #expect(RepeatTolerance.allows(ScreenContextTool(session: screen), poll))
+    #expect(RepeatTolerance.allows(WorkerTool(base: ScreenContextTool(session: screen), budget: WorkerToolBudget(limit: 12)), poll))
+    #expect(RepeatTolerance.allows(TurnComputerTool(base: ScreenContextTool(session: screen), validate: {}, ownership: ComputerOwnership(), shared: true), poll))
+    #expect(RepeatTolerance.allows(RecoveringTool(base: ScreenContextTool(session: screen), ledger: ToolFailureLedger()), poll))
+
+    let computer = ComputerTool(control: { throw SoftFailure("No driver.") })
+    let wrapped: [any Tool] = [computer, WorkerTool(base: computer, budget: WorkerToolBudget(limit: 12)),
+                               TurnComputerTool(base: computer, validate: {}, ownership: ComputerOwnership(), shared: true), RecoveringTool(base: computer, ledger: ToolFailureLedger())]
+    for tool in wrapped {
+        #expect(RepeatTolerance.reads(tool, ComputerAction(operation: .look).generatedContent))
+        #expect(RepeatTolerance.reads(tool, ComputerAction(operation: .scroll).generatedContent))
+        #expect(!RepeatTolerance.reads(tool, ComputerAction(operation: .click, target: "Send").generatedContent))
+        #expect(!RepeatTolerance.allows(tool, ComputerAction(operation: .click, target: "Send").generatedContent))
+    }
 }

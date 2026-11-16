@@ -20,7 +20,6 @@ struct SkyLightEventSink: PidEventSink {
 struct NativeComputerInput: RickComputerInput {
     /// Down to up, and between keys. Chromium drops a key whose up arrives before the page's handler ran.
     static let keyGap = Duration.milliseconds(8)
-    static let defaultTypeDelay = 30
     static let maxTypeDelay = 200
     static let maxTypedCharacters = 4000
     /// A run of typing never holds the app longer than this; a longer text is refused with the chunk size that fits. At about 150 words a minute that is
@@ -43,8 +42,6 @@ struct NativeComputerInput: RickComputerInput {
     static let defaultScrollAmount = 3
     /// Text of at least this many characters is pasted when the real keyboard types it, since a long run of keys holds the user's app for seconds.
     static let pasteThreshold = 40
-    /// After Command-V and before the pasteboard is given back, so the app has read it.
-    static let pasteSettle = Duration.milliseconds(150)
 
     let sink: any PidEventSink
     let windows: any ComputerWindows
@@ -57,7 +54,7 @@ struct NativeComputerInput: RickComputerInput {
     let layouts: any KeyboardLayoutProvider
     /// The takeover watch of the whole session, shared by every real gesture and run of keys.
     let session: TakeoverSession
-    let clipboard: any ClipboardHost
+    let pasteboard: BorrowedPaste
     let menus: any MenuKeyPressing
     /// Shows the agent cursor along each planned path. Defaults to placing `cursor` sample by sample.
     let motion: any ComputerMotion
@@ -67,11 +64,11 @@ struct NativeComputerInput: RickComputerInput {
     init(sink: any PidEventSink = SkyLightEventSink(), windows: any ComputerWindows = SystemComputerWindows(), priming: any KeyWindowPriming = SkyLightKeyPriming(),
          focusGuard: any KeyFocusGuarding = KeyFocusGuard.shared, cursor: any ComputerCursor = NoComputerCursor(), skyLight: SkyLightSymbols = .system,
          real: any RealPointerHost = SystemRealPointerHost(), realPointer: @escaping @Sendable () async -> Bool = { ComputerPointerSetting.enabled() },
-         layouts: any KeyboardLayoutProvider = SystemKeyboardLayouts(), takeover: any UserInputMonitor = SystemUserInputMonitor(), clipboard: any ClipboardHost = SystemClipboard(), menus: any MenuKeyPressing = AXMenuKeyPress(),
+         layouts: any KeyboardLayoutProvider = SystemKeyboardLayouts(), takeover: any UserInputMonitor = SystemUserInputMonitor(), pasteboard: BorrowedPaste = .system, menus: any MenuKeyPressing = AXMenuKeyPress(),
          motion: (any ComputerMotion)? = nil, pause: @escaping @Sendable (Duration) async throws -> Void = { if $0 > .zero { try await Task.sleep(for: $0) } }) {
         self.sink = sink; self.windows = windows; self.priming = priming; self.focusGuard = focusGuard
         self.cursor = cursor; self.skyLight = skyLight; self.real = real; self.realPointer = realPointer; self.pause = pause
-        self.layouts = layouts; self.session = TakeoverSession(monitor: takeover); self.clipboard = clipboard; self.menus = menus
+        self.layouts = layouts; self.session = TakeoverSession(monitor: takeover); self.pasteboard = pasteboard; self.menus = menus
         self.motion = motion ?? CursorPlacingMotion(cursor: cursor, pause: pause)
     }
 
@@ -115,17 +112,19 @@ struct NativeComputerInput: RickComputerInput {
             else { try await focusElement(request) }
             try await pause(Self.focusSettle)
             let delivery = foreground ? "foreground" : "background"
-            // `keys_only` is for a terminal, where a paste is not the text the approval showed.
-            // A clipboard that cannot be read back whole is not borrowed: the text is typed instead.
-            if foreground, text.count >= Self.pasteThreshold, args.bool("keys_only") != true, let saved = clipboard.contents() {
-                let sent = try await withKeyContext(request, target: target, real: true) { poster in try await paste(text, saved: saved, poster, pid: target.pid) }
+            // `keys_only` is for a terminal, where a paste is not the text the approval showed. A clipboard that cannot be read back whole is not borrowed: the text is typed instead.
+            let wantsPaste = foreground && text.count >= Self.pasteThreshold && args.bool("keys_only") != true
+            var pasted = false
+            let sent = try await withKeyContext(request, target: target, real: foreground) { poster in
+                if wantsPaste { pasted = try await paste(text, poster, pid: target.pid) }
+                guard !pasted else { return }
+                let keymap = foreground ? await layouts.keymap(ascii: false) : nil
+                let keys = text.map { TypedKey.resolve($0, keymap: keymap) }
+                try await showing(.typing) { try await typeKeys(keys, base: base, poster, pid: target.pid) }
+            }
+            if pasted {
                 return ComputerReply.action("Pasted \(text.count) character(s) through the clipboard, which was put back.", effect: "unverifiable", route: "cgevent", delivery: delivery,
                                             sent.extra.merging(["delivered_chars": .int(text.count), "pasted": .bool(true)]) { $1 })
-            }
-            let keymap = foreground ? await layouts.keymap(ascii: false) : nil
-            let keys = text.map { TypedKey.resolve($0, keymap: keymap) }
-            let sent = try await withKeyContext(request, target: target, real: foreground) { poster in
-                try await showing(.typing) { try await typeKeys(keys, base: base, poster, pid: target.pid) }
             }
             return ComputerReply.action("Typed \(text.count) character(s) at about \(Int(60 / (base * 5))) words per minute.", effect: "unverifiable", route: "cgevent", delivery: delivery,
                                         sent.extra.merging(["delivered_chars": .int(text.count)]) { $1 })
@@ -142,20 +141,13 @@ struct NativeComputerInput: RickComputerInput {
                               ["max_chunk_chars": .int(chunk), "delivered_chars": .int(0)])
     }
 
-    private func typeCharacter(_ character: Character, _ poster: EventPoster) async throws {
-        let control = ComputerKeys.controlKey(for: character)
-        // A character is a Unicode payload on key code 0, with no flags: Chrome reads the flags to infer modifier state, and an uppercase letter
-        // would otherwise arrive as shift-e and leak the modifier into the next one.
-        try await tap(code: control ?? 0, flags: [], text: control == nil ? String(character) : nil, poster)
-    }
-
-    private func tap(code: CGKeyCode, flags: CGEventFlags, text: String? = nil, _ poster: EventPoster) async throws {
-        try poster.key(code, down: true, flags: flags, text: text)
+    private func tap(code: CGKeyCode, flags: CGEventFlags, _ poster: EventPoster) async throws {
+        try poster.key(code, down: true, flags: flags, text: nil)
         do {
             try await pause(poster.isReal ? Self.chordHold : Self.keyGap)
-            try poster.key(code, down: false, flags: flags, text: text)
+            try poster.key(code, down: false, flags: flags, text: nil)
         } catch {
-            try? poster.key(code, down: false, flags: flags, text: text, checked: false)
+            try? poster.key(code, down: false, flags: flags, text: nil, checked: false)
             throw error
         }
         try await pause(Self.keyGap)
@@ -166,7 +158,7 @@ struct NativeComputerInput: RickComputerInput {
     private func typeKeys(_ keys: [TypedKey], base: TimeInterval, _ poster: EventPoster, pid: pid_t) async throws {
         let events = HumanTyping.plan(keys, seed: Self.freshSeed(), base: base)
         var origin = ContinuousClock.now
-        var pressed: [CGKeyCode: KeyEvent] = [:]
+        var pressed = HeldKeys()
         var typed = 0, checked = -1
         do {
             for event in events {
@@ -178,7 +170,7 @@ struct NativeComputerInput: RickComputerInput {
                 }
                 try await wait(until: origin + .seconds(event.at), poster)
                 try poster.key(event.code, down: event.down, flags: event.flags, text: event.text)
-                pressed[event.code] = event.down ? event : nil
+                pressed.note(event)
                 if event.down, !event.isModifier, event.code != HumanTyping.backspace { typed = event.index + 1 }
             }
         } catch let refusal as ComputerRefusal where refusal.tookOver {
@@ -190,22 +182,17 @@ struct NativeComputerInput: RickComputerInput {
         }
     }
 
-    /// Command-V over the pasteboard, which holds `text` only for the paste: whatever the user had copied, of every type, is written back unless something else has been copied since.
-    /// The item is marked transient and concealed, so clipboard managers do not keep text that may be private.
-    private func paste(_ text: String, saved: [[String: Data]], _ poster: EventPoster, pid: pid_t) async throws {
-        let mark = clipboard.write([["public.utf8-plain-text": Data(text.utf8), "org.nspasteboard.TransientType": Data(), "org.nspasteboard.ConcealedType": Data()]])
-        defer { if clipboard.changeCount == mark { _ = clipboard.write(saved) } }
+    /// Command-V over the borrowed pasteboard, which is given back whole afterwards. False, with nothing pressed, when the pasteboard cannot be borrowed.
+    private func paste(_ text: String, _ poster: EventPoster, pid: pid_t) async throws -> Bool {
         let chord = try ComputerKeys.chord(keys: ["cmd", "v"], layout: await layouts.keymap(ascii: true))
-        try await requireFront(pid, poster)
-        try await hold(chord.modifiers, poster) { try await tap(code: chord.code, flags: chord.flags, poster) }
-        try await pause(Self.pasteSettle)
+        return try await pasteboard.run(text) {
+            try await requireFront(pid, poster)
+            try await hold(chord.modifiers, poster) { try await tap(code: chord.code, flags: chord.flags, poster) }
+        }
     }
 
-    /// Keys before modifiers, so a held Shift does not leak into the last key's release.
-    private func release(_ pressed: [CGKeyCode: KeyEvent], _ poster: EventPoster) {
-        for held in pressed.values.sorted(by: { !$0.isModifier && $1.isModifier }) {
-            try? poster.key(held.code, down: false, flags: [], text: held.text, checked: false)
-        }
+    private func release(_ pressed: HeldKeys, _ poster: EventPoster) {
+        for up in pressed.releases { try? poster.key(up.code, down: false, flags: [], text: up.text, checked: false) }
     }
 
     /// Sleeps until `due` in slices of at most `watchSlice`, so a user who takes over mid-wait is noticed within a slice.

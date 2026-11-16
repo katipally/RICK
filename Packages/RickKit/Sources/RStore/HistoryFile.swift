@@ -58,7 +58,9 @@ enum HistoryFile {
             FROM message WHERE active = 1 AND (?1 IS NULL OR segment_id = ?1) GROUP BY segment_id
             """, arguments: [segment])
         var result: [String: String] = [:]
-        while let row = try rows.next() { result[row[0]] = row[1] }
+        while let row = try rows.next() {
+            do { result[try row.decode(atIndex: 0)] = try row.decode(atIndex: 1) } catch { RickLog.error("Skipped unreadable chat fingerprint: \(error.localizedDescription)") }
+        }
         return result
     }
 
@@ -95,6 +97,8 @@ enum HistoryFile {
             return ["type": "widget", "id": card.id, "text": card.fallback]
         case .mention(let mention):
             return ["type": "mention", "kind": mention.kind.rawValue, "name": mention.name, "text": mention.text]
+        case .replay(let replay):
+            return ["type": "replay", "entries": replay.entries.count]
         case .image(let image):
             if let file = image.file {
                 return ["type": "image", "path": home.relativePath(home.attachments.appendingPathComponent(file))]

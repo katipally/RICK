@@ -27,18 +27,18 @@ struct MessagesIndexer: Sendable {
         var stored = 0
         for _ in 0..<Self.batchesPerPass {
             try Task.checkCancellation()
-            let rows = try await source.read { [after] db in
-                try Array(Row.fetchCursor(db, sql: """
+            let scan = try await source.read { [after] db in
+                try SourceScan(Row.fetchCursor(db, sql: """
                     SELECT m.ROWID AS id, m.text, substr(m.attributedBody, 1, \(AttributedBodyText.window)) AS attributedBody, m.date, m.is_from_me, coalesce(h.id, '') AS handle,
                            coalesce((SELECT coalesce(nullif(c.display_name, ''), c.chat_identifier) FROM chat_message_join j JOIN chat c ON c.ROWID = j.chat_id WHERE j.message_id = m.ROWID LIMIT 1), '') AS chat
                     FROM message m LEFT JOIN handle h ON h.ROWID = m.handle_id
                     WHERE m.ROWID > ? AND coalesce(m.associated_message_type, 0) = 0 ORDER BY m.ROWID LIMIT ?
-                    """, arguments: [after, Self.batch]).map(Message.init))
+                    """, arguments: [after, Self.batch]), "message", Message.init)
             }
-            guard let last = rows.last?.id else { break }
+            guard let last = scan.lastID else { break }
             var tally: [String: (handle: String, count: Int, last: Int64)] = [:]
             var kept: [Message] = []
-            for var message in rows {
+            for var message in scan.items {
                 guard message.at >= floorSeconds, let text = message.words else { continue }
                 message.words = redactor.redact(String(text.prefix(Self.textLimit)))
                 kept.append(message)
@@ -72,13 +72,13 @@ struct MessagesIndexer: Sendable {
         /// The message's words: the `text` column, or for a message macOS stores only as an archived attributed string, the string inside it. Nil for a picture or reaction with no words.
         var words: String?
 
-        init(_ row: Row) {
-            let (raw, plain, archived): (Int64, String?, Data?) = (row["date"], row["text"], row["attributedBody"])
-            id = row["id"]
+        init(_ row: Row) throws {
+            let (raw, plain, archived): (Int64, String?, Data?) = (try row.decode(forColumn: "date"), try row.decode(forColumn: "text"), try row.decode(forColumn: "attributedBody"))
+            id = try row.decode(forColumn: "id")
             at = (raw > 1_000_000_000_000 ? raw / 1_000_000_000 : raw) + SQLiteAccess.cocoaEpoch
-            handle = row["handle"]
-            chat = row["chat"]
-            fromMe = row["is_from_me"]
+            handle = try row.decode(forColumn: "handle")
+            chat = try row.decode(forColumn: "chat")
+            fromMe = try row.decode(forColumn: "is_from_me")
             let text = plain.flatMap { $0.isEmpty ? nil : $0 } ?? archived.flatMap(AttributedBodyText.decode)
             let trimmed = text?.replacing("\u{FFFC}", with: "").trimmingCharacters(in: .whitespacesAndNewlines)
             words = trimmed?.isEmpty == false ? trimmed : nil

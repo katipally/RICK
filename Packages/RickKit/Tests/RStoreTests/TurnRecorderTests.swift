@@ -99,7 +99,7 @@ private func recorded(_ events: [RickEvent], end: ReplyEnd? = .complete, store: 
     live.finish(.stopped)
     #expect(replayed == live && replayed.end == .stopped)
     guard case .tool(let step) = replayed.parts.last else { Issue.record("Expected the open tool step"); return }
-    #expect(step.status == .failed && step.result == "Stopped")
+    #expect(step.status == .cancelled && step.result == "Stopped")
 }
 
 @Test func everyEndingFoldsBackToItself() {

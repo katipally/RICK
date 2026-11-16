@@ -24,7 +24,7 @@ import RHome
 
 /// Starts and follows background tasks. Launching is reversible and the task asks for its own approvals, so the launch itself shows no card.
 /// The other ops only read tasks or act on one the person already started, so none of them asks.
-public struct TaskTool: Tool {
+public struct TaskTool: Tool, RepeatTolerant {
     public static let maxBrief = 1500, maxCrew = 4, historyMessages = 6, historyCharacters = 600, contextCharacters = 1200, maxReport = 1500
     public let name = "task"
     public let description = "Background tasks: start, list, status, steer, stop, result. crew: brief helpers (research, mail, mac, coder) to work in parallel."
@@ -40,6 +40,9 @@ public struct TaskTool: Tool {
         gate = ToolGate(approver: approver, trace: trace, readOnly: readOnly, taskID: taskID, caller: caller)
         self.delegate = delegate; self.messages = messages; self.userWords = userWords; self.context = context
     }
+
+    /// Following a task is polling: its answer changes when the task does.
+    public func toleratesRepeat(_ a: TaskArguments) -> Bool { [.list, .status, .result].contains(a.op) }
 
     /// The newest chat messages as plain text, so the task knows what the conversation was about without images, tool steps or a long tail.
     static func history(_ messages: [NeutralMessage], context: String = "") -> [NeutralMessage] {
@@ -160,7 +163,7 @@ public struct TaskTool: Tool {
 }
 
 /// The user's named agents: a base role with its own prompt, memory and folder. Changes ask; deleting keeps the agent's files and memories on disk.
-public struct AgentsTool: Tool {
+public struct AgentsTool: Tool, ReadOnlyCall {
     public static let listed = 20
     public let name = "agents"
     public let description = "The user's named agents, each with its own memory, folder and chat: list, create, rename, edit, delete. Start one with task start named."
@@ -169,6 +172,8 @@ public struct AgentsTool: Tool {
     public init(approver: Approver, trace: ToolTrace, readOnly: Bool = false, taskID: TaskID?, caller: String) {
         gate = ToolGate(approver: approver, trace: trace, readOnly: readOnly, taskID: taskID, caller: caller)
     }
+
+    public func isReadOnly(_ a: AgentsArguments) -> Bool { a.op == .list }
 
     private func card(_ a: AgentsArguments) -> String {
         let who = Page.clip(a.name.nonEmpty ?? "", 80)

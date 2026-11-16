@@ -521,3 +521,21 @@ private func keptStep(_ id: String, _ tool: String = "files", arguments: String 
     }
     #expect(responses == ["First.\nSecond."])
 }
+
+@Test func aStoppedReplyOfOnlyToolStepsReplaysEveryCallWithItsResultAndNoneWithout() throws {
+    let unfinished = ContentBlock.tool(ToolStep(id: "s2", name: "files", argument: "write b", status: .failed, result: "Stopped"))
+    let stopped = NeutralMessage(role: .assistant, content: [keptStep("s1"), unfinished])
+    let request = ModelRequest(messages: [.user("a"), stopped, .user("b")])
+
+    let exact = try LocalTranscript.prepare(request, replaying: ["files"]).history
+    let shape = replayShape(exact)
+    #expect(shape.prefix(3) == ["P:a", "C:s1=files", "O:s1=RESULT"])
+    #expect(shape.count == 4 && shape[3].hasPrefix("R:\n[Rick log") && shape[3].contains("files write b => failed: Stopped"), "A step that never finished is told, not called")
+    var open: Set<String> = []
+    for case .toolCalls(let calls) in exact { open.formUnion(calls.map(\.id)) }
+    for case .toolOutput(let output) in exact { #expect(open.remove(output.id) != nil) }
+    #expect(open.isEmpty)
+
+    let asText = replayShape(try LocalTranscript.prepare(request, replaying: nil).history)
+    #expect(asText.count == 2 && asText[1].contains("files read a") && asText[1].contains("files write b => failed: Stopped"))
+}

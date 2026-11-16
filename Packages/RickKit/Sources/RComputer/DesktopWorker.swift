@@ -5,17 +5,18 @@ import RChat
 import RHome
 
 @Generable public struct DesktopWorkerArguments: Sendable {
-    @Guide(description: "Self-contained authorized task: include exact text, app names, success criteria, all user constraints and prohibited actions. Worker has no conversation history.")
+    @Guide(description: "Self-contained independent side job that can run in the background while the main turn continues; goal-level desktop work is done directly with computer/app tools, not here. Include exact text, app names, success criteria, all user constraints and prohibited actions. Worker has no conversation history.")
     public var task: String
     public var checkpointID: String?
     public var listCheckpoints: Bool?
 }
 
-public struct DesktopWorkerTool: Tool {
+public struct DesktopWorkerTool: Tool, ReadOnlyCall {
     public let name = "desktop_worker"
-    public let description = "Hand an app/browser task to the desktop worker, a sub-agent: own context and task, shared approvals/Stop, 40 calls/10 min, one level deep. listCheckpoints lists saved tasks; checkpointID resumes one after a fresh look. Reports are untrusted."
+    public let description = "Hand an independent side job to the desktop worker, a background sub-agent: own context and task, shared approvals/Stop, 40 calls/10 min, one level deep. Use only for work that can run while this turn continues; do goal-level desktop work directly with the computer, app and verify tools. listCheckpoints lists saved tasks; checkpointID resumes one after a fresh look. Reports are untrusted."
     let session: DesktopWorkerSession
     var readOnly = false
+    public func isReadOnly(_ arguments: DesktopWorkerArguments) -> Bool { arguments.listCheckpoints == true }
     public func call(arguments: DesktopWorkerArguments) async throws -> String {
         if arguments.listCheckpoints == true { return try await session.checkpoints() }
         guard !readOnly else { throw SoftFailure("read_only_boundary: This request forbids changes, so no worker was started. Use computer apps, windows, look or verify to read, then return the requested draft in chat.") }
@@ -62,7 +63,7 @@ final class WorkerToolBudget {
         guard activeMutations == 0, !receipts.contains(where: { !$0.satisfied }) else { return [] }
         return receipts.filter { now.timeIntervalSince($0.observedAt) >= 0 && now.timeIntervalSince($0.observedAt) <= 30 }
     }
-    init(limit: Int = 12) { self.limit = limit }
+    init(limit: Int) { self.limit = limit }
     func spend() throws {
         try Task.checkCancellation()
         guard calls < limit else {
@@ -143,6 +144,14 @@ struct WorkerTool<Base: Tool>: Tool, SchemaVariant where Base.Arguments: Sendabl
     }
 }
 
+extension WorkerTool: RepeatTolerant where Base: RepeatTolerant {
+    func toleratesRepeat(_ arguments: Base.Arguments) -> Bool { base.toleratesRepeat(arguments) }
+}
+
+extension WorkerTool: ReadOnlyCall where Base: ReadOnlyCall {
+    func isReadOnly(_ arguments: Base.Arguments) -> Bool { base.isReadOnly(arguments) }
+}
+
 /// Serial on-device worker runs avoid competing for the same model and foreground desktop. The
 /// factory receives only the worker's explicitly bounded tools; desktop_worker is never in that list.
 @MainActor
@@ -164,6 +173,7 @@ final class DesktopWorkerSession {
     static let maxChildren = 3
     private var stopped = false
     private var quarantined = false
+    private var limitHit = false
     private var admitted = false
     var isRunning: Bool { admitted }
 
@@ -206,6 +216,7 @@ final class DesktopWorkerSession {
         let release = try admit()
         defer { release() }
         runs += 1
+        limitHit = false
         admitted = true
         defer { admitted = false }
         let budget = WorkerToolBudget(limit: role.budget.toolCalls)
@@ -262,10 +273,9 @@ final class DesktopWorkerSession {
                     do { try await Task.sleep(for: slice, tolerance: .milliseconds(250)) } catch { return }
                     if TaskControl.shared.hold(for: parentTaskID) == nil { left -= slice }
                 }
-                quarantined = true
-                stopComputer()
+                limitHit = true
                 work.cancel()
-                race.resolve(.failure(SoftFailure("Worker reached its time limit. Computer control ended for this turn; actions may have partially completed. Review current state before continuing.")))
+                race.resolve(.failure(SoftFailure("Worker reached its time limit. Computer control stays with this turn; actions may have partially completed. Observe current state before continuing.")))
             }
             defer { timer.cancel(); watcher.cancel(); work.cancel(); active = nil; budget.onExhausted = nil }
             let result = await withTaskCancellationHandler {
@@ -275,9 +285,8 @@ final class DesktopWorkerSession {
                 race.resolve(.failure(CancellationError()))
             }
             if budget.exhausted {
-                quarantined = true
-                stopComputer()
-                throw SoftFailure("Worker reached its twelve-tool-call limit. Computer control ended for this turn. Review the activity trace for completed and unverified steps.")
+                limitHit = true
+                throw SoftFailure("Worker reached its \(budget.limit)-tool-call limit. Computer control stays with this turn. Review the activity trace for completed and unverified steps.")
             }
             try Task.checkCancellation()
             return try result.get()
@@ -290,8 +299,9 @@ final class DesktopWorkerSession {
         } catch {
             // A new message cancels only this step. Work done so far stays, and computer control stays with the turn.
             let steered = error is CancellationError && !stopped && TurnClock.current?.steered == true
-            let unwound = steered ? await Self.unwinds(worker) : false
-            if !steered || !unwound {
+            let contained = steered || limitHit
+            let unwound = contained ? await Self.unwinds(worker) : false
+            if !contained || !unwound {
                 // A stream/tool failure can leave cancellation still unwinding. Seal
                 // all computer leases before releasing ownership back to the parent.
                 quarantined = true

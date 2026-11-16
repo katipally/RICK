@@ -33,11 +33,13 @@ final class NotchWindow: NSPanel {
     /// Above the menu bar: the notch must cover the menu-bar strip.
     static let normalLevel: NSWindow.Level = .mainMenu + 3
 
-    /// While a system permission/auth dialog is up, drop below it so the user
-    /// can actually see and answer it (the notch would otherwise cover it).
-    func setYieldsToSystemDialog(_ yields: Bool) {
-        level = yields ? .floating : Self.normalLevel
-    }
+    /// A system agent is showing a permission or auth prompt.
+    var yieldsToAgent = false { didSet { updateLevel() } }
+    /// An AppKit open or save panel of ours is up; see `NotchHold`.
+    var yieldsToPanel = false { didSet { updateLevel() } }
+
+    /// While either is up the notch drops below dialog level, so the dialog is never hidden behind it.
+    private func updateLevel() { level = yieldsToAgent || yieldsToPanel ? .floating : Self.normalLevel }
 
     /// The panel takes the keyboard only while it's expanded (see
     /// NotchScreenManager.updateKeyboardCapture): opening focuses the composer so
@@ -96,11 +98,14 @@ final class NotchWindow: NSPanel {
     override func sendEvent(_ event: NSEvent) {
         if closesOnEscape(event) { return onEscape() }
         if movesOutOfReach(event) { return }
-        if event.type == .leftMouseDown, keyboardCaptureAllowed, !NSApp.isActive {
-            previousApp = NSWorkspace.shared.frontmostApplication
-            ComputerTrace.focus("NotchWindow click NSApp.activate")
-            NSApp.activate()
-            makeKey()
+        if event.type == .leftMouseDown, keyboardCaptureAllowed {
+            if !NSApp.isActive {
+                previousApp = NSWorkspace.shared.frontmostApplication
+                ComputerTrace.focus("NotchWindow click NSApp.activate")
+                NSApp.activate()
+            }
+            // AppKit asks only the view under the pointer whether it takes a first click, and the scroll views and text view inside the SwiftUI tree say no. A key window has no first click to refuse.
+            if !isKeyWindow { makeKey() }
         }
         super.sendEvent(event)
     }

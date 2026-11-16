@@ -113,6 +113,15 @@ final class FakeBackend: ComputerBackend, @unchecked Sendable {
     #expect(!ComputerSafety.isGuardedLink(bundleID: "com.apple.mail", role: "AXButton") && !ComputerSafety.isGuardedLink(bundleID: "com.google.Chrome", role: "AXLink"))
 }
 
+@Test func lookalikeWordsAndFoldersDoNotAskButTheRealActionsStillDo() {
+    for title in ["Send to Back", "Send Backward", "Send Later", "Sender", "Sent", "Payload", "Payments", "Empty cell", "Trash", "Borrador", "Envoyés", "Posta inviata", "送信済みメール", "已发送"] {
+        #expect(!ComputerSafety.isDestructive(title), "\(title) should not ask")
+    }
+    for title in ["Send", "Send Message", "Pay", "Pay $5", "Empty Trash", "Move to Trash", "Borrar", "Envoyer", "Invia", "Vaciar la papelera", "Papierkorb leeren", "移到废纸篓", "휴지통 비우기"] {
+        #expect(ComputerSafety.isDestructive(title), "\(title) should ask")
+    }
+}
+
 @Test func moreDestructiveWordsAndPlaceholderPasswords() {
     for title in ["Discard Changes", "Don't Save", "Don’t Save", "Empty Trash…", "ゴミ箱を空にする", "移到废纸篓", "Uninstall", "Shut Down…"] {
         #expect(ComputerSafety.isDestructive(title), "\(title) should ask")

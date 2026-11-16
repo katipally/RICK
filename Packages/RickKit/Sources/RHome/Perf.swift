@@ -20,6 +20,8 @@ public enum Perf {
         public static let launchCoreLoad = Span("launch.core.load", budget: RickLimits.Budget.launchCoreLoad)
         public static let launchPrefetchModels = Span("launch.prefetchModels", budget: RickLimits.Budget.launchPrefetchModels)
         public static let launchSources = Span("launch.sources", budget: RickLimits.Budget.launchSources)
+        /// Opening the meetings store, which runs beside the migration.
+        public static let launchMeetings = Span("launch.meetings")
         /// One indexing pass of one personal source, with `source=<name>` as its detail. It varies with how much is new.
         public static let sourcesPass = Span("sources.pass")
         /// Reading the on-device model's availability, about 13 ms each for its context size and name.
@@ -27,6 +29,18 @@ public enum Perf {
         /// One scheduler tick: what is due, claimed and launched.
         public static let schedulerTick = Span("scheduler.tick", budget: RickLimits.Budget.schedulerTick)
         public static let turnPrep = Span("turn.prep", budget: RickLimits.Budget.turnPrep)
+        /// Reading the front app, window and selection through accessibility for a typed turn that was not prefetched. It has no budget: it waits on another app.
+        public static let turnFront = Span("turn.front")
+        /// The whole kit build inside `turn.prep`: memory, probes, the tool lists and the route's windows. Its share of `turn.prep` is what is left after `turn.front`.
+        public static let turnKit = Span("turn.kit")
+        /// Choosing the route and building its model, the last step of `turn.prep`.
+        public static let turnRoute = Span("turn.route")
+        /// Waiting for the reads a kit starts together (memory, probes, running and installed apps, server states), after the work that overlaps them is done.
+        public static let turnGather = Span("turn.gather")
+        /// The facts and lessons that fit the message, read after the gather.
+        public static let turnRecall = Span("turn.recall")
+        /// Reading the context window of every target the route could land on.
+        public static let turnWindows = Span("turn.windows")
         public static let turnPrompt = Span("turn.prompt", budget: RickLimits.Budget.turnPrompt)
         public static let turnDefer = Span("turn.defer", budget: RickLimits.Budget.turnDefer)
         public static let turnCatalog = Span("turn.catalog", budget: RickLimits.Budget.turnCatalog)
@@ -36,6 +50,7 @@ public enum Perf {
         public static let toolCall = Span("tool.call")
         public static let computerAX = Span("computer.ax", budget: RickLimits.Budget.computerAX)
         public static let computerCapture = Span("computer.capture", budget: RickLimits.Budget.computerCapture)
+        public static let computerOCR = Span("computer.ocr", budget: RickLimits.Budget.computerOCR)
         public static let dbStatement = Span("db.statement", budget: RickLimits.Budget.dbStatement)
         public static let configLock = Span("config.lock", budget: RickLimits.Budget.configLock)
         public static let mcpStart = Span("mcp.start", budget: RickLimits.Budget.mcpStart)
@@ -43,6 +58,14 @@ public enum Perf {
         public static let uiFlush = Span("ui.flush", budget: RickLimits.Budget.uiFrame)
         public static let memorySearch = Span("memory.search", budget: RickLimits.Budget.memorySearch)
         public static let memoryWarm = Span("memory.warm", budget: RickLimits.Budget.memoryWarm)
+        /// The speech engine finishing after the key comes up.
+        public static let dictationStop = Span("dictation.stop", budget: RickLimits.Budget.dictationStop)
+        /// The optional cleanup pass. It has no budget: it runs on the on-device model and is cut off at its own timeout.
+        public static let dictationCleanup = Span("dictation.cleanup")
+        /// Collecting the caret context, which was read while the person spoke.
+        public static let dictationCaret = Span("dictation.caret", budget: RickLimits.Budget.dictationCaret)
+        /// Getting the text into the field, from the focus check to the app having taken it.
+        public static let dictationInsert = Span("dictation.insert", budget: RickLimits.Budget.dictationInsert)
     }
 
     /// An open span, to pass to `end`. Hold it across awaits freely.
@@ -54,6 +77,11 @@ public enum Perf {
 
     private static let signposter = OSSignposter(subsystem: RickLog.subsystem, category: "perf")
     private static let breachCounts = OSAllocatedUnfairLock<[String: Int]>(initialState: [:])
+    private static let observer = OSAllocatedUnfairLock<(@Sendable (String, Duration) -> Void)?>(initialState: nil)
+
+    /// Calls `sink` with the name and time of every span that ends, until it is set to nil. For a benchmark that reports each span's own time.
+    public static func observe(_ sink: (@Sendable (String, Duration) -> Void)?) { observer.withLock { $0 = sink } }
+
     /// Read once: `RICK_PERF=all` logs every span, to collect the samples budgets are set from.
     static let logAll = ProcessInfo.processInfo.environment["RICK_PERF"] == "all"
 
@@ -91,6 +119,7 @@ public enum Perf {
     /// The sink behind `end`: counts a breach and logs the line when one is due. Returns the line, nil when quiet, so tests need no clock or log file.
     @discardableResult
     static func record(_ span: Span, elapsed: Duration, detail: () -> String = { "" }, logAll: Bool = Perf.logAll) -> String? {
+        if let sink = observer.withLock({ $0 }) { sink("\(span.name)", elapsed) }
         let over = span.budget.map { elapsed > $0 } ?? false
         if over { breachCounts.withLock { $0["\(span.name)", default: 0] += 1 } }
         guard over || logAll || elapsed >= RickLimits.Budget.logFloor else { return nil }

@@ -83,8 +83,6 @@ enum BoardGeometry {
     static let circleGrowth: CGFloat = 0.2
     /// Space between a rect's bottom edge and the underline drawn under it.
     static let underlineGap: CGFloat = 2
-    /// Most points a freehand stroke keeps.
-    static let maxPoints = 400
     /// Ink sizes follow the shorter side of the display, down to these minimums.
     static let strokeShare: CGFloat = 0.0045, minimumStroke: CGFloat = 3
     static let fontShare: CGFloat = 0.022, minimumFont: CGFloat = 14

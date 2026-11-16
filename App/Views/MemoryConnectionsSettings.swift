@@ -61,14 +61,16 @@ final class MemoryPaneModel {
 
 struct MemorySettingsView: View {
     @Bindable var core: RickCore
-    @State private var model: MemoryPaneModel
+    @State private var lazyModel: LazyModel<MemoryPaneModel>
     @State private var query = ""
     @Environment(\.settingsReport) private var report
+    @Environment(\.notchHost) private var host
 
     init(core: RickCore) {
         self.core = core
-        _model = State(initialValue: MemoryPaneModel(store: core.toolSystem.memory))
+        _lazyModel = State(initialValue: LazyModel { MemoryPaneModel(store: core.toolSystem.memory) })
     }
+    private var model: MemoryPaneModel { lazyModel.value }
 
     var body: some View {
         let rows = MemoryPaneModel.visible(model.facts, matching: query)
@@ -85,7 +87,7 @@ struct MemorySettingsView: View {
                 Text("Nothing remembered yet. Ask Rick to remember something, for example “remember that I prefer short answers”.")
                     .font(.rickCaption).foregroundStyle(Color.rickTextTertiary).fixedSize(horizontal: false, vertical: true)
             } else {
-                if model.facts.count > 8 { TextField("Filter memories", text: $query).rickField() }
+                if model.facts.count > 8 { RickTextField("Filter memories", text: $query) }
                 if rows.shown.isEmpty { Text("No memory matches.").font(.rickCaption).foregroundStyle(Color.rickTextTertiary) }
                 LazyVStack(alignment: .leading, spacing: RickSpacing.sm) { ForEach(rows.shown) { row($0) } }
                 if rows.hidden > 0 {
@@ -111,7 +113,7 @@ struct MemorySettingsView: View {
         let panel = NSSavePanel()
         panel.nameFieldStringValue = "Rick memories.md"
         panel.allowedContentTypes = [.init(filenameExtension: "md") ?? .plainText]
-        panel.begin { response in
+        panel.present(holding: host) { response in
             guard response == .OK, let url = panel.url else { return }
             do { try MemoryPaneModel.exported(model.facts).write(to: url, atomically: true, encoding: .utf8); model.error = nil }
             catch { model.error = String(localized: "Could not save the export: \(error.localizedDescription)") }

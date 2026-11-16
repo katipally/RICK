@@ -4,6 +4,7 @@ import os
 import RAgents
 import RChat
 import RHome
+import RTestSupport
 
 /// Two fake CLIs in a temp folder. Their behavior comes from the `mode` file beside them, because the real adapters scrub the environment.
 final class FakeCLIs: @unchecked Sendable {
@@ -137,7 +138,7 @@ final class Events: Sendable {
 }
 
 @MainActor func makeApprover(_ presenter: any ApprovalPresenter, audit: MemoryAudit, timeout: Duration = .seconds(30)) -> Approver {
-    let url = FileManager.default.temporaryDirectory.appendingPathComponent("rick-agents-\(UUID().uuidString).json")
+    let url = TestScratch.url("rick-agents-\(UUID().uuidString).json")
     return Approver(settings: ConfigFile(url: url, fallback: RickSettings(), decode: RickSettings.decode, encode: { try $0.encoded() }), presenter: presenter, audit: audit, timeout: timeout, sessionPass: .declined)
 }
 

@@ -40,13 +40,20 @@ private final class SentenceModel: @unchecked Sendable {
     private let language: NLLanguage
     private var loaded = false
     private var embedding: NLEmbedding?
+    /// A turn asks for the same words once per store that searches (facts, lessons) and once more for what it recalls, each a 20 to 50 ms wait on the one queue. The vector of a text never changes, so it is made once.
+    private let made = Memo<String, [Double]?>(limit: 32)
 
     init(_ language: NLLanguage) { self.language = language }
 
     func vector(for text: String) -> [Double]? {
-        Self.queue.sync {
-            if !loaded { embedding = NLEmbedding.sentenceEmbedding(for: language); loaded = true }
-            return embedding?.vector(for: text)
+        made.value(for: text) {
+            // Asked again once the queue is reached: a caller that started at the same moment may have made it while this one waited.
+            Self.queue.sync {
+                made.value(for: text) {
+                    if !loaded { embedding = NLEmbedding.sentenceEmbedding(for: language); loaded = true }
+                    return embedding?.vector(for: text)
+                }
+            }
         }
     }
 }

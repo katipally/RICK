@@ -33,12 +33,13 @@ final class LearnedModel {
 /// Memory > Learned today and Lessons: what Rick saved on its own, with a way back, and the rules it kept from your corrections.
 struct LearnedMemory: View {
     @Bindable var core: RickCore
-    @State private var model: LearnedModel
+    @State private var lazyModel: LazyModel<LearnedModel>
     @Environment(\.settingsReport) private var report
+    private var model: LearnedModel { lazyModel.value }
 
     init(core: RickCore) {
         self.core = core
-        _model = State(initialValue: LearnedModel(core: core))
+        _lazyModel = State(initialValue: LazyModel { LearnedModel(core: core) })
     }
 
     var body: some View {
@@ -109,8 +110,7 @@ private struct LessonRow: View {
         VStack(alignment: .leading, spacing: RickSpacing.sm) {
             VStack(alignment: .leading, spacing: RickSpacing.xxs) {
                 if draft != nil {
-                    TextField("Lesson", text: Binding(get: { draft ?? "" }, set: { draft = $0 }), axis: .vertical).lineLimit(1...6).rickField().writingToolsBehavior(.complete)
-                        .accessibilityLabel("Edit this lesson")
+                    RickTextField("Edit this lesson", text: Binding(get: { draft ?? "" }, set: { draft = $0 }), prompt: "Lesson", lines: 1...6, writingTools: true)
                 } else {
                     Text(lesson.text).font(.rickRow).lineLimit(6).fixedSize(horizontal: false, vertical: true).textSelection(.enabled)
                 }

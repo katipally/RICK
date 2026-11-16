@@ -74,7 +74,7 @@ private struct DomainList: View {
                 }
             }
             HStack(spacing: RickSpacing.sm) {
-                TextField("example.com", text: $entry).rickField().autocorrectionDisabled().onSubmit(add)
+                RickTextField("example.com", text: $entry, autocorrects: false, onSubmit: add)
                 Button("Add", action: add).disabled(entry.trimmingCharacters(in: .whitespaces).isEmpty)
             }
             if domains.isEmpty { Text(blocked ? "Nothing blocked." : "Nothing allowed yet. Allow this domain on a card adds it here.").settingsFootnote() }

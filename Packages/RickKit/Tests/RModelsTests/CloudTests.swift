@@ -320,7 +320,7 @@ private func claudeFailing(_ first: StubCloud.Reply, times: Int = 1, then: [Stri
 
 @Test func enormousRepliesStreamWithoutBufferingAndArriveWhole() async throws {
     let key = freshKey()
-    let pieces = (0..<400).map { "chunk\($0) " + String(repeating: "x", count: 2_000) }
+    let pieces = (0..<400).map { chunk in "chunk\(chunk) " + (0..<250).map { "\(chunk)-\($0)" }.joined(separator: " ") }
     let events = sse([["type": "content_block_start", "index": 0, "content_block": ["type": "text", "text": ""]]]) + pieces.flatMap { sse([["type": "content_block_delta", "index": 0, "delta": ["type": "text_delta", "text": $0]]]) } + sse([["type": "message_delta", "delta": ["stop_reason": "end_turn"], "usage": ["output_tokens": 9]]])
     let session = StubCloud.session(key: key) { _, _ in StubCloud.Reply(chunks: events) }
     let emitted = CloudEmitted()

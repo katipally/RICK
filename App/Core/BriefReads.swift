@@ -11,11 +11,13 @@ enum BriefReads {
     static let readLimit = 50
 
     static func sources(core: RickCore) -> BriefSources {
-        let reminders = core.reminderStore, waits = core.waitStore, journal = core.taskJournal, system = core.toolSystem
+        let routines = core.routineStore, journal = core.taskJournal, system = core.toolSystem
         return BriefSources(
             events: { interval in await events(interval, system: system) },
             reminders: { interval in
-                ((try? await reminders.live(limit: 200)) ?? []).filter { interval.contains($0.dueAt) }.map { BriefReminder(id: $0.id, title: $0.title, due: $0.dueAt) }
+                ((try? await routines.soonest(limit: 200)) ?? []).compactMap { routine in
+                    routine.action == .remind ? routine.dueAt.flatMap { interval.contains($0) ? BriefReminder(id: routine.id, title: routine.name, due: $0) : nil } : nil
+                }
             },
             meetingItems: { [weak core] since in
                 guard let store = await core?.meetings?.store else { return [] }
@@ -27,11 +29,9 @@ enum BriefReads {
                     .map { BriefItem(id: $0.id, source: .task, text: $0.goal, taskID: $0.id) }
             },
             followUps: { interval in
-                ((try? await waits.list()) ?? []).compactMap { wait -> BriefItem? in
-                    guard wait.state == .pending, wait.kind == WaitSpec.Kind.time.rawValue else { return nil }
-                    let spec = try? JSONDecoder().decode(WaitSpec.self, from: Data(wait.spec.utf8))
-                    let at = spec?.until ?? wait.deadlineAt
-                    return interval.contains(at) ? BriefItem(id: wait.id, source: .followUp, text: spec?.text ?? wait.summary, due: at, taskID: wait.taskID) : nil
+                ((try? await routines.soonest(limit: 200)) ?? []).compactMap { routine in
+                    guard routine.isFollowUp, let at = routine.nextAt, interval.contains(at) else { return nil }
+                    return BriefItem(id: routine.id, source: .followUp, text: routine.prompt, due: at, taskID: routine.taskID)
                 }
             },
             activity: { [weak core] interval in await activity(interval, core: core) })

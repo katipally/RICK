@@ -69,15 +69,19 @@ extension SourcesService: PersonalSearching {
                 } else if !query.isEmpty { return [] }
                 sql += " ORDER BY ts DESC LIMIT ?"
                 arguments += [limit]
-                return try Row.fetchAll(db, sql: sql, arguments: arguments).map { row in
-                    let time = SourceDatabase.date(row["ts"])
-                    switch source {
-                    case .browser: return PersonalHit(kind: .history, origin: origin, time: time, title: Self.clip(row["title"] as String, fallback: row["host"]), detail: row["url"])
-                    case .messages:
-                        let (handle, chat, mine): (String, String, Bool) = (row["handle"], row["chat"], row["from_me"])
-                        let who = mine ? "You" : handle
-                        return PersonalHit(kind: .history, origin: origin, time: time, title: Self.clip(row["text"], fallback: ""), detail: [who, chat.isEmpty || chat == handle ? nil : chat].compactMap { $0 }.joined(separator: " in "))
-                    default: return PersonalHit(kind: .history, origin: origin, time: time, title: Self.clip(row["subject"], fallback: "(no subject)"), detail: "From \(row["sender"] as String), \(row["mailbox"] as String)")
+                return try Row.fetchAll(db, sql: sql, arguments: arguments).compactMap { row in
+                    row.readable("\(table) row") { row in
+                        let time = SourceDatabase.date(try row.decode(forColumn: "ts"))
+                        switch source {
+                        case .browser: return PersonalHit(kind: .history, origin: origin, time: time, title: Self.clip(try row.decode(forColumn: "title"), fallback: try row.decode(forColumn: "host")), detail: try row.decode(forColumn: "url"))
+                        case .messages:
+                            let (handle, chat, mine): (String, String, Bool) = (try row.decode(forColumn: "handle"), try row.decode(forColumn: "chat"), try row.decode(forColumn: "from_me"))
+                            let who = mine ? "You" : handle
+                            return PersonalHit(kind: .history, origin: origin, time: time, title: Self.clip(try row.decode(forColumn: "text"), fallback: ""), detail: [who, chat.isEmpty || chat == handle ? nil : chat].compactMap { $0 }.joined(separator: " in "))
+                        default:
+                            let (sender, mailbox): (String, String) = (try row.decode(forColumn: "sender"), try row.decode(forColumn: "mailbox"))
+                            return PersonalHit(kind: .history, origin: origin, time: time, title: Self.clip(try row.decode(forColumn: "subject"), fallback: "(no subject)"), detail: "From \(sender), \(mailbox)")
+                        }
                     }
                 }
             }
@@ -87,22 +91,26 @@ extension SourcesService: PersonalSearching {
                     SELECT v.start_ts, v.end_ts, v.place_key, (SELECT e.name FROM entity_keys k JOIN entities e ON e.id = k.entity_id WHERE k.key = v.place_key) AS name
                     FROM visits v WHERE v.end_ts >= ? AND v.start_ts <= ? ORDER BY v.start_ts DESC LIMIT ?
                     """, arguments: [low, high, match == nil && !query.isEmpty ? 0 : limit * 4]).compactMap { row in
-                    let key: String = row["place_key"]
-                    let name: String = row["name"] ?? PersonalGraph.placeholder + String(key.dropFirst("geo:".count))
-                    guard PersonalGraph.fold(query).split(separator: " ").allSatisfy({ PersonalGraph.fold(name).contains($0) }) else { return nil }
-                    let (start, end) = (SourceDatabase.date(row["start_ts"]), SourceDatabase.date(row["end_ts"]))
-                    return PersonalHit(kind: .history, origin: origin, time: start, title: name, detail: "Stayed \(start.formatted(.dateTime.month(.abbreviated).day().hour().minute())) to \(end.formatted(.dateTime.hour().minute()))")
+                    row.readable("visit") { row -> PersonalHit? in
+                        let key: String = try row.decode(forColumn: "place_key")
+                        let name: String = try row.decode(forColumn: "name") ?? PersonalGraph.placeholder + String(key.dropFirst("geo:".count))
+                        guard PersonalGraph.fold(query).split(separator: " ").allSatisfy({ PersonalGraph.fold(name).contains($0) }) else { return nil }
+                        let (start, end) = (SourceDatabase.date(try row.decode(forColumn: "start_ts")), SourceDatabase.date(try row.decode(forColumn: "end_ts")))
+                        return PersonalHit(kind: .history, origin: origin, time: start, title: name, detail: "Stayed \(start.formatted(.dateTime.month(.abbreviated).day().hour().minute())) to \(end.formatted(.dateTime.hour().minute()))")
+                    }.flatMap { $0 }
                 }.prefix(limit).map { $0 }
             }
         case .health:
             guard query.isEmpty else { return [] }
             return try await database.writer.read { db in
-                try Row.fetchAll(db, sql: "SELECT * FROM health_days WHERE day >= ? AND day <= ? ORDER BY day DESC LIMIT ?", arguments: [low, high, limit]).map { row in
-                    let (steps, sleep, workouts, minutes): (Int, Int, Int, Int) = (row["steps"], row["sleep_minutes"], row["workouts"], row["workout_minutes"])
-                    let day = SourceDatabase.date(row["day"])
-                    let sleepText = sleep > 0 ? "\(sleep / 60) h \(sleep % 60) min asleep" : "no sleep recorded"
-                    return PersonalHit(kind: .history, origin: origin, time: day, title: day.formatted(.dateTime.weekday().month(.abbreviated).day()),
-                                       detail: "\(steps) steps, \(sleepText), \(workouts) workouts (\(minutes) min)")
+                try Row.fetchAll(db, sql: "SELECT * FROM health_days WHERE day >= ? AND day <= ? ORDER BY day DESC LIMIT ?", arguments: [low, high, limit]).compactMap { row in
+                    row.readable("health day") { row in
+                        let (steps, sleep, workouts, minutes): (Int, Int, Int, Int) = (try row.decode(forColumn: "steps"), try row.decode(forColumn: "sleep_minutes"), try row.decode(forColumn: "workouts"), try row.decode(forColumn: "workout_minutes"))
+                        let day = SourceDatabase.date(try row.decode(forColumn: "day"))
+                        let sleepText = sleep > 0 ? "\(sleep / 60) h \(sleep % 60) min asleep" : "no sleep recorded"
+                        return PersonalHit(kind: .history, origin: origin, time: day, title: day.formatted(.dateTime.weekday().month(.abbreviated).day()),
+                                           detail: "\(steps) steps, \(sleepText), \(workouts) workouts (\(minutes) min)")
+                    }
                 }
             }
         }

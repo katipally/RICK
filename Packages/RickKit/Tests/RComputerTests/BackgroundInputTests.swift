@@ -195,16 +195,23 @@ private struct Rig {
     let guarding = CountingGuard()
     let host = FakeRealHost()
     let monitor = FakeMonitor()
-    let clipboard = FakeClipboard()
+    let clipboard: FakeClipboard
+    let pasteboard: BorrowedPaste
     var windows = FakeWindows(frames: [window: ComputerWindowFrame(pid: pid, bounds: windowBounds, isOnScreen: true)])
     var realPointer = false
     var motion: RecordingMotion?
     var menus: any MenuKeyPressing = RecordingMenus(pressing: false)
 
+    init() {
+        let board = FakeClipboard()
+        clipboard = board
+        pasteboard = BorrowedPaste(clipboard: board, settle: .zero)
+    }
+
     var input: NativeComputerInput {
         let allowed = realPointer
         return NativeComputerInput(sink: sink, windows: windows, priming: priming, focusGuard: guarding, cursor: cursor, real: host, realPointer: { allowed },
-                                   layouts: FixedLayouts(), takeover: monitor, clipboard: clipboard, menus: menus, motion: motion, pause: { _ in })
+                                   layouts: FixedLayouts(), takeover: monitor, pasteboard: pasteboard, menus: menus, motion: motion, pause: { _ in })
     }
 
     /// A screenshot twice the size of the window, as a Retina capture is.
@@ -1076,7 +1083,7 @@ private let pasteboard: [[String: Data]] = [["public.utf8-plain-text": Data("min
 private func pasting(_ rig: Rig, whenPasted: @escaping @Sendable () -> Void = {}) -> NativeComputerInput {
     let host = rig.host
     return NativeComputerInput(sink: rig.sink, windows: rig.windows, priming: rig.priming, focusGuard: rig.guarding, cursor: rig.cursor, real: host, realPointer: { true }, layouts: FixedLayouts(),
-                               takeover: rig.monitor, clipboard: rig.clipboard, pause: { _ in if host.posted.contains(where: { $0.type == .keyUp && $0.keyCode == 9 }) { whenPasted() } })
+                               takeover: rig.monitor, pasteboard: rig.pasteboard, pause: { _ in if host.posted.contains(where: { $0.type == .keyDown && $0.keyCode == 9 }) { whenPasted() } })
 }
 
 @Test func aLongForegroundTextIsPastedThroughTheClipboardWhichIsGivenBackWholeAfterwards() async throws {
@@ -1091,6 +1098,7 @@ private func pasting(_ rig: Rig, whenPasted: @escaping @Sendable () -> Void = {}
     let keys = host.posted.filter { $0.type == .keyDown }
     #expect(keys.map(\.keyCode) == [9] && keys[0].flags & CGEventFlags.maskCommand.rawValue != 0, "one Command-V and no typing")
     #expect(onBoard.withLock { $0 } == [Data(text.utf8)], "the text was on the pasteboard when the paste went out")
+    await rig.pasteboard.idle()
     #expect(clipboard.items == pasteboard, "every type of every item the user had copied is back")
 }
 
@@ -1103,6 +1111,7 @@ private func pasting(_ rig: Rig, whenPasted: @escaping @Sendable () -> Void = {}
     _ = try await input.typeText(Rig.request("type_text", ["text": .string(String(repeating: "x", count: NativeComputerInput.pasteThreshold + 1)), "delivery_mode": .string("foreground")]))
     let seen = marks.withLock { $0 }
     #expect(seen["org.nspasteboard.TransientType"] == Data() && seen["org.nspasteboard.ConcealedType"] == Data() && seen.keys.contains("public.utf8-plain-text"), "\(seen.keys)")
+    await rig.pasteboard.idle()
     #expect(clipboard.items == pasteboard, "the markers are not written back over the user's own items")
 }
 
@@ -1138,6 +1147,7 @@ private func pasting(_ rig: Rig, whenPasted: @escaping @Sendable () -> Void = {}
     let clipboard = rig.clipboard
     let input = pasting(rig) { if clipboard.items != newer { _ = clipboard.write(newer) } }
     _ = try await input.typeText(Rig.request("type_text", ["text": .string(String(repeating: "z", count: 60)), "delivery_mode": .string("foreground")]))
+    await rig.pasteboard.idle()
     #expect(clipboard.items == newer, "a copy made meanwhile is the user's, so the old contents are not put back over it")
 }
 

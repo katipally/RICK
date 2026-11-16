@@ -148,8 +148,8 @@ struct PidState: Sendable {
     var titles: [Int: String] = [:]
     var view: [Int: ReadView] = [:]
     var capture: [Int: Capture] = [:]
-    /// Size of the last screenshot the model was shown of each window, which is what the x and y it aims with are in.
-    var seen: [Int: CGSize] = [:]
+    /// What the model was last shown of each window, which is what the x and y it aims with are in.
+    var seen: [Int: ModelView] = [:]
     /// Snapshot to the snapshot a diff read made from it with every unchanged row at the same index.
     private(set) var successor: [String: String] = [:]
 
@@ -186,7 +186,7 @@ struct PidState: Sendable {
 }
 
 /// What one `get_window_state` call returned.
-struct WindowRead {
+struct WindowRead: Sendable {
     let snapshot: String
     let rows: [SnapshotRow]
     let truncated: Bool
@@ -209,8 +209,11 @@ struct WindowRead {
         diff = data["tree_diff"]?.string ?? ""
         base = data["since"]?.string
         var decoded: CGImage?
-        if let encoded = result["content"]?.array?.first(where: { $0["type"] == .string("image") })?["data"]?.string,
-           let bytes = Data(base64Encoded: encoded), bytes.count <= 6_000_000, let source = CGImageSourceCreateWithData(bytes as CFData, nil) {
+        if let id = data["capture_id"]?.string, let local = LocalShots.take(id) {
+            decoded = local
+        } else if let encoded = result["content"]?.array?.first(where: { $0["type"] == .string("image") })?["data"]?.string,
+           let bytes = Data(base64Encoded: encoded), bytes.count <= WindowCapture.maxDecodedBytes, let source = CGImageSourceCreateWithData(bytes as CFData, nil),
+           WindowCapture.fits(source) {
             decoded = CGImageSourceCreateImageAtIndex(source, 0, nil)
         }
         image = decoded

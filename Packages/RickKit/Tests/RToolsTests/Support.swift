@@ -4,6 +4,7 @@ import os
 @testable import RChat
 import RHome
 @testable import RTools
+import RTestSupport
 
 @MainActor final class ScriptedPresenter: ApprovalPresenter {
     var decisions: [ApprovalDecision]
@@ -55,7 +56,7 @@ func testNow(_ calendar: Calendar = testCalendar()) -> Date {
     let undo: UndoJournal?
 
     init(_ decisions: [ApprovalDecision] = [], journal: Bool = false) {
-        root = FileManager.default.temporaryDirectory.appending(path: "rick-tools-\(UUID().uuidString)").resolvingSymlinksInPath()
+        root = TestScratch.url("rick-tools-\(UUID().uuidString)").resolvingSymlinksInPath()
         try? FileManager.default.createDirectory(at: root.appending(path: "home"), withIntermediateDirectories: true)
         presenter = ScriptedPresenter(decisions)
         settings = ConfigFile(url: root.appending(path: "settings.json"), fallback: RickSettings(), decode: RickSettings.decode, encode: { try $0.encoded() })

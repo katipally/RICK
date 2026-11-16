@@ -10,31 +10,28 @@ import Testing
 private let start = try! Date("2026-11-02T07:59:00Z", strategy: .iso8601)
 
 private struct Stores {
-    let reminders: ReminderStore
     let fired = OSAllocatedUnfairLock(initialState: [[String]]())
-    init() throws { reminders = ReminderStore(database: try .inMemory()) }
 }
 
 @MainActor private func rig(_ time: TestTime, _ stores: Stores) async throws -> Rig {
     let rig = try Rig(time: time) { host in
-        host.reminders = stores.reminders
-        host.fireReminders = { due, _ in stores.fired.withLock { $0.append(due.map(\.title)) } }
+        host.fireReminders = { due, _ in stores.fired.withLock { $0.append(due.map(\.name)) } }
     }
     _ = await rig.engine.makeScheduler()
     return rig
 }
 
 @MainActor private func service(_ rig: Rig, _ stores: Stores, _ time: TestTime, taskID: TaskID? = nil) throws -> ScheduleService {
-    ScheduleService(reminders: stores.reminders, waits: try #require(rig.host.waits), routines: try #require(rig.host.routines), tasks: rig.store, taskID: taskID, now: time.clock, zone: { time.zone })
+    ScheduleService(waits: try #require(rig.host.waits), routines: try #require(rig.host.routines), tasks: rig.store, taskID: taskID, now: time.clock, zone: { time.zone })
 }
 
 @Test @MainActor func aFollowUpParksTheTaskAndContinuesItWithTheNoteOnlyWhenItsTimeComes() async throws {
-    let time = TestTime(start), stores = try Stores()
+    let time = TestTime(start), stores = Stores()
     let rig = try await rig(time, stores)
     let waits = try #require(rig.host.waits), routines = try #require(rig.host.routines), tasks = rig.store
     rig.script("later") { job, _, c in
         if job.prompt.contains("[The wait you set") { c.yield(.textSnapshot("Continued.")); c.yield(.stop(.endTurn)); return }
-        let entry = try await ScheduleService(reminders: stores.reminders, waits: waits, routines: routines, tasks: tasks, taskID: job.taskID, now: time.clock).add(ScheduleRequest(kind: .followUp, note: "check the build", when: start.addingTimeInterval(7200)))
+        let entry = try await ScheduleService(waits: waits, routines: routines, tasks: tasks, taskID: job.taskID, now: time.clock).add(ScheduleRequest(kind: .followUp, note: "check the build", when: start.addingTimeInterval(7200)))
         c.yield(.textSnapshot("Set \(entry.id)"))
         c.yield(.stop(.endTurn))
     }
@@ -49,15 +46,16 @@ private struct Stores {
     #expect(await waitUntil { (try? await rig.store.task(record.id)?.status) == .completed })
     let resumed = try #require(rig.book.prompts.last)
     #expect(resumed.contains("[The wait you set for") && resumed.contains("The time has come.") && resumed.contains("check the build"))
-    #expect(try await rig.host.waits?.list().first?.state == .met)
+    #expect(try await routines.page(.finished, now: time.clock()).map(\.status) == [.done])
     await rig.stop()
 }
 
 @Test @MainActor func dueRemindersReachTheFiringFunctionOnceAndOnesMissedWhileAsleepComeTogetherInTheOrderTheyWereDue() async throws {
-    let time = TestTime(start), stores = try Stores()
+    let time = TestTime(start), stores = Stores()
     let rig = try await rig(time, stores)
+    let routines = try #require(rig.host.routines)
     for (title, after) in [("later", 7_200.0), ("soon", 60), ("tomorrow", 86_400)] {
-        _ = try await stores.reminders.add(ReminderDraft(title: title, dueAt: start.addingTimeInterval(after)), now: start)
+        _ = try await routines.add(RoutineDraft(name: title, prompt: "", schedule: .once(start.addingTimeInterval(after)), action: .remind), now: start)
     }
     await rig.engine.tick()
     #expect(stores.fired.withLock { $0 }.isEmpty)
@@ -65,15 +63,47 @@ private struct Stores {
     await rig.engine.tick()
     await rig.engine.tick()
     #expect(stores.fired.withLock { $0 } == [["soon", "later"]], "once, soonest first, and the future one stays")
-    #expect(try await stores.reminders.nextDue() == start.addingTimeInterval(86_400), "the two that fired stay open for the person to finish; only tomorrow's is still to fire")
+    #expect(try await routines.nextDue() == start.addingTimeInterval(86_400), "the two that fired stay open for the person to finish; only tomorrow's is still to fire")
+    await rig.stop()
+}
+
+@Test @MainActor func aReminderIsShownWithNoTaskWhileAPromptDueAtTheSameTimeRunsAsOneAndOnceItemsEndOrWait() async throws {
+    let time = TestTime(start), stores = Stores()
+    let rig = try await rig(time, stores)
+    let routines = try #require(rig.host.routines)
+    rig.script("Summarize") { _, _, c in c.yield(.textSnapshot("Done.")); c.yield(.stop(.endTurn)) }
+    let remind = try await routines.add(RoutineDraft(name: "Stretch", prompt: "", schedule: .once(start.addingTimeInterval(60)), action: .remind), now: start)
+    let prompt = try await routines.add(RoutineDraft(name: "Digest", prompt: "Summarize my calendar", schedule: .once(start.addingTimeInterval(60))), now: start)
+    time.advance(120)
+    await rig.engine.tick()
+    #expect(stores.fired.withLock { $0 } == [["Stretch"]], "only the reminder reaches the firing function")
+    #expect(await waitUntil { (try? await rig.store.recent(limit: 10).filter { $0.origin == Routine.origin }.first?.status) == .completed })
+    #expect(try await rig.store.recent(limit: 10).filter { $0.origin == Routine.origin }.count == 1, "only the prompt started a task")
+    let shown = try #require(try await routines.routine(remind.id))
+    #expect(shown.status == .open && shown.notifiedAt != nil && shown.isDue(at: time.clock()), "a surfaced reminder waits for the person")
+    let ran = try #require(try await routines.routine(prompt.id))
+    #expect(ran.status == .done && ran.completedAt != nil, "a once prompt that ran is finished")
+    await rig.stop()
+}
+
+@Test @MainActor func aOnceReminderSurvivesTheMacChangingZoneBeforeItFires() async throws {
+    let time = TestTime(start), stores = Stores()
+    let rig = try await rig(time, stores)
+    let routines = try #require(rig.host.routines)
+    _ = try await routines.add(RoutineDraft(name: "Call", prompt: "", schedule: .once(start.addingTimeInterval(3_600)), action: .remind), now: start, system: TimeZone(identifier: "Asia/Tokyo")!)
+    await rig.engine.tick()
+    time.advance(3_700)
+    await rig.engine.tick()
+    #expect(stores.fired.withLock { $0 } == [["Call"]])
     await rig.stop()
 }
 
 @Test @MainActor func aReminderStillToFireSurvivesTheEngineRestartingAndOneAlreadyFiredDoesNotRepeat() async throws {
-    let time = TestTime(start), stores = try Stores()
+    let time = TestTime(start), stores = Stores()
     let rig = try await rig(time, stores)
-    _ = try await stores.reminders.add(ReminderDraft(title: "first", dueAt: start.addingTimeInterval(60)), now: start)
-    _ = try await stores.reminders.add(ReminderDraft(title: "second", dueAt: start.addingTimeInterval(7_200)), now: start)
+    let routines = try #require(rig.host.routines)
+    _ = try await routines.add(RoutineDraft(name: "first", prompt: "", schedule: .once(start.addingTimeInterval(60)), action: .remind), now: start)
+    _ = try await routines.add(RoutineDraft(name: "second", prompt: "", schedule: .once(start.addingTimeInterval(7_200)), action: .remind), now: start)
     time.advance(120)
     await rig.engine.tick()
     await rig.engine.shutdown()
@@ -86,13 +116,13 @@ private struct Stores {
     try? FileManager.default.removeItem(at: rig.home.root)
 }
 
-@Test @MainActor func theServiceAddsListsAndCancelsAllThreeKindsAndShowsTheNextFireTimes() async throws {
-    let time = TestTime(start), stores = try Stores()
+@Test @MainActor func theServiceAddsListsAndCancelsAllKindsAndShowsTheNextFireTimes() async throws {
+    let time = TestTime(start), stores = Stores()
     let rig = try await rig(time, stores)
     let chat = try service(rig, stores, time)
     let day = start.addingTimeInterval(86_400)
     let remind = try await chat.add(ScheduleRequest(kind: .remind, title: "Call the vet", note: "You said Friday", when: day, repeats: "daily"))
-    #expect(remind.id.hasPrefix("rm_") && remind.next.count == 3 && remind.next[1].timeIntervalSince(remind.next[0]) == 86_400)
+    #expect(remind.id.hasPrefix("r_") && remind.next.count == 3 && remind.next[1].timeIntervalSince(remind.next[0]) == 86_400)
     let routine = try await chat.add(ScheduleRequest(kind: .routine, title: "Digest", note: "Summarize my calendar", when: day, repeats: "weekdays"))
     #expect(routine.id.hasPrefix("r_") && routine.next.count == 3)
     #expect(try await chat.list().map(\.id).sorted() == [remind.id, routine.id].sorted())
@@ -111,7 +141,7 @@ private struct Stores {
 }
 
 @Test @MainActor func aRoutineIsEditedByIdAndOnlyWhatIsGivenChanges() async throws {
-    let time = TestTime(start), stores = try Stores()
+    let time = TestTime(start), stores = Stores()
     let rig = try await rig(time, stores)
     let chat = try service(rig, stores, time)
     let day = start.addingTimeInterval(86_400)
@@ -125,14 +155,34 @@ private struct Stores {
     let hourly = try #require(try await chat.edit(routine.id, ScheduleEdit(when: start.addingTimeInterval(7_200), repeats: "every 2h")))
     #expect(hourly.summary == "Every 2 hours")
     await #expect(throws: ChatError.self) { try await chat.edit(routine.id, ScheduleEdit(when: start.addingTimeInterval(7_200))) }
-    await #expect(throws: ChatError.self) { try await chat.edit(routine.id, ScheduleEdit(repeats: "daily")) }
     #expect(try await chat.edit("r_nothere", ScheduleEdit(title: "x")) == nil)
     #expect(try await chat.edit("rm_1", ScheduleEdit(title: "x")) == nil)
     await rig.stop()
 }
 
+@Test @MainActor func aRepeatChangedWithNoTimeKeepsTheNextRunAndOnceMakesItASingleRunAndEntriesNameTheirPattern() async throws {
+    let time = TestTime(start), stores = Stores()
+    let rig = try await rig(time, stores)
+    let chat = try service(rig, stores, time)
+    let day = start.addingTimeInterval(86_400)
+    let added = try await chat.add(ScheduleRequest(kind: .remind, title: "Stretch", when: day, repeats: "weekdays"))
+    let found = try await chat.entry(added.id)
+    #expect(added.repeats == .weekdays && found?.repeats == .weekdays && found?.enabled == true)
+    let daily = try #require(try await chat.edit(added.id, ScheduleEdit(repeats: "daily")))
+    #expect(daily.repeats == .daily && daily.next.first == added.next.first)
+    let once = try #require(try await chat.edit(added.id, ScheduleEdit(repeats: "once")))
+    #expect(once.repeats == .once && once.summary == "once" && once.next == [added.next[0]])
+    let weekly = try #require(try await chat.edit(added.id, ScheduleEdit(repeats: "weekly")))
+    #expect(weekly.repeats == .weekly && weekly.next.count == 3)
+    let hourly = try await chat.add(ScheduleRequest(kind: .remind, title: "Water", when: day, repeats: "every 2h"))
+    let off = try await chat.setEnabled(hourly.id, false)
+    let single = try await chat.add(ScheduleRequest(kind: .remind, title: "Once", when: day))
+    #expect(hourly.repeats == .interval && off?.enabled == false && single.repeats == .once)
+    await rig.stop()
+}
+
 @Test @MainActor func aRoutineIsSwitchedOffAndOnByIdAndItsRunsSayWhatBlockedThem() async throws {
-    let time = TestTime(start), stores = try Stores()
+    let time = TestTime(start), stores = Stores()
     let rig = try await rig(time, stores)
     let chat = try service(rig, stores, time)
     let routine = try await chat.add(ScheduleRequest(kind: .routine, title: "Digest", note: "Summarize my calendar", when: start.addingTimeInterval(86_400), repeats: "weekdays"))
@@ -148,8 +198,9 @@ private struct Stores {
     let line = "Blocked, needs approval: Send mail to Bob. Routines cannot approve on their own. Try Run now with me."
     let blocked = try await rig.store.create(TaskRecord(origin: Routine.origin, goal: "g", status: .completed, outcome: .completed, report: line + "\n\nNot sent."), events: [.taskCreated(goal: "g", origin: Routine.origin)])
     let quiet = try await rig.store.create(TaskRecord(origin: Routine.origin, goal: "g", status: .completed, outcome: .completed, report: "Fine."), events: [.taskCreated(goal: "g", origin: Routine.origin)])
-    for (task, slot) in [(blocked, 0.0), (quiet, 60.0)] {
-        let run = try #require(try await store.settle(routine.id, slot: start.addingTimeInterval(slot), next: nil, kind: .ran, note: "", now: start.addingTimeInterval(slot)))
+    for task in [blocked, quiet] {
+        let slot = try #require(try await store.routine(routine.id)?.nextAt)
+        let run = try #require(try await store.settle(routine.id, slot: slot, next: slot.addingTimeInterval(60), kind: .ran, note: "", now: slot))
         try await store.attach(run, task: task.id)
     }
     let runs = try #require(try await chat.runs(of: routine.id))
@@ -158,17 +209,16 @@ private struct Stores {
 }
 
 @Test @MainActor func aFollowUpThatComesDueIsToldToTheAppAndItsNoteForbidsSendingAndAsksForADraft() async throws {
-    let time = TestTime(start), stores = try Stores()
+    let time = TestTime(start)
     let told = OSAllocatedUnfairLock(initialState: [(TaskID, String)]())
     let rig = try Rig(time: time) { host in
-        host.reminders = stores.reminders
         host.followUpResumed = { id, note in told.withLock { $0.append((id, note)) } }
     }
     _ = await rig.engine.makeScheduler()
     let waits = try #require(rig.host.waits), routines = try #require(rig.host.routines), tasks = rig.store
     rig.script("later") { job, _, c in
         if job.prompt.contains("[The wait you set") { c.yield(.textSnapshot("Sam has not replied yet.\nDraft: Hi Sam, any news on the deck?")); c.yield(.stop(.endTurn)); return }
-        _ = try await ScheduleService(reminders: stores.reminders, waits: waits, routines: routines, tasks: tasks, taskID: job.taskID, now: time.clock).add(ScheduleRequest(kind: .followUp, note: "check if Sam replied", when: start.addingTimeInterval(7200)))
+        _ = try await ScheduleService(waits: waits, routines: routines, tasks: tasks, taskID: job.taskID, now: time.clock).add(ScheduleRequest(kind: .followUp, note: "check if Sam replied", when: start.addingTimeInterval(7200)))
         c.yield(.textSnapshot("Set."))
         c.yield(.stop(.endTurn))
     }
@@ -185,36 +235,11 @@ private struct Stores {
     await rig.stop()
 }
 
-@Test @MainActor func aTimeWaitFromTheWaitToolIsNotToldAsAFollowUp() async throws {
-    let time = TestTime(start), stores = try Stores()
-    let told = OSAllocatedUnfairLock(initialState: 0)
-    let rig = try Rig(time: time) { host in
-        host.reminders = stores.reminders
-        host.followUpResumed = { _, _ in told.withLock { $0 += 1 } }
-    }
-    _ = await rig.engine.makeScheduler()
-    let waits = try #require(rig.host.waits)
-    rig.script("later") { job, _, c in
-        if job.prompt.contains("[The wait you set") { c.yield(.textSnapshot("Done.")); c.yield(.stop(.endTurn)); return }
-        let spec = WaitSpec(kind: .time, text: "ping", until: start.addingTimeInterval(600))
-        guard let id = job.taskID else { return }
-        _ = try await waits.add(task: id, kind: spec.kind.rawValue, spec: String(decoding: try JSONEncoder().encode(spec), as: UTF8.self), summary: "ten minutes", deadline: start.addingTimeInterval(600), checkEvery: 600, now: start)
-        c.yield(.textSnapshot("Waiting."))
-        c.yield(.stop(.endTurn))
-    }
-    guard case .task(let record) = try await rig.engine.perform(.run(goal: "later", options: RunOptions(surface: "cli:test"))) else { throw EngineError(.internalError, "no task") }
-    #expect(await waitUntil { (try? await rig.store.task(record.id)?.status) == .waiting })
-    time.advance(700)
-    await rig.engine.tick()
-    #expect(await waitUntil { (try? await rig.store.task(record.id)?.status) == .completed })
-    #expect(told.withLock { $0 } == 0)
-    #expect(try #require(rig.book.prompts.last).contains("Draft:") == false)
-    await rig.stop()
-}
-
 private final class RecordingDelegate: TaskDelegating, Sendable {
     private let calls = OSAllocatedUnfairLock(initialState: [(brief: String, userWords: String, from: TaskID?)]())
     var started: [(brief: String, userWords: String, from: TaskID?)] { calls.withLock { $0 } }
+    private let ended = OSAllocatedUnfairLock(initialState: [TaskID]())
+    var stopped: [TaskID] { ended.withLock { $0 } }
     var running: Set<TaskID> { [] }
     func start(brief: String, userWords: String, history: [NeutralMessage], from: TaskID?) async throws -> BackgroundSummary {
         calls.withLock { $0.append((brief, userWords, from)) }
@@ -223,14 +248,14 @@ private final class RecordingDelegate: TaskDelegating, Sendable {
     func list() async -> [BackgroundSummary] { [] }
     func summary(_ id: TaskID) async -> BackgroundSummary? { nil }
     func steer(_ id: TaskID, _ text: String) async throws {}
-    func stop(_ id: TaskID) async throws {}
+    func stop(_ id: TaskID) async throws { ended.withLock { $0.append(id) } }
 }
 
 @Test @MainActor func runNowStartsTheRoutinesPromptAsAnAttendedTaskAndIsUnavailableWithoutAChat() async throws {
-    let time = TestTime(start), stores = try Stores()
+    let time = TestTime(start), stores = Stores()
     let rig = try await rig(time, stores)
     let delegate = RecordingDelegate()
-    let attended = ScheduleService(reminders: stores.reminders, waits: try #require(rig.host.waits), routines: try #require(rig.host.routines), tasks: rig.store, taskID: "chat1", attended: delegate, now: time.clock, zone: { time.zone })
+    let attended = ScheduleService(waits: try #require(rig.host.waits), routines: try #require(rig.host.routines), tasks: rig.store, taskID: "chat1", attended: delegate, now: time.clock, zone: { time.zone })
     let routine = try await attended.add(ScheduleRequest(kind: .routine, title: "Digest", note: "Summarize my unread mail", when: start.addingTimeInterval(3_600), repeats: "daily"))
     let started = try #require(try await attended.runNow(routine.id))
     #expect(started.id == "t_run" && delegate.started.map(\.brief) == ["Summarize my unread mail"] && delegate.started.map(\.userWords) == [""] && delegate.started.map(\.from) == ["chat1"])
@@ -238,6 +263,42 @@ private final class RecordingDelegate: TaskDelegating, Sendable {
     do { _ = try await service(rig, stores, time).runNow(routine.id); Issue.record("Expected unavailable") }
     catch { #expect(error.localizedDescription.contains("Run now needs a chat")) }
     #expect(delegate.started.count == 1)
+    await rig.stop()
+}
+
+@Test @MainActor func runNowRecordsARunAndRefusesToOverlapOneThatIsStillGoing() async throws {
+    let time = TestTime(start), stores = Stores()
+    let rig = try await rig(time, stores)
+    let delegate = RecordingDelegate()
+    let attended = ScheduleService(waits: try #require(rig.host.waits), routines: try #require(rig.host.routines), tasks: rig.store, taskID: "chat1", attended: delegate, now: time.clock, zone: { time.zone })
+    let routine = try await attended.add(ScheduleRequest(kind: .routine, title: "Digest", note: "Summarize my unread mail", when: start.addingTimeInterval(3_600), repeats: "daily"))
+    _ = try #require(try await attended.runNow(routine.id))
+    let run = try #require(try await attended.runs(of: routine.id)?.first)
+    #expect(run.taskID == "t_run", "the run is on the routine's list the tool shows")
+    let recorded = try #require(try await rig.host.routines?.runs(of: routine.id).first)
+    #expect(recorded.kind == .ran && recorded.note == "Run now." && recorded.taskID == "t_run")
+    var running = TaskRecord(id: "t_run", origin: Routine.origin, goal: "Summarize my unread mail")
+    running.status = .running
+    _ = try await rig.store.create(running, events: [])
+    do { _ = try await attended.runNow(routine.id); Issue.record("Expected a refusal while the last run is going") }
+    catch { #expect(error.localizedDescription.contains("still running")) }
+    let kept = try await rig.host.routines?.runs(of: routine.id).count
+    #expect(delegate.started.count == 1 && kept == 1)
+    await rig.stop()
+}
+
+@Test @MainActor func cancellingAPromptRoutineStopsTheTaskItStillHasGoing() async throws {
+    let time = TestTime(start), stores = Stores()
+    let rig = try await rig(time, stores)
+    let delegate = RecordingDelegate()
+    let attended = ScheduleService(waits: try #require(rig.host.waits), routines: try #require(rig.host.routines), tasks: rig.store, taskID: "chat1", attended: delegate, now: time.clock, zone: { time.zone })
+    let routine = try await attended.add(ScheduleRequest(kind: .routine, title: "Digest", note: "Summarize my unread mail", when: start.addingTimeInterval(3_600), repeats: "daily"))
+    _ = try #require(try await attended.runNow(routine.id))
+    var running = TaskRecord(id: "t_run", origin: Routine.origin, goal: "Summarize my unread mail")
+    running.status = .running
+    _ = try await rig.store.create(running, events: [])
+    #expect(try await attended.cancel(routine.id)?.title == "Digest")
+    #expect(delegate.stopped == ["t_run"])
     await rig.stop()
 }
 

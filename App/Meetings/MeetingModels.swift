@@ -111,14 +111,15 @@ final class MeetingDetailModel {
         await load()
     }
 
-    /// Into Rick's own list rather than Apple Reminders, so it needs no approval. Due when the item says, else tomorrow at 9:00, and the meeting is linked.
+    /// Into Rick's own routines rather than Apple Reminders, so it needs no approval. Due when the item says, else tomorrow at 9:00, and the meeting is linked.
     func remindMe(_ items: [MeetingActionItem]) async throws {
         guard !items.isEmpty, let record else { return }
         let (now, calendar) = (Date(), Calendar.autoupdatingCurrent)
         let fallback = PromiseTime.when(in: "tomorrow", now: now, calendar: calendar) ?? now.addingTimeInterval(86_400)
         for item in items {
             let due = PromiseWatcher.moment(of: item, ended: record.ended, now: now, calendar: calendar) ?? fallback
-            let added = try await core.reminderStore.add(ReminderDraft(title: PromiseWatcher.line(item.text, limit: ReminderStore.maxTitle), dueAt: due, why: String(localized: "From the meeting “\(record.title)”"), meetingID: id), now: now)
+            let added = try await core.routineStore.add(RoutineDraft(name: PromiseWatcher.line(item.text, limit: RoutineStore.maxTitle), prompt: String(localized: "From the meeting “\(record.title)”"),
+                                                                     schedule: .once(max(due, now.addingTimeInterval(1))), action: .remind, meetingID: id), now: now)
             try await store.setActionItem(id: item.id, status: .reminderAdded, reminderID: added.id)
         }
         await load()

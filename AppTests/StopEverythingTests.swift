@@ -13,7 +13,7 @@ final class StopEverythingTests: XCTestCase {
         let home = RickHome(root: root)
         try home.prepare()
         let core = RickCore(database: try RickDatabase.inMemory(), home: home)
-        return (try AppEngine(core: core), core, root)
+        return (try AppEngine(core: core, policy: .denyAll), core, root)
     }
 
     func testTheStopAllOperationRunsTheAppsStopEverything() async throws {

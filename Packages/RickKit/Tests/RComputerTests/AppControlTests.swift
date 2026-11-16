@@ -273,6 +273,14 @@ private actor World: DesktopDriverCalling {
         case "list_windows":
             return ok(["windows": .array([window(mainID, windowTitle)] + (extraWindow ? [window(12, "Save")] : []) + (panel ? [window(13, "Fonts", layer: 3), window(14, "Tip", layer: 25)] : []))])
         case "get_window_state":
+            // A screenshot-only read keeps the window's current snapshot and its tokens, as the driver does.
+            if args["include_accessibility_tree"] == .bool(false) {
+                let data: [String: JSONValue] = ["snapshot_id": .string(String(format: "s%08x", snapshot)), "pid": number(pid), "window_id": number(mainID)]
+                guard withImage else { return ok(data) }
+                var withCapture = data
+                withCapture["capture_id"] = .string("cap1")
+                return .object(["structuredContent": .object(withCapture), "content": .array([.object(["type": .string("image"), "data": .string(World.screenshot(shade: shade, width: narrow ? 300 : 400))])])])
+            }
             snapshot += 1
             let id = String(format: "s%08x", snapshot)
             let query = args["query"]?.string?.lowercased() ?? ""
@@ -329,10 +337,14 @@ private actor World: DesktopDriverCalling {
 private let alpha = RunningApp(name: "Alpha", bundleID: "com.t.alpha", pid: 101)
 private let beta = RunningApp(name: "Beta", bundleID: "com.t.beta", pid: 102)
 
+/// The first Vision request in a process loads its models for many seconds, longer than a timeboxed look waits, so a look that reads the screen would time out behind it under parallel tests.
+private let visionModels: Void = DesktopOCR.loadModels()
+
 @MainActor private func rig(_ world: World, prompts: ConsentLog = ConsentLog(), facts: FieldFacts = FieldFacts(textual: true), probe: AppControl.Probe? = nil,
                             realPointer: Bool = true, sensitive: Bool = false, idle: TimeInterval = 100, seesImages: Bool = false, chromium: @escaping @Sendable (pid_t) -> Bool = { _ in false },
                             wake: @escaping AppControl.Wake = { _ in true }, comeForward: @escaping @MainActor @Sendable (pid_t, Int) async -> Bool = { _, _ in true },
                             budget: ComputerBudget = ComputerBudget(), extra: [RunningApp] = [], pulse: @escaping AppControl.Pulse = { _ in nil }) -> AppControl {
+    _ = visionModels
     if sensitive { prompts.extraSensitive = ["com.t.alpha"] }
     return AppControl(client: world, consent: consent(prompts), budget: budget, trace: ToolTrace(), locks: AppLocks(),
                running: { [alpha, beta] + extra }, probe: probe ?? { _, _ in facts }, realPointer: { realPointer }, userIdle: { idle }, seesImages: { seesImages }, chromium: chromium, wake: wake, comeForward: comeForward, pulse: pulse)
@@ -358,7 +370,7 @@ private let saveButton = [World.Node(role: "AXButton", label: "Save"), World.Nod
         let output = try await read.call(arguments: ComputerAction(operation: operation, app: "com.t.alpha", target: "Save", text: "wrong"))
         #expect(output.text.contains("read_only_boundary"))
     }
-    let meter = WorkerToolBudget()
+    let meter = WorkerToolBudget(limit: 12)
     meter.readOnly = true
     let worker = WorkerTool(base: ComputerTool(control: control), budget: meter)
     #expect(try await worker.call(arguments: ComputerAction(operation: .click, app: "com.t.alpha", target: "Save")).text.contains("read_only_boundary"))
@@ -471,7 +483,75 @@ private let saveButton = [World.Node(role: "AXButton", label: "Save"), World.Nod
     let image = try #require(result.image)
     #expect(image.count <= ImageBudget.maxAttachedBytes && image.prefix(2) == Data([0xFF, 0xD8]))
     #expect(result.text.contains("Screenshot attached, 400x300 px"))
-    #expect(await world.calls("get_window_state").last?["max_image_dimension"] == .number(1280))
+    #expect(await world.calls("get_window_state").last?["max_image_dimension"] == .number(0), "one native capture serves both the text read and the model's copy")
+}
+
+@Test @MainActor func aTreeWithNoTextRowsIsReadFromPixelsAndAModelWithoutImagesStillGetsAScreenshotForIt() async throws {
+    let world = World([World.Node(role: "AXButton", label: "Reload"), World.Node(role: "AXTextField", label: "Address")])
+    await world.capturesScreenshots()
+    let text = try await rig(world, seesImages: false).execute(ComputerAction(operation: .look, app: "com.t.alpha"))
+    #expect(text.contains("Reload") && text.contains("No screen text recognised."), "\(text)")
+    #expect(await world.calls("get_window_state").last?["include_screenshot"] == .bool(true))
+
+    let withText = World(saveButton)
+    await withText.capturesScreenshots()
+    let healthy = try await rig(withText, seesImages: false).execute(ComputerAction(operation: .look, app: "com.t.alpha"))
+    #expect(!healthy.contains("screen text") && !healthy.contains("Screen text"), "\(healthy)")
+    #expect(await withText.calls("get_window_state").allSatisfy { $0["include_screenshot"] == .bool(false) })
+}
+
+@Test func rowsMatchingAQueryComeFirstThenTheOnesAroundThemWithinTheLimit() {
+    let lines = ["intro", "Résumé of Swift", "nav", "body one", "body two", "Swift is a high-level language", "footer", "legal"]
+    let ranked = AppControl.ranked(lines, query: "swift", limit: 5) { $0 }
+    #expect(ranked.matched == 2 && ranked.items == ["Résumé of Swift", "Swift is a high-level language", "intro", "nav", "body two"], "\(ranked)")
+    #expect(AppControl.ranked(lines, query: "resume", limit: 8) { $0 }.items.first == "Résumé of Swift", "diacritics and case do not matter")
+    #expect(AppControl.ranked(lines, query: "swift", limit: 1) { $0 }.items == ["Résumé of Swift"], "never more than the limit")
+    let none = AppControl.ranked(lines, query: "zebra", limit: 3) { $0 }
+    #expect(none.matched == 0 && none.items == ["intro", "Résumé of Swift", "nav"], "no match keeps the first rows")
+    #expect(AppControl.ranked(lines, query: "", limit: 2) { $0 }.items == ["intro", "Résumé of Swift"])
+}
+
+@Test func textIsShrunkBelowLegibleOnlyWhenTheShownImageIsMuchNarrowerThanTheWindow() {
+    func rows(height: CGFloat) -> [SnapshotRow] { [SnapshotRow(token: "s00000001:1", role: "AXStaticText", label: "body", frame: CGRect(x: 0, y: 0, width: 300, height: height)),
+                                                    SnapshotRow(token: "s00000001:2", role: "AXButton", label: "Go", frame: CGRect(x: 0, y: 0, width: 50, height: 1))] }
+    #expect(AppControl.shrinksTextBelowLegible(rows(height: 18), windowWidth: 2_560, shownWidth: 2_048) == false, "18 pt text at 0.8 is 14 px")
+    #expect(AppControl.shrinksTextBelowLegible(rows(height: 18), windowWidth: 2_560, shownWidth: 1_000))
+    #expect(AppControl.shrinksTextBelowLegible([SnapshotRow(token: "s00000001:1", role: "AXStaticText", label: "body")], windowWidth: 2_560, shownWidth: 100) == false, "no frames, no estimate")
+    #expect(AppControl.shrinksTextBelowLegible([], windowWidth: 0, shownWidth: 100) == false)
+}
+
+@Test @MainActor func aLookReadsTheScreenWhenTheModelsCopyShrinksTextBelowLegibleButNotForAReadableWindow() async throws {
+    let page = (0..<20).map { World.Node(role: "AXStaticText", label: "Paragraph \($0)") }
+    let readable = World(page)
+    await readable.capturesScreenshots()
+    let small = try await rig(readable, seesImages: true).execute(ComputerAction(operation: .look, app: "com.t.alpha"))
+    #expect(!small.contains("screen text"), "\(small)")
+
+    let wide = World(page)
+    await wide.capturesScreenshots()
+    await wide.resizeWindow(to: 6_000)
+    let big = try await rig(wide, seesImages: true).execute(ComputerAction(operation: .look, app: "com.t.alpha"))
+    #expect(big.contains("No screen text recognised."), "OCR ran on the blank fixture screenshot: \(big)")
+
+    let blind = World(page)
+    await blind.capturesScreenshots()
+    await blind.resizeWindow(to: 6_000)
+    let noImage = try await rig(blind, seesImages: false).execute(ComputerAction(operation: .look, app: "com.t.alpha"))
+    #expect(!noImage.contains("screen text"), "a model with no image has no shrunk copy to distrust")
+}
+
+@Test @MainActor func aQueryThatMatchesNoRowIsSaidSoAndReadFromTheScreenAndMatchingRowsLeadWithinTheAmount() async throws {
+    let page = (0..<30).map { World.Node(role: "AXStaticText", label: $0 % 5 == 2 ? "Swift row \($0)" : "Row \($0)") }
+    let world = World(page)
+    await world.capturesScreenshots()
+    let none = try await rig(world, seesImages: false).execute(ComputerAction(operation: .look, app: "com.t.alpha", target: "zebra"))
+    #expect(none.contains("No element row matches \"zebra\"") && none.contains("No screen text recognised."), "\(none)")
+    #expect(await world.calls("get_window_state").contains { $0["include_screenshot"] == .bool(true) }, "a screenshot was taken to read it")
+
+    let hits = try await rig(world, seesImages: false).execute(ComputerAction(operation: .look, app: "com.t.alpha", target: "swift", amount: 5))
+    let rowLines = hits.split(separator: "\n").filter { $0.hasPrefix("s0") && $0.contains("|") }
+    #expect(rowLines.count == 5 && rowLines.allSatisfy { $0.contains("Swift row") } && hits.contains("matching \"swift\" first"), "\(hits)")
+    #expect(!hits.contains("screen text"), "a matched query needs no OCR")
 }
 
 @Test @MainActor func launchUsesTheDriversLaunchAndItsOwnSession() async throws {
@@ -1385,7 +1465,7 @@ private let longList = (0..<30).map { World.Node(role: "AXStaticText", label: "R
     _ = try await control.execute(ComputerAction(operation: .look, app: "com.t.alpha"))
     let listed = try await control.execute(ComputerAction(operation: .menu, app: "com.t.alpha", text: "Edit"))
     #expect(listed.hasPrefix("Menu Edit holds: Undo, Select All. Nothing was pressed") && listed.contains("menu with text \"Edit > <item>\""), "\(listed)")
-    #expect(await world.tools == ["list_windows", "get_window_state", "list_windows", "invoke_menu"], "no window read after the listing")
+    #expect(await world.tools == ["list_windows", "get_window_state", "get_window_state", "list_windows", "invoke_menu"], "a tree with no text rows is photographed once, and no window is read after the listing")
 }
 
 private let formatted = [World.Node(role: "AXTextArea", label: "Rick test line", format: "selection chars 0-14: regular, Helvetica 12pt")]
@@ -1462,7 +1542,7 @@ private func verifyOutcome(_ status: String) -> JSONValue {
     let control = rig(world, extra: [mail])
     _ = try await control.execute(ComputerAction(operation: .look, app: "com.apple.mail"))
     let link = try await control.execute(ComputerAction(operation: .click, app: "com.apple.mail", target: "Reset your password"))
-    #expect(link.hasPrefix("NOT performed") && link.contains("does not click links in Mail") && link.contains("Next: show the user the full URL") && link.contains("browse or apps open"), "\(link)")
+    #expect(link.hasPrefix("NOT performed") && link.contains("does not click links in Mail") && link.contains("Next: read the full URL") && link.contains("browse or apps open"), "\(link)")
     #expect(await world.calls("click").isEmpty)
     let button = try await control.execute(ComputerAction(operation: .click, app: "com.apple.mail", target: "Archive"))
     #expect(button.hasPrefix("Done: click"))

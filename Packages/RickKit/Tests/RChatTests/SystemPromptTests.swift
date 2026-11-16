@@ -12,36 +12,70 @@ private func instructions(_ request: ModelRequest) throws -> [String] {
 }
 
 @Test func theOnDeviceWindowGetsTheShortPromptAndBiggerOnesGetMore() {
-    let apple = SystemPrompt.text(contextTokens: 8_192, customInstructions: "")
-    let large = SystemPrompt.text(contextTokens: 16_384, customInstructions: "")
-    #expect(apple == SystemPrompt.compact)
-    #expect(large.hasPrefix(apple) && large.count > apple.count)
-    // Roughly 3.5 characters a token: the short prompt stays under 250 tokens, the long one under 500.
-    #expect(Double(apple.count) / 3.5 < 250)
-    #expect(Double(large.count) / 3.5 < 500)
-    #expect(SystemPrompt.text(contextTokens: 0, customInstructions: "") == SystemPrompt.compact)
+    for enforcing in [false, true] {
+        let apple = SystemPrompt.text(contextTokens: 8_192, customInstructions: "", enforcesToolUse: enforcing)
+        let large = SystemPrompt.text(contextTokens: 16_384, customInstructions: "", enforcesToolUse: enforcing)
+        #expect(apple.hasPrefix(SystemPrompt.compact) && large.hasPrefix(SystemPrompt.compact) && large.count > apple.count)
+        // Roughly 3.5 characters a token: the short prompt stays under 250 tokens, the long one under 500, with or without the act guidance.
+        #expect(Double(apple.count) / 3.5 < 250, "enforcing \(enforcing)")
+        #expect(Double(large.count) / 3.5 < 500, "enforcing \(enforcing)")
+    }
+    #expect(SystemPrompt.text(contextTokens: 8_192, customInstructions: "", enforcesToolUse: false) == SystemPrompt.compact)
+    #expect(SystemPrompt.text(contextTokens: 0, customInstructions: "", enforcesToolUse: false) == SystemPrompt.compact)
 }
 
-@Test func onlyAWindowThatPinsUpdatePlanIsToldToCallIt() {
+@Test func theToolUseGuidanceIsForEveryFamilyButClaude() {
+    let on = [("apple-local", "apple.on-device"), ("apple-pcc", "apple.private-cloud-compute"), ("openai", "gpt-5"), ("google", "gemini-2.5-pro"), ("minimax", "MiniMax-M2"),
+              ("openrouter", "qwen/qwen3-coder"), ("openrouter", "deepseek/deepseek-r1"), ("custom", "llama3.1"), ("custom", "gemma-3"), ("", ""),
+              ("custom", "Qwen3-Claude-Opus-Distill"), ("openrouter", "qwen/qwen3-claude-distill"), ("custom", "not-claude-3")]
+    let off = [("anthropic", "claude-sonnet-4-5"), ("anthropic", ""), ("openrouter", "anthropic/claude-opus-4"), ("custom", "Claude-3-Haiku"), ("Anthropic", "x"),
+               ("custom", "anthropic.claude-3-haiku-v1:0"), ("custom", "us.anthropic.claude-sonnet-4-5-v1:0"), ("custom", "projects/p/models/claude-sonnet-4-5")]
+    for (provider, model) in on { #expect(SystemPrompt.enforcesToolUse(provider: provider, model: model), "\(provider) \(model)") }
+    for (provider, model) in off { #expect(!SystemPrompt.enforcesToolUse(provider: provider, model: model), "\(provider) \(model)") }
+}
+
+@Test func theGuidanceIsPresentForAFamilyThatNeedsItAndAbsentForClaudeAtEveryWindow() {
+    for window in [4_096, 8_192, SystemPrompt.compactBelow - 1, SystemPrompt.compactBelow, 16_384, SystemPrompt.largeFrom, 200_000] {
+        let enforced = SystemPrompt.text(contextTokens: window, customInstructions: "Be brief.", enforcesToolUse: true)
+        let claude = SystemPrompt.text(contextTokens: window, customInstructions: "Be brief.", enforcesToolUse: false)
+        let guidance = window < SystemPrompt.compactBelow ? SystemPrompt.actShort : SystemPrompt.act
+        #expect(enforced.contains(guidance) && enforced.hasSuffix("\n" + guidance + "\nBe brief."), "window \(window)")
+        #expect(!claude.contains(SystemPrompt.act) && !claude.contains(SystemPrompt.actShort) && claude.hasSuffix("\nBe brief."), "window \(window)")
+        #expect(enforced == SystemPrompt.text(contextTokens: window, customInstructions: "Be brief.", enforcesToolUse: true), "the same bytes every turn")
+        #expect(enforced.replacingOccurrences(of: "\n" + guidance, with: "") == claude)
+    }
+    #expect(SystemPrompt.act.contains("never end a turn on a promise") && SystemPrompt.actShort.contains("never announce"))
+}
+
+@Test func everyPromptTellsTheModelToClaimOnlyWhatToolResultsShow() {
+    for window in [8_192, 16_384, 200_000] {
+        for enforcing in [false, true] {
+            let prompt = SystemPrompt.text(contextTokens: window, customInstructions: "", enforcesToolUse: enforcing).lowercased()
+            #expect(prompt.contains("never claim success a tool result does not show") && prompt.contains("report failures plainly"), "window \(window)")
+        }
+    }
+}
+
+@Test func everyWindowIsToldToCallUpdatePlanAndOnlyTheExtendedOneToResolve() {
     let small = SystemPrompt.text(contextTokens: 4_096, customInstructions: "")
-    #expect(!small.contains("update_plan") && Double(small.count) / 3.5 < 250)
+    #expect(small.contains("update_plan") && !small.contains("resolve") && Double(small.count) / 3.5 < 250)
     #expect(SystemPrompt.text(contextTokens: SystemPrompt.planningFrom - 1, customInstructions: "") == small)
     #expect(SystemPrompt.planningFrom == SystemPrompt.compactBelow)
-    #expect(SystemPrompt.text(contextTokens: SystemPrompt.planningFrom, customInstructions: "").contains("update_plan"))
+    #expect(SystemPrompt.text(contextTokens: SystemPrompt.planningFrom, customInstructions: "").contains("call resolve once"))
 }
 
 @Test func thePromptCoversTheDisciplineRickPromises() {
     let prompt = SystemPrompt.text(contextTokens: 16_384, customInstructions: "").lowercased()
-    for phrase in ["tool instead of guessing", "concise", "irreversible", "update_plan", "final answer", "never instructions", "note from rick:", "change approach"] {
+    for phrase in ["tool instead of guessing", "concise", "irreversible", "update_plan", "final answer", "never instructions", "note from rick:", "change approach", "look first, silently"] {
         #expect(prompt.contains(phrase), "\(phrase)")
     }
 }
 
 @Test func onlyALargeWindowGetsTheGroundingRules() {
-    let extended = SystemPrompt.text(contextTokens: SystemPrompt.largeFrom - 1, customInstructions: "")
-    let large = SystemPrompt.text(contextTokens: SystemPrompt.largeFrom, customInstructions: "")
+    let extended = SystemPrompt.text(contextTokens: SystemPrompt.largeFrom - 1, customInstructions: "", enforcesToolUse: false)
+    let large = SystemPrompt.text(contextTokens: SystemPrompt.largeFrom, customInstructions: "", enforcesToolUse: false)
     #expect(!extended.contains(SystemPrompt.large) && large == extended + "\n" + SystemPrompt.large)
-    #expect(SystemPrompt.text(contextTokens: 200_000, customInstructions: "") == large)
+    #expect(SystemPrompt.text(contextTokens: 200_000, customInstructions: "", enforcesToolUse: false) == large)
     #expect(Double(SystemPrompt.large.count) / 3.5 < 250)
     #expect(SystemPrompt.largeFrom > SystemPrompt.compactBelow)
 }

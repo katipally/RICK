@@ -14,7 +14,11 @@ public enum RoutineSchedule: Codable, Sendable, Equatable {
     case once(Date)
 
     public static let minimumInterval = 60
+    /// Times are stored to the millisecond, so an interval time less than this after `after` reads back as not after it and would run twice.
+    private static let resolution: TimeInterval = 0.001
     public static let maximumInterval = 366 * 86400
+
+    public var repeats: Bool { if case .once = self { false } else { true } }
 
     public func validate() throws {
         switch self {
@@ -26,10 +30,13 @@ public enum RoutineSchedule: Codable, Sendable, Equatable {
     }
 
     /// The first due instant strictly after `after`, or nil when the schedule never fires again.
+    /// An interval counts from `slot`, a time it was due, so its times stay on one grid however late each run is, and times missed meanwhile are skipped. With no `slot` it counts from `after`.
     /// A clock time that does not exist on a daylight-saving day fires at the next valid time that day, and one that happens twice fires at the first. O(1): at most 8 days are tried.
-    public func next(after: Date, in zone: TimeZone) -> Date? {
+    public func next(after: Date, slot: Date? = nil, in zone: TimeZone) -> Date? {
         switch self {
-        case .every(let seconds): return after.addingTimeInterval(TimeInterval(seconds))
+        case .every(let seconds):
+            let grid = slot ?? after, step = TimeInterval(seconds)
+            return grid.addingTimeInterval(step * ((after.timeIntervalSince(grid) + Self.resolution) / step).rounded(.down) + step)
         case .once(let date): return date > after ? date : nil
         case .daily(let hour, let minute, let weekdays):
             var calendar = Calendar(identifier: .gregorian)

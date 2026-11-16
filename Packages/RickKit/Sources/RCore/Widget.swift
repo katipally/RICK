@@ -18,7 +18,7 @@ public enum WidgetLimits {
 public struct WidgetNode: Codable, Sendable, Equatable {
     public enum Kind: String, Codable, Sendable, CaseIterable { case text, row, col, card, list, table, chart, button, input, slider, image, progress, html, stat, ring, timeline, callout, steps, rating, sources, choice, heatmap, flashcards, date, prompts, timer }
     /// A variant of the kinds in `Kind.modes`. `range` is both a date's and a slider's.
-    public enum Mode: String, Codable, Sendable, CaseIterable { case chips, segments, swatch, checks, slots, strip, range, stepper, amount, hold, gallery, people, outcome }
+    public enum Mode: String, Codable, Sendable, CaseIterable { case chips, segments, swatch, checks, slots, strip, range, stepper, amount, hold, toggle, gallery, people, outcome }
     public enum Tone: String, Codable, Sendable { case neutral, success, warning, error, accent }
     public enum Status: String, Codable, Sendable { case pending, current, complete, failed }
     public enum Style: String, Codable, Sendable { case title, body, caption, mono }
@@ -56,9 +56,13 @@ public struct WidgetNode: Codable, Sendable, Equatable {
     public var rows: [[String]]?
     public var chart: Chart?
     public var points: [Point]?
-    /// A button's action id. Pressing it sends a message to Rick; it never calls a tool.
+    /// A button's action id. Without `run`, pressing it sends a message to Rick and calls no tool.
     public var action: String?
     public var payload: [String: String]?
+    /// A tool call this part runs when tapped (a button, toggle, stepper or single choice), through the same gate as the model's own call.
+    public var run: WidgetAction?
+    /// The call that reverses `run`. After `run` works, the card turns into its result with an Undo button for `WidgetTree.undoWindow` seconds.
+    public var undo: WidgetAction?
     /// An input's or slider's key in a press message. Unique within a card.
     public var name: String?
     public var placeholder: String?
@@ -86,7 +90,7 @@ public struct WidgetNode: Codable, Sendable, Equatable {
     public var mode: Mode?
     /// A slider's smallest move.
     public var step: Double?
-    /// A day or an ISO 8601 time: a date's or heatmap's bound, and a timer's start and deadline, which only Rick sets.
+    /// A day or an ISO 8601 time: a date's or heatmap's bound, and a timer's start and deadline, which only Rick sets. A button's `to` is when it goes away.
     public var from: String?
     public var to: String?
 
@@ -114,6 +118,8 @@ extension WidgetNode {
         chart = try c.decodeIfPresent(Chart.self, forKey: .chart)
         points = try c.decodeIfPresent([Point].self, forKey: .points)?.map { Point(label: Self.redact($0.label), value: $0.value) }
         action = try c.decodeIfPresent(String.self, forKey: .action)
+        run = try c.decodeIfPresent(WidgetAction.self, forKey: .run)?.redacted()
+        undo = try c.decodeIfPresent(WidgetAction.self, forKey: .undo)?.redacted()
         payload = try c.decodeIfPresent([String: String].self, forKey: .payload).map { $0.reduce(into: [:]) { $0[$1.key] = Self.secretKey($1.key) ? Self.hidden : Self.redact($1.value) } }
         name = try c.decodeIfPresent(String.self, forKey: .name)
         placeholder = try string(.placeholder)
@@ -162,7 +168,7 @@ public struct WidgetTree: Codable, Sendable, Equatable {
             throw WidgetError("The widget is \(json.utf8.count) bytes and the limit is \(WidgetLimits.bytes). Show less: fewer rows and shorter text. Then call card show again.")
         }
         do { try self.init(root: JSONDecoder().decode(WidgetNode.self, from: Data(json.utf8)).mapped { node in
-                if node.source != nil { node.unread() }
+                if node.source?.kind == .setting { node.source = nil } else if node.source != nil { node.unread() }
                 if node.type == .timer { node.from = nil; node.to = nil }
             }) }
         catch let error as WidgetError { throw error }
@@ -210,12 +216,13 @@ public struct WidgetTree: Codable, Sendable, Equatable {
             guard node.isContainer || node.children == nil else { throw WidgetError("A \(node.type.rawValue) cannot hold children. Only row, col, card and callout can.") }
             do {
                 try node.validateVariant()
+                try node.validateRun()
                 switch node.type {
                 case .text where node.text?.isEmpty ?? true: throw WidgetError("A text part needs \"text\".")
                 case .list where node.items == nil: throw WidgetError("A list part needs \"items\", each with a \"title\".")
                 case _ where node.source != nil:
                     sources += 1
-                    guard node.type == .list, sources <= WidgetLimits.sources, let source = node.source, source.isValid else {
+                    guard sources <= WidgetLimits.sources, let source = node.source, source.isValid, source.kind == .setting ? node.runsOnChange : node.type == .list else {
                         throw WidgetError("Only a list can have a \"source\", at most \(WidgetLimits.sources) per widget. A files source needs \"target\", a folder; \"limit\" is 1 to \(WidgetLimits.sourceItems).")
                     }
                 case .table:
@@ -267,8 +274,13 @@ public struct WidgetCard: Codable, Sendable, Equatable, Identifiable {
     public var id: String
     public var tree: WidgetTree
     public var fallback: String
+    /// What the card first reported, once the person has undone it with the card's Undo. The card then shows only the result of the undo, so this is what keeps the earlier claim, and the words around it, known to be superseded. Cards saved before it existed have none.
+    public var reverted: String?
 
     public init(id: String, tree: WidgetTree, fallback: String) { self.id = id; self.tree = tree; self.fallback = fallback }
+
+    /// What a later turn reads beside the reply's own words once the person has undone this card: that what the reply said it reported no longer holds. Nil for a card that stands.
+    public var undoneNote: String? { reverted.map { "\n[Rick log: the user tapped Undo on the card for this, so it no longer holds: \($0)]\n" } }
 
     /// What the card says in words: the model's own line when it gave one, else the card's text.
     public static func fallback(_ given: String, for tree: WidgetTree) -> String {
@@ -290,7 +302,9 @@ public struct WidgetCard: Codable, Sendable, Equatable, Identifiable {
             root = replaced
         } else { root = node }
         let next = try WidgetTree(root: root)
-        return WidgetCard(id: id, tree: next, fallback: Self.fallback(given, for: next))
+        var card = WidgetCard(id: id, tree: next, fallback: Self.fallback(given, for: next))
+        card.reverted = reverted
+        return card
     }
 
     private static func replace(_ id: String, with new: WidgetNode, in node: WidgetNode) -> WidgetNode? {
@@ -307,7 +321,7 @@ public struct WidgetCard: Codable, Sendable, Equatable, Identifiable {
     /// Starts what the model wrote that a press carries but the person never typed or saw: the button's hidden action and payload.
     public static let untypedMarker = "\n[Card data, not typed by the user: "
 
-    /// The message a press becomes, or nil when the card has no such button. A press calls no tool: Rick reads the message like anything the user typed,
+    /// The message a press becomes, or nil when the card has no such button. A press of a part with no `run` calls no tool: Rick reads the message like anything the user typed,
     /// and a change it leads to is classified, asked and audited by the same gate as always. Only values of this card's own fields are carried.
     /// The label and what the person typed come first; the card's own data follows the marker and is not the user's words.
     public func press(_ action: String, values: [String: String] = [:]) -> String? {
@@ -344,7 +358,7 @@ extension WidgetNode {
     fileprivate func spoken(live: Bool) -> [String] {
         switch type {
         case .text, .card: text.map { [$0] } ?? []
-        case .button: text.map { ["[\($0)]" + (mode == .hold ? " (hold to confirm)" : "")] } ?? []
+        case .button: text.map { ["[\($0)]" + (mode == .hold ? " (hold to confirm)" : mode == .toggle ? (value == 1 ? " (on)" : " (off)") : "")] } ?? []
         case .progress: [(text.map { "\($0) " } ?? "") + "\(Int(((value ?? 0) * 100).rounded()))%"]
         case .list: listLines(live: live)
         case .table: [(columns ?? []).joined(separator: " | ")] + (rows ?? []).prefix(8).map { $0.joined(separator: " | ") }
@@ -365,9 +379,17 @@ extension WidgetNode {
         case .timer: [prefixed("Timer", text) + (value.map { Self.duration(Int($0)) } ?? "")]
         case .slider where mode != nil: [prefixed(mode == .stepper ? "Number" : "Range", text) + (min.flatMap { low in max.map { Self.number(low) + " to " + Self.number($0) } } ?? "")]
         case .input where mode == .amount: ["Amount: " + (text ?? "") + (unit.map { " (\($0))" } ?? "")]
-        case .image where mode != nil: [(mode == .people ? "People: " : "Pictures: ") + (items ?? []).prefix(5).map(\.title).joined(separator: ", ") + ((items?.count ?? 0) > 5 ? " (+\(items!.count - 5))" : "")]
-        case .row, .col, .input, .slider, .image, .html: []
+        case .image where mode != nil: [pictureLine]
+        case .image: [text.flatMap { $0.isEmpty ? nil : $0 } ?? symbol.map { $0.replacingOccurrences(of: ".", with: " ") } ?? "Image"]
+        case .row, .col, .input, .slider, .html: []
         }
+    }
+
+    /// A gallery's or people part's first five titles, or how many there are when none is titled.
+    private var pictureLine: String {
+        let all = items ?? [], label = mode == .people ? "People: " : "Pictures: "
+        guard all.contains(where: { !$0.title.isEmpty }) else { return label + (all.isEmpty ? "none" : "\(all.count) \(mode == .people ? (all.count == 1 ? "person" : "people") : (all.count == 1 ? "image" : "images"))") }
+        return label + all.prefix(5).map(\.title).joined(separator: ", ") + (all.count > 5 ? " (+\(all.count - 5))" : "")
     }
 
     /// A kind's name and, when the model titled it, the title: `Timer: Tea, `.

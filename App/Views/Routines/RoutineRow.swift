@@ -2,17 +2,27 @@ import RChat
 import RStore
 import SwiftUI
 
-/// One routine: its name, schedule, next run and last result at a glance. Tapping it opens the editor, the actions and the run history in place.
+/// What an open row is editing: the form and the form as saved. The list keeps it, so a row that scrolls out of a lazy list and back keeps its draft.
+struct RoutineEdit: Equatable {
+    var form: RoutineForm
+    var saved: RoutineForm
+    init(_ routine: Routine) { form = RoutineForm(routine); saved = form }
+}
+
+/// One routine, reminder or follow-up: its name, schedule, where it stands and last result at a glance. A reminder that is due can be finished or snoozed right here.
+/// Tapping it opens the editor, the actions and the run history in place.
 struct RoutineRow: View {
     let routine: Routine
     let model: RoutinesModel
     let expanded: Bool
     let onToggle: () -> Void
     let onOpenTask: (String) -> Void
+    var onOpenChat: (String) -> Void = { _ in }
     let onRemove: () -> Void
-    @State private var form = RoutineForm()
-    @State private var saved = RoutineForm()
+    @Binding var edit: RoutineEdit?
     @State private var runs: [RoutineRun] = []
+
+    private var form: Binding<RoutineForm> { Binding(get: { edit?.form ?? RoutineForm(routine) }, set: { edit?.form = $0 }) }
 
     private var historyKey: String { "\(expanded) \(routine.lastRun?.id ?? 0) \(routine.lastRun?.taskStatus?.rawValue ?? "")" }
 
@@ -24,9 +34,7 @@ struct RoutineRow: View {
         .rickCard(padding: RickSpacing.sm, radius: RickRadius.inset)
         .rickAnimation(.morph, value: expanded)
         .onChange(of: expanded, initial: true) { _, open in
-            guard open else { return }
-            form = RoutineForm(routine)
-            saved = form
+            if open, edit == nil { edit = RoutineEdit(routine) } else if !open, edit != nil { edit = nil }
         }
         .task(id: historyKey) {
             guard expanded else { return }
@@ -38,12 +46,11 @@ struct RoutineRow: View {
         HStack(alignment: .firstTextBaseline, spacing: RickSpacing.sm) {
             Button(action: onToggle) {
                 HStack(alignment: .firstTextBaseline, spacing: RickSpacing.sm) {
-                    HealthDot(health: routine.lastRun.map(RoutinesModel.health))
+                    if routine.action == .remind { ReminderMark(routine: routine) } else { HealthDot(health: routine.lastRun.map(RoutinesModel.health)) }
                     VStack(alignment: .leading, spacing: RickSpacing.xxs) {
-                        Text(routine.name).font(.rickRow).lineLimit(expanded ? nil : 2).multilineTextAlignment(.leading).fixedSize(horizontal: false, vertical: true)
-                        Text(routine.schedule.summary(in: routine.timeZone(system: .autoupdatingCurrent)) + " · " + RoutinesModel.nextLine(routine))
-                            .font(.rickCaption).foregroundStyle(Color.rickTextSecondary).multilineTextAlignment(.leading).fixedSize(horizontal: false, vertical: true)
-                        Text(RoutinesModel.lastLine(routine)).font(.rickFootnote).foregroundStyle(Color.rickTextTertiary).multilineTextAlignment(.leading).fixedSize(horizontal: false, vertical: true)
+                        Text(routine.name).font(.rickRow).lineLimit(expanded ? nil : 2).multilineTextAlignment(.leading).fixedSize(horizontal: false, vertical: true).strikethrough(routine.status == .done)
+                        Text(scheduleLine).font(.rickCaption).foregroundStyle(isDue ? Color.rickWarning : Color.rickTextSecondary).multilineTextAlignment(.leading).fixedSize(horizontal: false, vertical: true)
+                        if let note = detailLine { Text(note).font(.rickFootnote).foregroundStyle(Color.rickTextTertiary).multilineTextAlignment(.leading).lineLimit(expanded ? nil : 3).fixedSize(horizontal: false, vertical: true) }
                     }
                     Spacer(minLength: 0)
                 }
@@ -51,24 +58,58 @@ struct RoutineRow: View {
             }
             .buttonStyle(.plain)
             .accessibilityValue(expanded ? Text("Expanded") : Text("Collapsed"))
-            Toggle("On", isOn: Binding(get: { routine.enabled }, set: { value in Task { await model.setEnabled(routine, value) } })).labelsHidden()
-                .accessibilityLabel("\(routine.name) on or off")
+            if routine.isLive {
+                if routine.action == .remind, isDue { remindActions }
+                Toggle("On", isOn: Binding(get: { routine.enabled }, set: { value in Task { await model.setEnabled(routine, value) } })).toggleStyle(RickToggleStyle(showsLabel: false))
+                    .accessibilityLabel("\(routine.name) on or off")
+            }
         }
+    }
+
+    private var isDue: Bool { routine.isDue(at: .now) }
+
+    /// A once item says when it happens; one that repeats says how often too.
+    private var scheduleLine: String {
+        let next = RoutinesModel.nextLine(routine)
+        return routine.repeats ? routine.schedule.summary(in: routine.timeZone(system: .autoupdatingCurrent)) + " · " + next : next
+    }
+
+    /// A reminder shows its reason; anything that runs shows how its last run went.
+    private var detailLine: String? {
+        routine.action == .remind ? (routine.prompt.isEmpty ? nil : routine.prompt) : RoutinesModel.lastLine(routine)
+    }
+
+    @ViewBuilder private var remindActions: some View {
+        Button("Done") { Task { await model.complete(routine) } }.buttonStyle(.rick(.primary)).controlSize(.small).accessibilityHint("Marks this reminder done")
+        Menu("Snooze") {
+            ForEach(SnoozeChoice.allCases) { choice in Button(choice.label) { Task { await model.snooze(routine, choice) } } }
+        }
+        .menuStyle(.button).fixedSize().controlSize(.small).accessibilityHint("Brings this reminder back later")
+    }
+
+    @ViewBuilder private var links: some View {
+        if let chat = routine.chatID { Button("Chat", systemImage: "bubble.left") { onOpenChat(chat) }.accessibilityHint("Opens the chat that set this") }
+        if let task = routine.taskID { Button("Task", systemImage: "checklist") { onOpenTask(task) }.accessibilityHint("Shows the task that set this") }
     }
 
     private var details: some View {
         VStack(alignment: .leading, spacing: RickSpacing.md) {
-            RoutineFormFields(form: $form)
+            if routine.isLive { RoutineFormFields(form: form) }
             HStack(spacing: RickSpacing.sm) {
-                Button("Run now") { Task { await model.runNow(routine) } }.disabled(!routine.enabled)
-                    .help(routine.enabled ? "" : String(localized: "Turn the routine on to run it now."))
-                Button("Run with me") { Task { await model.runWithMe(routine) } }
+                links
+                if routine.isLive {
+                    Button(routine.action == .remind ? "Remind now" : "Run now") { Task { await model.runNow(routine) } }.disabled(!routine.enabled)
+                        .help(routine.enabled ? "" : String(localized: "Turn it on to run it now."))
+                    if routine.action == .prompt { Button("Run with me") { Task { await model.runWithMe(routine) } } }
+                }
                 Spacer(minLength: 0)
                 Button("Remove", role: .destructive, action: onRemove)
-                Button("Save") { Task { if await model.update(routine, form.draft()) { saved = form } } }
-                    .buttonStyle(.rick(.primary)).disabled(form == saved || form.problem != nil)
+                if routine.isLive {
+                    Button("Save") { Task { if await model.update(routine, form.wrappedValue.draft()) { edit?.saved = form.wrappedValue } } }
+                        .buttonStyle(.rick(.primary)).disabled(edit.map { $0.form == $0.saved || $0.form.problem != nil } ?? true)
+                }
             }.controlSize(.small)
-            grants
+            if routine.action == .prompt && !routine.isFollowUp { grants }
             history
         }
     }
@@ -90,7 +131,7 @@ struct RoutineRow: View {
                 HStack(alignment: .firstTextBaseline, spacing: RickSpacing.sm) {
                     HealthDot(health: RoutinesModel.health(run))
                     VStack(alignment: .leading, spacing: RickSpacing.hair) {
-                        Text(RoutinesModel.outcome(run, check: routine.check)).font(.rickCaption).fixedSize(horizontal: false, vertical: true)
+                        Text(RoutinesModel.outcome(run, check: routine.check, action: routine.action)).font(.rickCaption).fixedSize(horizontal: false, vertical: true)
                         Text(run.startedAt.formatted(date: .abbreviated, time: .shortened)).font(.rickFootnote).foregroundStyle(Color.rickTextTertiary)
                         if let blocked = run.taskBlocked { Text(blocked).settingsFootnote(.rickTextSecondary).textSelection(.enabled) }
                     }
@@ -128,6 +169,27 @@ private struct GrantChip: View {
         .padding(.vertical, RickSpacing.xxs)
         .background(Capsule().fill(Color.rickSurface))
     }
+}
+
+/// A reminder's state as a mark: done, dismissed, due or coming, and whether it repeats.
+private struct ReminderMark: View {
+    let routine: Routine
+    @ScaledMetric(relativeTo: .caption) private var side = 14
+
+    var body: some View {
+        Image(systemName: symbol).font(.rickCaption).foregroundStyle(tint).frame(width: side, height: side)
+            .alignmentGuide(.firstTextBaseline) { $0[.bottom] }.accessibilityHidden(true)
+    }
+
+    private var due: Bool { routine.isDue(at: .now) }
+    private var symbol: String {
+        switch routine.status {
+        case .done: "checkmark.circle.fill"
+        case .dismissed: "xmark.circle"
+        case .open, .snoozed: due ? "bell.badge.fill" : routine.repeats ? "repeat" : routine.timer ? "timer" : "bell"
+        }
+    }
+    private var tint: Color { routine.status == .done ? .rickSuccess : due ? .rickWarning : .rickTextSecondary }
 }
 
 /// How a run ended, as a colored dot; an outline when there is no run yet.

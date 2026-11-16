@@ -53,3 +53,7 @@ func noSourceOutsideRickLimitsSpellsTheTokenRatio() throws {
     let sources = URL(fileURLWithPath: #filePath).deletingLastPathComponent().deletingLastPathComponent().deletingLastPathComponent().appendingPathComponent("Sources")
     #expect(try tokenRatioLiterals(under: sources).isEmpty)
 }
+
+@Test func openPanelNeverTakesMoreThanHalfTheDisplay() {
+    #expect(RickLimits.Panel.maxScreenShare == 0.5)
+}

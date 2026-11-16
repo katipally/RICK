@@ -45,6 +45,9 @@ public struct FrontSnapshot: Sendable, Equatable {
         return parts.string
     }
 
+    /// The pid `current()` would read, so a caller can tell whether a read it made earlier is still about the app in front.
+    public nonisolated static var frontPID: pid_t? { ScreenContextMonitor.frontPID }
+
     /// The app in front, or the last one before Rick when Rick is in front. Nil when there is none. Never blocks past about a second on a stuck app.
     @MainActor public static func current() async -> FrontSnapshot? {
         guard let app = ScreenContextMonitor.shared.frontApp else { return nil }
@@ -59,10 +62,11 @@ public struct FrontSnapshot: Sendable, Equatable {
         return make(app: name, bundleID: bundleID, title: facts?.title, selection: facts?.selection, url: facts?.url, hidden: hidden, secureFocus: facts?.secure ?? false)
     }
 
-    /// The front app's window as a JPEG of at most `maxPixels` pixels. Nil when it has none, Screen Recording is off, or the app or its focused field is sensitive.
-    @MainActor public static func screenshot(maxPixels: Int) async -> Data? {
-        guard let id = ScreenContextMonitor.shared.frontApp?.bundleIdentifier,
-              let capture = try? await MacScreenContextReader().capture(bundleID: id, maxPixels: maxPixels) else { return nil }
+    /// The front app's window as a JPEG of at most `maxPixels` pixels. Nil when it has none, Screen Recording is off, the app or its focused field is sensitive, or the caller was cancelled.
+    /// Capture and encode run off the main actor, and a cancelled caller skips the encode.
+    @concurrent public static func screenshot(maxPixels: Int) async -> Data? {
+        guard let pid = ScreenContextMonitor.frontPID, let id = NSRunningApplication(processIdentifier: pid)?.bundleIdentifier,
+              let capture = try? await MacScreenContextReader().capture(bundleID: id, maxPixels: maxPixels), !Task.isCancelled else { return nil }
         return ImageBudget.jpeg(capture.image)
     }
 }

@@ -36,7 +36,7 @@ extension MentionSeams {
         seams.searchPhotos = { await PhotoLibrarySearch.shared.search($0) }
         seams.photoImages = { await PhotoLibrarySearch.images(ref: $0) }
         seams.screenAccess = {
-            if ComputerPermissions.current.screenRecording { return .granted }
+            if ComputerPermissions.cached.screenRecording { return .granted }
             return UserDefaults.standard.bool(forKey: askedScreen) ? .denied : .notDetermined
         }
         seams.requestScreen = {

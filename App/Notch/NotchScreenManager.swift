@@ -99,7 +99,7 @@ final class NotchScreenManager {
             Task { @MainActor in
                 guard let self else { return }
                 for (_, panel) in self.panels {
-                    panel.window.setYieldsToSystemDialog(yields)
+                    panel.window.yieldsToAgent = yields
                 }
                 self.refreshNotchVisibility()
             }
@@ -262,14 +262,10 @@ final class NotchScreenManager {
         if !vm.isOnboarding { vm.taskFocus = id }
     }
 
-    func openReminders() {
+    func openRoutines() {
         guard let vm = preferredPanel?.vm else { return }
         vm.open(on: .routines)
-        if !vm.isOnboarding { vm.remindersRequested = true }
-    }
-
-    func openRoutines() {
-        preferredPanel?.vm.open(on: .routines)
+        if !vm.isOnboarding { vm.routinesRequested = true }
     }
 
     func openMemory() {
@@ -379,7 +375,7 @@ final class NotchScreenManager {
         vm.onStateChange = { [weak self, weak vm] in
             self?.updateMouseMonitors()
             self?.refreshNotchVisibility()
-            if vm?.state == .open { self?.core?.prewarmSession(); self?.core?.warmMemory() }
+            if vm?.state == .open { self?.core?.prewarmSession { await vm?.settledOpen() ?? false }; self?.core?.warmForTurn() }
             else if let self, let vm { autoOpen.noteClosed(run: chat?.runID ?? 0, bySend: vm.closedBySend) }
         }
         return Panel(window: window, vm: vm)
@@ -457,7 +453,7 @@ final class NotchScreenManager {
         var awaitingClose = false
 
         for (id, panel) in panels where panel.vm.state == .open {
-            let zone = closeZone(panel.vm)
+            let zone = Self.closeZone(panel.vm)
             if panel.vm.isAutoOpened, !panel.vm.isPeeking, panel.vm.visibleRect(open: true).union(panel.vm.trayRect(open: true)).contains(pointer) {
                 engage(panel)
             }
@@ -472,7 +468,7 @@ final class NotchScreenManager {
 
             // Intent: still heading toward the panel → hold the close, but keep
             // re-checking since the pointer may stop.
-            if isAiming(toward: zone, from: prev, to: pointer) {
+            if Self.isAiming(toward: zone, from: prev, to: pointer) {
                 outsideSince[id] = nil
                 awaitingClose = true
                 continue
@@ -502,7 +498,7 @@ final class NotchScreenManager {
 
     /// The solid body∪tray region, generously inset so the body↔tray gap and
     /// small overshoots stay "inside".
-    private func closeZone(_ vm: NotchViewModel) -> CGRect {
+    static func closeZone(_ vm: NotchViewModel) -> CGRect {
         vm.visibleRect(open: true).union(vm.trayRect(open: true)).insetBy(dx: -48, dy: -44)
     }
 
@@ -510,7 +506,7 @@ final class NotchScreenManager {
     /// aiming when it moved closer to the zone since the last sample AND its
     /// movement points into the zone (within ~60° of straight-at-it). A
     /// stationary or receding pointer is not aiming, so the dwell can run.
-    private func isAiming(toward zone: CGRect, from prev: CGPoint, to cur: CGPoint) -> Bool {
+    static func isAiming(toward zone: CGRect, from prev: CGPoint, to cur: CGPoint) -> Bool {
         func distance(_ p: CGPoint) -> CGFloat {
             let dx = max(zone.minX - p.x, 0, p.x - zone.maxX)
             let dy = max(zone.minY - p.y, 0, p.y - zone.maxY)
@@ -544,9 +540,9 @@ final class NotchScreenManager {
     private func canAutoClose(_ panel: Panel, deliberate: Bool = false) -> Bool {
         guard panel.vm.canAutoClose else { return false }
         guard NotchAutoOpen.mayCollapse(isAutoOpened: panel.vm.isAutoOpened, isResponding: chat?.phase == .responding, isSpeaking: isSpeaking,
-                                        approvalPending: core?.approvals.current != nil || core?.backgroundTasks.activeQuestion != nil,
-                                        pointerInside: closeZone(panel.vm).contains(NSEvent.mouseLocation),
-                                        hasDraft: chat?.hasDraft == true, isEditing: panel.vm.attachCard.isOpen || panel.vm.mentionOpen || panel.vm.dialogOpen,
+                                        approvalPending: core?.approvals.current != nil || core?.backgroundTasks.activeQuestion != nil || chat?.isActing == true,
+                                        pointerInside: Self.closeZone(panel.vm).contains(NSEvent.mouseLocation),
+                                        hasDraft: chat?.hasDraft == true, isEditing: panel.vm.isEditingOverPanel,
                                         deliberate: deliberate, peek: panel.vm.isPeeking) else { return false }
         // Protects the HOVER path from closing mid-drag or mid-text-selection. A click-away
         // decides on release, so it skips this.

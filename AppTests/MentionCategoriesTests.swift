@@ -39,7 +39,7 @@ final class MentionCategoriesTests: XCTestCase {
     private func titles(_ items: [MentionItem], _ group: MentionItem.Group) -> [String] { items.filter { $0.group == group }.map(\.title) }
 
     func testGroupsListInTheDesignOrder() {
-        XCTAssertEqual(MentionItem.Group.allCases.map(\.rawValue), ["Files", "Skills", "Attachments", "Apps", "People", "Photos", "Windows"])
+        XCTAssertEqual(MentionItem.Group.allCases.map(\.rawValue), ["Files", "Skills", "Attachments", "Apps", "People", "Photos", "Windows", "Commands"])
     }
 
     func testPeopleAskFirstAndNothingIsReadBeforeAccess() async {

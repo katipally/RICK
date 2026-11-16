@@ -1,0 +1,161 @@
+{
+  "appName": "Finder",
+  "appVersion": "",
+  "bundleID": "com.apple.finder",
+  "generatedAt": "2026-11-16T00:00:00Z",
+  "groups": [
+    {
+      "commands": [
+        {
+          "args": [
+            {
+              "choices": [],
+              "name": "path",
+              "required": true,
+              "summary": "Absolute path or ~ path",
+              "type": "path"
+            }
+          ],
+          "backend": {
+            "kind": "appleScript",
+            "source": "on run argv\n    set path_1 to item 1 of argv\n    set rel_1 to \"\"\n    repeat with ch_1 in characters of path_1\n        if (ch_1 as text) is \"/\" then\n            set rel_1 to rel_1 & \":\"\n        else\n            set rel_1 to rel_1 & (ch_1 as text)\n        end if\n    end repeat\n    tell application id \"com.apple.finder\"\n        set disk_1 to name of startup disk\n    end tell\n    if rel_1 begins with \":Volumes:\" then\n        set hfs_1 to text 10 thru -1 of rel_1\n    else\n        set hfs_1 to disk_1 & rel_1\n    end if\n    tell application id \"com.apple.finder\"\n        reveal item hfs_1\n    end tell\nend run\n"
+          },
+          "enabled": true,
+          "name": "reveal-item",
+          "risk": "read",
+          "summary": "Show a file or folder in a Finder window and select it, without bringing Finder forward."
+        },
+        {
+          "args": [
+            {
+              "choices": [],
+              "name": "path",
+              "required": true,
+              "summary": "Absolute path or ~ path",
+              "type": "path"
+            }
+          ],
+          "backend": {
+            "kind": "appleScript",
+            "source": "on run argv\n    set path_1 to item 1 of argv\n    set rel_1 to \"\"\n    repeat with ch_1 in characters of path_1\n        if (ch_1 as text) is \"/\" then\n            set rel_1 to rel_1 & \":\"\n        else\n            set rel_1 to rel_1 & (ch_1 as text)\n        end if\n    end repeat\n    tell application id \"com.apple.finder\"\n        set disk_1 to name of startup disk\n    end tell\n    if rel_1 begins with \":Volumes:\" then\n        set hfs_1 to text 10 thru -1 of rel_1\n    else\n        set hfs_1 to disk_1 & rel_1\n    end if\n    tell application id \"com.apple.finder\"\n        select item hfs_1\n    end tell\nend run\n"
+          },
+          "enabled": true,
+          "name": "select-item",
+          "risk": "read",
+          "summary": "Select a file or folder in Finder."
+        },
+        {
+          "args": [],
+          "backend": {
+            "kind": "appleScript",
+            "source": "on run argv\n    tell application id \"com.apple.finder\"\n        set disk_1 to name of startup disk\n        set found_1 to {}\n        repeat with it_1 in (get selection)\n            set found_1 to found_1 & {it_1 as text}\n        end repeat\n    end tell\n    set out_1 to \"\"\n    repeat with h_2 in found_1\n        set h_1 to h_2 as text\n        if h_1 begins with (disk_1 & \":\") then\n            set h_1 to \"/\" & (text ((count of disk_1) + 2) thru -1 of h_1)\n        else\n            set h_1 to \"/Volumes/\" & h_1\n        end if\n        set p_1 to \"\"\n        repeat with ch_1 in characters of h_1\n            if (ch_1 as text) is \":\" then\n                set p_1 to p_1 & \"/\"\n            else\n                set p_1 to p_1 & (ch_1 as text)\n            end if\n        end repeat\n        set out_1 to out_1 & p_1 & linefeed\n    end repeat\n    return out_1\nend run\n"
+          },
+          "enabled": true,
+          "name": "get-selection",
+          "risk": "read",
+          "summary": "POSIX paths of the items selected in Finder, one per line."
+        },
+        {
+          "args": [
+            {
+              "choices": [],
+              "name": "path",
+              "required": true,
+              "summary": "Absolute path or ~ path of the folder",
+              "type": "path"
+            }
+          ],
+          "backend": {
+            "kind": "appleScript",
+            "source": "on run argv\n    set path_1 to item 1 of argv\n    set rel_1 to \"\"\n    repeat with ch_1 in characters of path_1\n        if (ch_1 as text) is \"/\" then\n            set rel_1 to rel_1 & \":\"\n        else\n            set rel_1 to rel_1 & (ch_1 as text)\n        end if\n    end repeat\n    tell application id \"com.apple.finder\"\n        set disk_1 to name of startup disk\n    end tell\n    if rel_1 begins with \":Volumes:\" then\n        set hfs_1 to text 10 thru -1 of rel_1\n    else\n        set hfs_1 to disk_1 & rel_1\n    end if\n    tell application id \"com.apple.finder\"\n        set names_1 to name of every item of folder hfs_1\n    end tell\n    set total_1 to count of names_1\n    set out_1 to \"\"\n    repeat with k_1 from 1 to total_1\n        if k_1 > 200 then\n            set out_1 to out_1 & \"(\" & (total_1 - 200) & \" more)\" & linefeed\n            exit repeat\n        end if\n        set out_1 to out_1 & (item k_1 of names_1) & linefeed\n    end repeat\n    return out_1\nend run\n"
+          },
+          "enabled": true,
+          "name": "list-folder",
+          "risk": "read",
+          "summary": "Names of the items in a folder, folders marked with a trailing colon-free name only; first 200."
+        },
+        {
+          "args": [
+            {
+              "choices": [],
+              "name": "path",
+              "required": true,
+              "summary": "Absolute path or ~ path",
+              "type": "path"
+            }
+          ],
+          "backend": {
+            "kind": "appleScript",
+            "source": "on run argv\n    set path_1 to item 1 of argv\n    set rel_1 to \"\"\n    repeat with ch_1 in characters of path_1\n        if (ch_1 as text) is \"/\" then\n            set rel_1 to rel_1 & \":\"\n        else\n            set rel_1 to rel_1 & (ch_1 as text)\n        end if\n    end repeat\n    tell application id \"com.apple.finder\"\n        set disk_1 to name of startup disk\n    end tell\n    if rel_1 begins with \":Volumes:\" then\n        set hfs_1 to text 10 thru -1 of rel_1\n    else\n        set hfs_1 to disk_1 & rel_1\n    end if\n    return hfs_1\nend run\n"
+          },
+          "enabled": true,
+          "name": "hfs-path",
+          "risk": "read",
+          "summary": "Convert an absolute path to the colon-separated HFS path other apps' scripts need for files they save. The path need not exist."
+        },
+        {
+          "args": [
+            {
+              "choices": [],
+              "name": "parent",
+              "required": true,
+              "summary": "Absolute path or ~ path of the folder to create it in",
+              "type": "path"
+            },
+            {
+              "choices": [],
+              "name": "name",
+              "required": true,
+              "summary": "Name of the new folder",
+              "type": "string"
+            }
+          ],
+          "backend": {
+            "kind": "appleScript",
+            "source": "on run argv\n    set path_1 to item 1 of argv\n    set name_1 to item 2 of argv\n    set rel_1 to \"\"\n    repeat with ch_1 in characters of path_1\n        if (ch_1 as text) is \"/\" then\n            set rel_1 to rel_1 & \":\"\n        else\n            set rel_1 to rel_1 & (ch_1 as text)\n        end if\n    end repeat\n    tell application id \"com.apple.finder\"\n        set disk_1 to name of startup disk\n    end tell\n    if rel_1 begins with \":Volumes:\" then\n        set hfs_1 to text 10 thru -1 of rel_1\n    else\n        set hfs_1 to disk_1 & rel_1\n    end if\n    tell application id \"com.apple.finder\"\n        make new folder at folder hfs_1 with properties {name:name_1}\n    end tell\n    return path_1 & \"/\" & name_1\nend run\n"
+          },
+          "enabled": true,
+          "name": "new-folder",
+          "risk": "write",
+          "summary": "Create a folder inside another folder."
+        },
+        {
+          "args": [
+            {
+              "choices": [],
+              "name": "path",
+              "required": true,
+              "summary": "Absolute path or ~ path of the item to move",
+              "type": "path"
+            },
+            {
+              "choices": [],
+              "name": "folder",
+              "required": true,
+              "summary": "Absolute path or ~ path of the destination folder",
+              "type": "path"
+            }
+          ],
+          "backend": {
+            "kind": "appleScript",
+            "source": "on run argv\n    set path_1 to item 1 of argv\n    set dest_1 to item 2 of argv\n    set rel_1 to \"\"\n    repeat with ch_1 in characters of path_1\n        if (ch_1 as text) is \"/\" then\n            set rel_1 to rel_1 & \":\"\n        else\n            set rel_1 to rel_1 & (ch_1 as text)\n        end if\n    end repeat\n    tell application id \"com.apple.finder\"\n        set disk_1 to name of startup disk\n    end tell\n    if rel_1 begins with \":Volumes:\" then\n        set hfs_1 to text 10 thru -1 of rel_1\n    else\n        set hfs_1 to disk_1 & rel_1\n    end if\n    set reld_1 to \"\"\n    repeat with chd_1 in characters of dest_1\n        if (chd_1 as text) is \"/\" then\n            set reld_1 to reld_1 & \":\"\n        else\n            set reld_1 to reld_1 & (chd_1 as text)\n        end if\n    end repeat\n    tell application id \"com.apple.finder\"\n        set diskd_1 to name of startup disk\n    end tell\n    if reld_1 begins with \":Volumes:\" then\n        set hfsd_1 to text 10 thru -1 of reld_1\n    else\n        set hfsd_1 to diskd_1 & reld_1\n    end if\n    tell application id \"com.apple.finder\"\n        move item hfs_1 to folder hfsd_1\n    end tell\n    return \"Moved\"\nend run\n"
+          },
+          "enabled": true,
+          "name": "move-to-folder",
+          "risk": "write",
+          "summary": "Move a file or folder into another folder. Fails if an item of that name is already there."
+        }
+      ],
+      "name": "files",
+      "summary": "Files and folders by absolute path."
+    }
+  ],
+  "schemaVersion": 1,
+  "summary": "Reveal, select, list, create and move files and folders, and read the current Finder selection.",
+  "useWhen": [
+    "find or show a file",
+    "make a folder",
+    "move files into a folder",
+    "know what is selected in Finder"
+  ]
+}

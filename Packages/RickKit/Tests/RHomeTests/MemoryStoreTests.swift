@@ -178,6 +178,34 @@ private func store(_ directory: URL) -> MemoryStore { MemoryStore(directory: dir
     #expect(await store(folder).fact(id: "fact-0")?.text == "Fact number 0")
 }
 
+@Test func theIndexKeptAcrossSavesAlwaysMatchesWhatAFreshStoreReads() async throws {
+    for seeded in [20, MemoryStore.scanLimit + 40] {
+        let folder = tempDirectory()
+        defer { try? FileManager.default.removeItem(at: folder) }
+        try FileManager.default.createDirectory(at: folder, withIntermediateDirectories: true)
+        for index in 0..<seeded {
+            let url = folder.appendingPathComponent("fact-\(index).md")
+            try "Fact number \(index)".write(to: url, atomically: true, encoding: .utf8)
+            try FileManager.default.setAttributes([.modificationDate: Date(timeIntervalSince1970: 1_700_000_000 + Double(index))], ofItemAtPath: url.path)
+        }
+        let memory = store(folder), other = store(folder)
+        func agrees(_ step: String) async { #expect(await memory.facts() == (await store(folder).facts()), "\(seeded) files, after \(step)") }
+        _ = await memory.facts()
+        let added = try await memory.remember("A brand new fact", source: "q")
+        await agrees("remember")
+        try await memory.revise(id: added.id, text: "A revised fact")
+        await agrees("revise")
+        _ = try await memory.forget(id: "fact-\(seeded - 1)")
+        await agrees("forget")
+        try await other.remember("Saved by another store", source: "q")
+        _ = try await memory.remember("Then saved here", source: "q")
+        await agrees("a save by another store")
+        try await memory.updateProfile("Name: Ada")
+        await agrees("a profile change")
+        #expect(await memory.facts().count == min(seeded + 2, MemoryStore.scanLimit))
+    }
+}
+
 @Test func concurrentWritesAllLandAndIdenticalOnesCollapse() async throws {
     let folder = tempDirectory()
     defer { try? FileManager.default.removeItem(at: folder) }
@@ -455,4 +483,45 @@ private func fact(_ id: String, _ text: String) -> MemoryFact { MemoryFact(id: i
     #expect(await memory.learned(since: since).map(\.id) == [tea.id])
     try await memory.undoChange(to: tea.id)
     #expect(await memory.learned(since: since).isEmpty)
+}
+
+@Test func aFewCharactersCannotHideAMegabyteOfCombiningMarks() throws {
+    let bomb = "e" + String(repeating: "\u{0301}", count: 100_000)
+    #expect(bomb.count == 1 && !bomb.fits(characters: MemoryStore.maxFactCharacters))
+    #expect(throws: MemoryError.tooLong(MemoryStore.maxFactCharacters)) { try MemoryStore.checked(fact: bomb, source: "said so") }
+    let checked = try MemoryStore.checked(fact: "Short fact", source: String(repeating: "ab\u{0301}\u{0302}\u{0303}", count: 10_000))
+    #expect(checked.source.utf8.count <= MemoryStore.maxSourceCharacters * String.bytesPerCharacter)
+    let family = String(repeating: "\u{1F468}\u{200D}\u{1F469}\u{200D}\u{1F467}\u{200D}\u{1F466}", count: MemoryStore.maxFactCharacters)
+    #expect(family.fits(characters: MemoryStore.maxFactCharacters), "real emoji sequences still fit")
+    #expect("héllo wörld".fits(characters: 11) && !"héllo wörld".fits(characters: 10))
+    #expect("abcdef".clipped(characters: 3) == "abc" && bomb.clipped(characters: 5).utf8.count <= 5 * String.bytesPerCharacter)
+}
+
+@Test func aSearchOfNoFactsEmbedsNothing() async throws {
+    let folder = tempDirectory()
+    defer { try? FileManager.default.removeItem(at: folder) }
+    let embeds = OSAllocatedUnfairLock(initialState: 0)
+    let memory = MemoryStore(directory: folder, now: ticking(), embedder: MemoryEmbedder(revision: "counting") { _ in embeds.withLock { $0 += 1 }; return [1, 0] })
+    #expect(await memory.search("what is my cat called", limit: 5).isEmpty)
+    #expect(await memory.snapshot(matching: "what is my cat called", characters: 1_000) == "")
+    #expect(await memory.recall(matching: "what is my cat called", shown: "", since: .distantPast, characters: 1_000).isEmpty)
+    #expect(embeds.withLock { $0 } == 0, "a query is embedded to compare it with facts, and there are none")
+    _ = try await memory.remember("The user's cat is called Pixel.", source: "my cat is called Pixel")
+    embeds.withLock { $0 = 0 }
+    #expect(await memory.search("what is my cat called", limit: 5).count == 1)
+    #expect(embeds.withLock { $0 } > 0)
+}
+
+@Test func recallIsItsCandidatesFilteredByWhatTheSnapshotShowed() async throws {
+    let folder = tempDirectory()
+    defer { try? FileManager.default.removeItem(at: folder) }
+    let memory = store(folder)
+    for text in ["The user's cat is called Pixel.", "The user's dog is called Rex.", "The user lives in Lisbon."] { _ = try await memory.remember(text, source: text) }
+    let shown = "\n- The user's cat is called Pixel."
+    let since = Date(timeIntervalSince1970: 0)
+    let direct = await memory.recall(matching: "cat dog", shown: shown, since: since, characters: 1_000)
+    let split = MemoryStore.recalled(from: await memory.recallCandidates(matching: "cat dog", since: since), shown: shown, characters: 1_000)
+    #expect(direct == split)
+    #expect(!direct.contains { $0.text.contains("Pixel") }, "a fact the snapshot lists is not repeated")
+    #expect(direct.contains { $0.text.contains("Rex") })
 }

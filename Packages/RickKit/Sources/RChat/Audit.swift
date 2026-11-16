@@ -65,9 +65,12 @@ public protocol AuditLogging: Sendable {
 
 public enum Redaction {
     /// Lines that look like a credential are replaced whole, so a key pasted into a command or a typed field never reaches the log.
-    public static func redact(_ text: String) -> String {
-        text.split(separator: "\n", omittingEmptySubsequences: false).map { SecretGuard.looksSecret(String($0)) ? "[redacted]" : String($0) }.joined(separator: "\n")
+    public static func redact(_ text: String, mask: String = "[redacted]") -> String {
+        text.split(separator: "\n", omittingEmptySubsequences: false).map { SecretGuard.looksSecret(String($0)) ? mask : String($0) }.joined(separator: "\n")
     }
+
+    /// What the model reads in place of a line the saved history withheld, so it does not take its own earlier answer for invented.
+    public static let hidden = "[hidden from saved history: looked like a secret]"
 
     public static func digest(_ text: String) -> String { SHA256.hash(data: Data(text.utf8)).map { String(format: "%02x", $0) }.joined() }
 }

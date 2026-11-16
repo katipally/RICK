@@ -57,6 +57,45 @@ public enum ContentBlock: Sendable, Codable, Equatable {
     case failure(String)
     case widget(WidgetCard)
     case mention(Mention)
+    case replay(Replay)
+}
+
+/// What a reply added to the model's transcript, exactly as the model was sent it, so a later turn replays the same bytes and the provider's prompt cache still matches.
+/// A reply saved without one replays from its text and tool steps instead.
+public struct Replay: Sendable, Codable, Equatable {
+    public struct Call: Sendable, Codable, Equatable {
+        /// The provider's own id for the call.
+        public var id: String
+        public var name: String
+        public var arguments: String
+        public init(id: String, name: String, arguments: String) { (self.id, self.name, self.arguments) = (id, name, arguments) }
+    }
+
+    public enum Entry: Sendable, Codable, Equatable {
+        case prompt(String)
+        /// A provider reads only its own thinking blocks, so `producer` names who wrote it.
+        case reasoning(String, signature: String?, producer: String?)
+        case response(String)
+        case calls([Call])
+        /// A tool's result as it was sent, with secret lines already redacted.
+        case output(id: String, tool: String, text: String)
+    }
+
+    public var entries: [Entry]
+
+    /// Nil when there is nothing to replay, or a call has no result or a result has no call, which a provider rejects.
+    public init?(entries: [Entry]) {
+        var open: Set<String> = []
+        for entry in entries {
+            switch entry {
+            case .calls(let calls): open.formUnion(calls.map(\.id))
+            case .output(let id, _, _): guard open.remove(id) != nil else { return nil }
+            default: break
+            }
+        }
+        guard open.isEmpty, !entries.isEmpty else { return nil }
+        self.entries = entries
+    }
 }
 
 /// A text file in a message is a text block that starts with its name: `Attached file: NAME\nBODY`.

@@ -62,8 +62,8 @@ struct BrowserIndexer: Sendable {
         guard try await database.cursor(stampKey) != stamp else { return 0 }
         let after = try await database.cursor(cursorKey) ?? 0
         let floor = SourceDatabase.seconds(cutoff)
-        let (visits, newest) = try await SourceDatabase.offCooperativePool { [after] in
-            let read = { (db: Database) throws -> ([Visit], Int64) in
+        let (scan, newest) = try await SourceDatabase.offCooperativePool { [after] in
+            let read = { (db: Database) throws -> (SourceScan<Visit>, Int64) in
                 let (table, floorTime) = history.kind == .safari ? ("history_visits", floor - SQLiteAccess.cocoaEpoch) : ("visits", (floor + SQLiteAccess.webkitEpoch) * 1_000_000)
                 let newest = try Int64.fetchOne(db, sql: "SELECT coalesce(max(id), 0) FROM \(table)") ?? 0
                 // A cursor past the newest visit means the profile was reset, so it is rederived from the retention window instead of waiting for ids to catch up.
@@ -83,14 +83,16 @@ struct BrowserIndexer: Sendable {
                         """
                     arguments = [SQLiteAccess.webkitEpoch, start, floorTime, Self.batch]
                 }
-                let visits = try Array(Row.fetchCursor(db, sql: sql, arguments: arguments).map { Visit(id: $0["id"], at: Int64($0["t"] as Double), title: $0["title"], url: $0["url"]) })
-                return (visits, newest)
+                let scan = try SourceScan(Row.fetchCursor(db, sql: sql, arguments: arguments), "browser visit") { row in
+                    Visit(id: try row.decode(forColumn: "id"), at: Int64(try row.decode(forColumn: "t") as Double), title: try row.decode(forColumn: "title"), url: try row.decode(forColumn: "url"))
+                }
+                return (scan, newest)
             }
             // Safari's log is a write-ahead log that a reader does not block, so it is read in place; Chromium locks its file, so it is read from a copy.
             if history.kind == .safari, let source = try? SQLiteAccess.readOnly(history.url) { return try source.read(read) }
             return try SQLiteAccess.copied(history.url, read)
         }
-        let kept = visits.compactMap(entry)
+        let kept = scan.items.compactMap(entry)
         var hosts: [String: (count: Int, last: Int64)] = [:]
         for entry in kept {
             let seen = hosts[entry.host] ?? (0, 0)
@@ -100,9 +102,9 @@ struct BrowserIndexer: Sendable {
             for entry in kept {
                 try db.cachedStatement(sql: "INSERT INTO browser (browser, ts, host, title, url) VALUES (?, ?, ?, ?, ?)").execute(arguments: [history.id, entry.at, entry.host, entry.title, entry.url])
             }
-            try SourceDatabase.setCursor(db, "browser:" + history.id, visits.last?.id ?? newest)
+            try SourceDatabase.setCursor(db, "browser:" + history.id, scan.lastID ?? newest)
             // A history that was cut at the batch limit has more to read, so its stamp is not kept and the next pass continues.
-            if visits.count < Self.batch { try SourceDatabase.setCursor(db, "browser:" + history.id + ":stamp", stamp) }
+            if scan.scanned < Self.batch { try SourceDatabase.setCursor(db, "browser:" + history.id + ":stamp", stamp) }
         }
         try await graph?.record(hosts.filter { $0.value.count >= 5 }.map { host, seen in
             [Mention(kind: .topic, key: Identifier.name(host, kind: "topic"), name: host, origin: .browser, at: SourceDatabase.date(seen.last), weight: seen.count)]

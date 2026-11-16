@@ -42,8 +42,8 @@ final class CursorCompanionTests: XCTestCase {
         func line(_ kind: Suggestion.Kind, _ title: String = "Standup in 5 minutes") -> String? { SpokenProactive.line(for: Suggestion(id: "x", kind: kind, title: title)) }
         for kind in [Suggestion.Kind.meeting, .reminder, .followUp] { XCTAssertEqual(line(kind), "Standup in 5 minutes", "\(kind)") }
         for kind in [Suggestion.Kind.memory, .sideChat, .routine, .promise, .other] { XCTAssertNil(line(kind), "\(kind)") }
-        XCTAssertEqual(line(.reminder, SystemTool.timerPrefix + "Tea"), "Timer done: Tea")
-        XCTAssertTrue(SpokenProactive.isTimer(Suggestion(id: "x", kind: .reminder, title: SystemTool.timerPrefix + "Tea")))
+        XCTAssertEqual(line(.reminder, "Timer done: Tea"), "Timer done: Tea")
+        XCTAssertTrue(SpokenProactive.isTimer(Suggestion(id: ReminderFiring.timerIDPrefix + "rm_1.1", kind: .reminder, title: "Tea")))
         XCTAssertFalse(SpokenProactive.isTimer(Suggestion(id: "x", kind: .reminder, title: "Call the vet")))
     }
 }

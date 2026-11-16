@@ -225,7 +225,7 @@ struct QuestionCard: View {
             Text(question).font(.rickCaption).foregroundStyle(Color.rickTextSecondary).textSelection(.enabled).fixedSize(horizontal: false, vertical: true)
             ForEach(options, id: \.self) { option in Button(option) { inbox.reply(id, option) } }
             HStack(spacing: RickSpacing.sm) {
-                TextField("Your answer", text: $reply).rickField().onSubmit(send)
+                RickTextField("Your answer", text: $reply, onSubmit: send)
                 Button("Answer", action: send).buttonStyle(.rick(.primary)).disabled(reply.trimmingCharacters(in: .whitespacesAndNewlines).isEmpty)
             }
         }
@@ -281,10 +281,13 @@ struct PlanProgress: View {
 struct Elapsed: View {
     let record: TaskRecord
     let live: Bool
+    @Environment(\.rickContentHidden) private var hidden
 
     var body: some View {
-        if live {
+        if live, !hidden {
             TimelineView(.periodic(from: .now, by: 1)) { context in Text(Self.format(context.date.timeIntervalSince(record.createdAt))) }
+        } else if live {
+            Text(Self.format(Date.now.timeIntervalSince(record.createdAt)))
         } else {
             Text(Self.format(record.updatedAt.timeIntervalSince(record.createdAt)))
         }

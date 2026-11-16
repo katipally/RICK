@@ -15,7 +15,7 @@ extension PillState {
     /// The states that lead with Rick's mark, which one view draws across all of them so it morphs instead of coming and going.
     var isMarkLed: Bool {
         switch self {
-        case .listening, .thinking, .working, .writing, .speaking, .reply, .replyReady, .done, .taskDone, .failure, .meetingProcessing: true
+        case .listening, .thinking, .working, .writing, .speaking, .reply, .replyReady, .cardReady, .done, .taskDone, .failure, .meetingProcessing: true
         default: false
         }
     }
@@ -35,7 +35,7 @@ extension PillState {
         switch self {
         case .thinking, .working, .writing, .meetingProcessing: RickMark(state: .working)
         case .speaking: RickMark(live: { .speaking(level: speechLevel()) })
-        case .done, .taskDone, .replyReady: RickMark(state: .complete)
+        case .done, .taskDone, .replyReady, .cardReady: RickMark(state: .complete)
         case .failure: RickMark(state: .error)
         default: RickMark()
         }
@@ -143,7 +143,10 @@ struct PillContent: View {
                     PillReplyText(text: text, chat: chat, sizing: sizing).id(text)
                 }
             }
-        case .replyReady:
+        case .card(let id):
+            PillCard(chat: chat, id: id, sizing: sizing)
+                .frame(width: width)
+        case .replyReady, .cardReady:
             row(markLed: true) {
                 HStack(spacing: markGap) {
                     markSlot(side: markSide)
@@ -325,7 +328,7 @@ struct PillContent: View {
                     .allowsHitTesting(live)
                     .help(stop.help)
                     .accessibilityLabel(stop.help)
-                    .accessibilityHidden(!reserved)
+                    .accessibilityHidden(true, isEnabled: !reserved)
                 }
                 .padding(.trailing, RickSpacing.lg)
         }
@@ -811,9 +814,7 @@ struct PillQuestion: View {
 
     private var field: some View {
         HStack(spacing: RickSpacing.sm) {
-            TextField("Your answer", text: $reply)
-                .rickField()
-                .onSubmit(send)
+            RickTextField("Your answer", text: $reply, onSubmit: send)
             Button("Answer", action: send)
                 .buttonStyle(.rick(.primary))
                 .disabled(typed.isEmpty)
@@ -863,7 +864,7 @@ struct PillVoiceLine: View {
                 .frame(maxWidth: .infinity, alignment: .leading)
                 .opacity(current == nil ? 0 : 1)
                 .accessibilityElement(children: .combine)
-                .accessibilityHidden(current == nil)
+                .accessibilityHidden(true, isEnabled: current == nil)
             }
         }
         .onChange(of: current, initial: true) { _, new in if let new { kept = new } }
@@ -1057,7 +1058,7 @@ struct PillForm: View {
             if !field.detail.isEmpty { Text(field.detail).font(.rickFootnote).foregroundStyle(Color.rickTextSecondary).frame(maxWidth: .infinity, alignment: .leading) }
             switch field.kind {
             case .text, .number:
-                TextField(field.title, text: binding(field)).rickField().controlSize(.small)
+                RickTextField(LocalizedStringResource(stringLiteral: field.title), text: binding(field)).controlSize(.small)
             case .toggle:
                 Toggle(field.title, isOn: Binding(get: { binding(field).wrappedValue == "true" }, set: { binding(field).wrappedValue = String($0) }))
                     .labelsHidden().controlSize(.small)

@@ -54,16 +54,16 @@ extension MeetingStore: MeetingSearching {
     public func meeting(id: String) async throws -> MeetingDetail? {
         try await database.writer.read { db in
             guard let row = try Row.fetchOne(db, sql: "SELECT * FROM meetings WHERE id = ?", arguments: [id]) else { return nil }
-            let ended: Int64? = row["ended_at"]
-            return MeetingDetail(id: id, title: row["title"], started: Self.date(row["started_at"]), ended: ended.map(Self.date), state: MeetingState(rawValue: row["state"]) ?? .failed,
-                                 summary: row["summary"], note: row["note"], lines: try Self.lines(db, meeting: id), actionItems: try Self.actionItems(db, meeting: id))
+            let ended: Int64? = try row.decode(forColumn: "ended_at")
+            return MeetingDetail(id: id, title: try row.decode(forColumn: "title"), started: Self.date(try row.decode(forColumn: "started_at")), ended: ended.map(Self.date), state: MeetingState(rawValue: try row.decode(forColumn: "state")) ?? .failed,
+                                 summary: try row.decode(forColumn: "summary"), note: try row.decode(forColumn: "note"), lines: try Self.lines(db, meeting: id), actionItems: try Self.actionItems(db, meeting: id))
         }
     }
 
     private static func collect(_ rows: [Row], order: inout [String], best: inout [String: [MeetingLine]]) {
         for row in rows {
             guard let line = Self.line(row) else { continue }
-            let id: String = row["meeting_id"]
+            guard let id = row["meeting_id"] as String? else { continue }
             if best[id] == nil { order.append(id) }
             if best[id, default: []].count < Self.linesPerHit { best[id, default: []].append(line) }
         }
@@ -72,8 +72,10 @@ extension MeetingStore: MeetingSearching {
     private func hits(_ db: Database, ids: [String], lines: [String: [MeetingLine]]) throws -> [MeetingHit] {
         try ids.compactMap { id in
             guard let row = try Row.fetchOne(db, sql: "SELECT title, started_at, ended_at, summary FROM meetings WHERE id = ?", arguments: [id]) else { return nil }
-            let ended: Int64? = row["ended_at"]
-            return MeetingHit(id: id, title: row["title"], started: Self.date(row["started_at"]), ended: ended.map(Self.date), summary: row["summary"], lines: lines[id] ?? [])
+            return row.readable("meeting") { row in
+                let ended: Int64? = try row.decode(forColumn: "ended_at")
+                return MeetingHit(id: id, title: try row.decode(forColumn: "title"), started: Self.date(try row.decode(forColumn: "started_at")), ended: ended.map(Self.date), summary: try row.decode(forColumn: "summary"), lines: lines[id] ?? [])
+            }
         }
     }
 
@@ -84,4 +86,8 @@ extension MeetingStore: MeetingSearching {
         if let to { sql += " AND m.started_at <= ?"; arguments += [millis(to)] }
         return (sql, arguments)
     }
+}
+
+extension MeetingStore: MeetingManaging {
+    public func setActionItem(id: Int64, status: MeetingActionItem.Status) async throws { try await setActionItem(id: id, status: status, reminderID: nil) }
 }

@@ -20,6 +20,8 @@ final class AttachCard {
     @ObservationIgnored private var settling: Task<Void, Never>?
     /// The panel the card lives in, which takes the keyboard back when the picker closes.
     @ObservationIgnored weak var host: NSWindow?
+    /// The panel's model, which the file picker holds open and lowers the notch for.
+    @ObservationIgnored weak var notch: NotchViewModel?
     /// How much of a document one pick may carry, set by whoever opens the card.
     @ObservationIgnored private var characters = MentionCategories.characters(contextTokens: nil)
 
@@ -67,12 +69,10 @@ final class AttachCard {
         panel.allowsMultipleSelection = true
         panel.canChooseDirectories = false
         panel.allowedContentTypes = [.image, .text, .sourceCode, .json, .pdf, .rtf] + ["docx", "xlsx", "pptx", "doc", "odt"].compactMap { UTType(filenameExtension: $0) }
-        panel.begin { [weak self] result in
-            Task { @MainActor in
-                self?.isPicking = false
-                if let host = self?.host, host.canBecomeKey { host.makeKey() }
-                if result == .OK { await self?.take(panel.urls) }
-            }
+        panel.present(holding: notch) { [weak self] result in
+            self?.isPicking = false
+            if let host = self?.host, host.canBecomeKey { host.makeKey() }
+            if result == .OK { Task { await self?.take(panel.urls) } }
         }
     }
 }

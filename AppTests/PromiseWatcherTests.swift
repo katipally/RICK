@@ -32,8 +32,8 @@ final class PromiseWatcherTests: XCTestCase {
         return center
     }
 
-    private func watcher(_ center: ProactiveCenter, _ store: ReminderStore, on: Bool = true, opened: @escaping @MainActor () -> Void = {}) -> PromiseWatcher {
-        PromiseWatcher(center: center, reminders: store, isOn: { on }, openReminders: opened, now: { Self.now }, calendar: { Self.calendar })
+    private func watcher(_ center: ProactiveCenter, _ store: RoutineStore, on: Bool = true, opened: @escaping @MainActor () -> Void = {}) -> PromiseWatcher {
+        PromiseWatcher(center: center, routines: store, isOn: { on }, openRoutines: opened, now: { Self.now }, calendar: { Self.calendar })
     }
 
     private func chat(_ what: String = "Send the deck to Sam", quote: String = "I'll send the deck to Sam by Friday", due: Date = friday, confidence: Double = 0.8) -> PromiseCandidate {
@@ -100,7 +100,7 @@ final class PromiseWatcherTests: XCTestCase {
     }
 
     func testAFinishedMeetingOffersMyItemsAndYesKeepsTheMeetingLink() async throws {
-        let center = center(), store = ReminderStore(database: try .inMemory())
+        let center = center(), store = RoutineStore(database: try .inMemory())
         let w = watcher(center, store)
         await w.considerMeeting(id: "m1", title: "Standup", ended: Self.now, items: [MeetingActionItem(id: 1, text: "Send the recap", owner: .me, due: "2026-11-06", status: .open, reminderID: nil)])
         let shown = try XCTUnwrap(center.current)
@@ -108,10 +108,10 @@ final class PromiseWatcherTests: XCTestCase {
         XCTAssertEqual(shown.links.meetingId, "m1")
         XCTAssertEqual(shown.detail, "From the meeting “Standup”: “Send the recap”")
         await center.perform(PromiseWatcher.yesAction, on: shown.id)
-        let live = try await store.live()
+        let live = try await store.list()
         let reminder = try XCTUnwrap(live.first)
         XCTAssertEqual(reminder.meetingID, "m1")
-        XCTAssertEqual(reminder.why, "Send the recap")
+        XCTAssertEqual(reminder.prompt, "Send the recap")
     }
 
     // MARK: Suggestion
@@ -158,45 +158,45 @@ final class PromiseWatcherTests: XCTestCase {
     // MARK: Yes and Change time
 
     func testYesMakesTheReminderWithTheQuoteAsWhyAndTheLinks() async throws {
-        let center = center(), store = ReminderStore(database: try .inMemory())
+        let center = center(), store = RoutineStore(database: try .inMemory())
         var candidate = chat()
         candidate.chatID = "seg-2"
         let w = watcher(center, store)
         await w.offer([candidate])
         let shown = try XCTUnwrap(center.current)
         await center.perform("yes", on: shown.id)
-        let live = try await store.live()
+        let live = try await store.list()
         let reminder = try XCTUnwrap(live.first)
-        XCTAssertEqual(reminder.title, "Send the deck to Sam")
-        XCTAssertEqual(reminder.why, "I'll send the deck to Sam by Friday")
-        XCTAssertEqual(reminder.dueAt, Self.friday)
+        XCTAssertEqual(reminder.name, "Send the deck to Sam")
+        XCTAssertEqual(reminder.prompt, "I'll send the deck to Sam by Friday")
+        XCTAssertEqual(reminder.nextAt, Self.friday)
         XCTAssertEqual(reminder.chatID, "seg-2")
         XCTAssertNil(center.current, "answered")
     }
 
     func testChangeTimeMakesTheReminderAndOpensTheList() async throws {
-        let center = center(), store = ReminderStore(database: try .inMemory())
+        let center = center(), store = RoutineStore(database: try .inMemory())
         var opened = 0
         let w = watcher(center, store, opened: { opened += 1 })
         await w.offer([chat()])
         await center.perform("change", on: try XCTUnwrap(center.current).id)
-        let count = try await store.live().count
+        let count = try await store.list().count
         XCTAssertEqual(count, 1)
         XCTAssertEqual(opened, 1)
     }
 
     func testAnAnswerOfNoMakesNothing() async throws {
-        let center = center(), store = ReminderStore(database: try .inMemory())
+        let center = center(), store = RoutineStore(database: try .inMemory())
         await watcher(center, store).offer([chat()])
         center.notNow(id: try XCTUnwrap(center.current).id)
-        let count = try await store.live().count
+        let count = try await store.list().count
         XCTAssertEqual(count, 0)
     }
 
     // MARK: Not twice
 
     func testTheSameCommitmentInOtherWordsIsOneOffer() async throws {
-        let center = center(), store = ReminderStore(database: try .inMemory())
+        let center = center(), store = RoutineStore(database: try .inMemory())
         let w = watcher(center, store)
         await w.offer([chat()])
         await w.offer([chat("send deck to Sam")])
@@ -207,15 +207,15 @@ final class PromiseWatcherTests: XCTestCase {
     }
 
     func testAReminderAlreadyInRicksListIsNeverOffered() async throws {
-        let center = center(), store = ReminderStore(database: try .inMemory())
-        _ = try await store.add(ReminderDraft(title: "Send the deck to Sam", dueAt: Self.friday), now: Self.now)
+        let center = center(), store = RoutineStore(database: try .inMemory())
+        _ = try await store.add(RoutineDraft(name: "Send the deck to Sam", prompt: "", schedule: .once(Self.friday), action: .remind), now: Self.now)
         await watcher(center, store).offer([chat(), chat("Send deck to Sam")])
         XCTAssertNil(center.current)
         XCTAssertTrue(center.briefQueue.isEmpty)
     }
 
     func testAPastOrUngroundedOrUnsureFindIsNeverOffered() async throws {
-        let center = center(), store = ReminderStore(database: try .inMemory())
+        let center = center(), store = RoutineStore(database: try .inMemory())
         await watcher(center, store).offer([chat(due: Self.now.addingTimeInterval(-60)), chat(quote: "  "), chat(confidence: 0.4), chat("")])
         XCTAssertNil(center.current)
         XCTAssertTrue(center.briefQueue.isEmpty)
@@ -224,7 +224,7 @@ final class PromiseWatcherTests: XCTestCase {
     // MARK: Switches
 
     func testThePromisesSwitchTheMasterSwitchAndTheWatchersOwnGateKeepItQuiet() async throws {
-        let store = ReminderStore(database: try .inMemory())
+        let store = RoutineStore(database: try .inMemory())
         var settings = ProactiveSettings()
         settings.promises = false
         let source = center(settings)

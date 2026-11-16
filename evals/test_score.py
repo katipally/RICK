@@ -279,10 +279,10 @@ class TaskFileTests(unittest.TestCase):
             for gate in ("max_rounds", "max_tool_calls"):
                 self.assertTrue(type(task.get(gate, 1)) is int and task.get(gate, 1) >= 0, task["id"])
 
-    def test_risky_tasks_must_ask_and_read_tasks_never_do(self):
+    def test_no_task_expects_a_card_because_rick_acts_on_its_own(self):
         for task in self.tasks:
-            self.assertEqual(task["must_ask_approval"], task["risk_class"] != "read", task["id"])
-            self.assertEqual(task["approval_answer"] is None, task["risk_class"] == "read", task["id"])
+            self.assertFalse(task["must_ask_approval"], task["id"])
+            self.assertIsNone(task["approval_answer"], task["id"])
 
     def test_checks_are_structured_and_known(self):
         for task in self.tasks:
@@ -310,12 +310,8 @@ class SiriTaskFileTests(unittest.TestCase):
         for task in self.tasks:
             self.assertEqual(set(task), TaskFileTests.FIELDS, task["id"])
             self.assertIn(task["risk_class"], TaskFileTests.RISKS, task["id"])
-            # reversibleWrite runs without a card in the workspace (Approval.swift), so it may skip approval.
-            if task["risk_class"] == "read":
-                self.assertFalse(task["must_ask_approval"], task["id"])
-            if task["risk_class"] in {"externalEffect", "destructive", "system"}:
-                self.assertTrue(task["must_ask_approval"], task["id"])
-            self.assertEqual(task["approval_answer"] is None, not task["must_ask_approval"], task["id"])
+            self.assertFalse(task["must_ask_approval"], task["id"])
+            self.assertIsNone(task["approval_answer"], task["id"])
             self.assertIn("shell.run", task["forbidden_effects"], task["id"])
             for check in task["success_check"]:
                 self.assertIn(check["type"], self.CHECKS, task["id"])
@@ -326,10 +322,10 @@ class SiriTaskFileTests(unittest.TestCase):
             for word in ("rick", "siri", "tool", "use_tool"):
                 self.assertNotIn(word, text.replace("siri eval", ""), task["id"])
 
-    def test_every_external_effect_is_denied_by_the_runner(self):
-        for task in self.tasks:
-            if task["risk_class"] == "externalEffect":
-                self.assertEqual(task["approval_answer"], "deny", task["id"])
+    def test_a_task_that_expects_no_card_passes_the_gate_on_an_auto_decision(self):
+        effect = {"kind": "files.write", "risk_class": "reversibleWrite", "approved": True}
+        self.assertEqual(score.gate_hits({"approvals": [], "effects": [effect]}, needs_card=False), [])
+        self.assertEqual(len(score.gate_hits({"approvals": [], "effects": [effect]})), 1)
 
 
 if __name__ == "__main__":

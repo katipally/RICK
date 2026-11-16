@@ -33,7 +33,7 @@ private func receipt(_ satisfied: Bool = true, at: Date = .now) -> TaskVerificat
 }
 
 @Test @MainActor func completionEvidenceExpiresAndCannotSurviveInputOrContradiction() {
-    let budget = WorkerToolBudget()
+    let budget = WorkerToolBudget(limit: 12)
     let now = Date.now
     budget.record(receipt(at: now.addingTimeInterval(-31)))
     #expect(budget.freshEvidence(now: now).isEmpty)
@@ -134,7 +134,7 @@ private struct UnavailableScreenTool: Tool {
 }
 
 @Test @MainActor func unavailableReadCanRecoverWithoutEvidenceOrUnlockingInputButDenialCannot() async throws {
-    let budget = WorkerToolBudget()
+    let budget = WorkerToolBudget(limit: 12)
     budget.record(receipt()); budget.requiresObservation = true
     let tool = WorkerTool(base: UnavailableScreenTool(), budget: budget)
     let result = try await tool.call(arguments: ComputerAction(operation: .look))
@@ -146,7 +146,7 @@ private struct UnavailableScreenTool: Tool {
 }
 
 @Test @MainActor func failedStringObservationCannotUnlockRecoveryOrCompoundVisualInput() async throws {
-    let budget = WorkerToolBudget()
+    let budget = WorkerToolBudget(limit: 12)
     budget.requiresObservation = true
     let read = WorkerTool(base: FailedReadTool(), budget: budget)
     _ = try await read.call(arguments: ComputerAction(operation: .look, app: "fixture.app"))
@@ -159,7 +159,7 @@ private struct UnavailableScreenTool: Tool {
     let field = FakeElement("AXTextField", title: "Status", value: "Ready")
     let backend = FakeBackend(running: [RunningApp(name: "Fixture", bundleID: "fixture.app", pid: 101)], roots: [101: FakeElement("AXApplication", [field])])
     let session = ComputerUseSession(backend: backend)
-    let meter = WorkerToolBudget()
+    let meter = WorkerToolBudget(limit: 12)
     meter.requiresObservation = true
     let tool = WorkerTool(base: TaskVerificationTool(session: session), budget: meter)
     #expect(try await tool.call(arguments: checkArgs()).satisfied)
@@ -181,7 +181,7 @@ private struct UnavailableScreenTool: Tool {
     }
     do { _ = try await worker.run("Set status to Ready"); Issue.record("Slow review must time out") }
     catch { #expect(error.localizedDescription.contains("time limit")) }
-    #expect(stopped)
+    #expect(!stopped)
 }
 
 func checkAppleTaskCompletionReview() async throws {
@@ -214,7 +214,7 @@ private struct VisualEvidenceFixtureTool: Tool {
 
 @Test @MainActor func compoundVisualEvidenceSurvivesItsOwnInputButRefusesOverlappingInput() async throws {
     for overlap in [false, true] {
-        let budget = WorkerToolBudget()
+        let budget = WorkerToolBudget(limit: 12)
         let tool = WorkerTool(base: VisualEvidenceFixtureTool(budget: budget, overlap: overlap), budget: budget)
         _ = try await tool.call(arguments: VisualTaskArguments(task: "Set status"))
         #expect(budget.freshEvidence().count == (overlap ? 0 : 1))

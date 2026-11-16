@@ -64,4 +64,17 @@ import Testing
     @Test func anOrdinaryHostIsKept() {
         #expect(!SensitiveAppList().coversHost("example.com") && !SensitiveAppList().coversHost("purchase.example.com"))
     }
+
+    @Test func theFrontAppIsTheOneInFrontOrTheLastBeforeRickWhenRickIsInFront() {
+        let own: pid_t = 1, safari: pid_t = 2, brave: pid_t = 3
+        func front(_ frontmost: pid_t?, last: pid_t?, usable: (pid_t) -> Bool = { _ in true }) -> pid_t? {
+            ScreenContextMonitor.frontPID(frontmost: frontmost, last: last, own: own, usable: usable)
+        }
+        #expect(front(safari, last: brave) == safari)
+        #expect(front(own, last: safari) == safari, "Rick in front hands the role to the app before it, the one the glance shows")
+        #expect(front(nil, last: brave) == brave)
+        #expect(front(own, last: own) == nil && front(own, last: nil) == nil)
+        #expect(front(safari, last: brave, usable: { $0 == brave }) == brave, "an app that quit or is not an ordinary Dock app is passed over")
+        #expect(front(safari, last: brave, usable: { _ in false }) == nil)
+    }
 }

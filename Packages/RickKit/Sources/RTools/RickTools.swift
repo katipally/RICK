@@ -1,6 +1,7 @@
 import Foundation
 import FoundationModels
 import RChat
+import RComputer
 import RHome
 
 /// Everything the tools reach outside the process through. Tests replace the pieces they need.
@@ -14,6 +15,8 @@ public struct ToolSystem: Sendable {
     public var events: any EventStoring = LiveEventStore()
     public var contacts: any ContactSearching = LiveContacts.shared
     public var calendar: Calendar = .autoupdatingCurrent
+    /// The front app's window and selection, for `resolve`. Nil when front context is off or nothing is readable.
+    public var front: @Sendable () async -> FrontSnapshot? = { nil }
     public var now: @Sendable () -> Date = { Date() }
     public var home: URL = FileManager.default.homeDirectoryForCurrentUser
     /// Folders the tools may read but never change.
@@ -30,6 +33,12 @@ public struct ToolSystem: Sendable {
     public var personalSendsTo: String?
     /// What `meeting_search` reads; without one that tool is not offered.
     public var meetings: (any MeetingSearching)?
+    /// What `meetings` changes; without one that tool is not offered.
+    public var meetingAdmin: (any MeetingManaging)?
+    /// What `settings`, `models` and `connections` change; without one those tools are not offered.
+    public var selfControl: (any SelfControlling)?
+    /// What those tools and `meetings` can put back. One log for the app, so an id from an earlier turn still works.
+    public let selfUndo = SelfUndoLog()
     /// Whether Meetings is on; while it is off `meeting_search` answers that it is.
     public var meetingsEnabled: @Sendable () async -> Bool = { true }
     /// What `chat_search` reads; without one that tool is not offered.
@@ -116,11 +125,21 @@ public enum RickTools {
     }
 
     /// `card`, built for one turn. It is kept out of `make` so a small window defers it with the other rarely used tools,
-    /// and it is never asked about: a card only shows something, and a press on it comes back as the user's own message.
+    /// and it is never asked about: a card only shows something, and a press on it comes back as the user's own message, or runs its own tool call through the gate.
     public static func cards(sources: CardSources? = nil, approver: Approver, trace: ToolTrace, results: ResultBudget = .fallback, userWords: String = "", taskID: TaskID? = nil, caller: String = "chat") -> [any Tool] {
         let gate = ToolGate(approver: approver, trace: trace, results: results, taskID: taskID, caller: caller)
         let board = WidgetBoard(trace: trace, sources: sources, taskID: taskID, userWords: userWords)
         return [CardTool(gate: gate, board: board)]
+    }
+
+    /// `settings`, `models`, `connections`, `meetings` and `memory_edit`, built for one turn. Like `automation` they stay out of `make`, so the base tool set keeps its size and a small window defers them.
+    /// Only the person's own request gets them: a routine, a task or a call from outside has nobody to answer the cards, and a changed setting there would outlast the run.
+    public static func selfControl(_ system: ToolSystem, approver: Approver, trace: ToolTrace, results: ResultBudget = .fallback, readOnly: Bool = false, userWords: String = "", taskID: TaskID? = nil, caller: String = "chat") -> [any Tool] {
+        guard TurnSource.allCases.first(where: { $0.caller == caller })?.isPersonsOwnRequest == true else { return [] }
+        let gate = ToolGate(approver: approver, trace: trace, results: results, readOnly: readOnly, undo: system.undo, taskID: taskID, caller: caller)
+        let log = system.selfUndo
+        let own: [any Tool] = system.selfControl.map { [SettingsTool(gate: gate, control: $0, log: log), ModelsTool(gate: gate, control: $0, log: log), ConnectionsTool(gate: gate, control: $0, log: log)] } ?? []
+        return own + (system.meetingAdmin.map { [MeetingsTool(gate: gate, meetings: $0, log: log, calendar: system.calendar)] } ?? []) + (system.memory.map { [MemoryEditTool(gate: gate, store: $0, userWords: userWords)] } ?? [])
     }
 
     /// `automation`, built for one turn. Like `card` it stays out of `make`, so the base tool set keeps its size and a small window defers it.
@@ -129,7 +148,7 @@ public enum RickTools {
         return [AutomationTool(gate: gate, process: system.process)]
     }
 
-    public static let capabilityLine = "Tools reach Calendar, Reminders, Contacts, files, shell, web, a Chrome window (browse), clipboard, apps, Shortcuts, Mail, Messages and system controls (system: volume, brightness, dark mode, media keys, timers, lock). Rick can also see and control any Mac app through computer (it works in the background first and uses the real mouse and keyboard only when needed): for anything inside an app's own UI (menus, buttons, fields, toggles, formatting), use computer, not shell, osascript or System Events workarounds; shell is for real shell work. Looking and reading are free and never ask; changes ask the user, and a denied action is never retried."
+    public static let capabilityLine = "Tools reach Calendar, Reminders, Contacts, files, shell, web, a Chrome window (browse), clipboard, apps, Shortcuts, Mail, Messages and system controls (system: volume, brightness, dark mode, media keys, timers, lock). Rick can also see and control any Mac app through computer (it works in the background first and uses the real mouse and keyboard only when needed): for anything inside an app's own UI (menus, buttons, fields, toggles, formatting), use computer, not shell, osascript or System Events workarounds; shell is for real shell work. Looking and reading are free; changes run without asking (only settings, routines, delegation and memory forget show a card), and a denied action is never retried."
 
     public static func nowLine(now: Date, calendar: Calendar) -> String {
         "Now: \(calendar.compact(now)) \(calendar.timeZone.identifier)."

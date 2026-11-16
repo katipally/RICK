@@ -215,7 +215,9 @@ public actor SdefTermsCache {
         let key = "\(appURL.resolvingSymlinksInPath().path)|\(stamp(appURL))|\(stamp(appURL.appendingPathComponent("Contents/Info.plist")))"
         if let hit = cache[key] { return hit }
         guard let result = try? await process.run(ProcessSpec("/usr/bin/sdef", [appURL.path], timeout: .seconds(20), maxBytes: 8_000_000)), result.status == 0, !result.timedOut, !result.output.isEmpty else { return nil }
-        let terms = ScriptTerms(sdefXML: result.output)
+        // `sdef` leaves the Cocoa standard suite (make, delete, close, ...) as an unresolved include, so read it in.
+        let standard = result.output.contains("CocoaStandard.sdef") ? (try? String(contentsOfFile: "/System/Library/ScriptingDefinitions/CocoaStandard.sdef", encoding: .utf8)) ?? "" : ""
+        let terms = ScriptTerms(sdefXML: result.output + standard)
         if cache.count >= 64 { cache.removeAll() }
         cache[key] = terms
         return terms

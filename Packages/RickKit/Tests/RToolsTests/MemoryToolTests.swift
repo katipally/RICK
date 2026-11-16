@@ -14,6 +14,13 @@ import RHome
 
 @MainActor
 struct MemoryToolTests {
+    @Test func theDescriptionKeepsMemoryToFactsTrueInEverySessionAndProceduresInSkills() async throws {
+        let (h, store) = memoryHarness()
+        defer { h.cleanUp() }
+        let description = MemoryTool(gate: h.gate, store: store, userWords: "").description
+        #expect(description.contains("true in every session") && description.contains("Task procedures belong in skills") && description.contains("Write facts, not instructions"))
+    }
+
     @Test func rememberAsksThenSavesTheFactWithTheUsersWordsAsEvidence() async throws {
         let (h, store) = memoryHarness([.allowOnce])
         defer { h.cleanUp() }

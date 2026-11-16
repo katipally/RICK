@@ -3,6 +3,7 @@ import RHome
 import RStore
 import Testing
 @testable import RChat
+import RTestSupport
 
 @MainActor private final class HoldingPresenter: ApprovalPresenter {
     private(set) var asked: [ApprovalRequest] = []
@@ -25,10 +26,10 @@ private struct BrokenAudit: AuditLogging {
 }
 
 @MainActor private func settings(alwaysAllow: [String] = [], mode: ApprovalMode = .askOnce) throws -> ConfigFile<RickSettings> {
-    let url = FileManager.default.temporaryDirectory.appendingPathComponent("rick-approver-\(UUID().uuidString).json")
+    let url = TestScratch.url("rick-approver-\(UUID().uuidString).json")
     let file = ConfigFile(url: url, fallback: RickSettings(), decode: RickSettings.decode, encode: { try $0.encoded() })
     if !alwaysAllow.isEmpty { try file.update { $0.alwaysAllow = alwaysAllow } }
-    if mode != .askOnce { try file.update { $0.approvalMode = mode } }
+    try file.update { $0.approvalMode = mode }
     return file
 }
 

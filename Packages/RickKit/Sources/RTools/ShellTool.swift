@@ -9,14 +9,17 @@ import RHome
     @Guide(description: "Seconds before it is killed, default 30, max 300") public var timeout: Int?
 }
 
-public struct ShellTool: Tool {
+public struct ShellTool: Tool, ReadOnlyCall {
     public let name = "shell"
-    public let description = "Run a zsh command. Not for app UI (use computer) or file ops (use files). Asks first unless it only reads. Output is truncated."
+    public let description = "Run a zsh command. Not for app UI (use computer) or file ops (use files). Runs without a card; hard blocks still refuse. Output is truncated."
     let gate: ToolGate
     let paths: FilePaths
     let process: any ProcessRunning
     static let reviewableCharacters = 2000
     static let reviewableLines = 30
+
+    /// The command the classifier would run without asking.
+    public func isReadOnly(_ a: ShellArguments) -> Bool { (try? prepare(a))?.verdict.worst == .readOnly }
 
     public func call(arguments a: ShellArguments) async throws -> String {
         let planned = Result { try self.prepare(a) }

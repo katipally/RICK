@@ -1,4 +1,5 @@
 import Foundation
+import FoundationModels
 import Observation
 import RApps
 import RChat
@@ -42,15 +43,12 @@ final class RickCore {
     let taskJournal: AgentTaskJournal
     let taskStore: TaskStore
     let waitStore: WaitStore
-    let reminderStore: ReminderStore
     let routineStore: RoutineStore
     /// Set by the engine once it exists. Chat turns read it when they start, so a turn before then simply has no `task` tool.
     var delegate: (any TaskDelegating)? { didSet { backgroundTasks.delegate = delegate } }
     let backgroundTasks: BackgroundTasks
     /// What History > Tasks shows: delegated work sorted by what needs the person. Built on first use.
     @ObservationIgnored private(set) lazy var inbox = DelegateInbox(core: self)
-    /// What Routines > One-time shows: Rick's own reminders, a page at a time. Built on first use.
-    @ObservationIgnored private(set) lazy var reminders = RemindersModel(store: reminderStore)
     /// The one owner of unprompted nudges; the notch, Settings and the notification fallback only draw and drive it.
     let proactive: ProactiveCenter
     /// The memory block each turn read, until the chat takes it to show which memories shaped the reply.
@@ -59,6 +57,8 @@ final class RickCore {
     /// Counts what Rick learned or unlearned, so the Memory lists reload.
     var memoryChanges = 0
     @ObservationIgnored private(set) lazy var lessons = MemoryStore(directory: home.memory.appendingPathComponent(Lessons.folderName, isDirectory: true))
+    /// Routes learned from verified runs, which Settings > Connections lists and `rick routes` reads.
+    @ObservationIgnored private(set) lazy var routes = LearnedRoutes(file: home.routes)
     /// The app the person used before Rick, for a turn about the desktop. A test replaces it, since the front app of the machine running it is no part of what a turn builds.
     @ObservationIgnored var screenHint: @MainActor () -> String = { ScreenContextMonitor.shared.targetHint }
     /// Set once the app has built it, so the approval card can show the spoken exchange.
@@ -71,6 +71,7 @@ final class RickCore {
     @ObservationIgnored var speakStep: (@MainActor @Sendable (String) async -> Void)?
     @ObservationIgnored var stopSpeakingStep: (@MainActor @Sendable () -> Void)?
     let audit: AuditStore
+    private let onDeviceGate: OnDeviceGate
     let voiceModel: NeuralVoiceModel
     private(set) var skillCatalog: [RickSkill] = []
     /// Runs a turn for every surface, so a conversation continued from the Notch or the command line sees the other's messages.
@@ -80,17 +81,21 @@ final class RickCore {
         return made
     }()
     @ObservationIgnored private(set) lazy var skillReviewer = SkillReviewer(library: skillLibrary) { [unowned self] in await refreshSkills() }
-    @ObservationIgnored private(set) lazy var appConnector = AppConnector(store: AppMapStore(directory: home.apps)) { [unowned self] url, progress in try await designAppCLI(at: url, progress: progress) }
+    @ObservationIgnored private(set) lazy var appConnector = AppConnector(store: AppMapStore(directory: home.apps, defaults: AppMapStore.bundled)) { [unowned self] url, progress in try await designAppCLI(at: url, progress: progress) }
     private(set) var mcpStatus: [String: MCPTestStatus] = [:]
     private(set) var dependencyStatus: [String: MCPDependencyStatus] = [:]
     var extensionError: String?
     let consent = ConsentLedger()
     let routeHealth = RouteHealth()
     let probes = CapabilityProbes()
-    /// Providers that have a key in the Keychain, for Settings. The key itself is never held here.
+    /// Providers that have a key in the Keychain, for Settings and for every route plan, which asks once per hop: a Keychain read costs 1 to 30 ms. The key itself is never held here.
     private(set) var keyedProviders: Set<CloudProvider> = []
+    /// Counts saves and deletes of keys here, so a read of the Keychain that began before one never overwrites it.
+    @ObservationIgnored private var keyChanges = 0
     private(set) var modelStatus = AppleSystemModel.status
     private var sessionWarmTask: Task<Void, Never>?
+    /// The front app's line, read by `warmForTurn` for the app with this pid.
+    @ObservationIgnored var frontRead: (line: Task<String, Never>, pid: pid_t, at: ContinuousClock.Instant)?
     @ObservationIgnored private var networkWatch: Task<Void, Never>?
     private(set) var modelName = "Apple on-device model"
     private(set) var supportsImages = false
@@ -109,7 +114,7 @@ final class RickCore {
     func onQuiesce(_ work: @escaping @MainActor () async -> Void) { quiescers.append(work) }
     var onVoiceChange: (() -> Void)?
     /// Surfaces reminders that came due, set by the app. The scheduler calls it once per reminder; nothing else tells the person a reminder is due, so this is the one place to route it through something else.
-    @ObservationIgnored var fireReminders: @MainActor @Sendable ([Reminder], Date) async -> Void = { _, _ in }
+    @ObservationIgnored var fireReminders: @MainActor @Sendable ([Routine], Date) async -> Void = { _, _ in }
     /// A follow-up's time came and its task is about to continue with its note, set by the app so it can offer a draft when that turn ends.
     @ObservationIgnored var followUpResumed: @MainActor @Sendable (TaskID, String) async -> Void = { _, _ in }
     /// Stops everything Rick is doing, set by the app.
@@ -136,14 +141,15 @@ final class RickCore {
     var canChat: Bool { modelStatus.isAvailable }
     var onboardingCompleted: Bool { settingsFile.value.onboardingCompleted }
 
-    init(database: RickDatabase, home: RickHome, meetings: (any MeetingSearching)? = nil) {
+    init(database: RickDatabase, home: RickHome, meetings: (any MeetingManaging)? = nil, onDeviceGate: OnDeviceGate = .shared) {
         self.database = database
+        self.onDeviceGate = onDeviceGate
         self.home = home
         voiceModel = NeuralVoiceModel(folder: home.models.appendingPathComponent("phonon", isDirectory: true))
         let tasks = TaskStore(database: database)
         taskStore = tasks
-        let (waits, reminders, routines) = (WaitStore(database: database), ReminderStore(database: database), RoutineStore(database: database))
-        (waitStore, reminderStore, routineStore) = (waits, reminders, routines)
+        let (waits, routines) = (WaitStore(database: database), RoutineStore(database: database))
+        (waitStore, routineStore) = (waits, routines)
         backgroundTasks = BackgroundTasks(store: tasks)
         taskJournal = AgentTaskJournal(store: tasks)
         audit = AuditStore(database: database)
@@ -161,12 +167,13 @@ final class RickCore {
                             allowedBrowsers: { await MainActor.run { settings.value.browserConsent.map(Set.init) } },
                             agreeToDownload: { [approver] card in try await approver.authorize(ApprovalRequest(tool: "browse", action: "download", summary: card, risk: .system, caller: "browser")) })
         system.cancelScheduled = { id in
-            try await ScheduleService(reminders: reminders, waits: waits, routines: routines, tasks: tasks, taskID: nil).undo(id)
+            try await ScheduleService(waits: waits, routines: routines, tasks: tasks, taskID: nil).undo(id)
         }
-        system.scheduler = ScheduleService(reminders: reminders, waits: waits, routines: routines, tasks: tasks, taskID: nil)
+        system.scheduler = ScheduleService(waits: waits, routines: routines, tasks: tasks, taskID: nil)
         system.extensionAllowed = { await MainActor.run { Set(settings.value.browserExtension) } }
         system.agreeToExtension = { [approver] card in try await approver.authorize(ApprovalRequest(tool: "browse", action: "own browser", summary: card, risk: .system, caller: "browser")) }
         system.meetings = meetings
+        system.meetingAdmin = meetings
         system.meetingsEnabled = { await MainActor.run { settings.value.meetingsEnabled } }
         toolSystem = system
         do { try system.extensionBridge?.start() } catch { RickLog.error("Browser extension link: \(error.localizedDescription)") }
@@ -187,6 +194,7 @@ final class RickCore {
             applyRetention(settings)
         }
         mcpFile.onChange = { [unowned self] _ in Task { await mcp.configure(mcpServers); await refreshDependencyStatus() } }
+        cardSources.readSettings(through: RickSelfControl(core: self))
     }
     /// Whether an approval belongs to a background task that is still running, so Stop and the end of a chat turn leave it for the person to answer.
     func keepsApproval(_ request: ApprovalRequest) -> Bool {
@@ -206,7 +214,7 @@ final class RickCore {
         pruneUnusedAttachments()
         FileSearch.apply(settingsFile.value)
         FoundationChatModel.keepParkedSession(for: Self.parkedModelIdle)
-        keyedProviders = Set(CloudProvider.allCases.filter { (try? CloudProvider.keychain.read($0.rawValue)) != nil })
+        keyedProviders = Self.readKeyedProviders()
         mcpFile.start()
         await mcp.configure(mcpServers)
         Task { _ = await probes.refresh() }
@@ -229,28 +237,79 @@ final class RickCore {
 
     /// What a reply on this Mac would use: Apple's on-device model, whose window is known without loading anything.
     /// `backend.wasUsed` tells whether a turn ended up on it.
+    /// The window comes from `refreshModelStatus`, which reads it only when availability changes: building the backend to learn it cost 20 ms of every turn, on the main actor.
     func deferredModel() -> (backend: DeferredBackend, seesImages: Bool) {
-        (DeferredBackend(.apple), supportsImages)
+        let loaded = OSAllocatedUnfairLock<LocalBackend?>(initialState: nil)
+        return (DeferredBackend(contextSize: contextSize ?? 0) {
+            loaded.withLock { kept in
+                if let kept { return kept }
+                let made = LocalBackend.apple
+                kept = made
+                return made
+            }
+        }, supportsImages)
     }
 
-    /// Loads the memory's embedding model and vectors ahead of the first turn. Call it whenever the person signals they are about to ask; after the first call it costs nothing.
-    func warmMemory() {
-        guard let memory = toolSystem.memory else { return }
-        Task.detached(priority: .utility) { await memory.warm() }
+    /// Loads the memory's embedding model and vectors, and reads the front app, ahead of the first turn. Call it whenever the person signals they are about to ask: the memory costs nothing after the first call, and the front read repeats only once it is stale or another app is in front.
+    func warmForTurn() {
+        Task { await refreshKeyedProviders() }
+        if let memory = toolSystem.memory { Task.detached(priority: .utility) { await memory.warm() } }
+        guard settingsFile.value.frontContext, let pid = FrontSnapshot.frontPID else { return }
+        if let read = frontRead, read.pid == pid, .now - read.at < Self.frontFresh { return }
+        frontRead = (Task { await FrontSnapshot.current()?.line ?? "" }, pid, .now)
     }
 
-    /// Warms Apple's on-device session when the panel opens, with the instructions and tools the next message will most likely get.
-    /// A route that starts elsewhere and a turn already running are left alone. One warm-up at a time.
-    func prewarmSession() {
-        guard canChat, sessionWarmTask == nil, !FoundationChatModel.isRunning, OnDeviceGate.shared.isOpen else { return }
-        sessionWarmTask = Task {
+    /// How long a front read made ahead of a turn stays good. Measured: no.
+    static let frontFresh = Duration.seconds(30)
+
+    /// What the on-device session's prompt and tools are built from. One that has not changed since the last warm-up leaves that session as right as it was.
+    private struct WarmStamp: Equatable {
+        var settings: RickSettings
+        var servers: [MCPServerConfig]
+        var skills: [String]
+        var apps: [AppMap]
+        var keyed: Set<CloudProvider>
+    }
+
+    private var warmStamp: WarmStamp {
+        WarmStamp(settings: settingsFile.value, servers: mcpServers, skills: enabledSkills.map(\.name), apps: appConnector.maps, keyed: keyedProviders)
+    }
+    @ObservationIgnored private var warmedFor: WarmStamp?
+    /// How many warm-ups built a prompt and tools, for tests.
+    @ObservationIgnored private(set) var sessionWarmBuilds = 0
+
+    /// A typed turn runs as a recorded task with the wait store, which gives it the `wait` and `schedule` tools. `find_tools` names the tools a window defers, so a warm-up built without them parks a session no turn takes.
+    private static let warmTaskID: TaskID = "t_warm"
+
+    /// Warms Apple's on-device session for the panel that just opened, once the open animation has settled, at background priority.
+    /// Only a route whose first message starts on this Mac has a session to warm, and one warm-up lasts until the settings, tools, skills or servers change, or the session is let go.
+    /// `settled` returns once the panel stopped moving, and whether it is still open. Returns the warm-up task, or nil when there is nothing to do or one is already running.
+    @discardableResult
+    func prewarmSession(whenSettled settled: @escaping @MainActor () async -> Bool) -> Task<Void, Never>? {
+        guard canChat, sessionWarmTask == nil, !FoundationChatModel.isRunning, onDeviceGate.isOpen else { return nil }
+        let local = deferredModel()
+        guard startsOnDevice(.init(tokens: 0, images: false), local: local.backend, localSeesImages: local.seesImages),
+              warmedFor != warmStamp || !FoundationChatModel.holdsParkedSession else { return nil }
+        sessionWarmTask = Task(priority: .utility) {
             defer { sessionWarmTask = nil }
-            let local = deferredModel()
-            let kit = await turnKit(source: .notch, local: local.backend, localSeesImages: local.seesImages, messages: [], turnContext: "", userWords: "", taskID: nil)
-            guard !Task.isCancelled, startsOnDevice(kit.request, local: local.backend, localSeesImages: local.seesImages) else { return }
+            guard await settled() else { return }
+            let stamp = warmStamp
+            let read = Self.unread(window: local.backend.contextSize, snapshot: await probes.latest() ?? ProbeSnapshot())
+            let kit = await turnKit(source: .notch, local: local.backend, localSeesImages: local.seesImages, messages: [], turnContext: "", userWords: "", taskID: Self.warmTaskID, waits: waitStore, gathered: read)
+            defer { kit.computer.finish() }
+            guard !Task.isCancelled else { return }
+            sessionWarmBuilds += 1
             let fit = kit.fits.fit(window: local.backend.contextSize)
-            FoundationChatModel.prewarm(backend: .apple, system: fit.system, tools: RecoveringTools.wrap(fit.tools))
+            await Self.warmSession(system: fit.system, tools: fit.tools)
+            // Recorded even when the keeper refused (it warms once a minute): with the stamp unchanged, the next open builds again only once no session is parked.
+            warmedFor = stamp
         }
+        return sessionWarmTask
+    }
+
+    /// Reading Apple's context size takes about 13 ms and building a session takes a moment more, so neither runs on the main actor, where the panel draws.
+    @concurrent private static func warmSession(system: String, tools: [any Tool]) async {
+        FoundationChatModel.prewarm(backend: .apple, system: system, tools: RecoveringTools.wrap(tools))
     }
 
     /// The lines of the model chain that parse; one that names nothing is ignored.
@@ -334,13 +393,30 @@ final class RickCore {
     /// Saves the key and the person's OK in one step, so a failure leaves neither. A blank key is right only for a server that takes none.
     func connect(_ provider: CloudProvider, key: String) throws {
         try provider.connect(key: key) { try setConsent(provider, granted: $0) }
-        if !key.allSatisfy(\.isWhitespace) { keyedProviders.insert(provider) }
+        if !key.allSatisfy(\.isWhitespace) { keyedProviders.insert(provider); keyChanges += 1 }
         routeHealth.reset(.cloud(provider))
         Task { await prefetchModels() }
     }
     func disconnect(_ provider: CloudProvider) throws {
         try provider.disconnect { try setConsent(provider, granted: $0) }
         keyedProviders.remove(provider)
+        keyChanges += 1
+    }
+    /// Deletes every provider's key, as `disconnect` does for one. A refusal on one provider leaves its key, so the set is read from the Keychain again before the error is thrown.
+    func forgetAllKeys() async throws {
+        keyChanges += 1
+        do { try CloudProvider.forgetAllKeys(); keyedProviders = [] }
+        catch { await refreshKeyedProviders(); throw error }
+    }
+    private nonisolated static func readKeyedProviders() -> Set<CloudProvider> {
+        Set(CloudProvider.allCases.filter { (try? CloudProvider.keychain.read($0.rawValue)) != nil })
+    }
+    /// Picks up a key added or removed outside Rick, off the main actor. A turn is about to start whenever `warmForTurn` runs, so the set is as old as the last time the person reached for Rick at most.
+    func refreshKeyedProviders() async {
+        let seen = keyChanges
+        let found = await Task.detached(priority: .utility) { Self.readKeyedProviders() }.value
+        guard keyChanges == seen, found != keyedProviders else { return }
+        keyedProviders = found
     }
     /// The models an `imageOutput` value can draw with, or its built-in names when the provider's list cannot be read.
     func imageModels(for output: String, refresh: Bool = false) async -> [String] {
@@ -356,7 +432,7 @@ final class RickCore {
         await routed(request, local: DeferredBackend(local), localSeesImages: local.supportsImages, choice: choice, build: build)
     }
 
-    func routed(_ request: ModelRequest, local: DeferredBackend, localSeesImages: Bool, choice: ModelArgument? = nil, slot: AuxSlot? = nil, machinePaced: Bool = false, adapt: @escaping @Sendable (Int, ModelRequest) -> ModelRequest = { $1 },
+    func routed(_ request: ModelRequest, local: DeferredBackend, localSeesImages: Bool, choice: ModelArgument? = nil, slot: AuxSlot? = nil, machinePaced: Bool = false, adapt: @escaping @Sendable (Int, Bool, ModelRequest) -> ModelRequest = { $2 },
                 build: @escaping @Sendable (LocalBackend) -> any ChatModel) async -> (model: RoutedChatModel, request: ModelRequest) {
         var router = self.router(choice: choice, slot: slot)
         router.machinePaced = machinePaced
@@ -407,11 +483,12 @@ final class RickCore {
         return local.wasUsed ? await local() : nil
     }
 
-    private func router(choice: ModelArgument?, slot: AuxSlot? = nil) -> ModelRouter {
+    func router(choice: ModelArgument?, slot: AuxSlot? = nil) -> ModelRouter {
         var chain = modelChain
         if let choice, let entry = ChainEntry(setting: choice.route + (choice.model.map { ":" + $0 } ?? "")) { chain.insert(entry, at: 0) }
         if let entry = slot.flatMap({ auxChoice($0).entry }) { chain.insert(entry, at: 0) }
-        var router = ModelRouter(chain: chain, consent: consent, health: routeHealth, models: settingsFile.value.cloudModels, baseURLs: settingsFile.value.cloudBaseURLs)
+        let keyed = keyedProviders
+        var router = ModelRouter(chain: chain, consent: consent, health: routeHealth, models: settingsFile.value.cloudModels, baseURLs: settingsFile.value.cloudBaseURLs, hasKey: { keyed.contains($0) })
         router.efforts = settingsFile.value.reasoningEffort
         router.auxModels = settingsFile.value.auxModels
         return router
@@ -425,35 +502,16 @@ final class RickCore {
     }
 
     func startsOnDevice(_ request: ModelRequest, local: DeferredBackend, localSeesImages: Bool) -> Bool {
-        router(choice: nil).plan(.init(request), localWindow: local.contextSize, localSeesImages: localSeesImages).targets.first == .local
+        startsOnDevice(.init(request), local: local, localSeesImages: localSeesImages)
     }
 
-    /// The window of every target a turn could land on, the first target first, so each gets the tools and results sized for it.
-    /// `offMac` names the targets, a fallback included, that answer off this Mac; empty when none do.
-    func routeWindows(_ request: ModelRequest, local: DeferredBackend, localSeesImages: Bool, choice: ModelArgument? = nil, slot: AuxSlot? = nil) async -> (windows: [Int], offMac: [String]) {
-        let router = router(choice: choice, slot: slot)
-        let plan = router.plan(.init(request), localWindow: local.contextSize, localSeesImages: localSeesImages)
-        // Each cloud target may read its provider's model list, so they are read together and returned in the plan's order.
-        let windows = await withTaskGroup(of: (Int, Int).self) { group in
-            for (index, hop) in plan.hops.enumerated() { group.addTask { (index, await router.window(of: hop, local: local.contextSize)) } }
-            var windows = [Int](repeating: 0, count: plan.hops.count)
-            for await (index, window) in group { windows[index] = window }
-            return windows
-        }
-        return (windows, plan.targets.filter(\.leavesMac).map(\.name))
+    func startsOnDevice(_ need: ModelRouter.Need, local: DeferredBackend, localSeesImages: Bool) -> Bool {
+        router(choice: nil).plan(need, localWindow: local.contextSize, localSeesImages: localSeesImages).targets.first == .local
     }
 
     /// The context window of the route's first target before the request exists, so what is sized to the window (memory) follows the model that will answer, not this Mac's.
     func primaryWindow(local: DeferredBackend, localSeesImages: Bool, choice: ModelArgument? = nil, slot: AuxSlot? = nil) async -> Int {
-        let router = router(choice: choice, slot: slot)
-        guard let first = router.plan(.init(tokens: 0, images: false), localWindow: local.contextSize, localSeesImages: localSeesImages).hops.first else { return local.contextSize }
-        return await router.window(of: first, local: local.contextSize)
-    }
-
-    /// Reads the model list of the provider the chain starts with, so `routeWindows` finds it remembered instead of waiting on the network after the prompt is built.
-    func warmWindow(choice: ModelArgument?, local: DeferredBackend, slot: AuxSlot? = nil) async {
-        let router = router(choice: choice, slot: slot)
-        if let entry = router.chain.first, case .cloud(let provider) = entry.route { _ = await router.window(of: Hop(.cloud(provider), model: entry.model), local: local.contextSize) }
+        await router(choice: choice, slot: slot).firstWindow(local: local, localSeesImages: localSeesImages)
     }
 
     /// What answered a turn: the routed model's current target, or the local model once it has been used. Nil while nothing has started.
@@ -603,11 +661,9 @@ final class RickCore {
         catch { extensionError = error.localizedDescription }
         await refreshDependencyStatus()
     }
-    func refreshDependencyStatus() async {
-        var next: [String: MCPDependencyStatus] = [:]
-        for server in Set(skillCatalog.flatMap { $0.mcp.map(\.server) }) { next[server] = await mcp.status(of: server) }
-        dependencyStatus = next
-    }
+    var skillServers: [String] { Array(Set(skillCatalog.flatMap { $0.mcp.map(\.server) })) }
+    func refreshDependencyStatus() async { noteDependencyStatus(await mcp.statuses(of: skillServers)) }
+    func noteDependencyStatus(_ found: [String: MCPDependencyStatus]) { if dependencyStatus != found { dependencyStatus = found } }
     func importSkill(_ url: URL) async throws { _ = try await skillLibrary.install(from: url); await refreshSkills() }
     func removeSkill(_ name: String) async throws {
         try await skillLibrary.remove(name: name)
@@ -675,5 +731,34 @@ final class RickCore {
         do { mcpStatus[name] = .connected(tools: try await mcp.tools(server: name).count) }
         catch { mcpStatus[name] = .failed(error.localizedDescription) }
         await refreshDependencyStatus()
+    }
+}
+
+/// What a turn asks of its route before it builds the prompt. They hold no main-actor state, so a turn runs them off the main actor.
+extension ModelRouter {
+    func firstWindow(local: DeferredBackend, localSeesImages: Bool) async -> Int {
+        guard let first = plan(.init(tokens: 0, images: false), localWindow: local.contextSize, localSeesImages: localSeesImages).hops.first else { return local.contextSize }
+        return await window(of: first, local: local.contextSize)
+    }
+
+    /// Reads the model list of the provider the chain starts with, so `windows` finds it remembered instead of waiting on the network after the prompt is built.
+    func warm(local: DeferredBackend) async {
+        if let entry = chain.first, case .cloud(let provider) = entry.route { _ = await window(of: Hop(.cloud(provider), model: entry.model), local: local.contextSize) }
+    }
+
+    /// The window of every target a turn could land on, the first target first, so each gets the tools and results sized for it.
+    /// `offMac` names the targets, a fallback included, that answer off this Mac; empty when none do.
+    /// `enforces` says, per target, whether its model family gets the prompt text that makes it act instead of promising to.
+    func windows(for request: ModelRequest, local: DeferredBackend, localSeesImages: Bool) async -> (windows: [Int], enforces: [Bool], offMac: [String]) {
+        let plan = plan(.init(request), localWindow: local.contextSize, localSeesImages: localSeesImages)
+        // Each cloud target may read its provider's model list, so they are read together and returned in the plan's order.
+        let windows = await withTaskGroup(of: (Int, Int).self) { group in
+            for (index, hop) in plan.hops.enumerated() { group.addTask { (index, await window(of: hop, local: local.contextSize)) } }
+            var windows = [Int](repeating: 0, count: plan.hops.count)
+            for await (index, window) in group { windows[index] = window }
+            return windows
+        }
+        let enforces = plan.hops.map { hop in recorded(hop).map { SystemPrompt.enforcesToolUse(provider: $0.provider, model: $0.model) } ?? true }
+        return (windows, enforces, plan.targets.filter(\.leavesMac).map(\.name))
     }
 }

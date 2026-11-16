@@ -2,6 +2,7 @@ import Foundation
 import RHome
 import Testing
 @testable import RChat
+import RTestSupport
 
 @MainActor private final class Answering: ApprovalPresenter {
     var decision: ApprovalDecision
@@ -11,7 +12,7 @@ import Testing
 }
 
 @MainActor private func settings(alwaysAllow: [String] = []) throws -> ConfigFile<RickSettings> {
-    let url = FileManager.default.temporaryDirectory.appendingPathComponent("rick-grants-\(UUID().uuidString).json")
+    let url = TestScratch.url("rick-grants-\(UUID().uuidString).json")
     let file = ConfigFile(url: url, fallback: RickSettings(), decode: RickSettings.decode, encode: { try $0.encoded() })
     if !alwaysAllow.isEmpty { try file.update { $0.alwaysAllow = alwaysAllow } }
     return file
@@ -83,7 +84,7 @@ struct ApprovalGrantTests {
     }
 
     @Test func theGrantsFileKeepsOnlyLiveHourGrantsAndReadsTheOldFormatAsReversible() async throws {
-        let url = FileManager.default.temporaryDirectory.appendingPathComponent("rick-grants-\(UUID().uuidString).json")
+        let url = TestScratch.url("rick-grants-\(UUID().uuidString).json")
         defer { try? FileManager.default.removeItem(at: url) }
         let live = ApprovalGrant(tool: "files", action: "write", ceiling: .system, lifetime: .until(.now.addingTimeInterval(1_800)), source: "card")
         let gone = ApprovalGrant(tool: "files", action: "move", lifetime: .until(.now.addingTimeInterval(-5)), source: "card")

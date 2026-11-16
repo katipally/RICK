@@ -71,8 +71,48 @@ public actor MemoryStore {
     private let vectors: MemoryVectors?
     private var loggedKeywordFallback = false
     private var warming: Task<Void, Never>?
-    /// The parsed facts, valid while the folder's and profile's modification dates are unchanged: a turn costs two stats, not a listing and up to `scanLimit` reads. Every write here drops it; a hand edit that adds or removes a file changes the date.
-    private var indexed: (facts: [MemoryFact], stamp: [Date?])?
+    /// The parsed facts, valid while the folder's and profile's modification dates are unchanged: a turn costs two stats, not a listing and up to `scanLimit` reads. A save here updates it in place under the folder lock
+    /// and keeps it only if it was valid just before; a hand edit that adds or removes a file changes the date.
+    private var indexed: Index?
+
+    /// The `scanLimit` newest files, whether or not they parse, so a save or removal can be applied without listing the folder again.
+    private struct Index {
+        struct Slot { let id: String; let modified: Date; let fact: MemoryFact? }
+        var slots: [Slot]
+        /// Whether the folder holds files beyond `slots`.
+        var truncated: Bool
+        var stamp: [Date?]
+        var facts: [MemoryFact]
+
+        init(slots: [Slot], truncated: Bool, stamp: [Date?]) {
+            self.slots = slots
+            self.truncated = truncated
+            self.stamp = stamp
+            facts = []
+            sortFacts()
+        }
+
+        private mutating func sortFacts() {
+            facts = slots.compactMap(\.fact).sorted { $0.created != $1.created ? $0.created > $1.created : $0.id < $1.id }
+        }
+
+        /// O(S log S) for S slots, at most `scanLimit`.
+        mutating func put(_ slot: Slot) {
+            truncated = truncated || (slots.count == MemoryStore.scanLimit && !slots.contains { $0.id == slot.id })
+            slots.removeAll { $0.id == slot.id }
+            slots.insert(slot, at: slots.firstIndex { $0.modified <= slot.modified } ?? slots.count)
+            if slots.count > MemoryStore.scanLimit { slots.removeLast(); truncated = true }
+            sortFacts()
+        }
+
+        /// False when a file beyond `slots` would take the removed one's place, so the folder has to be read again.
+        mutating func remove(_ id: String) -> Bool {
+            guard !truncated else { return false }
+            slots.removeAll { $0.id == id }
+            sortFacts()
+            return true
+        }
+    }
     /// Unit vectors by fact id, with the text each was made from, so a turn embeds only its query. At most `scanLimit` entries; the file cache in `.vectors` backs it.
     private var vectorMemo: [String: (text: String, vector: [Float])] = [:]
     /// The facts `memory search` returned, by the task that asked, oldest task first. In memory only: it tells a surface which memories shaped a reply.
@@ -115,12 +155,12 @@ public actor MemoryStore {
         let source = source.split(whereSeparator: \.isWhitespace).joined(separator: " ")
         guard !fact.isEmpty else { throw MemoryError.empty }
         guard !source.isEmpty else { throw MemoryError.missingSource }
-        guard fact.count <= maxFactCharacters else { throw MemoryError.tooLong(maxFactCharacters) }
+        guard fact.fits(characters: maxFactCharacters) else { throw MemoryError.tooLong(maxFactCharacters) }
         guard !SecretGuard.looksSecret(fact), !SecretGuard.looksSecret(source) else { throw MemoryError.secret }
-        return (fact, String(source.prefix(maxSourceCharacters)))
+        return (fact, source.clipped(characters: maxSourceCharacters))
     }
 
-    /// Saves a fact, or refreshes the one that already says the same thing, and embeds it. O(F log F) for F files in the folder, plus one embedding.
+    /// Saves a fact, or refreshes the one that already says the same thing, and embeds it. O(S log S) for the S at most `scanLimit` indexed facts while the index is valid, else O(F log F) for F files in the folder; plus one embedding.
     /// An origin that is an agent's namespace keeps the fact private to that agent, and only a fact in the same namespace is refreshed, so an agent never overwrites another's or the shared memory.
     @discardableResult
     public func remember(_ fact: String, source: String, origin: String = "") async throws -> MemoryFact {
@@ -214,6 +254,9 @@ public actor MemoryStore {
     /// Newest first.
     public func facts() -> [MemoryFact] { scan() }
 
+    /// What a namespace can see, newest first: the shared facts and, for an agent, its own.
+    public func list(namespace: String? = nil) -> [MemoryFact] { visible(to: namespace) }
+
     public func fact(id: String) -> MemoryFact? {
         id.isEmpty || id.contains("/") || id == Self.profileID ? nil : Self.load(file(id))
     }
@@ -282,10 +325,20 @@ public actor MemoryStore {
 
     /// Facts for one message, as many as fit `characters` and at most `limit`: the best matches for `query`, then facts saved since `since`, leaving out those the `shown` snapshot already lists. O(F log F).
     public func recall(matching query: String, shown: String, since: Date, characters: Int, limit: Int = 6, namespace: String? = nil) async -> [MemoryFact] {
+        Self.recalled(from: await recallCandidates(matching: query, since: since, namespace: namespace), shown: shown, characters: characters, limit: limit)
+    }
+
+    /// What `recall` chooses from, in its order: the matches for `query`, best first, then the facts saved since `since`. It does not depend on what `shown` lists, so it can be read while the snapshot is.
+    public func recallCandidates(matching query: String, since: Date, namespace: String? = nil) async -> [MemoryFact] {
         let facts = visible(to: namespace)
         let matched = Self.fused(facts, against: query, similarity: await similarities(of: facts, to: query)).filter { $0.score > 0 }.map(\.fact)
+        return matched + facts.filter { $0.created >= since }
+    }
+
+    /// The first `limit` of `candidates` that `shown` does not list, once each, whose lines fit `characters`. O(candidates).
+    public static func recalled(from candidates: [MemoryFact], shown: String, characters: Int, limit: Int = 6) -> [MemoryFact] {
         var used = 0, seen = Set<String>(), kept: [MemoryFact] = []
-        for fact in matched + facts.filter({ $0.created >= since }) where kept.count < limit {
+        for fact in candidates where kept.count < limit {
             let line = String(fact.text.prefix(Self.maxFactCharacters))
             guard !shown.contains("- " + line), seen.insert(fact.id).inserted, used + line.count + 3 <= characters else { continue }
             kept.append(fact)
@@ -314,16 +367,26 @@ public actor MemoryStore {
 
     private func replace(_ id: String, with text: String?, operation: String) throws {
         let url = file(id)
-        let before = try? String(contentsOf: url, encoding: .utf8)
         try FileManager.default.createDirectory(at: journalDirectory, withIntermediateDirectories: true)
-        lastStamp = max(Int(now().timeIntervalSince1970 * 1000), lastStamp + 1)
-        let entry = MemoryJournalEntry(id: "\(lastStamp)-\(Self.newID())", date: now(), operation: operation, factID: id, before: before, after: text)
-        do {
-            try JSONEncoder().encode(entry).write(to: journalDirectory.appendingPathComponent(entry.id + ".json"), options: .atomic)
-            if let text { try Data(text.utf8).write(to: url, options: .atomic) } else { try? FileManager.default.removeItem(at: url) }
-        } catch { throw DiskFull.mapped(error, saving: "this memory") }
+        try locked { held in
+            let before = try? String(contentsOf: url, encoding: .utf8)
+            let valid = held && indexed?.stamp == Self.stamp(of: directory, profile: file(Self.profileID))
+            lastStamp = max(Int(now().timeIntervalSince1970 * 1000), lastStamp + 1)
+            let entry = MemoryJournalEntry(id: "\(lastStamp)-\(Self.newID())", date: now(), operation: operation, factID: id, before: before, after: text)
+            do {
+                try JSONEncoder().encode(entry).write(to: journalDirectory.appendingPathComponent(entry.id + ".json"), options: .atomic)
+                if let text { try Data(text.utf8).write(to: url, options: .atomic) } else { try? FileManager.default.removeItem(at: url) }
+            } catch { indexed = nil; throw DiskFull.mapped(error, saving: "this memory") }
+            guard valid, var index = indexed else { indexed = nil; return }
+            let kept: Bool
+            if id == Self.profileID { kept = true }
+            else if text == nil { kept = index.remove(id) }
+            else if let modified = try? url.resourceValues(forKeys: [.contentModificationDateKey]).contentModificationDate { index.put(.init(id: id, modified: modified, fact: Self.load(url))); kept = true }
+            else { kept = false }
+            index.stamp = Self.stamp(of: directory, profile: file(Self.profileID))
+            indexed = kept ? index : nil
+        }
         vectors?.remove(id)
-        indexed = nil
         vectorMemo[id] = nil
         for run in onChanged { run(id) }
         for stale in files(in: journalDirectory, ext: "json").sorted(by: { $0.lastPathComponent > $1.lastPathComponent }).dropFirst(Self.journalLimit) {
@@ -334,20 +397,40 @@ public actor MemoryStore {
     /// Drops the cached index so the next read rescans the folder. Call when a surface opens, so an edit in place is seen.
     public func refresh() { indexed = nil }
 
-    /// O(1) while the index is valid; otherwise O(F log F) for F files.
-    private func scan() -> [MemoryFact] {
-        let stamp = [directory, file(Self.profileID)].map { try? $0.resourceValues(forKeys: [.contentModificationDateKey]).contentModificationDate }
-        if let indexed, indexed.stamp == stamp { return indexed.facts }
-        let facts = rescan()
-        indexed = (facts, stamp)
-        return facts
+    /// Read with `attributesOfItem`: a URL caches its resource values, so a long-lived URL would report a change made by another store as the old date.
+    private static func stamp(of directory: URL, profile: URL) -> [Date?] {
+        [directory, profile].map { try? FileManager.default.attributesOfItem(atPath: $0.path)[.modificationDate] as? Date }
     }
 
-    private func rescan() -> [MemoryFact] {
-        let newest = files(in: directory, ext: "md").filter { $0.deletingPathExtension().lastPathComponent != Self.profileID }
+    /// O(1) while the index is valid; otherwise O(F log F) for F files.
+    private func scan() -> [MemoryFact] {
+        let stamp = Self.stamp(of: directory, profile: file(Self.profileID))
+        if let indexed, indexed.stamp == stamp { return indexed.facts }
+        let found = rescan(stamp)
+        indexed = found
+        return found.facts
+    }
+
+    private func rescan(_ stamp: [Date?]) -> Index {
+        let all = files(in: directory, ext: "md").filter { $0.deletingPathExtension().lastPathComponent != Self.profileID }
             .compactMap { url in (try? url.resourceValues(forKeys: [.contentModificationDateKey]).contentModificationDate).map { (url, $0) } }
-            .sorted { $0.1 > $1.1 }.prefix(Self.scanLimit)
-        return newest.compactMap { Self.load($0.0) }.sorted { $0.created != $1.created ? $0.created > $1.created : $0.id < $1.id }
+            .sorted { $0.1 > $1.1 }
+        let slots = all.prefix(Self.scanLimit).map { Index.Slot(id: $0.0.deletingPathExtension().lastPathComponent, modified: $0.1, fact: Self.load($0.0)) }
+        return Index(slots: slots, truncated: all.count > Self.scanLimit, stamp: stamp)
+    }
+
+    /// Holds an advisory `flock` on a `.lock` file in the folder, so a second store or the CLI saving here cannot land between this store's write and the stamp it records for its index.
+    /// `held` is false when the lock could not be taken in about a second; the save goes ahead without it and the index is dropped.
+    private func locked(_ body: (_ held: Bool) throws -> Void) throws {
+        let fd = open(directory.appendingPathComponent(".lock").path, O_RDWR | O_CREAT | O_CLOEXEC, 0o600)
+        guard fd >= 0 else { return try body(false) }
+        defer { close(fd) }
+        let deadline = ContinuousClock.now + .seconds(1)
+        while flock(fd, LOCK_EX | LOCK_NB) != 0 {
+            guard errno == EWOULDBLOCK, ContinuousClock.now < deadline else { return try body(false) }
+            usleep(1_000)
+        }
+        try body(true)
     }
 
     private func files(in folder: URL, ext: String) -> [URL] {
@@ -360,7 +443,7 @@ public actor MemoryStore {
     /// Cosine similarity of `query` to each fact that could be embedded within `embedBudget`; facts that could not are left out. Empty, and logged once, when there is no embedder or it did not answer.
     /// O(F * d) for F facts of d dimensions (F is at most `scanLimit`), with no file reads or embeddings once the facts are in `vectorMemo`. Past about 10,000 facts, raise `scanLimit` only together with an approximate nearest neighbor index.
     private func similarities(of facts: [MemoryFact], to query: String) async -> [String: Float] {
-        guard !Self.fold(query).isEmpty else { return [:] }
+        guard !facts.isEmpty, !Self.fold(query).isEmpty else { return [:] }
         let span = Perf.begin(.memorySearch)
         defer { Perf.end(span, "facts=\(facts.count)") }
         let deadline = ContinuousClock.now + embedBudget

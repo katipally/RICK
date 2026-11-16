@@ -69,20 +69,19 @@ struct PinnedFactsEditor: View {
 
 /// A name typed in the list itself, for a new side chat or a rename; a system alert would pop at the screen's bottom and the notch would close.
 struct InlineNameRow: View {
-    let placeholder: LocalizedStringKey
+    let placeholder: LocalizedStringResource
     let confirmTitle: LocalizedStringKey
     @Binding var name: String
     /// Optional pinned facts, typed with the name; nil for a rename.
     var facts: Binding<String>? = nil
     let confirm: () -> Void
     let cancel: () -> Void
-    @FocusState private var focused: Bool
 
     var body: some View {
         VStack(alignment: .leading, spacing: RickSpacing.sm) {
-            TextField(placeholder, text: $name).rickField().focused($focused).onSubmit(confirm)
+            RickTextField(placeholder, text: $name, focusOnAppear: true, onSubmit: confirm)
             if let facts {
-                TextField("Pinned facts, one per line (optional)", text: facts, axis: .vertical).lineLimit(1...4).rickField()
+                RickTextField("Pinned facts, one per line (optional)", text: facts, lines: 1...4)
                 PinnedFactsFeedback(text: facts.wrappedValue)
             }
             HStack(spacing: RickSpacing.sm) {
@@ -92,7 +91,6 @@ struct InlineNameRow: View {
             }
         }
         .rickCard(.tile)
-        .onAppear { focused = true }
     }
 }
 
@@ -124,6 +122,8 @@ struct CurrentChatRow: View {
     let messageCount: Int
     let open: () -> Void
     var rename: (() -> Void)? = nil
+    /// Asks to delete this chat; nil while a reply is being written, since the live transcript cannot be removed mid-run.
+    var delete: (() -> Void)? = nil
     var toggleArchive: (() -> Void)? = nil
     var archived = false
     /// Saves the pinned facts of a side chat; nil for any other chat.
@@ -153,6 +153,7 @@ struct CurrentChatRow: View {
                         if savePinned != nil { IconAction(symbol: "pin", label: "Pinned facts") { editingPinned = true } }
                         if let rename { IconAction(symbol: "pencil", label: "Rename conversation", action: rename) }
                         if let toggleArchive { IconAction(symbol: archived ? "tray.and.arrow.up" : "archivebox", label: archived ? "Unarchive side chat" : "Archive side chat", action: toggleArchive) }
+                        if let delete { IconAction(symbol: "trash", label: "Delete conversation", action: delete) }
                     }
                     .transition(.opacity)
                 }
@@ -172,15 +173,33 @@ struct CurrentChatRow: View {
             if savePinned != nil { Button("Pinned facts…") { editingPinned = true } }
             if let rename { Button("Rename…", action: rename) }
             if let toggleArchive { Button(archived ? "Unarchive" : "Archive", action: toggleArchive) }
+            if let delete { Button("Delete", role: .destructive, action: delete) }
         }
-        .popover(isPresented: $editingPinned) {
+        .heldPopover(isPresented: $editingPinned) {
             PinnedFactsEditor(facts: pinnedFacts, save: { savePinned?($0); editingPinned = false }, cancel: { editingPinned = false })
         }
-        .onHover { hovering in withAnimation(RickMotion.micro) { isHovering = hovering } }
+        .tracksHover($isHovering)
         .accessibilityLabel(Text("Current chat, \(title)"))
         .accessibilityAction(named: Text("Pinned facts")) { if savePinned != nil { editingPinned = true } }
         .accessibilityAction(named: Text("Rename")) { rename?() }
         .accessibilityAction(named: Text(archived ? "Unarchive" : "Archive")) { toggleArchive?() }
+        .accessibilityAction(named: Text("Delete")) { delete?() }
+    }
+}
+
+extension View {
+    /// Keeps `isHovering` true while the pointer is over this row. `onHover` reports only crossings, so a row rebuilt under a still pointer
+    /// (an inline confirm cancelled, a lazy row scrolled in) would never learn it is hovered; the continuous phase also reports every move over it.
+    func tracksHover(_ isHovering: Binding<Bool>) -> some View {
+        onContinuousHover { phase in
+            let over: Bool
+            switch phase {
+            case .active: over = true
+            case .ended: over = false
+            }
+            guard over != isHovering.wrappedValue else { return }
+            withAnimation(RickMotion.micro) { isHovering.wrappedValue = over }
+        }
     }
 }
 
@@ -232,7 +251,7 @@ struct TaskRow: View {
                 .fill(isHovering ? Color.rickSurfaceHover : Color.rickSurface)
                 .strokeBorder(Color.rickStroke, lineWidth: RickSize.hairline)
         )
-        .onHover { hovering in withAnimation(RickMotion.micro) { isHovering = hovering } }
+        .tracksHover($isHovering)
         .accessibilityHint("Shows the plan, timeline and result")
     }
 }

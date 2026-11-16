@@ -31,7 +31,7 @@ public enum DesktopRequestPolicy {
 }
 
 /// The read-only turn's `computer`: the same tool, limited to reading.
-struct ReadOnlyComputerTool: Tool {
+struct ReadOnlyComputerTool: Tool, ReadOnlyCall {
     let name = "computer"
     /// The same words and schema as `ComputerTool`, so a read-only turn lists the identical tool and the model's prompt cache holds; the refusal happens when an input is called.
     var description: String { ComputerTool(control: control).description }

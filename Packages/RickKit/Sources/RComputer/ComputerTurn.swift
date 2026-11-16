@@ -62,6 +62,17 @@ public final class ComputerTurn {
         }
     }
 
+    /// Shared by the turn's own `window_dom` tools and the worker's, so a tab bound by one is verified by the other. The driver starts on the first call, not when the tools are listed.
+    private func domSession() -> WindowDOMSession {
+        if let windowDOM { return windowDOM }
+        let created = WindowDOMSession(client: DeferredDriver { [weak self] in
+            guard let self else { throw CancellationError() }
+            return try self.driverClient()
+        }, consent: consent, budget: budget, trace: trace)
+        windowDOM = created
+        return created
+    }
+
     private func workerSession() -> DesktopWorkerSession {
         if let worker { return worker }
         let catalog = skills.prefix(12).map { "\($0.name): \(String($0.description.prefix(140)))" }.joined(separator: "\n")
@@ -128,8 +139,22 @@ public final class ComputerTurn {
         // The same three tools whether or not the turn is read-only, so the list does not change with the message; a read-only turn refuses input and the worker when they are called.
         let computer: any Tool = readOnly ? TurnComputerTool(base: ReadOnlyComputerTool(control: controlProvider), validate: validate, ownership: ownership, shared: true)
             : TurnComputerTool(base: ComputerTool(control: controlProvider), validate: validate, ownership: ownership, shared: true)
+        let dom = domSession()
         return [computer, TurnComputerTool(base: ScreenContextTool(session: screen), validate: validate, ownership: ownership, shared: true),
+         TurnComputerTool(base: TaskVerificationTool(session: access), validate: validate, ownership: ownership, shared: true),
+         TurnComputerTool(base: WindowDOMTool(session: dom), validate: validate, ownership: ownership, shared: true),
+         TurnComputerTool(base: WindowDOMVerificationTool(session: dom), validate: validate, ownership: ownership, shared: true),
          DesktopWorkerTool(session: workerSession(), readOnly: readOnly)]
+    }
+
+    /// One read of a control in `app` for a plan step's check: with `text` empty the control must exist, else it must hold exactly `text`. `met` is nil when the app cannot answer.
+    public func readElement(app: String, label: String, text: String) async -> (met: Bool?, evidence: String) {
+        guard !ended else { return (nil, "Computer control ended.") }
+        do {
+            let read = try await control().check(ComputerAction(operation: .verify, app: app, target: label, text: text))
+            return (read.verified == "unknown" ? nil : read.verified == "true", read.text)
+        } catch is CancellationError { return (nil, "Cancelled.") }
+        catch { return (nil, AppControl.render(error)) }
     }
 
     /// False until the turn's first computer call creates the driver, and after the turn ends. Without a driver no element token can resolve.
@@ -168,6 +193,12 @@ public final class ComputerTurn {
     }
 }
 
+private struct DeferredDriver: DesktopDriverCalling {
+    let driver: @MainActor @Sendable () throws -> RickComputerDriver
+    func call(_ name: String, _ arguments: [String: JSONValue]) async throws -> JSONValue { try await driver().call(name, arguments) }
+    func close() async {}
+}
+
 /// Only the admitted worker may use the shared desktop while it is active. The parent cannot race
 /// a tool batch against its child, and the worker receives raw tools without another delegation tool.
 /// A `shared` tool lets calls overlap, each serialized per app by `AppLocks`, and only the worker excludes them.
@@ -194,4 +225,12 @@ struct TurnComputerTool<Base: Tool>: Tool, SchemaVariant where Base.Arguments: S
         try Task.checkCancellation()
         return try await base.call(arguments: arguments)
     }
+}
+
+extension TurnComputerTool: RepeatTolerant where Base: RepeatTolerant {
+    func toleratesRepeat(_ arguments: Base.Arguments) -> Bool { base.toleratesRepeat(arguments) }
+}
+
+extension TurnComputerTool: ReadOnlyCall where Base: ReadOnlyCall {
+    func isReadOnly(_ arguments: Base.Arguments) -> Bool { base.isReadOnly(arguments) }
 }

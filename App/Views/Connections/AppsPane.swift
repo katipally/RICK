@@ -17,13 +17,13 @@ struct AppsPane: View {
                                isOn: Binding(get: { control }, set: { value in report.attempt { try core.setAppControl(value) } }))
             }
             HStack(spacing: RickSpacing.sm) {
-                TextField("Search apps", text: $query).rickField()
+                RickTextField("Search apps", text: $query)
                 Button { Task { await connector.refreshInstalled(force: true) } } label: { Image(systemName: "arrow.clockwise") }
                     .buttonStyle(.rick(.ghost, size: .bare)).disabled(connector.scanning).help("Look for apps again").accessibilityLabel("Look for apps again")
             }
             list(connector: connector, control: control)
         }
-        .task { await connector.reload(); await connector.refreshInstalled() }
+        .taskAfterSwap(id: true, waits: connector.installed != nil) { await connector.reload(); await connector.refreshInstalled() }
     }
 
     @ViewBuilder private func list(connector: AppConnector, control: Bool) -> some View {
@@ -231,7 +231,7 @@ private struct ConnectedAppRow: View {
                             }
                             .frame(maxWidth: .infinity, alignment: .leading)
                             Toggle("", isOn: Binding(get: { command.enabled }, set: { on in report.perform { try await core.setAppCommandEnabled(command.name, enabled: on, bundleID: map.bundleID) } }))
-                                .labelsHidden().accessibilityLabel("\(command.name) in \(map.appName)")
+                                .labelsHidden().accessibilityLabel("\(command.name) in \(map.appName)").toggleStyle(RickToggleStyle(showsLabel: false))
                         }
                     }
                 }

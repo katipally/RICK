@@ -2,6 +2,7 @@ import Foundation
 import RHome
 import Testing
 @testable import RChat
+import RTestSupport
 
 @MainActor private final class Allowing: ApprovalPresenter {
     private(set) var asked = 0
@@ -9,7 +10,7 @@ import Testing
 }
 
 @MainActor private func makeApprover(window: CancelWindow?, enabled: Bool = true) throws -> (Approver, Allowing) {
-    let url = FileManager.default.temporaryDirectory.appendingPathComponent("rick-cancel-\(UUID().uuidString).json")
+    let url = TestScratch.url("rick-cancel-\(UUID().uuidString).json")
     let file = ConfigFile(url: url, fallback: RickSettings(), decode: RickSettings.decode, encode: { try $0.encoded() })
     try file.update { $0.alwaysAllow = [send().key]; $0.cancelWindow = enabled }
     let presenter = Allowing()

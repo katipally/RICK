@@ -48,6 +48,7 @@ rick: the command line for Rick. Rick.app runs the work; this talks to it.
   rick tools [list | call NAME JSON] list tools, or run one through the approval gate; reads of Calendar, Reminders,
                                      Contacts, Mail, Messages and files outside your workspace ask first
   rick skills [list|show NAME|install PATH|rm NAME]
+  rick routes [list|rm ID]           routes Rick learned from its own verified runs; remove one to forget it
   rick audit [-n COUNT]              what Rick did and who allowed it
   rick undo ID                       reverse a change
   rick doctor                        what works right now
@@ -56,8 +57,9 @@ rick: the command line for Rick. Rick.app runs the work; this talks to it.
   rick app APP COMMAND [--option value ...] [--json]
                                      run an app command through Rick (its approvals apply). Nonzero exit when the command fails
   rick app start|stop|status         the engine host (stop quits it; running tasks resume at the next start); login on|off|status starts it at login
-  rick routines [list]               scheduled tasks, each with its next time and last result
-  rick routines add NAME PROMPT --every 30m | --at 08:00 [--days weekdays|mon,wed] | --once 2026-12-24T09:00
+  rick routines [list]               everything scheduled: routines, reminders, timers and follow-ups, each with its next time and last result
+  rick routines add NAME [PROMPT] --every 30m | --at 08:00 [--days weekdays|mon,wed] | --once 2026-12-24T09:00
+                                     [--remind]: a reminder that shows a notice instead of running PROMPT, which is then an optional note
                                      [--zone Europe/Berlin] [--missed run|skip]
                                      [--watch FILE | --when calendar-changes [--ahead HOURS] | --when task-finished]: the model
                                      runs only when the check finds a change; a quiet tick costs no tokens

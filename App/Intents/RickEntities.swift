@@ -131,15 +131,15 @@ struct RoutineEntity: IndexedEntity {
 struct RoutineEntityQuery: EntityStringQuery, IndexedEntityQuery {
     func entities(for identifiers: [String]) async throws -> [RoutineEntity] {
         let wanted = Set(identifiers)
-        return try await RickRuntime.shared.routines().list().filter { wanted.contains($0.id) }.map(RoutineEntity.init)
+        return try await RickRuntime.shared.routines().list(promptsOnly: true).filter { wanted.contains($0.id) }.map(RoutineEntity.init)
     }
 
-    func suggestedEntities() async throws -> [RoutineEntity] { try await RickRuntime.shared.routines().list().map(RoutineEntity.init) }
+    func suggestedEntities() async throws -> [RoutineEntity] { try await RickRuntime.shared.routines().list(promptsOnly: true).map(RoutineEntity.init) }
     func entities(matching string: String) async throws -> [RoutineEntity] { try await Self.find(string, in: RickRuntime.shared.routines()) }
 
     static func find(_ text: String, in routines: RoutineStore) async throws -> [RoutineEntity] {
         let text = text.trimmingCharacters(in: .whitespacesAndNewlines)
-        return try await routines.list().filter { text.isEmpty || $0.name.localizedStandardContains(text) || $0.prompt.localizedStandardContains(text) }.map(RoutineEntity.init)
+        return try await routines.list(promptsOnly: true).filter { text.isEmpty || $0.name.localizedStandardContains(text) || $0.prompt.localizedStandardContains(text) }.map(RoutineEntity.init)
     }
 
     func reindexEntities(for identifiers: [String], indexDescription: CSSearchableIndexDescription) async throws {

@@ -7,7 +7,7 @@ import Foundation
 ///     rick://open            the chat
 ///     rick://chat/ID         that conversation, continued in the chat
 ///     rick://memory[/ID]     Routines > Memory, the list of saved memories
-///     rick://reminders       Routines > One-time
+///     rick://reminders       Routines, where reminders now live
 ///     rick://routines        Routines
 ///     rick://app/ID/COMMAND  the chat, with a request to use that App CLI command in the composer, never sent
 enum DeepLink: Equatable {
@@ -71,8 +71,7 @@ enum DeepLink: Equatable {
             services.manager.openChat()
             services.chat.continueConversation(segmentID: id)
         case .memory: services.manager.openMemory()
-        case .reminders: services.manager.openReminders()
-        case .routines: services.manager.openRoutines()
+        case .reminders, .routines: services.manager.openRoutines()
         case .app(let bundleID, let name):
             services.manager.openChat()
             guard let map = await services.core.appConnector.store.map(for: bundleID), let command = map.command(named: name), command.enabled else { return }

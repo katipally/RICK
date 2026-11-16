@@ -102,3 +102,21 @@ private func clock(_ date: Date, in zone: TimeZone) -> String {
         #expect(try decoder.decode(RoutineSchedule.self, from: encoder.encode(schedule)) == schedule)
     }
 }
+
+@Test func anIntervalCountsFromTheSlotItWasDueAtSoItsTimesStayOnOneGridHoweverLateEachRunIs() {
+    let slot = date("2026-11-02T08:00:00Z"), hourly = RoutineSchedule.every(seconds: 3600)
+    #expect(hourly.next(after: slot, slot: slot, in: utc) == date("2026-11-02T09:00:00Z"))
+    #expect(hourly.next(after: date("2026-11-02T08:00:37Z"), slot: slot, in: utc) == date("2026-11-02T09:00:00Z"), "a run 37 seconds late does not push the next one back")
+    #expect(hourly.next(after: date("2026-11-04T08:20:00Z"), slot: slot, in: utc) == date("2026-11-04T09:00:00Z"), "times missed while asleep are skipped, not made up")
+    #expect(hourly.next(after: date("2026-11-04T09:00:00Z"), slot: slot, in: utc) == date("2026-11-04T10:00:00Z"), "strictly after")
+    let grid = date("2026-11-02T08:00:00.753Z"), point = grid.addingTimeInterval(86_400 * 30)
+    #expect(RoutineSchedule.every(seconds: 600).next(after: point.addingTimeInterval(-0.0004), slot: grid, in: utc) == point.addingTimeInterval(600), "a time under a millisecond ahead reads back as already due, so it is not offered")
+    #expect(hourly.next(after: date("2026-11-02T07:20:00Z"), slot: slot, in: utc) == date("2026-11-02T08:00:00Z"), "the grid reaches back, as after a clock set back")
+    #expect(hourly.next(after: date("2026-11-02T08:20:00Z"), in: utc) == date("2026-11-02T09:20:00Z"), "with no slot it counts from now")
+    var at = slot
+    for _ in 0..<200 {
+        at = at.addingTimeInterval(3600 + 41)
+        let next = try! #require(hourly.next(after: at, slot: slot, in: utc))
+        #expect(next > at && next.timeIntervalSince(slot).truncatingRemainder(dividingBy: 3600) == 0)
+    }
+}

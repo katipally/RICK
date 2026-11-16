@@ -2,6 +2,7 @@ import ApplicationServices
 import CoreGraphics
 import Foundation
 import Testing
+import os
 @testable import RChat
 @testable import RComputer
 
@@ -113,6 +114,63 @@ private func read(_ driver: RickComputerDriver, _ extra: [String: JSONValue] = [
     let reply = try await read(driver, ["window_id": .number(555)])
     let report = ActionReport(reply)
     #expect(report.outcome == .refused && report.code == "window_id_not_found" && report.next == "call windows")
+}
+
+private func driver(capturing shots: @escaping @Sendable (Int) -> WindowShot, count: OSAllocatedUnfairLock<Int>) -> RickComputerDriver {
+    var host = ComputerHost()
+    host.windows = { [WindowRecord(windowID: windowID, pid: appPID, appName: "Fake", title: "Main", bounds: CGRect(x: 0, y: 0, width: 400, height: 300), layer: 0, zIndex: 1, isOnScreen: true)] }
+    host.capture = { _, _ in shots(count.withLock { $0 += 1; return $0 }) }
+    return RickComputerDriver(ax: FakeComputerAX(apps: [:]), host: host)
+}
+
+private func shot(frame: CGRect) -> WindowShot { WindowShot(png: Data([1]), pixelSize: CGSize(width: 800, height: 600), frame: frame) }
+private let screenshotOnly: [String: JSONValue] = ["include_screenshot": .bool(true), "include_accessibility_tree": .bool(false)]
+
+@Test func aCaptureSizedFromAFrameTheWindowNoLongerHasIsTakenAgain() async throws {
+    let calls = OSAllocatedUnfairLock(initialState: 0)
+    let resized = driver(capturing: { call in shot(frame: call == 1 ? CGRect(x: 0, y: 0, width: 400, height: 200) : CGRect(x: 0, y: 0, width: 400, height: 300)) }, count: calls)
+    let reply = try await read(resized, screenshotOnly)
+    #expect(calls.withLock { $0 } == 2, "the shot sized from a 400x200 frame was thrown away and the window shot again")
+    #expect(reply["structuredContent"]?["screenshot_frame_valid"] == .bool(true) && reply["structuredContent"]?["screenshot_scale"] == .number(2))
+}
+
+@Test func aWindowThatKeepsChangingSizeGivesNoScreenshotToAimFrom() async throws {
+    let calls = OSAllocatedUnfairLock(initialState: 0)
+    let moving = driver(capturing: { call in shot(frame: CGRect(x: 0, y: 0, width: 400, height: CGFloat(100 + call))) }, count: calls)
+    let reply = try await read(moving, screenshotOnly)
+    #expect(calls.withLock { $0 } == 2)
+    #expect(reply["structuredContent"]?["screenshot_frame_valid"] == .bool(false) && reply["structuredContent"]?["capture_id"] == nil)
+    #expect(reply["structuredContent"]?["screenshot_error"]?["message"]?.string?.contains("resized") == true)
+}
+
+@Test func aFrameWithinAPointOfTheWindowIsTheSameWindow() async throws {
+    let calls = OSAllocatedUnfairLock(initialState: 0)
+    let steady = driver(capturing: { _ in shot(frame: CGRect(x: 0, y: 0, width: 400.6, height: 299.5)) }, count: calls)
+    #expect(try await read(steady, screenshotOnly)["structuredContent"]?["screenshot_frame_valid"] == .bool(true))
+    #expect(calls.withLock { $0 } == 1)
+}
+
+@Test func aShotJustTakenHereIsReadBackWithoutDecodingItsPNG() {
+    let context = CGContext(data: nil, width: 8, height: 8, bitsPerComponent: 8, bytesPerRow: 0, space: CGColorSpaceCreateDeviceRGB(), bitmapInfo: CGImageAlphaInfo.premultipliedLast.rawValue)!
+    let image = context.makeImage()!
+    LocalShots.put("c-local", image)
+    let reply = JSONValue.object(["structuredContent": .object(["snapshot_id": .string("s1"), "capture_id": .string("c-local")]),
+                                  "content": .array([.object(["type": .string("image"), "data": .string("not a png")])])])
+    #expect(WindowRead(reply)?.image === image, "taken from the process's own copy, so the undecodable bytes were never looked at")
+    #expect(WindowRead(reply)?.image == nil, "and only once")
+}
+
+@Test func theCapturedImageIsKeptForOnlyTheNewestFewShots() {
+    let image = CGContext(data: nil, width: 1, height: 1, bitsPerComponent: 8, bytesPerRow: 0, space: CGColorSpaceCreateDeviceRGB(), bitmapInfo: CGImageAlphaInfo.premultipliedLast.rawValue)!.makeImage()!
+    for id in 0...LocalShots.capacity { LocalShots.put("kept-\(id)", image) }
+    #expect(LocalShots.take("kept-0") == nil && LocalShots.take("kept-\(LocalShots.capacity)") != nil)
+}
+
+@Test func aRawScreenCaptureKitErrorIsToldAsTheReadableLine() {
+    struct Raw: Error {}
+    #expect(WindowCapture.softened(CancellationError()) is CancellationError)
+    #expect(WindowCapture.softened(SoftFailure("kept")) is SoftFailure)
+    #expect((WindowCapture.softened(Raw()) as? SoftFailure)?.message.contains("could not be captured") == true || (WindowCapture.softened(Raw()) as? SoftFailure)?.message == ComputerPermissions.screenRecordingMessage)
 }
 
 @Test func listWindowsHidesOwnWindowsAndNonTopLevelLayersUnlessAPidIsNamed() async throws {

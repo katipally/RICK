@@ -1,25 +1,19 @@
 {
   "sourceLanguage" : "en",
   "strings" : {
-    "\"If unavailable, use This Mac\" is off, so Rick did not switch." : {
-      "comment" : "Refers to a Settings toggle by its label"
-    },
-    "%@ could not answer: %@ Answering with %@ instead." : {
-      "comment" : "Notice shown above a reply after a fallback; the arguments are a model name, a reason sentence, and the model that answered instead"
-    },
     "%@ made no picture. %@" : {
-      "comment" : "Chat error banner"
-    },
-    "%@ needs OpenAI's Responses API, which Rick does not support yet. Pick another model." : {
       "comment" : "Chat error banner"
     },
     "%@’s model" : {
       "comment" : "Names a model in a sentence about where a reply ran"
     },
-    "Apple declined the request. Private Cloud Compute needs an entitlement that Apple grants on request." : {
-      "comment" : "Why a model could not answer, ends the sentence: X could not answer: <reason> Answering with Y instead."
+    "Add This Mac to the fallback list in Settings to keep working when providers fail." : {
+      "comment" : "Refers to a Settings list"
     },
-    "Apple reports Private Cloud Compute as available. It needs an entitlement that Apple grants on request, so a build without it is refused when a reply is sent. Rick then answers on this Mac and says so." : {
+    "Apple declined it, since Private Cloud Compute needs an entitlement that Apple grants on request" : {
+      "comment" : "Why a model was unavailable, in the parentheses of: Model fallback: X unavailable (<reason>), using Y"
+    },
+    "Apple reports Private Cloud Compute as available. It needs an entitlement that Apple grants on request, so a build without it is refused when a reply is sent. Rick then moves to the next model in your list and says so." : {
       "comment" : "Settings note about Apple Private Cloud Compute"
     },
     "Claude declined this request. Rephrase it, or switch models." : {
@@ -46,29 +40,46 @@
     "it cannot read images here" : {
       "comment" : "Why a model was skipped, in the parentheses of a notice such as: Not using X (offline)"
     },
-    "it could not be reached." : {
-      "comment" : "Why a model could not answer, ends the sentence: X could not answer: <reason> Answering with Y instead."
+    "it could not be reached" : {
+      "comment" : "Why a model was unavailable, in the parentheses of: Model fallback: X unavailable (<reason>), using Y"
     },
     "it failed earlier" : {
       "comment" : "Why a model was skipped, in the parentheses of a notice such as: Not using X (offline)"
     },
-    "it is limiting requests." : {
-      "comment" : "Why a model could not answer, ends the sentence: X could not answer: <reason> Answering with Y instead."
+    "it is limiting requests" : {
+      "comment" : "Why a model was unavailable, in the parentheses of: Model fallback: X unavailable (<reason>), using Y"
     },
-    "it returned an error." : {
-      "comment" : "Why a model could not answer, ends the sentence: X could not answer: <reason> Answering with Y instead."
+    "it is out of credit" : {
+      "comment" : "Why a model was unavailable, in the parentheses of: Model fallback: X unavailable (<reason>), using Y"
+    },
+    "it returned an error" : {
+      "comment" : "Why a model was unavailable, in the parentheses of: Model fallback: X unavailable (<reason>), using Y"
     },
     "it was rejecting or limiting requests" : {
       "comment" : "Why a model was skipped, in the parentheses of a notice such as: Not using X (offline)"
     },
-    "its key was rejected." : {
-      "comment" : "Why a model could not answer, ends the sentence: X could not answer: <reason> Answering with Y instead."
+    "its key was rejected" : {
+      "comment" : "Why a model was unavailable, in the parentheses of: Model fallback: X unavailable (<reason>), using Y"
+    },
+    "Model fallback: %@ unavailable (%@), using %@" : {
+      "comment" : "Notice shown above a reply after a fallback; the arguments are a model name, a reason phrase, and the model that answered instead",
+      "localizations" : {
+        "en" : {
+          "stringUnit" : {
+            "state" : "new",
+            "value" : "Model fallback: %1$@ unavailable (%2$@), using %3$@"
+          }
+        }
+      }
     },
     "no API key" : {
       "comment" : "Why a model was skipped, in the parentheses of a notice such as: Not using X (offline)"
     },
     "no model chosen" : {
       "comment" : "Why a model was skipped, in the parentheses of a notice such as: Not using X (offline)"
+    },
+    "No model is ready. Add a provider key or This Mac to the model list in Settings." : {
+      "comment" : "Chat error banner"
     },
     "no server address" : {
       "comment" : "Why a model was skipped, in the parentheses of a notice such as: Not using X (offline)"
@@ -91,17 +102,20 @@
     "Private Cloud Compute is not ready yet. Check Apple Intelligence in System Settings." : {
       "comment" : "Settings note about Apple Private Cloud Compute"
     },
-    "Private Cloud Compute is unavailable because this build of Rick does not have Apple's Private Cloud Compute entitlement, which Apple grants on request. Rick answers on this Mac." : {
+    "Private Cloud Compute is unavailable because this build of Rick does not have Apple's Private Cloud Compute entitlement, which Apple grants on request. Rick skips it and moves to the next model in your list." : {
       "comment" : "Settings note about Apple Private Cloud Compute"
     },
     "Private Cloud Compute is unavailable." : {
       "comment" : "Settings note about Apple Private Cloud Compute"
     },
-    "The chosen model could not start. %@" : {
-      "comment" : "Error shown when a sub-agent has nowhere allowed to run; the argument is a sentence"
-    },
     "Reply cut off at the length limit." : {
       "comment" : "Appended to a reply that stopped at the model's output token limit"
+    },
+    "that model was not found" : {
+      "comment" : "Why a model was unavailable, in the parentheses of: Model fallback: X unavailable (<reason>), using Y"
+    },
+    "The chosen model could not start. %@" : {
+      "comment" : "Error shown when a sub-agent has nowhere allowed to run; the argument is a sentence"
     },
     "the on-device model" : {
       "comment" : "Names a model in a sentence about where a reply ran"
@@ -114,6 +128,9 @@
     },
     "waiting for your OK" : {
       "comment" : "Why a model was skipped, in the parentheses of a notice such as: Not using X (offline)"
+    },
+    "You’re offline. Model fallback: using this Mac." : {
+      "comment" : "Notice shown above a reply"
     }
   },
   "version" : "1.0"

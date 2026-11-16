@@ -11,7 +11,8 @@ import os
 public final class ScreenContextMonitor {
     public static let shared = ScreenContextMonitor()
     private var observer: NSObjectProtocol?
-    private(set) var lastApp: NSRunningApplication?
+    nonisolated private static let lastPID = OSAllocatedUnfairLock<pid_t?>(initialState: nil)
+    private var lastApp: NSRunningApplication? { Self.lastPID.withLock { $0 }.flatMap(NSRunningApplication.init(processIdentifier:)) }
 
     public func start() {
         guard observer == nil else { return }
@@ -26,7 +27,7 @@ public final class ScreenContextMonitor {
     private func remember(_ app: NSRunningApplication?) {
         guard let app, app.processIdentifier != ProcessInfo.processInfo.processIdentifier,
               app.activationPolicy == .regular else { return }
-        lastApp = app
+        Self.lastPID.withLock { $0 = app.processIdentifier }
     }
     func target(bundleID: String) -> NSRunningApplication? {
         if !bundleID.isEmpty {
@@ -41,9 +42,17 @@ public final class ScreenContextMonitor {
     }
 
     /// The app the person is using: the one in front, or the last one before Rick when Rick is in front.
-    var frontApp: NSRunningApplication? {
-        let own = ProcessInfo.processInfo.processIdentifier
-        return [NSWorkspace.shared.frontmostApplication, lastApp].compactMap { $0 }.first { $0.processIdentifier != own && !$0.isTerminated && $0.activationPolicy == .regular }
+    var frontApp: NSRunningApplication? { Self.frontPID.flatMap(NSRunningApplication.init(processIdentifier:)) }
+
+    /// `frontApp`'s pid, readable off the main actor, so what the model is told is in front never differs from what is captured.
+    nonisolated static var frontPID: pid_t? {
+        frontPID(frontmost: NSWorkspace.shared.frontmostApplication?.processIdentifier, last: lastPID.withLock { $0 }, own: ProcessInfo.processInfo.processIdentifier) {
+            NSRunningApplication(processIdentifier: $0).map { !$0.isTerminated && $0.activationPolicy == .regular } ?? false
+        }
+    }
+
+    nonisolated static func frontPID(frontmost: pid_t?, last: pid_t?, own: pid_t, usable: (pid_t) -> Bool) -> pid_t? {
+        [frontmost, last].compactMap { $0 }.first { $0 != own && usable($0) }
     }
 
     /// Apps to read first: the one in front now, then the last one used before Rick.
@@ -65,7 +74,7 @@ public final class ScreenContextMonitor {
     @Guide(description: "Exact app bundle ID, or empty for the current app") public var bundleID: String
 }
 
-public struct ScreenContextTool: Tool {
+public struct ScreenContextTool: Tool, RepeatTolerant {
     public let name = "screen_context"
     public let description = "Describes the front app window, or the display, from a screenshot read by a vision model. Slow (up to a minute), prose only with no coordinates or tokens, and blind to Rick's own overlays. Use computer look, not this, for positions and exact text. Empty bundleID: front window, else display. Needs Screen Recording."
     let session: ScreenContextSession
@@ -152,28 +161,27 @@ public enum SensitiveApps {
     }
 }
 
-struct MacScreenContextReader: ScreenContextReading {
-    func capture(bundleID: String, maxPixels: Int) async throws -> ScreenContextCapture {
+/// Off the main actor throughout, so a capture never holds a frame: only the few reads of the main-actor monitor and of the screen list hop there.
+nonisolated struct MacScreenContextReader: ScreenContextReading {
+    @concurrent func capture(bundleID: String, maxPixels: Int) async throws -> ScreenContextCapture {
         guard CGPreflightScreenCaptureAccess() else { throw SoftFailure(ComputerPermissions.screenRecordingMessage) }
         do { return try await read(bundleID: bundleID, maxPixels: maxPixels) }
-        catch { throw CGPreflightScreenCaptureAccess() ? error : SoftFailure(ComputerPermissions.screenRecordingMessage) }
+        catch { throw WindowCapture.softened(error) }
     }
 
     private func read(bundleID: String, maxPixels: Int) async throws -> ScreenContextCapture {
         let ownPID = ProcessInfo.processInfo.processIdentifier
-        let monitor = ScreenContextMonitor.shared
-        let named = bundleID.isEmpty ? nil : monitor.target(bundleID: bundleID)
+        let (named, recent) = await MainActor.run { (bundleID.isEmpty ? nil : ScreenContextMonitor.shared.target(bundleID: bundleID), ScreenContextMonitor.shared.recentApps) }
         if !bundleID.isEmpty {
             guard let named, named.processIdentifier != ownPID else {
                 throw SoftFailure("No app is selected. Use computer apps and pass the exact app bundle ID to screen_context.")
             }
         }
-        let recent = monitor.recentApps
         let leading = named ?? recent.first
         guard !(leading.map { SensitiveApps.covers(bundleID: $0.bundleIdentifier ?? "", name: $0.localizedName ?? "") } ?? false) else {
             throw SoftFailure("Rick does not capture sensitive apps such as password managers, banks or the sign-in screen.")
         }
-        let content = try await SCShareableContent.excludingDesktopWindows(true, onScreenWindowsOnly: true)
+        let content = try await ScreenshotTimeout.content(excludingDesktopWindows: true, onScreenWindowsOnly: true)
         try Task.checkCancellation()
         let hidden = SensitiveApps.hiddenApps(in: content, ownPID: ownPID)
         let windows = content.windows.compactMap { window in
@@ -193,6 +201,7 @@ struct MacScreenContextReader: ScreenContextReading {
             return try await display(of: content, excluding: hidden, watching: leading, maxPixels: maxPixels)
         }
         try await rejectSecureFocus(app)
+        let title = window.title ?? ""
         let panels = ScreenTarget.panels(of: picked, among: windows).compactMap { panel in content.windows.first { Int($0.windowID) == panel.id } }
         let image: CGImage
         if let display = panels.isEmpty ? nil : Self.display(of: window, in: content) {
@@ -205,7 +214,7 @@ struct MacScreenContextReader: ScreenContextReading {
             image = try await snapshot(SCContentFilter(desktopIndependentWindow: window), points: window.frame.size, maxPixels: maxPixels)
         }
         guard !app.isTerminated else { throw SoftFailure("The selected app closed during capture. Observe again.") }
-        return ScreenContextCapture(app: id, title: window.title ?? "", image: image)
+        return ScreenContextCapture(app: id, title: title, image: image)
     }
 
     private static func display(of window: SCWindow, in content: SCShareableContent) -> SCDisplay? {
@@ -215,15 +224,18 @@ struct MacScreenContextReader: ScreenContextReading {
 
     /// Last resort when no app window qualifies: the display under the pointer, without Rick or password managers.
     private func display(of content: SCShareableContent, excluding hidden: [SCRunningApplication], watching app: NSRunningApplication?, maxPixels: Int) async throws -> ScreenContextCapture {
-        let pointer = NSEvent.mouseLocation
-        let screen = NSScreen.screens.first { NSMouseInRect(pointer, $0.frame, false) } ?? NSScreen.main
-        let screenID = screen?.deviceDescription[NSDeviceDescriptionKey("NSScreenNumber")] as? CGDirectDisplayID
+        let screenID = await MainActor.run {
+            let pointer = NSEvent.mouseLocation
+            let screen = NSScreen.screens.first { NSMouseInRect(pointer, $0.frame, false) } ?? NSScreen.main
+            return screen?.deviceDescription[NSDeviceDescriptionKey("NSScreenNumber")] as? CGDirectDisplayID
+        }
         guard let display = content.displays.first(where: { $0.displayID == screenID }) ?? content.displays.first else {
             throw SoftFailure("No display is available to capture. Ask the user to describe what they see.")
         }
         if let app { try await rejectSecureFocus(app) }
+        let points = display.frame.size
         let filter = SCContentFilter(display: display, excludingApplications: hidden, exceptingWindows: [])
-        return ScreenContextCapture(app: "", title: "", image: try await snapshot(filter, points: display.frame.size, maxPixels: maxPixels))
+        return ScreenContextCapture(app: "", title: "", image: try await snapshot(filter, points: points, maxPixels: maxPixels))
     }
 
     private func rejectSecureFocus(_ app: NSRunningApplication) async throws {
@@ -234,14 +246,10 @@ struct MacScreenContextReader: ScreenContextReading {
         guard secure == false else { throw SoftFailure("Screen capture stopped: a secure field is focused or its state could not be checked.") }
     }
 
-    private func snapshot(_ filter: sending SCContentFilter, points: CGSize, maxPixels: Int, sourceRect: CGRect? = nil) async throws -> CGImage {
-        let config = SCStreamConfiguration()
-        if let sourceRect { config.sourceRect = sourceRect }
+    nonisolated(nonsending) private func snapshot(_ filter: SCContentFilter, points: CGSize, maxPixels: Int, sourceRect: CGRect? = nil) async throws -> CGImage {
         let scale = CGFloat(filter.pointPixelScale)
         let size = ImageBudget.fit(width: max(1, Int(points.width * scale)), height: max(1, Int(points.height * scale)), maxPixels: maxPixels)
-        config.width = size.width; config.height = size.height
-        config.showsCursor = false
-        let image = try await ScreenshotTimeout.captureImage(filter, config)
+        let image = try await ScreenshotTimeout.captureImage(filter, .still(width: size.width, height: size.height, sourceRect: sourceRect))
         try Task.checkCancellation()
         return image
     }
@@ -284,18 +292,6 @@ final class ScreenContextSession {
     }
     func finish() { stopped = true }
 
-    /// Races `work` against `limit`; the loser is cancelled.
-    private static func within(_ limit: Duration, _ work: @escaping @Sendable () async throws -> String) async throws -> String {
-        try await withThrowingTaskGroup(of: String?.self) { group in
-            group.addTask { try await work() }
-            group.addTask { try await Task.sleep(for: limit); return nil }
-            defer { group.cancelAll() }
-            guard let first = try await group.next(), let answer = first else {
-                throw SoftFailure("The screen read timed out and was stopped. Do not retry it; use computer look for what is on screen, or tell the user.")
-            }
-            return answer
-        }
-    }
     func read(question: String, bundleID: String) async throws -> String {
         try Task.checkCancellation()
         guard !stopped else { throw SoftFailure("Screen context session ended.") }
@@ -309,7 +305,7 @@ final class ScreenContextSession {
             let capture = try await reader.capture(bundleID: bundleID, maxPixels: maxPixels)
             try Task.checkCancellation()
             guard !stopped else { throw CancellationError() }
-            let answer = try await Self.within(limit) { [describe] in try await describe(capture, question) }
+            let answer = try await timeboxed(limit, message: "The screen read timed out and was stopped. Do not retry it; use computer look for what is on screen, or tell the user.") { [describe] in try await describe(capture, question) }
             try Task.checkCancellation()
             guard !stopped else { throw CancellationError() }
             let source = capture.app.isEmpty ? "Observed the whole display; no app window was available. Use computer apps to find an app's bundle ID." : "Observed app bundleID (JSON): \(JSONValue.string(capture.app).json)"

@@ -1,6 +1,7 @@
 import Foundation
 import GRDB
 import RChat
+import RHome
 
 /// A file or image the user attached to a saved message. An image has no filename and a text file lives on only as an `Attached file: NAME` block, so both are read back from the messages.
 public struct SavedAttachment: Sendable, Equatable, Identifiable {
@@ -39,7 +40,10 @@ public enum RecentAttachments {
                 SELECT id, content_json, created_at FROM message
                 WHERE role = 'user' AND active = 1 AND kind = 'chat' AND (content_json LIKE '%"image"%' OR content_json LIKE '%Attached file: %')
                 ORDER BY created_at DESC LIMIT ?
-                """, arguments: [scanCap]).map { ($0["id"] as String, $0["content_json"] as String, $0["created_at"] as Date) }
+                """, arguments: [scanCap]).compactMap { row -> (String, String, Date)? in
+                do { return (try row.decode(forColumn: "id") as String, try row.decode(forColumn: "content_json") as String, try row.decode(forColumn: "created_at") as Date) }
+                catch { RickLog.error("Skipped unreadable saved message: \(error.localizedDescription)"); return nil }
+            }
         }) ?? []
         var found: [SavedAttachment] = []
         for (message, json, date) in rows {

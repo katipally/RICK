@@ -1,5 +1,6 @@
 import Foundation
 import RChat
+import RHome
 import os
 
 /// Reads the closed list of things a live card may show, through the same stores and rules the tools use. Nothing here asks the person
@@ -18,13 +19,17 @@ public final class CardSources: Sendable {
     let now: @Sendable () -> Date
     /// Folders already read once with the person present, so reading them again cannot raise a prompt.
     private let opened = OSAllocatedUnfairLock(initialState: Set<String>())
+    private let control: OSAllocatedUnfairLock<(any SelfControlling)?>
 
     public convenience init(_ system: ToolSystem, tasks: (any TaskStoring)? = nil) { self.init(system, tasks: tasks, grant: LiveGrants.status) }
 
     init(_ system: ToolSystem, tasks: (any TaskStoring)?, grant: @escaping @Sendable (Access) -> Grant) {
-        events = system.events; self.tasks = tasks; calendar = system.calendar; now = system.now; self.grant = grant
+        events = system.events; control = OSAllocatedUnfairLock(initialState: system.selfControl); self.tasks = tasks; calendar = system.calendar; now = system.now; self.grant = grant
         paths = FilePaths(home: system.home, protected: system.protectedFolders)
     }
+
+    /// Where a card's setting controls read the live value. The app's own control needs the finished core, which is built after these sources, so it is handed over once it exists.
+    public func readSettings(through control: any SelfControlling) { self.control.withLock { $0 = control } }
 
     /// Refuses a folder the files tool would not read, or would only read because the person did not name it: a card cannot show a path the model could not.
     /// `userWords` is what the person wrote this turn.
@@ -57,6 +62,10 @@ public final class CardSources: Sendable {
                   opening || !asksAbout(folder) || opened.withLock({ $0.contains(folder.path) }), let recent = recent(in: folder) else { return nil }
             opened.withLock { _ = $0.insert(folder.path) }
             return reading(recent, { Self.item($0.name + ($0.isFolder ? "/" : ""), [when($0.modified, time: true)]) })
+        case .setting:
+            guard let key = source.target, let spec = SettingsSchema.byKey[key], SettingsTool.controllable(spec), let control = control.withLock({ $0 }),
+                  let current = spec.read(from: await control.settings()), let value = SettingsTool.controlValue(spec, current) else { return nil }
+            return SourceReading(items: [], total: 0, value: value)
         case .task:
             guard let id = source.target.nonEmpty, let record = try? await tasks?.task(id) else { return nil }
             return SourceReading(items: [Self.item(record.goal, ["\(record.status.rawValue): \(Page.clip(record.progress, 160))"])], total: 1)
@@ -111,17 +120,32 @@ public struct RefreshPace: Sendable, Equatable {
 
 extension CardSources {
     /// Reads `tree`'s live lists again and again until the calling task is cancelled, which is what a card leaving the screen does. It makes no model call and shows each result through `show`.
-    nonisolated(nonsending) public func keepFresh(_ tree: WidgetTree, sleep: (Duration) async throws -> Void = { try await Task.sleep(for: $0) }, show: @MainActor (WidgetTree) -> Void) async {
+    /// A card with a setting in it also reads when any setting changes; one with nothing else in it reads only then, because a setting needs no timer.
+    nonisolated(nonsending) public func keepFresh(_ tree: WidgetTree, sleep: @escaping @Sendable (Duration) async throws -> Void = { try await Task.sleep(for: $0) }, show: @MainActor (WidgetTree) -> Void) async {
         guard !tree.sources.isEmpty else { return }
+        let watching = tree.sources.contains { $0.kind == .setting } ? control.withLock({ $0 }) : nil
+        let timed = tree.sources.contains { $0.kind != .setting }
         var current = tree, pace = RefreshPace()
         let age = tree.sources.compactMap(\.asOf).max().map { now().timeIntervalSince($0) } ?? .infinity
         do {
-            if age < 15 { try await sleep(.seconds(15 - age)) }
+            if timed, age < 15 { try await sleep(.seconds(15 - age)) }
             while true {
+                let edits = await watching?.settingChanges() // before the read, so a change during it is not missed
                 let result = await current.filled(at: now()) { await read($0) }
                 if result.tree != current { current = result.tree; await show(current) }
-                try await sleep(pace.next(changed: result.changed))
+                guard try await Self.wait(timed ? pace.next(changed: result.changed) : nil, for: edits, sleep: sleep) else { return }
             }
         } catch { return }  // cancelled: the card left the screen
+    }
+
+    /// Returns true when `delay` has passed or `edits` yielded, whichever is first; false when neither can ever happen.
+    private static func wait(_ delay: Duration?, for edits: AsyncStream<Void>?, sleep: @escaping @Sendable (Duration) async throws -> Void) async throws -> Bool {
+        try await withThrowingTaskGroup(of: Bool.self) { group in
+            if let delay { group.addTask { try await sleep(delay); return true } }
+            if let edits { group.addTask { await edits.first { _ in true } != nil } }
+            defer { group.cancelAll() }
+            while let woke = try await group.next() { if woke { return true } }
+            return false
+        }
     }
 }

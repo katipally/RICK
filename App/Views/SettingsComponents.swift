@@ -56,13 +56,13 @@ struct StatusLabel: View {
 
 // MARK: Layout
 
-/// One scrolling page of a Settings tab or a History section.
+/// One scrolling page of a Settings tab or a History section. Its sections are built as they scroll into view, so a tab opens on what is on screen.
 struct SettingsPage<Content: View>: View {
     @ViewBuilder let content: Content
 
     var body: some View {
         ScrollView {
-            VStack(alignment: .leading, spacing: RickSpacing.lg) { content }
+            LazyVStack(alignment: .leading, spacing: RickSpacing.lg) { content }
                 .font(.rickBody).frame(maxWidth: .infinity, alignment: .leading).padding(.vertical, RickSpacing.xs)
         }
         .scrollBounceBehavior(.basedOnSize)

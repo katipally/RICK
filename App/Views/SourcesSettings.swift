@@ -39,8 +39,7 @@ struct SourcesSettingsView: View {
         }
         // A source's state changes with its own passes and switches (announced), and with a permission granted in System Settings, which Rick learns of when it is next active.
         .task { await ChangeFeed.follow([SourcesService.statusChanged, NSApplication.didBecomeActiveNotification]) { await refresh() } }
-        .holdsNotchOpen(confirmingDelete)
-        .confirmationDialog("Delete everything these sources collected?", isPresented: $confirmingDelete, titleVisibility: .visible) {
+        .heldConfirmationDialog("Delete everything these sources collected?", isPresented: $confirmingDelete, titleVisibility: .visible) {
             Button("Delete", role: .destructive) { report.perform { try await core.sources?.wipeAll() } }
         } message: {
             Text("Rick keeps no copy. Messages, Mail, Safari and the rest are not touched.")

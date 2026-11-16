@@ -10,6 +10,8 @@ public struct ModelRequest: Sendable {
     public var turnContext: String
     /// Limits for this turn, or nil for the defaults.
     public var budget: TurnBudget?
+    /// Whether a loop the model ignores a warning about ends the turn. See `TurnSource.haltsOnLoop`; the safe default is to end it.
+    public var haltsOnLoop = true
     /// Where a local turn keeps the summary it wrote for the start of this conversation, so the next turn reuses it.
     public var folds: FoldMemory?
     /// The task this turn runs for, named in the log lines of its model rounds and its spoken reply.
@@ -70,6 +72,10 @@ public enum ModelStreamEvent: Sendable, Equatable {
     /// One model-called tool's full arguments and result for the turn's record. It changes nothing the person sees.
     case toolDetail(id: String, name: String, arguments: String, result: String)
     case contextTrimmed
+    /// An entry the turn added to the model's transcript, in order, for the replay a later turn repeats. A steered message and the first prompt are left out: they are messages of their own.
+    case recorded(Replay.Entry)
+    /// What the model was sent can no longer be replayed byte for byte, such as after a fallback to another model or a picture in a tool result, so the reply replays from its text.
+    case unrecorded
     /// Messages the person sent during the turn, now part of the conversation. The reply continues after them.
     case steered(String)
     /// A quiet line for the person, such as a watchdog giving up on a tool.

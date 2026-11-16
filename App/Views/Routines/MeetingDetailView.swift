@@ -1,6 +1,7 @@
 import AppKit
 import RHome
 import RMeetings
+import RStore
 import SwiftUI
 
 /// One meeting: what it was, a summary, what came of it (action items, things worth remembering), and the transcript with the audio behind it.
@@ -171,7 +172,7 @@ struct MeetingDetailView: View {
                 if !detail.isEmpty { Text(detail.joined(separator: " · ")).font(.rickFootnote).foregroundStyle(Color.rickTextTertiary) }
             }
             if item.status == .reminderAdded {
-                StatusLabel(text: item.reminderID?.hasPrefix("rm_") == true ? "In Rick’s reminders" : "In Reminders", tone: .success)
+                StatusLabel(text: item.reminderID.map(RoutineStore.owns) == true ? "In Rick’s reminders" : "In Reminders", tone: .success)
             } else {
                 Button("Remind me (Rick)") { report.perform { try await model.remindMe([item]) } }.buttonStyle(.rick(.secondary, size: .compact))
                 Button("Add to Reminders") { report.perform { try await model.addReminders([item]) } }.buttonStyle(.rick(.secondary, size: .compact))
@@ -239,7 +240,7 @@ struct MeetingDetailView: View {
             VStack(alignment: .leading, spacing: RickSpacing.xs) {
                 HStack(spacing: RickSpacing.sm) {
                     Text("Transcript").font(.rickCaptionMedium).foregroundStyle(Color.rickTextSecondary).accessibilityAddTraits(.isHeader)
-                    TextField("Search this transcript", text: $model.query).rickField().font(.rickCaption)
+                    RickTextField("Search this transcript", text: $model.query, font: .rickCaption)
                 }
                 if shown.isEmpty {
                     Text("No line says “\(model.query)”.").font(.rickCaption).foregroundStyle(Color.rickTextTertiary)

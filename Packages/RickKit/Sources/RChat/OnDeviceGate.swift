@@ -1,10 +1,10 @@
 import Foundation
 import os
 
-/// Whether a side job may use Apple's on-device model now. Chat runs on the cloud, so the local model is only for work that can wait:
+/// Whether a side job (suggestions, spotting, dictation cleanup) may use Apple's on-device model now. It has no say over the model chain the user picked for chat:
 /// it stays closed while the system is short of memory, and after a failure it stays closed for a doubling wait, so a refused model is not asked again every tick.
 public final class OnDeviceGate: Sendable {
-    public static let shared = OnDeviceGate()
+    public static let shared = OnDeviceGate(underPressure: { SessionKeeper.shared.isUnderPressure })
 
     static let firstWait = Duration.seconds(30)
     static let longestWait = Duration.seconds(900)
@@ -18,7 +18,7 @@ public final class OnDeviceGate: Sendable {
     private let underPressure: @Sendable () -> Bool
     private let now: @Sendable () -> ContinuousClock.Instant
 
-    init(underPressure: @escaping @Sendable () -> Bool = { SessionKeeper.shared.isUnderPressure }, now: @escaping @Sendable () -> ContinuousClock.Instant = { .now }) {
+    public init(underPressure: @escaping @Sendable () -> Bool, now: @escaping @Sendable () -> ContinuousClock.Instant = { .now }) {
         self.underPressure = underPressure
         self.now = now
     }

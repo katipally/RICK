@@ -186,6 +186,11 @@
             isEnabled = "YES">
          </EnvironmentVariable>
          <EnvironmentVariable
+            key = "RICK_RECORD_PROMPT_SURFACE"
+            value = "$(RICK_RECORD_PROMPT_SURFACE)"
+            isEnabled = "YES">
+         </EnvironmentVariable>
+         <EnvironmentVariable
             key = "RICK_RUN_BACKGROUND_FIXTURE_TESTS"
             value = "$(RICK_RUN_BACKGROUND_FIXTURE_TESTS)"
             isEnabled = "YES">

@@ -34,7 +34,7 @@ private actor WindowDOMFixture: DesktopDriverCalling {
     let fixture = WindowDOMFixture(); let session = windowDOM(fixture)
     _ = try await session.execute(args("bind"))
     _ = try await session.execute(args("inspect"))
-    let budget = WorkerToolBudget(); budget.requiresObservation = true
+    let budget = WorkerToolBudget(limit: 12); budget.requiresObservation = true
     let tool = WorkerTool(base: WindowDOMVerificationTool(session: session), budget: budget)
     let arguments = WindowDOMVerificationArguments(targetID: "target-1", tabID: "tab-1", expectedURL: "https://fixture.test/done", attribute: "title", name: "", role: "", expected: "Fixture complete")
     let receipt = try await tool.call(arguments: arguments)

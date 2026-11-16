@@ -5,6 +5,13 @@ import Testing
 
 private func tempHome() -> RickHome { RickHome(root: FileManager.default.temporaryDirectory.appendingPathComponent("rick-agents-\(UUID().uuidString)", isDirectory: true)) }
 
+/// A job's goal and limits are locked against change, so the lock comes off before the folder goes.
+private func discard(_ home: RickHome) {
+    let files = FileManager.default.enumerator(at: home.root, includingPropertiesForKeys: nil)
+    while let url = files?.nextObject() as? URL { _ = chflags(url.path, 0) }
+    try? FileManager.default.removeItem(at: home.root)
+}
+
 private func store(_ home: RickHome) -> MemoryStore {
     let ticks = OSAllocatedUnfairLock(initialState: 0)
     return MemoryStore(directory: home.memory, now: { Date(timeIntervalSince1970: 1_800_000_000 + Double(ticks.withLock { $0 += 1; return $0 }) * 60) }, embedder: nil)
@@ -19,7 +26,7 @@ private func store(_ home: RickHome) -> MemoryStore {
 
 @Test func addingMakesTheFolderAndAFoldedUniqueIdAndFindsByNameOrId() throws {
     let home = tempHome()
-    defer { try? FileManager.default.removeItem(at: home.root) }
+    defer { discard(home) }
     var list: [AgentProfile] = []
     let first = try AgentProfiles.add(&list, name: "  Trip   Planner ", baseRoleID: "research", prompt: "Plan trips.", toolAllowlist: [], home: home)
     let second = try AgentProfiles.add(&list, name: "trip planner!", baseRoleID: "research", prompt: "", toolAllowlist: [], home: home)
@@ -31,7 +38,7 @@ private func store(_ home: RickHome) -> MemoryStore {
 
 @Test func aNameWithNoLettersStillGetsAnIdAndAVeryLongNameIsRefused() throws {
     let home = tempHome()
-    defer { try? FileManager.default.removeItem(at: home.root) }
+    defer { discard(home) }
     var list: [AgentProfile] = []
     #expect(try AgentProfiles.add(&list, name: "???", baseRoleID: "mail", prompt: "", toolAllowlist: [], home: home).id == "agent")
     #expect(throws: AgentProfileError.self) { try AgentProfiles.add(&list, name: String(repeating: "x", count: AgentProfiles.maxName + 1), baseRoleID: "mail", prompt: "", toolAllowlist: [], home: home) }
@@ -43,7 +50,7 @@ private func store(_ home: RickHome) -> MemoryStore {
 
 @Test func manyAgentsStopAtTheCapAndDuplicateNamesAreRefused() throws {
     let home = tempHome()
-    defer { try? FileManager.default.removeItem(at: home.root) }
+    defer { discard(home) }
     var list: [AgentProfile] = []
     for n in 0..<AgentProfiles.maxAgents { try AgentProfiles.add(&list, name: "Agent \(n)", baseRoleID: "research", prompt: "", toolAllowlist: [], home: home) }
     #expect(list.count == AgentProfiles.maxAgents)
@@ -54,7 +61,7 @@ private func store(_ home: RickHome) -> MemoryStore {
 
 @Test func renamingKeepsTheIdMemoryAndFolderAndDeletingKeepsTheFiles() throws {
     let home = tempHome()
-    defer { try? FileManager.default.removeItem(at: home.root) }
+    defer { discard(home) }
     var list: [AgentProfile] = []
     let made = try AgentProfiles.add(&list, name: "Scout", baseRoleID: "research", prompt: "", toolAllowlist: [], home: home)
     try AgentProfiles.rename(&list, "scout", to: "Ranger")
@@ -72,7 +79,7 @@ private func store(_ home: RickHome) -> MemoryStore {
 
 @Test func anAgentReadsSharedAndItsOwnMemoryAndNeverAnotherAgents() async throws {
     let home = tempHome()
-    defer { try? FileManager.default.removeItem(at: home.root) }
+    defer { discard(home) }
     let memory = store(home)
     try await memory.remember("The user's cat is called Pixel.", source: "my cat is Pixel", origin: "chat")
     try await memory.remember("Agent A tracks the Pixel vet visits.", source: "a", origin: "agent:a")
@@ -92,7 +99,7 @@ private func store(_ home: RickHome) -> MemoryStore {
 
 @Test func anAgentCannotReadAnotherAgentsFactByIdOrDeleteOne() async throws {
     let home = tempHome()
-    defer { try? FileManager.default.removeItem(at: home.root) }
+    defer { discard(home) }
     let memory = store(home)
     let secret = try await memory.remember("Agent B keeps the plan for the surprise party.", source: "b", origin: "agent:b")
     #expect(await memory.search(secret.id, limit: 5, namespace: "agent:a").isEmpty)
@@ -102,7 +109,7 @@ private func store(_ home: RickHome) -> MemoryStore {
 
 @Test func anAgentsWritesLandOnlyInItsNamespaceEvenWhenTheTextMatchesAnotherFact() async throws {
     let home = tempHome()
-    defer { try? FileManager.default.removeItem(at: home.root) }
+    defer { discard(home) }
     let memory = store(home)
     let global = try await memory.remember("The user prefers window seats.", source: "window", origin: "chat")
     let mine = try await memory.remember("The user prefers window seats.", source: "window", origin: "agent:a")
@@ -118,7 +125,7 @@ private func store(_ home: RickHome) -> MemoryStore {
 
 @Test func theGoalNoteIsWrittenOnceAndOnlyNotesAreAppended() throws {
     let home = tempHome()
-    defer { try? FileManager.default.removeItem(at: home.root) }
+    defer { discard(home) }
     let folder = JobFolder(home: home, taskID: "t1")
     let job = LongJob(taskID: "t1", minutes: 30)
     try folder.begin(goal: "Sort the invoices by month.", job: job)
@@ -146,7 +153,7 @@ private func store(_ home: RickHome) -> MemoryStore {
 
 @Test func theStateSurvivesARestartAndOnlyUnfinishedJobsAreListed() throws {
     let home = tempHome()
-    defer { try? FileManager.default.removeItem(at: home.root) }
+    defer { discard(home) }
     #expect(JobFolder.unfinished(in: home).isEmpty, "no jobs folder is no jobs")
     let running = JobFolder(home: home, taskID: "running"), done = JobFolder(home: home, taskID: "done")
     try running.begin(goal: "Keep going.", job: LongJob(taskID: "running", minutes: 30))
@@ -160,7 +167,7 @@ private func store(_ home: RickHome) -> MemoryStore {
 
 @Test func progressNotesNeverReachTheInstructions() throws {
     let home = tempHome()
-    defer { try? FileManager.default.removeItem(at: home.root) }
+    defer { discard(home) }
     let folder = JobFolder(home: home, taskID: "t1")
     try folder.begin(goal: "Sort the invoices.", job: LongJob(taskID: "t1", minutes: 30))
     #expect(folder.untrustedNotes == nil)
@@ -191,7 +198,7 @@ private func store(_ home: RickHome) -> MemoryStore {
 
 @Test func theGoalAndLimitsAreLockedAndDeletionStillWorks() throws {
     let home = tempHome()
-    defer { try? FileManager.default.removeItem(at: home.root) }
+    defer { discard(home) }
     let folder = JobFolder(home: home, taskID: "t1")
     let start = Date(timeIntervalSince1970: 1_800_000_000)
     try folder.begin(goal: "Fixed goal.", job: LongJob(taskID: "t1", startedAt: start, minutes: 10))
@@ -208,7 +215,7 @@ private func store(_ home: RickHome) -> MemoryStore {
 
 @Test func anAgentRevisesOnlyItsOwnFactsAndLearnedHidesPrivateOnes() async throws {
     let home = tempHome()
-    defer { try? FileManager.default.removeItem(at: home.root) }
+    defer { discard(home) }
     let memory = store(home)
     let global = try await memory.remember("The user likes tea.", source: "tea", origin: "chat")
     let mine = try await memory.remember("Agent A keeps a list.", source: "a", origin: "agent:a")

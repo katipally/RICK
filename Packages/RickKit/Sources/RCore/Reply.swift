@@ -1,7 +1,15 @@
 import Foundation
 
 public struct ToolStep: Sendable, Codable, Equatable, Identifiable {
-    public enum Status: String, Sendable, Codable { case running, done, failed, denied }
+    public enum Status: String, Sendable, Codable { case running, done, failed, denied
+        /// Cut short by a stop or interrupt, so it never finished on its own.
+        case cancelled
+
+        /// A status a newer build wrote reads as failed, so a downgrade still loads the row.
+        public init(from decoder: Decoder) throws {
+            self = Self(rawValue: try decoder.singleValueContainer().decode(String.self)) ?? .failed
+        }
+    }
     public var id: String
     public var name: String
     public var argument: String
@@ -29,6 +37,9 @@ public struct ToolStep: Sendable, Codable, Equatable, Identifiable {
 extension ToolStep {
     public static let reportPrefix = "task-report:"
     public var isTaskReport: Bool { id.hasPrefix(Self.reportPrefix) }
+    /// A step the person made by tapping a card, kept beside the words that say what it did. It reaches the model as the call it was, but is not a reply of its own.
+    public static let cardActionPrefix = "card-action:"
+    public var isCardAction: Bool { id.hasPrefix(Self.cardActionPrefix) }
 
     /// Tools whose output holds nothing a web page, sender or server wrote. A tool missing here, including one added later, counts as outside content.
     private static let ownContentTools: Set<String> = ["memory", "apps", "read_skill", "notify"]
@@ -71,6 +82,13 @@ public enum ReplyPart: Sendable, Equatable {
     case image(ImageSource)
 }
 
+extension [ReplyPart] {
+    /// Tool steps that ended on their own, done or failed, which a stopped reply's note counts. Running and cancelled steps are not.
+    public var finishedSteps: Int {
+        count { if case .tool(let step) = $0 { step.status != .running && step.status != .cancelled } else { false } }
+    }
+}
+
 /// How a reply ended. `nil` on a `Reply` means it is still streaming.
 public enum ReplyEnd: Sendable, Equatable {
     case complete, stopped, interrupted, cutOff
@@ -89,6 +107,8 @@ public struct Reply: Sendable, Equatable {
     /// The model's reasoning, shown apart from the answer.
     public private(set) var thinking = ""
     public private(set) var end: ReplyEnd?
+    /// What the model was sent for this reply, kept so the next turn repeats it byte for byte. Only a reply that ran to its end has one.
+    public private(set) var replay: Replay?
     /// The provider a message row records for the model that answered, such as `apple-local` or `anthropic`. Nil until known, and on rows saved before it was recorded.
     public private(set) var provider: String?
     /// Where this reply's text starts in the turn's snapshots: past the text of the replies it continues.
@@ -121,10 +141,22 @@ public struct Reply: Sendable, Equatable {
             case .widget(let card): parts.append(.widget(card))
             case .image(let source): parts.append(.image(source))
             case .thinking(let text, _): thinking += text
+            case .replay(let replay): self.replay = replay
             default: break
             }
         }
         self.end = end
+        if end == .stopped || end == .interrupted { relabelLegacyStops() }
+    }
+
+    /// Rows saved before `cancelled` stored a step cut off by a stop as failed with the stop's own words. Only those exact words qualify, so a real failure still counts.
+    private mutating func relabelLegacyStops() {
+        let marker = Self.stopReason(end)
+        for index in parts.indices {
+            guard case .tool(var step) = parts[index], step.status == .failed, step.result == marker else { continue }
+            step.status = .cancelled
+            parts[index] = .tool(step)
+        }
     }
 
     /// Where the reply ran, in the words the person reads, or nil when the provider is unknown.
@@ -146,6 +178,24 @@ public struct Reply: Sendable, Equatable {
         parts.reduce(into: "") { if case .text(let text) = $1 { $0 += text } }
     }
 
+    /// What a voice reads: the reply's text, or when it has none, the words that stand in for its cards. Text that comes with a card is not read with it, since the card's words say the same.
+    public var spoken: String {
+        let said = text
+        return said.isEmpty ? parts.compactMap { if case .widget(let card) = $0 { card.fallback } else { nil } }.joined(separator: "\n") : said
+    }
+
+    /// What the person has undone in this reply, as the cards first reported it. The reply's own words were written before that and no longer hold.
+    public var reverted: [String] { parts.compactMap { if case .widget(let card) = $0 { card.reverted } else { nil } } }
+
+    /// Notes that the person undid what card `id` reported as `words`. False when this reply has no such card.
+    @discardableResult
+    public mutating func markReverted(card id: String, _ words: String) -> Bool {
+        guard let index = parts.lastIndex(where: { if case .widget(let card) = $0 { card.id == id } else { false } }), case .widget(var card) = parts[index] else { return false }
+        card.reverted = words
+        parts[index] = .widget(card)
+        return true
+    }
+
     public var blocks: [ContentBlock] {
         var blocks: [ContentBlock] = thinking.isEmpty ? [] : [.thinking(thinking, signature: nil)]
         blocks += parts.map { part -> ContentBlock in
@@ -157,6 +207,7 @@ public struct Reply: Sendable, Equatable {
             }
         }
         if case .failed(let message) = end { blocks.append(.failure(message)) }
+        if let replay { blocks.append(.replay(replay)) }
         return blocks
     }
 
@@ -258,19 +309,33 @@ public struct Reply: Sendable, Equatable {
         }
         guard kept != parts else { return false }
         parts = kept
+        replay = nil
         return true
+    }
+
+    /// Keeps `replay` with the reply when it ended as the model left it. A stopped, interrupted or failed reply may hold a call without its result, so it replays from its text.
+    public mutating func attach(_ replay: Replay?) {
+        switch end {
+        case .complete?, .limited?, .cutOff?: self.replay = replay
+        default: break
+        }
+    }
+
+    private static func stopReason(_ end: ReplyEnd?) -> String {
+        switch end {
+        case .interrupted?: String(localized: "Interrupted", bundle: .module, comment: "Result of a tool step that was still running when the reply was interrupted")
+        case .stopped?: String(localized: "Stopped", bundle: .module, comment: "Result of a tool step that was still running when the person stopped the reply")
+        default: didNotFinish
+        }
     }
 
     /// Closes the reply. A step still running can no longer finish, so it ends as failed.
     public mutating func finish(_ end: ReplyEnd) {
-        let reason = switch end {
-        case .interrupted: String(localized: "Interrupted", bundle: .module, comment: "Result of a tool step that was still running when the reply was interrupted")
-        case .stopped: String(localized: "Stopped", bundle: .module, comment: "Result of a tool step that was still running when the person stopped the reply")
-        default: Self.didNotFinish
-        }
+        let cancelled = end == .stopped || end == .interrupted
+        let reason = Self.stopReason(end)
         for index in parts.indices {
             guard case .tool(var step) = parts[index], step.status == .running else { continue }
-            step.status = .failed; step.result = reason
+            step.status = cancelled ? .cancelled : .failed; step.result = reason
             parts[index] = .tool(step)
         }
         self.end = end

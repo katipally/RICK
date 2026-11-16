@@ -114,12 +114,12 @@ private struct DemoReviewView: View {
             Text("Rick wrote down your steps as a skill. Read it, change anything, then save. Passwords and codes were never recorded.").settingsFootnote()
             VStack(alignment: .leading, spacing: RickSpacing.xs) {
                 Text("Name").font(.rickCaption.weight(.semibold))
-                TextField("Name", text: $session.draft.name).rickField().autocorrectionDisabled()
+                RickTextField("Name", text: $session.draft.name, autocorrects: false)
                 Text("Lowercase words joined by hyphens.").settingsFootnote()
             }
             VStack(alignment: .leading, spacing: RickSpacing.xs) {
                 Text("When to use it").font(.rickCaption.weight(.semibold))
-                TextField("Description", text: $session.draft.description, axis: .vertical).rickField().lineLimit(1...4)
+                RickTextField("Description", text: $session.draft.description, lines: 1...4)
             }
             VStack(alignment: .leading, spacing: RickSpacing.xs) {
                 Text("Steps").font(.rickCaption.weight(.semibold))

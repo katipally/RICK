@@ -71,7 +71,7 @@ final class JobNotes: Sendable {
     #expect(try await routineTasks(rig).count == 1)
     let run = try #require(try await runs(rig, hourly).first)
     #expect(run.note.hasPrefix("Ran late"))
-    #expect(try await rig.host.routines?.routine(hourly.id)?.nextAt == time.now.addingTimeInterval(3600))
+    #expect(try await rig.host.routines?.routine(hourly.id)?.nextAt == (try Date("2026-11-05T08:59:00Z", strategy: .iso8601)), "the next time is the next one on the hour grid it was set on, not an hour from now")
     for _ in 0..<3 { await rig.engine.tick() }
     #expect(try await routineTasks(rig).count == 1)
     await rig.stop()
@@ -610,5 +610,88 @@ private func waitFor(_ json: String, _ store: WaitStore?, now: @escaping @Sendab
     try await Task.sleep(for: .milliseconds(300))
     time.advance(3)
     #expect(await waitUntil(.seconds(8)) { (try? await routineTasks(rig).first?.status) == .completed }, "an idle loop naps for up to a minute, so only the wake and the short nap after it can run this in time")
+    await rig.stop()
+}
+
+@Test @MainActor func anOverdueItemThatCannotRunYetIsRetriedWithABackoffThatAnyChangeResets() async throws {
+    let time = TestTime(start), rig = try await scheduled(time)
+    let scheduler = await rig.engine.makeScheduler()
+    #expect(await scheduler.delayUntilNextDue() == .seconds(Scheduler.idleNap))
+    _ = try await add(rig, daily())
+    #expect(await scheduler.delayUntilNextDue() == .seconds(60), "one nap to the next time, not a poll")
+    time.advance(120)
+    var naps: [Duration] = []
+    for _ in 0..<6 { naps.append(await scheduler.delayUntilNextDue()) }
+    #expect(naps == [5, 10, 20, 30, 30, 30].map { Duration.seconds($0) })
+    await scheduler.nudge()
+    #expect(await scheduler.delayUntilNextDue() == .seconds(Scheduler.retryNap))
+    await rig.stop()
+}
+
+// MARK: failures
+
+@MainActor private func remindingRig(_ time: TestTime, shown: OSAllocatedUnfairLock<[String]>) async throws -> Rig {
+    let rig = try Rig(time: time) { host in host.fireReminders = { due, _ in shown.withLock { $0 += due.map(\.name) } } }
+    _ = await rig.engine.makeScheduler()
+    return rig
+}
+
+@MainActor private func remind(_ rig: Rig, _ names: [String]) async throws {
+    let routines = try #require(rig.host.routines)
+    for (number, name) in names.enumerated() {
+        _ = try await routines.add(RoutineDraft(name: name, prompt: "", schedule: .once(start.addingTimeInterval(Double(60 * (number + 1)))), zone: utc, action: .remind), now: start)
+    }
+}
+
+@Test @MainActor func aReminderThatFailsToClaimDoesNotHideTheOnesClaimedBeforeAndAfterIt() async throws {
+    let time = TestTime(start), shown = OSAllocatedUnfairLock(initialState: [String]())
+    let rig = try await remindingRig(time, shown: shown)
+    try await remind(rig, ["first", "bad", "last"])
+    try await rig.database.writer.write { db in
+        try db.execute(sql: "CREATE TRIGGER refuse_bad BEFORE UPDATE ON routines WHEN NEW.name = 'bad' BEGIN SELECT RAISE(ABORT, 'disk said no'); END")
+    }
+    time.advance(600)
+    await rig.engine.tick()
+    #expect(shown.withLock { $0 } == ["first", "last"], "what was claimed is shown even though one claim failed")
+    let routines = try #require(rig.host.routines)
+    #expect(try await routines.dueReminders(now: time.now).map(\.name) == ["bad"], "the failed one stays due, to be tried again")
+    try await rig.database.writer.write { db in try db.execute(sql: "DROP TRIGGER refuse_bad") }
+    await rig.engine.tick()
+    #expect(shown.withLock { $0 } == ["first", "last", "bad"])
+    await rig.stop()
+}
+
+@Test @MainActor func aStoreThatCannotBeReadIsRetriedOnTheBackoffNotSleptOnAsIfNothingWereScheduled() async throws {
+    let time = TestTime(start), rig = try await scheduled(time)
+    let scheduler = await rig.engine.makeScheduler()
+    #expect(await scheduler.delayUntilNextDue() == .seconds(Scheduler.idleNap))
+    try await rig.database.writer.write { db in try db.execute(sql: "ALTER TABLE routines RENAME TO routines_moved") }
+    var naps: [Duration] = []
+    for _ in 0..<4 { naps.append(await scheduler.delayUntilNextDue()) }
+    #expect(naps == [5, 10, 20, 30].map { Duration.seconds($0) })
+    try await rig.database.writer.write { db in try db.execute(sql: "ALTER TABLE routines_moved RENAME TO routines") }
+    await scheduler.nudge()
+    #expect(await scheduler.delayUntilNextDue() == .seconds(Scheduler.idleNap), "once it reads again the nap follows what is scheduled")
+    await rig.stop()
+}
+
+@Test @MainActor func anIntervalStaysOnItsGridAcrossManyLateTicksAndAMissedStretchRunsOnceWithoutABurst() async throws {
+    let time = TestTime(start), rig = try await scheduled(time)
+    rig.script(routinePrefix, say("Done."))
+    let hourly = try await add(rig, daily("hourly", schedule: .every(seconds: 3600)))
+    let first = try #require(hourly.nextAt)
+    for _ in 0..<12 {
+        time.now = try #require(try await rig.host.routines?.routine(hourly.id)?.nextAt).addingTimeInterval(37)
+        await rig.engine.tick()
+        let next = try #require(try await rig.host.routines?.routine(hourly.id)?.nextAt)
+        #expect(next > time.now && next.timeIntervalSince(first).truncatingRemainder(dividingBy: 3600) == 0, "each run being 37 seconds late moves nothing")
+    }
+    time.advance(10 * 86_400 + 1_000)
+    let before = try await runs(rig, hourly).count
+    await rig.engine.tick()
+    let after = try await runs(rig, hourly)
+    #expect(after.count == before + 1, "ten days of missed hours are one run")
+    let next = try #require(try await rig.host.routines?.routine(hourly.id)?.nextAt)
+    #expect(next > time.now && next.timeIntervalSince(first).truncatingRemainder(dividingBy: 3600) == 0)
     await rig.stop()
 }

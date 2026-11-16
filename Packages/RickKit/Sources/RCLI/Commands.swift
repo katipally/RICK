@@ -38,6 +38,7 @@ struct Commands {
             case "stop": return try await stop(rest)
             case "tools": return try await tools(rest)
             case "skills": return try await skills(rest)
+            case "routes": return try await routes(rest)
             case "audit": return try await audit()
             case "undo": return try await undo(rest)
             case "doctor": return try await doctor()
@@ -311,6 +312,21 @@ struct Commands {
         }
     }
 
+    private func routes(_ rest: [String]) async throws -> Exit {
+        let client = try await connect()
+        defer { client.close() }
+        switch (rest.first ?? "list", rest.dropFirst().first) {
+        case ("list", _):
+            guard case .named(let list) = try await client.request(.routes) else { return .failed }
+            if output != .human { try print(list) } else { env.out(Layout.table(["ROUTE", "GOAL"], list.map { [$0.name, $0.detail] }, width: env.width)) }
+        case ("rm", let id?):
+            _ = try await client.request(.routeRemove(id: id))
+            env.out("removed \(id)\n")
+        default: throw Failure(exit: .usage, message: "Usage: rick routes [list | rm ID]")
+        }
+        return .completed
+    }
+
     private func skills(_ rest: [String]) async throws -> Exit {
         let client = try await connect()
         defer { client.close() }
@@ -377,10 +393,10 @@ struct Commands {
     // MARK: routines and waits
 
     private func routines(_ rest: [String]) async throws -> Exit {
-        let usage = Failure(exit: .usage, message: "Usage: rick routines [list | add NAME PROMPT --every 30m|--at 08:00 [--days weekdays] [--once TIME] | on ID | off ID | rm ID | run ID | runs ID]")
+        let usage = Failure(exit: .usage, message: "Usage: rick routines [list | add NAME [PROMPT] [--remind] --every 30m|--at 08:00 [--days weekdays] [--once TIME] | on ID | off ID | rm ID | run ID | runs ID]")
         var draft: RoutineDraft?
         if rest.first == "add" {
-            guard rest.count >= 3 else { throw usage }
+            guard rest.count >= (args.flags.contains("remind") ? 2 : 3) else { throw usage }
             draft = try args.routine(name: rest[1], prompt: rest.dropFirst(2).joined(separator: " "))
         }
         let client = try await connect()
@@ -389,14 +405,14 @@ struct Commands {
         case ("list", _):
             guard case .routines(let all) = try await client.request(.routines) else { return .failed }
             if output != .human { try print(all) }
-            else if all.isEmpty { env.out("No routines. Add one: rick routines add \"Morning calendar\" \"Read my calendar and tell me what is on\" --at 08:00 --days weekdays\n") }
-            else { env.out(Layout.table(["ID", "NAME", "WHEN", "NEXT", "LAST"], all.map { [$0.id, $0.name, Self.when($0), Self.next($0), Self.last($0)] }, width: env.width)) }
+            else if all.isEmpty { env.out("Nothing scheduled. Add a routine: rick routines add \"Morning calendar\" \"Read my calendar and tell me what is on\" --at 08:00 --days weekdays\n") }
+            else { env.out(Layout.table(["ID", "KIND", "NAME", "WHEN", "NEXT", "LAST"], all.map { [$0.id, Self.kind($0), $0.name, Self.when($0), Self.next($0), Self.last($0)] }, width: env.width)) }
         case ("add", _):
-            if env.interactive { env.err("A card with the whole routine is waiting for you in Rick. Allow it there, or with: rick approve\n") }
+            if env.interactive, draft?.action == .prompt { env.err("A card with the whole routine is waiting for you in Rick. Allow it there, or with: rick approve\n") }
             guard case .routine(let routine) = try await client.request(.routineAdd(draft!)) else { return .failed }
             if output != .human { try print(routine) } else { env.out("added \(routine.id): \(Self.when(routine)), next \(Self.next(routine))\n") }
         case ("on", let id?), ("off", let id?):
-            if rest[0] == "on", env.interactive { env.err("A card with the routine is waiting for you in Rick. Allow it there, or with: rick approve\n") }
+            if rest[0] == "on", env.interactive, try await Self.runsPrompt(id, client) { env.err("A card with the routine is waiting for you in Rick. Allow it there, or with: rick approve\n") }
             _ = try await client.request(.routineSet(id: id, enabled: rest[0] == "on"))
             env.out("\(id) \(rest[0])\n")
         case ("rm", let id?):
@@ -416,12 +432,21 @@ struct Commands {
         return .completed
     }
 
+    private static func kind(_ routine: Routine) -> String { routine.action == .remind ? (routine.timer ? "timer" : "reminder") : routine.isFollowUp ? "follow-up" : "routine" }
+
+    /// Whether switching this routine on shows a card, which only one that runs a prompt does.
+    private static func runsPrompt(_ id: String, _ client: EngineClient) async throws -> Bool {
+        guard case .routines(let all) = try await client.request(.routines) else { return true }
+        return all.first { $0.id == id }?.action != .remind
+    }
+
     private static func when(_ routine: Routine) -> String {
         routine.schedule.summary(in: routine.timeZone(system: .autoupdatingCurrent)) + (routine.check.map { " " + $0.summary } ?? "") + (routine.enabled ? "" : " (off)")
     }
 
     private static func next(_ routine: Routine) -> String {
         guard routine.enabled else { return "off" }
+        if routine.notifiedAt != nil, routine.nextAt == nil { return "due" }
         return routine.nextAt?.formatted(Date.FormatStyle(date: .abbreviated, time: .shortened, timeZone: routine.timeZone(system: .autoupdatingCurrent))) ?? "done"
     }
 

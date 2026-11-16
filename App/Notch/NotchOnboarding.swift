@@ -19,7 +19,7 @@ extension NotchViewModel {
 
     /// Setup fits the display like the other tabs, and never grows past what the display leaves below the menu bar.
     var onboardingSize: CGSize {
-        CGSize(width: min(max(screenFrame.width * 0.4, 520), 680), height: min(max(screenFrame.height * 0.62, 420), 640, homeMaxHeight))
+        CGSize(width: min(max(screenFrame.width * 0.4, 520), 680), height: min(max(screenFrame.height * 0.62, 420), 640, panelMaxHeight))
     }
 }
 

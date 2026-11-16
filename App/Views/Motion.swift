@@ -35,9 +35,13 @@ enum RickMotion {
     /// A streamed word coming into focus, like the status label: how long it fades in, and the blur in points it starts from.
     static let wordFadeDuration: TimeInterval = 0.18
     static let wordFadeBlur: CGFloat = 6
-    /// A tab body arriving through `rickSwap`: the blur in points and the slide in points it starts from.
-    static let swapBlur: CGFloat = 6
+    /// A tab body arriving through `rickSwap`: the slide in points it starts from.
     static let swapSlide: CGFloat = 16
+    /// A `reveal` waits for the outgoing stage to clear, then runs its spring, or under Reduce Motion this fade.
+    static let revealDelay: TimeInterval = 0.14
+    private static let revealFade: TimeInterval = 0.2
+    /// How long a tab swap takes to land, after which work that would redraw the tab no longer lands mid-transition.
+    static func swapSettle(reduceMotion: Bool) -> Duration { .seconds(revealDelay + (reduceMotion ? revealFade : calm.settlingDuration)) }
 
     /// What just happened, not how it looks. Every role has a Reduce Motion substitute.
     enum Role {
@@ -70,7 +74,7 @@ enum RickMotion {
         case .snap: reduceMotion ? still : .spring(responsive)
         case .morph: reduceMotion ? still : .spring(morphSpring)
         case .value: reduceMotion ? still : .spring(valueSpring)
-        case .reveal: (reduceMotion ? Animation.easeOut(duration: 0.2) : .spring(calm)).delay(0.14)
+        case .reveal: (reduceMotion ? Animation.easeOut(duration: revealFade) : .spring(calm)).delay(revealDelay)
         case .dismiss: reduceMotion ? .easeIn(duration: 0.18) : .spring(duration: 0.3, bounce: 0.08)
         case .success: reduceMotion ? .easeOut(duration: 0.24) : .spring(expressive)
         case .budOut: reduceMotion ? .easeOut(duration: 0.2) : .spring(duration: 0.62, bounce: 0.22)

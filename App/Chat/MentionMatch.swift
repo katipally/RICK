@@ -1,9 +1,9 @@
 import Foundation
 
-/// One thing the `@` list can offer.
+/// One thing the `@` list can offer, or the `/` list: both draw the same rows.
 struct MentionItem: Identifiable, Equatable {
     enum Group: String, CaseIterable {
-        case files = "Files", skills = "Skills", attachments = "Attachments", apps = "Apps", people = "People", photos = "Photos", windows = "Windows"
+        case files = "Files", skills = "Skills", attachments = "Attachments", apps = "Apps", people = "People", photos = "Photos", windows = "Windows", commands = "Commands"
         var title: String {
             switch self {
             case .files: String(localized: "Files", comment: "Mention list group")
@@ -13,6 +13,7 @@ struct MentionItem: Identifiable, Equatable {
             case .people: String(localized: "People", comment: "Mention list group")
             case .photos: String(localized: "Photos", comment: "Mention list group")
             case .windows: String(localized: "Windows", comment: "Mention list group")
+            case .commands: String(localized: "Commands", comment: "Group of the list that `/` opens at the start of the composer")
             }
         }
     }

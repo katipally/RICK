@@ -1,5 +1,6 @@
 import AppKit
 import Observation
+import RHome
 import SwiftUI
 
 @MainActor @Observable
@@ -27,19 +28,19 @@ final class NotchViewModel {
     private(set) var closedBySend = false
     /// After a send closes the notch under the pointer, hover cannot reopen it until the pointer has left it once.
     private(set) var hoverSuppressed = false
-    var selectedTab = Tab.chats
+    var selectedTab = Tab.chats { didSet { if selectedTab != oldValue { endTextInput() } } }
     /// First-run setup shows in place of the tabs until it is finished or skipped.
     var isOnboarding = false
     var onboardingStep = OnboardingStep.welcome
     /// The last change of tab moved to a later one, which the content swap slides toward.
     private(set) var tabForward = true
-    private(set) var chatsMode = ChatsMode.live
+    private(set) var chatsMode = ChatsMode.live { didSet { if chatsMode != oldValue { endTextInput() } } }
     /// A task a notification asked to see; the Chats tab takes it and clears it.
     var taskFocus: String?
     /// Something outside the panel, such as a suggestion, asked to see Routines > Memory; the panel shows it and clears this.
     var memoryRequested = false
-    /// Something outside the panel, such as a reminder's notification, asked to see Reminders; the Routines tab shows them and clears this.
-    var remindersRequested = false
+    /// Something outside the panel, such as a reminder's notification, asked to see the routines list; the Routines tab shows it and clears this.
+    var routinesRequested = false
     private(set) var closedNotchSize: CGSize
     private(set) var screenFrame: CGRect
     private(set) var visibleFrame: CGRect
@@ -50,6 +51,8 @@ final class NotchViewModel {
     /// True from the first animated resting change until the shape settles; the window stays large meanwhile.
     private(set) var isTransitioning = false
     private(set) var measuredTrayHeight: CGFloat?
+    /// The composer's height as it is now, which follows a multi-line draft up and back down; zero while none is shown.
+    private(set) var composerHeight: CGFloat = 0
     var homeBodyHeight: CGFloat?
     /// Widest line of the current exchange, unwrapped and capped at the reading width. Nil until measured.
     var homeBodyWidth: CGFloat?
@@ -57,6 +60,8 @@ final class NotchViewModel {
     private(set) var homeHistoryExtra: CGFloat = 0
     var onStateChange: (() -> Void)?
     let attachCard = AttachCard()
+    /// Home's follow and browse state, held here so it follows the tab and the panel's extra height has one owner.
+    let home = HomeUIState()
     /// An approval card is showing under the panel, so the zone the pointer counts as inside reaches down to the canvas.
     var showsCard = false
     /// The `@` list is showing under the composer, so the zone the pointer counts as inside reaches down to the canvas, and Home leaves it room.
@@ -66,7 +71,17 @@ final class NotchViewModel {
     var dialogOpen: Bool { dialogDepth > 0 }
     /// Writing Tools is rewriting the draft in a panel of its own, which a click or the pointer leaving must not dismiss from under it.
     @ObservationIgnored var writingToolsActive = false
-    func dialogChanged(_ shown: Bool) { dialogDepth = max(0, dialogDepth + (shown ? 1 : -1)) }
+    /// How many of those are AppKit panels, which sit at modal level and would be covered by the notch's own.
+    @ObservationIgnored private var panelDepth = 0
+    func dialogChanged(_ shown: Bool, yielding: Bool = false) {
+        let step = shown ? 1 : -1
+        dialogDepth = max(0, dialogDepth + step)
+        guard yielding else { return }
+        panelDepth = max(0, panelDepth + step)
+        (window as? NotchWindow)?.yieldsToPanel = panelDepth > 0
+    }
+    /// Something over the panel is being answered or edited, so neither the pointer leaving nor a click away may close it.
+    var isEditingOverPanel: Bool { attachCard.isOpen || mentionOpen || dialogOpen }
     /// Another display's panel is open, so a floating pill here would double the one in that panel.
     var otherPanelOpen = false
     /// Rick is saying something aloud. The speech output sets it through `NotchScreenManager.isSpeaking`.
@@ -87,13 +102,21 @@ final class NotchViewModel {
         visibleFrame = screen.visibleFrame
         hasPhysicalNotch = screen.safeAreaInsets.top > 0
         closedNotchSize = Self.closedSize(for: screen)
+        home.attach(to: self)
+        attachCard.notch = self
     }
     private static let homeMinWidth: CGFloat = 480
     private func clamp(_ value: CGFloat, _ lower: CGFloat, _ upper: CGFloat) -> CGFloat { min(max(value, lower), upper) }
-    /// Tallest Home panel: what the display leaves below the menu bar, less the tray under the panel, the open `@` list and the shadow margin.
-    var homeMaxHeight: CGFloat {
+    /// What the display leaves below the menu bar less the tray under the panel, the open `@` list and the shadow margin. The panel hangs from the top edge, so this keeps it clear of the Dock.
+    private var panelRoom: CGFloat {
         let list = mentionOpen ? NotchMetrics.mentionMaxHeight + RickSpacing.xs : 0
         return HomePanelHeight.maximum(visibleHeight: visibleFrame.height, reserve: NotchMetrics.trayGap + trayHeight + list + NotchMetrics.shadowPadding)
+    }
+    /// The gap and the composer's height while it is mounted, never less than its one-line row so the panel holds still as a run's pill replaces a draft. A tab without a composer has none.
+    private var trayReach: CGFloat { composerHeight > 0 ? NotchMetrics.trayGap + max(composerHeight, NotchMetrics.composerButton) : 0 }
+    /// Tallest open panel, whatever the tab: the share of the display's full height that `RickLimits.Panel` allows for the panel and its composer together, or `panelRoom`, whichever is less.
+    var panelMaxHeight: CGFloat {
+        max(0, min(screenFrame.height * RickLimits.Panel.maxScreenShare - trayReach, panelRoom))
     }
     func setMentionOpen(_ open: Bool) {
         guard open != mentionOpen else { return }
@@ -114,14 +137,12 @@ final class NotchViewModel {
         let w = screenFrame.width, h = screenFrame.height
         switch tab {
         case .chats where (chats ?? chatsMode) == .live:
-            let height = HomePanelHeight.fit(content: (homeBodyHeight ?? 190) + homeHistoryExtra + Self.chatsBarReserve + closedNotchSize.height + 24,
-                                             floor: closedNotchSize.height + 2 * NotchMetrics.cornerOpen.bottom, maximum: homeMaxHeight)
+            let height = HomePanelHeight.fit(content: (homeBodyHeight ?? NotchMetrics.greetingHeight) + homeHistoryExtra + Self.chatsBarReserve + closedNotchSize.height + 24,
+                                             floor: closedNotchSize.height + 2 * NotchMetrics.cornerOpen.bottom, maximum: panelMaxHeight)
             let width = clamp((homeBodyWidth ?? 0) + 2 * NotchMetrics.bodyInset, Self.homeMinWidth, homeMaxWidth)
             return CGSize(width: width, height: height)
-        case .chats: return CGSize(width: clamp(w * 0.4, 540, 680), height: min(clamp(h * 0.42, 300, 480), homeMaxHeight))
-        case .routines: return CGSize(width: clamp(w * 0.4, 560, 700), height: clamp(h * 0.48, 380, 560))
-        case .connections: return CGSize(width: clamp(w * 0.4, 560, 700), height: clamp(h * 0.48, 380, 560))
-        case .settings: return CGSize(width: clamp(w * 0.4, 560, 700), height: clamp(h * 0.48, 380, 560))
+        case .chats: return CGSize(width: clamp(w * 0.4, 540, 680), height: min(clamp(h * 0.42, 300, 480), panelMaxHeight))
+        case .routines, .connections, .settings: return CGSize(width: clamp(w * 0.4, 560, 700), height: min(clamp(h * 0.48, 380, 560), panelMaxHeight))
         }
     }
     var currentOpenContentSize: CGSize { openContentSize(for: selectedTab) }
@@ -139,13 +160,19 @@ final class NotchViewModel {
         measuredTrayHeight = height
         positionWindow()
     }
+    func noteComposerHeight(_ height: CGFloat) {
+        guard height != composerHeight else { return }
+        composerHeight = height
+    }
+    /// How far a list in the panel stops short of its bottom edge so its last row scrolls clear of the composer, with the fade's own inset beyond it.
+    var listBottomInset: CGFloat { composerHeight + RickSize.fadeEdge }
     var windowSize: CGSize {
         // Keep the original fixed animation canvas in normal mode. Resize the
         // native panel only for the external-display fullscreen handle, and only once its shape has settled.
         if state == .closed && isCompactResting && !isTransitioning { return restingSize }
         var sizes = Tab.allCases.map { openContentSize(for: $0) }
         sizes.append(openContentSize(for: .chats, chats: chatsMode == .live ? ChatsMode.list : ChatsMode.live))
-        let size = sizes.reduce(CGSize(width: homeMaxWidth, height: homeMaxHeight)) { result, next in
+        let size = sizes.reduce(CGSize(width: homeMaxWidth, height: min(screenFrame.height * RickLimits.Panel.maxScreenShare, panelRoom))) { result, next in
             CGSize(width: max(result.width, next.width), height: max(result.height, next.height))
         }
         let height = size.height + NotchMetrics.trayGap + trayHeight + NotchMetrics.shadowPadding
@@ -184,11 +211,23 @@ final class NotchViewModel {
     }
     func attach(window: NSWindow) { self.window = window; attachCard.host = window; positionWindow() }
     func owns(_ other: NSWindow?) -> Bool { other != nil && other === window }
+    /// The composer moves or goes when the tab or the chats mode changes or the panel closes, and the system's dictation keeps its window where the field was, so dictation ends and the field gives up focus.
+    /// Dictation that Rick's own voice runs is not here: its pill follows the person to wherever they go.
+    private func endTextInput() {
+        guard let window, let composer = window.firstResponder as? ComposerNSTextView else { return }
+        composer.endDictation()
+        window.makeFirstResponder(nil)
+    }
     func refresh(for screen: NSScreen) {
         isExternalDisplay = CGDisplayIsBuiltin(screen.rickDisplayID) == 0
         hasPhysicalNotch = screen.safeAreaInsets.top > 0
         if hasPhysicalNotch || !isExternalDisplay { isCompactResting = false }
-        screenFrame = screen.frame; visibleFrame = screen.visibleFrame; closedNotchSize = Self.closedSize(for: screen); positionWindow()
+        closedNotchSize = Self.closedSize(for: screen)
+        fit(frame: screen.frame, visibleFrame: screen.visibleFrame)
+    }
+    /// The display's size changed, so every height capped by it follows, and an open panel is resized to the new cap.
+    func fit(frame: CGRect, visibleFrame: CGRect) {
+        screenFrame = frame; self.visibleFrame = visibleFrame; positionWindow()
     }
     private func positionWindow() {
         let size = windowSize
@@ -216,16 +255,23 @@ final class NotchViewModel {
             }
         }
     }
+    /// Returns once the panel has stopped opening or closing, and says whether it is open then, so work that would compete with the frames starts after them.
+    func settledOpen() async -> Bool {
+        for await moving in Observations({ self.isTransitioning }) where !moving { break }
+        return state == .open
+    }
     /// Home's wanted body size, rounded up to four device pixels so per-token growth retargets one spring instead of one per frame.
-    func fitHomeBody(_ size: CGSize, scale: CGFloat) {
-        let step = 4 / scale
+    /// Out of sight (`animated` false) the size still lands, so the panel opens at it, but nothing springs.
+    func fitHomeBody(_ size: CGSize, scale: CGFloat, animated: Bool = true) {
+        let step = 4 / (scale > 0 ? scale : 1)
         let height = (size.height / step).rounded(.up) * step, width = (size.width / step).rounded(.up) * step
         guard height != homeBodyHeight || width != homeBodyWidth else { return }
-        withAnimation(Self.panelMotion) { homeBodyHeight = height; homeBodyWidth = width }
+        if animated { withAnimation(Self.panelMotion) { homeBodyHeight = height; homeBodyWidth = width } } else { homeBodyHeight = height; homeBodyWidth = width }
     }
-    /// Chats lands on `landing`: the conversation for anything that asks to see it, the list for the person coming back to the tab. Leaving Chats leaves the list for the way back.
+    /// Chats lands on `landing`: the conversation for anything that asks to see it, the list for the person coming back to the tab.
+    /// Leaving Chats changes nothing there, so the outgoing tab does no work while it swaps out.
     func select(_ tab: Tab, landing: ChatsMode = .live) {
-        if tab == .chats { chatsMode = landing } else if selectedTab == .chats { chatsMode = .list }
+        if tab == .chats { chatsMode = landing }
         guard selectedTab != tab else { return }
         tabForward = tab.index > selectedTab.index
         selectedTab = tab
@@ -257,6 +303,7 @@ final class NotchViewModel {
         guard state != .closed else { return }
         (isAutoOpened, isPeeking) = (false, false)
         writingToolsActive = false
+        endTextInput()
         closedBySend = forSend
         hoverSuppressed = forSend
         attachCard.close()
@@ -306,32 +353,4 @@ extension NSScreen {
     var rickDisplayID: CGDirectDisplayID {
         (deviceDescription[NSDeviceDescriptionKey("NSScreenNumber")] as? NSNumber)?.uint32Value ?? 0
     }
-}
-
-extension EnvironmentValues {
-    /// The panel's model, so a dialog can hold it open.
-    @Entry var notchHost: NotchViewModel?
-}
-
-private struct HoldsNotchOpen: ViewModifier {
-    let isPresented: Bool
-    @Environment(\.notchHost) private var host
-    @State private var counted = false
-
-    func body(content: Content) -> some View {
-        content
-            .onChange(of: isPresented, initial: true) { _, shown in set(shown) }
-            .onDisappear { set(false) }
-    }
-
-    private func set(_ shown: Bool) {
-        guard shown != counted else { return }
-        counted = shown
-        host?.dialogChanged(shown)
-    }
-}
-
-extension View {
-    /// Keeps the notch panel from collapsing while `isPresented` is true. Apply beside every `.alert`, `.confirmationDialog`, `.sheet` and `.popover`.
-    func holdsNotchOpen(_ isPresented: Bool) -> some View { modifier(HoldsNotchOpen(isPresented: isPresented)) }
 }

@@ -13,18 +13,18 @@ final class PromiseWatcher {
     private static let offeredLimit = 200
 
     private let center: ProactiveCenter
-    private let reminders: ReminderStore
+    private let routines: RoutineStore
     private let isOn: @MainActor () -> Bool
-    private let openReminders: @MainActor () -> Void
+    private let openRoutines: @MainActor () -> Void
     private let now: @Sendable () -> Date
     private let calendar: @Sendable () -> Calendar
     private var offered: [PromiseCandidate] = []
     private var ids: [String] = []
     private var chatTask: Task<Void, Never>?
 
-    init(center: ProactiveCenter, reminders: ReminderStore, isOn: @escaping @MainActor () -> Bool, openReminders: @escaping @MainActor () -> Void,
+    init(center: ProactiveCenter, routines: RoutineStore, isOn: @escaping @MainActor () -> Bool, openRoutines: @escaping @MainActor () -> Void,
          now: @escaping @Sendable () -> Date = { Date() }, calendar: @escaping @Sendable () -> Calendar = { .autoupdatingCurrent }) {
-        self.center = center; self.reminders = reminders; self.isOn = isOn; self.openReminders = openReminders; self.now = now; self.calendar = calendar
+        self.center = center; self.routines = routines; self.isOn = isOn; self.openRoutines = openRoutines; self.now = now; self.calendar = calendar
     }
 
     // MARK: - Sources
@@ -65,9 +65,9 @@ final class PromiseWatcher {
         guard !fresh.isEmpty else { return }
         offered += fresh
         if offered.count > Self.offeredLimit { offered.removeFirst(offered.count - Self.offeredLimit) }
-        let live = (try? await reminders.live(limit: 500)) ?? []
+        let live = ((try? await routines.soonest(limit: 500)) ?? []).filter { $0.action == .remind }
         guard !Task.isCancelled else { return }
-        for item in fresh where !live.contains(where: { Promises.same($0.title, due: $0.dueAt, item.what, due: item.due, calendar: calendar) }) {
+        for item in fresh where !live.contains(where: { routine in routine.dueAt.map { Promises.same(routine.name, due: $0, item.what, due: item.due, calendar: calendar) } ?? false }) {
             let suggestion = Self.suggestion(for: item, now: now, calendar: calendar)
             ids.append(suggestion.id)
             if ids.count > Self.offeredLimit { ids.removeFirst() }
@@ -75,12 +75,14 @@ final class PromiseWatcher {
         }
     }
 
-    /// Yes: the reminder goes into Rick's list with the quote as its reason and the places it came from. There is no editor for a reminder, so Change time makes it and opens the list,
-    /// where it can be snoozed to another time.
+    /// Yes: the reminder goes into Rick's list with the quote as its reason and the places it came from. Change time makes it and opens the list,
+    /// where it can be snoozed or edited to another time.
     func accept(_ item: PromiseCandidate, thenOpen: Bool) async {
         do {
-            _ = try await reminders.add(ReminderDraft(title: Self.line(item.what, limit: ReminderStore.maxTitle), dueAt: item.due, why: item.quote, chatID: item.chatID, meetingID: item.meetingID), now: now())
-            if thenOpen { openReminders() }
+            // A promise answered after its time came due is a reminder due now.
+            let at = now()
+            _ = try await routines.add(RoutineDraft(name: Self.line(item.what, limit: RoutineStore.maxTitle), prompt: item.quote, schedule: .once(max(item.due, at.addingTimeInterval(1))), action: .remind, chatID: item.chatID, meetingID: item.meetingID), now: at)
+            if thenOpen { openRoutines() }
         } catch { RickLog.error("A reminder for a promise could not be saved: \(error.localizedDescription)") }
     }
 

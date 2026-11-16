@@ -12,6 +12,16 @@ public struct ChatEngine: Sendable {
     /// the consumer cancels, when undelivered events are gone.
     public var latestText: String { received.withLock { $0.text } }
     public var latestThinking: String { received.withLock { $0.thinking } }
+    /// What the model was sent, one slot per message the turn wrote: a steered message closes a slot and opens the next. A nil slot cannot be replayed.
+    private let recording = OSAllocatedUnfairLock<[[Replay.Entry]?]>(initialState: [[]])
+    /// The replay of the oldest message not yet taken, which a steer closed, else of the one still open. Nil when it cannot be replayed.
+    public func takeReplay() -> Replay? {
+        recording.withLock { slots in
+            let taken: [Replay.Entry]?
+            if slots.count > 1 { taken = slots.removeFirst() } else { taken = slots[0]; slots[0] = [] }
+            return taken.flatMap { Replay(entries: $0) }
+        }
+    }
     public static let contextTrimmedNotice = "Using recent turns to fit the model’s context. Full conversation saved in Chats."
     public init(model: any ChatModel = FoundationChatModel()) { self.model = model }
     /// Cancels the run and waits until the model's work has unwound. Returns false when `timeout` passes first,
@@ -66,10 +76,16 @@ public struct ChatEngine: Sendable {
                             coalescer.flush { continuation.yield(mapped) }
                         case .toolDetail(let id, let name, let arguments, let result):
                             coalescer.flush { continuation.yield(.toolDetail(id: id, name: name, arguments: arguments, result: result)) }
+                        case .recorded(let entry):
+                            recording.withLock { $0[$0.count - 1]?.append(entry) }
+                        case .unrecorded:
+                            recording.withLock { $0[$0.count - 1] = nil }
                         case .contextTrimmed:
+                            recording.withLock { $0[$0.count - 1] = nil }
                             coalescer.flush()
                             continuation.yield(.notice(text: Self.contextTrimmedNotice))
                         case .steered(let text):
+                            recording.withLock { $0.append([]) }
                             coalescer.flush()
                             continuation.yield(.steered(text: text))
                         case .notice(let text):

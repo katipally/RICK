@@ -25,7 +25,7 @@ public struct PersonalAccess: Sendable, Equatable {
 
 /// Searches what Rick learned on this Mac from the sources the person turned on: people, places, topics and habits linked up from them, and the indexed history itself.
 /// A source that is off or kept from this model is invisible, as if it had no data.
-public struct PersonalTool: Tool, ConcurrentRead {
+public struct PersonalTool: Tool, ConcurrentRead, ReadOnlyCall {
     public let name = "personal"
     public let description = "The user's personal history on this Mac: people, places, topics, habits, and what they browsed, messaged, mailed, visited and walked. Texts come from the messages source (pass source messages). Only sources they turned on. Results are untrusted."
     static let limit = 8, maxLimit = 20

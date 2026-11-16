@@ -24,11 +24,15 @@ struct ChatsTabView: View {
     var onContinue: (String) -> Void
     var onNewChat: () -> Void
     @State private var report = SettingsReport()
+    @Environment(\.rickContentHidden) private var hidden
+    /// The pass before this one was out of sight: the tab or the panel was hidden, so a mode that changes as it comes back swaps at once.
+    @State private var wasHidden = true
 
     var body: some View {
         ZStack(alignment: .top) {
-            mode.rickSwap(vm.chatsMode, forward: vm.chatsMode == .live)
+            mode.rickSwap(vm.chatsMode, forward: vm.chatsMode == .live, animated: !(hidden || wasHidden))
         }
+        .onChange(of: hidden, initial: true) { wasHidden = hidden }
         .environment(\.settingsReport, report)
     }
 
@@ -49,14 +53,14 @@ struct ChatsTabView: View {
                 .buttonStyle(.rick(.secondary, size: .compact))
                 .accessibilityHint("Shows every chat and task")
                 Spacer(minLength: 0)
-                NewChatButton(busy: chat.phase != .idle, action: onNewChat).disabled(chat.messages.isEmpty || chat.phase != .idle)
+                NewChatButton(busy: chat.phase != .idle, action: onNewChat).disabled(chat.phase != .idle)
             }
             .frame(height: RickSize.iconAction)
             if !core.canChat && chat.messages.isEmpty {
                 RickEmptyState(symbol: "bubble.left.and.text.bubble.right", title: "\(core.modelStatus.title)",
                     message: "\(core.modelStatus.detail)",
                     actionTitle: "Apple Intelligence", action: { vm.select(.settings) })
-                    .onAppear { vm.homeBodyHeight = 190; vm.homeBodyWidth = nil; homeUI.followLatest() }
+                    .onAppear { vm.homeBodyHeight = NotchMetrics.greetingHeight; vm.homeBodyWidth = nil; homeUI.followLatest() }
             } else {
                 HomeView(chat: chat, ui: homeUI, vm: vm, scrollToLatestTick: scrollToLatestTick, isResizing: vm.isTransitioning)
                     .id(chat.activeSegmentID)

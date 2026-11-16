@@ -247,7 +247,6 @@ public final class RickDatabase: Sendable {
         migrator.registerMigration("v20_task_target") { db in
             try db.execute(sql: "ALTER TABLE tasks ADD COLUMN target TEXT")
         }
-        migrator.registerMigration("v21_reminders") { db in try ReminderStore.install(in: db) }
         migrator.registerMigration("v22_drop_task_target") { db in
             try db.alter(table: "tasks") { $0.drop(column: "target") }
         }
@@ -266,8 +265,13 @@ public final class RickDatabase: Sendable {
             try db.execute(sql: "ALTER TABLE tasks ADD COLUMN role TEXT")
             try db.execute(sql: "CREATE INDEX tasks_root ON tasks (root_id) WHERE root_id IS NOT NULL")
         }
-        migrator.registerMigration("reminders_drop_frame_id") { db in
-            try db.alter(table: "reminders") { $0.drop(column: "frame_id") }
+        migrator.registerMigration("routines_absorb_reminders_follow_ups") { db in try RoutineMerge.run(in: db) }
+        migrator.registerMigration("routines_zone_index") { db in try RoutineStore.indexZoneFollowers(in: db) }
+        migrator.registerMigration("message_turn_context") { db in
+            try db.execute(sql: "ALTER TABLE message ADD COLUMN context TEXT")
+        }
+        migrator.registerMigration("segment_memory") { db in
+            try db.execute(sql: "ALTER TABLE segment ADD COLUMN memory TEXT")
         }
         return migrator
     }
@@ -280,15 +284,24 @@ extension DatabaseReader {
 
 extension DatabaseWriter {
     func shieldedWrite<T: Sendable>(_ updates: @Sendable (Database) throws -> T) async throws -> T {
-        do { return try await withTaskCancellationShield { try await write(updates) } } catch { throw Self.diskFullMapped(error) }
+        do { return try await withTaskCancellationShield { try await write(updates) } } catch { throw Self.userFacing(error) }
     }
 
-    /// A write whose out-of-space failure reads as `DiskFullError` instead of a SQLite code.
-    func mappedWrite<T: Sendable>(_ updates: @Sendable (Database) throws -> T) async throws -> T {
-        do { return try await write(updates) } catch { throw Self.diskFullMapped(error) }
+    /// A write whose out-of-space or database-busy failure reads as `DiskFullError` or `DatabaseBusyError` instead of a SQLite code.
+    public func mappedWrite<T: Sendable>(_ updates: @Sendable (Database) throws -> T) async throws -> T {
+        do { return try await write(updates) } catch { throw Self.userFacing(error) }
     }
 
-    private static func diskFullMapped(_ error: any Error) -> any Error {
-        (error as? DatabaseError)?.resultCode == .SQLITE_FULL || DiskFull.matches(error) ? DiskFullError(saving: "your data") : error
+    private static func userFacing(_ error: any Error) -> any Error {
+        switch (error as? DatabaseError)?.resultCode {
+        case .SQLITE_BUSY, .SQLITE_LOCKED: return DatabaseBusyError()
+        case .SQLITE_FULL: return DiskFullError(saving: "your data")
+        default: return DiskFull.matches(error) ? DiskFullError(saving: "your data") : error
+        }
     }
+}
+
+/// Another process held the database past the busy timeout, which is transient, unlike the SQLite message it replaces.
+public struct DatabaseBusyError: LocalizedError {
+    public var errorDescription: String? { "Rick's database is busy in another process. Try again in a moment." }
 }

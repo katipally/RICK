@@ -3,10 +3,13 @@ import SwiftUI
 /// A label with a liquid glass switch at its trailing end. The thumb's leading edge crosses on the tight tier and the trailing
 /// edge follows on the responsive one, so the thumb stretches during travel and gathers in as it lands.
 struct RickToggleStyle: ToggleStyle {
+    /// False for a switch beside its own text: the label stays out of the layout and the switch takes only its own width.
+    var showsLabel = true
+
     func makeBody(configuration: Configuration) -> some View {
         Button { configuration.isOn.toggle() } label: {
             HStack(alignment: .center, spacing: RickSpacing.md) {
-                configuration.label.frame(maxWidth: .infinity, alignment: .leading)
+                if showsLabel { configuration.label.frame(maxWidth: .infinity, alignment: .leading) }
                 RickSwitch(isOn: configuration.isOn)
             }.contentShape(Rectangle())
         }

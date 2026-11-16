@@ -179,6 +179,7 @@ final class BackgroundTasksTests: XCTestCase {
         try await end("old", .completed, outcome: .completed, report: "Done.")
         await tasks.apply(envelope("old", .turnEnded(status: .completed, outcome: .completed)))
         XCTAssertEqual(Set(BackgroundTasksStrip(tasks: tasks, chat: "c1").shown.map(\.id)), ["live", "old"])
+        XCTAssertEqual(Set(tasks.shown(in: "c1").map(\.id)), ["live", "old"], "the model answers what the strip shows, with no view built to ask")
         XCTAssertEqual(BackgroundTasksStrip.status(.needsInput), "Asking you")
         XCTAssertEqual(BackgroundTasksStrip.status(.failed, outcome: .limitReached), "Stopped at its limit")
         XCTAssertEqual(BackgroundTasksStrip.status(.failed, outcome: .interrupted), "Failed")

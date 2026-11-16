@@ -1,3 +1,4 @@
+import CryptoKit
 import Foundation
 import FoundationModels
 import RChat
@@ -17,9 +18,10 @@ struct OpenAIQuirks: Hashable, Sendable {
     var effortObject = false
     /// Sends `tool_choice: "none"` on a round that may not call tools. A server that refuses `tool_choice` is asked again without it.
     var sendsToolChoice = true
-    /// OpenRouter caches an Anthropic model only when asked, with one top-level `cache_control` that it moves to the last block each round. Sent for Anthropic models only, at the
-    /// default 5 minutes: one field cannot give the stable prefix a longer TTL, and 1h would charge 2x for every new tail. A server that refuses it is asked again without it.
-    /// OpenAI, Gemini 2.5+ and DeepSeek cache by themselves. Source: openrouter.ai/docs/guides/best-practices/prompt-caching, 2026-11-06.
+    /// OpenRouter caches an Anthropic model only when asked, with `cache_control` on content parts: the system prompt for the model's `ttl` (tools come before it in Anthropic's prefix, so it
+    /// covers them) and the last two messages for 5 minutes. A top-level `cache_control` would take one of Anthropic's four breakpoints and fix every one at 5 minutes. Sent for Anthropic
+    /// models only. A server that refuses it is asked again without it. OpenAI, Gemini 2.5+ and DeepSeek cache by themselves.
+    /// Source: openrouter.ai/docs/guides/best-practices/prompt-caching, 2026-11-15.
     var cachesAnthropic = false
 
     static let openAI = OpenAIQuirks(usesMaxCompletionTokens: true)
@@ -45,13 +47,15 @@ struct OpenAIChatModel: LanguageModel {
     var quirks = OpenAIQuirks()
     var learned = LearnedQuirks()
     var effort = Effort.default
+    /// How long the system prompt is kept when `quirks.cachesAnthropic` asks for caching.
+    var ttl = CacheTTL.fiveMinutes
     /// False for a model known to read text only, so a turn with images is routed elsewhere instead of failing here.
     var vision = true
     var capabilities: LanguageModelCapabilities { LanguageModelCapabilities(vision ? [.toolCalling, .reasoning, .vision] : [.toolCalling, .reasoning]) }
-    var executorConfiguration: Executor.Configuration { .init(transport: transport, modelID: modelID, baseURL: baseURL, quirks: quirks, learned: learned, clock: TurnClockRef(), effort: effort) }
+    var executorConfiguration: Executor.Configuration { .init(transport: transport, modelID: modelID, baseURL: baseURL, quirks: quirks, learned: learned, clock: TurnClockRef(), effort: effort, ttl: ttl) }
 
     struct Executor: LanguageModelExecutor {
-        struct Configuration: Hashable, Sendable { var transport: CloudTransport; var modelID: String; var baseURL: URL; var quirks: OpenAIQuirks; var learned: LearnedQuirks; var clock: TurnClockRef; var effort: Effort }
+        struct Configuration: Hashable, Sendable { var transport: CloudTransport; var modelID: String; var baseURL: URL; var quirks: OpenAIQuirks; var learned: LearnedQuirks; var clock: TurnClockRef; var effort: Effort; var ttl: CacheTTL }
         typealias Model = OpenAIChatModel
         let configuration: Configuration
         init(configuration: Configuration) throws { self.configuration = configuration }
@@ -88,7 +92,7 @@ struct OpenAIChatModel: LanguageModel {
             let key = try configuration.transport.apiKey()
             var http = URLRequest(url: configuration.baseURL.appending(components: "chat", "completions"))
             http.httpMethod = "POST"
-            http.httpBody = try JSONSerialization.data(withJSONObject: Self.body(request, model: configuration.modelID, quirks: quirks, effort: configuration.effort, vision: vision), options: .sortedKeys)
+            http.httpBody = try JSONSerialization.data(withJSONObject: Self.body(request, model: configuration.modelID, quirks: quirks, effort: configuration.effort, vision: vision, ttl: configuration.ttl), options: .sortedKeys)
             http.setValue("application/json", forHTTPHeaderField: "content-type")
             if !key.isEmpty { http.setValue("Bearer \(key)", forHTTPHeaderField: "Authorization") }
 
@@ -159,7 +163,7 @@ struct OpenAIChatModel: LanguageModel {
 
         /// The Chat Completions request for one model round. Reasoning is replayed only when `quirks.echoesReasoning` asks, and then only for the
         /// latest tool-using turn. A `tool` message holds text only, so a picture in a tool result follows the round's results as a user message, and is left out without `vision`.
-        static func body(_ request: LanguageModelExecutorGenerationRequest, model: String, quirks: OpenAIQuirks, effort: Effort = .default, vision: Bool = true) -> [String: Any] {
+        static func body(_ request: LanguageModelExecutorGenerationRequest, model: String, quirks: OpenAIQuirks, effort: Effort = .default, vision: Bool = true, ttl: CacheTTL = .fiveMinutes) -> [String: Any] {
             var system: [String] = [], messages: [[String: Any]] = [], pictures: [[String: Any]] = []
             var assistant = (text: "", reasoning: "", calls: [[String: Any]]())
             func flush() {
@@ -210,11 +214,23 @@ struct OpenAIChatModel: LanguageModel {
             flush()
             addPictures()
             if messages.first?["role"] as? String != "user" { messages.insert(["role": "user", "content": "(The conversation so far was shortened.)"], at: 0) }
-            if !system.isEmpty { messages.insert(["role": "system", "content": system.joined(separator: "\n\n")], at: 0) }
+            let caches = quirks.cachesAnthropic && ["anthropic/", "~anthropic/"].contains(where: model.hasPrefix) && !AnthropicModel.Executor.isOneShot(request)
+            if caches {
+                var left = 2
+                for index in messages.indices.reversed() where mark(&messages[index], .fiveMinutes) {
+                    left -= 1
+                    if left == 0 { break }
+                }
+            }
+            if !system.isEmpty {
+                var message: [String: Any] = ["role": "system", "content": system.joined(separator: "\n\n")]
+                if caches { _ = mark(&message, ttl) }
+                messages.insert(message, at: 0)
+            }
             var body: [String: Any] = ["model": model, "stream": true, "messages": messages]
             body[quirks.usesMaxCompletionTokens ? "max_completion_tokens" : "max_tokens"] = request.generationOptions.maximumResponseTokens ?? ModelRouter.cloudReplyTokens
             if quirks.sendsStreamUsage { body["stream_options"] = ["include_usage": true] }
-            if quirks.cachesAnthropic, ["anthropic/", "~anthropic/"].contains(where: model.hasPrefix) { body["cache_control"] = ["type": "ephemeral"] }
+            if quirks.usesMaxCompletionTokens, !system.isEmpty { body["prompt_cache_key"] = Self.cacheKey(system) }
             if effort != .default, !quirks.refusedEfforts.contains(effort) {
                 if quirks.effortObject { body["reasoning"] = effort == .off ? ["enabled": false] : ["effort": effort.rawValue] }
                 else { body["reasoning_effort"] = effort.chatValue(model: model) }
@@ -225,6 +241,23 @@ struct OpenAIChatModel: LanguageModel {
                 if quirks.sendsToolChoice && request.generationOptions.toolCallingMode == .disallowed { body["tool_choice"] = "none" }
             }
             return body
+        }
+
+        /// Puts a breakpoint on the message's last text part, turning plain text into one part for it. False for a message with no text, such as an assistant turn that only calls tools.
+        private static func mark(_ message: inout [String: Any], _ ttl: CacheTTL) -> Bool {
+            if let text = message["content"] as? String, !text.isEmpty {
+                message["content"] = [["type": "text", "text": text, "cache_control": ttl.marker]]
+                return true
+            }
+            guard var parts = message["content"] as? [[String: Any]], let last = parts.lastIndex(where: { $0["type"] as? String == "text" }) else { return false }
+            parts[last]["cache_control"] = ttl.marker
+            message["content"] = parts
+            return true
+        }
+
+        /// The same key for the same system prompt, across launches, so OpenAI routes a conversation's rounds to the machine that holds its prefix. Source: developers.openai.com prompt-caching, 2026-11-15.
+        private static func cacheKey(_ system: [String]) -> String {
+            "rick-" + SHA256.hash(data: Data(system.joined(separator: "\n\n").utf8)).prefix(8).map { String(format: "%02x", $0) }.joined()
         }
 
         /// Tool ids may hold only letters, digits, `_` and `-`; another model's ids are mapped the same way on the call and on its result.

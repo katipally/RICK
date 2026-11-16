@@ -16,6 +16,7 @@ final class SuggestionCardTests: XCTestCase {
 
     private func makeChat() throws -> ChatStore {
         let root = FileManager.default.temporaryDirectory.appendingPathComponent("rick-suggestion-test-\(UUID().uuidString)")
+        addTeardownBlock { try? FileManager.default.removeItem(at: root) }
         let home = RickHome(root: root)
         try home.prepare()
         let database = try RickDatabase.inMemory()

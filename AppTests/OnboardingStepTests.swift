@@ -21,7 +21,9 @@ final class OnboardingStepTests: XCTestCase {
     }
 
     private func makeCore() throws -> RickCore {
-        let home = RickHome(root: FileManager.default.temporaryDirectory.appendingPathComponent("rick-onboarding-test-\(UUID().uuidString)"))
+        let root = FileManager.default.temporaryDirectory.appendingPathComponent("rick-onboarding-test-\(UUID().uuidString)")
+        addTeardownBlock { try? FileManager.default.removeItem(at: root) }
+        let home = RickHome(root: root)
         try home.prepare()
         return RickCore(database: try RickDatabase.inMemory(), home: home)
     }

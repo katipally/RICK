@@ -49,6 +49,8 @@ public actor UndoJournal {
     private var maxAge: TimeInterval?
     /// Ids sort by time, so two entries in one millisecond must still order the way they were recorded.
     private var lastStamp = 0
+    /// Entries being reversed, because the reversal suspends and a second undo of the same id would otherwise start before the first marked it done.
+    private var undoing = Set<String>()
     public nonisolated let maxFileBytes: Int
 
     public init(directory: URL, maxEntries: Int = 500, maxBytes: Int = 256 * 1024 * 1024, maxFileBytes: Int = defaultMaxFileBytes) {
@@ -95,7 +97,8 @@ public actor UndoJournal {
     @discardableResult
     public func undo(_ id: String, using system: ToolSystem) async throws -> String {
         guard var entry = entry(id) else { throw UndoError.unknown(id) }
-        guard entry.undoneAt == nil else { throw UndoError.alreadyUndone(id) }
+        guard entry.undoneAt == nil, undoing.insert(id).inserted else { throw UndoError.alreadyUndone(id) }
+        defer { undoing.remove(id) }
         func exists(_ path: String) -> Bool { FileManager.default.fileExists(atPath: path) }
         let message: String
         switch entry.recipe {

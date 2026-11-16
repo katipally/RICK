@@ -21,7 +21,6 @@ public struct ElementSighting: Sendable, Equatable {
 /// Resolves "the thing labeled X" to a frame: the accessibility trees of the apps showing windows first, then the pixels.
 public enum ScreenLocator {
     static let accessibilitySeconds = 0.8
-    static let ocrSeconds = 1.2
     static let walkNodes = 2500
     static let matchLimit = 64
     /// Longest side of the display image Vision reads, in pixels.
@@ -57,7 +56,7 @@ public enum ScreenLocator {
             if let match { return match }
             hidden = others
         }
-        if permissions.screenRecording, let match = await within(ocrSeconds * Double(displayCount), { await ocrMatch(needle, cursor: cursor) }) { return match }
+        if permissions.screenRecording, let match = await ocrMatch(needle, cursor: cursor) { return match }
         let covered = hidden.isEmpty ? "" : " Matches that are not drawn on: \(hidden.joined(separator: "; "))."
         throw ChatError.invalidRequest("No visible element or text matching '\(label.brief(40))' on any display.\(covered) Use the label as it is written on screen, a token from computer look, or at: cursor or screen.")
     }
@@ -72,7 +71,7 @@ public enum ScreenLocator {
         var owners: [pid_t: String] = [:]
         for window in windows where window.appName.folded == appName && !SensitiveApps.covers(bundleID: NSRunningApplication(processIdentifier: window.pid)?.bundleIdentifier ?? "", name: window.appName) { owners[window.pid] = window.appName }
         let wanted = role.folded.replacingOccurrences(of: " ", with: "").replacingOccurrences(of: "ax", with: "", options: .anchored)
-        let displays = activeDisplays()
+        let displays = ActiveDisplays.bounds()
         let hits = await withTaskGroup(of: [Hit].self) { group in
             for (pid, name) in owners { group.addTask { (try? await bounded(accessibilitySeconds + 0.2) { walk(pid, name: name, needle: needle) }) ?? [] } }
             return await group.reduce(into: []) { $0 += $1 }
@@ -124,7 +123,7 @@ public enum ScreenLocator {
         if let finder = NSRunningApplication.runningApplications(withBundleIdentifier: KnownApps.finder).first, seen.insert(finder.processIdentifier).inserted {
             apps.append((finder.processIdentifier, finder.localizedName ?? "Finder"))
         }
-        let displays = activeDisplays()
+        let displays = ActiveDisplays.bounds()
         let hits = await withTaskGroup(of: [Hit].self) { group in
             for app in apps { group.addTask { (try? await bounded(accessibilitySeconds + 0.2) { walk(app.pid, name: app.name, needle: needle) }) ?? [] } }
             return await group.reduce(into: []) { $0 += $1 }
@@ -186,16 +185,11 @@ public enum ScreenLocator {
 
     // MARK: Pixels
 
-    private static var displayCount: Int {
-        var count: UInt32 = 0
-        CGGetActiveDisplayList(0, nil, &count)
-        return max(Int(count), 1)
-    }
-
-    /// One capture and one Vision pass per display, the display holding the mouse first so ties go to it. O(displays x pass), and `find` gives each display `ocrSeconds`.
+    /// One capture and one Vision pass per display, the display holding the mouse first so ties go to it. O(displays x pass). Each display's read is held to the time its tiles need
+    /// (`RickLimits.Timeouts.ocrBudget(tiles:)`) and keeps the lines of the tiles it finished, so a slow display costs the others nothing.
     private static func ocrMatch(_ needle: String, cursor: CGPoint) async -> ScreenMatch? {
         let ownPID = ProcessInfo.processInfo.processIdentifier
-        guard let content = try? await SCShareableContent.excludingDesktopWindows(false, onScreenWindowsOnly: true) else { return nil }
+        guard let content = try? await ScreenshotTimeout.content(excludingDesktopWindows: false, onScreenWindowsOnly: true) else { return nil }
         let hidden = SensitiveApps.hiddenApps(in: content, ownPID: ownPID)
         let underCursor = { (display: SCDisplay) in CGDisplayBounds(display.displayID).contains(cursor) }
         var found: [(quality: Int, frame: CGRect, text: String)] = []
@@ -204,12 +198,9 @@ public enum ScreenLocator {
             let filter = SCContentFilter(display: display, excludingApplications: hidden, exceptingWindows: [])
             let scale = CGFloat(filter.pointPixelScale)
             let size = WindowCapture.fit(CGSize(width: bounds.width * scale, height: bounds.height * scale), maxEdge: ocrEdge)
-            let config = SCStreamConfiguration()
-            config.width = Int(size.width)
-            config.height = Int(size.height)
-            config.showsCursor = false
-            guard let image = try? await SCScreenshotManager.captureImage(contentFilter: filter, configuration: config), !Task.isCancelled else { continue }
-            let lines = await DesktopOCR.recognize(image, size: bounds.size, limit: 500, substring: needle)
+            let budget = DesktopOCR.budget(of: size)
+            guard let image = try? await ScreenshotTimeout.captureImage(filter, .still(width: Int(size.width), height: Int(size.height)), limit: budget), !Task.isCancelled else { continue }
+            let lines = await DesktopOCR.recognize(image, size: bounds.size, limit: 500, substring: needle, within: budget)
             found += lines.compactMap { line in best([line.text], for: needle).map { ($0.0, line.rect.offsetBy(dx: bounds.minX, dy: bounds.minY), $0.1) } }
         }
         let order = found.sorted { a, b in a.quality != b.quality ? a.quality > b.quality : distance(a.frame, cursor) < distance(b.frame, cursor) }
@@ -245,24 +236,4 @@ public enum ScreenLocator {
     }
 
     private static func distance(_ frame: CGRect, _ point: CGPoint) -> CGFloat { hypot(frame.midX - point.x, frame.midY - point.y) }
-
-    private static func activeDisplays() -> [CGRect] {
-        var count: UInt32 = 0
-        CGGetActiveDisplayList(0, nil, &count)
-        var ids = [CGDirectDisplayID](repeating: 0, count: max(Int(count), 1))
-        guard CGGetActiveDisplayList(UInt32(ids.count), &ids, &count) == .success, count > 0 else { return [CGDisplayBounds(CGMainDisplayID())] }
-        return ids.prefix(Int(count)).map(CGDisplayBounds)
-    }
-
-    /// Gives up on `work` after `seconds`. Vision cannot be cancelled, so the loser is left to finish on its own.
-    private static func within<T: Sendable>(_ seconds: Double, _ work: @escaping @Sendable () async -> T?) async -> T? {
-        await withCheckedContinuation { (continuation: CheckedContinuation<T?, Never>) in
-            let settled = OSAllocatedUnfairLock(initialState: false)
-            @Sendable func settle(_ value: T?) {
-                if !settled.withLock({ let was = $0; $0 = true; return was }) { continuation.resume(returning: value) }
-            }
-            let job = Task { settle(await work()) }
-            Task { try? await Task.sleep(for: .seconds(seconds)); settle(nil); job.cancel() }
-        }
-    }
 }

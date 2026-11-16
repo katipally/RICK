@@ -54,6 +54,8 @@ enum NotchMetrics {
     static let readingWidth: CGFloat = 36 * NSFont.rickBody.pointSize
     /// Inset of the open panel's content from its left and right edges.
     static let bodyInset: CGFloat = 34
+    /// Comfortable height of Home's body while there is no conversation, the greeting.
+    static let greetingHeight: CGFloat = 190
 }
 
 extension NSColor {
@@ -185,6 +187,8 @@ extension Font {
 extension NSFont {
     /// `rickBody` for the AppKit text view that must match it, scaled with the same text size.
     static var rickBody: NSFont { .preferredFont(forTextStyle: .body) }
+    /// `rickCaption` for the AppKit field that must match it.
+    static var rickCaption: NSFont { .preferredFont(forTextStyle: .subheadline) }
     /// `rickInput` for the composer's text view.
     static var rickInput: NSFont { .preferredFont(forTextStyle: .title3) }
 }

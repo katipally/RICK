@@ -3,11 +3,11 @@ import RChat
 import REngine
 import RHome
 
-/// The request as the engine accepts it: trimmed, and 1 to 6,000 characters.
+/// The request as the engine accepts it: trimmed, and 1 to `RickLimits.Goal.maxCharacters` characters.
 private func checkedRequest(_ text: String) throws -> String {
     let request = text.trimmingCharacters(in: .whitespacesAndNewlines)
     guard !request.isEmpty else { throw RickIntentError.emptyRequest }
-    guard request.count <= 6000 else { throw RickIntentError.failed(String(localized: "Keep the request under 6,000 characters.")) }
+    guard request.count <= RickLimits.Goal.maxCharacters else { throw RickIntentError.failed(String(localized: "Keep the request under \(RickLimits.Goal.maxCharacters.formatted()) characters.")) }
     return request
 }
 

@@ -254,6 +254,32 @@ private let shellAsk: Script = { job, approver, c in
     await rig.stop()
 }
 
+@Test @MainActor func showingAChatSkipsAStoppedReplyThatSaidNothing() async throws {
+    let rig = try Rig()
+    let sessions = try #require(rig.host.sessions)
+    let id = try await sessions.startConversation(source: "notch")
+    try await sessions.append(role: .user, content: [.text("plan my week")], status: .complete, to: id)
+    try await sessions.append(role: .assistant, content: [], status: .aborted, to: id)
+    let (code, shown) = await rick(rig, ["sessions", "show", id])
+    #expect(code == 0 && shown.out == "user: plan my week\n")
+    await rig.stop()
+}
+
+@Test @MainActor func showingAChatNamesAReplyStoppedAfterToolStepsThatSaidNothing() async throws {
+    let rig = try Rig()
+    let sessions = try #require(rig.host.sessions)
+    let id = try await sessions.startConversation(source: "notch")
+    try await sessions.append(role: .user, content: [.text("clean up")], status: .complete, to: id)
+    try await sessions.append(role: .assistant, content: [.tool(ToolStep(name: "files", status: .done)), .tool(ToolStep(name: "shell", status: .cancelled, result: "Stopped"))], status: .aborted, to: id)
+    try await sessions.append(role: .user, content: [.text("again")], status: .complete, to: id)
+    try await sessions.append(role: .assistant, content: [.tool(ToolStep(name: "files", status: .cancelled, result: "Interrupted"))], status: .interrupted, to: id)
+    try await sessions.append(role: .user, content: [.text("fine")], status: .complete, to: id)
+    try await sessions.append(role: .assistant, content: [.tool(ToolStep(name: "files", status: .done))], status: .complete, to: id)
+    let (code, shown) = await rick(rig, ["sessions", "show", id])
+    #expect(code == 0 && shown.out == "user: clean up\n\nassistant: [stopped after 1 step]\n\nuser: again\n\nassistant: [interrupted]\n\nuser: fine\n")
+    await rig.stop()
+}
+
 @Test @MainActor func engineDownExitsThreeAndLaunchingTheAppBringsItUp() async throws {
     let rig = try Rig(start: false)
     let (env, io, _) = environment(rig)

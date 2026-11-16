@@ -177,15 +177,17 @@ public struct LiveSystemControls: SystemControlling {
         guard let device = output() else { return nil }
         var address = AudioObjectPropertyAddress(mSelector: selector, mScope: kAudioDevicePropertyScopeOutput, mElement: kAudioObjectPropertyElementMain)
         var value: T = 0, size = UInt32(MemoryLayout<T>.size)
-        return AudioObjectHasProperty(device, &address) && AudioObjectGetPropertyData(device, &address, 0, nil, &size, &value) == noErr ? value : nil
+        guard AudioObjectHasProperty(device, &address),
+              withUnsafeMutableBytes(of: &value, { AudioObjectGetPropertyData(device, &address, 0, nil, &size, $0.baseAddress!) }) == noErr else { return nil }
+        return value
     }
 
     private func write<T: Numeric>(_ selector: AudioObjectPropertySelector, _ value: T) -> Bool {
         guard let device = output() else { return false }
         var address = AudioObjectPropertyAddress(mSelector: selector, mScope: kAudioDevicePropertyScopeOutput, mElement: kAudioObjectPropertyElementMain)
-        var settable: DarwinBoolean = false, value = value
+        var settable: DarwinBoolean = false
         guard AudioObjectIsPropertySettable(device, &address, &settable) == noErr, settable.boolValue else { return false }
-        return AudioObjectSetPropertyData(device, &address, 0, nil, UInt32(MemoryLayout<T>.size), &value) == noErr
+        return withUnsafeBytes(of: value) { AudioObjectSetPropertyData(device, &address, 0, nil, UInt32($0.count), $0.baseAddress!) } == noErr
     }
 
     public func volume() -> Int? { read(Self.virtualMainVolume).flatMap { (level: Float32) in level.isFinite ? Int((min(max(level, 0), 1) * 100).rounded()) : nil } }

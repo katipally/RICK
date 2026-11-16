@@ -30,6 +30,8 @@ public enum TurnSource: String, Sendable, CaseIterable {
     public var isChat: Bool { self == .notch || self == .voice }
     /// Someone can answer a question or an approval card. Nobody is there for a routine.
     public var unattended: Bool { self == .routine }
+    /// A loop ends the turn after one warning only where no one watches to say stop. In the Notch and on the command line the model is warned and the person decides.
+    public var haltsOnLoop: Bool { self == .task || self == .routine }
     /// Gets `task`. A background task cannot start more, and a routine has no one to report to.
     public var delegates: Bool { self == .notch || self == .voice || self == .cli }
     /// Gets `chat_search`: past chats are private, so only a person's own interactive turn reads them, never background work or a call from outside.
@@ -46,9 +48,9 @@ public enum TurnSource: String, Sendable, CaseIterable {
     public var reportsBack: Bool { self == .task || self == .routine }
 
     /// Tools that make no sense outside a Rick conversation: they need the screen, a chat, a task or a model. Not listed over MCP.
-    public static let hiddenFromExternal: Set<String> = [
-        "computer", "screen_context", "desktop_worker", "window_dom",
-        "task", "ask_user", "wait_until", "schedule", "update_plan",
+    public static let hiddenFromExternal = Set([
+        "computer", "screen_context", "desktop_worker", "window_dom", "verify_task", "verify_window_dom",
+        "task", "ask_user", "wait_until", "schedule", "update_plan", "keep", "resolve",
         "card", "board", "walkthrough", "chat_search", "personal", "find_tools", "use_tool", "find_mcp_tools", "call_mcp_tool"
-    ]
+    ]).union(TurnIntent.selfControlTools)
 }

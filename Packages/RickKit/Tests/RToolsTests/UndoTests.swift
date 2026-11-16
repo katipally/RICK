@@ -1,4 +1,5 @@
 import Foundation
+import os
 import RChat
 import Testing
 @testable import RTools
@@ -117,5 +118,22 @@ struct UndoTests {
         #expect(await h.undo!.entry(id)?.recipe != nil)
         try await h.undo!.undo(id, using: h.system)
         #expect(await h.events.items.isEmpty)
+    }
+}
+
+@MainActor
+struct UndoRaceTests {
+    @Test func twoUndosOfOneEntryStartedTogetherReverseItOnce() async throws {
+        let (journal, root) = journal()
+        defer { try? FileManager.default.removeItem(at: root) }
+        let entry = try await journal.record(tool: "schedule", summary: "Add", .cancelScheduled(id: "r_1"))
+        let calls = OSAllocatedUnfairLock(initialState: 0)
+        var made = Harness().system
+        made.cancelScheduled = { _ in calls.withLock { $0 += 1 }; try await Task.sleep(for: .milliseconds(50)); return "r" }
+        let system = made
+        async let first = (try? await journal.undo(entry.id, using: system)) != nil
+        async let second = (try? await journal.undo(entry.id, using: system)) != nil
+        let outcomes = await [first, second]
+        #expect(outcomes.filter { $0 }.count == 1 && calls.withLock { $0 } == 1)
     }
 }

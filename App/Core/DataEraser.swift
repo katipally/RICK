@@ -18,7 +18,7 @@ extension RickCore {
         var problems = try await Task.detached(priority: .userInitiated) { try DataWipe.erase(folder, legacy: legacy).failures }.value
         do { try await SpotlightIndex.shared.removeAll() } catch { problems.append(String(localized: "Spotlight: \(error.localizedDescription)")) }
         if includingKeys {
-            do { try CloudProvider.forgetAllKeys() } catch { problems.append(String(localized: "API keys: \(error.localizedDescription)")) }
+            do { try await forgetAllKeys() } catch { problems.append(String(localized: "API keys: \(error.localizedDescription)")) }
         }
         return problems
     }

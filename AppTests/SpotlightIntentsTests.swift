@@ -22,7 +22,9 @@ final class SpotlightIntentsTests: XCTestCase {
     }
 
     private func memory() -> MemoryStore {
-        MemoryStore(directory: FileManager.default.temporaryDirectory.appendingPathComponent("rick-spotlight-\(UUID().uuidString)"), embedder: nil)
+        let directory = FileManager.default.temporaryDirectory.appendingPathComponent("rick-spotlight-\(UUID().uuidString)")
+        addTeardownBlock { try? FileManager.default.removeItem(at: directory) }
+        return MemoryStore(directory: directory, embedder: nil)
     }
 
     func testAChatIsIndexedUnderItsLinkWithItsFirstMessageForATitle() async throws {

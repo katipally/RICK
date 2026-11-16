@@ -10,6 +10,9 @@
     "%@ is not a time zone name such as Europe/Berlin." : {
       "comment" : "Routine editor error shown in Settings"
     },
+    "%@ is still running from its last run." : {
+      "comment" : "Shown when a routine is asked to run while its previous run is going"
+    },
     "%@s" : {
       "comment" : "Routine schedule label before the time: the plural of one weekday name, such as Mondays"
     },
@@ -22,7 +25,7 @@
     "A routine name takes 1 to 80 characters on one line." : {
       "comment" : "Routine editor error shown in Settings"
     },
-    "A routine prompt takes 1 to 6,000 characters." : {
+    "A routine prompt takes 1 to %@ characters." : {
       "comment" : "Routine editor error shown in Settings"
     },
     "A watched file needs an absolute path." : {

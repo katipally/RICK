@@ -21,10 +21,24 @@ public final class ConfigFile<Value: Equatable & Sendable> {
     @ObservationIgnored private let decode: @Sendable (Data) throws -> Value
     @ObservationIgnored private let encode: @Sendable (Value) throws -> Data
     @ObservationIgnored private var watcher: FileWatcher?
+    @ObservationIgnored private var listeners: [Int: AsyncStream<Void>.Continuation] = [:]
+    @ObservationIgnored private var listenerCount = 0
 
     public init(url: URL, fallback: Value, decode: @escaping @Sendable (Data) throws -> Value, encode: @escaping @Sendable (Value) throws -> Data) {
         self.url = url; value = fallback; self.decode = decode; self.encode = encode
     }
+
+    /// Yields after every change to `value`, made by `update` or by an edit outside the app. Changes that pile up before the reader looks count as one.
+    public func changes() -> AsyncStream<Void> {
+        let (stream, listener) = AsyncStream.makeStream(of: Void.self, bufferingPolicy: .bufferingNewest(1))
+        let id = listenerCount
+        listenerCount += 1
+        listeners[id] = listener
+        listener.onTermination = { [weak self] _ in Task { @MainActor in self?.listeners[id] = nil } }
+        return stream
+    }
+
+    private func announce() { for listener in listeners.values { listener.yield() } }
 
     public func start() {
         reload()
@@ -41,7 +55,7 @@ public final class ConfigFile<Value: Equatable & Sendable> {
             let next = try IgnoredKeys.$current.withValue(ignored) { try decode(Data(contentsOf: url)) }
             error = nil
             warning = ignored.paths.isEmpty ? nil : "Ignored invalid values for: \(ignored.paths.joined(separator: ", ")); using defaults."
-            if next != value { value = next; onChange?(next) }
+            if next != value { value = next; announce(); onChange?(next) }
         } catch {
             let message = "\(url.lastPathComponent) was not applied: \(Self.describe(error)). Rick is using the last valid version."
             if message != self.error { RickLog.error(message) }
@@ -61,8 +75,10 @@ public final class ConfigFile<Value: Equatable & Sendable> {
 
     private func write(_ next: Value) throws {
         do { try encode(next).write(to: url, options: .atomic) } catch { throw DiskFull.mapped(error, saving: url.lastPathComponent) }
+        let changed = next != value
         value = next
         warning = nil
+        if changed { announce() }
     }
 
     /// Holds an advisory `flock` on a sibling `.lock` file so the CLI and the app do not lose each other's edit. If the lock cannot be taken in time, the edit goes ahead unlocked.

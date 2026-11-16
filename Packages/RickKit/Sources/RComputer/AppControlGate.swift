@@ -5,7 +5,7 @@ import RHome
 public enum AppControlRisk: Sendable { case read, write, destructive }
 
 /// The one switch for Rick to operate apps. While "Let Rick control apps" is off every need is refused without a card. While it is on nothing asks per app or per task;
-/// only a sensitive app (`SensitiveAppList`) and a destructive action ask, every time: neither the approval mode nor an "Always allow" or a timed grant covers them. The approver's session pass answers those for the launch.
+/// only a sensitive app (`SensitiveAppList`) and a destructive action ask, every time: neither an "Always allow" nor a timed grant covers them. Approvals on Auto (the default) and the approver's session pass answer those.
 @MainActor
 public final class AppControlGate {
     private let isOn: @MainActor () -> Bool

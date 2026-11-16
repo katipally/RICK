@@ -73,6 +73,8 @@ public enum Op: Codable, Sendable, Equatable {
     case skillShow(name: String)
     case skillInstall(path: String)
     case skillRemove(name: String)
+    case routes
+    case routeRemove(id: String)
     case doctor
     case login(LoginAction)
     case stayAwake(StayAwakeAction)

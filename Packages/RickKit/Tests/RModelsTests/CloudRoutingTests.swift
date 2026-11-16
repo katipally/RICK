@@ -90,7 +90,9 @@ private func drain(_ model: some ChatModel) async -> (events: [ModelStreamEvent]
 private final class Landings: Sendable {
     private let adapted = OSAllocatedUnfairLock(initialState: [Int]())
     private let built = OSAllocatedUnfairLock(initialState: [Int]())
-    func adapt(_ window: Int) { adapted.withLock { $0.append(window) } }
+    private let families = OSAllocatedUnfairLock(initialState: [Bool]())
+    func adapt(_ window: Int, enforces: Bool) { adapted.withLock { $0.append(window) }; families.withLock { $0.append(enforces) } }
+    var adaptedFamilies: [Bool] { families.withLock { $0 } }
     func build(_ window: Int) { built.withLock { $0.append(window) } }
     var adaptedWindows: [Int] { adapted.withLock { $0 } }
     var builtWindows: [Int] { built.withLock { $0 } }
@@ -102,8 +104,8 @@ private func routeRecording(_ landings: Landings, key: String, session: URLSessi
     var router = ModelRouter(chain: [ChainEntry(route: .cloud(.anthropic)), ChainEntry(route: .local)], consent: ConsentLedger([.anthropic]), health: RouteHealth(), keychain: keychain, session: session)
     router.online = { true }; router.pccReady = { false }
     let plan = router.plan(.init(tokens: 200, images: false), localWindow: 8_192, localSeesImages: false)
-    let made = await RoutedChatModel.make(plan: plan, router: router, local: local, adapt: { window, request in
-        landings.adapt(window)
+    let made = await RoutedChatModel.make(plan: plan, router: router, local: local, adapt: { window, enforces, request in
+        landings.adapt(window, enforces: enforces)
         var shaped = request
         shaped.system = "sized for \(window)"
         return shaped
@@ -119,6 +121,7 @@ private func routeRecording(_ landings: Landings, key: String, session: URLSessi
     let result = await drain(model)
     #expect(result.error == nil)
     #expect(landings.adaptedWindows == [ModelRouter.cloudContextTokens, 8_192])
+    #expect(landings.adaptedFamilies == [false, true], "Claude is told nothing extra about acting, the on-device fallback is")
     #expect(landings.builtWindows == [ModelRouter.cloudContextTokens, 8_192])
 }
 

@@ -1,25 +1,97 @@
 import AppKit
+import os
 import RChat
 import RStore
 import SwiftUI
 
-/// Home state the tray also reads, held by the notch so it follows the tab rather than the view.
+/// Home's follow and browse state, which the tray also reads. The notch's view model owns it, so it follows the tab rather than the view,
+/// and the one stored copy of the panel's extra height is the model's.
 @MainActor @Observable
 final class HomeUIState {
     /// User browsing pauses automatic following, including during a response.
-    var scrolledUp = false
+    private(set) var scrolledUp = false
+    /// How far the current turn sits below the top of the transcript, as last measured.
+    @ObservationIgnored private(set) var aboveHeight: CGFloat = 0
+    @ObservationIgnored private weak var host: NotchViewModel?
+
+    init(host: NotchViewModel? = nil) { self.host = host }
+
+    func attach(to host: NotchViewModel) { self.host = host }
+
     /// Panel height added while browsing earlier messages; zero when following the latest.
-    var historyExtra: CGFloat = 0
-    func followLatest() { scrolledUp = false; historyExtra = 0 }
+    var historyExtra: CGFloat { host?.homeHistoryExtra ?? 0 }
+
+    func followLatest() { scrolledUp = false; host?.setHomeHistoryExtra(0) }
+
+    func setBrowsing(_ browsing: Bool) {
+        guard scrolledUp != browsing else { return }
+        scrolledUp = browsing
+    }
+
+    /// The panel grows by the height above the current turn, which is quantized so lazy row sizing does not retarget the spring per frame.
+    func measured(above height: CGFloat) {
+        aboveHeight = height
+        if historyExtra > 0 { host?.setHomeHistoryExtra(height) }
+    }
+
+    /// A user scroll away from the bottom grows the panel by everything above the current turn.
+    func browsedAway() { host?.setHomeHistoryExtra(aboveHeight) }
+
+    /// The panel shrinks only once a gesture has ended at the bottom with no resize in flight. Releasing on at-bottom alone would loop: the taller viewport can put
+    /// the content at the bottom, which would shrink the panel, move the content off the bottom, and grow it again.
+    func settle(userScrolling: Bool, resizing: Bool, atBottom: Bool) {
+        guard !userScrolling, !resizing, atBottom else { return }
+        host?.setHomeHistoryExtra(0)
+    }
 }
 
 /// Where the latest reply starts in the transcript. Everything before it, the newest user message included,
 /// stays in the scroll view above the reply, so the reply fills the view at the latest and scrolling up shows the full history.
 enum LatestReply {
-    /// A user message with no reply and nothing running (a failed or restored turn) stays visible: there is nothing else to show.
-    static func start(in messages: [DisplayMessage], working: Bool) -> Int {
+    /// Tool steps a reply finished before it stopped, which its note counts.
+    static func steps(in parts: [ReplyPart]) -> Int {
+        parts.finishedSteps
+    }
+
+    /// A user message whose replies show nothing but an end note (stopped, failed) or have not arrived, with nothing running, stays in the latest turn:
+    /// without it the panel would shrink to the note and scroll the question out of sight.
+    static func start(in messages: [DisplayMessage], working: Bool, details: Bool) -> Int {
         guard let user = messages.lastIndex(where: { $0.role == .user }) else { return 0 }
-        return user + 1 == messages.count && !working ? user : user + 1
+        let bare = messages[(user + 1)...].allSatisfy { TurnDetail.shownParts($0.reply.parts, details: details) == 0 }
+        return bare && !working ? user : user + 1
+    }
+}
+
+/// What the geometry and scroll handlers learn and only other handlers read. A reference that the body never reads, so a handler writing it does not redraw
+/// the view in the pass that produced the value, which would lay the transcript out a second time in the same frame.
+private final class Readings {
+    var turn = CGSize.zero
+    var accessories: CGFloat = 0
+    var userScrolling = false
+    var atBottom = true
+    var reportTask: Task<Void, Never>?
+    let steadyTurn = SteadyLength()
+    let steadyAbove = SteadyLength()
+    /// A new turn's jump to the latest reply waits until the transcript is seen: out of sight its lazy rows are still being sized, and scrolling to a row that keeps moving makes the scroll and geometry handlers cycle.
+    var jumpPending = false
+}
+
+/// MarkdownUI lays out each new block twice a millisecond apart, and the lazy rows above the turn correct their estimates the same way, so a measured length can flip
+/// between two values (834, 836, 834, 836), which SwiftUI reports as a geometry action cycling between duplicate values. A length that returns to the one before the last,
+/// within `tolerance`, is that wobble: the length held stays, and `latest` is still the last one measured. Real growth and shrinking move by more than that or do not return.
+private final class SteadyLength: Sendable {
+    private let seen = OSAllocatedUnfairLock(initialState: (held: CGFloat.zero, before: CGFloat.zero, latest: CGFloat.zero))
+
+    var latest: CGFloat { seen.withLock { $0.latest } }
+
+    func callAsFunction(_ length: CGFloat, within tolerance: CGFloat = .infinity) -> CGFloat {
+        seen.withLock { seen in
+            seen.latest = length
+            if length == seen.held { return length }
+            if length == seen.before, abs(length - seen.held) <= tolerance { return seen.held }
+            (seen.before, seen.held) = (seen.held, length)
+            return length
+        }
     }
 }
 
@@ -40,27 +112,19 @@ struct HomeView: View {
     @Environment(\.displayScale) private var displayScale
     @Environment(\.historyUI) private var historyUI
     @State private var isDropTargeted = false
-    @State private var currentTurnHeight: CGFloat = 0
-    @State private var currentTurnWidth: CGFloat = 0
-    @State private var userIsScrolling = false
-    @State private var isAtBottom = true
     @State private var position = ScrollPosition(edge: .top)
-    @State private var accessoriesHeight: CGFloat = 0
-    @State private var aboveHeight: CGFloat = 0
-    @State private var reportTask: Task<Void, Never>?
-
-    /// Comfortable body height for the greeting (no conversation yet).
-    private let greetingBaseHeight: CGFloat = 190
+    @State private var readings = Readings()
+    @Environment(\.rickContentHidden) private var hidden
 
     /// Delivered after the layout passes of this turn, so the panel follows the settled height instead of a pass whose
     /// block margins are not resolved yet (a dip and a rebound within 2 ms on every snapshot of a list or code block).
     private func reportBodySize() {
-        reportTask?.cancel()
-        reportTask = Task {
+        readings.reportTask?.cancel()
+        readings.reportTask = Task {
             await Task.yield()
-            guard !Task.isCancelled, currentTurnHeight > 0 || chat.messages.isEmpty else { return }
-            let content = chat.messages.isEmpty ? greetingBaseHeight : currentTurnHeight
-            vm.fitHomeBody(CGSize(width: chat.messages.isEmpty ? 0 : currentTurnWidth, height: content + accessoriesHeight + 16), scale: displayScale)
+            guard !Task.isCancelled, readings.turn.height > 0 || chat.messages.isEmpty else { return }
+            let content = chat.messages.isEmpty ? NotchMetrics.greetingHeight : readings.steadyTurn.latest
+            vm.fitHomeBody(CGSize(width: chat.messages.isEmpty ? 0 : readings.turn.width, height: content + readings.accessories + 16), scale: displayScale, animated: !hidden)
         }
     }
 
@@ -97,17 +161,18 @@ struct HomeView: View {
     private var transcript: some View {
         let messages = chat.messages
         let lastUserID = messages.last(where: { $0.role == .user })?.id
-        let split = LatestReply.start(in: messages, working: chat.foregroundStatus != nil)
+        let split = LatestReply.start(in: messages, working: chat.foregroundStatus != nil, details: showDetails)
         return ScrollView {
             VStack(alignment: .leading, spacing: 0) {
                 if messages.isEmpty {
                     GreetingView()
                         .containerRelativeFrame(.vertical) { length, _ in max(0, length - 14) }
                         .frame(maxWidth: .infinity)
-                        .measuringAbove(report: reportAbove)
+                        .measuringAbove(hidden: hidden, steady: readings.steadyAbove, report: ui.measured(above:))
                 } else {
                     if split > 0 {
-                        VStack(alignment: .leading, spacing: RickSpacing.md) {
+                        // Lazy, so opening a long chat measures the rows near the latest reply and not the whole history.
+                        LazyVStack(alignment: .leading, spacing: RickSpacing.md) {
                             messageRows(messages[..<split])
                         }
                         .padding(.bottom, RickSpacing.md)
@@ -123,14 +188,15 @@ struct HomeView: View {
                         }
                         // Measure the exchange BEFORE adding trailing space. History
                         // and the viewport filler must never drive panel height.
-                        .onGeometryChange(for: CGSize.self) { CGSize(width: $0.size.width.rounded(.up), height: $0.size.height.rounded(.up)) } action: { size in
-                            currentTurnWidth = size.width
-                            currentTurnHeight = size.height
+                        .onGeometryChange(for: CGSize.self) { [steady = readings.steadyTurn, tolerance = 3 * (NSFont.rickBody.ascender - NSFont.rickBody.descender + NSFont.rickBody.leading)] in
+                            CGSize(width: $0.size.width.rounded(.up), height: steady($0.size.height.rounded(.up), within: tolerance))
+                        } action: { size in
+                            readings.turn = size
                             reportBodySize()
                         }
                     }
                     .frame(maxWidth: .infinity, alignment: .topLeading)
-                    .measuringAbove(report: reportAbove)
+                    .measuringAbove(hidden: hidden, steady: readings.steadyAbove, report: ui.measured(above:))
                     .id("current-turn")
                 }
             }
@@ -148,31 +214,36 @@ struct HomeView: View {
         .onChange(of: lastUserID, initial: true) { _, _ in
             ui.followLatest()
             reportBodySize()
-            position.scrollTo(id: "current-turn", anchor: .top)
+            readings.jumpPending = true
+            if !hidden { jumpToLatest() }
+        }
+        .onChange(of: hidden) { _, hidden in
+            if !hidden { jumpToLatest() }
         }
         .onScrollPhaseChange { _, phase in
-            let wasUserScrolling = userIsScrolling
-            userIsScrolling = phase == .tracking || phase == .interacting || phase == .decelerating
-            if userIsScrolling {
+            let wasUserScrolling = readings.userScrolling
+            readings.userScrolling = phase == .tracking || phase == .interacting || phase == .decelerating
+            if readings.userScrolling {
                 // Pause as soon as a gesture starts, before geometry changes.
                 // A response arriving in that same frame must not steal it.
-                setBrowsing(true)
+                ui.setBrowsing(true)
             } else if phase == .idle && wasUserScrolling {
-                setBrowsing(!isAtBottom)
+                ui.setBrowsing(!readings.atBottom)
                 settleHistory()
             }
         }
         .onChange(of: isResizing) { _, resizing in
             if !resizing { settleHistory() }
         }
-        .onScrollGeometryChange(for: Bool.self) { geo in
+        // Out of sight the rows are still being resized by a send, and following every pass only makes the handlers cycle.
+        .onScrollGeometryChange(for: Bool.self) { [hidden] geo in
             let bottom = geo.contentOffset.y + geo.containerSize.height
-            return bottom >= geo.contentSize.height - 20
+            return hidden || bottom >= geo.contentSize.height - 20
         } action: { _, atBottom in
-            isAtBottom = atBottom
-            if userIsScrolling {
-                setBrowsing(!atBottom)
-                if !atBottom { ui.historyExtra = aboveHeight }
+            readings.atBottom = atBottom
+            if readings.userScrolling {
+                ui.setBrowsing(!atBottom)
+                if !atBottom { ui.browsedAway() }
             }
         }
         .onChange(of: scrollToLatestTick) { _, _ in
@@ -197,24 +268,13 @@ struct HomeView: View {
         }
     }
 
-    private func setBrowsing(_ browsing: Bool) {
-        guard ui.scrolledUp != browsing else { return }
-        ui.scrolledUp = browsing
+    private func jumpToLatest() {
+        guard readings.jumpPending else { return }
+        readings.jumpPending = false
+        position.scrollTo(id: "current-turn", anchor: .top)
     }
 
-    /// The panel grows by the height above the current turn, quantized so lazy row sizing does not retarget the spring per frame.
-    private func reportAbove(_ height: CGFloat) {
-        aboveHeight = height
-        if ui.historyExtra > 0 { ui.historyExtra = height }
-    }
-
-    /// The panel grows on a user scroll away from the bottom and shrinks only once that gesture has ended at the bottom with
-    /// no resize in flight. Releasing on at-bottom alone would loop: the taller viewport can put the content at the bottom,
-    /// which would shrink the panel, move the content off the bottom, and grow it again.
-    private func settleHistory() {
-        guard !userIsScrolling, !isResizing, isAtBottom else { return }
-        ui.historyExtra = 0
-    }
+    private func settleHistory() { ui.settle(userScrolling: readings.userScrolling, resizing: isResizing, atBottom: readings.atBottom) }
 
     /// Transient composing accessories shown at the bottom of the body: pending
     /// attachments + the single error surface. The composer itself is the
@@ -225,7 +285,7 @@ struct HomeView: View {
         // The trim notice is a detail; retry and deferred notices are live status and always show.
         let notice = chat.contextNotice.flatMap { showDetails || $0 != ChatEngine.contextTrimmedNotice ? $0 : nil }
         let background = chat.core.backgroundTasks
-        let hasContent = chat.errorText != nil || notice != nil || chat.phase == .responding || !chat.suggester.suggestions.isEmpty || !BackgroundTasksStrip(tasks: background, chat: chat.activeSegmentID).shown.isEmpty
+        let hasContent = chat.errorText != nil || notice != nil || chat.phase == .responding || !chat.suggester.suggestions.isEmpty || !background.shown(in: chat.activeSegmentID).isEmpty
         VStack(spacing: RickSpacing.sm) {
             BackgroundTasksStrip(tasks: background, chat: chat.activeSegmentID, onOpen: { id in
                 historyUI?.filter = .tasks
@@ -247,7 +307,7 @@ struct HomeView: View {
         .padding(.top, hasContent ? RickSpacing.sm : 0)
         .rickAnimation(RickMotion.content, value: chat.errorText)
         .onGeometryChange(for: CGFloat.self) { $0.size.height } action: { height in
-            accessoriesHeight = height
+            readings.accessories = height
             reportBodySize()
         }
     }
@@ -418,7 +478,9 @@ struct MessageRow: View, @preconcurrency Equatable {
     @ViewBuilder private var footer: some View {
         if TurnDetail.showsEndNote(message.reply.end, shown: shownParts, details: showDetails) {
             switch message.reply.end {
-            case .stopped: ReplyNote("Interrupted", symbol: "stop.circle")
+            case .stopped:
+                let steps = LatestReply.steps(in: message.reply.parts)
+                if steps > 0 { ReplyNote("Stopped after \(steps) steps", symbol: "stop.circle") } else { ReplyNote("Interrupted", symbol: "stop.circle") }
             case .interrupted: ReplyNote("Interrupted before the reply finished", symbol: "stop.circle")
             case .cutOff: ReplyNote("Reply cut off at the length limit. Ask Rick to continue or raise the reply budget in Settings.", symbol: "scissors")
             case .limited: ReplyNote("Stopped at its limit before finishing. Say continue to pick up from there.", symbol: "exclamationmark.circle")
@@ -471,7 +533,12 @@ struct MessageRow: View, @preconcurrency Equatable {
                     case .text(let text):
                         FadingMarkdown(text: text, streaming: message.isStreaming && index == message.reply.parts.count - 1, message: message.id, part: index)
                             .textSelection(.enabled)
-                    case .widget(let card): WidgetView(card: card, send: onWidgetPress)
+                            .opacity(message.reply.reverted.isEmpty ? 1 : RickOpacity.dimmed)
+                    case .widget(let card):
+                        if card.reverted != nil {
+                            Label("Undone", systemImage: "arrow.uturn.backward").font(.rickFootnote).foregroundStyle(Color.rickTextSecondary)
+                        }
+                        WidgetView(card: card, send: onWidgetPress)
                     case .image(let source): ReplyImage(source: source, cacheKey: "\(message.id)#\(index)")
                     case .tool(let step):
                         // A running step is the pill's to show; it joins the list once it has finished.
@@ -516,6 +583,7 @@ private struct TurnMenu: View {
     let onRetry: (() -> Void)?
     @Binding var showDetails: Bool
     @Environment(\.attachmentStore) private var store
+    @Environment(\.notchHost) private var host
 
     private func strings() -> [String] {
         message.reply.parts.flatMap { part -> [String] in
@@ -540,7 +608,7 @@ private struct TurnMenu: View {
             Button("Copy Image\(which)") { TurnPictures.copy(picture) }
             Button("Open Image\(which)") { NSWorkspace.shared.open(picture) }
             Button("Show Image\(which) in Finder") { NSWorkspace.shared.activateFileViewerSelecting([picture]) }
-            Button("Save Image\(which) As…") { TurnPictures.save(picture) }
+            Button("Save Image\(which) As…") { TurnPictures.save(picture, host: host) }
         }
         ForEach(links, id: \.url) { link in
             Button(links.count > 1 ? LocalizedStringKey("Open \(link.name)") : "Open Link") { NSWorkspace.shared.open(link.url) }
@@ -701,6 +769,7 @@ private struct ToolStepRow: View {
         case .done: "checkmark.circle"
         case .failed: "xmark.circle"
         case .denied: "hand.raised"
+        case .cancelled: "stop.circle"
         }
     }
 
@@ -710,6 +779,7 @@ private struct ToolStepRow: View {
         case .done: .rickSuccess
         case .failed: .rickError
         case .denied: .rickWarning
+        case .cancelled: .rickTextSecondary
         }
     }
 
@@ -903,8 +973,9 @@ private let turnsSpace = "turns"
 
 private extension View {
     /// Reports how far this view sits below the top of the transcript content, in 16-point steps. Scrolling does not change it.
-    func measuringAbove(report: @escaping (CGFloat) -> Void) -> some View {
-        onGeometryChange(for: CGFloat.self, of: { ($0.frame(in: .named(turnsSpace)).minY / 16).rounded(.up) * 16 }, action: report)
+    /// Out of sight it reports nothing: a send moves every row into the lazy stack, whose estimates then settle over many passes.
+    func measuringAbove(hidden: Bool, steady: SteadyLength, report: @escaping (CGFloat) -> Void) -> some View {
+        onGeometryChange(for: CGFloat.self, of: { hidden ? 0 : steady(($0.frame(in: .named(turnsSpace)).minY / 16).rounded(.up) * 16) }) { if !hidden { report($0) } }
     }
 }
 

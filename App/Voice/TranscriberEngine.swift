@@ -1,4 +1,5 @@
 import Foundation
+import RComputer
 
 enum TranscriptEvent: Sendable, Equatable {
     /// The on-device speech model is downloading; the value is 0...1.
@@ -55,11 +56,7 @@ extension TranscriberEngine {
 
 /// `work`'s result, or `fallback` once `limit` passes. Work that ignores cancellation is abandoned, never awaited.
 func bounded<T: Sendable>(by limit: Duration, fallback: T, _ work: @escaping @Sendable () async -> T) async -> T {
-    let (results, out) = AsyncStream<T>.makeStream()
-    let job = Task { out.yield(await work()) }
-    let timer = Task { try? await Task.sleep(for: limit); out.yield(fallback) }
-    defer { job.cancel(); timer.cancel() }
-    return await results.first { _ in true } ?? fallback
+    (try? await timeboxed(limit, message: "Gave up after \(limit).") { await work() }) ?? fallback
 }
 
 enum VoiceError: LocalizedError {

@@ -2,6 +2,7 @@ import Foundation
 import RHome
 import Testing
 @testable import RChat
+import RTestSupport
 
 @MainActor private final class Presenter: ApprovalPresenter {
     var decision: ApprovalDecision
@@ -11,17 +12,17 @@ import Testing
 }
 
 @MainActor private func settings(mode: ApprovalMode = .askOnce, alwaysAllow: [String] = []) throws -> ConfigFile<RickSettings> {
-    let url = FileManager.default.temporaryDirectory.appendingPathComponent("rick-sensitive-\(UUID().uuidString).json")
+    let url = TestScratch.url("rick-sensitive-\(UUID().uuidString).json")
     let file = ConfigFile(url: url, fallback: RickSettings(), decode: RickSettings.decode, encode: { try $0.encoded() })
     try file.update { $0.approvalMode = mode; $0.alwaysAllow = alwaysAllow }
     return file
 }
 
 @MainActor struct AskEveryTimeTests {
-    @Test func autoModeAndARememberedKeyDoNotCoverIt() async throws {
+    @Test func aRememberedKeyDoesNotCoverIt() async throws {
         let presenter = Presenter(.allowOnce)
         let key = "computer.sensitive#system@com.1password.1password"
-        let approver = Approver(settings: try settings(mode: .auto, alwaysAllow: [key]), presenter: presenter, sessionPass: .declined)
+        let approver = Approver(settings: try settings(mode: .askOnce, alwaysAllow: [key]), presenter: presenter, sessionPass: .declined)
         let ask = approver.approval(tool: "computer", action: "sensitive", risk: .system, askEveryTime: true)
         for _ in 0..<2 { #expect(await ApprovalScope.$current.withValue("com.1password.1password", operation: { await ask("Sensitive app: 1Password") })) }
         #expect(presenter.asked.count == 2 && presenter.asked.allSatisfy(\.askEveryTime))

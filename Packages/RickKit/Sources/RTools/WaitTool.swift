@@ -15,7 +15,7 @@ import RHome
 }
 
 /// Parks the running task until a condition holds. The engine ends the turn when it finishes, shows the task as waiting, checks the condition in code and resumes the task.
-public struct WaitTool: Tool {
+public struct WaitTool: Tool, RepeatTolerant {
     public static let defaultHours = 24, maxHours = 168
     public let name = "wait_until"
     public let description = "Pause this task until something happens, then continue it. Kinds: file_exists or file_changed (path), url_contains (url and text), process_exit (pid). Rick checks in code, so waiting costs nothing. After calling it, tell the user what you wait for and end your reply."

@@ -31,7 +31,7 @@ public enum CloudProvider: String, CaseIterable, Sendable, Identifiable {
         .google: ProviderProfile(company: "Google", wire: .google, baseURL: URL(string: "https://generativelanguage.googleapis.com"), stall: .silent),
         .openai: ProviderProfile(company: "OpenAI", wire: .openAIChat, baseURL: URL(string: "https://api.openai.com/v1"), quirks: .openAI, stall: .silent),
         .minimax: ProviderProfile(company: "MiniMax", wire: .anthropic, baseURL: URL(string: "https://api.minimax.io/anthropic"), dialect: .minimax, longCache: true, stall: .silent),
-        .openrouter: ProviderProfile(company: "OpenRouter", wire: .openAIChat, baseURL: URL(string: "https://openrouter.ai/api/v1"), quirks: OpenAIQuirks(effortObject: true, cachesAnthropic: true), stall: .keepAlive),
+        .openrouter: ProviderProfile(company: "OpenRouter", wire: .openAIChat, baseURL: URL(string: "https://openrouter.ai/api/v1"), quirks: OpenAIQuirks(effortObject: true, cachesAnthropic: true), longCache: true, stall: .keepAlive),
         .custom: ProviderProfile(company: "Custom server", wire: .openAIChat, baseURL: nil, keyRequired: false, stall: .none),
     ]
     public var company: String { profile.company }

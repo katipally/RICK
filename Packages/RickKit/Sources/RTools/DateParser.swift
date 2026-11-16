@@ -13,10 +13,12 @@ struct DateParser: Sendable {
     var calendar: Calendar
     var now: Date
 
+    /// No date is written longer than this; past it the system's detector would spend seconds reading a pasted page.
+    static let longestPhrase = 200
     static let hint = "Use ISO 8601 (2026-10-29T15:00) or words like today, tomorrow, this week, friday 6pm."
 
     func parse(_ raw: String) throws -> Span {
-        guard let span = resolve(raw) ?? detected(raw) else { throw ChatError.invalidRequest("Could not understand date “\(Page.clip(raw, 40))”. \(Self.hint)") }
+        guard raw.utf8.count <= Self.longestPhrase, let span = resolve(raw) ?? detected(raw) else { throw ChatError.invalidRequest("Could not understand date “\(Page.clip(raw, 40))”. \(Self.hint)") }
         return span
     }
 

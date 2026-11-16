@@ -13,6 +13,9 @@
     "A stdio MCP needs a command and at most 100 arguments." : {
       "comment" : "Error shown when an MCP server configuration is invalid"
     },
+    "An OAuth client ID is up to 256 characters with no spaces, and a client secret needs a client ID and must be written as keychain:NAME." : {
+      "comment" : "Error shown when an MCP server configuration is invalid"
+    },
     "Connected · %lld tools" : {
       "comment" : "MCP server status after a successful test; the argument is the number of tools the server offers",
       "localizations" : {
@@ -48,6 +51,9 @@
     "Invalid mcp entry ‘%@’. Use a server name from mcp.json, or server/tool." : {
       "comment" : "Error shown in Settings when a skill cannot be imported"
     },
+    "MCP account labels use up to 64 letters, numbers, spaces, or . _ @ -." : {
+      "comment" : "Error shown when an MCP server configuration is invalid"
+    },
     "MCP args must be an array of strings." : {
       "comment" : "Error shown when an MCP server configuration is invalid"
     },
@@ -66,12 +72,6 @@
     "Paste a JSON object containing 1–30 mcpServers entries." : {
       "comment" : "Error shown when an MCP server configuration is invalid"
     },
-    "SKILL.md exceeds 32 KB." : {
-      "comment" : "Error shown in Settings when a skill cannot be imported"
-    },
-    "SKILL.md needs YAML frontmatter with name and description." : {
-      "comment" : "Error shown in Settings when a skill cannot be imported"
-    },
     "Skill file escaped its folder." : {
       "comment" : "Error shown in Settings when a skill cannot be imported"
     },
@@ -85,6 +85,12 @@
       "comment" : "Error shown in Settings when a skill cannot be imported"
     },
     "Skill references must be UTF-8 text files up to 32 KB." : {
+      "comment" : "Error shown in Settings when a skill cannot be imported"
+    },
+    "SKILL.md exceeds 32 KB." : {
+      "comment" : "Error shown in Settings when a skill cannot be imported"
+    },
+    "SKILL.md needs YAML frontmatter with name and description." : {
       "comment" : "Error shown in Settings when a skill cannot be imported"
     },
     "The mcp list needs both brackets: [server, server/tool]." : {

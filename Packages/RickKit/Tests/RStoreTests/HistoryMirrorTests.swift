@@ -4,13 +4,14 @@ import RChat
 import RHome
 import Testing
 @testable import RStore
+import RTestSupport
 
 private let origin = Date(timeIntervalSince1970: 1_800_000_000)
 private let zone = TimeZone(secondsFromGMT: 19_800)!
 private let fixtureID = "AAAAAAAA-0000-0000-0000-000000000001"
 
 private func makeHome() throws -> RickHome {
-    let home = RickHome(root: FileManager.default.temporaryDirectory.appendingPathComponent("rick-mirror-\(UUID().uuidString)", isDirectory: true))
+    let home = RickHome(root: TestScratch.url("rick-mirror-\(UUID().uuidString)"))
     try home.prepare()
     return home
 }
@@ -120,6 +121,18 @@ private func chat(_ text: String = "Hello") -> [(MessageRecord.Role, [ContentBlo
     #expect(output[1] == #"{"content":[{"text":"Look at /this","type":"text"},{"path":"data/attachments/\#(file)","type":"image"},{"bytes":5,"inline":true,"type":"image"}],"created_at":"2027-01-15T13:30:00+05:30","id":"\#(fixtureID)#0","role":"user","seq":0,"status":"complete","type":"message"}"#)
     #expect(output[2] == #"{"content":[{"text":"hmm","type":"thinking"},{"argument":"files/read","duration_ms":1250,"name":"call_mcp_tool","result":"ok \"quoted\"\nnext","status":"done","type":"tool"},{"argument":"","duration_ms":null,"name":"web","result":"","status":"running","type":"tool"},{"text":"Done 🎉","type":"text"},{"message":"boom","type":"failure"}],"created_at":"2027-01-15T13:30:01+05:30","id":"\#(fixtureID)#1","role":"assistant","seq":1,"status":"complete","type":"message"}"#)
     #expect(!(try read(home, try onlyFile(home))).contains("aGVsbG8"))
+}
+
+@Test func aDamagedMessageIsSkippedAndTheRestOfTheChatIsStillMirrored() async throws {
+    let home = try makeHome()
+    defer { try? FileManager.default.removeItem(at: home.root) }
+    let database = try RickDatabase.inMemory()
+    try await seed(database, id: fixtureID, [(.user, [.text("first")]), (.assistant, [.text("broken")]), (.user, [.text("third")])])
+    try await database.writer.write { try $0.execute(sql: "UPDATE message SET created_at = 'garbage' WHERE id = ?", arguments: ["\(fixtureID)#1"]) }
+    await makeMirror(database, home).reconcile()
+    let output = try lines(home, try onlyFile(home))
+    #expect(output.count == 3, "the header and the two readable messages")
+    #expect(try output.dropFirst().map { try #require(json($0)["seq"] as? Int) } == [0, 2])
 }
 
 @Test func headerTitleFallsBackToThePreview() async throws {

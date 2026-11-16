@@ -5,10 +5,21 @@ import UniformTypeIdentifiers
 
 /// How large a screenshot the active model can afford.
 public enum ImageBudget {
-    /// One image may take about a sixteenth of the context, at one vision token per 28 by 28 patch as Qwen-class
-    /// encoders cost it.
+    /// Side of the square one vision token covers, as Qwen-class encoders cost it.
+    static let patch = 28
+
+    /// The shortest long edge any provider keeps (OpenAI, Google and the on-device model; see `CloudImage`). A larger image is shrunk after the model has aimed on it, so its x and y would be off.
+    static let maxEdge = 2_048
+
+    /// One image may take about a sixteenth of the context, at one vision token per patch.
     public static func maxPixels(contextSize: Int) -> Int {
-        min(max(contextSize / 16, 512), 2048) * 28 * 28
+        min(max(contextSize / 16, 512), 2048) * patch * patch
+    }
+
+    /// The size a model is shown `size` at: within `maxPixels` by area, so a wide window keeps its height, and within `maxEdge`. Never larger than `size`.
+    static func shown(_ size: CGSize, maxPixels: Int) -> CGSize {
+        let area = fit(width: max(1, Int(size.width)), height: max(1, Int(size.height)), maxPixels: maxPixels)
+        return WindowCapture.fit(CGSize(width: area.width, height: area.height), maxEdge: maxEdge)
     }
 
     static func fit(width: Int, height: Int, maxPixels: Int) -> (width: Int, height: Int) {
@@ -19,12 +30,16 @@ public enum ImageBudget {
 
     public static func downscale(_ image: CGImage, maxPixels: Int) -> CGImage {
         let target = fit(width: image.width, height: image.height, maxPixels: maxPixels)
-        guard target.width != image.width || target.height != image.height,
-              let context = CGContext(data: nil, width: target.width, height: target.height, bitsPerComponent: 8, bytesPerRow: 0,
+        return resize(image, width: target.width, height: target.height)
+    }
+
+    static func resize(_ image: CGImage, width: Int, height: Int) -> CGImage {
+        guard width != image.width || height != image.height,
+              let context = CGContext(data: nil, width: width, height: height, bitsPerComponent: 8, bytesPerRow: 0,
                   space: CGColorSpace(name: CGColorSpace.sRGB) ?? CGColorSpaceCreateDeviceRGB(),
                   bitmapInfo: CGImageAlphaInfo.premultipliedFirst.rawValue) else { return image }
         context.interpolationQuality = .high
-        context.draw(image, in: CGRect(x: 0, y: 0, width: target.width, height: target.height))
+        context.draw(image, in: CGRect(x: 0, y: 0, width: width, height: height))
         return context.makeImage() ?? image
     }
 

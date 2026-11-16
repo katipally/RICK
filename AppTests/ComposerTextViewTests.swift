@@ -122,6 +122,27 @@ final class ComposerTextViewTests: XCTestCase {
         XCTAssertEqual(view.height(fitting: 300), one, accuracy: 0.5)
     }
 
+    func testTheHeightIsLaidOutOnceForTheSameWidthAndText() {
+        let view = makeView([.text(String(repeating: "word ", count: 30))])
+        let first = view.height(fitting: 300)
+        let laidOut = view.measurements
+        for _ in 0..<60 { XCTAssertEqual(view.height(fitting: 300), first) }
+        XCTAssertEqual(view.measurements, laidOut, "every frame of a morph asks with the same width and text")
+        _ = view.height(fitting: 200)
+        XCTAssertEqual(view.measurements, laidOut + 1, "a new width is measured")
+        view.rebuild([.text("short")])
+        _ = view.height(fitting: 200)
+        XCTAssertEqual(view.measurements, laidOut + 2, "new text is measured")
+        view.insertText("more", replacementRange: NSRange(location: 5, length: 0))
+        _ = view.height(fitting: 200)
+        XCTAssertEqual(view.measurements, laidOut + 3, "an edit is measured")
+    }
+
+    func testAPlainDraftReadsBackWithoutEnumeratingChips() {
+        XCTAssertEqual(ComposerStorage.segments(from: NSAttributedString(string: "hello world")), [.text("hello world")])
+        XCTAssertEqual(ComposerStorage.segments(from: NSAttributedString(string: "")), [])
+    }
+
     func testAWrappedLineGrowsTheField() {
         let view = makeView([.text(String(repeating: "word ", count: 60))])
         XCTAssertGreaterThan(view.height(fitting: 200), makeView().height(fitting: 200))
