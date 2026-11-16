@@ -45,7 +45,9 @@ final class Calls: @unchecked Sendable {
 
     init(_ decisions: [ApprovalDecision] = []) {
         presenter = Presenter(decisions)
+        try? FileManager.default.createDirectory(at: dir, withIntermediateDirectories: true)
         let settings = ConfigFile(url: dir.appending(path: "settings.json"), fallback: RickSettings(), decode: RickSettings.decode, encode: { try $0.encoded() })
+        try? settings.update { $0.approvalMode = .askOnce }
         approver = Approver(settings: settings, presenter: presenter, audit: audit, sessionPass: .declined)
         store = AppMapStore(directory: dir.appending(path: "apps"))
     }

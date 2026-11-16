@@ -14,7 +14,7 @@ import RTestSupport
 @MainActor private func settings(alwaysAllow: [String] = []) throws -> ConfigFile<RickSettings> {
     let url = TestScratch.url("rick-grants-\(UUID().uuidString).json")
     let file = ConfigFile(url: url, fallback: RickSettings(), decode: RickSettings.decode, encode: { try $0.encoded() })
-    if !alwaysAllow.isEmpty { try file.update { $0.alwaysAllow = alwaysAllow } }
+    try file.update { $0.approvalMode = .askOnce; $0.alwaysAllow = alwaysAllow }
     return file
 }
 

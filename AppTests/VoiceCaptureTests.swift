@@ -184,6 +184,7 @@ final class VoiceRoutingTests: XCTestCase {
         defer { try? FileManager.default.removeItem(at: root) }
         let database = try RickDatabase.inMemory()
         let core = RickCore(database: database, home: home)
+        try core.settingsFile.update { $0.approvalMode = .askOnce }
         let approvals = VoiceApprovals(approver: core.approver, speech: RecordingSpeech(), canHear: { true }, keyLabel: { "Option" })
         approvals.start()
         let store = TaskStore(database: database)

@@ -139,7 +139,9 @@ final class Events: Sendable {
 
 @MainActor func makeApprover(_ presenter: any ApprovalPresenter, audit: MemoryAudit, timeout: Duration = .seconds(30)) -> Approver {
     let url = TestScratch.url("rick-agents-\(UUID().uuidString).json")
-    return Approver(settings: ConfigFile(url: url, fallback: RickSettings(), decode: RickSettings.decode, encode: { try $0.encoded() }), presenter: presenter, audit: audit, timeout: timeout, sessionPass: .declined)
+    let settings = ConfigFile(url: url, fallback: RickSettings(), decode: RickSettings.decode, encode: { try $0.encoded() })
+    try? settings.update { $0.approvalMode = .askOnce }
+    return Approver(settings: settings, presenter: presenter, audit: audit, timeout: timeout, sessionPass: .declined)
 }
 
 func alive(_ pid: pid_t) -> Bool { kill(pid, 0) == 0 }

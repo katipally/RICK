@@ -120,6 +120,7 @@ final class TestTime: Sendable {
         self.database = database
         store = TaskStore(database: database)
         let settings = ConfigFile(url: root.appendingPathComponent("settings.json"), fallback: RickSettings(), decode: RickSettings.decode, encode: { try $0.encoded() })
+        try settings.update { $0.approvalMode = .askOnce }
         let approver = Approver(settings: settings, presenter: SilentPresenter(), audit: nil, tasks: store, sessionPass: .declined)
         self.approver = approver
         let book = book

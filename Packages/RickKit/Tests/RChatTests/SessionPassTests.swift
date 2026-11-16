@@ -20,7 +20,9 @@ import RTestSupport
 }
 
 @MainActor private func settings() -> ConfigFile<RickSettings> {
-    ConfigFile(url: TestScratch.url("rick-pass-\(UUID().uuidString).json"), fallback: RickSettings(), decode: RickSettings.decode, encode: { try $0.encoded() })
+    let file = ConfigFile(url: TestScratch.url("rick-pass-\(UUID().uuidString).json"), fallback: RickSettings(), decode: RickSettings.decode, encode: { try $0.encoded() })
+    try? file.update { $0.approvalMode = .askOnce }
+    return file
 }
 
 private func request(_ tool: String, _ action: String, _ risk: Risk, askEveryTime: Bool = false, taskID: TaskID? = nil, caller: String = "chat", summary: String = "Do it") -> ApprovalRequest {

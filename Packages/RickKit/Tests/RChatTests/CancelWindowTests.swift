@@ -12,7 +12,7 @@ import RTestSupport
 @MainActor private func makeApprover(window: CancelWindow?, enabled: Bool = true) throws -> (Approver, Allowing) {
     let url = TestScratch.url("rick-cancel-\(UUID().uuidString).json")
     let file = ConfigFile(url: url, fallback: RickSettings(), decode: RickSettings.decode, encode: { try $0.encoded() })
-    try file.update { $0.alwaysAllow = [send().key]; $0.cancelWindow = enabled }
+    try file.update { $0.approvalMode = .askOnce; $0.alwaysAllow = [send().key]; $0.cancelWindow = enabled }
     let presenter = Allowing()
     let approver = Approver(settings: file, presenter: presenter, sessionPass: .declined)
     approver.cancelWindow = window

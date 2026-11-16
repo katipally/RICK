@@ -60,6 +60,7 @@ private final class Held: ApprovalPresenter {
 @MainActor private func desk(hear: @escaping () -> Bool = { true }, mic: @escaping () -> Bool = { true }, spoken: @escaping (ApprovalRequest) -> Bool = { _ in true }, window: Duration = .seconds(60), timeout: Duration = .seconds(60)) throws -> Desk {
     let url = FileManager.default.temporaryDirectory.appendingPathComponent("rick-voice-\(UUID().uuidString).json")
     let settings = ConfigFile(url: url, fallback: RickSettings(), decode: RickSettings.decode, encode: { try $0.encoded() })
+    try settings.update { $0.approvalMode = .askOnce }
     let audit = AuditStore(database: try .inMemory())
     let approver = Approver(settings: settings, presenter: Held(), audit: audit, timeout: timeout, sessionPass: .declined)
     let speech = FakeSpeech()

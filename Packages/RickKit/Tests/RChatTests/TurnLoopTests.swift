@@ -575,7 +575,7 @@ private let promptEntry = Transcript.Entry.prompt(.init(segments: [.text(.init(c
 
     @MainActor private func sentinelApprover(_ presenter: OverlapPresenter, allow: [String]) throws -> Approver {
         let file = ConfigFile(url: TestScratch.url("rick-loop-\(UUID().uuidString).json"), fallback: RickSettings(), decode: RickSettings.decode, encode: { try $0.encoded() })
-        try file.update { $0.sentinelMode = .all; $0.sentinelAllow = allow }
+        try file.update { $0.approvalMode = .askOnce; $0.sentinelMode = .all; $0.sentinelAllow = allow }
         return Approver(settings: file, presenter: presenter, sessionPass: .declined)
     }
 

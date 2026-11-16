@@ -504,6 +504,7 @@ private func recordedPID(_ fixture: Fixture) async throws -> pid_t {
     let fixture = await Fixture.make().start()
     defer { try? FileManager.default.removeItem(at: fixture.state) }
     let settings = ConfigFile(url: TestScratch.url("rick-mcp-\(UUID().uuidString).json"), fallback: RickSettings(), decode: RickSettings.decode, encode: { try $0.encoded() })
+    try settings.update { $0.approvalMode = .askOnce }
     let presenter = AlwaysAllowing()
     let approve = Approver(settings: settings, presenter: presenter, sessionPass: .declined).approval(tool: "mcp", action: "call", risk: .system)
     let args = JSONValue.object(["path": .string("/tmp/x")])
