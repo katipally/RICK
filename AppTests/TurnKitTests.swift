@@ -3,6 +3,7 @@ import RComputer
 import CryptoKit
 import Foundation
 import FoundationModels
+import RApps
 import RChat
 import REngine
 import RHome
@@ -26,11 +27,11 @@ private struct NoTasks: TaskDelegating {
 final class TurnKitTests: XCTestCase {
     private func makeCore() throws -> (RickCore, URL) { try Self.makeCore() }
 
-    static func makeCore(onDeviceGate: OnDeviceGate = OnDeviceGate(underPressure: { false })) throws -> (RickCore, URL) {
+    static func makeCore(onDeviceGate: OnDeviceGate = OnDeviceGate(underPressure: { false }), appMapDefaults: [AppMap] = AppMapStore.bundled) throws -> (RickCore, URL) {
         let root = FileManager.default.temporaryDirectory.appendingPathComponent("rick-kit-test-\(UUID().uuidString)")
         let home = RickHome(root: root)
         try home.prepare()
-        let core = RickCore(database: try RickDatabase.inMemory(), home: home, onDeviceGate: onDeviceGate)
+        let core = RickCore(database: try RickDatabase.inMemory(), home: home, onDeviceGate: onDeviceGate, appMapDefaults: appMapDefaults)
         core.screenHint = { "" }
         return (core, root)
     }
@@ -430,7 +431,7 @@ final class TurnKitTests: XCTestCase {
 
     /// Packages/RickKit/Tests/RModelsTests/BehaviorTests.swift builds the same turns for real models and holds these strings too.
     func testTurnKitMatchesTheBehaviorSuiteMirror() async throws {
-        let (core, root) = try makeCore()
+        let (core, root) = try Self.makeCore(appMapDefaults: [])
         defer { try? FileManager.default.removeItem(at: root) }
         await core.refreshSkills()
         for scenario in Self.fingerprintScenarios {

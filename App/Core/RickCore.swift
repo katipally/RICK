@@ -81,7 +81,8 @@ final class RickCore {
         return made
     }()
     @ObservationIgnored private(set) lazy var skillReviewer = SkillReviewer(library: skillLibrary) { [unowned self] in await refreshSkills() }
-    @ObservationIgnored private(set) lazy var appConnector = AppConnector(store: AppMapStore(directory: home.apps, defaults: AppMapStore.bundled)) { [unowned self] url, progress in try await designAppCLI(at: url, progress: progress) }
+    @ObservationIgnored private let appMapDefaults: [AppMap]
+    @ObservationIgnored private(set) lazy var appConnector = AppConnector(store: AppMapStore(directory: home.apps, defaults: appMapDefaults)) { [unowned self] url, progress in try await designAppCLI(at: url, progress: progress) }
     private(set) var mcpStatus: [String: MCPTestStatus] = [:]
     private(set) var dependencyStatus: [String: MCPDependencyStatus] = [:]
     var extensionError: String?
@@ -141,8 +142,9 @@ final class RickCore {
     var canChat: Bool { modelStatus.isAvailable }
     var onboardingCompleted: Bool { settingsFile.value.onboardingCompleted }
 
-    init(database: RickDatabase, home: RickHome, meetings: (any MeetingManaging)? = nil, onDeviceGate: OnDeviceGate = .shared) {
+    init(database: RickDatabase, home: RickHome, meetings: (any MeetingManaging)? = nil, onDeviceGate: OnDeviceGate = .shared, appMapDefaults: [AppMap] = AppMapStore.bundled) {
         self.database = database
+        self.appMapDefaults = appMapDefaults
         self.onDeviceGate = onDeviceGate
         self.home = home
         voiceModel = NeuralVoiceModel(folder: home.models.appendingPathComponent("phonon", isDirectory: true))
