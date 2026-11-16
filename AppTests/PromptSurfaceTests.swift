@@ -13,7 +13,7 @@ final class PromptSurfaceTests: XCTestCase {
     private static let diffLimit = 60
 
     func testThePromptSurfaceMatchesTheCommittedSnapshots() async throws {
-        let (core, root) = try TurnKitTests.makeCore()
+        let (core, root) = try TurnKitTests.makeCore(appMapDefaults: [])
         defer { try? FileManager.default.removeItem(at: root) }
         await core.refreshSkills()
         let recording = ProcessInfo.processInfo.environment["RICK_RECORD_PROMPT_SURFACE"] == "1"
