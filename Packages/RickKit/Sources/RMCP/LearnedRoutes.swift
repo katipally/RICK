@@ -42,6 +42,8 @@ public final class LearnedRoutes: Sendable {
     static let minTextWithApp = 0.3, minTextAlone = 0.6, appBonus = 0.25, replaces = 0.6
     private static let textKeys: Set<String> = ["text", "body", "subject", "content", "message", "value", "note", "input", "prompt", "query"]
     static let placeholder = "<text>"
+    /// A pointer tool names its target by label, which a replay needs; the person's words in it are caught by `textKeys` and `clean`.
+    private static let actionOnlyTools = SkillReview.privateTools.subtracting(["computer", "act"])
 
     /// What a turn is told, and which routes that was, so the turn's end can score them.
     public struct Recalled: Sendable, Equatable {
@@ -212,7 +214,7 @@ public final class LearnedRoutes: Sendable {
     static func redacted(_ arguments: String, tool: String) -> String? {
         if SecretGuard.looksSecret(arguments) { return nil }
         guard let data = arguments.data(using: .utf8), let json = try? JSONSerialization.jsonObject(with: data) else { return "" }
-        let keep = SkillReview.privateTools.contains(tool) ? ["action", "op"] : nil
+        let keep = actionOnlyTools.contains(tool) ? ["action", "op"] : nil
         func walk(_ value: Any, key: String) -> Any {
             switch value {
             case let text as String: textKeys.contains(key) || (keep.map { !$0.contains(key) } ?? false) ? placeholder : clean(text)
@@ -229,12 +231,15 @@ public final class LearnedRoutes: Sendable {
 
     /// Re-reads the file when it changed on disk, so a removal from the command line reaches this process.
     private func load(_ cache: inout Cache) {
-        let stamp = (try? file.resourceValues(forKeys: [.contentModificationDateKey]))?.contentModificationDate
+        let stamp = modified()
         guard stamp != cache.stamp else { return }
         cache.routes = (try? Data(contentsOf: file)).flatMap { try? JSONDecoder().decode([LearnedRoute].self, from: $0) } ?? []
         cache.stamp = stamp
         index(&cache)
     }
+
+    /// Read from the file system each time: a `URL` keeps the resource values it read first, so the same one would never see another process's write.
+    private func modified() -> Date? { (try? FileManager.default.attributesOfItem(atPath: file.path))?[.modificationDate] as? Date }
 
     private func index(_ cache: inout Cache) {
         cache.byApp = [:]
@@ -252,7 +257,7 @@ public final class LearnedRoutes: Sendable {
             do {
                 try FileManager.default.createDirectory(at: file.deletingLastPathComponent(), withIntermediateDirectories: true)
                 try JSONEncoder().encode(cache.routes).write(to: file, options: .atomic)
-                cache.stamp = (try? file.resourceValues(forKeys: [.contentModificationDateKey]))?.contentModificationDate
+                cache.stamp = modified()
             } catch { RickLog.error("Could not save learned routes: \(error.localizedDescription)") }
             return result
         }

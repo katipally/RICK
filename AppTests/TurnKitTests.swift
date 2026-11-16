@@ -406,15 +406,15 @@ final class TurnKitTests: XCTestCase {
 
     /// The words and windows both suites build, with the digest each must give. PromptSurfaceTests renders the same turns in full.
     static let fingerprintScenarios: [(words: String, window: Int, expected: String)] = [
-        ("hey", 4_096, "files,system,find_tools,use_tool a1f757548157"),
-        ("what's on my calendar tomorrow", 4_096, "files,system,find_tools,use_tool 53d7d6669fce"),
-        ("what's on my screen?", 16_384, "update_plan,files,system,web,calendar,memory,contacts,brief,notify,messages,mail,clipboard,find_tools,use_tool 13e4ea973945"),
-        ("what's on my calendar tomorrow", 8_192, "files,system,web,calendar,contacts,find_tools,use_tool 53d7d6669fce"),
-        ("open Safari", 8_192, "files,system,web,calendar,contacts,find_tools,use_tool 71158d48a29e"),
-        ("what's on my calendar tomorrow", 16_384, "update_plan,files,system,web,calendar,memory,contacts,brief,notify,messages,mail,clipboard,find_tools,use_tool ddb94068abe8"),
-        ("hey", 16_384, "update_plan,files,system,web,calendar,memory,contacts,brief,notify,messages,mail,clipboard,find_tools,use_tool ddb94068abe8"),
-        ("hey", 200_000, "update_plan,files,system,web,calendar,memory,contacts,brief,notify,messages,mail,shell,computer,screen_context,desktop_worker,apps,app,browse,clipboard,shortcuts,reminders,settings,models,connections,memory_edit,board,walkthrough,card,automation,read_skill,find_mcp_tools,call_mcp_tool,find_tools 898de2b7b1ef"),
-        ("what's on my screen?", 200_000, "update_plan,files,system,web,calendar,memory,contacts,brief,notify,messages,mail,shell,computer,screen_context,desktop_worker,apps,app,browse,clipboard,shortcuts,reminders,settings,models,connections,memory_edit,board,walkthrough,card,automation,read_skill,find_mcp_tools,call_mcp_tool,find_tools 645546003380")
+        ("hey", 4_096, "update_plan,keep,files,system,find_tools,use_tool d488e39b3206"),
+        ("what's on my calendar tomorrow", 4_096, "update_plan,keep,files,system,find_tools,use_tool d165b4d78cfd"),
+        ("what's on my screen?", 16_384, "update_plan,resolve,keep,files,system,web,calendar,memory,contacts,brief,notify,messages,shell,screen_context,find_tools,use_tool 2306ffecfc32"),
+        ("what's on my calendar tomorrow", 8_192, "update_plan,keep,files,system,web,calendar,contacts,find_tools,use_tool d165b4d78cfd"),
+        ("open Safari", 8_192, "update_plan,keep,files,system,web,calendar,contacts,find_tools,use_tool cda5668bbc42"),
+        ("what's on my calendar tomorrow", 16_384, "update_plan,resolve,keep,files,system,web,calendar,memory,contacts,brief,notify,messages,shell,screen_context,find_tools,use_tool ec2d4f2fee53"),
+        ("hey", 16_384, "update_plan,resolve,keep,files,system,web,calendar,memory,contacts,brief,notify,messages,shell,screen_context,find_tools,use_tool ec2d4f2fee53"),
+        ("hey", 200_000, "update_plan,resolve,keep,files,system,web,calendar,memory,contacts,brief,notify,messages,mail,shell,computer,screen_context,desktop_worker,apps,app,browse,clipboard,shortcuts,reminders,settings,models,connections,memory_edit,board,walkthrough,card,automation,read_skill,find_mcp_tools,call_mcp_tool,verify_task,window_dom,verify_window_dom,find_tools 3d3f1b2f2640"),
+        ("what's on my screen?", 200_000, "update_plan,resolve,keep,files,system,web,calendar,memory,contacts,brief,notify,messages,mail,shell,computer,screen_context,desktop_worker,apps,app,browse,clipboard,shortcuts,reminders,settings,models,connections,memory_edit,board,walkthrough,card,automation,read_skill,find_mcp_tools,call_mcp_tool,verify_task,window_dom,verify_window_dom,find_tools 4168f4230bc7")
     ]
 
     /// The kit for one scenario and the turn context it sends, minus what the probes on this Mac add, which the suite has none of.

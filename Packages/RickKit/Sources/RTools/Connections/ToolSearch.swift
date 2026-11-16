@@ -22,16 +22,22 @@ public enum ToolDeferral {
         Int(RickLimits.Tokens.tokens(characters: Double(tool.name.utf8.count + tool.description.utf8.count + ToolSchema.bytes(of: tool)))) + 1
     }
 
-    /// The split for a window: what `RickLimits.Context.tools` pays for, the plan tool pinned at every window and the planning tools from `SystemPrompt.planningFrom`.
+    /// The split for a window: what `RickLimits.Context.tools` pays for on top of the pinned tools, which are the plan tool at every window and the planning tools from `SystemPrompt.planningFrom`.
+    /// The pinned tools are paid for outside that share, so adding one never pushes a daily tool behind `find_tools`.
     public static func split(_ tools: [any Tool], window: Int) -> (direct: [any Tool], deferred: [any Tool]) {
-        split(tools, budgetTokens: RickLimits.Context.tools(window: window), planning: window >= SystemPrompt.planningFrom)
+        let planning = window >= SystemPrompt.planningFrom
+        let held = heldNames(planning: planning)
+        let pinnedTokens = tools.filter { held.contains($0.name) }.reduce(0) { $0 + cost($1) }
+        return split(tools, budgetTokens: RickLimits.Context.tools(window: window) + pinnedTokens, planning: planning)
     }
+
+    private static func heldNames(planning: Bool) -> Set<String> { planning ? pinned.union(pinnedFromPlanning) : pinned }
 
     /// Tools stay direct, in priority order, while their summed cost fits `budgetTokens`; one that does not fit is deferred and a cheaper one after it can still take the room.
     /// The pinned tools come first and stay direct, and their cost counts against the budget; `planning` adds the planning tools to them. O(n log n) for n tools: one sort, then one pass.
     public static func split(_ tools: [any Tool], budgetTokens: Int, planning: Bool = false) -> (direct: [any Tool], deferred: [any Tool]) {
         let rank = Dictionary(priority.enumerated().map { ($1, $0) }, uniquingKeysWith: { first, _ in first })
-        let held = planning ? pinned.union(pinnedFromPlanning) : pinned
+        let held = heldNames(planning: planning)
         let always = tools.filter { held.contains($0.name) }
         let ordered = tools.enumerated().filter { !held.contains($0.element.name) }.sorted { (rank[$0.element.name] ?? priority.count, $0.offset) < (rank[$1.element.name] ?? priority.count, $1.offset) }.map(\.element)
         let span = Perf.begin(.turnDefer, "tools=\(tools.count)")

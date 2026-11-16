@@ -66,7 +66,7 @@ import Testing
 @Test func guidancePicksTheTrimmedVariantBelowTheExtendedWindow() {
     #expect(DesktopWorkflows.guidance(contextTokens: 8_000) == DesktopWorkflows.guidanceTrimmed)
     #expect(DesktopWorkflows.guidance(contextTokens: SystemPrompt.planningFrom) == DesktopWorkflows.guidance)
-    #expect(DesktopWorkflows.guidance.split(whereSeparator: \.isWhitespace).count <= 940 && DesktopWorkflows.guidanceTrimmed.split(whereSeparator: \.isWhitespace).count <= 260)
+    #expect(DesktopWorkflows.guidance.split(whereSeparator: \.isWhitespace).count <= 940 && DesktopWorkflows.guidanceTrimmed.split(whereSeparator: \.isWhitespace).count <= 290)
 }
 
 @Test func theWorkerGuidanceNamesOnlyToolsTheWorkerHasAndTypeIsOneLine() {

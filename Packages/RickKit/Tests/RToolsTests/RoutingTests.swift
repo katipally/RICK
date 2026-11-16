@@ -85,11 +85,11 @@ func everyRequestReachesItsToolAtEveryWindow(_ window: Int) {
     defer { h.cleanUp() }
     let all = turnTools(h)
     let split = ToolDeferral.split(all, window: 8_192)
-    let direct = split.direct.map(\.name)
+    let direct = split.direct.map(\.name).filter { !ToolDeferral.pinned.contains($0) }
     print("DIRECT AT 8K", direct, "COSTS", all.map { "\($0.name)=\(ToolDeferral.cost($0))" }.joined(separator: " "))
     #expect(Array(direct.prefix(4)) == ["files", "system", "web", "calendar"] && split.deferred.map(\.name).contains("memory"))
     #expect(!direct.contains("reminders") && split.deferred.map(\.name).contains("reminders"))
-    #expect(split.direct.reduce(0) { $0 + ToolDeferral.cost($1) } <= 8_192 / 8)
+    #expect(split.direct.filter { !ToolDeferral.pinned.contains($0.name) }.reduce(0) { $0 + ToolDeferral.cost($1) } <= 8_192 / 8)
 }
 
 @Test func aToolTooBigForTheRoomDoesNotBlockCheaperOnesAfterIt() {

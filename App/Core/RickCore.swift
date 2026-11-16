@@ -293,6 +293,8 @@ final class RickCore {
         sessionWarmTask = Task(priority: .utility) {
             defer { sessionWarmTask = nil }
             guard await settled() else { return }
+            // The stamp holds the app maps, which load on first use: read before stamping, or the next open sees them as a change.
+            _ = await appConnector.current()
             let stamp = warmStamp
             let read = Self.unread(window: local.backend.contextSize, snapshot: await probes.latest() ?? ProbeSnapshot())
             let kit = await turnKit(source: .notch, local: local.backend, localSeesImages: local.seesImages, messages: [], turnContext: "", userWords: "", taskID: Self.warmTaskID, waits: waitStore, gathered: read)

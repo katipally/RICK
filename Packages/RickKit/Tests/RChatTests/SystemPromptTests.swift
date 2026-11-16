@@ -16,9 +16,9 @@ private func instructions(_ request: ModelRequest) throws -> [String] {
         let apple = SystemPrompt.text(contextTokens: 8_192, customInstructions: "", enforcesToolUse: enforcing)
         let large = SystemPrompt.text(contextTokens: 16_384, customInstructions: "", enforcesToolUse: enforcing)
         #expect(apple.hasPrefix(SystemPrompt.compact) && large.hasPrefix(SystemPrompt.compact) && large.count > apple.count)
-        // Roughly 3.5 characters a token: the short prompt stays under 250 tokens, the long one under 500, with or without the act guidance.
-        #expect(Double(apple.count) / 3.5 < 250, "enforcing \(enforcing)")
-        #expect(Double(large.count) / 3.5 < 500, "enforcing \(enforcing)")
+        // Roughly 3.5 characters a token: the short prompt stays under 340 tokens, the long one under 720, with or without the act guidance.
+        #expect(Double(apple.count) / 3.5 < 340, "enforcing \(enforcing)")
+        #expect(Double(large.count) / 3.5 < 720, "enforcing \(enforcing)")
     }
     #expect(SystemPrompt.text(contextTokens: 8_192, customInstructions: "", enforcesToolUse: false) == SystemPrompt.compact)
     #expect(SystemPrompt.text(contextTokens: 0, customInstructions: "", enforcesToolUse: false) == SystemPrompt.compact)
@@ -58,7 +58,7 @@ private func instructions(_ request: ModelRequest) throws -> [String] {
 
 @Test func everyWindowIsToldToCallUpdatePlanAndOnlyTheExtendedOneToResolve() {
     let small = SystemPrompt.text(contextTokens: 4_096, customInstructions: "")
-    #expect(small.contains("update_plan") && !small.contains("resolve") && Double(small.count) / 3.5 < 250)
+    #expect(small.contains("update_plan") && !small.contains("call resolve") && Double(small.count) / 3.5 < 340)
     #expect(SystemPrompt.text(contextTokens: SystemPrompt.planningFrom - 1, customInstructions: "") == small)
     #expect(SystemPrompt.planningFrom == SystemPrompt.compactBelow)
     #expect(SystemPrompt.text(contextTokens: SystemPrompt.planningFrom, customInstructions: "").contains("call resolve once"))

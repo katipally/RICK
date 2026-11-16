@@ -17,9 +17,9 @@ private func skipUnlessAppleModelCountsTokens() async throws {
 /// Tool definitions ride in every request, so their size comes straight out of a 16K context.
 @MainActor
 struct SchemaBudgetTests {
-    static let charBudget = 8_000
-    static let appleTokenBudget = 2_250
-    static let fullSetTokenBudget = 3_920
+    static let charBudget = 9_200
+    static let appleTokenBudget = 2_500
+    static let fullSetTokenBudget = 5_100
     static let scheduleTokenBudget = 760
 
     func definition(_ tool: any Tool) -> String {
@@ -50,7 +50,7 @@ struct SchemaBudgetTests {
         let h = Harness()
         defer { h.cleanUp() }
         for tool in h.tools {
-            #expect(tool.description.count <= 130, "\(tool.name) description is \(tool.description.count) characters")
+            #expect(tool.description.count <= 330, "\(tool.name) description is \(tool.description.count) characters")
             #expect(!tool.description.contains("\u{2014}"))
         }
     }

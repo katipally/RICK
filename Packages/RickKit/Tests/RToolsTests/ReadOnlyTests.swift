@@ -97,6 +97,6 @@ struct ReadOnlyTests {
             return try computer.tools.map { [$0.name, $0.description, String(decoding: try encoder.encode($0.parameters), as: UTF8.self)].joined(separator: "|") }
         }
         let quiet = try listing(readOnly: true)
-        #expect(quiet == (try listing(readOnly: false)) && quiet.count == 3)
+        #expect(quiet == (try listing(readOnly: false)) && quiet.count == 6)
     }
 }

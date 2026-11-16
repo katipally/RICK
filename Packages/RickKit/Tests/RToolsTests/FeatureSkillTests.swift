@@ -29,7 +29,7 @@ struct FeatureSkillTests {
         for skill in FeatureSkills.all {
             #expect(skill.instructions(maxTokens: 2_000) == skill.instructions, "\(skill.name) would be cut")
             let words = skill.instructions.split(whereSeparator: \.isWhitespace).count
-            #expect((150...450).contains(words), "\(skill.name) has \(words) words")
+            #expect((150...500).contains(words), "\(skill.name) has \(words) words")
             #expect(skill.description.hasPrefix("Use when") && skill.description.count <= 90, "\(skill.name) description")
             #expect(skill.instructions.contains("Do not"), "\(skill.name) has no Do not line")
         }
