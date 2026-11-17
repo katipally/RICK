@@ -170,6 +170,7 @@ final class ShellClassifierTests {
         #expect(classify("cd $WHERE && rm -rf stuff").blindDeletes)
         #expect(classify("rm -rf $WHERE/stuff").blindDeletes && classify("ls | xargs rm -rf").blindDeletes && classify("ls | xargs -0 rm").blindDeletes)
         #expect(!classify("cd sub && rm -rf stuff").blindDeletes && !classify("xargs ls").blindDeletes)
+        #expect(classify("/usr/bin/xargs rm -rf < list").blindDeletes && classify("rm -rf $UNKNOWN").blindDeletes)
     }
 
     @Test func killsAndScriptedQuitsNameTheirTargets() {

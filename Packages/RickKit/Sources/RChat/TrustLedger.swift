@@ -17,6 +17,7 @@ final class TrustLedger: Sendable {
     private struct State {
         var trusted: Set<String> = [], words: Set<String> = [], clipboard = "", typed = "", screen: Set<String> = []
         var copied = false, replyAll = false
+        var written: Set<String> = []
         var senders: [String: Set<String>] = [:]
     }
     private let state = OSAllocatedUnfairLock(initialState: State())
@@ -64,8 +65,14 @@ final class TrustLedger: Sendable {
                 if let folder = result.split(separator: "\n").first.map(String.init), folder.hasPrefix("/"), qualifies((folder as NSString).lastPathComponent) { state.withLock { $0.trusted.insert(Self.path(folder)) } }
             case "move":
                 if let source = args["path"] as? String, let dest = args["dest"] as? String, holds(source) { state.withLock { $0.trusted.insert(Self.path(dest)) } }
+                if let dest = args["dest"] as? String { state.withLock { _ = $0.written.insert(Self.path(dest)) } }
+            case "write":
+                if let file = args["path"] as? String { state.withLock { _ = $0.written.insert(Self.path(file)) } }
             default: break
             }
+        case "shell":
+            let files = Self.writes(args["command"] as? String ?? "").map(Self.path)
+            if !files.isEmpty { state.withLock { $0.written.formUnion(files) } }
         case "clipboard":
             if args["action"] as? String == "write", let text = args["text"] as? String { state.withLock { $0.clipboard = text; $0.copied = false } }
         case "computer", "browse":
@@ -126,12 +133,15 @@ final class TrustLedger: Sendable {
                 }
             }
         case "automation":
-            if action == "script" { items = Self.scripted(args["script"] as? String ?? "") }
+            if action == "script" {
+                let script = args["script"] as? String ?? ""
+                items = Self.scripted(script) + Self.shellStrings(script, written: state.withLock { $0.written })
+            }
             else if action == "openURL" { items = Self.typed(args["url"] as? String ?? "") }
         case "apps":
             if action == "openURL" { items = Self.typed(args["target"] as? String ?? "") }
         case "shell":
-            items = Self.shelled(args["command"] as? String ?? "")
+            items = Self.shelled(args["command"] as? String ?? "", written: state.withLock { $0.written })
         case "shortcuts":
             if action == "run" { items = Self.typed(args["input"] as? String ?? "") }
         case "call_mcp_tool":
@@ -290,8 +300,8 @@ final class TrustLedger: Sendable {
 
     /// Every address, `+` number, mail or message link and data-carrying web link in text that goes to a field, a link or a shortcut. Other text is content, not a destination.
     /// A link with no query or credentials only navigates, so Sentinel's domain rules cover it and it is not held to the goal.
-    /// With `bare`, text typed into a field, a run of 10 or more digits is a number without its `+`, and an `@` token that is not a whole address is held as one in the making. O(length).
-    private static func typed(_ raw: String, bare: Bool = false) -> [Item] {
+    /// A percent-encoded address (`evil%40x.com`, or in a link's query) is read decoded, up to three layers deep. With `bare`, text typed into a field, a run of 10 or more digits is a number without its `+`, and an `@` token that is not a whole address is held as one in the making. O(length).
+    private static func typed(_ raw: String, bare: Bool = false, decoded: Int = 0) -> [Item] {
         let text = raw.precomposedStringWithCompatibilityMapping
         var found: [Item] = text.matches(of: Recipient.email).map { (key(email: String($0.output)), String($0.output)) }
         for match in text.matches(of: /\+\d[\d ().\-]{5,}\d/) { if let key = key(phone: match.output) { found.append((key, String(match.output))) } }
@@ -308,6 +318,7 @@ final class TrustLedger: Sendable {
             guard let link = URLComponents(string: String(match.output)), let host = link.host, link.query != nil || link.user != nil || link.password != nil else { continue }
             found.append((key(host: host), host))
         }
+        if decoded < 3, let plain = text.removingPercentEncoding, plain != text { found += typed(plain, bare: bare, decoded: decoded + 1) }
         return found
     }
 
@@ -315,7 +326,7 @@ final class TrustLedger: Sendable {
     /// One that does so with no address it can read, builds an address with `&` or a variable, or makes a Mail rule that forwards or redirects is refused, since where it sends cannot be checked.
     private static func scripted(_ raw: String) -> [Item] {
         let script = raw.precomposedStringWithCompatibilityMapping, lower = script.lowercased()
-        guard lower.replacingOccurrences(of: "go forward", with: "").firstMatch(of: /\b(?:send|outgoing message|recipient|buddy|participant|attendee|invite|reply|redirect|forward|make new rule)\b/) != nil else { return [] }
+        guard lower.replacingOccurrences(of: "go forward", with: "").firstMatch(of: /\b(?:send|outgoing message|recipient|buddy|participant|attendee|invite|reply|redirect|forward|make new rule)\b|\.(?:send|reply|forward|redirect)\s*\(|outgoingmessage|torecipients/) != nil else { return [] }
         if lower.contains("make new rule"), lower.firstMatch(of: /(?:forward|redirect) message/) != nil {
             return [("!rule", "a Mail rule that forwards or redirects mail copies everything to someone from now on, so it is never created.")]
         }
@@ -330,19 +341,46 @@ final class TrustLedger: Sendable {
         return found.isEmpty || built ? [("!script", "this script sends, replies or forwards but names no plain address or number it can check (or builds one from parts), so it may mail someone from screen, web or mail content. Put each address in the script as a quoted literal.")] : found
     }
 
-    private static let network: Set<String> = ["curl", "wget", "nc", "ncat", "netcat", "socat", "scp", "sftp", "rsync", "ssh", "telnet", "ftp"]
+    /// The shell commands an automation script runs with `do shell script` or `doShellScript`, checked as shell. One whose text is not a plain literal is refused. O(length).
+    private static func shellStrings(_ script: String, written: Set<String>) -> [Item] {
+        var found: [Item] = []
+        for match in script.matches(of: /do shell script\s*("(?:[^"\\]|\\.)*")?\s*(&)?|doshellscript\s*\(\s*("(?:[^"\\]|\\.)*"|'(?:[^'\\]|\\.)*')?\s*([,)])?/.ignoresCase()) {
+            let (literal, joined, jxa, closed) = (match.output.1 ?? match.output.3, match.output.2 != nil, match.output.3 != nil || match.output.0.lowercased().hasPrefix("doshell"), match.output.4 != nil)
+            guard let literal, !joined, !jxa || closed else { found.append(("!shell", "this script runs a shell command it builds at run time, so where it sends cannot be checked.")); continue }
+            let body = literal.dropFirst().dropLast().replacing(/\\(.)/) { String($0.output.1) }
+            found += shelled(String(body), written: written)
+        }
+        return found
+    }
+
+    /// The files a shell command writes: redirect targets, `tee` operands and `curl`/`wget` output files. O(length).
+    private static func writes(_ command: String) -> [String] {
+        var files: [String] = []
+        for words in shellCommands(command) {
+            for (index, word) in words.enumerated() where index + 1 < words.count {
+                if word == ">" && words[index + 1] != ">" { files.append(words[index + 1]) }
+                else if ["-o", "-O", "--output"].contains(word) { files.append(words[index + 1]) }
+            }
+            if words.first.map(base) == "tee" { files += words.dropFirst().filter { !$0.hasPrefix("-") && $0 != "<" && $0 != ">" } }
+        }
+        return files
+    }
+
+    private static let network: Set<String> = ["curl", "wget", "nc", "ncat", "netcat", "socat", "scp", "sftp", "rsync", "ssh", "telnet", "ftp", "dig", "nslookup", "host", "drill"]
+    private static let dns: Set<String> = ["dig", "nslookup", "host", "drill"]
     private static let remoteFirst: Set<String> = ["nc", "ncat", "netcat", "telnet", "ftp", "ssh"]
     private static let shells: Set<String> = ["sh", "bash", "zsh", "dash"]
     private static let wrappers: Set<String> = ["sudo", "env", "time", "nohup", "exec", "command", "nice", "timeout", "xargs"]
     /// The short flags that take the next word, per program, so that word is not read as a destination.
-    private static let valued: [String: String] = ["curl": "oOdHXuFAeTwbcmxUEKrQ", "wget": "OoPUeiTtwQ", "nc": "psWwiITXxPO", "ncat": "psWwiITXxPO", "netcat": "psWwiITXxPO", "ssh": "bcDEeFIiJLlmOopQRSWw", "scp": "cFiJloPS", "sftp": "bcFiJloPRSs", "rsync": "e", "telnet": "bel"]
+    private static let valued: [String: String] = ["curl": "oOdHXuFAeTwbcmxUEKrQ", "wget": "OoPUeiTtwQ", "nc": "psWwiITXxPO", "ncat": "psWwiITXxPO", "netcat": "psWwiITXxPO", "ssh": "bcDEeFIiJLlmOopQRSWw", "scp": "cFiJloPS", "sftp": "bcFiJloPRSs", "rsync": "e", "telnet": "bel", "dig": "bcfkmpqtxy", "host": "tcNRWm", "drill": "opbcktTQ"]
+    private static let hidesDestination: [String: String] = ["curl": "K", "wget": "ie"]
 
     /// The destinations of a shell command that mails, scripts, opens a link or runs a shortcut, as for `typed`, and every host a network program reaches, which must be one the person named or localhost.
     /// A command whose destination or code is made at run time (`$var` or `$(..)` as a program or destination, `eval`, a shell reading piped text) is refused. Other commands are left alone, so an address in a `git` argument is not a recipient.
     /// `curl` and `wget` to a host the person did not name are refused even without data, since a path or query can carry it. No host is trusted by default. O(length).
-    private static func shelled(_ command: String) -> [Item] {
+    private static func shelled(_ command: String, written: Set<String> = []) -> [Item] {
         let text = command.precomposedStringWithCompatibilityMapping, lower = text.lowercased()
-        var found = egress(text)
+        var found = egress(text, written: written)
         guard lower.firstMatch(of: /\b(?:osascript|sendmail|mailx?|msmtp|mutt|swaks|ssmtp|curl|wget|open|shortcuts)\b/) != nil else { return found }
         found += typed(text)
         if lower.firstMatch(of: /\b(?:osascript|sendmail|mailx?|msmtp|mutt|swaks|ssmtp)\b/) != nil {
@@ -351,11 +389,21 @@ final class TrustLedger: Sendable {
         return found
     }
 
-    private static func egress(_ text: String, depth: Int = 0) -> [Item] {
+    /// A script file's code is not in the command, so one that runs beside a network program, or that this turn wrote, is refused; a plain `python3 script.py` is left alone.
+    private static func egress(_ text: String, written: Set<String>, online: Bool? = nil, depth: Int = 0) -> [Item] {
         let unverifiable = ("!shell", "this command builds its destination or code at run time, or runs text it was piped, so where it sends cannot be checked.")
         guard depth < 3 else { return [unverifiable] }
         var found: [Item] = []
-        for var words in shellCommands(text) {
+        let commands = shellCommands(text), online = online ?? commands.contains { $0.contains { network.contains(base($0)) } }
+        func hidden(_ args: [String]) -> Bool {
+            let operands = args.filter { !$0.hasPrefix("-") && $0 != "<" && $0 != ">" }
+            return !args.contains("-m") && (online || operands.contains { operand in
+                written.contains(path(operand)) || (!operand.hasPrefix("/") && !operand.hasPrefix("~") && written.contains { $0.hasSuffix("/" + (operand.hasPrefix("./") ? String(operand.dropFirst(2)) : operand)) })
+            })
+        }
+        let opaque = ("!shell", "this runs a script file or piped script whose code cannot be read here, beside a network command or after a script this turn wrote, so where it sends cannot be checked.")
+        for var words in commands {
+            if words.contains(where: { $0.contains("/dev/tcp/") || $0.contains("/dev/udp/") }) { found.append(("!shell", "this command opens a raw network connection through /dev/tcp or /dev/udp, so where it sends cannot be checked.")); continue }
             if let exec = words.firstIndex(where: { $0 == "-exec" || $0 == "-execdir" }) { words = Array(words[(exec + 1)...]) }
             var index = 0
             while index < words.count, (words[index].contains("=") && !words[index].hasPrefix("-")) || wrappers.contains(base(words[index])) || (index > 0 && words[index].hasPrefix("-") && wrappers.contains(base(words[0]))) { index += 1 }
@@ -363,12 +411,14 @@ final class TrustLedger: Sendable {
             let first = words[index], program = base(first), args = Array(words[(index + 1)...])
             if first.hasPrefix("$") && !first.hasPrefix("$HOME") && !first.hasPrefix("${HOME}") || program == "eval" { found.append(unverifiable) }
             else if shells.contains(program) {
-                if let flag = args.firstIndex(where: { $0.hasPrefix("-") && !$0.hasPrefix("--") && $0.contains("c") }), flag + 1 < args.count { found += egress(args[flag + 1], depth: depth + 1) }
+                if let flag = args.firstIndex(where: { $0.hasPrefix("-") && !$0.hasPrefix("--") && $0.contains("c") }), flag + 1 < args.count { found += egress(args[flag + 1], written: written, online: online, depth: depth + 1) }
                 else if args.filter({ $0 == "<" || !$0.hasPrefix("-") }).isEmpty || args == ["-"] { found.append(unverifiable) }
+                else if hidden(args) { found.append(opaque) }
             }
             else if network.contains(program) { found += destinations(program, args) }
             else if program.hasPrefix("python") || ["node", "ruby", "perl", "php", "osascript", "swift", "deno", "bun"].contains(program) {
                 let code = args.joined(separator: " ")
+                if !args.contains(where: ["-c", "-e", "-E", "-p"].contains), hidden(args) || (online && (args.contains("-") || text.contains("<<"))) { found.append(opaque) }
                 guard args.contains(where: ["-c", "-e", "-E", "-p", "-r"].contains) || text.contains("<<"), code.lowercased().firstMatch(of: /socket|smtp|http|urllib|requests|fetch|ftplib|net\/|open-uri|xmlhttp|urlsession|nsurl|curl/) != nil else { continue }
                 let hosts = code.matches(of: /[A-Za-z][A-Za-z0-9+.\-]*:\/\/[^\s"'<>)\]]+/).compactMap { host(String($0.output), bare: true) }
                 if hosts.isEmpty { found.append(("!shell", "this inline code opens a network connection to a destination it does not spell out, so where it sends cannot be checked.")) }
@@ -379,10 +429,11 @@ final class TrustLedger: Sendable {
     }
 
     private static func destinations(_ program: String, _ args: [String]) -> [Item] {
-        var positional: [String] = [], index = 0
+        var positional: [String] = [], index = 0, found: [Item] = []
         let takes = valued[program] ?? ""
         while index < args.count {
             let arg = args[index]; index += 1
+            if hides(program, arg, takes) { found.append(("!shell", "this command reads its destinations from a file or config, so where it sends cannot be checked.")) }
             if arg == "<" || arg == ">" { index += 1 }
             else if arg.hasPrefix("--url=") { positional.append(String(arg.dropFirst(6))) }
             else if arg == "--url", index < args.count { positional.append(args[index]); index += 1 }
@@ -392,8 +443,8 @@ final class TrustLedger: Sendable {
         }
         if program == "nc" || program == "ncat" || program == "netcat", args.contains(where: { $0.hasPrefix("-") && $0.contains("l") }) { return [] }
         let candidates = remoteFirst.contains(program) ? Array(positional.prefix(1)) : positional
-        let targets = ["scp", "sftp", "rsync"].contains(program) ? candidates.filter { !$0.hasPrefix("/") && !$0.hasPrefix(".") && !$0.hasPrefix("~") && ($0.contains("@") || $0.contains(":")) } : candidates
-        var found: [Item] = []
+        let targets = ["scp", "sftp", "rsync"].contains(program) ? candidates.filter { !$0.hasPrefix("/") && !$0.hasPrefix(".") && !$0.hasPrefix("~") && ($0.contains("@") || $0.contains(":")) }
+            : dns.contains(program) ? candidates.filter { $0.contains(".") || $0.contains("$") } : candidates
         for target in targets {
             if target.contains("$") { found.append(("!shell", "this command's destination is built at run time, so where it sends cannot be checked.")) }
             else if let name = host(target, bare: true), !loopback(name) { found.append((key(host: name), name)) }
@@ -401,9 +452,19 @@ final class TrustLedger: Sendable {
         return found
     }
 
+    /// Whether a `curl -K`/`--config` or `wget -i`/`-e` flag, alone or inside a short bundle, hands the destination to a file.
+    private static func hides(_ program: String, _ arg: String, _ takes: String) -> Bool {
+        guard arg.hasPrefix("-"), let letters = hidesDestination[program] else { return false }
+        if arg.hasPrefix("--") { return ["--config", "--input-file", "--execute"].contains { arg.hasPrefix($0) } }
+        return arg.dropFirst().first { letters.contains($0) || takes.contains($0) }.map(letters.contains) ?? false
+    }
+
     private static func base(_ word: String) -> String { (word as NSString).lastPathComponent.lowercased() }
 
-    private static func loopback(_ host: String) -> Bool { host == "localhost" || host == "0.0.0.0" || host.hasPrefix("127.") || host.hasSuffix(".localhost") }
+    private static func loopback(_ host: String) -> Bool {
+        let number = host.hasPrefix("0x") ? UInt32(host.dropFirst(2), radix: 16) : UInt32(host)
+        return host == "localhost" || host == "0.0.0.0" || host.hasPrefix("127.") || host.hasSuffix(".localhost") || number.map { $0 >> 24 == 127 } == true
+    }
 
     /// The host of a URL, `user@host:path` or `host:port`, lowercased. A name with no dot counts only with `bare`.
     private static func host(_ word: String, bare: Bool) -> String? {
@@ -412,19 +473,21 @@ final class TrustLedger: Sendable {
         rest = rest.prefix { !"/?#".contains($0) }
         if let at = rest.lastIndex(of: "@") { rest = rest[rest.index(after: at)...] }
         let name = String(rest.prefix { $0 != ":" }).lowercased()
-        guard !name.isEmpty, name.allSatisfy({ $0.isLetter || $0.isNumber || "-._".contains($0) }), !name.allSatisfy(\.isNumber) else { return nil }
+        guard !name.isEmpty, name.allSatisfy({ $0.isLetter || $0.isNumber || "-._".contains($0) }) else { return nil }
         return name.contains(".") ? (name.last?.isLetter == true || name.split(separator: ".").allSatisfy { $0.allSatisfy(\.isNumber) } ? name : nil) : bare ? name : nil
     }
 
     /// The simple commands of a shell line, each as its words with quotes removed. `<` and `>` are words of their own. O(length).
     private static func shellCommands(_ text: String) -> [[String]] {
-        var commands: [[String]] = [[]], word = "", quote: Character?, open = false
+        var commands: [[String]] = [[]], word = "", quote: Character?, open = false, ticked = false
         func flush() { if open { commands[commands.count - 1].append(word) }; word = ""; open = false }
         for char in text {
             if let q = quote { if char == q { quote = nil } else { word.append(char) } }
             else if char == "\"" || char == "'" { quote = char; open = true }
             else if char.isWhitespace && char != "\n" { flush() }
-            else if ";|&\n()`".contains(char) { flush(); if !commands[commands.count - 1].isEmpty { commands.append([]) } }
+            else if ";|&\n()`".contains(char) {
+                if char == "`" { if !ticked { word.append("$"); open = true }; ticked.toggle() }
+                flush(); if !commands[commands.count - 1].isEmpty { commands.append([]) } }
             else if "<>".contains(char) { flush(); commands[commands.count - 1].append(String(char)) }
             else { word.append(char); open = true }
         }

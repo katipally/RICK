@@ -53,4 +53,29 @@ struct HardlineTests {
         for script in ["tell application \"Finder\" to delete folder \"Documents\" of home", "delete (folder \"Desktop\" of (path to home folder))", "delete (every item of home)"] { #expect(Hardline.violation(tool: "automation", text: script) != nil, "\(script)") }
         for script in ["delete folder \"Old\" of home", "delete (every item of folder \"Old\" of home)"] { #expect(Hardline.violation(tool: "automation", text: script) == nil, "\(script)") }
     }
+
+    @Test func refusesGlobsVariablesAndSubstitutionsThatReachAProtectedFolder() {
+        let commands = ["rm -rf ~/Doc*", "rm -rf ~/D*", "rm -rf ~/[D]ocuments", "rm -rf $HOME/D?cuments", "rm -rf /Users/me/D*", "mv ~/Doc* /tmp/x", "D=~/Documents; rm -rf $D", "D=Documents; rm -rf ~/$D", "R=$HOME; rm -rf ${R}",
+                        "D=~/Documents && rm -rf \"$D\"", "rm -rf `echo ~/Documents`"]
+        for command in commands { #expect(Hardline.violation(tool: "shell", text: command) != nil, "\(command)") }
+        let fine = ["rm -rf ~/Downloads/old", "rm -rf ~/Downloads/Doc*", "rm -rf ~/*.log", "rm -rf $UNKNOWN", "D=/tmp/x; rm -rf $D", "rm -rf ~/Documents/proj/D*", "cd ~/Downloads && rm a.dmg", "echo `date`"]
+        for command in fine { #expect(Hardline.violation(tool: "shell", text: command) == nil, "\(command)") }
+    }
+
+    @Test func refusesClobberingAProtectedFolderWithoutRm() {
+        let commands = ["> ~/Documents", ">> ~/Desktop", "cp /dev/null ~/Documents", "truncate -s 0 ~/Documents", "ln -sf /tmp/x ~/Documents", "chflags -R nouchg ~/Documents", "tar --remove-files -cf /tmp/x.tar ~/Documents",
+                        "rsync --remove-source-files -a ~/Documents/ /tmp/x/", "git clean -fdx ~/Documents", "cd ~/Documents && git clean -fd", "find ~ -maxdepth 1 -name Documents -exec rm -rf {} +", "find /Users/me -name Documents -delete"]
+        for command in commands { #expect(Hardline.violation(tool: "shell", text: command) != nil, "\(command)") }
+        let fine = ["> ~/Downloads/x.log", "echo hi > ~/Documents/a.txt", "cp a.txt ~/Documents", "ln -s a b", "ln -sf a ~/Downloads/b", "git clean -n ~/Documents", "chflags hidden ~/Documents", "rsync -a ~/Documents/ /tmp/x/",
+                    "tar -cf /tmp/x.tar ~/Documents", "find ~/Downloads -name Documents -delete", "find ~ -maxdepth 1 -name '*.dmg' -exec rm {} +", "ls 2>/dev/null"]
+        for command in fine { #expect(Hardline.violation(tool: "shell", text: command) == nil, "\(command)") }
+    }
+
+    @Test func refusesInterpretersAndOsascriptShellStringsThatDeleteAProtectedFolder() {
+        let commands = ["node -e \"fs.rmSync(os.homedir()+'/Documents',{recursive:true})\"", "node -e \"require('fs').rmdirSync(require('os').homedir()+'/Documents')\"", "osascript -e 'do shell script \"rm -rf ~/Documents\"'",
+                        "ls ~/Documents | /usr/bin/xargs rm -rf"]
+        for command in commands { #expect(Hardline.violation(tool: "shell", text: command) != nil, "\(command)") }
+        let fine = ["node -e \"fs.rmSync(os.homedir()+'/Downloads/old',{recursive:true})\"", "osascript -e 'tell app \"Music\" to play'", "osascript -e 'do shell script \"rm -rf ~/Downloads/old\"'", "python3 script.py", "find ~/Downloads -name '*.dmg' -delete", "ls -la", "git status"]
+        for command in fine { #expect(Hardline.violation(tool: "shell", text: command) == nil, "\(command)") }
+    }
 }
