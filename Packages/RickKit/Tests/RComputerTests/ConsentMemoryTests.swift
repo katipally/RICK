@@ -68,14 +68,15 @@ struct ApproverPolicyTests {
         #expect(presenter.asked[0].summary == "Delete x\n\nrm x")
     }
 
-    @Test func autoModeDoesNotAskForADestructiveOrSensitiveAppAction() async throws {
+    @Test func autoModeDoesNotAskForADestructiveAppActionButStillAsksForAPasswordManager() async throws {
         let file = try settings(mode: .auto)
         try file.update { $0.appControl = true }
         let presenter = AnsweringPresenter(.deny)
         let approver = Approver(settings: file, presenter: presenter, sessionPass: .declined)
         try await AppControlGate.authorize(bundleID: "com.t.a", appName: "A", risk: .destructive, summary: "Delete x", approver: approver, taskID: TaskID())
-        try await AppControlGate.authorize(bundleID: "com.1password.1password", appName: "1Password", risk: .write, summary: "Open vault", approver: approver, taskID: TaskID())
         #expect(presenter.asked.isEmpty)
+        await #expect(throws: ChatError.self) { try await AppControlGate.authorize(bundleID: "com.1password.1password", appName: "1Password", risk: .write, summary: "Open vault", approver: approver, taskID: TaskID()) }
+        #expect(presenter.asked.count == 1 && presenter.asked[0].alwaysAsk)
     }
 
     @Test func neverOnARememberedKeyDeclinesWithoutACard() async throws {
@@ -142,19 +143,20 @@ struct AppControlGateTests {
         await #expect(throws: ChatError.self) { try await world.gate().authorize(bundleID: "com.t.bank", appName: "Bank", risk: .write, summary: "tap") }
     }
 
-    @Test func theSessionPassCoversSensitiveAndDestructiveButTheSwitchStillRefuses() async throws {
+    @Test func theSessionPassCoversDestructiveButNotAPasswordManagerAndTheSwitchStillRefuses() async throws {
         let file = try settings()
         let presenter = AnsweringPresenter(.allowOnce)
         let approver = Approver(settings: file, presenter: presenter)
         try await earnPass(approver)
         let cards = presenter.asked.count
         #expect(presenter.asked.filter { $0.key == "session.pass" }.count == 1 && approver.sessionPass == .granted)
-        try await AppControlGate.authorize(bundleID: "com.1password.1password", appName: "1Password", risk: .write, summary: "x", approver: approver)
         try await AppControlGate.authorize(bundleID: "com.t.a", appName: "A", risk: .destructive, summary: "x", approver: approver)
         #expect(presenter.asked.count == cards)
+        try await AppControlGate.authorize(bundleID: "com.1password.1password", appName: "1Password", risk: .write, summary: "x", approver: approver)
+        #expect(presenter.asked.count == cards + 1)
         try file.update { $0.appControl = false }
         await #expect(throws: ChatError.self) { try await AppControlGate.authorize(bundleID: "com.t.a", appName: "A", risk: .read, summary: "x", approver: approver) }
-        #expect(presenter.asked.count == cards)
+        #expect(presenter.asked.count == cards + 1)
     }
 
     @Test func gatesOverOneApproverShareOneSessionPassCard() async throws {
@@ -182,5 +184,52 @@ struct AppControlGateTests {
         try await AppControlGate.authorize(bundleID: "com.t.a", appName: "A", risk: .destructive, summary: "x", approver: approver)
         try await AppControlGate.authorize(bundleID: "com.t.a", appName: "A", risk: .destructive, summary: "x", approver: approver, taskID: unattendedTask)
         #expect(presenter.asked.filter { $0.key == "session.pass" }.count == 1 && presenter.asked.count == cards)
+    }
+}
+
+@MainActor
+struct AlwaysAskGateTests {
+    private func run(_ bundleID: String, _ name: String, payment: Bool = false, quits: Bool = false, unsaved: Int = 0, mode: ApprovalMode = .auto, pass: SessionPass = .granted) async throws -> [ApprovalRequest] {
+        let file = try settings(mode: mode)
+        try file.update { $0.appControl = true }
+        let presenter = AnsweringPresenter(.allowOnce)
+        let approver = Approver(settings: file, presenter: presenter, sessionPass: pass)
+        let consent = AppConsent(approveAction: approver.approval(tool: "computer", action: "act", risk: .destructive, askEveryTime: true), controlOn: { true }, unsavedWindows: { _ in unsaved })
+        try await consent.authorize(bundleID: bundleID, appName: name, action: "click", destructiveTarget: payment || quits ? "x" : nil, payment: payment, quits: quits)
+        return presenter.asked
+    }
+
+    @Test func aPaymentStepAsksOnAutoAndUnderThePass() async throws {
+        let asked = try await run("com.t.shop", "Shop", payment: true)
+        #expect(asked.count == 1 && asked[0].alwaysAsk && asked[0].summary.contains("Payment step"))
+    }
+
+    @Test func aPasswordManagerAndABankAskOnAuto() async throws {
+        for (id, name) in [("com.1password.1password", "1Password"), ("com.bitwarden.desktop", "Bitwarden"), ("com.apple.keychainaccess", "Keychain Access"), ("com.apple.Passwords", "Passwords"), ("com.t.chase", "Chase Bank")] {
+            let asked = try await run(id, name)
+            #expect(asked.count == 1 && asked[0].alwaysAsk, "\(name)")
+        }
+    }
+
+    @Test func quittingAnAppAsksOnlyWhenItHasUnsavedWork() async throws {
+        let unsaved = try await run("com.t.edit", "Edit", quits: true, unsaved: 2)
+        #expect(unsaved.count == 1 && unsaved[0].alwaysAsk && unsaved[0].summary.contains("unsaved"))
+        #expect(try await run("com.t.edit", "Edit", quits: true, unsaved: 0).isEmpty)
+    }
+
+    @Test func aPlainDestructiveClickStaysSilentOnAuto() async throws {
+        let file = try settings(mode: .auto)
+        try file.update { $0.appControl = true }
+        let presenter = AnsweringPresenter(.allowOnce)
+        let approver = Approver(settings: file, presenter: presenter, sessionPass: .declined)
+        let consent = AppConsent(approveAction: approver.approval(tool: "computer", action: "act", risk: .destructive, askEveryTime: true), controlOn: { true })
+        try await consent.authorize(bundleID: "com.t.mail", appName: "Mail", action: "click Send", destructiveTarget: "Send")
+        #expect(presenter.asked.isEmpty)
+    }
+
+    @Test func paymentAndQuitWordingIsNarrowerThanDestructive() {
+        #expect(ComputerSafety.isPayment(["Place Order"]) && ComputerSafety.isPayment(["Pay now"]) && ComputerSafety.isPayment(["Subscribe"]) && ComputerSafety.isPayment(["Send money"]))
+        #expect(!ComputerSafety.isPayment(["Send"]) && !ComputerSafety.isPayment(["Transfer files"]) && !ComputerSafety.isPayment(["Payload"]))
+        #expect(ComputerSafety.isQuit(["Quit Pages"]) && ComputerSafety.isQuitChord("CMD+Q") && !ComputerSafety.isQuit(["Delete"]))
     }
 }

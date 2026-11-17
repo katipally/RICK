@@ -70,7 +70,7 @@ final class Calls: @unchecked Sendable {
                            return result
                        }, installed: InstalledAppsCache(scan: { apps }), channels: { $0.map { _ in channels } },
                        hooks: AppToolHooks(connect: hook), readOnly: readOnly, vet: vet,
-                       authorize: { _, _, risk, _, preview in
+                       authorize: { _, _, risk, _, preview, _, _ in
                            calls.gate(risk, preview)
                            if refuse { throw ChatError.declined("Declined by the user.") }
                        })

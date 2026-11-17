@@ -103,6 +103,9 @@ struct FilePaths: Sendable {
         }
         if let agentFolder, Self.canonical(url).path == Self.canonical(agentFolder).path { throw ChatError.invalidRequest("Your own folder can’t be moved or trashed.") }
         if isProtected(url) { throw ChatError.invalidRequest("Rick’s own settings can’t be changed with tools.") }
+        if Hardline.userFolders.contains(where: { Self.canonical(home.appending(path: $0)).path.lowercased() == Self.canonical(url).path.lowercased() }) {
+            throw ChatError.invalidRequest("Rick never moves or trashes a top-level folder of your home, such as Documents. Work inside it instead.")
+        }
         var info = stat()
         if lstat(Self.canonical(url).path, &info) == 0, info.st_flags & UInt32(UF_IMMUTABLE) != 0 { throw ChatError.invalidRequest("\(url.lastPathComponent) is locked and can’t be changed.") }
         if isSecret(url) { throw ChatError.invalidRequest("Rick does not change credential folders.") }
@@ -206,7 +209,8 @@ public struct FilesTool: Tool, ConcurrentRead, ReadOnlyCall {
         case .trash:
             let url = try paths.resolve(a.path)
             try paths.checkChangeable(url)
-            return Ask("Move to Trash: \(url.path)", paths.changeClass(url).risk == .system ? .system : .destructive)
+            let bulk = paths.inWorkspace(url) ? nil : BulkDelete.reason(BulkDelete.items(at: url))
+            return Ask("Move to Trash: \(url.path)", paths.changeClass(url).risk == .system ? .system : .destructive, alwaysAsk: bulk)
         }
     }
 

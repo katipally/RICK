@@ -40,6 +40,17 @@ public struct SensitiveAppList: Sendable {
             || Self.scriptingApps.contains(id) || ComputerSafety.isShellApp(id) || Self.matches(Self.markers, in: bundleID + " " + name)
     }
 
+    /// Why this app asks even on Auto, or nil for one that only asks every time (Terminal, Script Editor, Shortcuts). An app the user added counts, since they asked for it.
+    public func alwaysAskReason(bundleID: String, name: String) -> String? {
+        let id = bundleID.lowercased()
+        let folded = (bundleID + " " + name).folded
+        if Self.vaultWords.contains(where: folded.contains) { return String(localized: "Password manager", bundle: .module, comment: "Why an approval card is shown even on Auto, before the app's name") }
+        if Self.builtIn.contains(id) || Self.matches(Self.markers, in: bundleID + " " + name) { return String(localized: "Banking or security app", bundle: .module, comment: "Why an approval card is shown even on Auto, before the app's name") }
+        return extra.contains(id) ? String(localized: "App you marked sensitive", bundle: .module, comment: "Why an approval card is shown even on Auto, before the app's name") : nil
+    }
+
+    private static let vaultWords = ["1password", "onepassword", "bitwarden", "dashlane", "lastpass", "keepass", "keychain", "com.apple.passwords"]
+
     /// A page host that is a bank, broker or crypto site by the same name markers, or that is, or sits under, a host the user added.
     func coversHost(_ host: String) -> Bool {
         let host = host.lowercased()

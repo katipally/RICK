@@ -127,7 +127,7 @@ private func result(_ data: [String: JSONValue], error: Bool = false, text: Stri
     for _ in 0..<2 { try await consent.authorizeApp(bundleID: "com.1password.1password", appName: "1Password", action: "click Copy") }
     try await consent.authorize(bundleID: "com.1password.1password", appName: "1Password", action: "click Delete", destructiveTarget: "Delete")
     #expect(prompts.sensitive.count == 3 && prompts.action.isEmpty)
-    #expect(prompts.sensitive.allSatisfy { $0.hasPrefix("Sensitive app: 1Password\n") } && prompts.sensitive[2].contains("Target: Delete"))
+    #expect(prompts.sensitive.allSatisfy { $0.hasPrefix("Password manager: 1Password\n") } && prompts.sensitive[2].contains("Target: Delete"))
     prompts.answer = false
     await #expect(throws: ChatError.self) { try await consent.authorizeApp(bundleID: "com.1password.1password", appName: "1Password", action: "click") }
 }
@@ -151,7 +151,7 @@ private func result(_ data: [String: JSONValue], error: Bool = false, text: Stri
         let control = AppControl(client: world, consent: consent(prompts), budget: ComputerBudget(), trace: ToolTrace(), locks: AppLocks(), running: { [settings] }, probe: { _, _ in FieldFacts(textual: true) })
         _ = try await control.execute(ComputerAction(operation: .click, app: "com.apple.systempreferences", target: "Save"))
         #expect(prompts.sensitive.count == (asks ? 1 : 0), "\(title)")
-        #expect(prompts.sensitive.first?.hasPrefix("Sensitive app: System Settings, \(title)\n") ?? !asks, "\(title)")
+        #expect(prompts.sensitive.first?.hasPrefix("Privacy & Security settings: System Settings, \(title)\n") ?? !asks, "\(title)")
     }
 }
 

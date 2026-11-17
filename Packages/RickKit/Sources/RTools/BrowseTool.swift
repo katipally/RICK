@@ -2,6 +2,7 @@ import Foundation
 import FoundationModels
 import os
 import RChat
+import RComputer
 import RHome
 
 @Generable public enum BrowseAction: String, Sendable { case open, read, find, text, click, type, fill, select, scroll, wait, tabs, switchTab, closeTab, close }
@@ -99,7 +100,8 @@ public struct BrowseTool: Tool, ReadOnlyCall {
             let element = try await checked(a)
             let risky = BrowseRisk.isRisky(element)
             let shown = element.text.isEmpty || element.text.localizedCaseInsensitiveCompare(element.label) == .orderedSame ? "" : " (visible text \"\(Page.clip(element.text, 60))\")"
-            return await site(element, Ask("Click \"\(Page.clip(element.label, 60))\"\(shown) on \(element.host)" + (risky ? ". This looks like a sign-in, purchase, send or submit." : ""), risky ? .externalEffect : .reversibleWrite))
+            return await site(element, Ask("Click \"\(Page.clip(element.label, 60))\"\(shown) on \(element.host)" + (risky ? ". This looks like a sign-in, purchase, send or submit." : ""), risky ? .externalEffect : .reversibleWrite,
+                                  alwaysAsk: ActionText.isPayment([element.label, element.text]) ? String(localized: "Payment step", comment: "Why an approval card is shown even on Auto") : nil))
         case .type:
             let element = try await checked(a)
             let text = a.text ?? ""
@@ -128,7 +130,7 @@ public struct BrowseTool: Tool, ReadOnlyCall {
         let page = URL(string: "http://" + element.host)
         var local = true
         if let page { local = !(await BrowserURL.isPublic(page)) }
-        return Approved(ask: Ask(ask.summary, local || element.host.isEmpty ? .system : ask.risk), host: page.map(BrowserURL.authority) ?? element.host.lowercased(), local: local)
+        return Approved(ask: Ask(ask.summary, local || element.host.isEmpty ? .system : ask.risk, alwaysAsk: ask.alwaysAsk), host: page.map(BrowserURL.authority) ?? element.host.lowercased(), local: local)
     }
 
     /// A redirect or link that lands on this Mac or the local network is refused, and the tab is cleared unread, unless the user approved that address.

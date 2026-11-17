@@ -445,3 +445,62 @@ final class QueryLog: Sendable {
     var queries: [Query] { storage.withLock { $0 } }
     func record(_ predicate: String, _ scopes: [String], _ cap: Int) { storage.withLock { $0.append(Query(predicate: predicate, scopes: scopes, cap: cap)) } }
 }
+
+@MainActor
+struct BulkDeleteTests {
+    private func auto(_ h: Harness) throws { try h.settings.update { $0.approvalMode = .auto } }
+    private func folder(_ h: Harness, _ name: String, items: Int) throws -> URL {
+        let url = h.home.appending(path: name)
+        try FileManager.default.createDirectory(at: url, withIntermediateDirectories: true)
+        for index in 0..<items { try Data("x".utf8).write(to: url.appending(path: "f\(index)")) }
+        return url
+    }
+
+    @Test func trashingAFolderOutsideTheWorkspaceAsksOnAuto() async throws {
+        let h = Harness([.allowOnce])
+        defer { h.cleanUp() }
+        try auto(h)
+        _ = try folder(h, "big", items: 8)
+        _ = try await h.filesTool.call(arguments: .init(action: .trash, path: "~/big"))
+        #expect(h.presenter.asked.count == 1 && h.presenter.asked[0].alwaysAsk && h.presenter.asked[0].summary.contains("Deletes"))
+    }
+
+    @Test func trashingFewFilesStaysSilentOnAuto() async throws {
+        let h = Harness()
+        defer { h.cleanUp() }
+        try auto(h)
+        _ = try folder(h, "small", items: 2)
+        _ = try await h.filesTool.call(arguments: .init(action: .trash, path: "~/small/f0"))
+        #expect(h.presenter.asked.isEmpty)
+    }
+
+    @Test func aShellDeleteOfManyItemsOrAFindDeleteAsksOnAuto() async throws {
+        let h = Harness([.allowOnce, .allowOnce, .allowOnce])
+        defer { h.cleanUp() }
+        try auto(h)
+        _ = try folder(h, "big", items: 8)
+        _ = try await h.shellTool.call(arguments: .init(command: "rm -rf ~/big", timeout: nil))
+        _ = try await h.shellTool.call(arguments: .init(command: "rm ~/big/f0 ~/big/f1", timeout: nil))
+        _ = try await h.shellTool.call(arguments: .init(command: "find ~/big -name 'f*' -delete", timeout: nil))
+        #expect(h.presenter.asked.map(\.alwaysAsk) == [true, true], "the two-file rm stays silent")
+    }
+
+    @Test func anUnattendedRunDeclinesABulkDelete() async throws {
+        let h = Harness([.allowOnce])
+        defer { h.cleanUp() }
+        try auto(h)
+        _ = try folder(h, "big", items: 8)
+        h.approver.setUnattended("t", true)
+        let gate = ToolGate(approver: h.approver, trace: h.trace, results: ResultBudget(contextTokens: 16_384), taskID: "t")
+        let tool = FilesTool(gate: gate, paths: h.paths, process: h.process, workspace: h.workspace)
+        _ = try await tool.call(arguments: .init(action: .trash, path: "~/big"))
+        #expect(h.workspace.trashed.isEmpty && h.presenter.asked.isEmpty)
+    }
+
+    @Test func hardlineStopsTrashingTopLevelFoldersAndSystemPathsInShell() async throws {
+        let h = Harness()
+        defer { h.cleanUp() }
+        let result = try await h.filesTool.call(arguments: .init(action: .trash, path: "~/Documents"))
+        #expect(result.contains("top-level folder") && h.workspace.trashed.isEmpty)
+    }
+}

@@ -261,6 +261,7 @@ extension RickCore {
         let planState = PlanState()
         let appMaps = await appConnector.current()
         let appGate = AppControlGate(approver: approver, taskID: taskID, caller: caller)
+        OwnIdentities.trust(await LiveContacts.shared.myHandles())
         let approveMCP = approver.approval(tool: "mcp", action: "call", risk: .system, taskID: taskID, caller: caller)
         let available = enabledSkills
         // Offered only once image output is chosen and is usable (agreed to and keyed for a cloud provider, available for Apple's), so a model never sees a tool that can only be refused.
@@ -340,7 +341,7 @@ extension RickCore {
                    RickTools.keep(approver: approver, trace: trace, taskID: taskID, caller: caller)]
             if role == nil {
                 sized.append(AppTool(gate: ToolGate(approver: approver, trace: trace, results: results, taskID: taskID, caller: caller, askReads: source.asksReads), store: appConnector.store, installed: Self.installedApps,
-                                     hooks: AppToolHooks(connect: { [unowned self] in try await connectApp(at: $0) }), readOnly: readOnly) { try await appGate.authorize(bundleID: $0, appName: $1, risk: $2, summary: $3, preview: $4) })
+                                     hooks: AppToolHooks(connect: { [unowned self] in try await connectApp(at: $0) }), readOnly: readOnly) { try await appGate.authorize(bundleID: $0, appName: $1, risk: $2, summary: $3, preview: $4, payment: $5, quits: $6) })
             }
             let boardTools: [any Tool] = boardOffered ? RickTools.board(computer: computer, approver: approver, trace: trace, results: results, readOnly: readOnly, taskID: taskID, caller: caller) + RickTools.walkthrough(approver: approver, trace: trace, results: results, taskID: taskID, caller: caller, say: speakStep, stopSpeech: stopSpeakingStep) : []
             if !available.isEmpty {

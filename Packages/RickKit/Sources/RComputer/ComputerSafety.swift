@@ -4,28 +4,34 @@ import RChat
 enum ComputerSafety {
     /// Word stems, folded for case and accents, in the languages Mac UIs ship most. A stem matches the start
     /// of any word, so "Deleting…" and "Supprimer" both ask.
-    private static let stems: Set<String> = [
-        "delet", "remov", "purchas", "submit", "quit", "eras",
-        "supprim", "retir", "paiem", "paie", "achet", "soumett", "effac",
-        "elimin", "enviar", "pagar", "compra", "salir",
-        "losch", "entfern", "absenden", "bezahl", "kauf", "beend",
-        "cancella", "rimuov", "acquist", "esci",
-        "excluir", "sair", "verwijder", "verzend", "betaal", "koop", "afsluit",
+    private static let stems: Set<String> = paymentStems.union(quitStems).union([
+        "delet", "remov", "submit", "eras",
+        "supprim", "retir", "soumett", "effac",
+        "elimin", "enviar",
+        "losch", "entfern", "absenden",
+        "cancella", "rimuov",
+        "excluir", "verwijder", "verzend",
         "discard", "uninstall", "overwrit", "restart",
-        "transfer", "checkout", "subscrib"
-    ]
+        "transfer"
+    ])
+    /// The stems of moving money, which ask even on Auto. "transfer" is not one: it also names a file transfer, so only the phrases below count.
+    private static let paymentStems: Set<String> = ["purchas", "paiem", "paie", "achet", "pagar", "compra", "bezahl", "kauf", "acquist", "betaal", "koop", "checkout", "subscrib"]
+    private static let quitStems: Set<String> = ["quit", "salir", "beend", "esci", "sair", "afsluit"]
+    private static let paymentWords: Set<String> = ["pay", "pays", "paying", "buy", "buying", "paga"]
+    private static let paymentPhrases = ["place order", "place your order", "complete order", "order now", "send money", "transfer money", "transfer funds", "wire transfer", "bank transfer"]
+    private static let paymentScriptStems = ["購入", "购买", "支払", "支付", "결제"]
+    private static let quitScriptStems = ["終了", "退出"]
     /// Words that are a verb only when whole: "send" must not match "Sender" or "Send to Back", "pay" not "Payload", "borrar" (delete) not "borrador" (draft), "envoyer" not the "Envoyés" folder.
-    private static let words: Set<String> = [
-        "send", "sending", "sends", "pay", "pays", "paying", "buy", "buying", "sell", "selling", "shut",
-        "envoyer", "borrar", "borra", "borrado", "borrada", "invia", "inviare", "paga"
-    ]
+    private static let words: Set<String> = paymentWords.union([
+        "send", "sending", "sends", "sell", "selling", "shut",
+        "envoyer", "borrar", "borra", "borrado", "borrada", "invia", "inviare"
+    ])
     /// Cut out before matching, because the words in them name something else.
     private static let harmless = ["send to back", "send to front", "send backward", "send forward", "send later", "send a copy",
                                    "送信済", "送信履歴", "已发送", "已發送", "보낸"]
-    private static let scriptStems = ["削除", "删除", "刪除", "送信", "发送", "發送", "購入", "购买", "支払", "支付", "終了", "退出", "삭제", "보내기", "결제",
-                                      "移除", "消去", "破棄", "丢弃", "捨棄", "清空"]
+    private static let scriptStems = paymentScriptStems + quitScriptStems + ["削除", "删除", "刪除", "送信", "发送", "發送", "삭제", "보내기", "移除", "消去", "破棄", "丢弃", "捨棄", "清空"]
     /// Moving to the trash or emptying it is destructive; a button or sidebar item that only names the Trash folder is not.
-    private static let phrases = ["don't save", "don’t save", "dont save", "do not save", "place order", "place your order", "complete order", "order now",
+    private static let phrases = paymentPhrases + ["don't save", "don’t save", "dont save", "do not save",
                                  "accept terms", "i agree", "agree and", "accept and",
                                  "move to trash", "move to bin", "move to recycle bin", "empty trash", "empty bin", "empty the trash", "empty recycle bin",
                                  "mover a la papelera", "vaciar papelera", "vaciar la papelera", "placer dans la corbeille", "vider la corbeille", "in den papierkorb", "papierkorb leeren",
@@ -39,9 +45,24 @@ enum ComputerSafety {
     static func isDestructive(_ texts: String...) -> Bool { isDestructive(texts) }
 
     static func isDestructive(_ texts: [String]) -> Bool {
+        matches(texts, stems: stems, words: words, phrases: phrases, scripts: scriptStems)
+    }
+
+    /// A step that moves money. Narrower than `isDestructive`, because this one asks even on Auto.
+    static func isPayment(_ texts: [String]) -> Bool {
+        matches(texts, stems: paymentStems, words: paymentWords, phrases: paymentPhrases, scripts: paymentScriptStems)
+    }
+
+    /// A control or menu item that quits an app.
+    static func isQuit(_ texts: [String]) -> Bool {
+        matches(texts, stems: quitStems, words: [], phrases: [], scripts: quitScriptStems)
+    }
+
+    /// O(total text x list sizes), all small.
+    private static func matches(_ texts: [String], stems: Set<String>, words: Set<String>, phrases: [String], scripts: [String]) -> Bool {
         texts.contains { text in
             let folded = harmless.reduce(text.folded) { $0.replacingOccurrences(of: $1, with: " ") }
-            if scriptStems.contains(where: folded.contains) || phrases.contains(where: folded.contains) { return true }
+            if scripts.contains(where: folded.contains) || phrases.contains(where: folded.contains) { return true }
             return folded.split { !$0.isLetter && !$0.isNumber }.contains { word in words.contains(String(word)) || stems.contains { word.hasPrefix($0) } }
         }
     }
@@ -64,7 +85,11 @@ enum ComputerSafety {
     /// Chords that end work or discard files. A bare delete key removes the selected item in most list views.
     static func isDestructiveChord(_ chord: String) -> Bool {
         let parts = Set(chord.uppercased().split(separator: "+").map(String.init))
-        if !parts.isDisjoint(with: ["DELETE", "BACKSPACE", "FORWARDDELETE"]) { return true }
+        return !parts.isDisjoint(with: ["DELETE", "BACKSPACE", "FORWARDDELETE"]) || isQuitChord(chord)
+    }
+
+    static func isQuitChord(_ chord: String) -> Bool {
+        let parts = Set(chord.uppercased().split(separator: "+").map(String.init))
         return parts.contains("Q") && (parts.contains("CMD") || parts.contains("COMMAND"))
     }
 
@@ -107,9 +132,10 @@ public final class ComputerBudget {
     }
 }
 
-/// What every action in an app asks, through `AppControlGate`: nothing while "Let Rick control apps" is on, which refuses every action when off, and every time for a sensitive app or a destructive action.
-/// A destructive action (`computer.act#destructive@<bundle ID>`) is askEveryTime in the `Approver` behind the closures, so no mode, "Always allow" or timed grant covers it.
-/// A refusal denies that action only. An app on `SensitiveAppList` asks on every call through `approveSensitive`, and nothing about it is remembered.
+/// What every action in an app asks, through `AppControlGate`: nothing while "Let Rick control apps" is on, which refuses every action when off.
+/// A destructive action or a script app asks every time, but the approver's Auto mode and session pass answer it. Four things ask even then, with the reason on the card:
+/// a payment step, a banking or password-manager app (or a privacy pane), and quitting an app that has unsaved work. Nothing about any of them is remembered.
+/// A refusal denies that action only.
 @MainActor
 public final class AppConsent {
     private let gate: AppControlGate
@@ -119,19 +145,20 @@ public final class AppConsent {
     /// `controlOn` says whether "Let Rick control apps" is on; while it is off every action is refused.
     /// `approveSensitive` must not remember its answer; without one the action approval stands in. `sensitiveIDs` is read at each call, so a change in Settings applies at once.
     public init(approveAction: @escaping ApprovalPrompt, approveSensitive: ApprovalPrompt? = nil,
-                controlOn: @escaping @MainActor () -> Bool = { true }, sensitiveIDs: @escaping @MainActor @Sendable () -> [String] = { [] }) {
-        gate = AppControlGate(isOn: controlOn, approveAction: approveAction, approveSensitive: approveSensitive ?? approveAction, sensitiveIDs: sensitiveIDs)
+                controlOn: @escaping @MainActor () -> Bool = { true }, sensitiveIDs: @escaping @MainActor @Sendable () -> [String] = { [] },
+                unsavedWindows: @escaping @Sendable (String) -> Int = UnsavedWork.windows) {
+        gate = AppControlGate(isOn: controlOn, approveAction: approveAction, approveSensitive: approveSensitive ?? approveAction, sensitiveIDs: sensitiveIDs, unsavedWindows: unsavedWindows)
     }
 
     /// The task is over, so another may use its apps.
     func releaseClaims() { claims?.release(by: self) }
 
     /// Returns when the action may run. A refusal denies that action only.
-    func authorize(bundleID: String, appName: String, action: String, destructiveTarget: String? = nil, detail: String = "") async throws {
+    func authorize(bundleID: String, appName: String, action: String, destructiveTarget: String? = nil, detail: String = "", payment: Bool = false, quits: Bool = false) async throws {
         try claims?.claim(bundleID, app: appName, by: self)
         let extra = detail.isEmpty ? "" : "\n\n" + detail
         let summary = destructiveTarget.map { String(localized: "Rick wants to \(action) in \(appName).\n\nTarget: \($0)\n\nThis looks destructive or irreversible, or can run commands.", bundle: .module, comment: "Approval prompt shown before Rick acts in an app") } ?? String(localized: "Rick wants to \(action).", bundle: .module, comment: "Approval prompt shown before Rick acts in a sensitive app")
-        try await gate.authorize(bundleID: bundleID, appName: appName, risk: destructiveTarget == nil ? .write : .destructive, summary: summary + extra)
+        try await gate.authorize(bundleID: bundleID, appName: appName, risk: destructiveTarget == nil ? .write : .destructive, summary: summary + extra, payment: payment, quits: quits)
     }
 
     /// Returns when Rick may bring the app forward and use the user's mouse and keyboard for `action`. A sensitive app asks every time.
@@ -152,6 +179,7 @@ public final class AppConsent {
     func authorizePane(bundleID: String, appName: String, windowTitle: String, sidebarIDs: [String] = [], action: String) async throws {
         let list = gate.sensitiveList
         guard !list.covers(bundleID: bundleID, name: appName), list.coversPane(bundleID: bundleID, title: windowTitle, sidebarIDs: sidebarIDs) else { return }
-        try await gate.askSensitive("\(appName), \(windowTitle)", summary: String(localized: "Rick wants to \(action).", bundle: .module, comment: "Approval prompt shown before Rick acts in a sensitive app"), scope: bundleID + "/" + windowTitle)
+        try await gate.askSensitive("\(appName), \(windowTitle)", summary: String(localized: "Rick wants to \(action).", bundle: .module, comment: "Approval prompt shown before Rick acts in a sensitive app"), scope: bundleID + "/" + windowTitle,
+                                  always: String(localized: "Privacy & Security settings", bundle: .module, comment: "Why an approval card is shown even on Auto, before the app's name"))
     }
 }

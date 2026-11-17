@@ -117,7 +117,7 @@ struct WindowDOMTool: Tool, RepeatTolerant {
                     guard let row = refs[args.ref] else { throw SoftFailure("Use an exact ref issued by the latest tab snapshot.") }
                     let label = row["name"]?.string ?? row["label"]?.string ?? "unlabelled page element"
                     try await consent.authorize(bundleID: binding.app, appName: binding.app, action: "click “\(label.brief(100))” in the browser",
-                        destructiveTarget: ComputerSafety.isDestructive(label) ? label.brief(100) : nil)
+                        destructiveTarget: ComputerSafety.isDestructive(label) ? label.brief(100) : nil, payment: ComputerSafety.isPayment([label]))
                     wire["ref"] = .string(args.ref)
                     wire["delivery_mode"] = .string("background")
                     // Synthetic clicks prove dispatch only; mandatory re-observation follows.

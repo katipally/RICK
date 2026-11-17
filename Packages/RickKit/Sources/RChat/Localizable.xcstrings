@@ -49,7 +49,7 @@
     "for this request" : {
       "comment" : "Ends an error sentence"
     },
-    "Let Rick act freely until you quit Rick?\nRick won't ask again for anything it does, including deleting, sending and using sensitive apps, until you quit Rick. You can end this anytime from the menu bar." : {
+    "Let Rick act freely until you quit Rick?\nRick won't ask again for anything it does, including deleting and sending, until you quit Rick. Payments, password managers, banks, bulk deletes outside your workspace and quitting apps with unsaved work still ask. You can end this anytime from the menu bar." : {
       "comment" : "Approval card asking once per launch whether Rick may stop asking"
     },
     "Ready on this Mac" : {

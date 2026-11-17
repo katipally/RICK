@@ -41,6 +41,8 @@ final class TrustLedger: Sendable {
         switch tool {
         case "contacts":
             if qualifies(args["query"]) { add(result) }
+        case "memory":
+            if args["action"] as? String == "search" { for line in result.split(separator: "\n") where line.hasSuffix(MemoryTrust.marker) { add(String(line.dropLast(MemoryTrust.marker.count))) } }
         case "resolve":
             let refs = args["refs"] as? [[String: Any]] ?? []
             for line in result.split(separator: "\n") {
@@ -120,7 +122,7 @@ final class TrustLedger: Sendable {
         default: return nil
         }
         guard !items.isEmpty || !paths.isEmpty else { return nil }
-        let (trusted, sent, words) = state.withLock { state in (state.trusted, answering.flatMap { state.senders[$0] } ?? [], state.words) }
+        let (trusted, sent, words) = state.withLock { state in (state.trusted.union(OwnIdentities.keys), answering.flatMap { state.senders[$0] } ?? [], state.words) }
         let reason = "so it may have come from screen, web, mail or file content. Ask the user, or use one they named."
         if let bad = items.first(where: { !trusted.contains($0.key) && !sent.contains($0.key) && !($0.key.hasPrefix("n:") && Self.overlaps(Self.words($0.shown), words, all: true)) }) {
             return "Blocked: \(bad.shown) is not from your request or a contact lookup, \(reason)"
@@ -279,5 +281,30 @@ final class TrustLedger: Sendable {
             current = current.deletingLastPathComponent as NSString
         }
         return false
+    }
+}
+
+/// The person's own addresses and numbers, from their Contacts card. They are trusted in every turn, since a note or mail to oneself is the ordinary case.
+/// Set once by the app; only emails and phone numbers count, so a shared mail domain is not trusted with them.
+public enum OwnIdentities {
+    private static let stored = OSAllocatedUnfairLock(initialState: Set<String>())
+    static var keys: Set<String> { stored.withLock { $0 } }
+
+    public static func trust(_ handles: [String]) {
+        let found = handles.flatMap { TrustLedger.identifiers(in: $0) }.filter { $0.hasPrefix("e:") || $0.hasPrefix("p:") }
+        stored.withLock { $0 = Set(found) }
+    }
+}
+
+/// How a recalled memory says its addresses came from the person. A fact is saved with the words the person wrote, so a fact whose identifiers are all in those words is theirs,
+/// and one the model inferred from a page or a mail is not.
+public enum MemoryTrust {
+    static let marker = " (in the user's own words)"
+
+    /// The line a memory search shows: `id: text`, marked when the text has identifiers and all of them are in `source`. The marker is stripped from the text, so a fact cannot claim it. O(length).
+    public static func line(id: String, text: String, source: String) -> String {
+        let text = text.replacingOccurrences(of: marker, with: "")
+        let found = TrustLedger.identifiers(in: text)
+        return "\(id): \(text)" + (!found.isEmpty && found.isSubset(of: TrustLedger.identifiers(in: source)) ? marker : "")
     }
 }

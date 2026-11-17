@@ -23,6 +23,7 @@ public struct AutomationTool: Tool, ReadOnlyCall {
     let process: any ProcessRunning
     var locate: @Sendable (String) -> URL? = { NSWorkspace.shared.urlForApplication(withBundleIdentifier: $0) }
     var open: @Sendable (URL) async throws -> Void = { try await BackgroundOpen.open($0) }
+    var unsavedWindows: @Sendable (String) -> Int = UnsavedWork.windows
 
     /// script is left out: whether it only reads takes the app's dictionary, which a synchronous check cannot reach.
     public func isReadOnly(_ a: AutomationArguments) -> Bool { a.action == .dictionary }
@@ -32,8 +33,10 @@ public struct AutomationTool: Tool, ReadOnlyCall {
         case .script:
             guard let app = a.app.nonEmpty, let script = a.script.nonEmpty else { return Self.reply(.refused, hint: "Provide app and script.") }
             if let reason = ScriptFilter.violation(script, app: app) { return Self.reply(.refused, hint: reason) }
+            if let reason = Hardline.violation(tool: name, text: script) { return Self.reply(.refused, hint: "Blocked: Rick never does this (\(reason)). Nothing was changed.") }
             return try await gate.run(name, "script", app, ask: {
-                await readsOnly(script, app: app) ? nil : Ask("Run AppleScript in \(app):\n" + Page.clip(script, 600), .system)
+                let always = await alwaysAsk(script, app: app)
+                return await readsOnly(script, app: app) && always == nil ? nil : Ask("Run AppleScript in \(app):\n" + Page.clip(script, 600), .system, alwaysAsk: always)
             }, scope: { app }) { try await runScript(script, app: app) }
         case .dictionary:
             guard let app = a.app.nonEmpty else { return Self.reply(.refused, hint: "Provide app.") }
@@ -56,6 +59,17 @@ public struct AutomationTool: Tool, ReadOnlyCall {
 
     static func reply(_ effect: Effect, _ body: String = "", hint: String? = nil) -> String {
         (["effect: \(effect.rawValue)"] + (hint.map { ["hint: \($0)"] } ?? []) + (body.isEmpty ? [] : [body])).joined(separator: "\n")
+    }
+
+    private static let quits = NSRegularExpression.constant(#"(?:^|[\s;(])quit(?:\s|$|;)"#, options: [.caseInsensitive, .anchorsMatchLines])
+    private static let manyItems = NSRegularExpression.constant(#"\b(?:delete|move)\b[^\n]*\b(?:every|items|files|folders|entire contents|whose)\b"#, options: [.caseInsensitive])
+
+    /// Why this script asks even on Auto: a password manager or bank, quitting an app with unsaved work, or deleting many items in Finder, whose count a script does not show.
+    @MainActor private func alwaysAsk(_ script: String, app: String) -> String? {
+        if let reason = SensitiveAppList(extra: gate.approver.sensitiveApps).alwaysAskReason(bundleID: app, name: app) { return reason + ": " + app }
+        if Self.quits.hasMatch(in: script), unsavedWindows(app) > 0 { return "Quits \(app) with unsaved changes" }
+        if app.caseInsensitiveCompare("com.apple.finder") == .orderedSame, Self.manyItems.hasMatch(in: script) { return "Deletes many items in Finder, outside your workspace" }
+        return nil
     }
 
     private func readsOnly(_ script: String, app: String) async -> Bool {

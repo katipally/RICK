@@ -74,7 +74,7 @@ public struct MemoryTool: Tool, ConcurrentRead, ReadOnlyCall {
         try await gate.run(name, "search", Page.clip(text, 60), ask: { nil }) {
             let found = await store.search(text, limit: Self.limit, namespace: namespace)
             if let task = gate.taskID { await store.noteRecalled(found.map(\.id), task: task) }
-            return found.isEmpty ? "Nothing saved matches." : found.map { "\($0.id): \($0.text)" }.joined(separator: "\n")
+            return found.isEmpty ? "Nothing saved matches." : found.map { MemoryTrust.line(id: $0.id, text: $0.text, source: $0.source) }.joined(separator: "\n")
         }
     }
 

@@ -930,6 +930,7 @@ struct FieldFacts: Sendable, Equatable {
         }
         var risk: String?
         var detail = ""
+        var payment = false, quits = false
         var shell = ComputerSafety.isShellApp(context.app.bundleID)
         if [.type, .set, .key].contains(op), let row, row.frame == nil {
             throw NotPerformed("This row has no position, so it cannot be checked as a secure field", next: "look again, then use its token")
@@ -958,14 +959,18 @@ struct FieldFacts: Sendable, Equatable {
                 let chord = a.text
                 // Return in a text field sends the message or submits the form.
                 if ComputerSafety.isDestructiveChord(chord) || (ComputerSafety.activatesFocus(chord) && (facts.textual || ComputerSafety.isDestructive(facts.armed))) { risk = "shortcut \(chord.uppercased())" }
+                payment = ComputerSafety.activatesFocus(chord) && ComputerSafety.isPayment(facts.armed)
+                quits = ComputerSafety.isQuitChord(chord)
             }
         }
         if let label = subject?.label, !label.isEmpty {
             if ComputerSafety.isDestructive([label]) { risk = label }
+            payment = payment || ComputerSafety.isPayment([label])
+            quits = quits || ComputerSafety.isQuit([label])
             if [.type, .set].contains(op), ComputerSafety.isPasswordLike(text: label) { risk = "\(label) (\(a.text.count) characters)" }
         }
         if shell, op != .scroll { risk = risk ?? Self.intent(op, a, label: row?.label); detail = "Keys sent to a terminal can run commands. Exact text:\n\(a.text)" }
-        if let risk, !approved { try await consent.authorize(bundleID: context.app.bundleID, appName: context.app.name, action: Self.intent(op, a, label: row?.label), destructiveTarget: risk, detail: detail) }
+        if let risk, !approved { try await consent.authorize(bundleID: context.app.bundleID, appName: context.app.name, action: Self.intent(op, a, label: row?.label), destructiveTarget: risk, detail: detail, payment: payment, quits: quits) }
         try Task.checkCancellation()
         return try Self.request(op, a, token: row?.token, pid: context.app.pid, window: context.window.id, session: context.session,
                              capture: state?.capture[context.window.id]?.id, foreground: context.foreground, keysOnly: shell)
@@ -1089,7 +1094,8 @@ struct FieldFacts: Sendable, Equatable {
         guard !path.isEmpty else { throw NotPerformed("menu needs a path such as File > Save", next: "pass text") }
         let full = path.joined(separator: " > ")
         if ComputerSafety.isDestructive(path) || ComputerSafety.isShellApp(context.app.bundleID) {
-            try await consent.authorize(bundleID: context.app.bundleID, appName: context.app.name, action: "choose menu \(full)", destructiveTarget: "menu \(full)")
+            try await consent.authorize(bundleID: context.app.bundleID, appName: context.app.name, action: "choose menu \(full)", destructiveTarget: "menu \(full)",
+                                        payment: ComputerSafety.isPayment(path), quits: ComputerSafety.isQuit(path))
         }
         var tried: [String] = []
         if let chord = Self.shortcut(a.target) {

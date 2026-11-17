@@ -15,6 +15,9 @@ public struct ApprovalRequest: Sendable, Equatable {
     public var scope: String?
     /// Always asked and never auto-allowed or remembered: neither the approval mode nor an "Always allow" answer applies, so a surface should not offer one.
     public var askEveryTime: Bool
+    /// One of the few things that ask even on Auto and under "Let Rick act freely": a payment, a password manager or bank, a bulk delete outside the workspace, quitting an app with unsaved work.
+    /// It implies `askEveryTime`, and an unattended run declines it. The summary says which.
+    public var alwaysAsk: Bool
     public var taskID: TaskID?
     /// The task a sub-agent's request belongs to, kept when `taskID` is rewritten to the sub-agent's own.
     public var parentTaskID: TaskID?
@@ -28,10 +31,10 @@ public struct ApprovalRequest: Sendable, Equatable {
     /// `tool.action`, then `#risk` unless it is a reversible write, then `@scope`. The risk is the classified one a card shows, so an answer about a harmless call never covers a dangerous one under the same name.
     public var key: String { "\(tool).\(action)" + (badge == .reversibleWrite ? "" : "#" + badge.rawValue) + (scope.map { "@" + $0 } ?? "") }
 
-    public init(tool: String, action: String, summary: String, risk: Risk = .system, inWorkspace: Bool = false, scope: String? = nil, askEveryTime: Bool = false, taskID: TaskID? = nil, caller: String = "chat", taskLabel: String? = nil, parentTaskID: TaskID? = nil, routineID: String? = nil, shownRisk: Risk? = nil) {
+    public init(tool: String, action: String, summary: String, risk: Risk = .system, inWorkspace: Bool = false, scope: String? = nil, askEveryTime: Bool = false, alwaysAsk: Bool = false, taskID: TaskID? = nil, caller: String = "chat", taskLabel: String? = nil, parentTaskID: TaskID? = nil, routineID: String? = nil, shownRisk: Risk? = nil) {
         self.routineID = routineID; self.shownRisk = shownRisk
         self.tool = tool; self.action = action; self.summary = summary; self.risk = risk; self.inWorkspace = inWorkspace
-        self.scope = scope; self.askEveryTime = askEveryTime; self.taskID = taskID; self.caller = caller; self.taskLabel = taskLabel; self.parentTaskID = parentTaskID
+        self.scope = scope; self.askEveryTime = askEveryTime || alwaysAsk; self.alwaysAsk = alwaysAsk; self.taskID = taskID; self.caller = caller; self.taskLabel = taskLabel; self.parentTaskID = parentTaskID
     }
 }
 
@@ -71,6 +74,8 @@ public final class SharedQuestion {
 
 public enum ApprovalScope {
     @TaskLocal public static var current: String?
+    /// Set around a closure-style approval that must ask even on Auto, which `Approver.approval` reads.
+    @TaskLocal public static var alwaysAsk = false
 }
 
 /// Shows a request and returns the user's answer. The app supplies one; swap it to change how approvals look.
@@ -322,21 +327,21 @@ public final class Approver {
         }
     }
 
-    /// Auto covers the app-control cards too, since "Let Rick control apps" is the switch for those. Every other ask-every-time card (settings, routines, delegation) still shows.
-    private func isAuto(_ request: ApprovalRequest) -> Bool { settings.value.approvalMode == .auto && (!request.askEveryTime || Self.appControlTools.contains(request.tool)) }
+    /// Auto covers the app-control cards too, since "Let Rick control apps" is the switch for those. Every other ask-every-time card (settings, routines, delegation) still shows, and so does an `alwaysAsk` one.
+    private func isAuto(_ request: ApprovalRequest) -> Bool { settings.value.approvalMode == .auto && !request.alwaysAsk && (!request.askEveryTime || Self.appControlTools.contains(request.tool)) }
 
     private static let appControlTools: Set<String> = ["computer", "apps"]
 
     private func isNeverAllowed(_ request: ApprovalRequest) -> Bool { !request.askEveryTime && settings.value.neverAllow.contains(request.key) }
 
     private func allowsWithoutCard(_ request: ApprovalRequest, unattended: Bool) -> Bool {
-        !isNeverAllowed(request) && ((request.risk == .reversibleWrite && request.inWorkspace) || isAuto(request) || (!unattended && !request.askEveryTime && settings.value.alwaysAllow.contains(request.key)) || grantAllows(request))
+        !isNeverAllowed(request) && !request.alwaysAsk && ((request.risk == .reversibleWrite && request.inWorkspace) || isAuto(request) || (!unattended && !request.askEveryTime && settings.value.alwaysAllow.contains(request.key)) || grantAllows(request))
     }
 
     /// Whether `authorize` would let `request` through now without showing a card, as `authorize` decides it but with no effect: nothing is logged, shown or saved.
     /// A request that would be declined at once, because the run is unattended, also answers false.
     public func allowsWithoutCard(_ request: ApprovalRequest) -> Bool {
-        allowsWithoutCard(request, unattended: isUnattended(request.taskID)) || (sessionPass == .granted && !isNeverAllowed(request))
+        allowsWithoutCard(request, unattended: isUnattended(request.taskID)) || (sessionPass == .granted && !isNeverAllowed(request) && !request.alwaysAsk)
     }
 
     /// The one card that stands for every card of a launch. Callers that arrive while it is open wait on it, and the answer is kept in `sessionPass` by `authorize`.
@@ -344,7 +349,7 @@ public final class Approver {
     private func askSessionPass(for taskID: TaskID?) async throws {
         if let shared = passQuestion.current { return try await shared.task.value }
         let asked = SubAgentContext.detached { Task<Void, any Error> { @MainActor in
-            _ = try? await self.authorize(ApprovalRequest(tool: Approver.passTool, action: "pass", summary: String(localized: "Let Rick act freely until you quit Rick?\nRick won't ask again for anything it does, including deleting, sending and using sensitive apps, until you quit Rick. You can end this anytime from the menu bar.", bundle: .module, comment: "Approval card asking once per launch whether Rick may stop asking"), risk: .system, askEveryTime: true, taskID: taskID, shownRisk: .reversibleWrite))
+            _ = try? await self.authorize(ApprovalRequest(tool: Approver.passTool, action: "pass", summary: String(localized: "Let Rick act freely until you quit Rick?\nRick won't ask again for anything it does, including deleting and sending, until you quit Rick. Payments, password managers, banks, bulk deletes outside your workspace and quitting apps with unsaved work still ask. You can end this anytime from the menu bar.", bundle: .module, comment: "Approval card asking once per launch whether Rick may stop asking"), risk: .system, askEveryTime: true, taskID: taskID, shownRisk: .reversibleWrite))
         } }
         let id = UUID()
         passQuestion.current = (id, asked)
@@ -378,7 +383,7 @@ public final class Approver {
             return Authorization(request: request, ref: ref)
         }
         if sessionPass == .notAsked, !nobodyHere, request.tool != Self.passTool, approvedCards >= Self.passOfferAfter, !request.askEveryTime, request.risk != .destructive { try await askSessionPass(for: request.taskID) }
-        if sessionPass == .granted, request.tool != Self.passTool {
+        if sessionPass == .granted, request.tool != Self.passTool, !request.alwaysAsk {
             try await holdForCancel(request, nobodyHere: nobodyHere)
             let ref = try await record(request, .allowed, by: .sessionPass)
             try await markOutward(request)
@@ -476,7 +481,7 @@ public final class Approver {
     public func approval(tool: String, action: String, risk: Risk, askEveryTime: Bool = false, taskID: TaskID? = nil, caller: String = "chat") -> ApprovalPrompt {
         { [self] summary in
             if let destination = Sentinel.destination, (try? await guardOutbound(destination, via: tool, taskID: taskID, caller: caller)) == nil { return false }
-            return (try? await authorize(ApprovalRequest(tool: tool, action: action, summary: summary, risk: risk, scope: ApprovalScope.current, askEveryTime: askEveryTime, taskID: taskID, caller: caller))) != nil
+            return (try? await authorize(ApprovalRequest(tool: tool, action: action, summary: summary, risk: risk, scope: ApprovalScope.current, askEveryTime: askEveryTime, alwaysAsk: ApprovalScope.alwaysAsk, taskID: taskID, caller: caller))) != nil
         }
     }
 

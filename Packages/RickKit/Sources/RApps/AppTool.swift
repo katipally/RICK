@@ -35,11 +35,11 @@ public struct AppTool: Tool, ReadOnlyCall {
     /// The run-time check of the runner, so a command it would refuse never reaches a card.
     var vet: @Sendable (AppCommand, AppMap) async throws -> Void = { _, _ in }
     /// The app-control gate: asks once to let Rick operate apps, and every time for a sensitive app or a destructive command.
-    let authorize: @Sendable (_ bundleID: String, _ appName: String, _ risk: AppControlRisk, _ summary: String, _ preview: String?) async throws -> Void
+    let authorize: @Sendable (_ bundleID: String, _ appName: String, _ risk: AppControlRisk, _ summary: String, _ preview: String?, _ payment: Bool, _ quits: Bool) async throws -> Void
     static let outputLimit = 6_000, discoverLimit = 8, probeLimit = 40
 
     public init(gate: ToolGate, store: AppMapStore, runner: AppCommandRunner = AppCommandRunner(), installed: InstalledAppsCache = InstalledAppsCache(), hooks: AppToolHooks = AppToolHooks(), readOnly: Bool = false,
-                authorize: @escaping @Sendable (String, String, AppControlRisk, String, String?) async throws -> Void) {
+                authorize: @escaping @Sendable (String, String, AppControlRisk, String, String?, Bool, Bool) async throws -> Void) {
         self.gate = gate; self.store = store; self.installed = installed; self.hooks = hooks; self.readOnly = readOnly; self.authorize = authorize
         execute = { try await runner.run($0, args: $1, in: $2) }
         vet = { _ = try await runner.vet($0, in: $1) }
@@ -48,7 +48,7 @@ public struct AppTool: Tool, ReadOnlyCall {
     init(gate: ToolGate, store: AppMapStore, execute: @escaping @Sendable (AppCommand, [String: String], AppMap) async throws -> AppCommandResult,
          installed: InstalledAppsCache, channels: @escaping @Sendable ([URL]) -> [AppChannels], hooks: AppToolHooks, readOnly: Bool = false,
          vet: @escaping @Sendable (AppCommand, AppMap) async throws -> Void = { _, _ in },
-         authorize: @escaping @Sendable (String, String, AppControlRisk, String, String?) async throws -> Void) {
+         authorize: @escaping @Sendable (String, String, AppControlRisk, String, String?, Bool, Bool) async throws -> Void) {
         self.gate = gate; self.store = store; self.execute = execute; self.installed = installed; self.channels = channels; self.hooks = hooks; self.readOnly = readOnly; self.vet = vet; self.authorize = authorize
     }
 
@@ -118,7 +118,7 @@ public struct AppTool: Tool, ReadOnlyCall {
         if readOnly, risk != .read { return Self.reply(.refused, hint: "The user asked for no changes this turn, so nothing was changed. Describe the change in chat instead.") }
         let summary = "\(map.appName): \(command.summary.oneLine.clipped(120)) (\(command.name) \(shown))"
         return try await gate.run(self.name, "run", "\(map.appName) \(command.name)", ask: { nil }, reads: risk == .read) {
-            do { try await authorize(map.bundleID, map.appName, AppControlRisk(risk), summary, risk == .read ? nil : AppCommandRunner.preview(command, values)) }
+            do { try await authorize(map.bundleID, map.appName, AppControlRisk(risk), summary, risk == .read ? nil : AppCommandRunner.preview(command, values), risk != .read && ActionText.isPayment([command.name]), risk != .read && ActionText.isQuit([command.name])) }
             catch ChatError.declined(let why) { return Self.reply(.refused, hint: why) }
             func attempt() async throws -> String {
                 do {

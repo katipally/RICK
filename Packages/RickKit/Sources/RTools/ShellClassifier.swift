@@ -35,6 +35,13 @@ struct ShellVerdict: Sendable, Equatable {
     private(set) var worst = ShellClass.readOnly
     /// Targets worth a second look, as the user would write them.
     private(set) var flagged: [String] = []
+    /// Items that `rm` and its kin would delete outside the workspace, counted as `BulkDelete` does.
+    private(set) var deletes = 0
+    /// A `find -delete` outside the workspace, whose matches are not known until it runs.
+    private(set) var findDeletes = false
+
+    /// Why the line asks even on Auto, or nil.
+    var alwaysAsk: String? { findDeletes ? "Deletes files with find outside your workspace" : BulkDelete.reason(deletes) }
 
     var risk: Risk { worst.risk }
 
@@ -52,7 +59,12 @@ struct ShellVerdict: Sendable, Equatable {
     mutating func merge(_ other: Self) {
         worst = max(worst, other.worst)
         flagged += other.flagged
+        deletes += other.deletes
+        findDeletes = findDeletes || other.findDeletes
     }
+
+    mutating func delete(items: Int) { deletes += items }
+    mutating func deleteWithFind() { findDeletes = true }
 }
 
 /// Reads a shell line the way the shell would, enough to find every command in it: pipelines, `;`, `&&`, `||`, subshells, `$( )`, backticks and `<( )`.
@@ -224,6 +236,7 @@ struct ShellClassifier: Sendable {
         if let first = words.first {
             let args = words.dropFirst()
             let scripts = run(Self.program(first), args, into: &verdict)
+            countDeletes(Self.program(first), args, into: &verdict)
             let changes = verdict.worst == .write || verdict.worst == .destructive
             var unread = scripts
             for arg in args where !arg.hasPrefix("-") {
@@ -237,6 +250,24 @@ struct ShellClassifier: Sendable {
             touch(redirect.target, writes: writes, into: &verdict)
         }
         return verdict
+    }
+
+    private static let removers: Set<String> = ["rm", "trash", "unlink", "rmdir", "srm"]
+
+    /// What a delete reaches outside the workspace: each operand, with patterns expanded, counted. A path decided at run time is not counted. O(operands x cap).
+    private func countDeletes(_ name: String, _ args: ArraySlice<String>, into v: inout ShellVerdict) {
+        let operands = args.filter { !$0.hasPrefix("-") }
+        if Self.removers.contains(name) {
+            for operand in operands {
+                guard let base = resolve(operand) else { continue }
+                let last = (operand as NSString).lastPathComponent
+                let matches = last.contains(where: { "*?[{".contains($0) }) ? BulkDelete.expand(base.path + "/" + last) : [base]
+                for url in matches where !paths.inWorkspace(url) { v.delete(items: BulkDelete.items(at: url)) }
+            }
+        } else if name == "find", args.contains("-delete") || (args.contains("-exec") && args.contains("rm")) {
+            let roots = args.prefix { !$0.hasPrefix("-") && $0 != "(" && $0 != "!" }
+            if (roots.isEmpty ? [directory] : roots.compactMap(resolve)).contains(where: { !paths.inWorkspace($0) }) { v.deleteWithFind() }
+        }
     }
 
     /// Returns the arguments that are program text rather than paths, so they are not read as files.

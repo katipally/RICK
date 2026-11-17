@@ -26,7 +26,7 @@ public struct ShellTool: Tool, ReadOnlyCall {
         return try await gate.run(name, "run", a.command, ask: {
             let plan = try planned.get()
             guard plan.verdict.worst != .readOnly else { return nil }
-            return Ask("Run in \(plan.directory.path). Risk: \(plan.verdict.line)\n\(Self.visible(a.command))", plan.verdict.risk, destinations: Sentinel.destinations(inShell: a.command))
+            return Ask("Run in \(plan.directory.path). Risk: \(plan.verdict.line)\n\(Self.visible(a.command))", plan.verdict.risk, destinations: Sentinel.destinations(inShell: a.command), alwaysAsk: plan.verdict.alwaysAsk)
         }) {
             let plan = try planned.get()
             let seconds = min(max(a.timeout ?? 30, 1), 300)

@@ -171,6 +171,24 @@ public actor LiveContacts: ContactSearching {
 
     public func requestAccess() async { _ = try? await store.requestAccess(for: .contacts) }
 
+    private var mine: [String]?
+
+    /// The emails and phone numbers on the person's own card, read once and kept. Empty when Contacts is not allowed, with no prompt, and that is not kept, so allowing it later takes effect.
+    public func myHandles() async -> [String] {
+        if let mine { return mine }
+        guard CNContactStore.authorizationStatus(for: .contacts) == .authorized else { return [] }
+        nonisolated(unsafe) let store = store
+        let keys: [CNKeyDescriptor] = [CNContactPhoneNumbersKey, CNContactEmailAddressesKey].map { $0 as CNKeyDescriptor }
+        let handles: [String] = await withCheckedContinuation { continuation in
+            DispatchQueue.global(qos: .utility).async {
+                let card = try? store.unifiedMeContactWithKeys(toFetch: keys)
+                continuation.resume(returning: (card?.emailAddresses.map { $0.value as String } ?? []) + (card?.phoneNumbers.map(\.value.stringValue) ?? []))
+            }
+        }
+        mine = handles
+        return handles
+    }
+
     public func search(_ query: String, limit: Int) async throws -> [ContactItem] {
         if CNContactStore.authorizationStatus(for: .contacts) == .notDetermined { _ = try await store.requestAccess(for: .contacts) }
         guard CNContactStore.authorizationStatus(for: .contacts) == .authorized else { throw accessError("Contacts", pane: "Contacts") }

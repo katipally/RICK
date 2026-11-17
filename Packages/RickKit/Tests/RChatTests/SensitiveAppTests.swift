@@ -52,3 +52,43 @@ import RTestSupport
         #expect(approver.sensitiveApps == ["com.acme.books"])
     }
 }
+
+@MainActor struct AlwaysAskTests {
+    private func approver(_ presenter: Presenter, mode: ApprovalMode = .auto, pass: SessionPass = .declined) throws -> Approver {
+        Approver(settings: try settings(mode: mode), presenter: presenter, sessionPass: pass)
+    }
+
+    @Test func aCardShowsOnAutoAndUnderTheSessionPassForComputerAndApps() async throws {
+        for pass in [SessionPass.declined, .granted] {
+            for tool in ["computer", "apps", "files", "shell"] {
+                let presenter = Presenter(.allowOnce)
+                let ask = try approver(presenter, pass: pass).approval(tool: tool, action: "act", risk: .destructive, askEveryTime: true)
+                #expect(await ApprovalScope.$alwaysAsk.withValue(true) { await ask("Payment step") })
+                #expect(presenter.asked.count == 1 && presenter.asked[0].alwaysAsk && presenter.asked[0].askEveryTime, "\(tool) \(pass)")
+            }
+        }
+    }
+
+    @Test func aDestructiveAskWithoutItStaysSilentOnAuto() async throws {
+        let presenter = Presenter(.allowOnce)
+        let ask = try approver(presenter).approval(tool: "computer", action: "act", risk: .destructive, askEveryTime: true)
+        #expect(await ask("Delete one file"))
+        #expect(presenter.asked.isEmpty)
+    }
+
+    @Test func aRequestFlaggedAlwaysAskIsNeverAllowedWithoutACard() throws {
+        let approver = try approver(Presenter(.allowOnce), pass: .granted)
+        let request = ApprovalRequest(tool: "files", action: "trash", summary: "x", risk: .destructive, alwaysAsk: true)
+        #expect(!approver.allowsWithoutCard(request) && request.askEveryTime)
+        #expect(approver.allowsWithoutCard(ApprovalRequest(tool: "files", action: "trash", summary: "x", risk: .destructive)))
+    }
+
+    @Test func anUnattendedRunDeclinesIt() async throws {
+        let presenter = Presenter(.allowOnce)
+        let approver = try approver(presenter)
+        approver.setUnattended("routine-2", true)
+        let ask = approver.approval(tool: "apps", action: "act", risk: .destructive, askEveryTime: true, taskID: "routine-2")
+        #expect(await !ApprovalScope.$alwaysAsk.withValue(true) { await ask("Quits Pages with unsaved changes") })
+        #expect(presenter.asked.isEmpty)
+    }
+}

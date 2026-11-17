@@ -49,7 +49,7 @@ public final class ToolGate: Sendable {
         if asked == nil, askReads, Self.grantHeld.contains(tool) { asked = Ask("", .read) }
         guard let asked else { return true }
         guard asked.risk == .read else { return false }
-        return await approver.allowsWithoutCard(ApprovalRequest(tool: tool, action: action, summary: asked.summary, risk: .read, scope: scope(), askEveryTime: asked.askEveryTime, taskID: taskID, caller: caller))
+        return await approver.allowsWithoutCard(ApprovalRequest(tool: tool, action: action, summary: asked.card, risk: .read, scope: scope(), askEveryTime: asked.askEveryTime, alwaysAsk: asked.alwaysAsk != nil, taskID: taskID, caller: caller))
     }
 
     /// What the user is shown and how risky the call is. `workspace` marks a change inside the user's workspace; it skips the prompt only when the journal can undo it.
@@ -61,11 +61,15 @@ public final class ToolGate: Sendable {
         var workspace: Bool
         /// No "always allow" and no auto mode: every call is asked about.
         var askEveryTime: Bool
+        /// Why this call asks even on Auto and under the session pass (a payment, a bulk delete outside the workspace), in the words the card opens with. Implies `askEveryTime`.
+        var alwaysAsk: String?
         /// Where the call sends a request. Sentinel checks each once the read-only refusal has passed, so a refused change never raises a card.
         var destinations: [String]
-        public init(_ summary: String, _ risk: Risk, workspace: Bool = false, askEveryTime: Bool = false, destinations: [String] = [], shownRisk: Risk? = nil) {
-            self.summary = summary; self.risk = risk; self.shownRisk = shownRisk; self.workspace = workspace; self.askEveryTime = askEveryTime; self.destinations = destinations
+        public init(_ summary: String, _ risk: Risk, workspace: Bool = false, askEveryTime: Bool = false, destinations: [String] = [], shownRisk: Risk? = nil, alwaysAsk: String? = nil) {
+            self.alwaysAsk = alwaysAsk; self.summary = summary; self.risk = risk; self.shownRisk = shownRisk; self.workspace = workspace; self.askEveryTime = askEveryTime; self.destinations = destinations
         }
+        /// The reason a call always asks, then what it does.
+        var card: String { alwaysAsk.map { $0 + "\n\n" + summary } ?? summary }
     }
 
     /// Audits a change that another gate has already approved, so it gets no second prompt: the decision is logged before `body` runs and its result after.
@@ -137,8 +141,8 @@ public final class ToolGate: Sendable {
                 }
                 if readOnly, asked.risk != .read { throw ChatError.invalidRequest("The user asked for no changes this turn, so nothing was changed. Describe the change in chat instead.") }
                 for destination in asked.destinations { try await sentinel(destination, via: tool) }
-                let authorization = try await approver.authorize(ApprovalRequest(tool: tool, action: action, summary: asked.summary, risk: asked.risk,
-                                                                                 inWorkspace: asked.workspace && undo != nil, scope: scope(), askEveryTime: asked.askEveryTime, taskID: taskID, caller: caller, shownRisk: asked.shownRisk))
+                let authorization = try await approver.authorize(ApprovalRequest(tool: tool, action: action, summary: asked.card, risk: asked.risk,
+                                                                                 inWorkspace: asked.workspace && undo != nil, scope: scope(), askEveryTime: asked.askEveryTime, alwaysAsk: asked.alwaysAsk != nil, taskID: taskID, caller: caller, shownRisk: asked.shownRisk))
                 let note = Note()
                 let result: String
                 do { result = try await Self.$note.withValue(note, operation: { try await body() }) }
