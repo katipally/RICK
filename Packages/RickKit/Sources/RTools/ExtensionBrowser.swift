@@ -38,7 +38,7 @@ struct ExtensionBrowser: BrowserDriving {
         let e = try await call("element", ["ref": self.ref(ref)])
         return ElementInfo(label: e["label"]?.string ?? "", tag: e["tag"]?.string ?? "", type: e["type"]?.string ?? "", href: e["href"]?.string ?? "",
                            submit: e["submit"] == .bool(true), secret: e["secret"] == .bool(true), formPassword: e["formPassword"] == .bool(true),
-                           handoff: e["handoff"]?.string, host: e["host"]?.string ?? "", text: e["text"]?.string ?? "")
+                           handoff: e["handoff"]?.string, host: e["host"]?.string ?? "", text: e["text"]?.string ?? "", formSubmits: e["formSubmits"]?.string ?? "")
     }
 
     func click(_ ref: String) async throws -> PageState { state(try await call("click", ["ref": self.ref(ref)], timeout: .seconds(30))) }

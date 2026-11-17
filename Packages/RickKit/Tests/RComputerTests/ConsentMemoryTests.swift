@@ -227,6 +227,15 @@ struct AlwaysAskGateTests {
         #expect(presenter.asked.isEmpty)
     }
 
+    @Test func paymentWordingCoversConfirmDonateBookBidAndUpgradeWithoutCatchingLookalikes() {
+        for label in ["Confirm payment", "Make payment", "Payment", "Submit order", "Submit Your Order", "Donate", "Donate $5", "Book now", "Reserve", "Place bid", "Upgrade", "Subscribe", "Complete purchase", "Zahlung bestätigen", "Faire un don", "Réserver", "Pagamento", "Jetzt buchen", "寄付する"] {
+            #expect(ComputerSafety.isPayment([label]), "\(label)")
+        }
+        for label in ["Bookmarks", "Reserved word", "Facebook now", "Reservations list", "Upgrades available soon", "Order history", "Submit feedback", "Notebook now"] {
+            #expect(!ComputerSafety.isPayment([label]), "\(label)")
+        }
+    }
+
     @Test func paymentAndQuitWordingIsNarrowerThanDestructive() {
         #expect(ComputerSafety.isPayment(["Place Order"]) && ComputerSafety.isPayment(["Pay now"]) && ComputerSafety.isPayment(["Subscribe"]) && ComputerSafety.isPayment(["Send money"]))
         #expect(!ComputerSafety.isPayment(["Send"]) && !ComputerSafety.isPayment(["Transfer files"]) && !ComputerSafety.isPayment(["Payload"]))

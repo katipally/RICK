@@ -504,7 +504,7 @@ public actor ChromiumBrowser: BrowserDriving {
         if page["handoff"]?.string != nil { handedOff = true; pauseIdle() }
         return ElementInfo(label: page["label"]?.string ?? "", tag: page["tag"]?.string ?? "", type: page["type"]?.string ?? "", href: page["href"]?.string ?? "",
                            submit: page["submit"] == .bool(true), secret: page["secret"] == .bool(true), formPassword: page["formPassword"] == .bool(true),
-                           handoff: page["handoff"]?.string, host: page["host"]?.string ?? "", text: page["text"]?.string ?? "")
+                           handoff: page["handoff"]?.string, host: page["host"]?.string ?? "", text: page["text"]?.string ?? "", formSubmits: page["formSubmits"]?.string ?? "")
     }
 
     func click(_ ref: String) async throws -> PageState {

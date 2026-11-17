@@ -376,6 +376,64 @@ struct SmallToolTests {
         #expect(accepted.contains("[x]") && tool.plan.completion?.verified == true)
     }
 
+    @Test func aValueCheckWithNoExpectedTextIsRefusedEvenWhenTheControlExists() async throws {
+        let h = Harness()
+        defer { h.cleanUp() }
+        var tool = UpdatePlanTool(gate: h.gate)
+        tool.checks.element = { _, _, _ in (true, "found it") }
+        let empty = PlanCheck(kind: .value, app: "com.apple.TextEdit", target: "Body", expected: "")
+        let refused = try await tool.call(arguments: UpdatePlanArguments(plan: [PlanStep(step: "Type the title", status: .completed, done_when: empty)]))
+        #expect(refused.contains("names no expected text") && refused.contains("[>]") && tool.plan.completion == nil)
+        let real = PlanCheck(kind: .value, app: "com.apple.TextEdit", target: "Body", expected: "Hello")
+        #expect(try await tool.call(arguments: UpdatePlanArguments(plan: [PlanStep(step: "Type the title", status: .completed, done_when: real)])).contains("[x]"))
+    }
+
+    @Test func aFileThatWasAlreadyThereAndUntouchedIsNotProof() async throws {
+        let h = Harness()
+        defer { h.cleanUp() }
+        let old = h.root.appending(path: "old.txt"), made = h.root.appending(path: "made.txt"), edited = h.root.appending(path: "edited.txt")
+        for url in [old, edited] { try "x".write(to: url, atomically: true, encoding: .utf8) }
+        try FileManager.default.setAttributes([.modificationDate: Date.now.addingTimeInterval(-100)], ofItemAtPath: edited.path)
+        let tool = UpdatePlanTool(gate: h.gate)
+        func check(_ url: URL) -> PlanCheck { PlanCheck(kind: .file, app: "", target: url.path, expected: "") }
+        func plan(_ status: PlanStatus) -> UpdatePlanArguments {
+            UpdatePlanArguments(plan: [PlanStep(step: "Keep old", status: status, done_when: check(old)), PlanStep(step: "Make it", status: status, done_when: check(made)), PlanStep(step: "Edit it", status: status, done_when: check(edited))])
+        }
+        _ = try await tool.call(arguments: plan(.in_progress))
+        try "y".write(to: made, atomically: true, encoding: .utf8)
+        try "y".write(to: edited, atomically: true, encoding: .utf8)
+        _ = try await tool.call(arguments: plan(.completed))
+        let proofs = tool.plan.items.map(\.proof)
+        guard case .unverified = proofs[0], case .checked = proofs[1], case .checked = proofs[2] else { Issue.record("\(proofs)"); return }
+    }
+
+    @Test func insertingAStepDoesNotHandItsNeighbourProof() async throws {
+        let h = Harness()
+        defer { h.cleanUp() }
+        var tool = UpdatePlanTool(gate: h.gate)
+        tool.checks.element = { _, _, _ in (true, "seen") }
+        let check = PlanCheck(kind: .element, app: "com.apple.TextEdit", target: "Body", expected: "")
+        _ = try await tool.call(arguments: UpdatePlanArguments(plan: [PlanStep(step: "A", status: .completed, done_when: check)]))
+        guard case .checked = tool.plan.items[0].proof else { Issue.record("A is checked"); return }
+        tool.checks.element = { _, _, _ in (nil, "cannot read") }
+        _ = try await tool.call(arguments: UpdatePlanArguments(plan: [PlanStep(step: "New first", status: .completed), PlanStep(step: "A", status: .completed, done_when: check)]))
+        guard case .unverified = tool.plan.items[0].proof, case .checked = tool.plan.items[1].proof else { Issue.record("\(tool.plan.items.map(\.proof))"); return }
+    }
+
+    @Test func aFrontmostOnlyCheckOnAnAppDrivingStepIsSentBackOnceThenAcceptedUnverified() async throws {
+        let h = Harness()
+        defer { h.cleanUp() }
+        var tool = UpdatePlanTool(gate: h.gate)
+        tool.checks.running = { _ in "Notes" }
+        let done = UpdatePlanArguments(plan: [PlanStep(step: "Write the note", status: .completed, done_when: PlanCheck(kind: .frontmost, app: "Notes", target: "", expected: ""))])
+        _ = try await tool.call(arguments: UpdatePlanArguments(plan: [PlanStep(step: "Write the note", status: .in_progress)]))
+        tool.plan.record(.init(tool: "computer", arguments: #"{"action":"type"}"#, app: "com.apple.Notes"))
+        let first = try await tool.call(arguments: done)
+        #expect(first.contains("[>] Write the note") && first.contains("frontmost"))
+        let second = try await tool.call(arguments: done)
+        #expect(second.contains("[x]") && tool.plan.completion?.verified == false)
+    }
+
     @Test func aRewordedStepKeepsItsCheckAndItsFailedRoutes() async throws {
         let h = Harness()
         defer { h.cleanUp() }

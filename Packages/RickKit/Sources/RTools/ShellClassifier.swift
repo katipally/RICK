@@ -39,9 +39,13 @@ struct ShellVerdict: Sendable, Equatable {
     private(set) var deletes = 0
     /// A `find -delete` outside the workspace, whose matches are not known until it runs.
     private(set) var findDeletes = false
+    /// A delete outside the workspace whose operands are only known when it runs: `xargs rm`, a `$variable` path, a relative path after a `cd` that could not be followed.
+    private(set) var blindDeletes = false
+    /// What `kill`, `killall`, `pkill` and an AppleScript `quit` aim at: process ids, bundle IDs and app names, for the caller to check for unsaved work.
+    private(set) var quitTargets: [String] = []
 
     /// Why the line asks even on Auto, or nil.
-    var alwaysAsk: String? { findDeletes ? "Deletes files with find outside your workspace" : BulkDelete.reason(deletes) }
+    var alwaysAsk: String? { findDeletes ? "Deletes files with find outside your workspace" : blindDeletes ? "Deletes files Rick cannot count before it runs, outside your workspace" : BulkDelete.reason(deletes) }
 
     var risk: Risk { worst.risk }
 
@@ -61,10 +65,14 @@ struct ShellVerdict: Sendable, Equatable {
         flagged += other.flagged
         deletes += other.deletes
         findDeletes = findDeletes || other.findDeletes
+        blindDeletes = blindDeletes || other.blindDeletes
+        quitTargets += other.quitTargets
     }
 
     mutating func delete(items: Int) { deletes += items }
     mutating func deleteWithFind() { findDeletes = true }
+    mutating func deleteBlind() { blindDeletes = true }
+    mutating func quit(_ targets: [String]) { quitTargets += targets }
 }
 
 /// Reads a shell line the way the shell would, enough to find every command in it: pipelines, `;`, `&&`, `||`, subshells, `$( )`, backticks and `<( )`.
@@ -208,20 +216,34 @@ struct ShellParser {
 struct ShellClassifier: Sendable {
     let paths: FilePaths
     let directory: URL
+    /// Set once a `cd` goes somewhere only known when it runs, so a relative path after it cannot be placed.
+    var lost = false
 
+    /// Each command is read in the folder the `cd` before it left, and only the first folder is known to be Rick's own.
     func classify(_ line: String) -> ShellVerdict {
         let parsed = ShellParser(line)
-        var verdict = ShellVerdict()
+        var verdict = ShellVerdict(), scope = self
         if !parsed.clean { verdict.add(.unknown) }
-        for command in parsed.commands { verdict.merge(classify(command)) }
+        for command in parsed.commands {
+            verdict.merge(scope.classify(command))
+            scope = scope.moved(by: command)
+        }
         return verdict
+    }
+
+    private func moved(by command: ShellParser.Command) -> Self {
+        guard let first = command.words.first, ["cd", "pushd"].contains(Self.program(first)) else { return self }
+        guard let target = command.words.dropFirst().first(where: { !$0.hasPrefix("-") }) else { return Self(paths: paths, directory: paths.home, lost: lost) }
+        guard let url = resolve(target) else { return Self(paths: paths, directory: directory, lost: true) }
+        return Self(paths: paths, directory: url, lost: lost)
     }
 
     private func classify(_ command: ShellParser.Command) -> ShellVerdict {
         var verdict = ShellVerdict()
-        var words = command.words[...]
+        var words = command.words[...], feeds = false
         while let first = words.first {
             let name = Self.program(first)
+            feeds = feeds || name == "xargs"
             if Self.keywords.contains(name) || Self.isAssignment(first) {
                 words = words.dropFirst()
             } else if Self.blocks.contains(name) {
@@ -236,7 +258,8 @@ struct ShellClassifier: Sendable {
         if let first = words.first {
             let args = words.dropFirst()
             let scripts = run(Self.program(first), args, into: &verdict)
-            countDeletes(Self.program(first), args, into: &verdict)
+            countDeletes(Self.program(first), args, fedByPipe: feeds, into: &verdict)
+            collectQuits(Self.program(first), args, into: &verdict)
             let changes = verdict.worst == .write || verdict.worst == .destructive
             var unread = scripts
             for arg in args where !arg.hasPrefix("-") {
@@ -255,11 +278,12 @@ struct ShellClassifier: Sendable {
     private static let removers: Set<String> = ["rm", "trash", "unlink", "rmdir", "srm"]
 
     /// What a delete reaches outside the workspace: each operand, with patterns expanded, counted. A path decided at run time is not counted. O(operands x cap).
-    private func countDeletes(_ name: String, _ args: ArraySlice<String>, into v: inout ShellVerdict) {
+    private func countDeletes(_ name: String, _ args: ArraySlice<String>, fedByPipe: Bool, into v: inout ShellVerdict) {
         let operands = args.filter { !$0.hasPrefix("-") }
         if Self.removers.contains(name) {
+            if fedByPipe { v.deleteBlind() }
             for operand in operands {
-                guard let base = resolve(operand) else { continue }
+                guard let base = resolve(operand), !lost || operand.hasPrefix("/") || operand.hasPrefix("~") else { v.deleteBlind(); continue }
                 let last = (operand as NSString).lastPathComponent
                 let matches = last.contains(where: { "*?[{".contains($0) }) ? BulkDelete.expand(base.path + "/" + last) : [base]
                 for url in matches where !paths.inWorkspace(url) { v.delete(items: BulkDelete.items(at: url)) }
@@ -267,6 +291,25 @@ struct ShellClassifier: Sendable {
         } else if name == "find", args.contains("-delete") || (args.contains("-exec") && args.contains("rm")) {
             let roots = args.prefix { !$0.hasPrefix("-") && $0 != "(" && $0 != "!" }
             if (roots.isEmpty ? [directory] : roots.compactMap(resolve)).contains(where: { !paths.inWorkspace($0) }) { v.deleteWithFind() }
+        }
+    }
+
+    private static let quitScript = NSRegularExpression.constant(#"\bquit\b"#, options: [.caseInsensitive])
+    private static let scriptedApp = NSRegularExpression.constant(#"\b(?:application|app)\s+(?:id\s+)?"([^"]+)""#, options: [.caseInsensitive])
+
+    /// What a command that ends processes, or an osascript `quit`, aims at. O(args).
+    private func collectQuits(_ name: String, _ args: ArraySlice<String>, into v: inout ShellVerdict) {
+        switch name {
+        case "kill", "killall", "pkill":
+            var rest = args
+            while let arg = rest.popFirst() {
+                if arg.hasPrefix("-") { if ["-s", "-u", "-g", "-t", "-P", "-signal"].contains(arg) { _ = rest.popFirst() } } else { v.quit([arg]) }
+            }
+        case "osascript":
+            for script in args where Self.quitScript.hasMatch(in: script) {
+                v.quit(Self.scriptedApp.matches(in: script, range: NSRange(script.startIndex..., in: script)).compactMap { Range($0.range(at: 1), in: script).map { String(script[$0]) } })
+            }
+        default: break
         }
     }
 

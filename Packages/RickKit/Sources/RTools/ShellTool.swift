@@ -1,6 +1,7 @@
 import Foundation
 import FoundationModels
 import RChat
+import RComputer
 import RHome
 
 @Generable public struct ShellArguments: Sendable {
@@ -15,6 +16,7 @@ public struct ShellTool: Tool, ReadOnlyCall {
     let gate: ToolGate
     let paths: FilePaths
     let process: any ProcessRunning
+    var unsavedWindows: @Sendable (String) -> Int = UnsavedWork.openEdits(matching:)
     static let reviewableCharacters = 2000
     static let reviewableLines = 30
 
@@ -26,7 +28,7 @@ public struct ShellTool: Tool, ReadOnlyCall {
         return try await gate.run(name, "run", a.command, ask: {
             let plan = try planned.get()
             guard plan.verdict.worst != .readOnly else { return nil }
-            return Ask("Run in \(plan.directory.path). Risk: \(plan.verdict.line)\n\(Self.visible(a.command))", plan.verdict.risk, destinations: Sentinel.destinations(inShell: a.command), alwaysAsk: plan.verdict.alwaysAsk)
+            return Ask("Run in \(plan.directory.path). Risk: \(plan.verdict.line)\n\(Self.visible(a.command))", plan.verdict.risk, destinations: Sentinel.destinations(inShell: a.command), alwaysAsk: plan.verdict.alwaysAsk ?? (plan.verdict.quitTargets.contains { unsavedWindows($0) > 0 } ? "Quits an app with unsaved changes" : nil))
         }) {
             let plan = try planned.get()
             let seconds = min(max(a.timeout ?? 30, 1), 300)

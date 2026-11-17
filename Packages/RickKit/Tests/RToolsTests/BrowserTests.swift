@@ -487,6 +487,21 @@ struct BrowseToolTests {
         #expect(h.presenter.asked[1].risk == .reversibleWrite && !h.presenter.asked[1].summary.contains("visible text"))
     }
 
+    @Test func enterInAFieldWhoseFormSubmitsAPaymentAsksEvenOnAuto() async throws {
+        let h = Harness([.allowOnce, .allowOnce, .allowOnce])
+        defer { h.cleanUp() }
+        let fake = FakeBrowser()
+        let tool = BrowseTool(gate: h.gate, browser: fake)
+        func field(_ submits: String) -> ElementInfo { ElementInfo(label: "Coupon", tag: "input", type: "text", href: "", submit: false, secret: false, formPassword: false, handoff: nil, host: "shop.test", formSubmits: submits) }
+        await fake.configure(element: field("Back | Confirm payment"))
+        _ = try await tool.call(arguments: .init(action: .type, ref: "e1", text: "SAVE10", submit: true))
+        await fake.configure(element: field("Search"))
+        _ = try await tool.call(arguments: .init(action: .type, ref: "e1", text: "SAVE10", submit: true))
+        await fake.configure(element: field("Confirm payment"))
+        _ = try await tool.call(arguments: .init(action: .type, ref: "e1", text: "SAVE10"))
+        #expect(h.presenter.asked.map(\.alwaysAsk) == [true, false, false])
+    }
+
     @Test func badAddressesNeverReachTheBrowser() async throws {
         let h = Harness()
         defer { h.cleanUp() }

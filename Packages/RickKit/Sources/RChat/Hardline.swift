@@ -26,6 +26,7 @@ public enum Hardline {
         ("recursively opening up permissions on the root", #"\bch(?:mod|own)\s+-R\s+[^\n]*\s/(?:\s|$)"#),
         ("deleting your home folder, a top-level folder of it or a system folder", removers + target),
         ("deleting everything under your home folder or a system folder with find", #"\bfind\s+(?:-[HLPDfxsO]\S*\s+)*["']?(?:\#(roots))/?["']?(?=\s)(?![^\n;&|]*\s-(?:i?name|i?path|i?regex|i?lname|[acm](?:time|min)|size|newer|empty|perm|user)\b)[^\n;&|]*\s-delete\b"#),
+        ("deleting a top-level folder of your home folder from a script", #"\bdelete\s+\(?\s*(?:(?:every\s+(?:item|file|folder)|folder\s+"(?:\#(folderNames))")\s+of\s+)\(?\s*(?:home\b|path to home folder\b|startup disk\b)"#),
         ("moving files into /dev/null", #"\bmv\s+[^\n;&|]*\s/dev/null\b"#),
         ("deleting your home folder or a top-level folder of it from a script", #"\b(?:delete|move)\s+\(?\s*(?:(?:folder|alias|item|file|disk)\s+)?\(?(?:POSIX file\s+)?(?:path to (?:home|\#(folderNames.lowercased())) folder\b|"(?:\#(roots))/?"|\#(hfsRoots))"#)
     ].map { ($0.0, NSRegularExpression.constant($0.1, options: [.caseInsensitive])) }
@@ -33,6 +34,131 @@ public enum Hardline {
     /// Why this request is out of bounds, or nil. Only tools that run arbitrary commands are scanned.
     public static func violation(tool: String, text: String) -> String? {
         guard tools.contains(tool) else { return nil }
-        return patterns.first { $0.regex.hasMatch(in: text) }?.reason
+        return patterns.first { $0.regex.hasMatch(in: text) }?.reason ?? ShellScan.violation(text)
+    }
+}
+
+/// Reads shell text the way the shell would for the commands that remove or move a protected folder, so `"$HOME"/Documents`, `~//Documents`, `~/Documents/.`, a glob in a folder reached with `cd`, a pipe into `xargs rm`,
+/// `find -exec rm`, `rsync --delete`, `mv` and an interpreter's delete call are all seen as what they reach. A path decided at run time is not resolved; `ShellClassifier` makes those ask. O(n) in the text, one nesting level of script strings.
+private enum ShellScan {
+    struct Segment { var words: [String] = []; var piped = false }
+
+    private static let removers: Set<String> = ["rm", "srm", "trash", "unlink", "shred", "rmdir"]
+    private static let wrappers: Set<String> = ["env", "command", "builtin", "exec", "nohup", "time", "nice", "caffeinate", "timeout", "gtimeout", "stdbuf", "setsid"]
+    private static let xargsValued: Set<String> = ["-I", "-n", "-P", "-L", "-s", "-d", "-E", "-a"]
+    private static let listers: Set<String> = ["ls", "find", "fd", "echo", "printf"]
+    private static let interpreters: Set<String> = ["python", "python2", "python3", "ruby", "node", "perl", "php"]
+    private static let deleteCalls = ["rmtree", "rm_rf", "rm_r", "rmsync", "rmdirsync", "unlinksync", "removedirs", "send2trash", "fileutils.rm", "os.remove", "os.rmdir", "os.unlink", "shutil.move", "trashitem", "removeitem"]
+    private static let findFilters: Set<String> = ["-name", "-iname", "-path", "-ipath", "-regex", "-iregex", "-lname", "-ilname", "-atime", "-ctime", "-mtime", "-amin", "-cmin", "-mmin", "-size", "-newer", "-empty", "-perm", "-user"]
+    private static let systemFolders: Set<String> = ["system", "library", "usr", "bin", "sbin", "etc", "var", "private", "applications", "users", "opt"]
+    private static let literal = NSRegularExpression.constant(#""(?:[^"\\]|\\.)*"|'(?:[^'\\]|\\.)*'"#)
+    private static let home = ["Users", "~"]
+
+    static func violation(_ text: String, depth: Int = 0) -> String? {
+        var cwd: [String]?
+        var before: (name: String, args: [String])?
+        for segment in segments(text) {
+            var words = segment.words[...], stdin = false
+            while let first = words.first {
+                let name = base(first)
+                if wrappers.contains(name) {
+                    words = words.dropFirst()
+                    while let option = words.first, option.hasPrefix("-") || option.contains("=") || option.first?.isNumber == true { words = words.dropFirst() }
+                } else if name == "xargs" {
+                    stdin = true
+                    words = words.dropFirst()
+                    while let option = words.first, option.hasPrefix("-") { words = words.dropFirst(xargsValued.contains(option) ? 2 : 1) }
+                } else { break }
+            }
+            guard let first = words.first else { continue }
+            let name = base(first), args = Array(words.dropFirst()), operands = args.filter { !$0.hasPrefix("-") }
+            defer { before = (name, operands) }
+            func reaches(_ word: String) -> Bool { path(word, in: cwd).map(isRoot) == true }
+            switch name {
+            case "cd", "pushd": cwd = operands.first.map { path($0, in: cwd) } ?? home
+            case _ where removers.contains(name):
+                if operands.contains(where: reaches) { return "deleting your home folder, a top-level folder of it or a system folder" }
+                if stdin, segment.piped, operands.isEmpty, let before, listers.contains(before.name), (before.args.isEmpty ? cwd.map(isRoot) == true : before.args.contains(where: reaches)), !(before.name == "find" && before.args.contains(where: findFilters.contains)) {
+                    return "deleting everything listed under your home folder, a top-level folder of it or a system folder"
+                }
+            case "find":
+                let roots = args.prefix { !$0.hasPrefix("-") && $0 != "(" && $0 != "!" }
+                let deletes = args.contains("-delete") || zip(args, args.dropFirst()).contains { ["-exec", "-execdir", "-ok", "-okdir"].contains($0) && base($1) == "rm" }
+                if deletes, !args.contains(where: findFilters.contains), roots.isEmpty ? cwd.map(isRoot) == true : roots.contains(where: reaches) { return "deleting everything under your home folder or a system folder with find" }
+            case "rsync":
+                if args.contains(where: { $0.hasPrefix("--delete") || $0 == "--del" }), let destination = operands.last, operands.count >= 2, reaches(destination) { return "syncing with delete into your home folder, a top-level folder of it or a system folder" }
+            case "mv":
+                if operands.dropLast().contains(where: reaches) { return "moving your home folder, a top-level folder of it or a system folder" }
+            case _ where interpreters.contains(name) && depth == 0:
+                for word in args {
+                    let calls = deleteCalls.contains(where: word.lowercased().contains)
+                    for match in literal.matches(in: word, range: NSRange(word.startIndex..., in: word)) {
+                        guard let range = Range(match.range, in: word) else { continue }
+                        let text = String(word[range].dropFirst().dropLast())
+                        if let reason = violation(text, depth: 1) { return reason }
+                        if calls, reaches(text) { return "deleting your home folder, a top-level folder of it or a system folder from a script" }
+                    }
+                }
+            default: break
+            }
+        }
+        return nil
+    }
+
+    private static func base(_ word: String) -> String { (word as NSString).lastPathComponent.lowercased() }
+
+    /// The folders a word names, with `~`, `$HOME`, `//`, `.` and `..` resolved and a trailing glob that matches everything dropped; nil when it is only known at run time.
+    private static func path(_ word: String, in cwd: [String]?) -> [String]? {
+        var word = word
+        for prefix in ["${HOME}", "$HOME", "~"] where word == prefix || word.hasPrefix(prefix + "/") { word = "/Users/~" + word.dropFirst(prefix.count); break }
+        guard !word.isEmpty, !word.contains("$"), !word.hasPrefix("~"), var parts = word.hasPrefix("/") ? [] : cwd else { return nil }
+        for part in word.split(separator: "/") {
+            switch part {
+            case ".": break
+            case "..": if !parts.isEmpty { parts.removeLast() }
+            default: parts.append(String(part))
+            }
+        }
+        if let last = parts.last, last.contains("*"), last.allSatisfy({ ".*?[]!^".contains($0) }) { parts.removeLast() }
+        return parts
+    }
+
+    private static func isRoot(_ parts: [String]) -> Bool {
+        let lower = parts.map { $0.lowercased() }
+        switch lower.count {
+        case 0: return true
+        case 1: return systemFolders.contains(lower[0])
+        case 2: return lower[0] == "users"
+        case 3: return lower[0] == "users" && Hardline.userFolders.contains { $0.lowercased() == lower[2] }
+        default: return false
+        }
+    }
+
+    /// Splits on `;`, `&`, `|`, newlines and brackets outside quotes, and marks a segment a pipe fed.
+    static func segments(_ text: String) -> [Segment] {
+        var result: [Segment] = [], current = Segment(), word: String?, quote: Character?
+        func endWord() { if let finished = word { current.words.append(finished); word = nil } }
+        func endSegment(piping: Bool = false) {
+            endWord()
+            if !current.words.isEmpty { result.append(current) }
+            current = Segment(piped: piping)
+        }
+        var chars = text[...]
+        while let c = chars.popFirst() {
+            if let open = quote {
+                if c == open { quote = nil } else if c == "\\", open == "\"", let escaped = chars.popFirst() { word = (word ?? "") + String(escaped) } else { word = (word ?? "") + String(c) }
+                continue
+            }
+            switch c {
+            case "'", "\"": quote = c; word = word ?? ""
+            case "\\": if let escaped = chars.popFirst(), escaped != "\n" { word = (word ?? "") + String(escaped) }
+            case " ", "\t": endWord()
+            case "|": if chars.first == "|" { chars.removeFirst(); endSegment() } else { endSegment(piping: true) }
+            case ";", "&", "\n", "(", ")", "`", "{", "}": endSegment()
+            default: word = (word ?? "") + String(c)
+            }
+        }
+        endSegment()
+        return result
     }
 }

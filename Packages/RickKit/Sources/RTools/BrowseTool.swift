@@ -107,7 +107,8 @@ public struct BrowseTool: Tool, ReadOnlyCall {
             let text = a.text ?? ""
             try typable(element, text)
             let submit = a.submit == true
-            return await site(element, Ask("Type \"\(Page.headTail(text, limit: 400))\" into \"\(Page.clip(element.label, 40))\" on \(element.host)" + (submit ? " and press Enter to submit" : ""), submit ? .externalEffect : .reversibleWrite))
+            return await site(element, Ask("Type \"\(Page.headTail(text, limit: 400))\" into \"\(Page.clip(element.label, 40))\" on \(element.host)" + (submit ? " and press Enter to submit" : ""), submit ? .externalEffect : .reversibleWrite,
+                                  alwaysAsk: submit && ActionText.isPayment(element.formSubmits.components(separatedBy: " | ")) ? String(localized: "Payment step", comment: "Why an approval card is shown even on Auto") : nil))
         case .select:
             let element = try await checked(a)
             return await site(element, Ask("Choose \"\(Page.headTail(a.text ?? "", limit: 200))\" in \"\(Page.clip(element.label, 40))\" on \(element.host)", .reversibleWrite))

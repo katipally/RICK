@@ -31,4 +31,26 @@ struct HardlineTests {
         for script in scripts { #expect(Hardline.violation(tool: "automation", text: script) != nil, "\(script)") }
         for script in ["delete file \"Macintosh HD:Users:x:Documents:a.txt\"", "delete POSIX file \"/Users/x/Downloads/old/a.txt\"", "delete every note"] { #expect(Hardline.violation(tool: "automation", text: script) == nil, "\(script)") }
     }
+
+    @Test func seesThroughQuotingPathSpellingAndCd() {
+        let commands = ["rm -rf \"$HOME\"/Documents", "rm -rf ~/Documents/.", "rm -rf ~//Documents", "rm -rf ~/./Documents", "rm -rf ~/Documents/*/", "cd ~ && rm -rf Documents", "cd ~/Documents && rm -rf *",
+                        "cd ~; rm -rf ./Desktop", "rm -rf ~/.*", "rm -rf /Users/x/Documents/../Downloads", "cd /Users/x/Pictures\nrm -rf *"]
+        for command in commands { #expect(Hardline.violation(tool: "shell", text: "Run in /tmp:\n" + command) != nil, "\(command)") }
+        for command in ["cd ~/Downloads && rm a.dmg", "cd ~/Downloads/old && rm -rf *", "cd ~ && rm -rf build", "rm -rf *", "rm -rf ~/Downloads/old/*"] { #expect(Hardline.violation(tool: "shell", text: "Run in /tmp:\n" + command) == nil, "\(command)") }
+    }
+
+    @Test func refusesPipesIntoRemoversFindExecRsyncMvAndInterpreters() {
+        let commands = ["ls ~/Documents | xargs rm -rf", "ls ~/Documents | xargs -0 rm -r", "cd ~/Desktop && ls | xargs rm -rf", "find ~ -type f -exec rm {} +", "find ~/Documents -execdir rm {} ;", "rsync -a --delete /tmp/empty/ ~/Documents/",
+                        "mv ~/Documents /tmp/x", "mv -f $HOME/Pictures /tmp", "python3 -c 'import shutil;shutil.rmtree(\"/Users/x/Documents\")'", "python3 -c 'import os; os.system(\"rm -rf ~/Documents\")'",
+                        "ruby -e 'FileUtils.rm_rf(\"~/Desktop\")'", "node -e 'require(\"fs\").rmSync(\"/Users/x/Downloads\", {recursive:true})'"]
+        for command in commands { #expect(Hardline.violation(tool: "shell", text: "Run in /tmp:\n" + command) != nil, "\(command)") }
+        let fine = ["ls ~/Documents/*.tmp | xargs rm", "find ~/Documents -name '*.tmp' -exec rm {} +", "rsync -a --delete src/ ~/Documents/project/", "rsync -a src/ ~/Documents/", "mv ~/Downloads/a.dmg ~/Documents",
+                    "python3 -c 'import shutil;shutil.rmtree(\"/tmp/build\")'", "python3 -c 'print(\"~/Documents\")'", "echo ~/Documents | cat"]
+        for command in fine { #expect(Hardline.violation(tool: "shell", text: "Run in /tmp:\n" + command) == nil, "\(command)") }
+    }
+
+    @Test func refusesFinderDeletingAHomeFolderByName() {
+        for script in ["tell application \"Finder\" to delete folder \"Documents\" of home", "delete (folder \"Desktop\" of (path to home folder))", "delete (every item of home)"] { #expect(Hardline.violation(tool: "automation", text: script) != nil, "\(script)") }
+        for script in ["delete folder \"Old\" of home", "delete (every item of folder \"Old\" of home)"] { #expect(Hardline.violation(tool: "automation", text: script) == nil, "\(script)") }
+    }
 }

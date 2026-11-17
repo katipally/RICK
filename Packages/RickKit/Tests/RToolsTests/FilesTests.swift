@@ -485,6 +485,29 @@ struct BulkDeleteTests {
         #expect(h.presenter.asked.map(\.alwaysAsk) == [true, true], "the two-file rm stays silent")
     }
 
+    @Test func aShellDeleteWhoseOperandsAreOnlyKnownWhenItRunsAsksOnAuto() async throws {
+        let h = Harness([.allowOnce, .allowOnce, .allowOnce, .allowOnce])
+        defer { h.cleanUp() }
+        try auto(h)
+        _ = try folder(h, "big", items: 8)
+        for command in ["ls ~/big | xargs rm", "rm -rf $TARGET", "cd ~/big && rm f*", "cd $SOMEWHERE && rm -rf stuff"] { _ = try await h.shellTool.call(arguments: .init(command: command, timeout: nil)) }
+        _ = try await h.shellTool.call(arguments: .init(command: "cd ~/big && rm f0", timeout: nil))
+        #expect(h.presenter.asked.map(\.alwaysAsk) == [true, true, true, true], "one file after a cd stays silent")
+    }
+
+    @Test func aShellCommandThatQuitsAnAppWithUnsavedWorkAsksOnAuto() async throws {
+        let h = Harness([.allowOnce, .allowOnce, .allowOnce, .allowOnce, .allowOnce])
+        defer { h.cleanUp() }
+        try auto(h)
+        var tool = h.shellTool
+        tool.unsavedWindows = { $0.lowercased() == "notes" || $0 == "4242" ? 2 : 0 }
+        for command in ["killall Notes", "pkill -f Notes", "kill -9 4242", "osascript -e 'tell application \"Notes\" to quit'", "osascript -e 'quit app \"Notes\"'", "killall Safari", "osascript -e 'tell application \"Safari\" to quit'"] {
+            _ = try await tool.call(arguments: .init(command: command, timeout: nil))
+        }
+        #expect(h.presenter.asked.map(\.alwaysAsk) == [true, true, true, true, true])
+        #expect(h.presenter.asked.allSatisfy { $0.summary.contains("Notes") || $0.summary.contains("4242") })
+    }
+
     @Test func anUnattendedRunDeclinesABulkDelete() async throws {
         let h = Harness([.allowOnce])
         defer { h.cleanUp() }

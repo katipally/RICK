@@ -22,17 +22,30 @@ public struct PlanChecks: Sendable {
         self.element = element
     }
 
+    private static func modified(_ url: URL) -> Date? {
+        (try? FileManager.default.attributesOfItem(atPath: url.path)).flatMap { $0[.modificationDate] as? Date }
+    }
+
+    /// What a `file` check's path is now, for a step that has not started: nil for any other check or a path that cannot be read.
+    func stamp(_ check: PlanCheck?) -> PlanState.FileStamp? {
+        guard check?.kind == .file, let url = try? paths.resolve(check?.target ?? ""), (try? paths.checkReadable(url)) != nil else { return nil }
+        return Self.modified(url).map { .present($0) } ?? .absent
+    }
+
     /// One read, no input, nothing changed. O(1) per check; an element read walks the app's accessibility tree under the driver's own budget.
-    func read(_ check: PlanCheck?) async -> Reading {
+    func read(_ check: PlanCheck?, since stamp: PlanState.FileStamp? = nil) async -> Reading {
         guard let check else { return .unknown("no done_when check") }
         switch check.kind {
         case .file:
             guard let url = try? paths.resolve(check.target), (try? paths.checkReadable(url)) != nil else { return .unknown("path \(check.target) cannot be checked") }
-            return FileManager.default.fileExists(atPath: url.path) ? .met("file exists: \(url.path)") : .unmet("no file at \(url.path)")
+            guard let modified = Self.modified(url) else { return .unmet("no file at \(url.path)") }
+            if case .present(let before)? = stamp, modified <= before { return .unknown("\(url.path) was already there and has not changed since this step began, so it shows nothing") }
+            return .met("file exists: \(url.path)")
         case .frontmost:
             guard !check.app.isEmpty else { return .unknown("no app named") }
             return running(check.app).map { .unknown("\($0) is running, which does not show this step's result") } ?? .unmet("\(check.app) is not running")
         case .element, .value:
+            guard check.kind == .element || !check.expected.isEmpty else { return .unknown("a value check with no expected text only finds the control") }
             guard let element else { return .unknown("no screen reader for this turn") }
             let read = await element(check.app, check.target, check.kind == .value ? check.expected : "")
             guard let met = read.met else { return .unknown(Page.clip(read.evidence, 300)) }
@@ -63,19 +76,23 @@ public struct UpdatePlanTool: Tool, PlanCarrying {
             var items: [PlanState.Item] = [], refused: [String] = []
             for (number, step) in a.plan.enumerated() {
                 // A step keeps its check, actions and failed routes when it is reworded, so a replan cannot shed them.
-                let text = Page.clip(step.step, UpdatePlanArguments.maxStepCharacters), old = byText[text] ?? (number < kept.count ? kept[number] : nil)
-                var item = PlanState.Item(step: text, status: step.status, check: step.done_when ?? old?.check, proof: old?.proof ?? .none, actions: old?.actions ?? [], failedRoutes: old?.failedRoutes ?? [], askedForCheck: old?.askedForCheck ?? false)
-                if item.status == .completed, !(old?.status == .completed && old?.check == item.check) {
+                // Proof and a finished mark follow the exact step text only, so inserting or moving a step cannot hand its neighbour a check it never passed.
+                let text = Page.clip(step.step, UpdatePlanArguments.maxStepCharacters), exact = byText[text], old = exact ?? (number < kept.count ? kept[number] : nil)
+                var item = PlanState.Item(step: text, status: step.status, check: step.done_when ?? old?.check, proof: exact?.proof ?? .none, actions: old?.actions ?? [], failedRoutes: old?.failedRoutes ?? [], askedForCheck: old?.askedForCheck ?? false)
+                item.fileStamp = old?.check == item.check ? old?.fileStamp : nil
+                if item.fileStamp == nil { item.fileStamp = checks.stamp(item.check) }
+                if item.status == .completed, !(exact?.status == .completed && exact?.check == item.check) {
                     if let why = Self.weak(item) {
-                        item.askedForCheck = item.askedForCheck || item.check == nil
-                        if item.check != nil || !(old?.askedForCheck ?? false) {
+                        let soft = item.check == nil || item.check?.kind == .frontmost
+                        item.askedForCheck = item.askedForCheck || soft
+                        if !soft || !(old?.askedForCheck ?? false) {
                             (item.status, item.proof) = (.in_progress, .none)
                             refused.append("Step \(number + 1) is not done: \(why)")
                             items.append(item)
                             continue
                         }
                     }
-                    switch await checks.read(item.check) {
+                    switch await checks.read(item.check, since: item.fileStamp) {
                     case .met(let seen): item.proof = .checked(seen)
                     case .unknown(let why): item.proof = .unverified(why)
                     case .unmet(let seen):
@@ -98,8 +115,9 @@ public struct UpdatePlanTool: Tool, PlanCarrying {
     /// Why a step that drove an app may not complete yet; nil when it may. A check that only finds a label the step or its own call named proves nothing. O(actions).
     /// A step with no check is sent back once, then accepted as unverified, so a goal with nothing to read is not stuck.
     private static func weak(_ item: PlanState.Item) -> String? {
+        if let check = item.check, check.kind == .value, check.expected.trimmingCharacters(in: .whitespacesAndNewlines).isEmpty { return "its value check names no expected text, so it only finds the control. Give the text the control holds, or use a file check." }
         guard item.changedApp else { return nil }
-        guard let check = item.check else { return "it changed an app, so add a done_when (a value or file check) and complete it again." }
+        guard let check = item.check, check.kind != .frontmost else { return "it changed an app, and none or only a frontmost check proves nothing, so add a done_when (a value or file check) and complete it again." }
         let label = check.target.lowercased()
         guard check.kind == .element, !label.isEmpty, item.step.lowercased().contains(label) || item.actions.contains(where: { $0.arguments.lowercased().contains(label) }) else { return nil }
         return "its check only finds \(check.target), a label the step named, which proves nothing. Check a value or state the step changed instead."

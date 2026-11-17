@@ -21,12 +21,17 @@ private func open(_ steps: Int = 2) -> PlanState {
     #expect(plan.failure(route: "computer.click", reads: false, evidence: "bad")?.contains("Routes are exhausted") == true)
 }
 
-@Test func readsAndTransientErrorsAreNotCounted() {
+@Test func readsAreNotCountedAndATransientErrorCountsTheSecondTimeOfARoute() {
     let plan = open()
     #expect(plan.failure(route: "computer.look", reads: true, evidence: "bad") == nil)
     #expect(plan.failure(route: "computer.click", reads: false, evidence: "Timed out waiting for the window") == nil)
-    #expect(plan.failure(route: "computer.click", reads: false, evidence: "Element not found") == nil)
+    #expect(plan.failure(route: "computer.set", reads: false, evidence: "Element not found") == nil)
     #expect(plan.items[0].failures == 0)
+    #expect(plan.failure(route: "computer.click", reads: false, evidence: "Timed out again") != nil)
+    #expect(plan.items[0].failedRoutes == ["computer.click"])
+    #expect(plan.failure(route: "computer.set", reads: false, evidence: "Element not found") != nil)
+    #expect(plan.failure(route: "app.run", reads: false, evidence: "try again later") == nil)
+    #expect(plan.failure(route: "app.run", reads: false, evidence: "try again later")?.contains("Routes are exhausted") == true)
 }
 
 @Test func theReminderComesBackAfterThePlanChangesMateriallyAndNotAfterAnIdenticalOne() {

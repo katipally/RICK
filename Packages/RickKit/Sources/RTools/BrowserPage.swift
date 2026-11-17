@@ -30,6 +30,8 @@ struct ElementInfo: Sendable, Equatable {
     var host: String
     /// What a person sees on the element, which can differ from `label` when the page sets an aria-label.
     var text = ""
+    /// The names of the controls that submit this element's form, joined by " | ": what Enter in a field would press.
+    var formSubmits = ""
 }
 
 struct TabInfo: Sendable, Equatable {
@@ -268,7 +270,8 @@ enum BrowserScript {
           const form = el.form || el.closest('form'), tag = el.tagName.toLowerCase(), ty = (el.getAttribute('type') || '').toLowerCase();
           return { label: nameOf(el), text: clean(el.value && ['button', 'submit', 'reset'].includes(ty) ? el.value : visibleName(el), 80), tag, type: ty, href: el.href ? safeURL(el.href) : '', host: location.host,
             submit: !!form && ((tag === 'button' && (ty === '' || ty === 'submit')) || (tag === 'input' && (ty === 'submit' || ty === 'image'))),
-            secret: secret(el), formPassword: !!form && !!form.querySelector('input[type=password]'), handoff: handoff() };
+            secret: secret(el), formPassword: !!form && !!form.querySelector('input[type=password]'), handoff: handoff(),
+            formSubmits: form ? [...form.querySelectorAll('button, input[type=submit], input[type=image]')].filter(b => { const t = (b.getAttribute('type') || '').toLowerCase(); return b.tagName !== 'BUTTON' || t === '' || t === 'submit'; }).slice(0, 6).map(b => nameOf(b) + ' ' + visibleName(b)).join(' | ') : '' };
         },
         point(i) {
           const el = at(i); if (!el) return null;

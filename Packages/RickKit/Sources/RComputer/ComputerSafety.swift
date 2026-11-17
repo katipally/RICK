@@ -15,11 +15,13 @@ enum ComputerSafety {
         "transfer"
     ])
     /// The stems of moving money, which ask even on Auto. "transfer" is not one: it also names a file transfer, so only the phrases below count.
-    private static let paymentStems: Set<String> = ["purchas", "paiem", "paie", "achet", "pagar", "compra", "bezahl", "kauf", "acquist", "betaal", "koop", "checkout", "subscrib"]
+    private static let paymentStems: Set<String> = ["purchas", "paiem", "paie", "achet", "pagar", "compra", "bezahl", "kauf", "acquist", "betaal", "koop", "checkout", "subscrib", "donat", "donativ"]
     private static let quitStems: Set<String> = ["quit", "salir", "beend", "esci", "sair", "afsluit"]
-    private static let paymentWords: Set<String> = ["pay", "pays", "paying", "buy", "buying", "paga"]
-    private static let paymentPhrases = ["place order", "place your order", "complete order", "order now", "send money", "transfer money", "transfer funds", "wire transfer", "bank transfer"]
-    private static let paymentScriptStems = ["購入", "购买", "支払", "支付", "결제"]
+    private static let paymentWords: Set<String> = ["pay", "pays", "paying", "buy", "buying", "paga", "pago", "payment", "zahlung", "pagamento", "betaling", "upgrade", "reserve", "reserver", "reservar", "prenota", "buchen", "spenden", "donar", "pujar"]
+    private static let paymentPhrases = ["place order", "place your order", "complete order", "order now", "send money", "transfer money", "transfer funds", "wire transfer", "bank transfer",
+                                         "submit order", "submit your order", "confirm order", "confirm your order", " book now", " book this", " book your", "place bid", "place a bid",
+                                         "faire un don", "passer la commande", "valider la commande", "hacer pedido", "realizar pedido", "jetzt bestellen", "gebot abgeben", "ordina ora", "conferma ordine"]
+    private static let paymentScriptStems = ["購入", "购买", "支払", "支付", "결제", "付款", "寄付", "捐款", "기부"]
     private static let quitScriptStems = ["終了", "退出"]
     /// Words that are a verb only when whole: "send" must not match "Sender" or "Send to Back", "pay" not "Payload", "borrar" (delete) not "borrador" (draft), "envoyer" not the "Envoyés" folder.
     private static let words: Set<String> = paymentWords.union([
@@ -30,6 +32,7 @@ enum ComputerSafety {
     private static let harmless = ["send to back", "send to front", "send backward", "send forward", "send later", "send a copy",
                                    "送信済", "送信履歴", "已发送", "已發送", "보낸"]
     private static let scriptStems = paymentScriptStems + quitScriptStems + ["削除", "删除", "刪除", "送信", "发送", "發送", "삭제", "보내기", "移除", "消去", "破棄", "丢弃", "捨棄", "清空"]
+    /// A phrase that starts with a space matches only at the start of a word.
     /// Moving to the trash or emptying it is destructive; a button or sidebar item that only names the Trash folder is not.
     private static let phrases = paymentPhrases + ["don't save", "don’t save", "dont save", "do not save",
                                  "accept terms", "i agree", "agree and", "accept and",
@@ -62,7 +65,7 @@ enum ComputerSafety {
     private static func matches(_ texts: [String], stems: Set<String>, words: Set<String>, phrases: [String], scripts: [String]) -> Bool {
         texts.contains { text in
             let folded = harmless.reduce(text.folded) { $0.replacingOccurrences(of: $1, with: " ") }
-            if scripts.contains(where: folded.contains) || phrases.contains(where: folded.contains) { return true }
+            if scripts.contains(where: folded.contains) || phrases.contains(where: (" " + folded).contains) { return true }
             return folded.split { !$0.isLetter && !$0.isNumber }.contains { word in words.contains(String(word)) || stems.contains { word.hasPrefix($0) } }
         }
     }

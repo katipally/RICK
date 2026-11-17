@@ -332,6 +332,12 @@ public final class Approver {
 
     private static let appControlTools: Set<String> = ["computer", "apps"]
 
+    /// The tools that change how Rick itself runs: settings, models, connections, routines, memory and delegation.
+    private static let selfConfigTools: Set<String> = ["settings", "models", "connections", "schedule", "memory", "memory_edit", "task", "agents"]
+
+    /// The session pass covers every card but an `alwaysAsk` one and an ask-every-time one that edits Rick itself.
+    private func passCovers(_ request: ApprovalRequest) -> Bool { sessionPass == .granted && !request.alwaysAsk && !(request.askEveryTime && Self.selfConfigTools.contains(request.tool)) }
+
     private func isNeverAllowed(_ request: ApprovalRequest) -> Bool { !request.askEveryTime && settings.value.neverAllow.contains(request.key) }
 
     private func allowsWithoutCard(_ request: ApprovalRequest, unattended: Bool) -> Bool {
@@ -341,7 +347,7 @@ public final class Approver {
     /// Whether `authorize` would let `request` through now without showing a card, as `authorize` decides it but with no effect: nothing is logged, shown or saved.
     /// A request that would be declined at once, because the run is unattended, also answers false.
     public func allowsWithoutCard(_ request: ApprovalRequest) -> Bool {
-        allowsWithoutCard(request, unattended: isUnattended(request.taskID)) || (sessionPass == .granted && !isNeverAllowed(request) && !request.alwaysAsk)
+        allowsWithoutCard(request, unattended: isUnattended(request.taskID)) || (passCovers(request) && !isNeverAllowed(request))
     }
 
     /// The one card that stands for every card of a launch. Callers that arrive while it is open wait on it, and the answer is kept in `sessionPass` by `authorize`.
@@ -349,7 +355,7 @@ public final class Approver {
     private func askSessionPass(for taskID: TaskID?) async throws {
         if let shared = passQuestion.current { return try await shared.task.value }
         let asked = SubAgentContext.detached { Task<Void, any Error> { @MainActor in
-            _ = try? await self.authorize(ApprovalRequest(tool: Approver.passTool, action: "pass", summary: String(localized: "Let Rick act freely until you quit Rick?\nRick won't ask again for anything it does, including deleting and sending, until you quit Rick. Payments, password managers, banks, bulk deletes outside your workspace and quitting apps with unsaved work still ask. You can end this anytime from the menu bar.", bundle: .module, comment: "Approval card asking once per launch whether Rick may stop asking"), risk: .system, askEveryTime: true, taskID: taskID, shownRisk: .reversibleWrite))
+            _ = try? await self.authorize(ApprovalRequest(tool: Approver.passTool, action: "pass", summary: String(localized: "Let Rick act freely until you quit Rick?\nRick won't ask again for anything it does, including deleting and sending, until you quit Rick. Payments, password managers, banks, bulk deletes outside your workspace, quitting apps with unsaved work and changes to Rick's own settings, routines, delegation and memory still ask. You can end this anytime from the menu bar.", bundle: .module, comment: "Approval card asking once per launch whether Rick may stop asking"), risk: .system, askEveryTime: true, taskID: taskID, shownRisk: .reversibleWrite))
         } }
         let id = UUID()
         passQuestion.current = (id, asked)
@@ -383,7 +389,7 @@ public final class Approver {
             return Authorization(request: request, ref: ref)
         }
         if sessionPass == .notAsked, !nobodyHere, request.tool != Self.passTool, approvedCards >= Self.passOfferAfter, !request.askEveryTime, request.risk != .destructive { try await askSessionPass(for: request.taskID) }
-        if sessionPass == .granted, request.tool != Self.passTool, !request.alwaysAsk {
+        if request.tool != Self.passTool, passCovers(request) {
             try await holdForCancel(request, nobodyHere: nobodyHere)
             let ref = try await record(request, .allowed, by: .sessionPass)
             try await markOutward(request)

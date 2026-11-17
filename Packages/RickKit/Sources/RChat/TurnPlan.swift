@@ -53,6 +53,9 @@ public final class PlanState: Sendable {
         public init(tool: String, arguments: String, app: String?) { self.tool = tool; self.arguments = arguments; self.app = app }
     }
 
+    /// A `file` check's path as the step first saw it, so a file that was already there and untouched is not proof.
+    public enum FileStamp: Sendable, Equatable { case absent, present(Date) }
+
     public struct Item: Sendable, Equatable {
         public var step: String
         public var status: PlanStatus
@@ -63,9 +66,10 @@ public final class PlanState: Sendable {
         public var failedRoutes: Set<String> = []
         /// Whether the step was already sent back once for completing without a `done_when` after it changed an app.
         public var askedForCheck = false
+        public var fileStamp: FileStamp?
         public var failures: Int { failedRoutes.count }
-        public init(step: String, status: PlanStatus, check: PlanCheck? = nil, proof: Proof = .none, actions: [Action] = [], failedRoutes: Set<String> = [], askedForCheck: Bool = false) {
-            self.step = step; self.status = status; self.check = check; self.proof = proof; self.actions = actions; self.failedRoutes = failedRoutes; self.askedForCheck = askedForCheck
+        public init(step: String, status: PlanStatus, check: PlanCheck? = nil, proof: Proof = .none, actions: [Action] = [], failedRoutes: Set<String> = [], askedForCheck: Bool = false, fileStamp: FileStamp? = nil) {
+            self.step = step; self.status = status; self.check = check; self.proof = proof; self.actions = actions; self.failedRoutes = failedRoutes; self.askedForCheck = askedForCheck; self.fileStamp = fileStamp
         }
         /// Whether a call of this step drove an app, so the step's result is on a screen the host can read.
         public var changedApp: Bool { actions.contains { PlanState.appTools.contains($0.tool) } }
@@ -86,7 +90,8 @@ public final class PlanState: Sendable {
     static let appTools: Set<String> = ["computer", "app", "automation"]
     public static let routeOrder = "an API or app CLI first, then an accessibility action, then the pointer"
 
-    private struct State { var items: [Item] = [], reminded = false }
+    /// Transient failures so far, by step text and route; the second one of a route counts, so a route that keeps timing out still runs out.
+    private struct State { var items: [Item] = [], reminded = false, transients: [String: Int] = [:] }
     private let state = OSAllocatedUnfairLock(initialState: State())
 
     public init() {}
@@ -123,11 +128,16 @@ public final class PlanState: Sendable {
         state.withLock { if let at = Self.current($0.items) { $0.items[at].actions.append(action) } }
     }
 
-    /// Counts a failed call's `route` (tool and action) against the current step and says what to do next; nil when no step is open, and for a failure that is transient or from a read.
+    /// Counts a failed call's `route` (tool and action) against the current step and says what to do next; nil when no step is open, for a failure from a read, and for the first transient failure of a route.
     /// A step is exhausted after `routesPerStep` distinct routes, so a repeat of one route never exhausts it. The result of the call itself is the evidence. O(1).
     public func failure(route: String, reads: Bool, evidence: String) -> String? {
         state.withLock { state in
-            guard !reads, !Self.isTransient(evidence), let at = Self.current(state.items) else { return nil }
+            guard !reads, let at = Self.current(state.items) else { return nil }
+            if Self.isTransient(evidence) {
+                let key = state.items[at].step + "|" + route
+                state.transients[key, default: 0] += 1
+                guard state.transients[key, default: 0] >= 2 else { return nil }
+            }
             state.items[at].failedRoutes.insert(route)
             let (number, name, tries) = (at + 1, state.items[at].step, state.items[at].failures)
             if tries >= Self.routesPerStep {

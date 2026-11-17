@@ -62,7 +62,7 @@ public struct AutomationTool: Tool, ReadOnlyCall {
     }
 
     private static let quits = NSRegularExpression.constant(#"(?:^|[\s;(])quit(?:\s|$|;)"#, options: [.caseInsensitive, .anchorsMatchLines])
-    private static let manyItems = NSRegularExpression.constant(#"\b(?:delete|move)\b[^\n]*\b(?:every|items|files|folders|entire contents|whose)\b"#, options: [.caseInsensitive])
+    private static let manyItems = NSRegularExpression.constant(#"\b(?:delete|move)\b[^\n]*\b(?:every|items|files|folders|entire contents|whose)\b|\b(?:delete|move)\s+(?:the\s+)?selection\b|\brepeat\b[\s\S]*\b(?:delete|move)\b"#, options: [.caseInsensitive])
 
     /// Why this script asks even on Auto: a password manager or bank, quitting an app with unsaved work, or deleting many items in Finder, whose count a script does not show.
     @MainActor private func alwaysAsk(_ script: String, app: String) -> String? {

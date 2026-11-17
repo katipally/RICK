@@ -82,6 +82,15 @@ struct AutomationToolTests {
         #expect(h.presenter.asked.isEmpty && h.process.specs.isEmpty)
     }
 
+    @Test func finderDeletesWhoseCountIsUnknownAskEvenOnAuto() async throws {
+        let h = Harness([.allowOnce, .allowOnce, .allowOnce, .allowOnce, .allowOnce])
+        defer { h.cleanUp() }
+        try h.settings.update { $0.approvalMode = .auto }
+        let scripts = ["delete selection", "move the selection to trash", "repeat with f in (get selection)\ndelete f\nend repeat", "delete every item of folder \"Old\" of home", "delete (items of folder \"Old\" of home)", "delete file \"a.txt\" of home"]
+        for script in scripts { _ = try await tool(h).call(arguments: .init(action: .script, app: "com.apple.finder", script: script)) }
+        #expect(h.presenter.asked.map(\.alwaysAsk) == [true, true, true, true, true], "one named file stays silent")
+    }
+
     @Test func automationPermissionErrorIsAPlainRefusal() async throws {
         let h = Harness()
         defer { h.cleanUp() }

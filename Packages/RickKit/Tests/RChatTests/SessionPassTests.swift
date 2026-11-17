@@ -168,6 +168,22 @@ struct SessionPassTests {
         #expect(!approver.allowsWithoutCard(blocked) && presenter.asked.isEmpty)
     }
 
+    @Test func thePassNeverCoversSelfConfigCardsButCoversOtherAskEveryTimeOnes() async throws {
+        let presenter = Answering(.deny)
+        let approver = Approver(settings: settings(), presenter: presenter, sessionPass: .granted)
+        for tool in ["settings", "models", "connections", "schedule", "memory", "task"] {
+            let selfConfig = request(tool, "change", .system, askEveryTime: true)
+            #expect(!approver.allowsWithoutCard(selfConfig), "\(tool)")
+            await #expect(throws: ChatError.self) { try await approver.authorize(selfConfig) }
+        }
+        #expect(presenter.asked.count == 6)
+        for other in [request("computer", "click", .reversibleWrite, askEveryTime: true), request("mail", "send", .externalEffect, askEveryTime: true)] {
+            try await approver.authorize(other)
+            #expect(approver.allowsWithoutCard(other))
+        }
+        #expect(presenter.asked.count == 6)
+    }
+
     @Test func hardRefusalsStillRefuseUnderThePass() async throws {
         let file = settings()
         try file.update { $0.sentinelMode = .all; $0.sentinelBlock = ["evil.test"] }

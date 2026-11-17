@@ -160,4 +160,25 @@ final class ShellClassifierTests {
         #expect(classify("echo " + String(repeating: "$(echo ", count: 60) + "$(rm x)" + String(repeating: ")", count: 60)).worst == .destructive)
         #expect(classify("").worst == .readOnly && classify("   \n  ").worst == .readOnly && classify("# just a note").worst == .readOnly)
     }
+
+    @Test func aCdMovesWhereRelativePathsPointAndAnUnfollowableOneIsRemembered() {
+        let outside = root.appending(path: "elsewhere")
+        try? FileManager.default.createDirectory(at: outside, withIntermediateDirectories: true)
+        for index in 0..<8 { try? Data("x".utf8).write(to: outside.appending(path: "f\(index)")) }
+        #expect(classify("cd \(outside.path) && rm f*").alwaysAsk != nil)
+        #expect(classify("rm f*").alwaysAsk == nil)
+        #expect(classify("cd $WHERE && rm -rf stuff").blindDeletes)
+        #expect(classify("rm -rf $WHERE/stuff").blindDeletes && classify("ls | xargs rm -rf").blindDeletes && classify("ls | xargs -0 rm").blindDeletes)
+        #expect(!classify("cd sub && rm -rf stuff").blindDeletes && !classify("xargs ls").blindDeletes)
+    }
+
+    @Test func killsAndScriptedQuitsNameTheirTargets() {
+        #expect(classify("killall -9 Notes Pages").quitTargets == ["Notes", "Pages"])
+        #expect(classify("pkill -f Notes").quitTargets == ["Notes"])
+        #expect(classify("kill -TERM 4242 4243").quitTargets == ["4242", "4243"])
+        #expect(classify("kill -s KILL 4242").quitTargets == ["4242"])
+        #expect(classify("osascript -e 'tell application \"Notes\" to quit'").quitTargets == ["Notes"])
+        #expect(classify("osascript -e 'tell application id \"com.apple.Notes\"\nquit\nend tell'").quitTargets == ["com.apple.Notes"])
+        #expect(classify("osascript -e 'tell application \"Notes\" to activate'").quitTargets.isEmpty && classify("ls").quitTargets.isEmpty)
+    }
 }
