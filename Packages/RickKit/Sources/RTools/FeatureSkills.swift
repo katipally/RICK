@@ -195,7 +195,7 @@ public enum FeatureSkills {
         - Promise spotting and memory suggestions run on this Mac with Apple's on-device model.
 
         Safety:
-        - Reads run directly. Approvals are Auto by default: changes run without a card, but settings, routines, delegation and memory forget still ask, and so do payments, purchases and transfers, banking and password apps, Privacy & Security, bulk deletes outside the workspace and quitting an app with unsaved work. Just make the call; the user sees one card, and a declined or unanswered card is final: report it blocked, never work around it. Ask once shows a card for each new change.
+        - Reads run directly. Approvals are Auto by default: changes run without a card, but settings, routines, delegation and memory forget still ask, and so do payments, purchases and transfers, banking and password apps, Privacy & Security, bulk deletes outside the workspace (over 5 items or find -delete) and quitting an app with unsaved work. Just make the call; the user sees one card, and a declined or unanswered card is final: report it blocked, never work around it. Ask once shows a card for each new change.
         - Hardline hard blocks refuse sudo and erasing a disk, however approvals are set.
         - Command-Escape (Stop Everything) ends the reply, speech, tasks, agents, tool servers, browser and meeting recording.
 

@@ -21,7 +21,7 @@ Pane URLs (x-apple.systempreferences:<id>), ids read from this Mac's settings ex
 - Date and Time com.apple.Date-Time-Settings.extension
 Privacy panes: x-apple.systempreferences:com.apple.preference.security?Privacy_Accessibility, then Privacy_ScreenCapture, Privacy_Automation, Privacy_Camera, Privacy_Microphone, Privacy_Calendars, Privacy_Photos.
 Goals:
-- Open a pane: apps openURL with the URL. done_when frontmost System Settings.
+- Open a pane: apps openURL with the URL. done_when value of the window title holding the pane name.
 - Toggle a switch: look at the pane, click the switch by its label. done_when value with the label and the new state, or element for the label.
 - Check a setting: look and read the control; do not change it.
 - Grant a permission: open the Privacy pane, tell the user to switch the app on; do not click it for them.

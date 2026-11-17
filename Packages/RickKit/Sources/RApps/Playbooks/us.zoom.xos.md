@@ -5,7 +5,7 @@ words: zoom, meeting, meetings, webinar, call, join
 ---
 Routes, in order: the apps tool for a zoom link, then computer. There is no AppleScript dictionary, so the automation tool cannot drive Zoom.
 Goals:
-- Join by link: apps open with the https zoom.us/j/ link the user gave. Zoom's zoommtg and zoomus URL schemes are registered in its Info.plist; the apps tool opens only web, mail, phone and maps links, so use the https form. done_when frontmost us.zoom.xos.
+- Join by link: apps open with the https zoom.us/j/ link the user gave. Zoom's zoommtg and zoomus URL schemes are registered in its Info.plist; the apps tool opens only web, mail, phone and maps links, so use the https form. done_when element Leave exists in the meeting window.
 - Join by id: computer look on Zoom's home window, click Join, then type the id.
 - Start an instant meeting: computer look, then click New Meeting.
 - Mute or camera: computer menu to find the Meeting menu items, then look to confirm the state.

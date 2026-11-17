@@ -5,7 +5,7 @@ words: powerpoint, pptx, ppt, slideshow
 ---
 Routes, in order: the files tool to read a .pptx, then the automation tool on com.microsoft.Powerpoint, then PowerPoint's menus and keys with computer, then the pointer.
 Goals:
-- Open a file: apps open with the path. done_when frontmost com.microsoft.Powerpoint.
+- Open a file: apps open with the path. done_when value of the window title holding the file name.
 - List slides: script `get slide index of every slide of active presentation`; shapes of a slide hold the text (shape has text frame, name, height).
 - Read slide text: files tool on the .pptx, or script `get content of text range of text frame of shape 1 of slide 1 of active presentation`; confirm with a small read first.
 - Start the show: script `run slide show slide show settings of active presentation`; stop with `exit slide show`.

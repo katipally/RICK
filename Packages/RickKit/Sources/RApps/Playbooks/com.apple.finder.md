@@ -7,7 +7,7 @@ Routes, in order: the files tool (search, list, read, move, trash, reveal), then
 App CLI commands: reveal-item, select-item, get-selection, list-folder, hfs-path, new-folder, move-to-folder.
 Goals:
 - Find a file: files search with query words and an optional folder in path. Search before browsing folders.
-- Show a file in Finder: app run reveal-item with path. done_when file with the path, or frontmost com.apple.finder.
+- Show a file in Finder: app run reveal-item with path. done_when file with the path.
 - What is selected: app run get-selection (POSIX paths, one per line).
 - Make a folder: app run new-folder with parent and name. done_when file with the new folder path.
 - Move into a folder: app run move-to-folder with path and folder; it fails if the name already exists there. done_when file with the destination path.

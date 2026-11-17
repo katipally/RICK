@@ -5,7 +5,7 @@ words: chrome, google, tab, tabs, bookmark, bookmarks
 ---
 Routes, in order: the browse tool for reading pages, then the apps tool to open a link in Chrome, then the automation tool on com.google.Chrome for tabs and bookmarks, then Chrome's menus and keys with computer, then the pointer. Prefer browse over driving the page with the pointer.
 Goals:
-- Open a link: apps open with the https URL. done_when frontmost com.google.Chrome, or element with the page title.
+- Open a link: apps open with the https URL. done_when value of the address bar holding the URL's host.
 - List tabs: script `get {title, URL} of every tab of window 1`.
 - Active tab: script `get URL of active tab of window 1`.
 - Open a new tab: script `make new tab at end of tabs of window 1 with properties {URL:"https://..."}`.
