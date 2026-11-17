@@ -13,6 +13,9 @@ final class HomeUIState {
     /// How far the current turn sits below the top of the transcript, as last measured.
     @ObservationIgnored private(set) var aboveHeight: CGFloat = 0
     @ObservationIgnored private weak var host: NotchViewModel?
+    @ObservationIgnored private var shrinking: Task<Void, Never>?
+    /// How long the reader must rest at the bottom before the panel gives the history back.
+    @ObservationIgnored var restDwell: Duration = .seconds(1)
 
     init(host: NotchViewModel? = nil) { self.host = host }
 
@@ -21,9 +24,10 @@ final class HomeUIState {
     /// Panel height added while browsing earlier messages; zero when following the latest.
     var historyExtra: CGFloat { host?.homeHistoryExtra ?? 0 }
 
-    func followLatest() { scrolledUp = false; host?.setHomeHistoryExtra(0) }
+    func followLatest() { shrinking?.cancel(); scrolledUp = false; host?.setHomeHistoryExtra(0) }
 
     func setBrowsing(_ browsing: Bool) {
+        if browsing { shrinking?.cancel() }
         guard scrolledUp != browsing else { return }
         scrolledUp = browsing
     }
@@ -34,14 +38,22 @@ final class HomeUIState {
         if historyExtra > 0 { host?.setHomeHistoryExtra(height) }
     }
 
-    /// A user scroll away from the bottom grows the panel by everything above the current turn.
-    func browsedAway() { host?.setHomeHistoryExtra(aboveHeight) }
+    /// The first scroll away from the bottom grows the panel by everything above the current turn. Later gestures leave its size alone, so scrolling never resizes under the finger.
+    func browsedAway() {
+        shrinking?.cancel()
+        if historyExtra == 0 { host?.setHomeHistoryExtra(aboveHeight) }
+    }
 
-    /// The panel shrinks only once a gesture has ended at the bottom with no resize in flight. Releasing on at-bottom alone would loop: the taller viewport can put
-    /// the content at the bottom, which would shrink the panel, move the content off the bottom, and grow it again.
+    /// The panel shrinks only after a gesture ended at the bottom, no resize is in flight and the reader has stayed there for `restDwell`, so a flick past the bottom does not bounce it.
+    /// Releasing on at-bottom alone would loop: the taller viewport can put the content at the bottom, which would shrink the panel, move the content off the bottom, and grow it again.
     func settle(userScrolling: Bool, resizing: Bool, atBottom: Bool) {
-        guard !userScrolling, !resizing, atBottom else { return }
-        host?.setHomeHistoryExtra(0)
+        guard !userScrolling, !resizing, atBottom else { if userScrolling || !atBottom { shrinking?.cancel() }; return }
+        guard historyExtra > 0 else { return }
+        shrinking?.cancel()
+        shrinking = Task { [restDwell] in
+            try? await Task.sleep(for: restDwell)
+            if !Task.isCancelled { host?.setHomeHistoryExtra(0) }
+        }
     }
 }
 
@@ -207,7 +219,8 @@ struct HomeView: View {
         }
         .scrollPosition($position)
         .defaultScrollAnchor(.top, for: .initialOffset)
-        .defaultScrollAnchor(.bottom, for: .sizeChanges)
+        // Browsing releases the anchor: the panel grows to show history, and a bottom anchor would snap the view back down with it.
+        .defaultScrollAnchor(ui.scrolledUp ? nil : .bottom, for: .sizeChanges)
         .scrollBounceBehavior(.basedOnSize)
         .scrollIndicators(.automatic)
         .rickScrollEdges()
@@ -320,7 +333,7 @@ private struct ErrorBanner: View {
     let chat: ChatStore
     @State private var expanded = false
     @State private var copied = false
-    @State private var textHeight: CGFloat = 0
+    @State private var maxTextHeight: CGFloat = .infinity
     /// The most of the panel's height an expanded message takes before it scrolls.
     private static let expandedShare: CGFloat = 0.4
 
@@ -332,10 +345,14 @@ private struct ErrorBanner: View {
                     ScrollView {
                         Text(error).fixedSize(horizontal: false, vertical: true).textSelection(.enabled)
                             .frame(maxWidth: .infinity, alignment: .leading)
-                            .onGeometryChange(for: CGFloat.self) { $0.size.height } action: { textHeight = $0 }
                     }
                     .scrollBounceBehavior(.basedOnSize)
-                    .containerRelativeFrame(.vertical, alignment: .top) { length, _ in min(textHeight, length * Self.expandedShare) }
+                    .fixedSize(horizontal: false, vertical: true)
+                    .frame(maxHeight: maxTextHeight)
+                    .background {
+                        Color.clear.containerRelativeFrame(.vertical) { length, _ in length * Self.expandedShare }
+                            .onGeometryChange(for: CGFloat.self) { $0.size.height } action: { maxTextHeight = $0 }
+                    }
                 } else {
                     Text(error).lineLimit(2).textSelection(.enabled)
                 }
@@ -1038,6 +1055,8 @@ private struct SteerRow: View {
                     .focused($focused)
                     .accessibilityLabel("Add to this reply")
                     .onSubmit { if chat.queue(draft) { draft = "" } }
+                Button { chat.interrupt() } label: { Image(systemName: "stop.circle.fill") }
+                    .buttonStyle(.plain).help("Stop (Esc)").accessibilityLabel("Stop")
             }
         }
         .font(.rickFootnote).foregroundStyle(Color.rickTextSecondary)

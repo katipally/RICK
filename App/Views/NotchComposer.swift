@@ -381,15 +381,13 @@ struct NotchComposer: View {
         }
     }
 
-    /// With nothing to send, hovering the row while Rick works or speaks turns the end button into Stop. Assistive tech cannot hover, so it always gets Stop while something can be stopped.
+    /// With nothing to send, the end button is Stop whenever Rick works or speaks.
     private var trailing: some View {
-        let action = EndAction(stoppable: stoppable, hovered: hovered, canSend: chat.canSend, hasVoice: voice != nil)
-        let spoken = EndAction(stoppable: stoppable, hovered: true, canSend: chat.canSend, hasVoice: voice != nil)
+        let action = EndAction(stoppable: stoppable, canSend: chat.canSend, hasVoice: voice != nil)
         let dictate: LocalizedStringKey = chat.core.voiceEnabled ? "Click to dictate, or hold \(chat.core.voiceKey.label)" : "Click to dictate"
-        return button(symbol: action.symbol, label: spoken.label,
+        return button(symbol: action.symbol, label: action.label,
                       help: action == .stop ? "Stop (Esc)" : action == .dictate ? dictate : action.label,
-                      tint: action == .send && chat.canSend ? .rickAccent : nil, enabled: action != .send || chat.canSend || spoken == .stop, side: -1,
-                      assistive: spoken == .stop && action != .stop ? onStop : nil) {
+                      tint: action == .send && chat.canSend ? .rickAccent : nil, enabled: action != .send || chat.canSend, side: -1) {
             switch action {
             case .stop: onStop()
             case .dictate: voice?.begin()
@@ -400,7 +398,7 @@ struct NotchComposer: View {
 
     /// `side` is the pill's direction from the button. A button rests at the composer's end and buds out of the pill, merging into its middle.
     private func button(symbol: String, label: LocalizedStringKey, help: LocalizedStringKey?, tint: Color? = nil, enabled: Bool = true,
-                        side: CGFloat, assistive: (() -> Void)? = nil, action: @escaping () -> Void) -> some View {
+                        side: CGFloat, action: @escaping () -> Void) -> some View {
         let rest = layout.buttons
         let away = rest || reduceMotion
         return Button(action: action) {
@@ -424,7 +422,7 @@ struct NotchComposer: View {
         .covered(covered || reduceMotion && !rest)
         .help(help ?? label)
         .accessibilityLabel(label)
-        .accessibilityAction(.default) { (assistive ?? action)() }
+        .accessibilityAction(.default) { action() }
         // A button resting inside the pill, or still moving out of it, shares its frame with the other one.
         .accessibilityHidden(true, isEnabled: !rest || morphing)
     }
@@ -828,8 +826,8 @@ final class ComposerDetach {
 enum EndAction: Equatable {
     case stop, dictate, send
 
-    init(stoppable: Bool, hovered: Bool, canSend: Bool, hasVoice: Bool) {
-        self = stoppable && hovered && !canSend ? .stop : !canSend && hasVoice ? .dictate : .send
+    init(stoppable: Bool, canSend: Bool, hasVoice: Bool) {
+        self = stoppable && !canSend ? .stop : !canSend && hasVoice ? .dictate : .send
     }
 
     var symbol: String {

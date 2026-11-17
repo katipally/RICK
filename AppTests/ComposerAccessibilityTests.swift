@@ -81,20 +81,18 @@ final class ComposerAccessibilityTests: XCTestCase {
 
     func testTheEndButtonsGlyphAndNameAlwaysComeFromOneAction() {
         for stoppable in [false, true] {
-            for hovered in [false, true] {
-                for canSend in [false, true] {
-                    for hasVoice in [false, true] {
-                        let action = EndAction(stoppable: stoppable, hovered: hovered, canSend: canSend, hasVoice: hasVoice)
-                        let name = Mirror(reflecting: action.label).children.first { $0.label == "key" }?.value as? String
-                        XCTAssertEqual(["stop.fill": "Stop", "mic.fill": "Dictate", "arrow.up": "Send message"][action.symbol], name)
-                    }
+            for canSend in [false, true] {
+                for hasVoice in [false, true] {
+                    let action = EndAction(stoppable: stoppable, canSend: canSend, hasVoice: hasVoice)
+                    let name = Mirror(reflecting: action.label).children.first { $0.label == "key" }?.value as? String
+                    XCTAssertEqual(["stop.fill": "Stop", "mic.fill": "Dictate", "arrow.up": "Send message"][action.symbol], name)
                 }
             }
         }
-        XCTAssertEqual(EndAction(stoppable: true, hovered: true, canSend: false, hasVoice: true), .stop)
-        XCTAssertEqual(EndAction(stoppable: true, hovered: false, canSend: false, hasVoice: true), .dictate)
-        XCTAssertEqual(EndAction(stoppable: true, hovered: true, canSend: true, hasVoice: true), .send)
-        XCTAssertEqual(EndAction(stoppable: false, hovered: true, canSend: false, hasVoice: false), .send)
+        XCTAssertEqual(EndAction(stoppable: true, canSend: false, hasVoice: true), .stop)
+        XCTAssertEqual(EndAction(stoppable: false, canSend: false, hasVoice: true), .dictate)
+        XCTAssertEqual(EndAction(stoppable: true, canSend: true, hasVoice: true), .send)
+        XCTAssertEqual(EndAction(stoppable: false, canSend: false, hasVoice: false), .send)
     }
 
     func testWhileSomethingCanBeStoppedTheEndButtonIsStopWithoutHoverAndItStops() async throws {

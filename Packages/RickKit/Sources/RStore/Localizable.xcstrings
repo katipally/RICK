@@ -22,6 +22,9 @@
     "A daily time takes hour 0-23, minute 0-59 and days from Sunday to Saturday." : {
       "comment" : "Routine schedule error shown in Settings"
     },
+    "A reminder takes 1 to %lld characters on one line." : {
+      "comment" : "Reminder editor error shown in Settings"
+    },
     "A routine name takes 1 to 80 characters on one line." : {
       "comment" : "Routine editor error shown in Settings"
     },

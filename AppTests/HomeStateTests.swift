@@ -29,9 +29,10 @@ final class HomeStateTests: XCTestCase {
         XCTAssertEqual(vm.homeHistoryExtra, 0)
     }
 
-    func testThePanelShrinksOnlyOnceTheGestureEndedAtTheBottomWithNoResizeInFlight() throws {
+    func testThePanelShrinksOnlyOnceTheGestureEndedAtTheBottomWithNoResizeInFlight() async throws {
         let vm = try makeVM()
         let home = vm.home
+        home.restDwell = .milliseconds(30)
         home.measured(above: 100)
         home.browsedAway()
         home.settle(userScrolling: true, resizing: false, atBottom: true)
@@ -39,7 +40,25 @@ final class HomeStateTests: XCTestCase {
         home.settle(userScrolling: false, resizing: false, atBottom: false)
         XCTAssertEqual(vm.homeHistoryExtra, 100)
         home.settle(userScrolling: false, resizing: false, atBottom: true)
+        XCTAssertEqual(vm.homeHistoryExtra, 100, "the panel waits for the reader to rest")
+        try await Task.sleep(for: .milliseconds(150))
         XCTAssertEqual(vm.homeHistoryExtra, 0)
+    }
+
+    func testScrollingAgainBeforeTheRestCancelsTheShrinkAndLaterGesturesNeverResize() async throws {
+        let vm = try makeVM()
+        let home = vm.home
+        home.restDwell = .milliseconds(30)
+        home.measured(above: 100)
+        home.setBrowsing(true)
+        home.browsedAway()
+        home.settle(userScrolling: false, resizing: false, atBottom: true)
+        home.setBrowsing(true)
+        try await Task.sleep(for: .milliseconds(150))
+        XCTAssertEqual(vm.homeHistoryExtra, 100)
+        home.measured(above: 140)
+        home.browsedAway()
+        XCTAssertEqual(vm.homeHistoryExtra, 140, "a gesture while grown leaves the size to measurement")
     }
 
     func testAnUnattachedStateReadsAsFollowing() {
