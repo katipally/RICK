@@ -198,7 +198,7 @@ final class TurnKitTests: XCTestCase {
         XCTAssertEqual(RickCore.earlierContexts([carried], folded: true), [], "a folded chat repeats everything, since the model no longer reads the early messages")
     }
 
-    func testALaterMessageRepeatsNeitherTheAppInFrontNorAMemoryAnEarlierOneCarried() async throws {
+    func testALaterMessageCarriesTheAppInFrontButNotAMemoryAnEarlierOneCarried() async throws {
         let (core, root) = try makeCore()
         defer { try? FileManager.default.removeItem(at: root) }
         _ = try await core.toolSystem.memory?.remember("The user cat is named Pixel.", source: "remember cat")
@@ -214,7 +214,8 @@ final class TurnKitTests: XCTestCase {
         earlier.context = first
         let history = [earlier, .assistant("hello")]
         let second = await context(history)
-        XCTAssertFalse(second.contains("Pixel") || second.contains("com.apple.mail"), second)
+        XCTAssertTrue(second.contains("com.apple.mail"), "an earlier message is replayed without its app line, so each message carries its own")
+        XCTAssertFalse(second.contains("Pixel"), second)
         let refolded = await context(history, fold: "They said hi.")
         XCTAssertTrue(refolded.contains("Pixel") && refolded.contains("com.apple.mail"), "a fold hides the early messages, so nothing is left out")
         core.screenHint = { "App used before Rick, bundleID (JSON): \"com.apple.Safari\"\nThis is only the app's identity." }
@@ -434,15 +435,15 @@ final class TurnKitTests: XCTestCase {
 
     /// The words and windows both suites build, with the digest each must give. PromptSurfaceTests renders the same turns in full.
     static let fingerprintScenarios: [(words: String, window: Int, expected: String)] = [
-        ("hey", 4_096, "update_plan,keep,files,system,find_tools,use_tool bdf8748b8101"),
-        ("what's on my calendar tomorrow", 4_096, "update_plan,keep,files,system,find_tools,use_tool 6ee0309c076a"),
-        ("what's on my screen?", 16_384, "update_plan,resolve,keep,files,system,web,calendar,memory,contacts,brief,notify,messages,shell,screen_context,find_tools,use_tool 64b433838a91"),
-        ("what's on my calendar tomorrow", 8_192, "update_plan,keep,files,system,web,calendar,contacts,find_tools,use_tool cb9ce38df677"),
-        ("open Safari", 8_192, "update_plan,keep,files,system,web,calendar,contacts,find_tools,use_tool 7e5e040d68c4"),
-        ("what's on my calendar tomorrow", 16_384, "update_plan,resolve,keep,files,system,web,calendar,memory,contacts,brief,notify,messages,shell,screen_context,find_tools,use_tool 015a26c66a32"),
-        ("hey", 16_384, "update_plan,resolve,keep,files,system,web,calendar,memory,contacts,brief,notify,messages,shell,screen_context,find_tools,use_tool 743b9a0266b5"),
-        ("hey", 200_000, "update_plan,resolve,keep,files,system,web,calendar,memory,contacts,brief,notify,messages,mail,shell,computer,screen_context,desktop_worker,apps,app,browse,clipboard,shortcuts,reminders,settings,models,connections,memory_edit,board,walkthrough,card,automation,read_skill,find_mcp_tools,call_mcp_tool,verify_task,window_dom,verify_window_dom,find_tools 4161955a62d6"),
-        ("what's on my screen?", 200_000, "update_plan,resolve,keep,files,system,web,calendar,memory,contacts,brief,notify,messages,mail,shell,computer,screen_context,desktop_worker,apps,app,browse,clipboard,shortcuts,reminders,settings,models,connections,memory_edit,board,walkthrough,card,automation,read_skill,find_mcp_tools,call_mcp_tool,verify_task,window_dom,verify_window_dom,find_tools 281cbfc7f039")
+        ("hey", 4_096, "update_plan,keep,files,system,find_tools,use_tool 22370fda0515"),
+        ("what's on my calendar tomorrow", 4_096, "update_plan,keep,files,system,find_tools,use_tool edb7c44c74df"),
+        ("what's on my screen?", 16_384, "update_plan,resolve,keep,files,system,web,calendar,memory,contacts,brief,notify,messages,shell,screen_context,find_tools,use_tool f359e4567282"),
+        ("what's on my calendar tomorrow", 8_192, "update_plan,keep,files,system,web,calendar,contacts,find_tools,use_tool 98cbee529d24"),
+        ("open Safari", 8_192, "update_plan,keep,files,system,web,calendar,contacts,find_tools,use_tool 9928e4e7d437"),
+        ("what's on my calendar tomorrow", 16_384, "update_plan,resolve,keep,files,system,web,calendar,memory,contacts,brief,notify,messages,shell,screen_context,find_tools,use_tool 920222c6633f"),
+        ("hey", 16_384, "update_plan,resolve,keep,files,system,web,calendar,memory,contacts,brief,notify,messages,shell,screen_context,find_tools,use_tool b7e0508a2376"),
+        ("hey", 200_000, "update_plan,resolve,keep,files,system,web,calendar,memory,contacts,brief,notify,messages,mail,shell,computer,screen_context,desktop_worker,apps,app,browse,clipboard,shortcuts,reminders,settings,models,connections,memory_edit,board,walkthrough,card,automation,read_skill,find_mcp_tools,call_mcp_tool,verify_task,window_dom,verify_window_dom,find_tools a0dd94592747"),
+        ("what's on my screen?", 200_000, "update_plan,resolve,keep,files,system,web,calendar,memory,contacts,brief,notify,messages,mail,shell,computer,screen_context,desktop_worker,apps,app,browse,clipboard,shortcuts,reminders,settings,models,connections,memory_edit,board,walkthrough,card,automation,read_skill,find_mcp_tools,call_mcp_tool,verify_task,window_dom,verify_window_dom,find_tools 17990e36d516")
     ]
 
     /// The kit for one scenario and the turn context it sends, minus what the probes on this Mac add, which the suite has none of.
@@ -477,7 +478,7 @@ final class TurnKitTests: XCTestCase {
         XCTAssertTrue(sent.messages.last?.content.contains(.image(attached)) == true, "the user's own attachment stays")
         XCTAssertEqual(sent.messages.first, request.messages.first)
         XCTAssertEqual(sent.turnContext, "Now: Mon.\n" + RickCore.glanceNote)
-        XCTAssertTrue(RickCore.glanceNote.contains("did not attach") && RickCore.glanceNote.contains("never that they attached or sent it"))
+        XCTAssertTrue(RickCore.glanceNote.contains("silently") && RickCore.glanceNote.contains("never describe it unasked"))
         XCTAssertEqual(RickCore.attaching(glance, to: ModelRequest(system: "s", messages: [.user("hi")])).turnContext, RickCore.glanceNote, "no leading newline when the context was empty")
     }
 

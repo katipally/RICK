@@ -113,6 +113,14 @@ public enum TurnIntent: Sendable, Equatable {
     /// Whether the message only starts or quits an app, such as "open Safari": a launch verb, then an app, then nothing about the screen. Clicking or typing in the app is still desktop work.
     public static func launchesAnApp(_ words: Words, apps: AppNames) -> Bool { apps.opens(words.launchTarget) }
 
+    /// Words that point at something the person sees, so a message holding one may need the screen even when no desktop word is in it.
+    private static let pointing: Set<String> = ["this", "these", "here", "above", "below", "selected", "highlighted"]
+
+    /// Whether a message plausibly needs a look at the screen: desktop work, a following turn of it, or words that point at something shown. "hi" and "what time is it" do not. `apps` are the running apps, so "bold the title in Notion" counts. O(message + history).
+    public static func mayNeedScreen(_ words: Words, history: [NeutralMessage] = [], desktop: Bool = false, apps: AppNames = []) -> Bool {
+        classify(words, history: history, desktop: desktop, apps: apps) == .desktop || words.tokens.contains(where: pointing.contains)
+    }
+
     /// The tools that change Rick itself.
     public static let selfControlTools: Set<String> = ["settings", "models", "connections", "meetings", "memory_edit"]
 

@@ -83,7 +83,7 @@ public enum ToolDeferral {
 
 /// The catalogs built for recent inputs, so a turn whose tools, skills, servers and probes are unchanged searches the index of the last one instead of indexing every word again.
 public final class CatalogCache: Sendable {
-    /// Everything a `CapabilityCatalog` is built from. The catalog is a pure function of it, so one built for equal inputs is the same catalog.
+    /// Everything a `CapabilityCatalog` is built from, except that a tool counts by name: a description some tools word by window (`update_plan`) must not make each window of one turn build its own catalog.
     public struct Inputs: Equatable, Sendable {
         public var tools: [String]
         public var skills: [[String]]

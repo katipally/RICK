@@ -328,15 +328,15 @@ private final class SandboxProcess: ProcessRunning {
 /// Words and windows both suites build, with the fingerprint each must give: a small window with chat and a task, a 16K one with a desktop message and with chat, a 200K one where the computer and board rules live in the prompt.
 /// AppTests/TurnKitTests.swift holds the same strings. A change to the prompt or tool list fails both until this suite's mirror and both tables agree.
 private let fingerprintScenarios: [(words: String, window: Int, expected: String)] = [
-    ("hey", 4_096, "update_plan,keep,files,system,find_tools,use_tool bdf8748b8101"),
-    ("what's on my calendar tomorrow", 4_096, "update_plan,keep,files,system,find_tools,use_tool 6ee0309c076a"),
-    ("what's on my screen?", 16_384, "update_plan,resolve,keep,files,system,web,calendar,memory,contacts,brief,notify,messages,shell,screen_context,find_tools,use_tool 64b433838a91"),
-    ("what's on my calendar tomorrow", 8_192, "update_plan,keep,files,system,web,calendar,contacts,find_tools,use_tool cb9ce38df677"),
-    ("open Safari", 8_192, "update_plan,keep,files,system,web,calendar,contacts,find_tools,use_tool 7e5e040d68c4"),
-    ("what's on my calendar tomorrow", 16_384, "update_plan,resolve,keep,files,system,web,calendar,memory,contacts,brief,notify,messages,shell,screen_context,find_tools,use_tool 015a26c66a32"),
-    ("hey", 16_384, "update_plan,resolve,keep,files,system,web,calendar,memory,contacts,brief,notify,messages,shell,screen_context,find_tools,use_tool 743b9a0266b5"),
-    ("hey", 200_000, "update_plan,resolve,keep,files,system,web,calendar,memory,contacts,brief,notify,messages,mail,shell,computer,screen_context,desktop_worker,apps,app,browse,clipboard,shortcuts,reminders,settings,models,connections,memory_edit,board,walkthrough,card,automation,read_skill,find_mcp_tools,call_mcp_tool,verify_task,window_dom,verify_window_dom,find_tools 4161955a62d6"),
-    ("what's on my screen?", 200_000, "update_plan,resolve,keep,files,system,web,calendar,memory,contacts,brief,notify,messages,mail,shell,computer,screen_context,desktop_worker,apps,app,browse,clipboard,shortcuts,reminders,settings,models,connections,memory_edit,board,walkthrough,card,automation,read_skill,find_mcp_tools,call_mcp_tool,verify_task,window_dom,verify_window_dom,find_tools 281cbfc7f039")
+    ("hey", 4_096, "update_plan,keep,files,system,find_tools,use_tool 22370fda0515"),
+    ("what's on my calendar tomorrow", 4_096, "update_plan,keep,files,system,find_tools,use_tool edb7c44c74df"),
+    ("what's on my screen?", 16_384, "update_plan,resolve,keep,files,system,web,calendar,memory,contacts,brief,notify,messages,shell,screen_context,find_tools,use_tool f359e4567282"),
+    ("what's on my calendar tomorrow", 8_192, "update_plan,keep,files,system,web,calendar,contacts,find_tools,use_tool 98cbee529d24"),
+    ("open Safari", 8_192, "update_plan,keep,files,system,web,calendar,contacts,find_tools,use_tool 9928e4e7d437"),
+    ("what's on my calendar tomorrow", 16_384, "update_plan,resolve,keep,files,system,web,calendar,memory,contacts,brief,notify,messages,shell,screen_context,find_tools,use_tool 920222c6633f"),
+    ("hey", 16_384, "update_plan,resolve,keep,files,system,web,calendar,memory,contacts,brief,notify,messages,shell,screen_context,find_tools,use_tool b7e0508a2376"),
+    ("hey", 200_000, "update_plan,resolve,keep,files,system,web,calendar,memory,contacts,brief,notify,messages,mail,shell,computer,screen_context,desktop_worker,apps,app,browse,clipboard,shortcuts,reminders,settings,models,connections,memory_edit,board,walkthrough,card,automation,read_skill,find_mcp_tools,call_mcp_tool,verify_task,window_dom,verify_window_dom,find_tools a0dd94592747"),
+    ("what's on my screen?", 200_000, "update_plan,resolve,keep,files,system,web,calendar,memory,contacts,brief,notify,messages,mail,shell,computer,screen_context,desktop_worker,apps,app,browse,clipboard,shortcuts,reminders,settings,models,connections,memory_edit,board,walkthrough,card,automation,read_skill,find_mcp_tools,call_mcp_tool,verify_task,window_dom,verify_window_dom,find_tools 17990e36d516")
 ]
 
 // MARK: Models

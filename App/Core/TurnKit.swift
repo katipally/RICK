@@ -354,7 +354,7 @@ extension RickCore {
             if role == nil { sized += computerTools + boardTools }
             // Priority order within the window's budget, never relevance: the direct tools are the same every turn, so the cached prompt prefix holds.
             let bridge = ToolBridge.list(sized, window: window, always: direct.filter { role?.allows($0.name) ?? true }, trace: trace, results: results) { everything in
-                Self.catalogs.catalog(for: .init(tools: everything.flatMap { [$0.name, $0.description] }, skills: available.map { [$0.name, $0.description] + $0.mcp.map(\.server) }, servers: states, snapshot: snapshot, appCLIs: role == nil ? appMaps.map(\.capability) : [])) {
+                Self.catalogs.catalog(for: .init(tools: everything.map(\.name), skills: available.map { [$0.name, $0.description] + $0.mcp.map(\.server) }, servers: states, snapshot: snapshot, appCLIs: role == nil ? appMaps.map(\.capability) : [])) {
                     CapabilityCatalog(tools: everything, skills: available, servers: states, snapshot: snapshot, appCLIs: role == nil ? appMaps.map(\.capability) : [])
                 }
             }
@@ -373,9 +373,8 @@ extension RickCore {
         }
 
         var onDevice = fit(window: local.contextSize)
-        // The app in front stays what it was until it changes, so a message repeats it only then.
-        let screen = { Self.changed(self.screenHint(), prefix: "App used before Rick", gone: "App used before Rick: none.", since: earlier) }
-        let context = [turnContext, intent == .desktop ? screen() : ""].filter { !$0.isEmpty }.joined(separator: "\n")
+        // A later turn replays this message without its app lines, so each message that needs them carries them.
+        let context = [turnContext, intent == .desktop ? screenHint() : ""].filter { !$0.isEmpty }.joined(separator: "\n")
         var parts = [context]
         if boardOffered, DesktopRequestPolicy.wantsWalkthrough(intentText) { parts.append(DesktopRequestPolicy.walkthroughGuidance) }
         if readOnly { parts.append(DesktopRequestPolicy.guidance) }
@@ -424,7 +423,7 @@ extension RickCore {
         if boardOffered, !readOnly, !first.rules.contains(.board) { unheld.insert(.board) }
         if !readOnly, intent == .desktop, !first.rules.contains(.computer) { unheld.insert(.computer) }
         // A desktop turn has its screen hint above; any other turn that holds computer needs it, whatever the words were.
-        let hint = !readOnly && intent != .desktop && first.rules.contains(.computer) ? screen() : ""
+        let hint = !readOnly && intent != .desktop && first.rules.contains(.computer) ? screenHint() : ""
         let added = [hint, unheld.isEmpty ? "" : Self.ruleText(unheld, window: landing.first ?? local.contextSize)].filter { !$0.isEmpty }.joined(separator: "\n")
         if !added.isEmpty { request.turnContext += (request.turnContext.isEmpty ? "" : "\n") + added }
         if !available.isEmpty {

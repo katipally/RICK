@@ -83,3 +83,16 @@ func namingARunningAppIsDesktopWork(_ words: String) {
     #expect(TurnIntent.classify("Visual Studio Code is acting up", apps: ["Visual Studio Code"]) == .desktop, "a name of several words is not ordinary prose")
 }
 
+
+@Test func aGreetingOrPlainQuestionNeedsNoScreenButAPointingOrDesktopMessageMay() {
+    for plain in ["hi", "hey Rick", "what time is it", "remind me to call mum at 5"] { #expect(!TurnIntent.mayNeedScreen(.init(plain)), "\(plain)") }
+    for shown in ["what is this", "summarize what's here", "click the button", "what's on my screen"] { #expect(TurnIntent.mayNeedScreen(.init(shown)), "\(shown)") }
+    #expect(TurnIntent.mayNeedScreen(.init("hi"), desktop: true))
+}
+
+@Test func namingARunningAppMayNeedTheScreenButOnlyWhileItRuns() {
+    let notion = TurnIntent.AppNames(["Notion"])
+    #expect(TurnIntent.mayNeedScreen(.init("bold the title in Notion"), apps: notion))
+    #expect(!TurnIntent.mayNeedScreen(.init("bold the title in Notion")))
+    #expect(!TurnIntent.mayNeedScreen(.init("hi"), apps: notion))
+}

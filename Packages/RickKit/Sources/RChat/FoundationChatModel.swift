@@ -285,7 +285,7 @@ struct LocalTranscript {
             switch message.role {
             case .user:
                 guard !segments.isEmpty else { continue }
-                history.append(.prompt(.init(segments: segments + (message.context.map { [contextSegment($0)] } ?? []))))
+                history.append(.prompt(.init(segments: segments + (message.context.flatMap(TurnContext.lasting).map { [contextSegment($0)] } ?? []))))
             case .assistant:
                 for entry in try assistantEntries(message.content, replaying: replaying, budget: ResultBudget(contextTokens: limit)) {
                     if case .response(let next) = entry, case .response(let last)? = history.last {
@@ -508,5 +508,18 @@ struct LocalTranscript {
         }
         guard !parts.isEmpty else { throw ChatError.invalidRequest(String(localized: "Enter a message or attach a file.", bundle: .module, comment: "Chat error banner")) }
         return Prompt(parts)
+    }
+}
+
+/// What a turn's context says about one moment: the time, the app in front, the picture note. The turn that holds it sends it whole; every later turn replays the message without it,
+/// so an old message is the same bytes on every turn and the model reads one "now", not one per message.
+public enum TurnContext {
+    public static let glanceNote = "The last image in the user's message is Rick's own view of their front window, taken when they started talking. Use it silently, only for what they asked about: never describe it unasked, and never say they attached or sent it."
+    private static let momentary = ["Now: ", "Front app now:", "App used before Rick", "This is only the app's identity", glanceNote]
+
+    /// `context` without its momentary lines, or nil when none is left. O(lines x prefixes).
+    static func lasting(_ context: String) -> String? {
+        let kept = context.split(separator: "\n", omittingEmptySubsequences: false).filter { line in !momentary.contains { line.hasPrefix($0) } }
+        return kept.isEmpty ? nil : kept.joined(separator: "\n")
     }
 }

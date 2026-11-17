@@ -32,12 +32,14 @@ extension RickCore {
         var plan: SkillMCPPlan?
         if !readOnly, let skill, !skill.mcp.isEmpty { plan = await mcp.prepare(skill.mcp) }
         let slot: AuxSlot? = job.source == .voice ? .voice : nil
+        // A greeting or a plain question never reads the screen: nothing is captured and no front-window line rides the turn, so the model has nothing to narrate.
         let glanceOn = (job.source == .notch || job.source == .voice) && settingsFile.value.frontContext
+            && TurnIntent.mayNeedScreen(.init(job.intentWords ?? job.userWords), history: job.history, desktop: readOnly || skill != nil || plan != nil, apps: .init(runningAppNames()))
         var front = "", frontApp = ""
         if glanceOn {
             let line = if let held = job.front { held } else { await frontLine() }
             frontApp = String(line.dropFirst("Front app now: ".count).prefix { $0 != "," && $0 != "(" })
-            front = Self.changed(line, prefix: "Front app now:", gone: "Front app now: unknown.", since: Self.earlierContexts(job.history, folded: job.foldSummary != nil))
+            front = line
         }
         let context = [RickTools.nowLine(now: .now, calendar: toolSystem.calendar), front, job.source == .task ? Self.backgroundNote : "", role?.prompt ?? "", job.report ?? "", job.pinnedNotes ?? ""].filter { !$0.isEmpty }.joined(separator: "\n")
         let building = Perf.begin(.turnKit)
@@ -86,6 +88,11 @@ extension RickCore {
         return PreparedTurn(model: model, request: route.request, context: kit.request.turnContext, memory: kit.memory, sent: sent, cleanup: cleanup, reviewed: review, question: kit.question, learned: learn)
     }
 
+    /// The names of the apps running now, Rick excluded, so a message that names one reads as work in it. O(apps).
+    private func runningAppNames() -> [String] {
+        toolSystem.workspace.runningApps().filter { $0.pid != toolSystem.ownPID }.map(\.name)
+    }
+
     /// The front app's line for a typed turn: the one read when the panel opened or the composer took focus if it is still the app in front, else a read now.
     private func frontLine() async -> String {
         let span = Perf.begin(.turnFront)
@@ -102,7 +109,7 @@ extension RickCore {
         return request
     }
 
-    static let glanceNote = "The last image in the user's message is Rick's own view of their front window, taken when they started talking. They did not attach it: say what you see, never that they attached or sent it."
+    static let glanceNote = TurnContext.glanceNote
 
     private static let backgroundNote = "You run in the background for a user who is chatting. No one sees your steps. Finish with a short report. If you truly need an answer, call ask_user."
 }

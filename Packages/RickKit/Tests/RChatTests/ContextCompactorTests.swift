@@ -245,10 +245,10 @@ private func fitTurn(_ request: ModelRequest, limit: Int, calls: SummaryCalls) a
 
 @Test func aMessagesContextLineIsReplayedWithItInTheHistoryButNotOnTheLatest() throws {
     var old = NeutralMessage.user("what time is it")
-    old.context = "Now: 10:01."
+    old.context = "Role note."
     let request = ModelRequest(messages: [old, .assistant("ten"), .user("and now")], turnContext: "Now: 10:05.")
     let prepared = try LocalTranscript.prepare(request)
-    #expect(texts(prepared.history).prefix(2).last == "<rick_context>\nNow: 10:01.\n</rick_context>")
+    #expect(texts(prepared.history).prefix(2).last == "<rick_context>\nRole note.\n</rick_context>")
     #expect(texts([prepared.promptEntry]).last == "<rick_context>\nNow: 10:05.\n</rick_context>")
     #expect(!texts(prepared.history).contains { $0.contains("Now: 10:05.") })
 }
