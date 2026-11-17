@@ -12,7 +12,7 @@ public struct ToolSystem: Sendable {
     public var pasteboard: any Pasteboarding = LivePasteboard()
     public var workspace: any Workspacing = LiveWorkspace()
     public var notifier: any Notifying = LiveNotifier()
-    public var events: any EventStoring = LiveEventStore()
+    public var events: any EventStoring = LiveEventStore.shared
     public var contacts: any ContactSearching = LiveContacts.shared
     public var calendar: Calendar = .autoupdatingCurrent
     /// The front app's window and selection, for `resolve`. Nil when front context is off or nothing is readable.

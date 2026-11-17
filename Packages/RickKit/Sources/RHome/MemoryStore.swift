@@ -222,11 +222,12 @@ public actor MemoryStore {
     }
 
     /// Loads the embedding model and embeds every fact that has no current vector, with no time budget, off the actor at utility priority, so the first search does not pay for either.
-    /// It runs once: a later call waits for that run, or returns at once when it is done, so callers may ask at every sign that a turn is coming.
+    /// With no facts there is nothing to search, so the model stays unloaded until the first save or the first search over a fact. It runs once: a later call waits for that run, or returns at once when it is done, so callers may ask at every sign that a turn is coming.
     public func warm() async {
         guard let vectors else { return }
         if let warming { return await warming.value }
         let facts = scan()
+        guard !facts.isEmpty else { return }
         let span = Perf.begin(.memoryWarm)
         let task = Task.detached(priority: .utility) {
             _ = vectors.embed("warm")

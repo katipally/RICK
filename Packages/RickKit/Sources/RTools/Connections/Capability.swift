@@ -1,4 +1,5 @@
 import Foundation
+import os
 
 /// One thing Rick could do, and whether it works on this Mac right now. Only a probe result ever makes it `ready`.
 public struct Capability: Sendable, Equatable, Identifiable {
@@ -46,16 +47,30 @@ public struct CapabilityCatalog: Sendable {
     public init(_ entries: [Capability]) {
         var postings: [String: [(entry: Int, count: Double)]] = [:]
         var lengths: [Double] = []
+        var stems: [String: String] = [:]
         for (index, entry) in entries.enumerated() {
-            var counts: [String: Double] = [:]
-            for (text, weight) in [(entry.name, Self.nameWeight), (entry.keywords.joined(separator: " "), Self.keywordWeight), (entry.summary, Self.summaryWeight)] {
-                for word in Self.words(in: text) { counts[word, default: 0] += weight }
-            }
+            let counts = Self.weightedWords(of: entry, stems: &stems)
             for (word, count) in counts { postings[word, default: []].append((index, count)) }
             lengths.append(counts.values.reduce(0, +))
         }
         self.entries = entries; self.postings = postings; words = postings.keys.sorted()
         self.lengths = lengths; meanLength = max(lengths.reduce(0, +) / Double(max(lengths.count, 1)), 1)
+    }
+
+    private struct Wording: Hashable { var name: String; var keywords: [String]; var summary: String }
+    private static let counted = OSAllocatedUnfairLock(initialState: [Wording: [String: Double]]())
+    private static let countedLimit = 4_096
+
+    /// An entry's stemmed words with their weights. Remembered by wording, so the apps and commands a turn indexes again are not tokenized again; the memory is cleared past `countedLimit` wordings. O(words) for a new wording.
+    private static func weightedWords(of entry: Capability, stems: inout [String: String]) -> [String: Double] {
+        let wording = Wording(name: entry.name, keywords: entry.keywords, summary: entry.summary)
+        if let known = counted.withLock({ $0[wording] }) { return known }
+        var made: [String: Double] = [:]
+        for (text, weight) in [(entry.name, nameWeight), (entry.keywords.joined(separator: " "), keywordWeight), (entry.summary, summaryWeight)] {
+            for word in words(in: text, stems: &stems) { made[word, default: 0] += weight }
+        }
+        counted.withLock { [made] in if $0.count >= countedLimit { $0.removeAll() }; $0[wording] = made }
+        return made
     }
 
     /// Words that say nothing about which capability is meant, so a query such as "what is on my calendar" does not match a name that contains "on".
@@ -65,8 +80,19 @@ public struct CapabilityCatalog: Sendable {
     static func terms(in text: String) -> Set<String> { Set(words(in: text).filter { !stopWords.contains($0) }) }
 
     static func words(in text: String) -> [String] {
+        var stems: [String: String] = [:]
+        return words(in: text, stems: &stems)
+    }
+
+    /// `stems` remembers each distinct word's stem, so entries that share their wording (every installed app's summary) stem it once. O(words in text).
+    private static func words(in text: String, stems: inout [String: String]) -> [String] {
         text.lowercased().split { !$0.isLetter && !$0.isNumber }.compactMap { piece in
-            piece.count > 1 ? stem(String(piece)) : nil
+            guard piece.count > 1 else { return nil }
+            let word = String(piece)
+            if let known = stems[word] { return known }
+            let made = stem(word)
+            stems[word] = made
+            return made
         }
     }
 

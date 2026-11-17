@@ -13,7 +13,7 @@ public struct RoutineProbe: Sendable {
     let grant: @Sendable (Access) -> Grant
 
     public init(events: any EventStoring, grant: @escaping @Sendable (Access) -> Grant) { self.events = events; self.grant = grant }
-    public init(events: any EventStoring = LiveEventStore()) { self.init(events: events, grant: LiveGrants.status) }
+    public init(events: any EventStoring = LiveEventStore.shared) { self.init(events: events, grant: LiveGrants.status) }
 
     /// A hash of the id, start and title of every event still to end that starts within `hours` of `now`. O(n log n) in the events found.
     /// It reads only what the calendar card is already allowed to: without a grant it reports `unavailable` and never raises the system prompt.

@@ -118,6 +118,7 @@ final class AppDelegate: NSObject, NSApplicationDelegate, NSMenuDelegate, Observ
                 }
                 core.chatSearch = sessions
                 core.onSessionGapChange = { minutes, hour in Task { await sessions.setDayStart(hour: hour); await sessions.setIdleGap(Double(minutes) * 60) } }
+                async let recovered: Void = sessions.recoverOrphanedSegments()
                 try await Perf.measure(.launchCoreLoad) { try await core.load() }
                 self.core = core
                 core.stopEverything = { [weak self] in await self?.stopEverything() }
@@ -131,7 +132,7 @@ final class AppDelegate: NSObject, NSApplicationDelegate, NSMenuDelegate, Observ
                     RickCore.installedApps.watch()
                     Task.detached(priority: .utility) { _ = LoginShellPath.directories }
                 }
-                try await sessions.recoverOrphanedSegments()
+                try await recovered
                 let chat = ChatStore(core: core, sessions: sessions)
                 self.chat = chat
                 await chat.watchForgetting()

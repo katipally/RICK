@@ -8,7 +8,10 @@ private func accessError(_ what: String, pane: String) -> ChatError {
 }
 
 public actor LiveEventStore: EventStoring {
-    private let store = EKEventStore()
+    /// One store for the app, so a tool set built for each turn does not register another with the account daemons.
+    public static let shared = LiveEventStore()
+    /// Created on first use: a store registers with the account daemons, which a Mac that never touches Calendar or Reminders should not pay for.
+    private lazy var store = EKEventStore()
     private var calendar: Calendar { .current }
 
     public init() {}
