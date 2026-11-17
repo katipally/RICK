@@ -20,7 +20,7 @@ let package = Package(
         .target(name: "RAgents", dependencies: ["RHome", "RCore", "RChat"]),
         .target(name: "RMeetings", dependencies: ["RHome", "RStore", .product(name: "GRDB", package: "GRDB.swift")]),
         .target(name: "RSources", dependencies: ["RHome", .product(name: "GRDB", package: "GRDB.swift")]),
-        .target(name: "RApps", dependencies: ["RHome", "RCore", "RTools", "RComputer"], resources: [.copy("AppMaps")]),
+        .target(name: "RApps", dependencies: ["RHome", "RCore", "RTools", "RComputer"], resources: [.copy("AppMaps"), .copy("Playbooks")]),
         .target(name: "REngine",dependencies: ["RHome", "RChat", "RCore", "RStore", "RTools", "RAgents", "RMCP"]),
         .target(name: "RCLI", dependencies: ["REngine", "RHome", "RChat", "RAgents", "RTools", "RMCP"]),
         .target(name: "RTestSupport", path: "Tests/RTestSupport"),

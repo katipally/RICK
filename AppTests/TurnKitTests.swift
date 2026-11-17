@@ -222,12 +222,39 @@ final class TurnKitTests: XCTestCase {
         XCTAssertTrue(moved.contains("com.apple.Safari") && !moved.contains("Pixel"))
     }
 
+    func testAnAppPlaybookFollowsALearnedRouteAndASelectedSkillAndLeavesTheCachedPromptAlone() async throws {
+        let (core, root) = try makeCore()
+        defer { try? FileManager.default.removeItem(at: root) }
+        let words = "send an email to Sam about lunch"
+        func kit(front: String, words: String = words, window: Int = 200_000, skill: RickSkill? = nil) async -> TurnKit {
+            await core.turnKit(source: .notch, local: DeferredBackend(contextSize: window) { LocalBackend.apple }, localSeesImages: false, model: ModelArgument("local"), windows: [window], messages: [.user(words)], turnContext: "Now: noon.", userWords: words, taskID: nil, skill: skill, memory: "", front: front)
+        }
+        let plain = await kit(front: "", words: "hi"), mail = await kit(front: "Mail")
+        XCTAssertFalse(plain.request.turnContext.contains("Notes on this Mac"), "nothing in a greeting calls for one")
+        XCTAssertTrue(mail.request.turnContext.contains("com.apple.mail"))
+        XCTAssertEqual(plain.request.system, mail.request.system, "the playbook rides the turn, never the cached prompt")
+        let tiny = await kit(front: "Mail", words: "hi", window: 4_096)
+        XCTAssertTrue(tiny.request.turnContext.contains("Notes on this Mac") && !tiny.request.turnContext.contains("Pitfalls:"), "a small window gets the first lines of the note")
+        XCTAssertTrue(mail.request.turnContext.contains("Pitfalls:"))
+        let step = PlanState.Item(step: "Send it", status: .completed, check: nil, proof: .checked("saw it"), actions: [.init(tool: "mail", arguments: "{\"action\":\"send\"}", app: "Mail")])
+        let state = PlanState()
+        state.replace([step])
+        core.routes.save(goal: words, completion: try XCTUnwrap(state.completion), isSensitive: { _ in false })
+        let both = (await kit(front: "Mail")).request.turnContext
+        let route = try XCTUnwrap(both.range(of: "A route that worked before")), playbook = try XCTUnwrap(both.range(of: "Notes on this Mac"))
+        XCTAssertLessThan(route.lowerBound, playbook.lowerBound, "a route proven on this Mac comes before the shipped notes")
+        let skill = try RickSkill.parse("---\nname: send-it\ndescription: Use for mail.\n---\nSKILLBODY")
+        let withSkill = (await kit(front: "Mail", skill: skill)).request.turnContext
+        XCTAssertLessThan(try XCTUnwrap(withSkill.range(of: "SKILLBODY")).lowerBound, try XCTUnwrap(withSkill.range(of: "Notes on this Mac")).lowerBound)
+        _ = root
+    }
+
     func testALargeWindowHoldsTheDesktopRulesInItsPromptAndAMessageCarriesNone() async throws {
         let (core, root) = try makeCore()
         defer { try? FileManager.default.removeItem(at: root) }
         let local = DeferredBackend(contextSize: 200_000) { LocalBackend.apple }
         let rules = RickCore.ruleText([.board, .computer], window: 200_000)
-        for words in ["hey", "what's on my screen?", "click the blue button in Safari"] {
+        for words in ["hey", "what's on my screen?", "click the blue button in the window"] {
             let kit = await core.turnKit(source: .notch, local: local, localSeesImages: false, model: ModelArgument("local"), messages: [.user(words)], turnContext: "Now: noon.", userWords: words, taskID: nil)
             XCTAssertTrue(kit.request.system.contains(rules), words)
             XCTAssertEqual(kit.request.turnContext, "Now: noon.", "\(words): the context is only what changes")
@@ -408,11 +435,11 @@ final class TurnKitTests: XCTestCase {
     /// The words and windows both suites build, with the digest each must give. PromptSurfaceTests renders the same turns in full.
     static let fingerprintScenarios: [(words: String, window: Int, expected: String)] = [
         ("hey", 4_096, "update_plan,keep,files,system,find_tools,use_tool d488e39b3206"),
-        ("what's on my calendar tomorrow", 4_096, "update_plan,keep,files,system,find_tools,use_tool d165b4d78cfd"),
+        ("what's on my calendar tomorrow", 4_096, "update_plan,keep,files,system,find_tools,use_tool 4b4e8ca8863e"),
         ("what's on my screen?", 16_384, "update_plan,resolve,keep,files,system,web,calendar,memory,contacts,brief,notify,messages,shell,screen_context,find_tools,use_tool 2306ffecfc32"),
-        ("what's on my calendar tomorrow", 8_192, "update_plan,keep,files,system,web,calendar,contacts,find_tools,use_tool d165b4d78cfd"),
-        ("open Safari", 8_192, "update_plan,keep,files,system,web,calendar,contacts,find_tools,use_tool cda5668bbc42"),
-        ("what's on my calendar tomorrow", 16_384, "update_plan,resolve,keep,files,system,web,calendar,memory,contacts,brief,notify,messages,shell,screen_context,find_tools,use_tool ec2d4f2fee53"),
+        ("what's on my calendar tomorrow", 8_192, "update_plan,keep,files,system,web,calendar,contacts,find_tools,use_tool 3d7f2e4bffad"),
+        ("open Safari", 8_192, "update_plan,keep,files,system,web,calendar,contacts,find_tools,use_tool 9a90ab001f43"),
+        ("what's on my calendar tomorrow", 16_384, "update_plan,resolve,keep,files,system,web,calendar,memory,contacts,brief,notify,messages,shell,screen_context,find_tools,use_tool 8c3992945e4f"),
         ("hey", 16_384, "update_plan,resolve,keep,files,system,web,calendar,memory,contacts,brief,notify,messages,shell,screen_context,find_tools,use_tool ec2d4f2fee53"),
         ("hey", 200_000, "update_plan,resolve,keep,files,system,web,calendar,memory,contacts,brief,notify,messages,mail,shell,computer,screen_context,desktop_worker,apps,app,browse,clipboard,shortcuts,reminders,settings,models,connections,memory_edit,board,walkthrough,card,automation,read_skill,find_mcp_tools,call_mcp_tool,verify_task,window_dom,verify_window_dom,find_tools 3d3f1b2f2640"),
         ("what's on my screen?", 200_000, "update_plan,resolve,keep,files,system,web,calendar,memory,contacts,brief,notify,messages,mail,shell,computer,screen_context,desktop_worker,apps,app,browse,clipboard,shortcuts,reminders,settings,models,connections,memory_edit,board,walkthrough,card,automation,read_skill,find_mcp_tools,call_mcp_tool,verify_task,window_dom,verify_window_dom,find_tools 4168f4230bc7")

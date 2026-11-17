@@ -307,6 +307,7 @@ private final class SandboxProcess: ProcessRunning {
         var context = [Self.turnContext(for: intent)]
         if DesktopRequestPolicy.wantsWalkthrough(words) { context.append(DesktopRequestPolicy.walkthroughGuidance) }
         if readOnly { context.append(DesktopRequestPolicy.guidance) }
+        context.append(AppPlaybooks.bundled.note(goal: words, front: "", characters: min(AppPlaybooks.maxCharacters, window / 6)))
         if TurnIntent.launchesAnApp(TurnIntent.Words(words), apps: []) { context.append(TurnIntent.appNote) }
         context.append(blocked)
         if !readOnly, !holdsBoard { context.append(SystemPrompt.board) }
@@ -328,11 +329,11 @@ private final class SandboxProcess: ProcessRunning {
 /// AppTests/TurnKitTests.swift holds the same strings. A change to the prompt or tool list fails both until this suite's mirror and both tables agree.
 private let fingerprintScenarios: [(words: String, window: Int, expected: String)] = [
     ("hey", 4_096, "update_plan,keep,files,system,find_tools,use_tool d488e39b3206"),
-    ("what's on my calendar tomorrow", 4_096, "update_plan,keep,files,system,find_tools,use_tool d165b4d78cfd"),
+    ("what's on my calendar tomorrow", 4_096, "update_plan,keep,files,system,find_tools,use_tool 4b4e8ca8863e"),
     ("what's on my screen?", 16_384, "update_plan,resolve,keep,files,system,web,calendar,memory,contacts,brief,notify,messages,shell,screen_context,find_tools,use_tool 2306ffecfc32"),
-    ("what's on my calendar tomorrow", 8_192, "update_plan,keep,files,system,web,calendar,contacts,find_tools,use_tool d165b4d78cfd"),
-    ("open Safari", 8_192, "update_plan,keep,files,system,web,calendar,contacts,find_tools,use_tool cda5668bbc42"),
-    ("what's on my calendar tomorrow", 16_384, "update_plan,resolve,keep,files,system,web,calendar,memory,contacts,brief,notify,messages,shell,screen_context,find_tools,use_tool ec2d4f2fee53"),
+    ("what's on my calendar tomorrow", 8_192, "update_plan,keep,files,system,web,calendar,contacts,find_tools,use_tool 3d7f2e4bffad"),
+    ("open Safari", 8_192, "update_plan,keep,files,system,web,calendar,contacts,find_tools,use_tool 9a90ab001f43"),
+    ("what's on my calendar tomorrow", 16_384, "update_plan,resolve,keep,files,system,web,calendar,memory,contacts,brief,notify,messages,shell,screen_context,find_tools,use_tool 8c3992945e4f"),
     ("hey", 16_384, "update_plan,resolve,keep,files,system,web,calendar,memory,contacts,brief,notify,messages,shell,screen_context,find_tools,use_tool ec2d4f2fee53"),
     ("hey", 200_000, "update_plan,resolve,keep,files,system,web,calendar,memory,contacts,brief,notify,messages,mail,shell,computer,screen_context,desktop_worker,apps,app,browse,clipboard,shortcuts,reminders,settings,models,connections,memory_edit,board,walkthrough,card,automation,read_skill,find_mcp_tools,call_mcp_tool,verify_task,window_dom,verify_window_dom,find_tools 3d3f1b2f2640"),
     ("what's on my screen?", 200_000, "update_plan,resolve,keep,files,system,web,calendar,memory,contacts,brief,notify,messages,mail,shell,computer,screen_context,desktop_worker,apps,app,browse,clipboard,shortcuts,reminders,settings,models,connections,memory_edit,board,walkthrough,card,automation,read_skill,find_mcp_tools,call_mcp_tool,verify_task,window_dom,verify_window_dom,find_tools 4168f4230bc7")

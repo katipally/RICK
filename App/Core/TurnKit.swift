@@ -158,6 +158,8 @@ extension RickCore {
         var localSeesImages: Bool
         var store: MemoryStore?
         var routes: LearnedRoutes?
+        /// The words of the names of the person's own skills, whose apps they cover in place of a bundled playbook.
+        var coveredApps: Set<String>
         /// The app in front when the message was sent, or "".
         var front: String
         var lessons: MemoryStore
@@ -176,6 +178,7 @@ extension RickCore {
         var notes: String
         var recall: String
         var routes = LearnedRoutes.Recalled()
+        var playbook = ""
         var snapshot: ProbeSnapshot
         var states: [String: MCPDependencyStatus]
         var dependencies: [String: MCPDependencyStatus]
@@ -218,8 +221,9 @@ extension RickCore {
         let recalling = Perf.begin(.turnRecall)
         let recall = runsModel ? await memoryRecall(from: await candidates, store: input.store, shown: ([notes] + input.earlier).joined(separator: "\n"), contextTokens: memoryWindow, task: input.taskID) : ""
         let offered: LearnedRoutes.Recalled = runsModel && input.source.isPersonsOwnRequest ? input.routes?.recall(goal: input.intentWords, front: input.front, characters: min(1_600, memoryWindow / 6)) ?? LearnedRoutes.Recalled() : LearnedRoutes.Recalled()
+        let playbook = runsModel ? AppPlaybooks.bundled.note(goal: input.intentWords, front: input.front, characters: min(AppPlaybooks.maxCharacters, memoryWindow / 6), covered: input.coveredApps) : ""
         Perf.end(recalling)
-        return TurnRead(memoryWindow: memoryWindow, notes: notes, recall: recall, routes: offered, snapshot: snapshot, states: found, dependencies: await dependencies, words: words, apps: apps, intent: intent)
+        return TurnRead(memoryWindow: memoryWindow, notes: notes, recall: recall, routes: offered, playbook: playbook, snapshot: snapshot, states: found, dependencies: await dependencies, words: words, apps: apps, intent: intent)
     }
 
     /// The windows the route can land on and what the message names that Rick knows, read off the main actor so the turn resumes on it once. The people are read for whether any target leaves this Mac.
@@ -252,7 +256,7 @@ extension RickCore {
         let planServers = plan?.tools.map(\.server) ?? []
         let earlier = Self.earlierContexts(Array(messages.dropLast()), folded: foldSummary != nil)
         let inputs = TurnReads(source: source, intentWords: intentText, messages: messages, desktop: readOnly || plan != nil || skill != nil, memory: memory, namespace: role?.memoryNamespace, taskID: taskID, windows: windows, router: router, local: local,
-                                      localSeesImages: localSeesImages, store: toolSystem.memory, routes: routes, front: front, lessons: lessons, probes: probes, mcp: mcp, skillServers: skillServers, servers: servers.map(\.name), workspace: toolSystem.workspace, ownPID: toolSystem.ownPID, earlier: earlier)
+                                      localSeesImages: localSeesImages, store: toolSystem.memory, routes: routes, coveredApps: AppPlaybooks.covered(by: enabledSkills.filter { $0.directory != nil }.map(\.name)), front: front, lessons: lessons, probes: probes, mcp: mcp, skillServers: skillServers, servers: servers.map(\.name), workspace: toolSystem.workspace, ownPID: toolSystem.ownPID, earlier: earlier)
         let trace = ToolTrace()
         let planState = PlanState()
         let appMaps = await appConnector.current()
@@ -377,6 +381,7 @@ extension RickCore {
         parts.append(recall)
         parts.append(read.routes.text)
         parts.append(skillNote)
+        parts.append(read.playbook)
         if !planServers.isEmpty { parts.append("This skill's MCP servers: \(Set(planServers).sorted().joined(separator: ", ")). Where their tools are not listed as mcp_* tools, use find_mcp_tools, then call_mcp_tool.") }
         if let line = plan?.unavailableLine { parts.append(line) }
         if source == .voice { parts.append(SystemPrompt.voice) }
