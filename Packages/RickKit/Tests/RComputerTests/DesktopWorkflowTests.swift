@@ -63,10 +63,23 @@ import Testing
     #expect(!text.contains("\u{2014}") && !DesktopWorkflows.guidanceTrimmed.contains("\u{2014}"))
 }
 
+@Test func guidanceTellsWhichCardsTheHostShowsAndAllowsOneStepGoalsWithoutAPlan() {
+    for text in [DesktopWorkflows.guidance, DesktopWorkflows.guidanceTrimmed] {
+        #expect(text.contains("declined or unanswered card is final"))
+        #expect(text.contains("Privacy & Security") && !text.contains("send, delete, buy"))
+    }
+    #expect(DesktopWorkflows.guidance.contains("needs neither") && DesktopWorkflows.guidance.contains("sent with update_plan and the first read"))
+    #expect(DesktopWorkflows.guidanceTrimmed.contains("sent with resolve and the first read"))
+}
+
+@Test func theWorkflowsAdmitTheWorkerBlocksUntilDone() {
+    #expect(!DesktopWorkflows.guidance.contains("can run in the background") && DesktopWorkflows.guidance.contains("blocks until done"))
+}
+
 @Test func guidancePicksTheTrimmedVariantBelowTheExtendedWindow() {
     #expect(DesktopWorkflows.guidance(contextTokens: 8_000) == DesktopWorkflows.guidanceTrimmed)
     #expect(DesktopWorkflows.guidance(contextTokens: SystemPrompt.planningFrom) == DesktopWorkflows.guidance)
-    #expect(DesktopWorkflows.guidance.split(whereSeparator: \.isWhitespace).count <= 940 && DesktopWorkflows.guidanceTrimmed.split(whereSeparator: \.isWhitespace).count <= 290)
+    #expect(DesktopWorkflows.guidance.split(whereSeparator: \.isWhitespace).count <= 1010 && DesktopWorkflows.guidanceTrimmed.split(whereSeparator: \.isWhitespace).count <= 310)
 }
 
 @Test func theWorkerGuidanceNamesOnlyToolsTheWorkerHasAndTypeIsOneLine() {

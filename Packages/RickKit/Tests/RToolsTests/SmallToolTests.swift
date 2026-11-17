@@ -336,6 +336,79 @@ struct SmallToolTests {
         #expect(tool.plan.completion?.verified == true)
     }
 
+    private func driven(_ h: Harness, step: String = "Turn Dark on in Settings") async throws -> UpdatePlanTool {
+        let tool = UpdatePlanTool(gate: h.gate)
+        _ = try await tool.call(arguments: UpdatePlanArguments(plan: [PlanStep(step: step, status: .in_progress)]))
+        tool.plan.record(.init(tool: "computer", arguments: #"{"action":"click","label":"Dark"}"#, app: "com.apple.systempreferences"))
+        return tool
+    }
+
+    @Test func aStepThatDroveAnAppNeedsADoneWhenOnceThenIsAcceptedAsUnverified() async throws {
+        let h = Harness()
+        defer { h.cleanUp() }
+        let tool = try await driven(h)
+        let done = UpdatePlanArguments(plan: [PlanStep(step: "Turn Dark on in Settings", status: .completed)])
+        let first = try await tool.call(arguments: done)
+        #expect(first.contains("[>] Turn Dark on in Settings") && first.contains("add a done_when") && tool.plan.completion == nil)
+        let second = try await tool.call(arguments: done)
+        #expect(second.contains("[x]") && tool.plan.completion?.verified == false)
+    }
+
+    @Test func aStepThatChangedNothingInAnAppNeedsNoDoneWhen() async throws {
+        let h = Harness()
+        defer { h.cleanUp() }
+        let tool = UpdatePlanTool(gate: h.gate)
+        _ = try await tool.call(arguments: UpdatePlanArguments(plan: [PlanStep(step: "Find the file", status: .in_progress)]))
+        tool.plan.record(.init(tool: "files", arguments: #"{"action":"search"}"#, app: nil))
+        #expect(try await tool.call(arguments: UpdatePlanArguments(plan: [PlanStep(step: "Find the file", status: .completed)])).contains("[x] Find the file"))
+    }
+
+    @Test func aCheckThatOnlyFindsALabelTheStepNamedIsRefusedAndAValueCheckIsNot() async throws {
+        let h = Harness()
+        defer { h.cleanUp() }
+        var tool = try await driven(h)
+        tool.checks.element = { _, _, _ in (true, "found") }
+        let tautology = PlanCheck(kind: .element, app: "com.apple.systempreferences", target: "dark", expected: "")
+        let refused = try await tool.call(arguments: UpdatePlanArguments(plan: [PlanStep(step: "Turn Dark on in Settings", status: .completed, done_when: tautology)]))
+        #expect(refused.contains("proves nothing") && refused.contains("[>]") && tool.plan.completion == nil)
+        let value = PlanCheck(kind: .value, app: "com.apple.systempreferences", target: "Appearance", expected: "Dark")
+        let accepted = try await tool.call(arguments: UpdatePlanArguments(plan: [PlanStep(step: "Turn Dark on in Settings", status: .completed, done_when: value)]))
+        #expect(accepted.contains("[x]") && tool.plan.completion?.verified == true)
+    }
+
+    @Test func aRewordedStepKeepsItsCheckAndItsFailedRoutes() async throws {
+        let h = Harness()
+        defer { h.cleanUp() }
+        let tool = UpdatePlanTool(gate: h.gate)
+        let check = PlanCheck(kind: .file, app: "", target: h.root.appending(path: "x.txt").path, expected: "")
+        _ = try await tool.call(arguments: UpdatePlanArguments(plan: [PlanStep(step: "Save report", status: .in_progress, done_when: check)]))
+        _ = tool.plan.failure(route: "computer.click", reads: false, evidence: "no effect")
+        _ = try await tool.call(arguments: UpdatePlanArguments(plan: [PlanStep(step: "Save the report as x.txt", status: .in_progress)]))
+        #expect(tool.plan.items.first?.check == check && tool.plan.items.first?.failedRoutes == ["computer.click"])
+        let refused = try await tool.call(arguments: UpdatePlanArguments(plan: [PlanStep(step: "Save the report again", status: .completed)]))
+        #expect(refused.contains("its check failed"))
+    }
+
+    @Test func frontmostMeansRunningAndNeverCountsAsVerified() async throws {
+        let h = Harness()
+        defer { h.cleanUp() }
+        var tool = UpdatePlanTool(gate: h.gate)
+        tool.checks.running = { $0 == "Notes" ? "Notes" : nil }
+        let step: (String) -> UpdatePlanArguments = { app in UpdatePlanArguments(plan: [PlanStep(step: "Open the app", status: .completed, done_when: PlanCheck(kind: .frontmost, app: app, target: "", expected: ""))]) }
+        let missing = try await tool.call(arguments: step("Mail"))
+        #expect(missing.contains("Mail is not running") && tool.plan.completion == nil)
+        let running = try await tool.call(arguments: step("Notes"))
+        #expect(running.contains("[x]") && tool.plan.completion?.verified == false)
+    }
+
+    @Test func blockedAndCancelledStepsAreMarkedAndNeverMakeAPlanComplete() async throws {
+        let h = Harness()
+        defer { h.cleanUp() }
+        let tool = UpdatePlanTool(gate: h.gate)
+        let text = try await tool.call(arguments: UpdatePlanArguments(plan: [PlanStep(step: "Read", status: .completed), PlanStep(step: "Pay", status: .blocked), PlanStep(step: "Email", status: .cancelled)]))
+        #expect(text == "Plan updated:\n[x] Read\n[!] Pay\n[-] Email" && tool.plan.completion == nil)
+    }
+
     @Test func updatePlanClipsLongStepsAndRejectsNoStepsOrTooMany() async throws {
         let h = Harness()
         defer { h.cleanUp() }

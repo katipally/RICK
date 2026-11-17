@@ -10,6 +10,11 @@ enum ReplyText {
         return reply.suffix(RickLimits.Reply.tail).contains(#/(?i)\b(?:let me (?:now|go ahead)|i['’]ll (?:now|go ahead)|i will (?:now|go ahead)|now i(?:['’]ll| will)|next[,:] i(?:['’]ll| will| am going to))\b[^.!?\n]{0,100}[.:…]?\s*$/#)
     }
 
+    /// A reply that says the work stopped on something only the user can clear, so a reminder about open steps would only make it repeat itself. O(length).
+    static func statesBlock(_ text: String) -> Bool {
+        text.lowercased().contains(#/\b(?:captcha|sign(?:ed)?[ -]?in|log(?:ged)?[ -]?in|permission|declined|blocked|needs? you to|need your)\b/#)
+    }
+
     /// A reply that is a collapsed fragment, not a terse answer: a token that opens mid-punctuation ("?warming"). A word is never one, in any script:
     /// "42", "SQLite", "Done.", "π" and "こんにちは" never match.
     static func isFragment(_ text: String) -> Bool {

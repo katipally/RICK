@@ -10,9 +10,10 @@ public struct PlanChecks: Sendable {
     var paths = FilePaths(home: FileManager.default.homeDirectoryForCurrentUser)
     /// Reads one control through the computer tool's verify path; `app`, label and expected text in, nil when the app cannot answer.
     var element: (@Sendable (_ app: String, _ label: String, _ text: String) async -> (met: Bool?, evidence: String))?
-    /// The name and bundle ID of the app in front.
-    var frontmost: @Sendable () -> (name: String, bundleID: String)? = {
-        NSWorkspace.shared.frontmostApplication.map { ($0.localizedName ?? "", $0.bundleIdentifier ?? "") }
+    /// The name of the running app whose bundle ID or name is `app`. Background control never raises an app, so being in front is not a fact to check.
+    var running: @Sendable (_ app: String) -> String? = { app in
+        let want = app.lowercased()
+        return NSWorkspace.shared.runningApplications.first { $0.bundleIdentifier?.lowercased() == want || $0.localizedName?.lowercased() == want }.map { $0.localizedName ?? app }
     }
 
     public init() {}
@@ -29,10 +30,8 @@ public struct PlanChecks: Sendable {
             guard let url = try? paths.resolve(check.target), (try? paths.checkReadable(url)) != nil else { return .unknown("path \(check.target) cannot be checked") }
             return FileManager.default.fileExists(atPath: url.path) ? .met("file exists: \(url.path)") : .unmet("no file at \(url.path)")
         case .frontmost:
-            guard let front = frontmost() else { return .unknown("no app is in front") }
-            let want = check.app.lowercased()
-            let matches = !want.isEmpty && (front.bundleID.lowercased() == want || front.name.lowercased() == want)
-            return matches ? .met("\(front.name) is in front") : .unmet("\(front.name.isEmpty ? front.bundleID : front.name) is in front, not \(check.app)")
+            guard !check.app.isEmpty else { return .unknown("no app named") }
+            return running(check.app).map { .unknown("\($0) is running, which does not show this step's result") } ?? .unmet("\(check.app) is not running")
         case .element, .value:
             guard let element else { return .unknown("no screen reader for this turn") }
             let read = await element(check.app, check.target, check.kind == .value ? check.expected : "")
@@ -53,19 +52,29 @@ public struct UpdatePlanTool: Tool, PlanCarrying {
     var window = Int.max
 
     public var description: String {
-        window < SystemPrompt.planningFrom ? "Step list for a job of 3+ steps. Send every step each time, one in_progress at most."
-            : "Step list for a goal of 2+ steps. Send every step each time, one in_progress at most. A step may carry done_when (element or value: app and control label; file: path; frontmost: app); the host checks it before the step can be completed, and a failed check keeps it open."
+        window < SystemPrompt.planningFrom ? "Step list for a job of 2+ dependent steps. Send every step each time, one in_progress at most."
+            : "Step list for a goal of 2+ dependent steps. Send every step each time, one in_progress at most. A step may carry done_when (value: app, control label and the text it holds; element: app and label; file: path; frontmost: app is running, never proof); after a step drives an app, give it a value or file check. The host checks it before the step can be completed, and a failed check keeps it open."
     }
 
     public func call(arguments a: UpdatePlanArguments) async throws -> String {
         try await gate.run(name, "update", "\(a.plan.count) steps", ask: { nil }) {
             guard (1...UpdatePlanArguments.maxSteps).contains(a.plan.count) else { throw ChatError.invalidRequest("Give 1 to \(UpdatePlanArguments.maxSteps) steps.") }
-            let before = Dictionary(plan.items.map { ($0.step, $0) }, uniquingKeysWith: { first, _ in first })
+            let kept = plan.items, byText = Dictionary(kept.map { ($0.step, $0) }, uniquingKeysWith: { first, _ in first })
             var items: [PlanState.Item] = [], refused: [String] = []
             for (number, step) in a.plan.enumerated() {
-                let text = Page.clip(step.step, UpdatePlanArguments.maxStepCharacters), old = before[text]
-                var item = PlanState.Item(step: text, status: step.status, check: step.done_when ?? old?.check, proof: old?.proof ?? .none, actions: old?.actions ?? [], failures: old?.failures ?? 0)
+                // A step keeps its check, actions and failed routes when it is reworded, so a replan cannot shed them.
+                let text = Page.clip(step.step, UpdatePlanArguments.maxStepCharacters), old = byText[text] ?? (number < kept.count ? kept[number] : nil)
+                var item = PlanState.Item(step: text, status: step.status, check: step.done_when ?? old?.check, proof: old?.proof ?? .none, actions: old?.actions ?? [], failedRoutes: old?.failedRoutes ?? [], askedForCheck: old?.askedForCheck ?? false)
                 if item.status == .completed, !(old?.status == .completed && old?.check == item.check) {
+                    if let why = Self.weak(item) {
+                        item.askedForCheck = item.askedForCheck || item.check == nil
+                        if item.check != nil || !(old?.askedForCheck ?? false) {
+                            (item.status, item.proof) = (.in_progress, .none)
+                            refused.append("Step \(number + 1) is not done: \(why)")
+                            items.append(item)
+                            continue
+                        }
+                    }
                     switch await checks.read(item.check) {
                     case .met(let seen): item.proof = .checked(seen)
                     case .unknown(let why): item.proof = .unverified(why)
@@ -86,11 +95,23 @@ public struct UpdatePlanTool: Tool, PlanCarrying {
         }
     }
 
+    /// Why a step that drove an app may not complete yet; nil when it may. A check that only finds a label the step or its own call named proves nothing. O(actions).
+    /// A step with no check is sent back once, then accepted as unverified, so a goal with nothing to read is not stuck.
+    private static func weak(_ item: PlanState.Item) -> String? {
+        guard item.changedApp else { return nil }
+        guard let check = item.check else { return "it changed an app, so add a done_when (a value or file check) and complete it again." }
+        let label = check.target.lowercased()
+        guard check.kind == .element, !label.isEmpty, item.step.lowercased().contains(label) || item.actions.contains(where: { $0.arguments.lowercased().contains(label) }) else { return nil }
+        return "its check only finds \(check.target), a label the step named, which proves nothing. Check a value or state the step changed instead."
+    }
+
     private static func mark(_ status: PlanStatus) -> String {
         switch status {
         case .pending: "[ ]"
         case .in_progress: "[>]"
         case .completed: "[x]"
+        case .blocked: "[!]"
+        case .cancelled: "[-]"
         }
     }
 }

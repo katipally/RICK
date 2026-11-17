@@ -115,3 +115,26 @@ private let ordinary: @Sendable (String) -> Bool = { _ in false }
     let route = try #require(one.save(goal: "make a new note", completion: try done(plan()), isSensitive: ordinary))
     #expect(two.all().count == 1 && two.remove(id: route.id) && one.all().isEmpty && !one.remove(id: "nope"))
 }
+
+@Test func stepTextIsKeptWhenLongAndIdentifiersAndQuotedSpansAreTaken() throws {
+    let routes = store()
+    let state = PlanState()
+    let text = #"In Mail reply to alex@example.com about "Q3 budget" and attach ~/Downloads/plan.pdf, then check https://x.test/a?id=7 and confirm the draft shows the attachment"#
+    state.replace([.init(step: text, status: .completed, check: PlanCheck(kind: .element, app: "Mail", target: "Draft", expected: ""), proof: .checked("saw"), actions: [.init(tool: "computer", arguments: #"{"action":"click"}"#, app: "Mail")])])
+    let saved = try #require(routes.save(goal: "reply to the last email", completion: try done(state), isSensitive: ordinary))
+    let kept = try #require(saved.steps.first?.text)
+    #expect(kept.hasPrefix("In Mail reply to ") && kept.hasSuffix("confirm the draft shows the attachment") && kept != LearnedRoutes.placeholder)
+    #expect(!kept.contains("alex@") && !kept.contains("Q3 budget") && !kept.contains("Downloads") && !kept.contains("id=7"))
+    #expect(LearnedRoutes.stepText("key sk-abcdefghijklmnopqrstuvwxyz123456") == LearnedRoutes.placeholder)
+}
+
+@Test func aMissIsNotCountedAgainstARouteWhoseAppsThePlanNeverUsed() throws {
+    let routes = store()
+    let route = try #require(routes.save(goal: "make a new note", completion: try done(plan()), isSensitive: ordinary))
+    let calendar = plan(app: "Calendar")
+    routes.ended(.complete, plan: calendar, offered: [route.id], goal: nil, isSensitive: ordinary)
+    #expect(routes.all().first?.failures == 0)
+    let notes = plan(proof: .unverified("x"))
+    routes.ended(.complete, plan: notes, offered: [route.id], goal: nil, isSensitive: ordinary)
+    #expect(routes.all().first?.failures == 1)
+}

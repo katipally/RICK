@@ -98,7 +98,7 @@ public final class LearnedRoutes: Sendable {
                 guard let arguments = Self.redacted(action.arguments, tool: action.tool) else { return nil }
                 calls.append(.init(tool: action.tool, arguments: arguments, app: action.app))
             }
-            steps.append(.init(text: Self.clean(item.step), check: item.check.map(Self.check), calls: calls))
+            steps.append(.init(text: Self.stepText(item.step), check: item.check.map(Self.check), calls: calls))
         }
         let words = Self.tokens(goal), keys = Set(apps.flatMap(Self.appTokens))
         var route = LearnedRoute(id: String(UUID().uuidString.prefix(8)).lowercased(), goal: goal, apps: apps.map { $0.lowercased() }, steps: steps, saved: .now)
@@ -153,15 +153,22 @@ public final class LearnedRoutes: Sendable {
         case .stopped, .interrupted, .unavailable: false
         default: !plan.items.isEmpty
         }
-        if verified || tried { finished(offered, verified: verified) }
+        if verified || tried {
+            let used = Set((plan.items.flatMap(\.actions).compactMap(\.app) + plan.items.compactMap { $0.check?.app }).flatMap(Self.appTokens))
+            finished(offered, verified: verified, used: used)
+        }
         if verified, let done, let goal { save(goal: goal, completion: done, isSensitive: isSensitive) }
     }
 
-    /// Scores the routes a turn was offered once it ended: a verified run clears their misses, any other end counts one against each. A newer verified run of a similar goal replaces a route in `save`.
-    public func finished(_ ids: [String], verified: Bool) {
+    /// Scores the routes a turn was offered once it ended: a verified run clears their misses, any other end counts one against each whose apps the turn's plan used (`used` holds the words of those apps; nil counts every route).
+    /// A route the plan never touched was not tried, so it is not missed. A newer verified run of a similar goal replaces a route in `save`.
+    public func finished(_ ids: [String], verified: Bool, used: Set<String>? = nil) {
         guard !ids.isEmpty else { return }
         change { routes in
-            for at in routes.indices where ids.contains(routes[at].id) { routes[at].failures = verified ? 0 : routes[at].failures + 1 }
+            for at in routes.indices where ids.contains(routes[at].id) {
+                let tried = used.map { used in routes[at].apps.isEmpty || !Set(routes[at].apps.flatMap(Self.appTokens)).isDisjoint(with: used) } ?? true
+                if verified { routes[at].failures = 0 } else if tried { routes[at].failures += 1 }
+            }
         }
     }
 
@@ -204,6 +211,13 @@ public final class LearnedRoutes: Sendable {
     static func clean(_ value: String) -> String {
         value.count > maxValueCharacters || isPrivate(value) ? placeholder : value
     }
+
+    /// Plan text is the model's own words, so it is kept for a replay, with identifiers, quoted spans (what it copied off a screen or from the user) and credentials taken out. O(length).
+    static func stepText(_ text: String) -> String {
+        SecretGuard.looksSecret(text) ? placeholder : identifiers.stringByReplacingMatches(in: text, range: NSRange(text.startIndex..., in: text), withTemplate: placeholder)
+    }
+
+    private static let identifiers = NSRegularExpression.constant(#"[\w.+-]+@[\w-]+\.[\w.-]+|\+?\d[\d ()-]{8,}\d|/Users/[^\s/]+[^\s]*|~/[^\s]*|https?://[^\s]*\?[^\s]*|"[^"]*"|\u201C[^\u201D]*\u201D"#)
 
     static func check(_ check: PlanCheck) -> LearnedRoute.Check {
         .init(kind: check.kind.rawValue, app: check.app, target: clean(check.target), expected: check.kind == .value ? placeholder : clean(check.expected))

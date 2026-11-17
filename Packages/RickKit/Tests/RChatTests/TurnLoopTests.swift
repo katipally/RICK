@@ -437,6 +437,30 @@ private let promptEntry = Transcript.Entry.prompt(.init(segments: [.text(.init(c
         #expect(model.log.all.count == 3 && shape(outcome.added).filter { $0.hasPrefix("P:Note from Rick: Your plan still has 1 open step") }.count == 1)
     }
 
+    @Test func aReplyThatSaysItIsBlockedIsNotRemindedOfOpenSteps() async throws {
+        let model = ToolScriptModel(rounds: [[planCall([("Open the site", "completed"), ("Read it", "pending")])], [.say("I am blocked: the site needs you to sign in.")]], byRequest: true)
+        let outcome = try await run(loop(model, [PlanProbe()]))
+        #expect(model.log.all.count == 2 && !shape(outcome.added).contains { $0.hasPrefix("P:Note from Rick: Your plan still has") })
+    }
+
+    @Test func aPlanWhoseRemainingStepsAreBlockedOrCancelledIsNotReminded() async throws {
+        let model = ToolScriptModel(rounds: [[planCall([("Open the site", "completed"), ("Pay", "blocked"), ("Email", "cancelled")])], [.say("Opened it.")]], byRequest: true)
+        let outcome = try await run(loop(model, [PlanProbe()]))
+        #expect(model.log.all.count == 2 && !shape(outcome.added).contains { $0.hasPrefix("P:Note from Rick: Your plan still has") })
+    }
+
+    @Test func theReminderNamesTheOpenStep() async throws {
+        let model = ToolScriptModel(rounds: [[planCall([("Open the site", "completed"), ("Read the price", "pending")])], [.say("Opened it.")], [.say("Opened it.")]], byRequest: true)
+        let outcome = try await run(loop(model, [PlanProbe()]))
+        #expect(shape(outcome.added).contains { $0.contains("next: step 2 (Read the price)") })
+    }
+
+    @Test func aPlanAndAReadInOneRoundTakeOneRound() async throws {
+        let model = ToolScriptModel(rounds: [[planCall([("Read", "completed")]), call("c1", "a", tool: "memory")], [.say("Done.")]], byRequest: true)
+        let outcome = try await run(loop(model, [PlanProbe(), ProbeTool(name: "memory", reads: searches)]))
+        #expect(model.log.all.count == 2 && shape(outcome.added).last == "R:Done.")
+    }
+
     @Test func aFinishedPlanIsNotNudged() async throws {
         let model = ToolScriptModel(rounds: [[planCall([("Read", "completed"), ("Write", "completed")])], [.say("Done.")]], byRequest: true)
         let outcome = try await run(loop(model, [PlanProbe()]))

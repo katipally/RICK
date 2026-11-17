@@ -374,7 +374,7 @@ struct TurnLoop: Sendable {
                     if nudge == Self.degenerateFinalNudge { fragment = said.trimmingCharacters(in: .whitespacesAndNewlines) }
                     continue
                 }
-                if toolsAllowed, index + 1 < budget.rounds, let words = plan?.reminder() {
+                if toolsAllowed, index + 1 < budget.rounds, !ReplyText.statesBlock(said), let words = plan?.reminder() {
                     pendingNudge = Self.note(words)
                     continue
                 }
@@ -426,7 +426,7 @@ struct TurnLoop: Sendable {
                         if let plan, call.toolName != UpdatePlanArguments.toolName {
                             let inner = Self.effective(call)
                             if scopes[position].failed {
-                                if let words = plan.failure() { notes.append(Self.note(words)) }
+                                if let words = plan.failure(route: item.operation, reads: item.effect == .reads, evidence: produced.text) { notes.append(Self.note(words)) }
                             } else if item.effect == .acts {
                                 plan.record(.init(tool: inner.name, arguments: Self.recorded(inner.arguments.jsonString), app: Self.app(in: inner.arguments)))
                             }

@@ -99,6 +99,11 @@ private struct WorkerModel: ChatModel {
     #expect(try await tool.call(arguments: DesktopWorkerArguments(task: "", checkpointID: nil, listCheckpoints: true)).contains("unavailable"))
 }
 
+@Test @MainActor func theWorkerToolAdmitsItBlocksUntilTheJobIsDone() {
+    let description = DesktopWorkerTool(session: DesktopWorkerSession(trace: ToolTrace(), stopComputer: {}) { _ in WorkerModel() }).description
+    #expect(description.contains("waits until it finishes") && description.contains("use task start") && !description.contains("run in the background"))
+}
+
 @Test @MainActor func onlyListingCheckpointsIsAReadOnlyWorkerCall() {
     let tool = DesktopWorkerTool(session: DesktopWorkerSession(trace: ToolTrace(), stopComputer: {}) { _ in WorkerModel() })
     #expect(tool.isReadOnly(DesktopWorkerArguments(task: "", checkpointID: nil, listCheckpoints: true)))
