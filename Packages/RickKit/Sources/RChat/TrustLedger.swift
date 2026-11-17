@@ -20,6 +20,9 @@ final class TrustLedger: Sendable {
         var senders: [String: Set<String>] = [:]
     }
     private let state = OSAllocatedUnfairLock(initialState: State())
+    private let ownIdentities: @Sendable () -> Set<String>
+
+    init(ownIdentities: @escaping @Sendable () -> Set<String> = { OwnIdentities.keys }) { self.ownIdentities = ownIdentities }
     private typealias Item = (key: String, shown: String)
 
     /// Words the person wrote. O(length).
@@ -138,7 +141,7 @@ final class TrustLedger: Sendable {
         default: return nil
         }
         guard !items.isEmpty || !paths.isEmpty else { return nil }
-        let (trusted, sent, words) = state.withLock { state in (state.trusted.union(OwnIdentities.keys), answering.flatMap { state.senders[$0] } ?? [], state.words) }
+        let (trusted, sent, words) = state.withLock { state in (state.trusted.union(ownIdentities()), answering.flatMap { state.senders[$0] } ?? [], state.words) }
         if let refused = items.first(where: { $0.key.hasPrefix("!") }) { return "Blocked: \(refused.shown) Ask the user, or use one they named." }
         let reason = "so it may have come from screen, web, mail or file content. Ask the user, or use one they named."
         func named(_ item: Item) -> Bool {
@@ -184,7 +187,7 @@ final class TrustLedger: Sendable {
 
     private func qualifies(_ text: Any?, emptyAllowed: Bool = false) -> Bool {
         let tokens = Self.words((text as? String) ?? "")
-        return tokens.isEmpty ? emptyAllowed : Self.overlaps(tokens, state.withLock { $0.words })
+        return tokens.isEmpty ? emptyAllowed : Self.overlaps(tokens, state.withLock { $0.words }, all: true)
     }
 
     // MARK: normalizing
