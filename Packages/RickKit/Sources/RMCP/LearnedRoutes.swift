@@ -30,6 +30,19 @@ public struct LearnedRoute: Codable, Sendable, Equatable, Identifiable {
     public var demoted: Bool { failures >= LearnedRoutes.demoteAfter }
 }
 
+extension LearnedRoute {
+    /// Files written before a field existed still decode: a field with a default may be absent.
+    public init(from decoder: Decoder) throws {
+        let values = try decoder.container(keyedBy: CodingKeys.self)
+        id = try values.decode(String.self, forKey: .id)
+        goal = try values.decode(String.self, forKey: .goal)
+        apps = try values.decode([String].self, forKey: .apps)
+        steps = try values.decode([Step].self, forKey: .steps)
+        saved = try values.decode(Date.self, forKey: .saved)
+        failures = try values.decodeIfPresent(Int.self, forKey: .failures) ?? 0
+    }
+}
+
 /// Routes Rick learned from its own verified runs, kept in one file under the Rick folder. A person lists and removes them in Settings or with `rick routes`.
 /// They are not skills: a skill joins the cached prompt index and a person reviews it before it is used, while a route is saved after every verified run and offered
 /// per turn only when its apps and words match, so a hundred of them cost the prompt nothing. Callers hold one instance; the file is re-read when it changes on disk.
@@ -247,9 +260,34 @@ public final class LearnedRoutes: Sendable {
     private func load(_ cache: inout Cache) {
         let stamp = modified()
         guard stamp != cache.stamp else { return }
-        cache.routes = (try? Data(contentsOf: file)).flatMap { try? JSONDecoder().decode([LearnedRoute].self, from: $0) } ?? []
+        cache.routes = read()
         cache.stamp = stamp
         index(&cache)
+    }
+
+    /// An undecodable file is moved to `routes.json.bad` (replacing an older one) so the next save cannot overwrite it. A missing file is just empty.
+    private func read() -> [LearnedRoute] {
+        guard let data = try? Data(contentsOf: file) else { return [] }
+        do { return try JSONDecoder().decode([LearnedRoute].self, from: data) } catch {
+            let bad = file.appendingPathExtension("bad")
+            try? FileManager.default.removeItem(at: bad)
+            do { try FileManager.default.moveItem(at: file, to: bad) } catch { RickLog.error("Could not set aside unreadable learned routes: \(error.localizedDescription)") }
+            RickLog.error("Learned routes file did not decode (\(error.localizedDescription)); kept as \(bad.lastPathComponent)")
+            return []
+        }
+    }
+
+    /// Advisory `flock` on `routes.json.lock`, so the app and `rick routes remove` cannot interleave a read and a write. Waits about a second, then goes ahead unlocked.
+    private func locked<T>(_ body: () -> T) -> T {
+        let fd = open(file.appendingPathExtension("lock").path, O_RDWR | O_CREAT | O_CLOEXEC, 0o600)
+        guard fd >= 0 else { return body() }
+        defer { close(fd) }
+        let deadline = ContinuousClock.now + .seconds(1)
+        while flock(fd, LOCK_EX | LOCK_NB) != 0 {
+            guard errno == EWOULDBLOCK, ContinuousClock.now < deadline else { return body() }
+            usleep(1_000)
+        }
+        return body()
     }
 
     /// Read from the file system each time: a `URL` keeps the resource values it read first, so the same one would never see another process's write.
@@ -264,16 +302,19 @@ public final class LearnedRoutes: Sendable {
     }
 
     private func change<T>(_ body: (inout [LearnedRoute]) -> T) -> T {
-        cache.withLockUnchecked { cache in
-            load(&cache)
-            let result = body(&cache.routes)
-            index(&cache)
-            do {
-                try FileManager.default.createDirectory(at: file.deletingLastPathComponent(), withIntermediateDirectories: true)
-                try JSONEncoder().encode(cache.routes).write(to: file, options: .atomic)
-                cache.stamp = modified()
-            } catch { RickLog.error("Could not save learned routes: \(error.localizedDescription)") }
-            return result
+        try? FileManager.default.createDirectory(at: file.deletingLastPathComponent(), withIntermediateDirectories: true)
+        return cache.withLockUnchecked { cache in
+            locked {
+                cache.stamp = nil
+                load(&cache)
+                let result = body(&cache.routes)
+                index(&cache)
+                do {
+                    try JSONEncoder().encode(cache.routes).write(to: file, options: .atomic)
+                    cache.stamp = modified()
+                } catch { RickLog.error("Could not save learned routes: \(error.localizedDescription)") }
+                return result
+            }
         }
     }
 }

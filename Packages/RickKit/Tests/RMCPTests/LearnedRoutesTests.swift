@@ -138,3 +138,34 @@ private let ordinary: @Sendable (String) -> Bool = { _ in false }
     routes.ended(.complete, plan: notes, offered: [route.id], goal: nil, isSensitive: ordinary)
     #expect(routes.all().first?.failures == 1)
 }
+
+private func fileStore() -> (LearnedRoutes, URL) {
+    let file = FileManager.default.temporaryDirectory.appendingPathComponent("rick-routes-\(UUID().uuidString)/routes.json")
+    return (LearnedRoutes(file: file), file)
+}
+
+@Test func aFileWrittenBeforeFailuresExistedStillLoads() throws {
+    let (routes, file) = fileStore()
+    try FileManager.default.createDirectory(at: file.deletingLastPathComponent(), withIntermediateDirectories: true)
+    let old = #"[{"id":"a","goal":"g","apps":[],"steps":[],"saved":0}]"#
+    try Data(old.utf8).write(to: file)
+    #expect(routes.all().map(\.id) == ["a"] && routes.all().first?.failures == 0)
+}
+
+@Test func anUndecodableFileIsKeptAsBadBeforeAnyWrite() throws {
+    let (routes, file) = fileStore()
+    try FileManager.default.createDirectory(at: file.deletingLastPathComponent(), withIntermediateDirectories: true)
+    try Data("not json".utf8).write(to: file)
+    #expect(routes.all().isEmpty)
+    routes.remove(id: "x")
+    #expect(try String(contentsOf: file.appendingPathExtension("bad"), encoding: .utf8) == "not json")
+}
+
+@Test func aRemovalFromAnotherInstanceIsNotResurrected() throws {
+    let (first, file) = fileStore()
+    let saved = try #require(first.save(goal: "make a new note", completion: try done(plan()), isSensitive: ordinary))
+    let other = LearnedRoutes(file: file)
+    #expect(other.remove(id: saved.id))
+    #expect(first.remove(id: "unrelated") == false)
+    #expect(first.all().isEmpty && other.all().isEmpty)
+}

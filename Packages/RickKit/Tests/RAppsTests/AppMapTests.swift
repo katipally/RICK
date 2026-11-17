@@ -229,3 +229,20 @@ func problems(_ command: AppCommand, in app: FakeApp, terms: ScriptTerms = fakeT
     other.bundleID = "com.example.other"
     await #expect(throws: AppsError.self) { try await store.install(other) }
 }
+
+@Test func listSeesAnEditInPlaceAndAnOutsideRemoval() async throws {
+    let dir = FileManager.default.temporaryDirectory.appendingPathComponent("rapps-\(UUID().uuidString)", isDirectory: true)
+    defer { try? FileManager.default.removeItem(at: dir) }
+    let store = AppMapStore(directory: dir, defaults: AppMapStore.bundled, isInstalled: { _ in true })
+    var mine = try #require(await store.map(for: "com.apple.finder"))
+    mine.summary = "first"
+    try await store.install(mine)
+    #expect(await store.list().first { $0.bundleID == mine.bundleID }?.summary == "first")
+    mine.summary = "second"
+    let file = dir.appendingPathComponent("\(mine.bundleID).json")
+    try mine.json().write(to: file)
+    try FileManager.default.setAttributes([.modificationDate: Date().addingTimeInterval(60)], ofItemAtPath: file.path)
+    #expect(await store.list().first { $0.bundleID == mine.bundleID }?.summary == "second")
+    try FileManager.default.removeItem(at: file)
+    #expect(await store.list().first { $0.bundleID == mine.bundleID }?.summary != "second")
+}

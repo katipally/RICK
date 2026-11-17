@@ -7,6 +7,7 @@ public actor AppMapStore {
     public nonisolated let directory: URL
     private let defaults: [String: AppMap]
     private let isInstalled: @Sendable (String) -> Bool
+    private var cached: (stamp: [String: Date], own: [AppMap])?
 
     /// `defaults` apply until the user has their own map for that bundle id, and only while `isInstalled` says the app is there.
     public init(directory: URL, defaults: [AppMap] = [], isInstalled: @escaping @Sendable (String) -> Bool = { NSWorkspace.shared.urlForApplication(withBundleIdentifier: $0) != nil }) {
@@ -22,9 +23,18 @@ public actor AppMapStore {
     }()
 
     /// Every readable map plus the installed defaults the user has not replaced, sorted by app name then bundle id. Unreadable or oversized files are skipped.
+    /// The decoded own maps are cached against each file's modification date (plus the folder's, which catches a rename): O(F) stats and no decoding while nothing changed, O(F) decodes after.
+    /// Cost of that choice: an edit that lands in the same timestamp tick as the last read is missed; this store's own writes drop the cache.
     public func list() -> [AppMap] {
-        let own = ownFiles().sorted { $0.path < $1.path }.prefix(Self.maxMaps)
-            .compactMap { try? Self.read($0) }
+        let files = ownFiles().sorted { $0.path < $1.path }.prefix(Self.maxMaps)
+        var stamp = [String: Date]()
+        for url in files { stamp[url.lastPathComponent] = Self.modified(url) }
+        stamp[""] = Self.modified(directory)
+        let own: [AppMap]
+        if let cached, cached.stamp == stamp { own = cached.own } else {
+            own = files.compactMap { try? Self.read($0) }
+            cached = (stamp, own)
+        }
         let owned = Set(own.map(\.bundleID))
         return (own + defaults.values.filter { !owned.contains($0.bundleID) && isInstalled($0.bundleID) })
             .sorted { ($0.appName.lowercased(), $0.bundleID) < ($1.appName.lowercased(), $1.bundleID) }
@@ -59,12 +69,14 @@ public actor AppMapStore {
         if !FileManager.default.fileExists(atPath: file(map.bundleID).path), ownFiles().count >= Self.maxMaps { throw AppsError.invalidMap("at most \(Self.maxMaps) apps can have a CLI") }
         try FileManager.default.createDirectory(at: directory, withIntermediateDirectories: true, attributes: [.posixPermissions: 0o700])
         let target = file(map.bundleID)
+        cached = nil
         try data.write(to: target, options: .atomic)
         try FileManager.default.setAttributes([.posixPermissions: 0o600], ofItemAtPath: target.path)
     }
 
     public func remove(bundleID: String) throws {
         guard Self.safe(bundleID), FileManager.default.fileExists(atPath: file(bundleID).path) else { return }
+        cached = nil
         try FileManager.default.removeItem(at: file(bundleID))
     }
 
@@ -74,6 +86,11 @@ public actor AppMapStore {
         for g in map.groups.indices { for c in map.groups[g].commands.indices where map.groups[g].commands[c].name == command { map.groups[g].commands[c].enabled = enabled; found = true } }
         guard found else { throw AppsError.notFound(command) }
         try install(map)
+    }
+
+    /// `attributesOfItem`, not a URL: a URL keeps the resource values it read first and would not see another process's write.
+    private static func modified(_ url: URL) -> Date {
+        (try? FileManager.default.attributesOfItem(atPath: url.path))?[.modificationDate] as? Date ?? .distantPast
     }
 
     private func ownFiles() -> [URL] {
