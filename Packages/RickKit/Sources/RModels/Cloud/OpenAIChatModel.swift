@@ -97,10 +97,11 @@ struct OpenAIChatModel: LanguageModel {
             if !key.isEmpty { http.setValue("Bearer \(key)", forHTTPHeaderField: "Authorization") }
 
             struct Call { var id: String; var name: String; var sent = 0 }
-            var calls: [Call] = [], slots: [Int: Int] = [:], wrote = false
+            var calls: [Call] = [], slots: [Int: Int] = [:], wrote = false, completed = false
             let textID = UUID().uuidString, reasoningID = UUID().uuidString, callsID = UUID().uuidString
             try await configuration.transport.stream(http, key: key, clock: configuration.clock) { event in
                 if let error = event["error"] { throw Self.failure(inStream: error, key: key) }
+                if event["done"] as? Bool == true { completed = true; return }
                 if let used = event["usage"] as? [String: Any] {
                     let cached = (used["prompt_tokens_details"] as? [String: Any])?["cached_tokens"] as? Int ?? 0
                     let thought = (used["completion_tokens_details"] as? [String: Any])?["reasoning_tokens"] as? Int ?? 0
@@ -137,6 +138,7 @@ struct OpenAIChatModel: LanguageModel {
                     await channel.send(.toolCalls(entryID: callsID, action: .toolCall(id: calls[call].id, name: calls[call].name, action: .appendArguments(piece, tokenCount: 0))))
                 }
                 guard let reason = (choice["finish_reason"] as? String)?.lowercased(), !reason.isEmpty else { return }
+                completed = true
                 if reason == "content_filter" { throw ChatError.modelDeclined(String(localized: "The provider's content filter stopped this reply. Rephrase the request, or switch models.", bundle: .module, comment: "Chat error banner")) }
                 if reason == "length" {
                     if !calls.isEmpty { throw Wire.cutOffInToolCall }
@@ -147,6 +149,8 @@ struct OpenAIChatModel: LanguageModel {
                     await channel.send(.toolCalls(entryID: callsID, action: .toolCall(id: calls[call].id, name: calls[call].name, action: .appendArguments("{}", tokenCount: 0))))
                 }
             }
+            // A stream that ends before the model said it was done is a cut connection, not a short answer.
+            guard completed else { throw URLError(.networkConnectionLost) }
         }
 
         /// An error object inside a 200 stream, as the status it would have had outside one. Servers name the cause in `code` or `type`, or send a number.

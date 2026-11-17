@@ -30,7 +30,7 @@ struct OpenAIResponsesModel: LanguageModel {
             if !key.isEmpty { http.setValue("Bearer \(key)", forHTTPHeaderField: "Authorization") }
 
             enum Item { case reasoning(entryID: String), call(id: String, name: String, sent: Int) }
-            var items: [String: Item] = [:], wrote = false
+            var items: [String: Item] = [:], wrote = false, completed = false
             let textID = UUID().uuidString, callsID = UUID().uuidString
             try await configuration.transport.stream(http, key: key, clock: configuration.clock) { event in
                 let type = event["type"] as? String ?? ""
@@ -88,6 +88,7 @@ struct OpenAIResponsesModel: LanguageModel {
                 case "response.refusal.done":
                     if let refusal = event["refusal"] as? String, !refusal.isEmpty { throw ChatError.modelDeclined(refusal) }
                 case "response.completed", "response.incomplete":
+                    completed = true
                     let response = event["response"] as? [String: Any] ?? [:]
                     if let used = response["usage"] as? [String: Any] {
                         let cached = (used["input_tokens_details"] as? [String: Any])?["cached_tokens"] as? Int ?? 0
@@ -110,6 +111,8 @@ struct OpenAIResponsesModel: LanguageModel {
                 default: break
                 }
             }
+            // A stream that ends before the model said it was done is a cut connection, not a short answer.
+            guard completed else { throw URLError(.networkConnectionLost) }
         }
 
         /// An error inside a 200 stream, as the status it would have had outside one. An overflow keeps words the chat layer recognises, whatever the server wrote.

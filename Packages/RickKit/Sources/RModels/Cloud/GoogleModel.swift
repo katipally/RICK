@@ -39,7 +39,7 @@ struct GoogleModel: LanguageModel {
             for (name, value) in ["x-goog-api-key": key, "content-type": "application/json"] { http.setValue(value, forHTTPHeaderField: name) }
 
             let textID = UUID().uuidString, thoughtID = UUID().uuidString, callsID = UUID().uuidString
-            var called = false, wrote = false
+            var called = false, wrote = false, completed = false
             try await configuration.transport.stream(http, key: key, clock: configuration.clock) { event in
                 if let block = (event["promptFeedback"] as? [String: Any])?["blockReason"] as? String {
                     throw ChatError.modelDeclined(String(localized: "Gemini declined this request (\(block)). Rephrase it, or switch models.", bundle: .module, comment: "Chat error banner"))
@@ -65,6 +65,7 @@ struct GoogleModel: LanguageModel {
                         else { wrote = true; await channel.send(.response(entryID: textID, action: .appendText(text, tokenCount: 0))) }
                     }
                 }
+                if let reason = candidate["finishReason"] as? String, reason != "FINISH_REASON_UNSPECIFIED" { completed = true }
                 switch candidate["finishReason"] as? String {
                 case nil, "STOP", "FINISH_REASON_UNSPECIFIED": break
                 case "MAX_TOKENS":
@@ -78,6 +79,8 @@ struct GoogleModel: LanguageModel {
                     throw ChatError.modelDeclined(String(localized: "Gemini stopped this reply (\(reason)). Rephrase the request, or switch models.", bundle: .module, comment: "Chat error banner"))
                 }
             }
+            // A stream that ends before the model said it was done is a cut connection, not a short answer.
+            guard completed else { throw URLError(.networkConnectionLost) }
         }
 
         /// The request for one model round. Function results go back by tool name in the order the calls were made, each call

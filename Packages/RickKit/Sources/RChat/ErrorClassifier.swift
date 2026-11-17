@@ -6,7 +6,9 @@ public struct HTTPFailure: Error, LocalizedError, Equatable {
     public var status: Int
     public var retryAfter: Duration?
     public var message: String
-    public init(status: Int, retryAfter: Duration? = nil, message: String = "") { self.status = status; self.retryAfter = retryAfter; self.message = message }
+    /// The provider's machine-readable error code or type, such as `insufficient_quota`, when it sent one.
+    public var code: String?
+    public init(status: Int, retryAfter: Duration? = nil, message: String = "", code: String? = nil) { self.status = status; self.retryAfter = retryAfter; self.message = message; self.code = code }
 
     /// The wait a reply asks for, as delta-seconds (fractions allowed) or an HTTP date, never negative.
     public static func retryAfter(in response: HTTPURLResponse?) -> Duration? {
@@ -20,9 +22,9 @@ public struct HTTPFailure: Error, LocalizedError, Equatable {
     public var overflowsContext: Bool {
         status == 413 || status == 400 && ["too long", "exceeds the maximum", "context window", "context length", "token count exceeds"].contains { message.localizedCaseInsensitiveContains($0) }
     }
-    /// A provider with no credit left answers 402, or 400 or 429 with words about it.
+    /// A provider with no credit left answers 402, or 400 with words about it, or 429 with the hard-credit code. Other 429s, whose words also mention quota or billing, are per-minute limits that clear.
     var outOfCredit: Bool {
-        status == 402 || [400, 429].contains(status) && ["insufficient", "credit balance", "billing", "quota exceeded"].contains { message.localizedCaseInsensitiveContains($0) }
+        status == 402 || status == 400 && ["insufficient", "credit balance", "billing", "quota exceeded"].contains { message.localizedCaseInsensitiveContains($0) } || status == 429 && (code ?? message).contains("insufficient_quota")
     }
     /// A model id the provider does not serve is a 404, or a 400 that says so.
     var modelMissing: Bool {

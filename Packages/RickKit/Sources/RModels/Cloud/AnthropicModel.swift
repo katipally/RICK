@@ -94,7 +94,7 @@ struct AnthropicModel: LanguageModel {
             if drops { http.setValue(AnthropicModel.bindingBeta, forHTTPHeaderField: "anthropic-beta") }
 
             enum Block { case text(String), thinking(String), tool(id: String, name: String, sent: Int) }
-            var blocks: [Int: Block] = [:]
+            var blocks: [Int: Block] = [:], completed = false
             var input = LanguageModelExecutorGenerationChannel.Usage.Input(totalTokenCount: 0, cachedTokenCount: 0), output = 0, reasoning = 0, written = 0
             let callsID = UUID().uuidString
             func usage() -> LanguageModelExecutorGenerationChannel.Response.Action {
@@ -144,6 +144,7 @@ struct AnthropicModel: LanguageModel {
                     input = Self.input(from: used) ?? input
                     written = used?["cache_creation_input_tokens"] as? Int ?? written
                     await channel.send(.response(action: usage()))
+                    if (event["delta"] as? [String: Any])?["stop_reason"] is String { completed = true }
                     if (event["delta"] as? [String: Any])?["stop_reason"] as? String == "max_tokens" {
                         // The cut falls in the last block, so only that one can be a call with half its arguments.
                         let last = blocks.keys.max().flatMap { blocks[$0] }
@@ -151,11 +152,14 @@ struct AnthropicModel: LanguageModel {
                         if case .text(let id)? = last { await Wire.noteCutOff(channel, after: id, hadText: true) } else { await Wire.noteCutOff(channel, after: UUID().uuidString, hadText: false) }
                     }
                     if (event["delta"] as? [String: Any])?["stop_reason"] as? String == "refusal" { throw ChatError.modelDeclined(String(localized: "Claude declined this request. Rephrase it, or switch models.", bundle: .module, comment: "Chat error banner")) }
+                case "message_stop": completed = true
                 case "error":
                     throw CloudTransport.failure(inStream: event["error"] as? [String: Any] ?? [:], key: key)
                 default: break
                 }
             }
+            // A stream that ends before the model said it was done is a cut connection, not a short answer.
+            guard completed else { throw URLError(.networkConnectionLost) }
             RickLog.info("cache on \(configuration.dialect.provider.rawValue): \(input.cachedTokenCount) read, \(written) written, \(input.totalTokenCount - input.cachedTokenCount - written) uncached\(TurnTag.logSuffix)")
         }
 

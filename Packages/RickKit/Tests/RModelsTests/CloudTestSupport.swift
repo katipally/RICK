@@ -103,7 +103,7 @@ func geminiText(_ text: String) -> [String] {
 }
 
 func geminiCall(name: String, args: [String: Any], signature: String) -> [String] {
-    sse([["candidates": [["content": ["role": "model", "parts": [["functionCall": ["name": name, "args": args], "thoughtSignature": signature]]]]]]])
+    sse([["candidates": [["content": ["role": "model", "parts": [["functionCall": ["name": name, "args": args], "thoughtSignature": signature]]], "finishReason": "STOP"]]]])
 }
 
 func openAIChunk(_ delta: [String: Any], finish: String? = nil) -> [String: Any] {

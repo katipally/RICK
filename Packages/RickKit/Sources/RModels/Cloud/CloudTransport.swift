@@ -81,14 +81,20 @@ final class CloudTransport: Hashable, Sendable {
         guard (200..<300).contains(http.statusCode) else {
             var body = Data()
             for try await byte in bytes { body.append(byte); if body.count >= 16_384 { break } }
-            throw HTTPFailure(status: http.statusCode, retryAfter: HTTPFailure.retryAfter(in: http), message: Self.scrub(Self.message(in: body) ?? "", key: key))
+            throw HTTPFailure(status: http.statusCode, retryAfter: HTTPFailure.retryAfter(in: http), message: Self.scrub(Self.message(in: body) ?? "", key: key), code: Self.code(in: body))
         }
         for try await line in SSELines(bytes) {
             firstLine()
             clock.clock?.touch()
+            if line.hasPrefix("data:"), line.dropFirst(5).trimmingCharacters(in: .whitespaces) == "[DONE]" { try await handle(["done": true]); continue }
             guard line.hasPrefix("data:"), let payload = try? JSONSerialization.jsonObject(with: Data(line.dropFirst(5).utf8)) as? [String: Any] else { continue }
             try await handle(payload)
         }
+    }
+
+    private static func code(in body: Data) -> String? {
+        let error = (try? JSONSerialization.jsonObject(with: body) as? [String: Any])?["error"] as? [String: Any]
+        return error?["code"] as? String ?? error?["type"] as? String
     }
 
     private static func message(in body: Data) -> String? {
@@ -114,7 +120,7 @@ final class CloudTransport: Hashable, Sendable {
         case "invalid_request_error": 400
         default: 500
         }
-        return HTTPFailure(status: status, message: scrub(error["message"] as? String ?? "", key: key))
+        return HTTPFailure(status: status, message: scrub(error["message"] as? String ?? "", key: key), code: error["code"] as? String ?? error["type"] as? String)
     }
 }
 

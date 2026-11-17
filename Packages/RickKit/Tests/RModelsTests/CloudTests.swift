@@ -674,6 +674,19 @@ private func cutOffOutcome<M: LanguageModel>(_ model: (URLSession, String) -> M,
     return (emitted.texts, tool.ran, nil)
 }
 
+@Test func aStreamThatEndsBeforeTheModelFinishedIsACutConnectionAndACompleteOneIsNot() async {
+    func cut(_ result: (texts: [String], ran: [String], error: Error?)) -> Bool { (result.error as? URLError)?.code == .networkConnectionLost }
+    #expect(await cut(cutOffOutcome({ claudeModel($0, key: $1) }, chunks: Array(claudeText("Hello there").dropLast(2)))), "claude truncated")
+    #expect(await cut(cutOffOutcome({ openAIModel($0, key: $1) }, chunks: Array(openAIText("Hello there", done: false).prefix(2)))), "openai truncated")
+    #expect(await cut(cutOffOutcome({ responsesModel($0, key: $1) }, chunks: Array(responsesText("Hello there").dropLast()))), "responses truncated")
+    #expect(await cut(cutOffOutcome({ geminiModel($0, key: $1) }, chunks: sse([["candidates": [["content": ["role": "model", "parts": [["text": "Hello"]]]]]]]))), "gemini truncated")
+    #expect(await cutOffOutcome({ claudeModel($0, key: $1) }, chunks: claudeText("Hello there")).error == nil, "claude complete")
+    #expect(await cutOffOutcome({ openAIModel($0, key: $1) }, chunks: openAIText("Hello there")).error == nil, "openai complete")
+    #expect(await cutOffOutcome({ openAIModel($0, key: $1) }, chunks: Array(openAIText("Hello there").prefix(2)) + ["data: [DONE]\n\n"]).error == nil, "openai DONE alone")
+    #expect(await cutOffOutcome({ responsesModel($0, key: $1) }, chunks: responsesText("Hello there")).error == nil, "responses complete")
+    #expect(await cutOffOutcome({ geminiModel($0, key: $1) }, chunks: geminiText("Hello there")).error == nil, "gemini complete")
+}
+
 @Test func aClaudeReplyCutAtMaxTokensCarriesTheNotice() async {
     let result = await cutOffOutcome({ claudeModel($0, key: $1) }, chunks: claudeCut(["type": "text", "text": ""], delta: ["type": "text_delta", "text": "Partial"]))
     #expect(result.error == nil && result.texts.last?.hasSuffix(cutOff) == true && result.texts.last?.hasPrefix("Partial") == true)
