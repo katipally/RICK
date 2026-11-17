@@ -8,6 +8,8 @@ public final class SteerQueue: Sendable {
     public struct Item: Sendable, Equatable, Identifiable {
         public let id: Int
         public let text: String
+        /// Sent by the model through the task tool, so it is not the person's words.
+        public let fromModel: Bool
     }
 
     public static let maxItems = 20
@@ -27,13 +29,13 @@ public final class SteerQueue: Sendable {
 
     /// Nil when the message is blank or the queue is full. A longer message is cut to `maxCharacters`.
     @discardableResult
-    public func push(_ text: String) -> Item? {
+    public func push(_ text: String, fromModel: Bool = false) -> Item? {
         let words = String(text.trimmingCharacters(in: .whitespacesAndNewlines).prefix(Self.maxCharacters))
         guard !words.isEmpty else { return nil }
         let (item, woken) = state.withLock { state -> (Item?, [CheckedContinuation<Void, Never>]) in
             guard state.items.count < Self.maxItems, state.characters + words.count <= Self.maxTotalCharacters else { return (nil, []) }
             defer { state.next += 1; state.waiters = [:] }
-            let item = Item(id: state.next, text: words)
+            let item = Item(id: state.next, text: words, fromModel: fromModel)
             state.items.append(item); state.characters += words.count
             return (item, Array(state.waiters.values))
         }

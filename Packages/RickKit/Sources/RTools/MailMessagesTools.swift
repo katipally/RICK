@@ -101,8 +101,8 @@ public struct MailTool: Tool, ReadOnlyCall {
     }
 
     private func addresses(_ list: String?, required: Bool, field: String) throws -> [String] {
-        let found = (list ?? "").split(whereSeparator: { ",; \n".contains($0) }).map(String.init)
-        guard !required || !found.isEmpty, found.count <= 10, found.allSatisfy({ $0.wholeMatch(of: /[^@\s]+@[^@\s]+\.[^@\s]+/) != nil }) else {
+        let entries = Recipient.entries(list ?? ""), found = entries.compactMap(Recipient.address)
+        guard !required || !found.isEmpty, found.count <= 10, found.count == entries.count else {
             throw ChatError.invalidRequest("Provide up to 10 email addresses in \(field). Look up names with contacts first.")
         }
         return found
@@ -243,12 +243,9 @@ public struct MessagesTool: Tool {
 
     private func draft(_ a: MessagesArguments) throws -> (String, String) {
         let to = a.to.trimmingCharacters(in: .whitespacesAndNewlines)
-        let phone = to.filter { $0.isNumber || $0 == "+" }
-        let isEmail = to.wholeMatch(of: /[^@\s]+@[^@\s]+\.[^@\s]+/) != nil
-        let isPhone = to.allSatisfy { $0.isNumber || " +-().".contains($0) } && phone.filter(\.isNumber).count >= 7
-        guard isEmail || isPhone else { throw ChatError.invalidRequest("Provide a phone number with country code or an email in to. Look up names with contacts first.") }
+        guard let handle = Recipient.address(to) ?? Recipient.phone(to) else { throw ChatError.invalidRequest("Provide a phone number with country code or an email in to. Look up names with contacts first.") }
         guard let text = a.text.nonEmpty else { throw ChatError.invalidRequest("Provide text.") }
-        return (isEmail ? to : phone, text)
+        return (handle, text)
     }
 
     static let script = """

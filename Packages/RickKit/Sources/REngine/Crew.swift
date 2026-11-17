@@ -33,6 +33,7 @@ actor Crew {
     private struct State {
         let goal: String
         let userWords: String
+        let trusted: Set<String>
         var slots: [Slot]
         var asked = false
         var answer: String?
@@ -49,7 +50,7 @@ actor Crew {
     init(host: EngineHost, engine: Engine) { self.host = host; self.engine = engine }
 
     /// Creates the crew and a queued task per helper, then starts the helpers as slots allow. Returns the crew's task.
-    func start(goal: String, members: [CrewMember], userWords: String, startedBy: TaskID?) async throws -> TaskRecord {
+    func start(goal: String, members: [CrewMember], userWords: String, trusted: Set<String>, startedBy: TaskID?) async throws -> TaskRecord {
         var chat: String?
         if let startedBy { chat = (try? await host.store.task(startedBy))?.conversation }
         let root = TaskRecord(origin: TaskRecord.crewOrigin, goal: goal, progress: Self.working(members.count), conversation: chat)
@@ -57,7 +58,7 @@ actor Crew {
         var slots: [Slot] = []
         do {
             for member in members {
-                let worker = try await addWorker(member, brief: member.brief, root: root.id, userWords: userWords)
+                let worker = try await addWorker(member, brief: member.brief, root: root.id, userWords: userWords, trusted: trusted)
                 slots.append(Slot(member: member, worker: worker, brief: member.brief))
             }
         } catch {
@@ -65,7 +66,7 @@ actor Crew {
             await finish(root.id, status: .cancelled, outcome: .cancelled, report: "Rick could not start the helpers: \(error.localizedDescription)")
             throw error
         }
-        var state = State(goal: goal, userWords: userWords, slots: slots)
+        var state = State(goal: goal, userWords: userWords, trusted: trusted, slots: slots)
         state.timer = Task { [root = root.id] in
             try? await Task.sleep(for: Self.deadline, tolerance: .seconds(30))
             if !Task.isCancelled { await self.expire(root) }
@@ -95,7 +96,7 @@ actor Crew {
         var retryBrief = ""
         if critique != nil, !slot.retried, !slot.member.role.handsOff {
             retryBrief = String((slot.member.brief + "\n\nA reviewer found your previous report did not meet this brief: \(critique ?? "")\nYour previous report:\n" + String(record.report.prefix(Self.reportLimit)) + "\nFix that and report again.").prefix(4500))
-            next = try? await addWorker(slot.member, brief: retryBrief, root: root, userWords: before.userWords)
+            next = try? await addWorker(slot.member, brief: retryBrief, root: root, userWords: before.userWords, trusted: before.trusted)
         }
         guard var state = crews[root], let now = state.slots.firstIndex(where: { $0.worker == id }) else { return }
         if let next {
@@ -168,10 +169,10 @@ actor Crew {
 
     // MARK: Helpers
 
-    private func addWorker(_ member: CrewMember, brief: String, root: TaskID, userWords: String) async throws -> TaskID {
+    private func addWorker(_ member: CrewMember, brief: String, root: TaskID, userWords: String, trusted: Set<String>) async throws -> TaskID {
         let record = TaskRecord(goal: brief, status: .queued, progress: "Waiting for a free slot", attempts: 0, parentID: root, rootID: root, role: member.role.id)
         _ = try await host.store.create(record, events: [.taskCreated(goal: brief, origin: record.origin), .taskStatus(status: .queued, reason: "crew")])
-        await engine.register(worker: record.id, member: member, brief: brief, userWords: userWords)
+        await engine.register(worker: record.id, member: member, brief: brief, userWords: userWords, trusted: trusted)
         return record.id
     }
 

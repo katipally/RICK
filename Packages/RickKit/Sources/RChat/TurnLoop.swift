@@ -203,6 +203,8 @@ struct TurnLoop: Sendable {
     var provider: String?
     /// Whether a loop that goes on after its warning ends the turn. Off, the model is only warned, for a surface where the person can see and stop it.
     var haltsOnLoop = true
+    /// Set for a task a turn started: the prompt is the model's brief, so the ledger starts from this instead of learning it.
+    var seed: TrustSeed?
     /// What this turn's outbound actions may be sent to, checked in `invoke` and filled from the person's words and from lookups.
     let trust = TrustLedger()
     var pause: @Sendable (Duration) async throws -> Void = { try await Task.sleep(for: $0) }
@@ -239,7 +241,7 @@ struct TurnLoop: Sendable {
         var ending: (reason: TurnLimit, skipped: [String], cycling: String?)?
         var restarts = 0
         let plan = tools.lazy.compactMap { ($0 as? any PlanCarrying)?.plan }.first
-        for entry in entries { learnGoal(entry) }
+        if let seed { trust.adopt(seed); history.forEach(learnGoal) } else { entries.forEach(learnGoal) }
         let clock = TurnClock(toolCalls: budget.toolCalls, now: now)
         let lease = sessions.lease(model: model, tools: tools)
         defer { lease.end() }
@@ -259,7 +261,8 @@ struct TurnLoop: Sendable {
             var toolsAllowed = ending == nil
             func addPrompt(_ words: String, steered: Bool = false) {
                 let entry = Transcript.Entry.prompt(.init(segments: [.text(.init(content: words))]))
-                entries.append(entry); added.append(entry); learnGoal(entry)
+                entries.append(entry); added.append(entry)
+                if !steered { learnGoal(entry) }
                 if !steered { keep([entry]) }
                 next = Prompt(words); carriesPrompt = true
             }
@@ -268,6 +271,8 @@ struct TurnLoop: Sendable {
                 guard !steered.isEmpty else { return }
                 let words = SteerQueue.joined(steered)
                 addPrompt(words, steered: true)
+                // What the person sent is their own words; what a task steered by the model sent is not.
+                steered.filter { !$0.fromModel }.forEach { trust.learn(goal: $0.text) }
                 emit(.steered(words))
             }
             // A recoverable failure repeats this model round only. Tools run after a round ends, so nothing outward runs twice.
@@ -766,7 +771,7 @@ struct TurnLoop: Sendable {
             }
             decoded = filled
         }
-        let output = try await tool.call(arguments: decoded)
+        let output = try await TrustSeed.$current.withValue(trust?.keys ?? []) { try await tool.call(arguments: decoded) }
         let result = text(ofResult: output)
         trust?.observe(tool.name, arguments, result: result)
         if !(tool is any ValueCarrying) { values?.record(result: result) }

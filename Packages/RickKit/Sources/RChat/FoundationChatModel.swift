@@ -155,9 +155,10 @@ public struct FoundationChatModel: ChatModel {
                         }
                     }, summarize: { try await Self.summary(of: $0, using: await summarizer?() ?? backend) }, memory: request.folds, summarizedTurns: prepared.foldedTurns, withholding: withholding)
                     let options = backend.options(maximumResponseTokens: replyBudget)
-                    let loop = TurnLoop(model: backend.model, tools: tools, options: options, reasons: backend.reasons, budget: { var budget = request.budget ?? TurnBudget(); budget.modelStall = backend.modelStall; return budget }(), context: compactor, steer: steer, sessions: backend.keeper ?? SessionKeeper(), turn: request.turnID, provider: backend.provider, haltsOnLoop: request.haltsOnLoop) { event in
+                    var loop = TurnLoop(model: backend.model, tools: tools, options: options, reasons: backend.reasons, budget: { var budget = request.budget ?? TurnBudget(); budget.modelStall = backend.modelStall; return budget }(), context: compactor, steer: steer, sessions: backend.keeper ?? SessionKeeper(), turn: request.turnID, provider: backend.provider, haltsOnLoop: request.haltsOnLoop) { event in
                         continuation.yield(event)
                     }
+                    loop.seed = request.trust
                     stage = "generate a response"
                     let outcome = try await loop.run(history: prepared.instructions + prepared.history, prompt: prepared.prompt, promptEntry: prepared.promptEntry)
                     try Task.checkCancellation()

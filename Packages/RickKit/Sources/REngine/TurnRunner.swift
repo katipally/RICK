@@ -37,6 +37,8 @@ public struct TurnJob: Sendable {
     public var report: String?
     /// The `WorkerRole` id of a crew helper's turn, which limits the tools it is built with.
     public var role: String?
+    /// Set when the prompt is a brief the model wrote, so what the turn may send to starts from this and not from the brief.
+    public var trust: TrustSeed?
     /// The memory block the conversation read when it began, so the prompt prefix holds. Filled in by the runner.
     public var memory: String?
     /// The conversation this turn belongs to, or nil for a turn that keeps none. Filled in by the runner.
@@ -329,6 +331,7 @@ public final class TurnRunner: Sendable {
             prepared = ready
             var request = ready.request
             request.turnID = job.taskID
+            request.trust = job.trust
             if let segment {
                 // Only the message this turn answers carries the context it was sent with; a turn that goes on from a reply answers none.
                 let answering = state.withLock { $0.conversations[segment]?.transcript.last?.role == .user }

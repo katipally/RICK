@@ -16,6 +16,8 @@ public struct ModelRequest: Sendable {
     public var folds: FoldMemory?
     /// The task this turn runs for, named in the log lines of its model rounds and its spoken reply.
     public var turnID: String?
+    /// Set for a task a turn started, so its trust ledger begins from the starting turn instead of the brief.
+    public var trust: TrustSeed?
     public init(system: String = "", messages: [NeutralMessage], maxTokens: Int = 512, turnContext: String = "", folds: FoldMemory? = nil, turnID: String? = nil) {
         self.system = system; self.messages = messages; self.maxTokens = maxTokens; self.turnContext = turnContext; self.folds = folds; self.turnID = turnID
     }

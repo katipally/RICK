@@ -21,11 +21,11 @@ public final class EngineTaskDelegate: TaskDelegating {
     }
 
     public func start(brief: String, userWords: String, history: [NeutralMessage], agent: TaskAgent, directory: String?, from: TaskID?) async throws -> BackgroundSummary {
-        BackgroundSummary(try await engine.startBackground(BackgroundJob(brief: brief, userWords: userWords, history: history, startedBy: from, agent: AgentKind(rawValue: agent.rawValue), directory: directory)))
+        BackgroundSummary(try await engine.startBackground(BackgroundJob(brief: brief, userWords: userWords, history: history, startedBy: from, agent: AgentKind(rawValue: agent.rawValue), directory: directory, trusted: TrustSeed.current)))
     }
 
     public func start(brief: String, userWords: String, history: [NeutralMessage], agentName: String?, longJob: Bool, minutes: Int?, from: TaskID?) async throws -> BackgroundSummary {
-        BackgroundSummary(try await engine.startBackground(BackgroundJob(brief: brief, userWords: userWords, history: history, startedBy: from, agentName: agentName, longJob: longJob, minutes: minutes)))
+        BackgroundSummary(try await engine.startBackground(BackgroundJob(brief: brief, userWords: userWords, history: history, startedBy: from, agentName: agentName, longJob: longJob, minutes: minutes, trusted: TrustSeed.current)))
     }
 
     public func startCrew(goal: String, members: [CrewMember], userWords: String, from: TaskID?) async throws -> BackgroundSummary {
@@ -41,7 +41,7 @@ public final class EngineTaskDelegate: TaskDelegating {
         return BackgroundSummary(record)
     }
 
-    public func steer(_ id: TaskID, _ text: String) async throws { _ = try await engine.perform(.steer(task: id, text: text)) }
+    public func steer(_ id: TaskID, _ text: String) async throws { try await engine.steer(id, fromModel: text) }
     public func stop(_ id: TaskID) async throws { _ = try await engine.perform(.stop(task: id)) }
     public func resume(_ id: TaskID) async throws { _ = try await engine.perform(.resume(task: id, surface: "notch")) }
 }

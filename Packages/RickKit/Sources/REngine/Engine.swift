@@ -47,9 +47,11 @@ public struct BackgroundJob: Sendable {
     /// A chain of bounded turns kept going by a goal note, for up to `minutes` in all; nil takes the setting.
     public var longJob = false
     public var minutes: Int?
-    public init(brief: String, userWords: String, history: [NeutralMessage] = [], startedBy: TaskID? = nil, agent: AgentKind? = nil, directory: String? = nil, routineID: String? = nil, agentName: String? = nil, longJob: Bool = false, minutes: Int? = nil) {
+    /// What the turn that handed the job off trusted, which the task begins from.
+    public var trusted: Set<String>
+    public init(brief: String, userWords: String, history: [NeutralMessage] = [], startedBy: TaskID? = nil, agent: AgentKind? = nil, directory: String? = nil, routineID: String? = nil, agentName: String? = nil, longJob: Bool = false, minutes: Int? = nil, trusted: Set<String> = []) {
         self.brief = brief; self.userWords = userWords; self.history = history; self.startedBy = startedBy; self.agent = agent; self.directory = directory; self.routineID = routineID
-        self.agentName = agentName; self.longJob = longJob; self.minutes = minutes
+        self.agentName = agentName; self.longJob = longJob; self.minutes = minutes; self.trusted = trusted
     }
 }
 
@@ -177,7 +179,7 @@ public actor Engine: EngineBackend {
     private var liveRoutines = Set<TaskID>()
     private var limit = Engine.maxBackground
     /// What a queued crew helper is, until it starts.
-    private var workers: [TaskID: (member: CrewMember, brief: String, userWords: String)] = [:]
+    private var workers: [TaskID: (member: CrewMember, brief: String, userWords: String, trusted: Set<String>)] = [:]
     private lazy var crew = Crew(host: host, engine: self)
     public static let maxBackground = 3
     private static let backgroundFull = EngineError(.usage, "Every background slot is taken. Wait for one to finish or stop one.")
@@ -308,6 +310,7 @@ public actor Engine: EngineBackend {
         guard let recorder = await TurnRecorder.begin(goal: job.brief, origin: TaskRecord.backgroundOrigin, conversation: chat, store: host.store) else { throw EngineError(.unavailable, "Rick could not create the task. Check free disk space.") }
         if let chat = job.startedBy { await recorder.record(.notice(text: "Started from chat \(chat)")) }
         if let routine = job.routineID { await recorder.record(.notice(text: Self.routineNotice_ + routine)) }
+        else { await recorder.record(.notice(text: TrustSeed(keys: job.trusted, words: job.userWords).line)) }
         if let routine = job.routineID { await bindRoutine(recorder.taskID, routine, grants: (try? await host.routines?.routine(routine))?.grants ?? []) }
         return try await launch(recorder, prompt: job.brief, userWords: job.userWords, history: job.history, unattended: false)
     }
@@ -329,7 +332,16 @@ public actor Engine: EngineBackend {
         _ = try await host.store.create(record, events: [.taskCreated(goal: record.goal, origin: record.origin), .taskStatus(status: .running, reason: nil), .turnStarted(attempt: 1)])
         let recorder = TurnRecorder.attach(to: record.id, store: host.store)
         if let chat = job.startedBy { await recorder.record(.notice(text: "Started from chat \(chat)")) }
+        await recorder.record(.notice(text: TrustSeed(keys: job.trusted, words: job.userWords).line))
         return try await launch(recorder, prompt: job.brief, userWords: job.userWords, history: job.history, unattended: false, record: record)
+    }
+
+    private static var steerRefused: EngineError { EngineError(.usage, "Give a message of up to \(SteerQueue.maxCharacters.formatted()) characters. The task may already hold as many as it takes at once.") }
+
+    /// A message the chat model sends to a task. It reaches the task as the person's would, but the trust ledger does not learn addresses from it.
+    func steer(_ id: TaskID, fromModel text: String) async throws {
+        guard let queue = steers[id] else { _ = try await perform(.steer(task: id, text: text)); return }
+        guard queue.push(text, fromModel: true) != nil else { throw Self.steerRefused }
     }
 
     public func perform(_ op: Op) async throws -> Payload { try await perform(op, via: .app) }
@@ -376,7 +388,7 @@ public actor Engine: EngineBackend {
         case .steer(let id, let text):
             guard let queue = steers[id] else { return try await answerQuestion(id, text) }
             if SpokenStop.matches(text) { runs[id]?.cancel(); return .none }
-            guard queue.push(text) != nil else { throw EngineError(.usage, "Give a message of up to \(SteerQueue.maxCharacters.formatted()) characters. The task may already hold as many as it takes at once.") }
+            guard queue.push(text) != nil else { throw Self.steerRefused }
             return .none
         case .subscribe:
             throw EngineError(.internalError, "Subscriptions stream; they are not performed.")
@@ -717,6 +729,14 @@ public actor Engine: EngineBackend {
             }
         }
         if skill == nil, record.origin != TaskRecord.backgroundOrigin, !helper { skill = await goalSkill(record.goal, recorder) }
+        // A brief the model wrote adds nothing to what the task may send to; it starts from the turn that handed it off and from the person's words.
+        var seed: TrustSeed?
+        if record.origin == TaskRecord.backgroundOrigin || helper {
+            let events = (try? await host.store.events(of: id, limit: 1000).events) ?? []
+            if await boundRoutine(of: record, events: events) == nil {
+                seed = events.reversed().lazy.compactMap { if case .notice(let text) = $0.event { TrustSeed(line: text) } else { nil } }.first ?? TrustSeed(keys: [], words: userWords)
+            }
+        }
         let denier = unattended ? denyApprovals(of: id, since: record.lastSeq) : nil
         if unattended { await host.approver.setUnattended(id, true) }
         let steer = SteerQueue()
@@ -726,6 +746,7 @@ public actor Engine: EngineBackend {
         runs[id] = SubAgentContext.detached { Task { [self] in
             var job = TurnJob(taskID: id, source: helper ? .task : TurnSource(origin: record.origin), prompt: prompt, userWords: userWords, intentWords: userWords.isEmpty ? record.goal : nil, history: history, budget: budget, model: model,
                               steer: steer, storedPrompt: storedPrompt, skill: skill, role: role)
+            job.trust = seed
             job.pinned = pinned
             job.pinnedNotes = pinnedNotes
             await execute(job, recorder: recorder, segment: segment)
@@ -898,7 +919,7 @@ public actor Engine: EngineBackend {
 
     /// Starts a crew: one task for it, and a queued task per helper, started as the shared limit allows. Returns the crew's task.
     public func startCrew(goal: String, members: [CrewMember], userWords: String, startedBy: TaskID?) async throws -> TaskRecord {
-        try await crew.start(goal: goal, members: members, userWords: userWords, startedBy: startedBy)
+        try await crew.start(goal: goal, members: members, userWords: userWords, trusted: TrustSeed.current, startedBy: startedBy)
     }
 
     private func roomLeft() async -> Bool {
@@ -906,7 +927,7 @@ public actor Engine: EngineBackend {
         return !backgroundIsFull
     }
 
-    func register(worker id: TaskID, member: CrewMember, brief: String, userWords: String) { workers[id] = (member: member, brief: brief, userWords: userWords) }
+    func register(worker id: TaskID, member: CrewMember, brief: String, userWords: String, trusted: Set<String>) { workers[id] = (member: member, brief: brief, userWords: userWords, trusted: trusted) }
 
     /// A helper runs once a slot is free; until then it stays queued in `deferred`, with the tasks and routines that also wait.
     func startWorker(_ id: TaskID) async {
@@ -926,6 +947,7 @@ public actor Engine: EngineBackend {
                 let folder = try agentFolder(work.member.directory)
                 _ = await runAgent(kind, adapter, recorder, resumed, prompt: work.brief, folder: folder, resume: nil, unattended: false, limit: role.budget.wallClock)
             } else {
+                await recorder.record(.notice(text: TrustSeed(keys: work.trusted, words: work.userWords).line))
                 _ = try await launch(recorder, prompt: work.brief, userWords: work.userWords, history: [], unattended: false, budget: role.turnBudget, model: await host.crewModel(role.id), record: resumed)
             }
         } catch {
