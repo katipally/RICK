@@ -71,6 +71,16 @@ final class BackgroundTasksTests: XCTestCase {
         XCTAssertEqual(tasks.unseenFinished, 0)
     }
 
+    func testAReseedTellsATaskThatEndedWhileNobodyListenedAndOnlyOnce() async throws {
+        try await begin("gap")
+        await tasks.seed()
+        try await end("gap", .completed, outcome: .completed, report: "Done while lagging.")
+        await tasks.seed(reseed: true)
+        XCTAssertEqual(heard.notices.map(\.kind), [.finished(ok: true, summary: "Done while lagging.")])
+        await tasks.seed(reseed: true)
+        XCTAssertEqual(heard.notices.count, 1)
+    }
+
     func testAFailureAndAStopAreSaidDifferently() async throws {
         try await begin("bad")
         try await end("bad", .failed, outcome: .failed, report: "Could not open the folder.")

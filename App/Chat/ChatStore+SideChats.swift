@@ -7,9 +7,13 @@ extension ChatStore {
 
     /// Keeps a background task's note in the chat that started it, and on screen when that chat is open.
     func keepNote(_ step: ToolStep, in segment: String) {
-        Task {
-            guard let id = try? await sessions.append(role: .assistant, content: [.tool(step)], status: .complete, to: segment) else { return }
-            if segment == activeSegmentID { messages.append(DisplayMessage(id: id, role: .assistant, reply: Reply(blocks: [.tool(step)], end: .complete))) }
+        let earlier = lastNote
+        lastNote = Task {
+            await earlier?.value
+            do {
+                let id = try await sessions.append(role: .assistant, content: [.tool(step)], status: .complete, to: segment)
+                if segment == activeSegmentID { messages.append(DisplayMessage(id: id, role: .assistant, reply: Reply(blocks: [.tool(step)], end: .complete))) }
+            } catch { errorText = Self.storageFailure(error) }
         }
     }
 

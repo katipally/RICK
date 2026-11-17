@@ -90,10 +90,15 @@ final class BackgroundTasks {
         // A first look replays nothing: the seed holds the past, and what lands between the two is skipped by its sequence number.
         // A subscriber that lags past the store's buffer is ended, so it picks up again after the newest event it applied.
         var cursor: UInt64?
+        var seeded = false
         var backoff = ResubscribeBackoff()
         while !Task.isCancelled {
-            guard let subscription = try? await store.subscribe(since: cursor ?? .max) else { RickLog.error("Background tasks could not follow the event stream."); return }
-            if cursor == nil || subscription.truncated { await seed() }
+            guard let subscription = try? await store.subscribe(since: cursor ?? .max) else {
+                RickLog.error("Background tasks could not follow the event stream.")
+                await backoff.wait()
+                continue
+            }
+            if !seeded || subscription.truncated { await seed(reseed: seeded); seeded = true }
             var heard = false
             for await envelope in subscription.events {
                 heard = true
@@ -105,11 +110,28 @@ final class BackgroundTasks {
         }
     }
 
-    private func seed() async {
+    /// Loads the recent tasks. After a lag gap (`reseed`), a task whose status moved while nobody listened is told now, as its events would have told it.
+    func seed(reseed: Bool = false) async {
         let records = ((try? await store.recent(limit: Self.limit, excluding: TaskRecord.chatOrigin)) ?? []).filter { Self.reports($0.origin) }
-        for record in records { seen[record.id] = max(seen[record.id] ?? 0, record.lastSeq); told[record.id] = record.status }
+        for record in records {
+            seen[record.id] = max(seen[record.id] ?? 0, record.lastSeq)
+            if !reseed { told[record.id] = record.status }
+        }
         items = records.map(BackgroundSummary.init)
         for item in items where item.status == .needsInput && item.question != nil { expire(item.id, after: questionLifetime - .seconds(Date.now.timeIntervalSince(item.updatedAt))) }
+        if reseed {
+            for record in records where told[record.id] != record.status {
+                if record.status == .needsInput {
+                    guard let question = items.first(where: { $0.id == record.id })?.question else { continue }
+                    told[record.id] = .needsInput
+                    notify(record.id, .question(question, options: options[record.id] ?? []))
+                } else { await settle(record.id, record.status) }
+            }
+        }
+        let kept = Set(items.map(\.id))
+        seen = seen.filter { kept.contains($0.key) }
+        told = told.filter { kept.contains($0.key) }
+        options = options.filter { kept.contains($0.key) }
     }
 
     func apply(_ envelope: EventEnvelope) async {
@@ -149,6 +171,7 @@ final class BackgroundTasks {
         case .running, .queued:
             told[id] = nil
         case .completed, .failed, .cancelled, .needsInput:
+            if status != .needsInput { options[id] = nil }
             guard told[id] != status, let item = items.first(where: { $0.id == id }) else { return }
             told[id] = status
             let summary = status == .cancelled ? (expired.remove(id) != nil ? String(localized: "No answer came, so it was stopped") : String(localized: "Stopped")) : String((item.report.isEmpty ? item.progress : item.report).prefix(300))
@@ -171,7 +194,10 @@ final class BackgroundTasks {
         var next = items
         next.removeAll { $0.id == summary.id }
         next.insert(summary, at: next.firstIndex { $0.updatedAt <= summary.updatedAt } ?? next.endIndex)
-        if next.count > Self.limit { next.removeLast(next.count - Self.limit) }
+        if next.count > Self.limit {
+            for trimmed in next.suffix(next.count - Self.limit) { (seen[trimmed.id], told[trimmed.id], options[trimmed.id]) = (nil, nil, nil) }
+            next.removeLast(next.count - Self.limit)
+        }
         items = next
     }
 
