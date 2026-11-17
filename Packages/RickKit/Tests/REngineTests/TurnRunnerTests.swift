@@ -91,6 +91,7 @@ private func text(_ content: [ContentBlock]) -> String { content.compactMap { if
 @Test func aReplyStoppedAfterToolStepsButBeforeAnyTextIsSavedAndReadByTheNextTurn() async throws {
     let ready = OSAllocatedUnfairLock(initialState: false)
     let (runner, sessions, histories) = try runner { c in
+        if ready.withLock({ $0 }) { c.yield(.stop(.endTurn)); return }
         c.yield(.toolStep(.started(id: "s1", name: "files", argument: "read a")))
         c.yield(.toolStep(.finished(id: "s1", status: .done, result: "1 line", duration: 0.1)))
         c.yield(.toolDetail(id: "s1", name: "files", arguments: #"{"path":"a"}"#, result: "RESULT"))
