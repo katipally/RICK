@@ -1,5 +1,6 @@
 import Foundation
 import FoundationModels
+import RCore
 import RHome
 import os
 
@@ -234,6 +235,7 @@ struct TurnLoop: Sendable {
         var text = "", thinking = "", tokens = 0, spent = 0, rounds = 0
         var ran: [String] = []
         var streak: (key: String, result: Int, count: Int) = ("", 0, 0), looping = false
+        var unsure: String?
         var seen: [String: (result: Int, call: Int)] = [:]
         var fragment: String?
         var window = CallWindow(), warnings = Warnings(), cycling: String?, checkpointed = false
@@ -399,6 +401,7 @@ struct TurnLoop: Sendable {
                     var result = item.notRun ?? ""
                     var pictures: [ImageSource] = []
                     if let produced = outputs[position] {
+                        unsure = item.effect == .acts && scopes[position].stalled ? item.key : nil
                         var notes = [produced.text]
                         if model.capabilities.contains(.vision) { pictures = produced.images }
                         switch item.effect {
@@ -468,6 +471,8 @@ struct TurnLoop: Sendable {
                     skipped.append(call.toolName)
                 } else if effect == .acts, streak.key == key, streak.count >= Self.repeatLimit - 1 {
                     notRun = "Not run: the same call already ran \(streak.count) times in a row. Do not repeat it. If it did not do what you meant, check the current state and try something different." + (plan?.replanHint ?? "")
+                } else if effect == .acts, unsure == key {
+                    notRun = "Not run: the identical call timed out or was interrupted, so it may already have happened. Check the current state to see whether it did before trying it again."
                 } else if held {
                     notRun = "Not run: the user sent a new message first. Reconsider in light of it."
                 } else if handedBack {
@@ -728,10 +733,10 @@ struct TurnLoop: Sendable {
         return await tool.runsUnasked(decoded)
     }
 
-    /// Adds what the person wrote in a prompt to the trust ledger. The app's context block and its own notes are not the person's words.
+    /// Adds what the person wrote in a prompt to the trust ledger. The app's context block, its own notes, attached file text and widget card data are not the person's words.
     private func learnGoal(_ entry: Transcript.Entry) {
         guard case .prompt(let prompt) = entry else { return }
-        for case .text(let segment) in prompt.segments where !segment.content.hasPrefix("<rick_context>") && !segment.content.hasPrefix(SystemPrompt.notePrefix) { trust.learn(goal: segment.content) }
+        for case .text(let segment) in prompt.segments where !segment.content.hasPrefix("<rick_context>") && !segment.content.hasPrefix(SystemPrompt.notePrefix) && !segment.content.hasPrefix(AttachedFile.marker) { trust.learn(goal: WidgetCard.typedWords(segment.content)) }
     }
 
     /// Runs one call through the tool itself, which holds the gate, approval and failure ledger. A denial, a failure
@@ -749,9 +754,11 @@ struct TurnLoop: Sendable {
         do { return try await TaskControl.$task.withValue(turn ?? TaskControl.task) { try await stallGuarded(clock, limit: budget.toolStall, onStall: ToolStall(limit: budget.toolStall), steer: steer, steerGrace: grace) { try await Self.invoke(tool, call.arguments, trust: trust, values: tools.lazy.compactMap { ($0 as? any ValueCarrying)?.values }.first) } } }
         catch is CancellationError { throw CancellationError() }
         catch is StepInterrupt {
+            ToolTrace.CallScope.current?.stall()
             return ("Interrupted: the user sent a new message while \(call.toolName) was running, so Rick stopped waiting for it. It may have partly or fully taken effect. Verify the current state before repeating it; do not repeat it blindly.", [])
         }
         catch let stall as ToolStall {
+            ToolTrace.CallScope.current?.stall()
             emit(.notice("The \(call.toolName) tool stopped responding."))
             return ("The \(call.toolName) tool gave no sign of progress for \(stall.limit.components.seconds) seconds, so Rick stopped waiting. It may have partly run. Check the current state before repeating it, and do not repeat it blindly.", [])
         }

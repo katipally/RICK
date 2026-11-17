@@ -6,9 +6,11 @@ import RChat
 struct AppleScript {
     let process: any ProcessRunning
 
-    func run(_ script: String, _ arguments: [String], app: String, timeout: Duration = .seconds(30)) async throws -> String {
+    func run(_ script: String, _ arguments: [String], app: String, timeout: Duration = .seconds(30), sends: Bool = false) async throws -> String {
         let result = try await process.run(ProcessSpec("/usr/bin/osascript", ["-e", script, "--"] + arguments, timeout: timeout))
-        if result.timedOut { throw ChatError.unavailable("\(app) did not answer in time.") }
+        if result.timedOut {
+            throw ChatError.unavailable("\(app) did not answer in time." + (sends ? " It may still have been sent. Check the Sent folder (or the conversation) before trying again." : ""))
+        }
         guard result.status == 0 else {
             if result.output.contains("-1743") || result.output.contains("-1744") {
                 throw ChatError.unavailable("Rick is not allowed to control \(app). Enable it in System Settings > Privacy & Security > Automation, then try again.")
@@ -42,6 +44,9 @@ public struct MailTool: Tool, ReadOnlyCall {
     /// Characters of one message body read from Mail; the reply is then paged within the turn's result limit.
     static let bodyLimit = 20_000
     static let maxAttachments = 5
+    /// Mail reads each attached file before it sends, so the 30 second base grows by this much per file.
+    static let attachmentTimeout = Duration.seconds(20)
+    static func composeTimeout(files: Int) -> Duration { .seconds(30) + attachmentTimeout * files }
     let gate: ToolGate
     let script: AppleScript
 
@@ -66,7 +71,7 @@ public struct MailTool: Tool, ReadOnlyCall {
             case .send, .reply, .forward, .draft:
                 let c = try compose(a)
                 let mode = a.action == .reply && a.replyAll == true ? "replyAll" : a.action.rawValue
-                _ = try await script.run(Self.composeScript, [mode, c.messageID, c.subject, c.body, String(c.to.count), String(c.cc.count), String(c.bcc.count)] + c.to + c.cc + c.bcc + c.files, app: "Mail")
+                _ = try await script.run(Self.composeScript, [mode, c.messageID, c.subject, c.body, String(c.to.count), String(c.cc.count), String(c.bcc.count)] + c.to + c.cc + c.bcc + c.files, app: "Mail", timeout: Self.composeTimeout(files: c.files.count), sends: true)
                 switch a.action {
                 case .draft: return "Draft saved in Mail."
                 case .send: return "Sent to \(c.to.joined(separator: ", "))."
@@ -236,7 +241,7 @@ public struct MessagesTool: Tool {
             return Ask("Send message to \(handle):\n" + Page.clip(text, 400), .externalEffect)
         }) {
             let (handle, text) = try draft(a)
-            _ = try await script.run(Self.script, [handle, text], app: "Messages")
+            _ = try await script.run(Self.script, [handle, text], app: "Messages", sends: true)
             return "Sent to \(handle)."
         }
     }
@@ -253,13 +258,18 @@ public struct MessagesTool: Tool {
         set handle to item 1 of argv
         set msg to item 2 of argv
         tell application "Messages"
+            set target to missing value
             try
                 set svc to 1st account whose service type = iMessage
-                send msg to participant handle of svc
+                set target to participant handle of svc
             on error
-                set svc to 1st account whose service type = SMS
-                send msg to participant handle of svc
+                try
+                    set svc to 1st account whose service type = SMS
+                    set target to participant handle of svc
+                end try
             end try
+            if target is missing value then error "No Messages account can reach " & handle
+            send msg to target
         end tell
     end run
     """

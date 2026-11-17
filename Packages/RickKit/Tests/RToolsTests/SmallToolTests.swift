@@ -277,6 +277,27 @@ struct SmallToolTests {
         #expect(try await tool.call(arguments: .init(action: .inbox)).contains("did not answer in time"))
     }
 
+    @Test func aTimedOutSendWarnsItMayHaveGoneOutAndWaitsLongerForAttachments() async throws {
+        let h = Harness([.allowOnce, .allowOnce, .allowOnce])
+        defer { h.cleanUp() }
+        let file = h.root.appendingPathComponent("a.txt")
+        try "x".write(to: file, atomically: true, encoding: .utf8)
+        h.process.reply { _ in ProcessResult(timedOut: true) }
+        let mail = MailTool(gate: h.gate, script: AppleScript(process: h.process))
+        let plain = try await mail.call(arguments: .init(action: .send, to: "a@b.co", subject: "s", body: "b"))
+        #expect(plain.contains("Mail did not answer in time") && plain.contains("may still have been sent") && plain.contains("Sent folder"))
+        _ = try await mail.call(arguments: .init(action: .send, to: "a@b.co", subject: "s", body: "b", attachments: [file.path, file.path]))
+        #expect(h.process.specs.map(\.timeout) == [.seconds(30), .seconds(70)])
+        let text = try await MessagesTool(gate: h.gate, script: AppleScript(process: h.process)).call(arguments: .init(to: "sam@icloud.com", text: "Hi"))
+        #expect(text.contains("may still have been sent"))
+    }
+
+    @Test func messagesSendOnceAfterChoosingTheServiceNotInsideATry() {
+        let script = MessagesTool.script
+        #expect(script.components(separatedBy: "send msg").count == 2)
+        #expect(!script.contains("on error\n            send") && script.range(of: "end try")!.upperBound < script.range(of: "send msg")!.lowerBound)
+    }
+
     @Test func messagesNormalizeHandlesAndNeverGuessANameIntoANumber() async throws {
         let h = Harness([.allowOnce, .allowOnce])
         defer { h.cleanUp() }

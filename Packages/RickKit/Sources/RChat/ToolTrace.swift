@@ -17,12 +17,15 @@ public final class ToolTrace: Sendable {
         private let first = OSAllocatedUnfairLock<String?>(initialState: nil)
         var step: String? { first.withLock { $0 } }
         func claim(_ id: String) { first.withLock { $0 = $0 ?? id } }
-        private struct Failure { var failed = false, strikes = true, counted = false }
+        private struct Failure { var failed = false, strikes = true, counted = false, stalled = false }
         private let outcome = OSAllocatedUnfairLock(initialState: Failure())
         /// Marks that the call gave the model a failure in place of a result. `strikes` false marks one that is not the tool's fault, such as the user's decline, so it never counts toward pausing the tool.
         package func fail(strikes: Bool = true) { outcome.withLock { if !$0.failed { ($0.failed, $0.strikes) = (true, strikes) } } }
         /// Whether a failure ledger should count this call as a failed one. Only the first ledger to ask gets a yes, so a call nested in another is counted once.
         var failed: Bool { outcome.withLock { $0.failed } }
+        /// Marks that the call ended by timeout or interruption, so whether it took effect is unknown.
+        func stall() { outcome.withLock { $0.stalled = true } }
+        var stalled: Bool { outcome.withLock { $0.stalled } }
         func takeStrike() -> Bool { outcome.withLock { guard $0.failed, !$0.counted else { return false }; $0.counted = true; return $0.strikes } }
     }
 
