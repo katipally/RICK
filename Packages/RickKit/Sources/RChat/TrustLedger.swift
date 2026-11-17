@@ -62,9 +62,9 @@ final class TrustLedger: Sendable {
             switch args["action"] as? String {
             case "search": if qualifies(args["query"]) { addFiles(result) }
             case "list":
-                if let folder = result.split(separator: "\n").first.map(String.init), folder.hasPrefix("/"), qualifies((folder as NSString).lastPathComponent) { state.withLock { $0.trusted.insert(Self.path(folder)) } }
+                if let folder = result.split(separator: "\n").first.map(String.init), folder.hasPrefix("/"), qualifies((folder as NSString).lastPathComponent) { state.withLock { _ = $0.trusted.insert(Self.path(folder)) } }
             case "move":
-                if let source = args["path"] as? String, let dest = args["dest"] as? String, holds(source) { state.withLock { $0.trusted.insert(Self.path(dest)) } }
+                if let source = args["path"] as? String, let dest = args["dest"] as? String, holds(source) { state.withLock { _ = $0.trusted.insert(Self.path(dest)) } }
                 if let dest = args["dest"] as? String { state.withLock { _ = $0.written.insert(Self.path(dest)) } }
             case "write":
                 if let file = args["path"] as? String { state.withLock { _ = $0.written.insert(Self.path(file)) } }
