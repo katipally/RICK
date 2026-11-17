@@ -468,7 +468,7 @@ struct NotchKeys {
     /// A run, or a reply still coming onto the screen, is interrupted, which cuts speech off too; other speech is cut off without touching the chat.
     /// With the chat quiet and only background work going, Stop ends all of it.
     func stop() {
-        if chat?.canStop == true || chat?.isRevealing == true { chat?.interrupt() }
+        if chat?.canStop == true || chat?.isRevealing == true { chat?.stop() }
         else if backgroundWork { Task { await core?.stopEverything?() } }
         else { chat?.onInterrupt?() }
     }

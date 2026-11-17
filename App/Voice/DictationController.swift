@@ -213,6 +213,8 @@ final class DictationController {
     private var monitors: [Any] = []
     private var undoKeyRegistration: GlobalHotKey?
     private var holding = false
+    /// Bumped by `abandon`, so a `finish` that outlives its dictation can tell it was dropped and leaves a newer one alone.
+    private var generation = 0
     private var field: FocusedField?
     private var engine: (any TranscriberEngine)?
     private var holdTask: Task<Void, Never>?
@@ -270,7 +272,7 @@ final class DictationController {
 
     /// Tries each inserter in order until the text is in, and runs no later one after that, so it is never put in twice. With `verify`, a field that can be read back decides: an app that
     /// answered with an error, or with success, but whose field does not show the text is tried with the next way; one that answered with an error and whose field shows the text is done.
-    /// Without it, only a clean answer counts, since a field that cannot be read back may still hold the text.
+    /// Without it, or when the field stops answering a read, the ladder stops, since a field that cannot be read back may still hold the text; only one read back as unchanged moves on.
     static func insert(_ text: String, into field: FocusedField, before: String?, verify: Bool, using inserters: [any TextInserter],
                        readBack: (() async -> String?)? = nil, polls: Int = readBackPolls, gap: Duration = readBackGap) async -> Insertion {
         let read = readBack ?? { await field.value() }
@@ -280,11 +282,10 @@ final class DictationController {
             case .failed: continue
             case .partial(let landed, let total, let reason): return .partial(landed: landed, total: total, reason: reason)
             case .handed, .unsure:
-                guard verify else {
-                    if outcome == .handed { return .inserted(after: nil) }
-                    continue
-                }
-                if let after = await shown(text, before: before, polls: polls, gap: gap, read: read) { return .inserted(after: after) }
+                guard verify else { return .inserted(after: nil) }
+                var readable = true
+                if let after = await shown(text, before: before, polls: polls, gap: gap, read: { let value = await read(); readable = readable && value != nil; return value }) { return .inserted(after: after) }
+                guard readable else { return .inserted(after: nil) }
             }
         }
         return .failed
@@ -389,7 +390,8 @@ final class DictationController {
         holdTask?.cancel(); watchdog?.cancel()
         guard phase == .listening, let engine, let field else { return abandon() }
         phase = .finishing
-        Task { await finish(engine: engine, field: field) }
+        let run = generation
+        Task { await finish(engine: engine, field: field, run: run) }
     }
 
     /// Drops a dictation in progress, whatever it has heard.
@@ -397,31 +399,33 @@ final class DictationController {
 
     private func abandon() {
         let engine = self.engine
+        generation += 1
         (holding, phase, self.engine, field) = (false, .idle, nil, nil)
         holdTask?.cancel(); watchdog?.cancel(); events?.cancel(); contextTask?.cancel(); contextTask = nil
         if let engine { Task { await engine.discard() } }
     }
 
-    private func finish(engine: any TranscriberEngine, field: FocusedField) async {
-        defer { if phase == .finishing { (phase, self.engine, self.field) = (.idle, nil, nil) } }
+    private func finish(engine: any TranscriberEngine, field: FocusedField, run: Int) async {
+        func live() -> Bool { phase == .finishing && generation == run }
+        defer { if live() { (phase, self.engine, self.field) = (.idle, nil, nil) } }
         // Both were started while the person spoke or are cheap reads, so they run beside the engine winding down.
         let heard = contextTask
         async let caretContext = Perf.measure(.dictationCaret) { await bounded(by: Self.lookupTimeout, fallback: nil, { await heard?.value })?.caret }
         async let native = bounded(by: Self.lookupTimeout, fallback: false, { field.insertsNatively })
         let raw = await Perf.measure(.dictationStop) { await engine.stop() }
         events?.cancel()
-        guard phase == .finishing else { return }
+        guard live() else { return }
         let current = settings()
         let screen = current.screenAware && current.cleanup ? [field.appName, field.windowTitle].compactMap { $0 }.joined(separator: ": ") : nil
         let spoken = await Perf.measure(.dictationCleanup) { await Self.prepared(raw, cleanup: current.cleanup, screen: screen, dictionary: current.dictionary, timeout: Self.cleanupTimeout, cleaner: cleaner) }
         // After cleanup, so the model cannot rewrite an expansion, and so spacing sees the final words.
         let caret = await caretContext
         let text = spoken.isEmpty ? spoken : DictationText.process(spoken, context: caret, settings: current)
-        guard phase == .finishing else { return }
+        guard live() else { return }
         guard !text.isEmpty else { return notify(String(localized: "Heard nothing.")) }
         // Focus is checked again here: the key-down check is seconds old, and a dialog can take focus while the person speaks.
         let now = await inspect()
-        guard phase == .finishing else { return }
+        guard live() else { return }
         guard let now, now.isSame(as: field), !now.isSecure, !sensitive(now) else { return notify(String(localized: "The focus moved, so nothing was typed.")) }
         // Keys that Accessibility no longer allows are dropped without an error, so the grant is looked at again just before the text goes out.
         guard trusted() else { return notify(String(localized: "Dictation needs Accessibility.")) }
@@ -497,6 +501,14 @@ final class DictationController {
         case .keyDown, .keyUp, .flagsChanged: event.keyCode
         default: 0
         }
+    }
+
+    /// Registers the monitors again, for a global one added before Accessibility was granted never hears a key.
+    func reinstall() {
+        guard !monitors.isEmpty else { return }
+        abandon()
+        uninstall()
+        install()
     }
 
     private func uninstall() {

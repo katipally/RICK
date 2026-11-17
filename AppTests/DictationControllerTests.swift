@@ -35,6 +35,41 @@ final class DictationControllerTests: XCTestCase {
         XCTAssertThrowsError(try core.setVoice(enabled: true, key: .control))
     }
 
+    private func makeCore() throws -> (RickCore, URL) {
+        let root = FileManager.default.temporaryDirectory.appendingPathComponent("rick-dict-test-\(UUID().uuidString)")
+        let home = RickHome(root: root)
+        try home.prepare()
+        return (RickCore(database: try RickDatabase.inMemory(), home: home), root)
+    }
+
+    func testAHandEditedSettingsFileKeepsTalkingAndTurnsDictationOff() throws {
+        let (core, root) = try makeCore()
+        defer { try? FileManager.default.removeItem(at: root) }
+        try core.settingsFile.update { $0.voiceEnabled = true; $0.voiceKey = "control"; $0.dictation.enabled = true; $0.dictation.key = "control" }
+        XCTAssertTrue(core.dictationKeyTaken)
+        XCTAssertFalse(core.dictationInEffect.enabled)
+        try core.settingsFile.update { $0.dictation.key = "fn" }
+        XCTAssertTrue(core.dictationInEffect.enabled)
+    }
+
+    func testOnlyAVoiceSettingEditedOnDiskReappliesTheKeys() throws {
+        let (core, root) = try makeCore()
+        defer { try? FileManager.default.removeItem(at: root) }
+        core.settingsFile.start()
+        var applied = 0
+        core.onVoiceChange = { applied += 1 }
+        func edit(_ key: String, _ value: Any) throws {
+            var json = try XCTUnwrap(JSONSerialization.jsonObject(with: Data(contentsOf: core.settingsFile.url)) as? [String: Any])
+            json[key] = value
+            try JSONSerialization.data(withJSONObject: json).write(to: core.settingsFile.url)
+            core.settingsFile.reload()
+        }
+        try edit("approval_mode", "auto")
+        XCTAssertEqual(applied, 0, "a settings edit that is not about voice must not cancel a live hold")
+        try edit("voice_key", "fn")
+        XCTAssertEqual(applied, 1)
+    }
+
     private func rungs(_ log: Log, _ outcomes: InsertOutcome...) -> [any TextInserter] {
         outcomes.enumerated().map { Scripted(outcome: $1, log: log, name: ["ax", "paste", "type"][$0]) }
     }
@@ -92,14 +127,18 @@ final class DictationControllerTests: XCTestCase {
         XCTAssertEqual(log.all, ["ax", "paste", "type"])
     }
 
-    func testAFieldThatCannotBeReadBackTrustsACleanAnswerAndNeverAnAmbiguousOne() async {
+    func testAFieldThatCannotBeReadBackNeverGetsTheTextTwice() async {
         let log = Log()
         let clean = await insert(rungs(log, .handed, .handed), before: nil, verify: false)
         XCTAssertEqual(clean, .inserted(after: nil))
         XCTAssertEqual(log.all, ["ax"])
         let again = Log()
         _ = await insert(rungs(again, .unsure, .handed), before: nil, verify: false)
-        XCTAssertEqual(again.all, ["ax", "paste"], "with nothing to read back, an error is treated as nothing having gone in")
+        XCTAssertEqual(again.all, ["ax"], "with nothing to read back, an error may still have put the text in")
+        let slow = Log()
+        let stalled = await insert(rungs(slow, .handed, .handed), verify: true, shows: ["abc", nil])
+        XCTAssertEqual(stalled, .inserted(after: nil))
+        XCTAssertEqual(slow.all, ["ax"], "a read that timed out says nothing, so no paste follows")
     }
 
     func testAPartialRunIsReportedAsPartialAndNothingTriesToAddTheRest() async {

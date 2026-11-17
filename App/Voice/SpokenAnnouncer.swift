@@ -30,6 +30,8 @@ final class SpokenAnnouncer {
 
     func enqueue(_ notice: BackgroundNotice) {
         guard enabled(), taskResults(), let line = Self.line(for: notice) else { return }
+        let cutoff = now() - Self.progressGap
+        lastProgress = lastProgress.filter { $0.value > cutoff }
         if case .finished = notice.kind { lastProgress[notice.taskID] = nil }
         if case .progress = notice.kind {
             if let last = lastProgress[notice.taskID], now() - last < Self.progressGap { return }

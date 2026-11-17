@@ -133,6 +133,8 @@ final class ChatStore {
     /// Asks the notch to open for a finished answer; the run it belongs to comes with it.
     @ObservationIgnored var onOpenRequest: ((Int) -> Void)?
     @ObservationIgnored private var openTask: Task<Void, Never>?
+    /// The newest background note being kept; the next one waits for it, so notes land in the order they came.
+    @ObservationIgnored var lastNote: Task<Void, Never>?
     @ObservationIgnored private var task: Task<Void, Never>?
     /// The newest streamed reply not drawn yet. Every event but a reply draws it first, so order holds and the final text is never stale.
     @ObservationIgnored private var pendingReply: (id: String, reply: Reply)?
@@ -244,7 +246,10 @@ final class ChatStore {
             errorText = String(localized: "That message is too long to send while Rick is replying. Wait for the reply, or shorten it.")
             return false
         }
-        guard steer.push(text) != nil else { return false }
+        guard steer.push(text) != nil else {
+            if !text.trimmingCharacters(in: .whitespacesAndNewlines).isEmpty { errorText = String(localized: "Too many messages are waiting. Send more when this reply ends.") }
+            return false
+        }
         queued = steer.pending
         onUserSend?()
         return true
@@ -496,6 +501,7 @@ final class ChatStore {
                     if source.isChat, !steps.contains(where: { if case .tool(let step) = $0 { step.name == "schedule" } else { false } }) { onUserWords?(words, opened.segmentID) }
                 }
             } catch is CancellationError {
+                if !userPersisted { (draft, unsentRun) = (restore, runID) }
             } catch {
                 settledFailed = true
                 errorText = Self.storageFailure(error)
@@ -652,6 +658,12 @@ final class ChatStore {
         if replyPace() != nil { return true }
         guard let parts = latestAssistant?.reply.parts else { return false }
         return revealed.contains { index, shown in index < parts.count && parts[index] != .text(shown) }
+    }
+
+    /// The person's own Stop: ends the run and drops spoken words still waiting to follow it.
+    func stop() {
+        interruptingDictation = nil
+        interrupt()
     }
 
     /// Stops the voice, freezes the reply at the words already shown, and ends the run. A reply that had finished but was still being shown is cut where it was.

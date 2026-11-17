@@ -101,6 +101,16 @@ final class PushToTalkMonitorTests: XCTestCase {
         XCTAssertEqual(engine.discards, 1, "the release has nothing left to discard")
     }
 
+    func testAMouseClickWithTheOptionKeyDownDiscardsAtOnce() async {
+        monitor.flagsChanged(keyCode: 58, flags: .option)
+        monitor.route(type: .leftMouseDown, keyCode: 0, flags: .option)
+        await eventually { engine.discards == 1 }
+        gate.open()
+        await settle()
+        XCTAssertEqual(engine.starts, 0)
+        XCTAssertTrue(sent.isEmpty)
+    }
+
     func testAnotherModifierJoiningDiscardsAtOnce() async {
         monitor.flagsChanged(keyCode: 58, flags: .option)
         monitor.flagsChanged(keyCode: 55, flags: [.option, .command])

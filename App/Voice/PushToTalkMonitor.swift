@@ -27,7 +27,7 @@ struct KeyConflict: LocalizedError {
 
 /// Hold the chosen modifier alone for `holdDelay` to start listening, release to send, Esc to cancel.
 /// The microphone opens on the bare press so the first words are kept, and it is let go, with what it heard thrown away unheard, the moment the press turns out to be a tap or a shortcut.
-/// Any other key during the hold abandons it, so Option+letter shortcuts keep working.
+/// Any other key or a mouse click during the hold abandons it, so Option+letter shortcuts keep working.
 /// A release before `holdDelay` with no other key is a tap, reported through `onTap` even while a session is already running.
 /// The global monitor needs Accessibility; without it the gesture works only while Rick is frontmost.
 @MainActor
@@ -126,16 +126,24 @@ final class PushToTalkMonitor {
 
     private func install() {
         guard monitors.isEmpty else { return }
-        let mask: NSEvent.EventTypeMask = [.flagsChanged, .keyDown]
+        let mask: NSEvent.EventTypeMask = [.flagsChanged, .keyDown, .leftMouseDown, .rightMouseDown, .otherMouseDown]
         if let global = NSEvent.addGlobalMonitorForEvents(matching: mask, handler: { [weak self] event in
-            let (type, code, flags) = (event.type, event.keyCode, event.modifierFlags)
+            let (type, code, flags) = (event.type, DictationController.keyCode(of: event), event.modifierFlags)
             _ = MainActor.assumeIsolated { self?.route(type: type, keyCode: code, flags: flags) }
         }) { monitors.append(global) }
         if let local = NSEvent.addLocalMonitorForEvents(matching: mask, handler: { [weak self] event in
-            let (type, code, flags) = (event.type, event.keyCode, event.modifierFlags)
+            let (type, code, flags) = (event.type, DictationController.keyCode(of: event), event.modifierFlags)
             let consumed = MainActor.assumeIsolated { self?.route(type: type, keyCode: code, flags: flags) ?? false }
             return consumed ? nil : event
         }) { monitors.append(local) }
+    }
+
+    /// Registers the monitors again, for a global one added before Accessibility was granted never hears a key.
+    func reinstall() {
+        guard !monitors.isEmpty else { return }
+        abandon()
+        uninstall()
+        install()
     }
 
     private func uninstall() {
@@ -144,8 +152,10 @@ final class PushToTalkMonitor {
     }
 
     @discardableResult
-    private func route(type: NSEvent.EventType, keyCode: UInt16, flags: NSEvent.ModifierFlags) -> Bool {
+    func route(type: NSEvent.EventType, keyCode: UInt16, flags: NSEvent.ModifierFlags) -> Bool {
         if type == .flagsChanged { flagsChanged(keyCode: keyCode, flags: flags); return false }
-        return keyDown(keyCode: keyCode)
+        if type == .keyDown { return keyDown(keyCode: keyCode) }
+        if holding { abandon() }
+        return false
     }
 }

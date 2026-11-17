@@ -24,6 +24,23 @@ struct ServiceSettings: Equatable {
     }
 }
 
+/// The slices of settings that the talk and dictation keys and the ambient listener act on, so a write to anything else leaves a live hold alone.
+struct VoiceSettings: Equatable {
+    let enabled: Bool
+    let key: String
+    let dictation: DictationSettings
+    let handsFree: Bool
+    let bargeIn: Bool
+
+    init(_ settings: RickSettings) {
+        enabled = settings.voiceEnabled
+        key = settings.voiceKey
+        dictation = settings.dictation
+        handsFree = settings.handsFreeEnabled
+        bargeIn = settings.bargeInEnabled
+    }
+}
+
 @MainActor @Observable
 final class RickCore {
     /// `SensitiveApps` reads the user's list from any thread, so it gets a copy that needs no main-actor hop.
@@ -96,6 +113,7 @@ final class RickCore {
     private(set) var modelStatus = AppleSystemModel.status
     private var sessionWarmTask: Task<Void, Never>?
     /// The front app's line, read by `warmForTurn` for the app with this pid.
+    @ObservationIgnored private var warming: Task<Void, Never>?
     @ObservationIgnored var frontRead: (line: Task<String, Never>, pid: pid_t, at: ContinuousClock.Instant)?
     @ObservationIgnored private var networkWatch: Task<Void, Never>?
     private(set) var modelName = "Apple on-device model"
@@ -127,6 +145,7 @@ final class RickCore {
     @ObservationIgnored var meetings: MeetingController?
     @ObservationIgnored var onMeetingsChange: (() -> Void)?
     @ObservationIgnored private var servicesSeen = ServiceSettings(RickSettings())
+    @ObservationIgnored private var voiceSeen = VoiceSettings(RickSettings())
     /// What `chat_search` reads, set once the conversation store exists.
     @ObservationIgnored var chatSearch: (any ChatSearching)?
     var voiceEnabled: Bool { settingsFile.value.voiceEnabled }
@@ -138,6 +157,10 @@ final class RickCore {
     var learnAutomatically: Bool { settingsFile.value.learnAutomatically }
     var voiceKey: PushToTalkKey { PushToTalkKey(rawValue: settingsFile.value.voiceKey) ?? .option }
     var dictation: DictationSettings { settingsFile.value.dictation }
+    /// Whether a hand-edited settings file bound one key to both talking and dictation. Talking keeps it.
+    var dictationKeyTaken: Bool { voiceEnabled && dictationKey.conflicts(with: voiceKey) }
+    /// What dictation runs on: `dictation`, off while its key is the one for talking.
+    var dictationInEffect: DictationSettings { var effective = dictation; if dictationKeyTaken { effective.enabled = false }; return effective }
     var dictationKey: PushToTalkKey { PushToTalkKey(rawValue: dictation.key) ?? .control }
     var canChat: Bool { modelStatus.isAvailable }
     var onboardingCompleted: Bool { settingsFile.value.onboardingCompleted }
@@ -184,12 +207,14 @@ final class RickCore {
         skillLibrary = SkillLibrary(directory: home.skills, builtins: DesktopWorkflows.skills + FeatureSkills.all)
         consent.replace(with: settings.value.cloudConsent)
         servicesSeen = ServiceSettings(settings.value)
+        voiceSeen = VoiceSettings(settings.value)
         settingsFile.onChange = { [unowned self] settings in
             consent.replace(with: settings.cloudConsent)
             Self.sensitiveMirror.withLock { $0 = settings.sensitiveApps }
             FileSearch.apply(settings)
             onSessionGapChange?(settings.sessionGapMinutes, settings.dayStartHour)
-            onVoiceChange?()
+            let voice = VoiceSettings(settings)
+            if voice != voiceSeen { voiceSeen = voice; onVoiceChange?() }
             reachServices(settings)
             proactive.tick()
             if !settings.browserUseRealProfile { Task { do { try await toolSystem.browser?.revokeRealProfile() } catch { RickLog.error("Browser login copy: \(error.localizedDescription)") } } }
@@ -254,10 +279,16 @@ final class RickCore {
 
     /// Loads the memory's embedding model and vectors, and reads the front app, ahead of the first turn. Call it whenever the person signals they are about to ask: the memory costs nothing after the first call, and the front read repeats only once it is stale or another app is in front.
     func warmForTurn() {
-        Task { await refreshKeyedProviders() }
-        if let memory = toolSystem.memory { Task.detached(priority: .utility) { await memory.warm() } }
+        if warming == nil {
+            warming = Task { [weak self] in
+                await self?.refreshKeyedProviders()
+                self?.warming = nil
+            }
+            if let memory = toolSystem.memory { Task.detached(priority: .utility) { await memory.warm() } }
+        }
         guard settingsFile.value.frontContext, let pid = FrontSnapshot.frontPID else { return }
         if let read = frontRead, read.pid == pid, .now - read.at < Self.frontFresh { return }
+        frontRead?.line.cancel()
         frontRead = (Task { await FrontSnapshot.current()?.line ?? "" }, pid, .now)
     }
 

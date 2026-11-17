@@ -194,7 +194,7 @@ final class AppDelegate: NSObject, NSApplicationDelegate, NSMenuDelegate, Observ
                 chat.onInterrupt = { replies.cutOff() }
                 replies.onIdle = { handsFree.finishedSpeaking(); announcer.flush() }
                 watchReplies(of: chat, through: replies) { handsFree.chatBecameIdle(); announcer.flush() }
-                let dictation = DictationController(settings: { core.dictation }, busy: {
+                let dictation = DictationController(settings: { core.dictationInEffect }, busy: {
                     (voice.phase != .idle && voice.phase != .notice) || replies.isSpeaking || speech.isSpeaking
                 }, sensitive: { SensitiveApps.covers(bundleID: $0.bundleID, name: $0.appName, extra: core.settingsFile.value.sensitiveApps) },
                                                     makeEngine: { SpeechAnalyzerEngine(audio: audio, vocabulary: $0) }, notify: { voice.show($0) },
@@ -208,12 +208,23 @@ final class AppDelegate: NSObject, NSApplicationDelegate, NSMenuDelegate, Observ
                 self.pushToTalk = pushToTalk
                 self.dictation = dictation
                 core.onVoiceChange = { [unowned core] in
+                    if core.dictationKeyTaken { RickLog.error("Dictation is off: its key, \(core.dictationKey.label), is also the key for talking to Rick.") }
                     pushToTalk.apply(enabled: core.voiceEnabled, key: core.voiceKey)
                     dictation.apply()
                     if !core.voiceEnabled { speech.unload(); replies.cutOff(); voice.cancel(); audio.coolDown() }
                     ambient.apply()
                 }
                 core.onVoiceChange?()
+                let accessible = OSAllocatedUnfairLock(initialState: ComputerPermissions.cached.accessibility)
+                NotificationCenter.default.addObserver(forName: NSApplication.didBecomeActiveNotification, object: nil, queue: .main) { _ in
+                    Task { @MainActor in
+                        let granted = await ComputerPermissions.refreshed().accessibility
+                        let was = accessible.withLock { let before = $0; $0 = granted; return before }
+                        guard granted, !was else { return }
+                        pushToTalk.reinstall()
+                        dictation.reinstall()
+                    }
+                }
                 let manager = NotchScreenManager()
                 self.manager = manager
                 if let meetingStore {
@@ -415,7 +426,7 @@ final class AppDelegate: NSObject, NSApplicationDelegate, NSMenuDelegate, Observ
         guard let chat, !stopping else { return }
         stopping = true
         defer { stopping = false }
-        chat.interrupt()
+        chat.stop()
         voice?.cancel()
         announcer?.clear()
         handsFree?.userSent()

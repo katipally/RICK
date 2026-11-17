@@ -218,14 +218,24 @@ final class SpeechAnalyzerEngine: TranscriberEngine, @unchecked Sendable {
         }
     }
 
+    /// Buffers in a row that may fail to convert before the session is called failed. The mic hands over about 100 ms per call, so this is about two seconds; not measured.
+    private static let conversionFailureLimit = 20
+
     /// The live handler: converts each buffer for the analyzer, feeds the waveform, and says the microphone is delivering when the first one arrives.
     private static func feed(converter: AnalyzerInputConverter, into builder: AsyncStream<AnalyzerInput>.Continuation, out: AsyncStream<TranscriptEvent>.Continuation) -> InputHandler {
         var bands: BandAnalyzer?
         var delivering = false
+        var failures = 0
         return { buffer, time in
             guard buffer.frameLength > 0 else { return }
             if !delivering { delivering = true; out.yield(.listening) }
-            for item in (try? converter.convert(buffer, at: time)) ?? [] { builder.yield(item) }
+            do {
+                for item in try converter.convert(buffer, at: time) { builder.yield(item) }
+                failures = 0
+            } catch {
+                failures += 1
+                if failures == Self.conversionFailureLimit { out.yield(.failed(VoiceError.captureFailed(error.localizedDescription).localizedDescription)) }
+            }
             // The mic delivers about 100 ms per call whatever size is asked for, so `bands` windows each call finer.
             let analyzer = bands ?? BandAnalyzer(sampleRate: buffer.format.sampleRate)
             bands = analyzer
