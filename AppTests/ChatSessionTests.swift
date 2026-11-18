@@ -57,6 +57,23 @@ final class ChatSessionTests: XCTestCase {
         XCTAssertEqual(oldRows.count, 2)
     }
 
+    func testATaskResultFromAPastDayChatLandsInTodaysChatWithAFromLabel() async throws {
+        let (chat, root) = try makeChat()
+        defer { try? FileManager.default.removeItem(at: root) }
+        let past = try await chat.sessions.beginUserTurn(now: .now - 3 * 86_400).segmentID
+        let step = ToolStep(id: ToolStep.reportPrefix + "t1:done", name: "Task done", argument: "Tidy", status: .done, result: "ok")
+        chat.keepNote(step, for: TaskRecord(origin: TaskRecord.backgroundOrigin, goal: "Tidy", conversation: past))
+        await chat.lastNote?.value
+        let home = try await chat.sessions.resultHome(origin: past)
+        XCTAssertNotEqual(home.segmentID, past)
+        let kept = await chat.sessions.messages(inSegment: home.segmentID)
+        guard case .tool(let note)? = kept.first?.content.first else { return XCTFail("The note is missing") }
+        let label = try XCTUnwrap(home.fromDay.flatMap(SessionManager.dayLabel))
+        XCTAssertEqual(note.argument, "Tidy (from \(label))")
+        let stayed = await chat.sessions.messages(inSegment: past)
+        XCTAssertTrue(stayed.isEmpty)
+    }
+
     func testAMessageQueuedWhileNothingRunsIsRefusedAndLeavesNoQueue() throws {
         let (chat, root) = try makeChat()
         defer { try? FileManager.default.removeItem(at: root) }

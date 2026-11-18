@@ -59,8 +59,8 @@ final class BackgroundTasks {
     @ObservationIgnored var onAllSettled: (() -> Void)?
     /// Called when the person starts a background task or first opens the Tasks inbox, so a first ask for notification permission lands while they are looking. A routine run never calls it.
     @ObservationIgnored var onStarted: (() -> Void)?
-    /// Called with the chat that started a task and the note it should keep when the task ends or asks something, so the result lands where it was asked for.
-    @ObservationIgnored var onChatNote: ((_ chat: String, _ step: ToolStep) -> Void)?
+    /// Called with a task and the note it should keep when it ends or asks something, so the result lands where it was asked for: the chat that started it, or for a routine, its agent's thread or today's chat.
+    @ObservationIgnored var onChatNote: ((_ task: TaskRecord, _ step: ToolStep) -> Void)?
 
     static let limit = 50
     @ObservationIgnored private let store: TaskStore
@@ -204,8 +204,8 @@ final class BackgroundTasks {
     private func writeBack(_ id: TaskID, name: String, status: ToolStep.Status, text: String) {
         guard let onChatNote, let item = items.first(where: { $0.id == id }) else { return }
         Task { [store] in
-            guard let chat = (try? await store.task(id))?.conversation else { return }
-            onChatNote(chat, ToolStep(id: ToolStep.reportPrefix + id + ":" + status.rawValue, name: name, argument: item.title, status: status, result: text))
+            guard let record = try? await store.task(id), record.conversation != nil || record.origin == Routine.origin else { return }
+            onChatNote(record, ToolStep(id: ToolStep.reportPrefix + id + ":" + status.rawValue, name: name, argument: item.title, status: status, result: text))
         }
     }
 

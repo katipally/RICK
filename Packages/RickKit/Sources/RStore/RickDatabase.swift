@@ -273,6 +273,10 @@ public final class RickDatabase: Sendable {
         migrator.registerMigration("segment_memory") { db in
             try db.execute(sql: "ALTER TABLE segment ADD COLUMN memory TEXT")
         }
+        migrator.registerMigration("segment_parent") { db in
+            try db.execute(sql: "ALTER TABLE segment ADD COLUMN parent_id TEXT")
+            try db.execute(sql: "CREATE INDEX segment_parent ON segment (parent_id) WHERE parent_id IS NOT NULL")
+        }
         return migrator
     }
 }

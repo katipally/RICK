@@ -53,7 +53,7 @@ extension ChatStore {
         }
         do {
             let shownBefore = activeSegmentID
-            if messages.isEmpty { try await sessions.closeCurrentSegment() } // the greeting is what the person sees, so an unseen live chat is not where the action goes
+            if messages.isEmpty { try await sessions.closeCurrentSegment(startsFresh: false) } // the greeting is what the person sees, so an unseen live chat is not where the action goes
             let opened = try await core.runner.open(.live, content: [.text(line)], source: .notch)
             core.runner.release(opened.segmentID)
             activeSegmentID = opened.segmentID

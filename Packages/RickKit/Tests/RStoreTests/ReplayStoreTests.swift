@@ -43,7 +43,7 @@ import Testing
 @Test func aStoppedReplyThatOnlyRanToolStepsStillReachesTheModel() {
     let step = ContentBlock.tool(ToolStep(id: "s1", name: "files", argument: "read a", status: .failed, result: "Stopped"))
     for status in [MessageRecord.Status.aborted, .interrupted] {
-        #expect(transcriptMessage(role: .assistant, content: [step], status: status)?.content == [step])
+        #expect(transcriptMessage(role: .assistant, content: [step], status: status)?.content == [step, .text(cutOffMark)])
     }
     #expect(transcriptMessage(role: .assistant, content: [step], status: .error) == nil)
     #expect(transcriptMessage(role: .assistant, content: [], status: .aborted) == nil, "A stop that did nothing leaves nothing to send")

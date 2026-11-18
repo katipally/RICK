@@ -304,7 +304,7 @@ final class TurnKitTests: XCTestCase {
         let opened = try await terminal.open(.new, content: [.text("what is in Downloads")], source: .cli)
         let result = await terminal.run(TurnJob(taskID: nil, source: .cli, prompt: "what is in Downloads", userWords: "what is in Downloads"), in: opened.segmentID, recorder: nil) { _ in }
         XCTAssertNotNil(result.failure)
-        let listed = try await sessions.segments().items
+        let listed = try await sessions.segments(includeAutomation: true).items
         XCTAssertEqual(listed.map(\.id), [opened.segmentID])
         XCTAssertEqual(listed.first?.source, "cli")
         XCTAssertEqual(listed.first?.messageCount, 2, "the message and its reply, stored where the Notch's own chats are")

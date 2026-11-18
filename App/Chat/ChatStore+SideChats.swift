@@ -1,20 +1,33 @@
 import Foundation
 import RChat
+import RHome
 import RStore
 
 extension ChatStore {
     private static let moveMessages = 6, moveCharacters = 300
 
-    /// Keeps a background task's note in the chat that started it, and on screen when that chat is open.
-    func keepNote(_ step: ToolStep, in segment: String) {
+    /// Keeps a background task's note where its result belongs, and on screen when that chat is open.
+    func keepNote(_ step: ToolStep, for task: TaskRecord) {
         let earlier = lastNote
         lastNote = Task {
             await earlier?.value
             do {
-                let id = try await sessions.append(role: .assistant, content: [.tool(step)], status: .complete, to: segment)
-                if segment == activeSegmentID { messages.append(DisplayMessage(id: id, role: .assistant, reply: Reply(blocks: [.tool(step)], end: .complete))) }
+                let home = try await noteHome(for: task)
+                var step = step
+                if let from = home.fromDay.flatMap(SessionManager.dayLabel) { step.argument += " (from \(from))" }
+                let id = try await sessions.append(role: .assistant, content: [.tool(step)], status: .complete, to: home.segmentID)
+                if home.segmentID == activeSegmentID { messages.append(DisplayMessage(id: id, role: .assistant, reply: Reply(blocks: [.tool(step)], end: .complete))) }
             } catch { errorText = Self.storageFailure(error) }
         }
+    }
+
+    /// A routine's result goes to its agent's thread when it has one. Anything else goes to the side chat or today's day chat it came from, or to today's day chat from a past day's.
+    private func noteHome(for task: TaskRecord) async throws -> SessionManager.ResultHome {
+        if task.origin == Routine.origin, task.conversation == nil, let routine = try? await core.routineStore.routineID(of: task.id),
+           let agent = AgentProfiles.current.first(where: { $0.routineID == routine }) {
+            return SessionManager.ResultHome(segmentID: try await sessions.agentThread(id: agent.id), fromDay: nil)
+        }
+        return try await sessions.resultHome(origin: task.conversation)
     }
 
     /// Moves a topic out of `segment` into a side chat that starts from the lines about it, and leaves a link in `segment`. O(messages in segment).
@@ -25,7 +38,7 @@ extension ChatStore {
         let about = lines.filter { line in keywords.contains { line.text.localizedCaseInsensitiveContains($0) } }
         let brief = "Moved from an earlier chat. The lines that matter:\n" + (about.isEmpty ? lines : about).suffix(Self.moveMessages).map { ($0.user ? "You: " : "Rick: ") + $0.text }.joined(separator: "\n")
         do {
-            let side = try await sessions.createSideChat(title: topic, brief: brief)
+            let side = try await sessions.createSideChat(title: topic, brief: brief, parent: segment)
             let link = "Moved [\(topic)](\(DeepLink.chat(side).url.absoluteString)) to its own side chat."
             let id = try await sessions.append(role: .assistant, content: [.text(link)], status: .complete, to: segment)
             if segment == activeSegmentID { messages.append(DisplayMessage(id: id, role: .assistant, reply: Reply(text: link))) }

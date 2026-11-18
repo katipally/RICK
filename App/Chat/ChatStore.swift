@@ -176,7 +176,7 @@ final class ChatStore {
         suggester = MemorySuggester(core: core)
         core.runner.attach(sessions)
         core.backgroundTasks.onAllSettled = { [weak self] in self?.closeBrowserWhenIdle() }
-        core.backgroundTasks.onChatNote = { [weak self] chat, step in self?.keepNote(step, in: chat) }
+        core.backgroundTasks.onChatNote = { [weak self] task, step in self?.keepNote(step, for: task) }
         core.onQuiesce { [weak self] in await self?.quiesce() }
         TaskControl.shared.observe { [weak self] in Task { @MainActor in self?.syncHold() } }
         syncHold()

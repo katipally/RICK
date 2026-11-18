@@ -46,6 +46,8 @@ public struct Segment: Codable, Sendable, Identifiable, FetchableRecord, Persist
     /// Short facts the person or Rick pinned to a side chat, which every turn in it reads.
     public var pinnedFacts: [String]
     public var archived: Bool
+    /// For a side chat branched from a day chat, that chat's id. Nil for everything else, and for side chats from before it was recorded.
+    public var parentId: String?
 
     public init(
         id: String = UUID().uuidString,
@@ -62,7 +64,8 @@ public struct Segment: Codable, Sendable, Identifiable, FetchableRecord, Persist
         day: String? = nil,
         side: Bool = false,
         pinnedFacts: [String] = [],
-        archived: Bool = false
+        archived: Bool = false,
+        parentId: String? = nil
     ) {
         self.id = id
         self.sessionId = sessionId
@@ -79,6 +82,7 @@ public struct Segment: Codable, Sendable, Identifiable, FetchableRecord, Persist
         self.side = side
         self.pinnedFacts = pinnedFacts
         self.archived = archived
+        self.parentId = parentId
     }
 }
 

@@ -33,7 +33,7 @@ private func partialReply() -> Reply {
     #expect(stored.reply.text == "Half an ans")
     guard case .tool(let step) = stored.reply.parts.last else { Issue.record("Expected the open step"); return }
     #expect(step.status == .cancelled && step.result == "Interrupted")
-    #expect(stored.transcriptMessage?.plainText == "Half an ans")
+    #expect(stored.transcriptMessage?.plainText == "Half an ans" + cutOffMark)
 }
 
 private func segmentID(_ database: RickDatabase) async throws -> String {
@@ -116,12 +116,12 @@ private func segmentID(_ database: RickDatabase) async throws -> String {
 
 @Test func stoppedRepliesJoinTheTranscriptWhenTheyHaveTextOrToolSteps() {
     let partial = transcriptMessage(role: .assistant, content: Reply(text: "Partial").blocks, status: .aborted)
-    #expect(partial?.plainText == "Partial")
+    #expect(partial?.plainText == "Partial" + cutOffMark)
     #expect(transcriptMessage(role: .assistant, content: [], status: .aborted) == nil)
     var onlySteps = Reply()
     onlySteps.apply(.started(id: "s", name: "tool", argument: ""))
     onlySteps.finish(.stopped)
-    #expect(transcriptMessage(role: .assistant, content: onlySteps.blocks, status: .aborted)?.content == onlySteps.blocks)
+    #expect(transcriptMessage(role: .assistant, content: onlySteps.blocks, status: .aborted)?.content == onlySteps.blocks + [.text(cutOffMark)])
     #expect(transcriptMessage(role: .assistant, content: Reply(text: "Cut").blocks, status: .truncated)?.plainText == "Cut")
     #expect(transcriptMessage(role: .assistant, content: Reply(text: "Bad").blocks, status: .error) == nil)
     #expect(transcriptMessage(role: .user, content: [.text("Hi")], status: .complete)?.plainText == "Hi")
