@@ -2,6 +2,7 @@
 import AppKit
 import Foundation
 import RChat
+import SwiftUI
 import XCTest
 
 @MainActor
@@ -12,6 +13,16 @@ final class ComposerTextViewTests: XCTestCase {
 
     private func attributed(_ draft: [ComposerSegment]) -> NSAttributedString {
         ComposerStorage.attributed(draft, attributes: ComposerNSTextView.attributes, font: ComposerNSTextView.font, scale: 2)
+    }
+
+    func testComposerNeverOffersSystemWritingTools() throws {
+        var draft: [ComposerSegment] = []
+        let host = NSHostingView(rootView: ComposerTextView(draft: Binding(get: { draft }, set: { draft = $0 }), focused: .constant(true), isEditable: true, editor: ComposerEditor(),
+                                                            draftID: 0, canAttach: true, attachCharacters: 0, onCaret: { _ in }, onNotice: { _ in }, onReturn: { false }, onTab: { false }, onMove: { _ in false }, onEscape: { false }))
+        host.frame = NSRect(x: 0, y: 0, width: 300, height: 60)
+        host.layoutSubtreeIfNeeded()
+        let editor = try XCTUnwrap(host.firstDescendantTextView())
+        XCTAssertEqual(editor.writingToolsBehavior, .none)
     }
 
     func testTextChipTextRoundTripsInOrder() {
@@ -168,5 +179,13 @@ final class ComposerTextViewTests: XCTestCase {
         XCTAssertFalse(view.performKeyEquivalent(with: try press("a", [.command, .option])))
         view.isEditable = false
         XCTAssertFalse(view.performKeyEquivalent(with: try press("v", .command)))
+    }
+}
+
+
+private extension NSView {
+    func firstDescendantTextView() -> ComposerNSTextView? {
+        for view in subviews { if let hit = view as? ComposerNSTextView ?? view.firstDescendantTextView() { return hit } }
+        return nil
     }
 }

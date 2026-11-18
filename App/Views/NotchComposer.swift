@@ -331,8 +331,7 @@ struct NotchComposer: View {
             ComposerTextView(draft: $chat.draft, focused: $inputFocused, isEditable: inComposer && !covered, editor: editor,
                              draftID: chat.draftID, canAttach: chat.phase == .idle, attachCharacters: chat.attachCharacters,
                              onCaret: { if mentionContext != $0 { mentionContext = $0 } }, onNotice: { chat.errorText = $0 },
-                             onReturn: submit, onTab: acceptActive, onMove: moveHighlight, onEscape: dismissMention,
-                             onWritingTools: { host?.writingToolsActive = $0 })
+                             onReturn: submit, onTab: acceptActive, onMove: moveHighlight, onEscape: dismissMention)
                 .onGeometryChange(for: CGFloat.self) { $0.size.height } action: { fieldHeight = $0 }
         }
             // Mounted in every state, so the draft survives; collapsed so a tall one does not keep the pill tall under Stop.
@@ -345,7 +344,6 @@ struct NotchComposer: View {
     // The keys the editor hands up: Return sends (Shift+Return is a newline, which the editor handles), Tab, arrows and Esc work the `@` list.
 
     private func submit() -> Bool {
-        if state != .composer { return false }
         if let query = mention?.query ?? slash?.query, let row = activeRow,
            MentionMatcher.returnAccepts(query: query, chosen: row.id == highlighted) {
             accept(row)
@@ -428,7 +426,6 @@ struct NotchComposer: View {
     }
 
     private func send() {
-        guard state == .composer else { return }
         if chat.phase == .responding { chat.queueDraft() } else { chat.send() }
         focus()
     }

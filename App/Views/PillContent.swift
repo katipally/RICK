@@ -142,6 +142,7 @@ struct PillContent: View {
                     markSlot(side: markSide)
                     PillReplyText(text: text, chat: chat, sizing: sizing).id(text)
                 }
+                .frame(maxWidth: .infinity, alignment: .leading)
             }
         case .card(let id):
             PillCard(chat: chat, id: id, sizing: sizing)

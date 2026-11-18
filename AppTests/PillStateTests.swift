@@ -556,6 +556,26 @@ final class PillStateTests: XCTestCase {
         XCTAssertEqual(decision, .deny)
     }
 
+    func testStopStaysAtTheTrailingEdgeWhileAReplyStreamsUnderTheHoverNoMatterHowMuchHasShown() async throws {
+        let width: CGFloat = 504
+        var reach: [CGFloat] = []
+        for text in ["Sure", "Sure, here is a longer reply that streams in"] {
+            let chat = try makeChat()
+            let waiting = Task { await chat.core.approvals.present(ApprovalRequest(tool: "calendar", action: "create", summary: "Add an event", risk: .reversibleWrite)) }
+            try await Task.sleep(for: .milliseconds(50))
+            chat.beginWorking()
+            let (_, window) = hosted(PillContent(state: .reply(text), chat: chat, voice: nil, width: width, hovering: true), width: width, height: PillFit.lineHeight)
+            var tries = 0
+            let stopped = try await clickAcross(window, fromRight: true) { tries += 1; return chat.core.approvals.current == nil }
+            XCTAssertTrue(stopped)
+            reach.append(CGFloat(2 + 4 * (tries - 1)))
+            waiting.cancel()
+            _ = await waiting.value
+        }
+        XCTAssertEqual(reach[0], reach[1], accuracy: 4, "Stop is as far from the trailing edge for short text as for long")
+        XCTAssertLessThan(reach[0], 2 * RickSpacing.lg + textWidth("esc"), "and that is the trailing edge, not the end of the text")
+    }
+
     func testResumeOnThePausedPillLiftsTheChatHoldAtOnceEvenOnAClosedNotchsPill() async throws {
         let chat = try makeChat()
         var opened = 0

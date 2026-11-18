@@ -236,8 +236,6 @@ struct ComposerTextView: NSViewRepresentable {
     var onTab: () -> Bool
     var onMove: (Int) -> Bool
     var onEscape: () -> Bool
-    /// Writing Tools opens or closes its own panel over the notch.
-    var onWritingTools: (Bool) -> Void
 
     func makeCoordinator() -> Coordinator { Coordinator(self) }
 
@@ -256,7 +254,6 @@ struct ComposerTextView: NSViewRepresentable {
         textView.isAutomaticLinkDetectionEnabled = false
         textView.isAutomaticDataDetectionEnabled = false
         textView.isAutomaticTextCompletionEnabled = false
-        textView.allowedWritingToolsResultOptions = .plainText
         textView.typingAttributes = ComposerNSTextView.attributes
         textView.textContainerInset = NSSize(width: NotchMetrics.markGap * NotchMetrics.composerButton, height: ComposerNSTextView.verticalInset)
         textView.insertionPointColor = .white
@@ -287,16 +284,13 @@ struct ComposerTextView: NSViewRepresentable {
         context.coordinator.parent = self
         textView.isEditable = isEditable
         textView.isSelectable = isEditable
-        // The system's hover affordance (an Ask Siri tile in its own window) outlives the composer once it collapses.
-        textView.writingToolsBehavior = isEditable ? .complete : .none
-        if !isEditable { onWritingTools(false) }
+        // Writing Tools puts a Siri tile with its own dictation mic over a focused field, and the tile outlives the composer once it collapses.
+        textView.writingToolsBehavior = .none
         context.coordinator.updating = true
         defer { context.coordinator.updating = false }
         context.coordinator.show(draft)
         context.coordinator.syncFocus()
     }
-
-    static func dismantleNSView(_ scroll: NSScrollView, coordinator: Coordinator) { coordinator.parent.onWritingTools(false) }
 
     func sizeThatFits(_ proposal: ProposedViewSize, nsView: NSScrollView, context: Context) -> CGSize? {
         guard let textView = nsView.documentView as? ComposerNSTextView else { return nil }
@@ -378,21 +372,6 @@ struct ComposerTextView: NSViewRepresentable {
             case #selector(NSResponder.cancelOperation(_:)): return parent.onEscape()
             default: return false
             }
-        }
-
-        // MARK: Writing Tools
-
-        func textViewWritingToolsWillBegin(_ textView: NSTextView) { parent.onWritingTools(true) }
-        func textViewWritingToolsDidEnd(_ textView: NSTextView) { parent.onWritingTools(false) }
-
-        /// Chips are attachments a rewrite would drop, so it leaves them where they are.
-        func textView(_ textView: NSTextView, writingToolsIgnoredRangesInEnclosingRange enclosingRange: NSRange) -> [NSValue] {
-            guard let storage = textView.textStorage else { return [] }
-            var ranges: [NSValue] = []
-            storage.enumerateAttribute(.attachment, in: enclosingRange) { value, range, _ in
-                if value != nil { ranges.append(NSValue(range: range)) }
-            }
-            return ranges
         }
 
         // MARK: Paste
