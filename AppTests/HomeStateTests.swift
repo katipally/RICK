@@ -29,6 +29,23 @@ final class HomeStateTests: XCTestCase {
         XCTAssertEqual(vm.homeHistoryExtra, 0)
     }
 
+    func testThePanelNeverGrowsByMoreThanTheContentBeyondTheViewport() throws {
+        let vm = try makeVM()
+        let home = vm.home
+        home.measured(above: 300)
+        home.viewed(scrollable: 120)
+        home.browsedAway()
+        XCTAssertEqual(vm.homeHistoryExtra, 120)
+        home.measured(above: 500)
+        XCTAssertEqual(vm.homeHistoryExtra, 120, "later measurements stay inside the cap")
+        home.viewed(scrollable: 900)
+        XCTAssertEqual(vm.homeHistoryExtra, 120, "the cap holds while the panel is grown")
+        home.followLatest()
+        home.viewed(scrollable: 900)
+        home.browsedAway()
+        XCTAssertEqual(vm.homeHistoryExtra, 500)
+    }
+
     func testThePanelShrinksOnlyOnceTheGestureEndedAtTheBottomWithNoResizeInFlight() async throws {
         let vm = try makeVM()
         let home = vm.home
@@ -93,6 +110,27 @@ final class HomeStateTests: XCTestCase {
         withObservationTracking { _ = vm.homeHistoryExtra } onChange: { written.raise() }
         vm.setHomeHistoryExtra(0)
         XCTAssertFalse(written.raised)
+    }
+
+    func testAStreamingReplyGrowingInSmallStepsResizesThePanelOncePerLineAndSettlesExactly() throws {
+        let vm = try makeVM()
+        let line: CGFloat = 22
+        var writes = 0, last = vm.homeBodyHeight
+        var heights: [CGFloat] = []
+        for delta in 1...200 {
+            let content = 100 + CGFloat(delta) * 3
+            vm.home.measured(above: 160)
+            vm.home.viewed(scrollable: content)
+            vm.fitHomeBody(CGSize(width: 500, height: content), scale: 2, animated: false, minStep: line)
+            XCTAssertEqual(vm.homeHistoryExtra, 0, "following never grows the panel by history")
+            if vm.homeBodyHeight != last { writes += 1; last = vm.homeBodyHeight; heights.append(content) }
+        }
+        XCTAssertLessThanOrEqual(writes, 200 * 3 / Int(line) + 2, "one retarget per line of growth, not per delta")
+        let shown = try XCTUnwrap(vm.homeBodyHeight)
+        XCTAssertLessThan(700 - shown, line, "the panel trails the text by less than a line")
+        vm.fitHomeBody(CGSize(width: 500, height: 700), scale: 2, animated: false)
+        XCTAssertEqual(vm.homeBodyHeight, 700, "the final fit is exact")
+        XCTAssertEqual(heights, heights.sorted(), "the panel never oscillates")
     }
 
     func testAHiddenBodyFitLandsTheSizeWithoutSpringing() throws {

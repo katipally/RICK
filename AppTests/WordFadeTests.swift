@@ -114,6 +114,28 @@ final class WordFadeTests: XCTestCase {
         XCTAssertEqual(reveal.settled, GlyphReveal.maxFaded + 20)
         XCTAssertEqual(reveal.progress(of: GlyphReveal.maxFaded + 19, at: 1.05), 1)
     }
+
+    func testWordsReleasedOffscreenAreShownWhenTheReplyReturns() {
+        let box = RevealBox()
+        box.state.withLock { $0.visible = 1...1 }
+        XCTAssertTrue(box.state.withLock { $0.offscreen })
+        box.state.withLock { state in
+            for (count, time) in [(12, 0.0), (30, 0.1), (60, 0.2)] {
+                state.reveal.grow(to: count, at: state.offscreen ? -.infinity : time)
+            }
+            state.visible = 0.5...1
+        }
+        let (reveal, offscreen) = box.state.withLock { ($0.reveal, $0.offscreen) }
+        XCTAssertFalse(offscreen)
+        for glyph in 0..<60 { XCTAssertEqual(reveal.progress(of: glyph, at: 0.2), 1) }
+    }
+
+    func testWordsArrivingInViewStillFade() {
+        let box = RevealBox()
+        box.state.withLock { $0.visible = 0...1 }
+        box.state.withLock { $0.reveal.grow(to: 12, at: $0.offscreen ? -.infinity : 0) }
+        XCTAssertEqual(box.state.withLock { $0.reveal }.progress(of: 5, at: 0), 0)
+    }
 }
 
 private extension GlyphReveal {

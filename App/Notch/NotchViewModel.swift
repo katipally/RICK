@@ -69,8 +69,6 @@ final class NotchViewModel {
     /// How many dialogs, confirmations or sheets are up over the panel. While any is, the panel stays open.
     @ObservationIgnored private var dialogDepth = 0
     var dialogOpen: Bool { dialogDepth > 0 }
-    /// Writing Tools is rewriting the draft in a panel of its own, which a click or the pointer leaving must not dismiss from under it.
-    @ObservationIgnored var writingToolsActive = false
     /// How many of those are AppKit panels, which sit at modal level and would be covered by the notch's own.
     @ObservationIgnored private var panelDepth = 0
     func dialogChanged(_ shown: Bool, yielding: Bool = false) {
@@ -262,10 +260,12 @@ final class NotchViewModel {
     }
     /// Home's wanted body size, rounded up to four device pixels so per-token growth retargets one spring instead of one per frame.
     /// Out of sight (`animated` false) the size still lands, so the panel opens at it, but nothing springs.
-    func fitHomeBody(_ size: CGSize, scale: CGFloat, animated: Bool = true) {
+    /// A height that moves by less than `minStep` leaves the panel alone unless the width changed, so a reply streaming in retargets the spring once per line and not once per delta.
+    func fitHomeBody(_ size: CGSize, scale: CGFloat, animated: Bool = true, minStep: CGFloat = 0) {
         let step = 4 / (scale > 0 ? scale : 1)
         let height = (size.height / step).rounded(.up) * step, width = (size.width / step).rounded(.up) * step
-        guard height != homeBodyHeight || width != homeBodyWidth else { return }
+        let moved = homeBodyHeight.map { abs(height - $0) } ?? .infinity
+        guard width != homeBodyWidth || moved > 0 && moved >= minStep else { return }
         if animated { withAnimation(Self.panelMotion) { homeBodyHeight = height; homeBodyWidth = width } } else { homeBodyHeight = height; homeBodyWidth = width }
     }
     /// Chats lands on `landing`: the conversation for anything that asks to see it, the list for the person coming back to the tab.
@@ -287,7 +287,6 @@ final class NotchViewModel {
             if !automatic, isAutoOpened { engage(); onStateChange?() }
             return
         }
-        writingToolsActive = false
         selectedTab = tab ?? .chats
         chatsMode = landing
         isAutoOpened = automatic || peek
@@ -302,7 +301,6 @@ final class NotchViewModel {
         cancelHoverTasks()
         guard state != .closed else { return }
         (isAutoOpened, isPeeking) = (false, false)
-        writingToolsActive = false
         endTextInput()
         closedBySend = forSend
         hoverSuppressed = forSend
@@ -311,7 +309,7 @@ final class NotchViewModel {
         openedAt = nil
         onStateChange?()
     }
-    var canAutoClose: Bool { state == .open && !isOnboarding && !writingToolsActive && !attachCard.isPicking && Date.now.timeIntervalSince(openedAt ?? .now) > 0.6 }
+    var canAutoClose: Bool { state == .open && !isOnboarding && !attachCard.isPicking && Date.now.timeIntervalSince(openedAt ?? .now) > 0.6 }
     /// `peek` says, when the delay is over, whether the open is a peek at a busy notch; see `isPeeking`.
     func hoverEntered(delay: TimeInterval = 0.28, peek: @escaping @MainActor () -> Bool = { false }, isStillHovering: @escaping @MainActor () -> Bool) {
         guard state == .closed, !hoverSuppressed, isStillHovering() else { return }

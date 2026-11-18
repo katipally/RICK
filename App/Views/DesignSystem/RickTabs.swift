@@ -435,13 +435,18 @@ private extension NSView {
     }
 }
 
+/// Invisible to hit-testing: as an overlay it would otherwise take the wheel and clicks meant for the subtree beneath.
+private final class FenceMarkerView: NSView {
+    override func hitTest(_ point: NSPoint) -> NSView? { nil }
+}
+
 private struct AppKitFenceMarker: NSViewRepresentable {
     let fence: AppKitFence
     let retired: Bool
     let isStart: Bool
 
     func makeNSView(context: Context) -> NSView {
-        let view = NSView()
+        let view = FenceMarkerView()
         view.setAccessibilityElement(false)
         return view
     }

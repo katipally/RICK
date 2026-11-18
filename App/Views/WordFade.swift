@@ -96,7 +96,7 @@ struct GlyphReveal: Equatable, Sendable {
 
 /// Identifies one text without seeing its string. The glyph count and the widths of the first glyphs stay put when the
 /// window resizes, and the head stays put while the text grows.
-private struct TextKey: Hashable {
+struct TextKey: Hashable {
     static let headLength = 16
 
     let count: Int
@@ -124,7 +124,7 @@ private extension Text.Layout {
 }
 
 /// Reveal state shared by the measuring pass and the renderer, which run at different moments of one frame.
-private final class RevealBox: Sendable {
+final class RevealBox: Sendable {
     /// Where a text starts among the reply's glyphs and lines.
     struct Base { var glyph = 0, line = 0 }
 
@@ -139,6 +139,8 @@ private final class RevealBox: Sendable {
         var visible: ClosedRange<Double> = 0...1
         /// The first glyphs counted were already shown by an earlier view, so they show at once.
         var instant = false
+        /// Nothing of the reply is in view, so nothing draws it and a fade would play to no one.
+        var offscreen: Bool { visible.lowerBound >= visible.upperBound }
 
         /// Where an unmeasured text starts: after the tail it extends, else past everything counted so all of it starts hidden.
         func fallbackBase(for key: TextKey) -> Base {
@@ -406,6 +408,8 @@ struct FadingMarkdown: View {
     @State private var box: RevealBox?
     @State private var flow: StreamFlow?
     @State private var sweepEnd = Date.distantPast
+    /// When the reply last came back into view, so frames run again and redraw it from the box as it stands.
+    @State private var seenAt = Date.distantPast
     @Environment(\.accessibilityReduceMotion) private var reduceMotion
     @Environment(\.replyPaceSource) private var paceSource
     @Environment(\.rickContentHidden) private var hidden
@@ -421,7 +425,7 @@ struct FadingMarkdown: View {
             ForEach(pieces.indices, id: \.self) { piece in
                 let live = box != nil && piece == pieces.count - 1
                 // Out of sight nothing is drawn, so the frames stop; `measure` below keeps the reveal's bookkeeping going.
-                TimelineView(FadeSchedule(until: live && !hidden ? fadeEnd : .distantPast)) { context in
+                TimelineView(FadeSchedule(until: live && !hidden ? max(fadeEnd, seenAt) : .distantPast)) { context in
                     ReplyMarkdown(text: pieces[piece].text).equatable()
                         .textRenderer(WordFadeRenderer(box: live ? box : nil, frame: live ? Int(context.date.timeIntervalSinceReferenceDate * FadeSchedule.rate) : 0, blur: blur))
                 }
@@ -432,7 +436,13 @@ struct FadingMarkdown: View {
             if let box {
                 stack
                     .onPreferenceChange(Text.LayoutKey.self) { layouts in MainActor.assumeIsolated { measure(layouts) } }
-                    .onGeometryChange(for: ClosedRange<Double>.self, of: { [hidden] in hidden ? 0...1 : Self.visibleShare($0) }) { share in box.state.withLock { $0.visible = share } }
+                    .onGeometryChange(for: ClosedRange<Double>.self, of: { [hidden] in hidden ? 0...1 : Self.visibleShare($0) }) { share in
+                        let returned = box.state.withLock { state in
+                            defer { state.visible = share }
+                            return state.offscreen && share.lowerBound < share.upperBound
+                        }
+                        if returned { seenAt = Date(timeIntervalSinceNow: 0.2) }
+                    }
             } else {
                 stack
             }
@@ -475,14 +485,14 @@ struct FadingMarkdown: View {
     }
 
     private func measure(_ layouts: [Text.LayoutKey.AnchoredLayout]) {
-        guard let box else { return }
+        guard let box, !layouts.isEmpty else { return }
         let now = ProcessInfo.processInfo.systemUptime
         let texts = layouts.map { (key: TextKey($0.layout), layout: $0.layout) }
         let lines = texts.reduce(0) { $0 + $1.layout.count }
         let still = reduceMotion
         box.state.withLock { state in
             let visible = state.visible
-            state.reveal.grow(to: texts.reduce(0) { $0 + $1.key.count }, at: state.instant ? -.infinity : now) { start in
+            state.reveal.grow(to: texts.reduce(0) { $0 + $1.key.count }, at: state.instant || hidden || state.offscreen ? -.infinity : now) { start in
                 let first = Self.line(of: start, in: texts)
                 guard !still else { return first...first }
                 let top = max(first, Int(visible.lowerBound * Double(lines)))

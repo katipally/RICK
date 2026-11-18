@@ -305,16 +305,16 @@ final class PanelHeightCapTests: XCTestCase {
 
     func testHistoryListScrollsInsideTheCap() async throws {
         let rig = try makeRig(height: 640)
-        let base = Date(timeIntervalSinceNow: -86_400 * 120)
+        let base = Date(timeIntervalSinceNow: -86_400 * 40)
         for index in 0..<40 {
-            let id = try await rig.chat.sessions.startConversation(source: "notch", now: base.addingTimeInterval(Double(index) * 3_600))
+            let id = try await rig.chat.sessions.todayChat(now: base.addingTimeInterval(Double(index) * 86_400))
             try await rig.chat.sessions.append(role: .user, content: [.text("conversation \(index)")], status: .complete, to: id)
         }
         rig.vm.open(on: .chats, landing: .list)
         try await settle(rig, 2)
         XCTAssertLessThanOrEqual(rig.vm.currentOpenContentSize.height, 320)
         let scrolling = overflowing(rig)
-        XCTAssertFalse(scrolling.isEmpty, "forty conversations do not fit in the panel")
+        XCTAssertFalse(scrolling.isEmpty, "forty days of conversations do not fit in the panel")
         for area in scrolling { XCTAssertLessThan(area.viewport, 320) }
     }
 }

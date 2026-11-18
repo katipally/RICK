@@ -12,6 +12,8 @@ final class HomeUIState {
     private(set) var scrolledUp = false
     /// How far the current turn sits below the top of the transcript, as last measured.
     @ObservationIgnored private(set) var aboveHeight: CGFloat = 0
+    /// What the transcript holds beyond its viewport while the panel is at its resting height; the panel never grows by more, so it cannot open a gap below the last message.
+    @ObservationIgnored private(set) var scrollable: CGFloat = .infinity
     @ObservationIgnored private weak var host: NotchViewModel?
     @ObservationIgnored private var shrinking: Task<Void, Never>?
     /// How long the reader must rest at the bottom before the panel gives the history back.
@@ -35,13 +37,17 @@ final class HomeUIState {
     /// The panel grows by the height above the current turn, which is quantized so lazy row sizing does not retarget the spring per frame.
     func measured(above height: CGFloat) {
         aboveHeight = height
-        if historyExtra > 0 { host?.setHomeHistoryExtra(height) }
+        if historyExtra > 0 { host?.setHomeHistoryExtra(extra) }
     }
+
+    func viewed(scrollable length: CGFloat) { if historyExtra == 0 { scrollable = max(0, length) } }
+
+    private var extra: CGFloat { min(aboveHeight, scrollable) }
 
     /// The first scroll away from the bottom grows the panel by everything above the current turn. Later gestures leave its size alone, so scrolling never resizes under the finger.
     func browsedAway() {
         shrinking?.cancel()
-        if historyExtra == 0 { host?.setHomeHistoryExtra(aboveHeight) }
+        if historyExtra == 0 { host?.setHomeHistoryExtra(extra) }
     }
 
     /// The panel shrinks only after a gesture ended at the bottom, no resize is in flight and the reader has stayed there for `restDwell`, so a flick past the bottom does not bounce it.
@@ -128,6 +134,8 @@ struct HomeView: View {
     @State private var readings = Readings()
     @Environment(\.rickContentHidden) private var hidden
 
+    private static let bodyLine = NSFont.rickBody.ascender - NSFont.rickBody.descender + NSFont.rickBody.leading
+
     /// Delivered after the layout passes of this turn, so the panel follows the settled height instead of a pass whose
     /// block margins are not resolved yet (a dip and a rebound within 2 ms on every snapshot of a list or code block).
     private func reportBodySize() {
@@ -136,7 +144,7 @@ struct HomeView: View {
             await Task.yield()
             guard !Task.isCancelled, readings.turn.height > 0 || chat.messages.isEmpty else { return }
             let content = chat.messages.isEmpty ? NotchMetrics.greetingHeight : readings.steadyTurn.latest
-            vm.fitHomeBody(CGSize(width: chat.messages.isEmpty ? 0 : readings.turn.width, height: content + readings.accessories + 16), scale: displayScale, animated: !hidden)
+            vm.fitHomeBody(CGSize(width: chat.messages.isEmpty ? 0 : readings.turn.width, height: content + readings.accessories + 16), scale: displayScale, animated: !hidden, minStep: chat.phase == .responding ? Self.bodyLine : 0)
         }
     }
 
@@ -190,7 +198,8 @@ struct HomeView: View {
                         .padding(.bottom, RickSpacing.md)
                     }
                     ZStack(alignment: .topLeading) {
-                        Color.clear.containerRelativeFrame(.vertical) { length, _ in max(0, length - 14) }
+                        // Browsing grows the viewport to the content, so a viewport-sized filler would only add a gap under the last message.
+                        Color.clear.containerRelativeFrame(.vertical) { [browsing = ui.historyExtra > 0] length, _ in browsing ? 0 : max(0, length - 14) }
                         NaturalWidth {
                             VStack(alignment: .leading, spacing: RickSpacing.md) {
                                 messageRows(messages[split...])
@@ -231,8 +240,10 @@ struct HomeView: View {
             if !hidden { jumpToLatest() }
         }
         .onChange(of: hidden) { _, hidden in
-            if !hidden { jumpToLatest() }
+            guard !hidden else { return }
+            if readings.jumpPending { jumpToLatest() } else if !ui.scrolledUp { position.scrollTo(edge: .bottom) }
         }
+        .onChange(of: chat.phase == .responding) { reportBodySize() }
         .onScrollPhaseChange { _, phase in
             let wasUserScrolling = readings.userScrolling
             readings.userScrolling = phase == .tracking || phase == .interacting || phase == .decelerating
@@ -258,6 +269,9 @@ struct HomeView: View {
                 ui.setBrowsing(!atBottom)
                 if !atBottom { ui.browsedAway() }
             }
+        }
+        .onScrollGeometryChange(for: CGFloat.self) { ($0.contentSize.height - $0.containerSize.height).rounded() } action: { _, length in
+            ui.viewed(scrollable: length)
         }
         .onChange(of: scrollToLatestTick) { _, _ in
             ui.followLatest()
@@ -301,7 +315,7 @@ struct HomeView: View {
         let hasContent = chat.errorText != nil || notice != nil || chat.phase == .responding || !chat.suggester.suggestions.isEmpty || !background.shown(in: chat.activeSegmentID).isEmpty
         VStack(spacing: RickSpacing.sm) {
             BackgroundTasksStrip(tasks: background, chat: chat.activeSegmentID, onOpen: { id in
-                historyUI?.filter = .tasks
+                historyUI?.section = .tasks
                 if let id { chat.core.inbox.opened = id }
                 vm.select(.chats, landing: .list)
             })
@@ -1055,7 +1069,7 @@ private struct SteerRow: View {
                     .focused($focused)
                     .accessibilityLabel("Add to this reply")
                     .onSubmit { if chat.queue(draft) { draft = "" } }
-                Button { chat.interrupt() } label: { Image(systemName: "stop.circle.fill") }
+                Button { chat.stop() } label: { Image(systemName: "stop.circle.fill") }
                     .buttonStyle(.plain).help("Stop (Esc)").accessibilityLabel("Stop")
             }
         }
