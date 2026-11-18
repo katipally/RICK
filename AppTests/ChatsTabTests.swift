@@ -85,16 +85,6 @@ final class ChatsTabTests: XCTestCase {
         XCTAssertFalse(vm.tabForward)
     }
 
-    func testDayBucketsSplitTodayYesterdayAndEarlier() throws {
-        var calendar = Calendar(identifier: .gregorian)
-        calendar.timeZone = try XCTUnwrap(TimeZone(identifier: "UTC"))
-        let now = try XCTUnwrap(calendar.date(from: DateComponents(year: 2026, month: 11, day: 8, hour: 0, minute: 30)))
-        XCTAssertEqual(DayBucket.of(now, now: now, calendar: calendar), .today)
-        XCTAssertEqual(DayBucket.of(now.addingTimeInterval(-3600), now: now, calendar: calendar), .yesterday, "an hour ago is before midnight")
-        XCTAssertEqual(DayBucket.of(now.addingTimeInterval(-86_400), now: now, calendar: calendar), .yesterday)
-        XCTAssertEqual(DayBucket.of(now.addingTimeInterval(-3 * 86_400), now: now, calendar: calendar), .earlier)
-    }
-
     func testAnEditorInsideARowScrollsThatRowIntoViewAndTheNewSideChatEditorNeedsNoScroll() {
         XCTAssertEqual(HistoryView.Inline.delete("a").revealID, "a")
         XCTAssertEqual(HistoryView.Inline.rename("b").revealID, "b")

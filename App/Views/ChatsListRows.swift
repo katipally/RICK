@@ -119,6 +119,7 @@ struct InlineDeleteRow: View {
 /// A side chat gets the same management as its card: pinned facts, rename, archive.
 struct CurrentChatRow: View {
     let title: String
+    var subtitle: String? = nil
     let messageCount: Int
     let open: () -> Void
     var rename: (() -> Void)? = nil
@@ -138,6 +139,7 @@ struct CurrentChatRow: View {
                 Circle().fill(Color.rickAccent).frame(width: RickSize.dot, height: RickSize.dot).accessibilityHidden(true)
                 VStack(alignment: .leading, spacing: RickSpacing.xxs) {
                     Text(title).font(.rickBody.weight(.medium)).foregroundStyle(Color.rickTextPrimary).lineLimit(1)
+                    if let subtitle { Text(subtitle).font(.rickCaption).foregroundStyle(Color.rickTextSecondary).lineLimit(1) }
                     HStack(spacing: RickSpacing.xs) {
                         Text("\(messageCount) messages")
                         if !pinnedFacts.isEmpty {
@@ -223,39 +225,6 @@ struct IconAction: View {
     }
 }
 
-/// One delegated task that needs the person or is running, in the chats list; a tap opens its detail.
-struct TaskRow: View {
-    let inbox: DelegateInbox
-    let record: TaskRecord
-    let open: () -> Void
-    @State private var isHovering = false
-
-    var body: some View {
-        Button(action: open) {
-            HStack(spacing: RickSpacing.md) {
-                InboxIcon(inbox: inbox, record: record).accessibilityHidden(true)
-                VStack(alignment: .leading, spacing: RickSpacing.xxs) {
-                    Text(record.goal).font(.rickBody.weight(.medium)).foregroundStyle(Color.rickTextPrimary).lineLimit(1)
-                    Text(InboxText.statusLine(record, inbox: inbox)).font(.rickCaption).foregroundStyle(InboxIcon.statusColor(record, inbox: inbox)).lineLimit(1)
-                }
-                Spacer(minLength: 0)
-                Image(systemName: "chevron.right").font(.rickGlyph).foregroundStyle(Color.rickTextTertiary)
-            }
-            .padding(RickSpacing.md)
-            .contentShape(RoundedRectangle(cornerRadius: RickRadius.card, style: .continuous))
-        }
-        .buttonStyle(.plain)
-        .pointerStyle(.link)
-        .background(
-            RoundedRectangle(cornerRadius: RickRadius.card, style: .continuous)
-                .fill(isHovering ? Color.rickSurfaceHover : Color.rickSurface)
-                .strokeBorder(Color.rickStroke, lineWidth: RickSize.hairline)
-        )
-        .tracksHover($isHovering)
-        .accessibilityHint("Shows the plan, timeline and result")
-    }
-}
-
 /// Starts a side chat: a topic kept apart from the daily chat.
 struct NewSideChatButton: View {
     /// A reply is still being written, so the button is off.
@@ -283,6 +252,7 @@ struct NewChatButton: View {
         }
         .buttonStyle(.rick(.secondary, size: .compact))
         .keyboardShortcut("n", modifiers: .command)
-        .help(busy ? String(localized: "Available when Rick finishes its reply") : String(localized: "Start a new conversation (⌘N)"))
+        .help(busy ? String(localized: "Available when Rick finishes its reply") : String(localized: "Start a new conversation (⌘N). It opens as a side chat when today's chat already exists."))
+        .accessibilityHint("Starts a side chat when today's chat already exists")
     }
 }

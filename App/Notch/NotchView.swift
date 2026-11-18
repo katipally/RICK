@@ -252,7 +252,7 @@ struct NotchView: View {
         .onChange(of: vm.taskFocus) { _, id in
             guard let id else { return }
             historyUI.closeDetail()
-            historyUI.filter = .tasks
+            historyUI.section = .tasks
             historyUI.focusedTask = id
             vm.taskFocus = nil
         }

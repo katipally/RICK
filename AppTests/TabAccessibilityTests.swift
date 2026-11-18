@@ -16,7 +16,7 @@ final class TabAccessibilityTests: XCTestCase {
     }
 
     /// Chats' own controls, none of which any other tab has.
-    private static let chatsLabels: Set<String> = ["Side chat", "New chat", "Search", "No conversations yet", "All", "Tasks", "Apple Intelligence"]
+    private static let chatsLabels: Set<String> = ["Side chat", "New chat", "Search", "No conversations yet", "Main", "Side", "Tasks", "Apple Intelligence"]
     private static let tabTitles = ["Chats", "Routines", "Connections", "Settings"]
 
     private func panel(landing: NotchViewModel.ChatsMode) throws -> (NotchViewModel, NSHostingView<NotchView>) {
@@ -81,7 +81,7 @@ final class TabAccessibilityTests: XCTestCase {
         let (vm, host) = try panel(landing: .list)
         try await settle(host, 1.5)
         let shown = elements(in: host)
-        XCTAssertTrue(Set(shown.map(\.label)).isSuperset(of: ["Side chat", "New chat"]), "the list is there while Chats shows\n\(dump(shown))")
+        XCTAssertTrue(Set(shown.map(\.label)).isSuperset(of: ["New chat", "Main"]), "the list is there while Chats shows\n\(dump(shown))")
         assertOnlyTheTabBar(shown.filter { !Self.chatsLabels.contains($0.label) }, "Chats shown")
         for tab in [NotchViewModel.Tab.settings, .routines, .connections] {
             vm.select(tab)
@@ -108,7 +108,7 @@ final class TabAccessibilityTests: XCTestCase {
         vm.select(.chats, landing: .list)
         try await settle(host, 2)
         let back = elements(in: host)
-        XCTAssertTrue(Set(back.map(\.label)).isSuperset(of: ["Side chat", "New chat", "All", "Tasks"]), "the list is exposed again\n\(dump(back))")
+        XCTAssertTrue(Set(back.map(\.label)).isSuperset(of: ["New chat", "Main", "Side", "Tasks"]), "the list is exposed again\n\(dump(back))")
         XCTAssertTrue(back.contains { $0.role == "AXTextField" }, "and so is its search field, which only the fence hides\n\(dump(back))")
     }
 }

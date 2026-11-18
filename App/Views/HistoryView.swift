@@ -2,7 +2,7 @@ import RChat
 import RStore
 import SwiftUI
 
-/// Chats-list state that outlives the view, so a tab switch keeps the search and the filter.
+/// Chats-list state that outlives the view, so a tab switch keeps the search and the section.
 /// `selected` is the past chat open read-only, which is also what the tray reads to offer "Continue".
 @MainActor @Observable
 final class HistoryUIState {
@@ -11,7 +11,9 @@ final class HistoryUIState {
     var selected: SessionManager.SegmentSummary?
     var detail: HistoryFeed?
     var detailPosition = ScrollPosition()
-    var filter = ChatsFilter.all
+    var section = ChatsSection.main
+    /// The collapsible groups left open: a day group's id, `fold:<day>` for a day's earlier chats, `archived`. All start closed.
+    var expanded: Set<String> = []
     /// The task a notification opened, shown expanded in Tasks.
     var focusedTask: String?
     /// A chat other than the live one is open in the Chats tab, so the tray offers to continue it.
@@ -127,11 +129,9 @@ struct HistoryView: View {
     private var searching: Bool { ui.browser?.isSearching == true }
     private var idle: Bool { chat.phase == .idle }
 
-    private func taskRows(_ kind: DelegateInbox.Section) -> [TaskRecord] { ui.filter == .all && !searching ? inbox.rows(kind) : [] }
-
     private var headerButtons: some View {
         HStack(spacing: RickSpacing.sm) {
-            NewSideChatButton(busy: !idle) { nameText = ""; factsText = ""; inline = .newSideChat }.disabled(!idle)
+            if ui.section == .side { NewSideChatButton(busy: !idle) { nameText = ""; factsText = ""; inline = .newSideChat }.disabled(!idle) }
             NewChatButton(busy: !idle, action: onNewChat).disabled(!idle)
         }
     }
@@ -140,11 +140,11 @@ struct HistoryView: View {
     private var header: some View {
         ViewThatFits(in: .horizontal) {
             HStack(spacing: RickSpacing.sm) {
-                if ui.filter == .tasks { Spacer(minLength: 0) } else { searchField.frame(minWidth: searchMin) }
+                searchField.frame(minWidth: searchMin)
                 headerButtons
             }
             VStack(alignment: .trailing, spacing: RickSpacing.sm) {
-                if ui.filter != .tasks { searchField }
+                searchField
                 headerButtons
             }
         }
@@ -196,8 +196,7 @@ struct HistoryView: View {
 
     /// The live chat's summary, when the browser has loaded it.
     private var currentSummary: SessionManager.SegmentSummary? {
-        guard let browser = ui.browser else { return nil }
-        return (browser.entries + browser.sideEntries).first { $0.id == chat.activeSegmentID }?.summary
+        chat.activeSegmentID.flatMap { ui.browser?.summary($0) }
     }
 
     @ViewBuilder
@@ -210,7 +209,7 @@ struct HistoryView: View {
             InlineDeleteRow(title: title(for: summary), confirm: { delete(summary) }, cancel: { inline = nil })
                 .padding(.bottom, RickSize.fadeEdge)
         } else {
-            LiveChatRow(chat: chat, storedTitle: ui.browser?.entries.first(where: { $0.id == chat.activeSegmentID })?.summary.title, summary: summary, open: onShowLive,
+            LiveChatRow(chat: chat, storedTitle: summary?.title, dayTitle: summary?.day.map { DayTitle.text(for: $0, today: ui.browser?.today) }, summary: summary, open: onShowLive,
                         rename: summary.map { summary in { beginRename(summary) } },
                         delete: idle ? summary.map { summary in { inline = .delete(summary.id) } } : nil,
                         toggleArchive: summary.flatMap { summary in summary.side ? { toggleArchive(summary) } : nil },
@@ -225,10 +224,10 @@ struct HistoryView: View {
             if inline == .newSideChat {
                 InlineNameRow(placeholder: "Topic", confirmTitle: "Create", name: $nameText, facts: $factsText, confirm: createSideChat, cancel: { inline = nil })
             }
-            RickTabs(ChatsFilter.items, selection: $ui.filter, style: .segment)
-            if ui.filter == .tasks {
+            RickTabs(ChatsSection.items(needsYou: inbox.rows(.needsYou).count), selection: $ui.section, style: .segment)
+            if ui.section == .tasks {
                 SettingsPage {
-                    AgentTasksView(inbox: inbox, canResume: chat.canResumeTask, focus: $ui.focusedTask) { record in
+                    AgentTasksView(inbox: inbox, canResume: chat.canResumeTask, query: ui.query, focus: $ui.focusedTask) { record in
                         chat.resumeTask(record)
                         onShowLive()
                     }
@@ -246,36 +245,34 @@ struct HistoryView: View {
     @ViewBuilder
     private var chatSections: some View {
         let browser = ui.browser
-        let currentID = searching ? nil : chat.activeSegmentID
-        let tasks = taskRows(.needsYou) + taskRows(.running)
-        let runningIn = browser?.sideEntries.isEmpty == false ? inbox.rows(.running).reduce(into: [String: Int]()) { counts, record in record.conversation.map { counts[$0, default: 0] += 1 } } : [:]
-        if let browser, browser.isLoaded, browser.entries.isEmpty, currentID == nil, tasks.isEmpty {
-            RickEmptyState(symbol: browser.isSearching ? "magnifyingglass" : "clock.arrow.circlepath",
-                           title: browser.isSearching ? "No matches" : "No conversations yet")
+        let side = ui.section == .side
+        let live = chat.activeSegmentID.flatMap { id in !searching && (currentSummary?.side == true) == side ? id : nil }
+        let matches = browser?.results(side: side) ?? []
+        let runningIn = side && browser?.sideEntries.isEmpty == false ? inbox.rows(.running).reduce(into: [String: Int]()) { counts, record in record.conversation.map { counts[$0, default: 0] += 1 } } : [:]
+        let nothing = searching ? matches.isEmpty : side ? browser?.sideEntries.isEmpty == true : browser?.days.isEmpty == true && live == nil
+        if let browser, browser.isLoaded, nothing, !browser.hasMore || side && !searching {
+            RickEmptyState(symbol: searching ? "magnifyingglass" : side ? "bubble.left.and.bubble.right" : "clock.arrow.circlepath",
+                           title: searching ? "No matches" : side ? "No side chats yet" : "No conversations yet")
         } else {
             ScrollViewReader { scroller in
                 ScrollView {
                     LazyVStack(alignment: .leading, spacing: RickSpacing.sm) {
-                        if let currentID {
+                        if let live {
                             Section {
-                                currentRow.id(currentID)
+                                currentRow.id(live)
+                                if !side, let day = browser?.days.first(where: { $0.chat.id == live }) { foldedList(day) }
                             } header: { sectionHeader("Now") }
                         }
-                        taskSection(.needsYou, title: "Needs you")
-                        taskSection(.running, title: "Running")
                         if let browser, browser.isLoaded {
-                            sideChatSection(browser.sideEntries.filter { !$0.summary.archived }, title: "Side chats", excluding: currentID, runningIn: runningIn)
                             if searching {
-                                ForEach(browser.entries) { card($0) }
+                                ForEach(matches) { card($0) }
+                            } else if side {
+                                sideChatSection(browser.sideEntries.filter { !$0.summary.archived }, title: "Side chats", excluding: live, runningIn: runningIn)
+                                sideChatSection(browser.sideEntries.filter { $0.summary.archived }, title: "Archived", excluding: live, runningIn: runningIn, collapsing: "archived")
                             } else {
-                                ForEach(browser.grouped(excluding: currentID)) { group in
-                                    Section {
-                                        ForEach(group.entries) { card($0) }
-                                    } header: { sectionHeader(group.bucket.title) }
-                                }
-                                sideChatSection(browser.sideEntries.filter { $0.summary.archived }, title: "Archived", excluding: currentID, runningIn: runningIn)
+                                daySections(browser, excluding: live)
                             }
-                            if browser.hasMore {
+                            if browser.hasMore, searching || !side {
                                 Color.clear.frame(height: 1).onAppear { browser.loadMore() }
                             }
                         } else {
@@ -299,28 +296,76 @@ struct HistoryView: View {
         RickSectionHeader(title: title).padding(.top, RickSpacing.xs)
     }
 
+    private func toggle(_ id: String) {
+        withAnimation(RickMotion.content) { if ui.expanded.remove(id) == nil { ui.expanded.insert(id) } }
+    }
+
+    /// A section header that opens and closes its rows.
+    private func disclosureHeader(_ id: String, _ title: Text) -> some View {
+        let open = ui.expanded.contains(id)
+        return Button { toggle(id) } label: {
+            HStack(spacing: RickSpacing.xs) {
+                title.textCase(.uppercase).font(.rickCaption.weight(.semibold)).tracking(0.5).lineLimit(1)
+                Image(systemName: "chevron.right").font(.rickCaption).rotationEffect(.degrees(open ? 90 : 0))
+                Spacer(minLength: 0)
+            }
+            .foregroundStyle(Color.rickTextTertiary)
+            .contentShape(Rectangle())
+        }
+        .buttonStyle(.plain)
+        .pointerStyle(.link)
+        .padding(.top, RickSpacing.xs)
+        .accessibilityAddTraits(.isHeader)
+        .accessibilityValue(Text(open ? "Expanded" : "Collapsed"))
+    }
+
+    /// Days newest first: the last week as rows, then groups that open.
     @ViewBuilder
-    private func taskSection(_ kind: DelegateInbox.Section, title: LocalizedStringKey) -> some View {
-        let rows = taskRows(kind)
-        if !rows.isEmpty {
-            Section {
-                ForEach(rows) { record in
-                    TaskRow(inbox: inbox, record: record) {
-                        ui.filter = .tasks
-                        inbox.opened = record.id
-                    }
+    private func daySections(_ browser: HistoryBrowser, excluding currentID: String?) -> some View {
+        let sections = DaySection.build(browser.days.filter { $0.chat.id != currentID }, today: browser.today)
+        ForEach(sections) { section in
+            if let title = section.title { disclosureHeader(section.id, Text(verbatim: title)) }
+            if section.title == nil || ui.expanded.contains(section.id) {
+                ForEach(section.days) { day in
+                    card(HistoryBrowser.Entry(summary: day.chat, hit: nil), day: day, today: browser.today)
+                    foldedList(day)
                 }
-            } header: { sectionHeader(title) }
+            }
+        }
+    }
+
+    /// The older chats of the same day, behind a small "+N earlier" so they stay reachable.
+    @ViewBuilder
+    private func foldedList(_ day: HistoryBrowser.DayEntry) -> some View {
+        if !day.folded.isEmpty {
+            let id = "fold:" + day.day
+            let open = ui.expanded.contains(id)
+            Button { toggle(id) } label: {
+                HStack(spacing: RickSpacing.xs) {
+                    Text("+\(day.folded.count) earlier")
+                    Image(systemName: "chevron.right").rotationEffect(.degrees(open ? 90 : 0))
+                }
+                .font(.rickCaption)
+                .foregroundStyle(Color.rickLink)
+                .padding(.horizontal, RickSpacing.md)
+                .contentShape(Rectangle())
+            }
+            .buttonStyle(.plain)
+            .pointerStyle(.link)
+            .accessibilityValue(Text(open ? "Expanded" : "Collapsed"))
+            if open { ForEach(day.folded) { card(HistoryBrowser.Entry(summary: $0, hit: nil)) } }
         }
     }
 
     @ViewBuilder
-    private func sideChatSection(_ entries: [HistoryBrowser.Entry], title: LocalizedStringKey, excluding currentID: String?, runningIn: [String: Int]) -> some View {
+    private func sideChatSection(_ entries: [HistoryBrowser.Entry], title: LocalizedStringKey, excluding currentID: String?, runningIn: [String: Int], collapsing id: String? = nil) -> some View {
         let shown = entries.filter { $0.id != currentID }
         if !searching, !shown.isEmpty {
             Section {
-                ForEach(shown) { card($0, running: runningIn[$0.id] ?? 0) }
-            } header: { sectionHeader(title) }
+                if id.map(ui.expanded.contains) ?? true { ForEach(shown) { card($0, running: runningIn[$0.id] ?? 0) } }
+            } header: {
+                if let id { disclosureHeader(id, Text(title)) } else { sectionHeader(title) }
+            }
         }
     }
 
@@ -343,7 +388,7 @@ struct HistoryView: View {
     }
 
     @ViewBuilder
-    private func card(_ entry: HistoryBrowser.Entry, running: Int = 0) -> some View {
+    private func card(_ entry: HistoryBrowser.Entry, running: Int = 0, day: HistoryBrowser.DayEntry? = nil, today: String? = nil) -> some View {
         let current = entry.id == chat.activeSegmentID
         switch inline {
         case .rename(entry.id):
@@ -356,6 +401,10 @@ struct HistoryView: View {
             ConversationCard(
                 segment: entry.summary,
                 snippet: entry.hit.map { Self.highlighted($0.snippet) },
+                heading: day.map { DayTitle.text(for: $0.day, today: today) },
+                detail: day.flatMap { $0.chat.title ?? ($0.chat.preview.isEmpty ? nil : $0.chat.preview) },
+                count: day?.messageCount,
+                from: entry.summary.parentID == nil ? nil : entry.summary.parentDay.flatMap(SessionManager.dayLabel),
                 isCurrent: current,
                 switchable: idle || current,
                 open: { if current { onShowLive() } else if idle { open(entry.summary, focus: entry.hit) } },
@@ -481,6 +530,8 @@ private struct LiveChatRow: View {
     let chat: ChatStore
     /// The title the store holds, which wins over how the first message begins.
     let storedTitle: String?
+    /// "Today, Nov 17" when this is a day's chat; its own title then reads as the subtitle.
+    let dayTitle: String?
     let summary: SessionManager.SegmentSummary?
     let open: () -> Void
     var rename: (() -> Void)?
@@ -488,14 +539,16 @@ private struct LiveChatRow: View {
     var toggleArchive: (() -> Void)?
     var savePinned: (([String]) -> Void)?
 
+    private var firstLine: String? {
+        chat.messages.first { $0.role == .user }?.text.split(whereSeparator: \.isNewline).first.map(String.init)
+    }
+
     private var title: String {
-        if let storedTitle { return storedTitle }
-        let first = chat.messages.first { $0.role == .user }?.text.split(whereSeparator: \.isNewline).first
-        return first.map(String.init) ?? String(localized: "Conversation")
+        dayTitle ?? storedTitle ?? firstLine ?? String(localized: "Conversation")
     }
 
     var body: some View {
-        CurrentChatRow(title: title, messageCount: chat.messages.count, open: open, rename: rename, delete: delete, toggleArchive: toggleArchive,
+        CurrentChatRow(title: title, subtitle: dayTitle == nil ? nil : storedTitle ?? firstLine, messageCount: chat.messages.count, open: open, rename: rename, delete: delete, toggleArchive: toggleArchive,
                        archived: summary?.archived ?? false, savePinned: savePinned, pinnedFacts: summary?.pinnedFacts ?? [])
     }
 }
@@ -503,6 +556,13 @@ private struct LiveChatRow: View {
 private struct ConversationCard: View {
     let segment: SessionManager.SegmentSummary
     var snippet: AttributedString? = nil
+    /// A day chat's date title, in place of its own title, which then reads as `detail`.
+    var heading: String? = nil
+    var detail: String? = nil
+    /// Messages across a day's chats; the chat's own count when nil.
+    var count: Int? = nil
+    /// The day label a side chat branched from.
+    var from: String? = nil
     var isCurrent = false
     /// False while a reply is being written: opening or continuing another chat waits for it.
     var switchable = true
@@ -529,9 +589,15 @@ private struct ConversationCard: View {
                             Circle().fill(Color.rickAccent).frame(width: RickSize.dot, height: RickSize.dot)
                                 .accessibilityLabel("Current chat")
                         }
-                        Text(segment.title ?? (segment.preview.isEmpty ? String(localized: "Conversation") : segment.preview))
+                        Text(heading ?? segment.title ?? (segment.preview.isEmpty ? String(localized: "Conversation") : segment.preview))
                             .font(.rickBody.weight(.medium))
                             .foregroundStyle(Color.rickTextPrimary)
+                            .lineLimit(1)
+                    }
+                    if let detail {
+                        Text(detail)
+                            .font(.rickCaption)
+                            .foregroundStyle(Color.rickTextSecondary)
                             .lineLimit(1)
                     }
                     if let snippet {
@@ -541,9 +607,15 @@ private struct ConversationCard: View {
                             .lineLimit(2)
                     }
                     HStack(spacing: RickSpacing.xs) {
-                        Text(segment.startedAt.formatted(date: .abbreviated, time: .shortened))
-                        Text("·")
-                        Text("\(segment.messageCount) messages")
+                        if heading == nil {
+                            Text(segment.startedAt.formatted(date: .abbreviated, time: .shortened))
+                            Text("·")
+                        }
+                        if let count { Text("\(count) msgs") } else { Text("\(segment.messageCount) messages") }
+                        if let from {
+                            Text("·")
+                            Text("from \(from)")
+                        }
                         if running > 0 {
                             Text("·")
                             Text("\(running) running")

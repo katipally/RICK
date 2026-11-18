@@ -1,14 +1,19 @@
 import SwiftUI
 
-enum ChatsFilter: String, CaseIterable, Identifiable {
-    case all, chats, tasks
+/// The three parts of the Chats list. Tasks carries a count of what needs the person.
+enum ChatsSection: String, CaseIterable, Identifiable {
+    case main, side, tasks
     var id: String { rawValue }
 
-    var label: String {
-        switch self { case .all: String(localized: "All"); case .chats: String(localized: "Chats"); case .tasks: String(localized: "Tasks") }
+    func label(needsYou: Int) -> String {
+        switch self {
+        case .main: String(localized: "Main")
+        case .side: String(localized: "Side")
+        case .tasks: needsYou > 0 ? String(localized: "Tasks (\(needsYou))") : String(localized: "Tasks")
+        }
     }
 
-    static var items: [RickTabItem<ChatsFilter>] { allCases.map { RickTabItem($0, $0.label) } }
+    static func items(needsYou: Int) -> [RickTabItem<ChatsSection>] { allCases.map { RickTabItem($0, $0.label(needsYou: needsYou)) } }
 }
 
 /// The Chats tab: the live conversation, or the list of every chat and task. The list is where a visit to another tab ends up,

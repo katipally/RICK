@@ -66,25 +66,89 @@ final class HistoryAttachTests: XCTestCase {
         XCTAssertEqual(chat.attachments.map(\.filename), ["note.txt"])
     }
 
-    func testTheDayGroupingIsBuiltOnceUntilTheEntriesChange() async throws {
-        let (chat, root) = try makeChat()
-        defer { try? FileManager.default.removeItem(at: root) }
-        _ = try await chat.sessions.beginUserTurn()
-        try await chat.sessions.append(role: .user, content: [.text("One")], status: .complete)
-        try await chat.sessions.closeCurrentSegment()
-        _ = try await chat.sessions.beginUserTurn()
-        try await chat.sessions.append(role: .user, content: [.text("Two")], status: .complete)
+    func testADayChatIsTitledTodayYesterdayThenItsWeekday() {
+        let en = Locale(identifier: "en_US")
+        XCTAssertEqual(DayTitle.text(for: "2026-11-17", today: "2026-11-17", locale: en), "Today, Nov 17")
+        XCTAssertEqual(DayTitle.text(for: "2026-11-16", today: "2026-11-17", locale: en), "Yesterday, Nov 16")
+        XCTAssertEqual(DayTitle.text(for: "2026-11-15", today: "2026-11-17", locale: en), "Sun, Nov 15")
+        XCTAssertNotEqual(DayTitle.text(for: "2026-11-15", today: "2026-11-17", locale: Locale(identifier: "de_DE")), "Sun, Nov 15", "the weekday follows the locale")
+    }
+
+    private func dayBrowser(_ chat: ChatStore, daysAgo: [Int]) async throws -> HistoryBrowser {
+        await chat.sessions.setIdleGap(0)
+        let now = Date()
+        for ago in daysAgo.sorted(by: >) {
+            let at = now - Double(ago) * 86_400
+            _ = try await chat.sessions.beginUserTurn(now: at)
+            try await chat.sessions.append(role: .user, content: [.text("Day \(ago)")], status: .complete, now: at)
+            try await chat.sessions.closeCurrentSegment(now: at + 5)
+        }
         let browser = HistoryBrowser(sessions: chat.sessions)
         await browser.show(query: "")
-        let first = browser.grouped(excluding: nil)
-        XCTAssertFalse(first.isEmpty)
-        for _ in 0..<20 { _ = browser.grouped(excluding: nil) }
-        XCTAssertEqual(browser.groupBuilds, 1, "a streaming redraw reads the groups again and again")
-        _ = browser.grouped(excluding: browser.entries[0].id)
-        XCTAssertEqual(browser.groupBuilds, 2, "a different exclusion is a different answer")
-        browser.rename(browser.entries[0].id, to: "Renamed")
-        _ = browser.grouped(excluding: nil)
-        XCTAssertEqual(browser.groupBuilds, 3, "a change to the entries invalidates it")
-        XCTAssertEqual(browser.grouped(excluding: nil).flatMap(\.entries).count, browser.entries.count)
+        return browser
+    }
+
+    func testDaysGroupByDayAsRecentRowsThenLastWeekThenMonths() async throws {
+        let (chat, root) = try makeChat()
+        defer { try? FileManager.default.removeItem(at: root) }
+        let browser = try await dayBrowser(chat, daysAgo: [0, 2, 9, 40, 41])
+        XCTAssertEqual(browser.days.count, 5)
+        let sections = DaySection.build(browser.days, today: browser.today)
+        XCTAssertEqual(sections.map(\.id).prefix(2), ["recent", "week"])
+        XCTAssertEqual(sections[0].days.count, 2)
+        XCTAssertNil(sections[0].title, "the last seven days are plain rows")
+        XCTAssertNotNil(sections[1].title)
+        XCTAssertTrue(sections.dropFirst(2).allSatisfy { $0.id.hasPrefix("month:") && $0.title != nil })
+        XCTAssertEqual(sections.flatMap(\.days).count, 5)
+        XCTAssertTrue(DaySection.build([], today: nil).isEmpty, "zero chats make no groups")
+    }
+
+    func testASideChatCarriesTheDayItBranchedFromForItsFromLabel() async throws {
+        let (chat, root) = try makeChat()
+        defer { try? FileManager.default.removeItem(at: root) }
+        let browser = try await dayBrowser(chat, daysAgo: [3])
+        let parent = try XCTUnwrap(browser.days.first)
+        _ = try await chat.sessions.createSideChat(title: "Tax docs", parent: parent.chat.id)
+        await browser.show(query: "")
+        let side = try XCTUnwrap(browser.sideEntries.first?.summary)
+        XCTAssertEqual(side.parentID, parent.chat.id)
+        let label = try XCTUnwrap(side.parentDay.flatMap(SessionManager.dayLabel))
+        XCTAssertEqual(label, try XCTUnwrap(DayTitle.date(parent.day)).formatted(.dateTime.month(.abbreviated).day()))
+        XCTAssertFalse(browser.isEmpty)
+    }
+
+    func testAPersonWithOnlySideChatsIsNotShownAsEmpty() async throws {
+        let (chat, root) = try makeChat()
+        defer { try? FileManager.default.removeItem(at: root) }
+        _ = try await chat.sessions.createSideChat(title: "Lisbon trip")
+        let browser = HistoryBrowser(sessions: chat.sessions)
+        await browser.show(query: "")
+        XCTAssertTrue(browser.days.isEmpty)
+        XCTAssertFalse(browser.isEmpty)
+    }
+
+    func testASectionShowsOnlyItsOwnRows() async throws {
+        let (chat, root) = try makeChat()
+        defer { try? FileManager.default.removeItem(at: root) }
+        let browser = try await dayBrowser(chat, daysAgo: [2])
+        let side = try await chat.sessions.createSideChat(title: "Lisbon trip")
+        try await chat.sessions.resumeSegment(side)
+        try await chat.sessions.append(role: .user, content: [.text("Day trip ideas")], status: .complete)
+        await browser.show(query: "")
+        XCTAssertEqual(browser.sideEntries.count, 1)
+        XCTAssertEqual(browser.days.count, 1)
+        XCTAssertTrue(browser.sideEntries.allSatisfy { $0.summary.side })
+        XCTAssertTrue(browser.days.allSatisfy { !$0.chat.side })
+        await browser.show(query: "Day")
+        XCTAssertFalse(browser.results(side: false).isEmpty)
+        XCTAssertFalse(browser.results(side: true).isEmpty)
+        XCTAssertTrue(browser.results(side: false).allSatisfy { !$0.summary.side })
+        XCTAssertTrue(browser.results(side: true).allSatisfy { $0.summary.side })
+    }
+
+    func testOnlyTasksCarriesTheNeedsYouCount() {
+        XCTAssertEqual(ChatsSection.items(needsYou: 0).map(\.title), ["Main", "Side", "Tasks"])
+        XCTAssertEqual(ChatsSection.items(needsYou: 2).last?.title, "Tasks (2)")
+        XCTAssertEqual(HistoryUIState().section, .main)
     }
 }

@@ -5,6 +5,7 @@ import SwiftUI
 struct AgentTasksView: View {
     let inbox: DelegateInbox
     let canResume: Bool
+    var query = ""
     @Binding var focus: String?
     let onResume: (TaskRecord) -> Void
 
@@ -16,7 +17,7 @@ struct AgentTasksView: View {
                 RickSectionHeader(title: "Delegate", actionTitle: "Refresh") { Task { await inbox.refresh() } }
                 Text("Hand Rick a task and carry on. It works in the background and only interrupts you for a decision or when it is done.")
                     .font(.rickFootnote).foregroundStyle(Color.rickTextSecondary)
-                DelegateInboxView(inbox: inbox, canResumeInChat: canResume, onResumeInChat: onResume)
+                DelegateInboxView(inbox: inbox, query: query, canResumeInChat: canResume, onResumeInChat: onResume)
             }
         }
         .onChange(of: focus, initial: true) { _, id in

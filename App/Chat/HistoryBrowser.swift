@@ -12,7 +12,21 @@ final class HistoryBrowser {
         var id: String { summary.id }
     }
 
-    private(set) var entries: [Entry] = [] { didSet { revision &+= 1 } }
+    /// One day's chat with the older same-day ones folded under it.
+    struct DayEntry: Identifiable {
+        let day: String
+        var chat: SessionManager.SegmentSummary
+        var folded: [SessionManager.SegmentSummary]
+        var messageCount: Int
+        var id: String { day }
+    }
+
+    /// Search results; empty while browsing.
+    private(set) var entries: [Entry] = []
+    private(set) var days: [DayEntry] = []
+    /// The day key the list was loaded on, for "Today" and "Yesterday".
+    private(set) var today: String?
+    var isEmpty: Bool { entries.isEmpty && days.isEmpty && sideEntries.isEmpty }
     /// Every side chat, kept apart from the paged list so an old one still shows. Empty while searching.
     private(set) var sideEntries: [Entry] = []
     private(set) var hasMore = false
@@ -23,13 +37,9 @@ final class HistoryBrowser {
     @ObservationIgnored private let sessions: SessionManager
     @ObservationIgnored private var query = ""
     @ObservationIgnored private var cursor: SessionManager.SegmentCursor?
+    @ObservationIgnored private var nextDay: String?
     @ObservationIgnored private var isLoading = false
     @ObservationIgnored private var generation = 0
-    /// Counts changes to `entries`, which is what the grouped list is cached against.
-    @ObservationIgnored private var revision = 0
-    @ObservationIgnored fileprivate var groupCache: GroupCache?
-    /// How many times the grouping was built, not served from the cache.
-    @ObservationIgnored private(set) var groupBuilds = 0
 
     init(sessions: SessionManager) { self.sessions = sessions }
 
@@ -40,14 +50,24 @@ final class HistoryBrowser {
         query = text.trimmingCharacters(in: .whitespacesAndNewlines)
         isLoading = false
         do {
-            let (page, next) = try await fetch(after: nil)
-            guard mine == generation else { return }
-            let sides = try await query.isEmpty ? sessions.sideChats() : []
-            guard mine == generation else { return }
-            entries = page
-            sideEntries = sides.map { Entry(summary: $0, hit: nil) }
-            cursor = next
-            hasMore = next != nil
+            if query.isEmpty {
+                let page = try await sessions.dayChats()
+                let sides = try await sessions.sideChats()
+                let now = await sessions.today()
+                guard mine == generation else { return }
+                (entries, days, today) = ([], page.items.map(Self.dayEntry), now)
+                sideEntries = sides.map { Entry(summary: $0, hit: nil) }
+                cursor = nil
+                nextDay = page.next
+                hasMore = page.next != nil
+            } else {
+                let (page, next) = try await fetch(after: nil)
+                guard mine == generation else { return }
+                (entries, days, sideEntries) = (page, [], [])
+                cursor = next
+                nextDay = nil
+                hasMore = next != nil
+            }
             failure = nil
         } catch {
             guard mine == generation else { return }
@@ -58,6 +78,9 @@ final class HistoryBrowser {
         isLoaded = true
     }
 
+    /// The search results that belong to one section of the list.
+    func results(side: Bool) -> [Entry] { entries.filter { $0.summary.side == side } }
+
     func loadMore() {
         guard hasMore, !isLoading else { return }
         isLoading = true
@@ -65,11 +88,19 @@ final class HistoryBrowser {
         Task {
             defer { if mine == generation { isLoading = false } }
             do {
-                let (page, next) = try await fetch(after: cursor)
-                guard mine == generation else { return }
-                entries += page
-                cursor = next
-                hasMore = next != nil
+                if query.isEmpty {
+                    let page = try await sessions.dayChats(before: nextDay)
+                    guard mine == generation else { return }
+                    days += page.items.map(Self.dayEntry)
+                    nextDay = page.next
+                    hasMore = page.next != nil
+                } else {
+                    let (page, next) = try await fetch(after: cursor)
+                    guard mine == generation else { return }
+                    entries += page
+                    cursor = next
+                    hasMore = next != nil
+                }
             } catch {
                 guard mine == generation else { return }
                 failure = ChatStore.storageFailure(error)
@@ -78,75 +109,108 @@ final class HistoryBrowser {
         }
     }
 
-    func remove(_ id: String) { entries.removeAll { $0.id == id }; sideEntries.removeAll { $0.id == id } }
-
-    func rename(_ id: String, to title: String?) {
-        if let index = entries.firstIndex(where: { $0.id == id }) { entries[index].summary.title = title }
-        if let index = sideEntries.firstIndex(where: { $0.id == id }) { sideEntries[index].summary.title = title }
+    private static func dayEntry(_ item: SessionManager.DayChat) -> DayEntry {
+        DayEntry(day: item.day, chat: item.chat, folded: item.folded, messageCount: item.messageCount)
     }
+
+    /// Any chat the list holds, by id.
+    func summary(_ id: String) -> SessionManager.SegmentSummary? {
+        if let found = (entries + sideEntries).first(where: { $0.id == id }) { return found.summary }
+        for day in days {
+            if day.chat.id == id { return day.chat }
+            if let found = day.folded.first(where: { $0.id == id }) { return found }
+        }
+        return nil
+    }
+
+    private func change(_ id: String, _ edit: (inout SessionManager.SegmentSummary) -> Void) {
+        if let index = entries.firstIndex(where: { $0.id == id }) { edit(&entries[index].summary) }
+        if let index = sideEntries.firstIndex(where: { $0.id == id }) { edit(&sideEntries[index].summary) }
+        for index in days.indices {
+            if days[index].chat.id == id { edit(&days[index].chat) }
+            if let folded = days[index].folded.firstIndex(where: { $0.id == id }) { edit(&days[index].folded[folded]) }
+        }
+    }
+
+    /// A deleted day chat hands its place to the newest chat folded under it.
+    func remove(_ id: String) {
+        entries.removeAll { $0.id == id }
+        sideEntries.removeAll { $0.id == id }
+        for index in days.indices.reversed() {
+            if days[index].chat.id == id {
+                days[index].messageCount -= days[index].chat.messageCount
+                if days[index].folded.isEmpty { days.remove(at: index) } else { days[index].chat = days[index].folded.removeFirst() }
+            } else if let gone = days[index].folded.first(where: { $0.id == id }) {
+                days[index].messageCount -= gone.messageCount
+                days[index].folded.removeAll { $0.id == id }
+            }
+        }
+    }
+
+    func rename(_ id: String, to title: String?) { change(id) { $0.title = title } }
 
     func setPinnedFacts(_ id: String, _ facts: [String]) {
         let kept = facts.map { $0.trimmingCharacters(in: .whitespacesAndNewlines) }.filter { !$0.isEmpty }
         let shown = Array(kept.prefix(SessionManager.maxPinnedFacts))
-        if let index = entries.firstIndex(where: { $0.id == id }) { entries[index].summary.pinnedFacts = shown }
-        if let index = sideEntries.firstIndex(where: { $0.id == id }) { sideEntries[index].summary.pinnedFacts = shown }
+        change(id) { $0.pinnedFacts = shown }
     }
 
-    func setArchived(_ id: String, _ archived: Bool) {
-        if let index = entries.firstIndex(where: { $0.id == id }) { entries[index].summary.archived = archived }
-        if let index = sideEntries.firstIndex(where: { $0.id == id }) { sideEntries[index].summary.archived = archived }
-    }
+    func setArchived(_ id: String, _ archived: Bool) { change(id) { $0.archived = archived } }
 
     private func fetch(after cursor: SessionManager.SegmentCursor?) async throws -> ([Entry], SessionManager.SegmentCursor?) {
-        if query.isEmpty {
-            let page = try await sessions.segments(after: cursor)
-            return (page.items.map { Entry(summary: $0, hit: nil) }, page.next)
-        }
         let page = try await sessions.search(query, after: cursor)
         return (page.hits.map { Entry(summary: $0.summary, hit: $0) }, page.next)
     }
 }
 
-/// The day a chat was last active, as the list groups it.
-enum DayBucket: CaseIterable {
-    case today, yesterday, earlier
+/// How a day chat is titled: "Today, Nov 17", "Yesterday, Nov 16", then "Sun, Nov 15", in the person's locale.
+enum DayTitle {
+    private static let calendar = Calendar(identifier: .gregorian)
 
-    var title: LocalizedStringKey {
-        switch self { case .today: "Today"; case .yesterday: "Yesterday"; case .earlier: "Earlier" }
+    /// The date a `yyyy-MM-dd` day key names; nil for anything else.
+    static func date(_ day: String) -> Date? {
+        let parts = day.split(separator: "-").compactMap { Int($0) }
+        guard parts.count == 3 else { return nil }
+        return calendar.date(from: DateComponents(year: parts[0], month: parts[1], day: parts[2]))
     }
 
-    static func of(_ date: Date, now: Date = .now, calendar: Calendar = .current) -> DayBucket {
-        if calendar.isDate(date, inSameDayAs: now) { return .today }
-        guard let yesterday = calendar.date(byAdding: .day, value: -1, to: now) else { return .earlier }
-        return calendar.isDate(date, inSameDayAs: yesterday) ? .yesterday : .earlier
+    /// Whole days from `day` to `today`; nil when either is not a day key.
+    static func age(of day: String, on today: String?) -> Int? {
+        guard let date = date(day), let now = today.flatMap(date(_:)) else { return nil }
+        return calendar.dateComponents([.day], from: date, to: now).day
+    }
+
+    static func text(for day: String, today: String?, locale: Locale = .current) -> String {
+        guard let date = date(day) else { return day }
+        let short = date.formatted(.dateTime.month(.abbreviated).day().locale(locale))
+        switch age(of: day, on: today) {
+        case 0: return String(localized: "Today, \(short)")
+        case 1: return String(localized: "Yesterday, \(short)")
+        default: return date.formatted(.dateTime.weekday(.abbreviated).month(.abbreviated).day().locale(locale))
+        }
     }
 }
 
-/// One day's chats in the list.
-struct DayGroup: Identifiable {
-    let bucket: DayBucket
-    let entries: [HistoryBrowser.Entry]
-    var id: DayBucket { bucket }
-}
+/// A run of days under the Days header: the last seven days as plain rows, then a collapsible "Last week", then one collapsible group per month.
+struct DaySection: Identifiable {
+    let id: String
+    /// Nil for the plain rows; a title is a group that collapses.
+    let title: String?
+    var days: [HistoryBrowser.DayEntry]
 
-fileprivate struct GroupCache {
-    let revision: Int
-    let excluding: String?
-    let day: Date
-    let calendar: Calendar
-    let groups: [DayGroup]
-}
-
-extension HistoryBrowser {
-    /// `entries` split by day in their order, skipping `excluding`. O(entries) the first time it is asked after `entries` or the day changed, O(1) after.
-    func grouped(excluding id: String?, now: Date = .now, calendar: Calendar = .current) -> [DayGroup] {
-        let day = calendar.startOfDay(for: now)
-        if let cache = groupCache, cache.revision == revision, cache.excluding == id, cache.day == day, cache.calendar == calendar { return cache.groups }
-        var buckets: [DayBucket: [Entry]] = [:]
-        for entry in entries where entry.id != id && !entry.summary.side { buckets[.of(entry.summary.lastActivityAt, now: now, calendar: calendar), default: []].append(entry) }
-        let groups = DayBucket.allCases.compactMap { bucket in buckets[bucket].map { DayGroup(bucket: bucket, entries: $0) } }
-        groupCache = GroupCache(revision: revision, excluding: id, day: day, calendar: calendar, groups: groups)
-        groupBuilds += 1
-        return groups
+    /// `days` newest first, as the store pages them. O(days).
+    static func build(_ days: [HistoryBrowser.DayEntry], today: String?, locale: Locale = .current) -> [DaySection] {
+        var sections: [DaySection] = []
+        for entry in days {
+            let age = DayTitle.age(of: entry.day, on: today) ?? 0
+            let (id, title): (String, String?) = switch age {
+            case ..<7: ("recent", nil)
+            case 7..<14: ("week", String(localized: "Last week"))
+            default: ("month:" + entry.day.prefix(7), DayTitle.date(entry.day)?.formatted(.dateTime.month(.wide).year().locale(locale)) ?? String(entry.day.prefix(7)))
+            }
+            if sections.last?.id == id { sections[sections.count - 1].days.append(entry) }
+            else { sections.append(DaySection(id: id, title: title, days: [entry])) }
+        }
+        return sections
     }
 }

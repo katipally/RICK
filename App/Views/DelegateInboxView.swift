@@ -4,6 +4,7 @@ import SwiftUI
 /// The Tasks inbox: what needs you, what Rick is doing, and what it finished.
 struct DelegateInboxView: View {
     let inbox: DelegateInbox
+    var query = ""
     let canResumeInChat: Bool
     let onResumeInChat: (TaskRecord) -> Void
     @State private var showAllDone = false
@@ -13,7 +14,9 @@ struct DelegateInboxView: View {
 
     var body: some View {
         VStack(alignment: .leading, spacing: RickSpacing.lg) {
-            if inbox.records.isEmpty {
+            if !query.isEmpty, DelegateInbox.Section.allCases.allSatisfy({ rows($0).isEmpty }) {
+                RickEmptyState(symbol: "magnifyingglass", title: "No matches")
+            } else if inbox.records.isEmpty {
                 RickEmptyState(symbol: "tray", title: "Nothing delegated yet", message: "Ask Rick to start a task and carry on. It shows up here, and only interrupts you for a decision or when it is done.")
             }
             section(.needsYou, title: "Needs you")
@@ -22,8 +25,14 @@ struct DelegateInboxView: View {
         }
     }
 
-    @ViewBuilder private func section(_ kind: DelegateInbox.Section, title: LocalizedStringKey) -> some View {
+    private func rows(_ kind: DelegateInbox.Section) -> [TaskRecord] {
         let all = inbox.rows(kind)
+        let words = query.split(separator: " ")
+        return words.isEmpty ? all : all.filter { record in words.allSatisfy { record.goal.localizedCaseInsensitiveContains($0) } }
+    }
+
+    @ViewBuilder private func section(_ kind: DelegateInbox.Section, title: LocalizedStringKey) -> some View {
+        let all = rows(kind)
         let shown = kind == .done && !showAllDone ? Array(all.prefix(Self.doneShown)) : all
         if !all.isEmpty {
             VStack(alignment: .leading, spacing: RickSpacing.xs) {
