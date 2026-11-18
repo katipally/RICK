@@ -36,7 +36,7 @@ private func text(_ content: [ContentBlock]) -> String { content.compactMap { if
     let next = try await runner.open(.existing(opened.segmentID), content: [.text("again")], source: .cli)
     _ = await runner.run(TurnJob(taskID: nil, source: .cli, prompt: "again", userWords: "again"), in: next.segmentID, recorder: nil) { _ in }
     let steered = histories.withLock { $0.last }?.first { $0.role == .assistant }
-    #expect(steered.map { text($0.content) } == "One two ")
+    #expect(steered.map { text($0.content) } == "One two " + cutOffMark)
 }
 
 @Test func aSteeredReplyShownInFullStaysComplete() async throws {
@@ -61,7 +61,7 @@ private func text(_ content: [ContentBlock]) -> String { content.compactMap { if
     let next = try await runner.open(.existing(opened.segmentID), content: [.text("again")], source: .cli)
     _ = await runner.run(TurnJob(taskID: nil, source: .cli, prompt: "again", userWords: "again"), in: next.segmentID, recorder: nil) { _ in }
     let amended = histories.withLock { $0.last }?.first { $0.role == .assistant }
-    #expect(amended.map { text($0.content) } == "One ")
+    #expect(amended.map { text($0.content) } == "One " + cutOffMark)
 }
 
 @Test func aStoppedReplyWithNothingInItKeepsItsMarkerButIsNeverSentAsAnEmptyMessage() async throws {

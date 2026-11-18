@@ -261,7 +261,8 @@ extension RickCore {
         let planState = PlanState()
         let appMaps = await appConnector.current()
         let appGate = AppControlGate(approver: approver, taskID: taskID, caller: caller)
-        OwnIdentities.trust(await LiveContacts.shared.myHandles())
+        // The first read of the Contacts card can take seconds, so a turn never waits on it; until it lands the person's own addresses just ask for approval like any other.
+        Task { OwnIdentities.trust(await LiveContacts.shared.myHandles()) }
         let approveMCP = approver.approval(tool: "mcp", action: "call", risk: .system, taskID: taskID, caller: caller)
         let available = enabledSkills
         // Offered only once image output is chosen and is usable (agreed to and keyed for a cloud provider, available for Apple's), so a model never sees a tool that can only be refused.

@@ -61,8 +61,8 @@ struct GoogleModel: LanguageModel {
                             await channel.send(.toolCalls(entryID: callsID, action: .toolCall(id: id, name: name, action: .updateMetadata(["thoughtSignature": signature]))))
                         }
                     } else if let text = part["text"] as? String {
-                        if part["thought"] as? Bool == true { await channel.send(.reasoning(entryID: thoughtID, action: .appendText(text, tokenCount: 0))) }
-                        else { wrote = true; await channel.send(.response(entryID: textID, action: .appendText(text, tokenCount: 0))) }
+                        if part["thought"] as? Bool == true { await channel.send(.reasoning(entryID: thoughtID, action: .appendText(text, tokenCount: 1))) }
+                        else { wrote = true; await channel.send(.response(entryID: textID, action: .appendText(text, tokenCount: 1))) }
                     }
                 }
                 if let reason = candidate["finishReason"] as? String, reason != "FINISH_REASON_UNSPECIFIED" { completed = true }

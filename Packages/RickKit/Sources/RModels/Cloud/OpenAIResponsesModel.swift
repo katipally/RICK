@@ -61,10 +61,10 @@ struct OpenAIResponsesModel: LanguageModel {
                 }
                 switch type {
                 case "response.output_text.delta":
-                    if let text = event["delta"] as? String, !text.isEmpty { wrote = true; await channel.send(.response(entryID: textID, action: .appendText(text, tokenCount: 0))) }
+                    if let text = event["delta"] as? String, !text.isEmpty { wrote = true; await channel.send(.response(entryID: textID, action: .appendText(text, tokenCount: 1))) }
                 case "response.reasoning_summary_text.delta":
                     if items[itemID] == nil { await open(["id": itemID, "type": "reasoning"]) }
-                    if case .reasoning(let id)? = items[itemID], let text = event["delta"] as? String, !text.isEmpty { await channel.send(.reasoning(entryID: id, action: .appendText(text, tokenCount: 0))) }
+                    if case .reasoning(let id)? = items[itemID], let text = event["delta"] as? String, !text.isEmpty { await channel.send(.reasoning(entryID: id, action: .appendText(text, tokenCount: 1))) }
                 case "response.output_item.added":
                     await open(event["item"] as? [String: Any] ?? [:])
                 case "response.function_call_arguments.delta":

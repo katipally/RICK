@@ -124,9 +124,10 @@ struct AnthropicModel: LanguageModel {
                     }
                 case "content_block_delta":
                     let delta = event["delta"] as? [String: Any] ?? [:]
+                    // A text or thinking fragment counting 0 tokens is held back by the session until the round ends, so the same count of 1 goes in every adapter.
                     switch (blocks[index], delta["type"] as? String) {
-                    case (.text(let id)?, "text_delta"): await channel.send(.response(entryID: id, action: .appendText(delta["text"] as? String ?? "", tokenCount: 0)))
-                    case (.thinking(let id)?, "thinking_delta"): await channel.send(.reasoning(entryID: id, action: .appendText(delta["thinking"] as? String ?? "", tokenCount: 0)))
+                    case (.text(let id)?, "text_delta"): await channel.send(.response(entryID: id, action: .appendText(delta["text"] as? String ?? "", tokenCount: 1)))
+                    case (.thinking(let id)?, "thinking_delta"): await channel.send(.reasoning(entryID: id, action: .appendText(delta["thinking"] as? String ?? "", tokenCount: 1)))
                     case (.thinking(let id)?, "signature_delta"): await channel.send(.reasoning(entryID: id, action: .updateSignature(Data((delta["signature"] as? String ?? "").utf8), tokenCount: 0)))
                     case (.tool(let id, let name, let sent)?, "input_json_delta"):
                         let piece = delta["partial_json"] as? String ?? ""

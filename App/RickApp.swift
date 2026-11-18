@@ -12,6 +12,7 @@ import RChat
 import REngine
 import RMeetings
 import RSources
+import RTools
 import os
 
 @main
@@ -128,6 +129,7 @@ final class AppDelegate: NSObject, NSApplicationDelegate, NSMenuDelegate, Observ
                     core.watchNetwork()
                     core.warmForTurn()
                     DesktopOCR.warm()
+                    Task { OwnIdentities.trust(await LiveContacts.shared.myHandles()) }
                     ComputerPermissions.watch()
                     RickCore.installedApps.watch()
                     Task.detached(priority: .utility) { _ = LoginShellPath.directories }
@@ -208,7 +210,7 @@ final class AppDelegate: NSObject, NSApplicationDelegate, NSMenuDelegate, Observ
                 self.pushToTalk = pushToTalk
                 self.dictation = dictation
                 core.onVoiceChange = { [unowned core] in
-                    if core.dictationKeyTaken { RickLog.error("Dictation is off: its key, \(core.dictationKey.label), is also the key for talking to Rick.") }
+                    if core.dictationKeyTaken { RickLog.error("Dictation is off: its key, \(core.dictationKey?.label ?? ""), is also the key for talking to Rick.") }
                     pushToTalk.apply(enabled: core.voiceEnabled, key: core.voiceKey)
                     dictation.apply()
                     if !core.voiceEnabled { speech.unload(); replies.cutOff(); voice.cancel(); audio.coolDown() }

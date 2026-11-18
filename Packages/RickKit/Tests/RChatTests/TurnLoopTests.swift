@@ -250,7 +250,7 @@ private let promptEntry = Transcript.Entry.prompt(.init(segments: [.text(.init(c
         let requests = model.log.all
         #expect(requests.count == 2)
         #expect(shape(requests[1]).filter { $0 != "I:" } == ["P:Look up alpha", "R:Checking.", "C:c1=probe", "O:c1=RESULT:alpha"])
-        #expect(emitted.texts.last == "Checking.It says alpha.")
+        #expect(emitted.texts.last == "Checking.\n\nIt says alpha.")
     }
 
     @Test func anEmptyReplyGetsOneNudgeFromRickAndTheAnswerToItIsWhatTheUserGets() async throws {
@@ -399,7 +399,7 @@ private let promptEntry = Transcript.Entry.prompt(.init(segments: [.text(.init(c
         let model = ToolScriptModel(rounds: [[call("c1", "alpha")], [.say(paragraph), call("c2", "beta")], [.say(paragraph + " Also, beta is 2.")]], byRequest: true)
         let emitted = Emitted()
         let outcome = try await run(loop(model, [ProbeTool()], emitted))
-        #expect(emitted.texts.last == paragraph + paragraph + " Also, beta is 2.")
+        #expect(emitted.texts.last == paragraph + "\n\n" + paragraph + " Also, beta is 2.")
         #expect(shape(outcome.added).last == "R:" + paragraph + " Also, beta is 2.")
     }
 
@@ -1229,7 +1229,7 @@ private let promptEntry = Transcript.Entry.prompt(.init(segments: [.text(.init(c
         #expect(shape(outcome.added) == ["P:Look up alpha", "R:Checking.", "C:c1=probe", "O:c1=RESULT:alpha", "R:Done."])
         #expect(!emitted.texts.contains { $0.contains("chatter") })
         #expect(!model.log.all.flatMap { shape($0) }.contains { $0.contains("chatter") })
-        #expect(emitted.texts.last == "Checking.Done.")
+        #expect(emitted.texts.last == "Checking.\n\nDone.")
     }
 
     @Test func theContinueMarkerIsNeverSeenByTheModelOrKept() async throws {
@@ -1247,7 +1247,7 @@ private let promptEntry = Transcript.Entry.prompt(.init(segments: [.text(.init(c
         let emitted = Emitted()
         _ = try await run(loop(model, [ProbeTool()], emitted))
         #expect(emitted.thinking.last == "first\n\nsecond")
-        #expect(emitted.texts.last == "AB")
+        #expect(emitted.texts.last == "A\n\nB")
         for (earlier, later) in zip(emitted.texts, emitted.texts.dropFirst()) { #expect(later.hasPrefix(earlier)) }
     }
 
@@ -1747,7 +1747,7 @@ private let promptEntry = Transcript.Entry.prompt(.init(segments: [.text(.init(c
         #expect(counts.withLock { $0 } == 1)
     }
 
-    private let interrupted = "\n[Interrupted by the user's new message.]"
+    private let interrupted = TurnLoop.interruptedMark
 
     private func steering(_ model: ToolScriptModel, _ tools: [any Tool], _ steer: SteerQueue, budget: TurnBudget = TurnBudget(), _ emitted: Emitted = Emitted()) -> TurnLoop {
         TurnLoop(model: model, tools: tools, options: GenerationOptions(), reasons: true, budget: budget, steer: steer) { emitted.add($0) }

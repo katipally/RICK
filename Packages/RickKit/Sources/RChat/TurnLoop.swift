@@ -174,8 +174,8 @@ struct TurnLoop: Sendable {
     static let repeatLimit = 3
     /// Tools that run a loop of their own. They stop at once for a new message and keep the work they finished.
     static let nestedLoops: Set<String> = ["desktop_worker"]
-    /// The model reads this after the words of a reply a new message cut short. The person never sees it.
-    static let interruptedMark = "\n[Interrupted by the user's new message.]"
+    /// The model reads this after the words of a reply a new message cut short, and it also replays with later turns. The person never sees it.
+    static let interruptedMark = "\n[Interrupted by the user's new message. Answer that message only. Do not finish, summarize or mention the cut reply unless the message asks.]"
     /// Returned for the calls that follow a hand-back, so the model looks again before it acts on a screen the person may have changed.
     static let handedBackNote = "Not run: the user took control and has handed it back, so the screen may have changed. Observe the current state first, then continue the task from there."
     /// Every message the app writes into the conversation opens the same way, so the model can trust it.
@@ -258,8 +258,8 @@ struct TurnLoop: Sendable {
             var carriesPrompt = index == 0
             let nudged = pendingNudge != nil, resending = fragment
             fragment = nil
-            // The round after a nudge continues what the person already read, so it opens on a paragraph break.
-            var gap = nudged && !text.isEmpty ? "\n\n" : ""
+            // A round after words the person already read, a nudge or a tool run's narration, opens on a paragraph break.
+            var gap = text.isEmpty ? "" : "\n\n"
             var toolsAllowed = ending == nil
             func addPrompt(_ words: String, steered: Bool = false) {
                 let entry = Transcript.Entry.prompt(.init(segments: [.text(.init(content: words))]))
@@ -362,7 +362,7 @@ struct TurnLoop: Sendable {
             entries += round.produced; added += round.produced; keep(round.produced)
             if resending == said.trimmingCharacters(in: .whitespacesAndNewlines) {
                 emit(.textSnapshot(text))
-            } else {
+            } else if !said.isEmpty {
                 text += gap + said
             }
             thinking = Self.join(thinking, LocalTranscript.reasoning(in: round.produced))

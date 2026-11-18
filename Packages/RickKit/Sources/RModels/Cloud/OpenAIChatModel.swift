@@ -113,11 +113,11 @@ struct OpenAIChatModel: LanguageModel {
                 let delta = choice["delta"] as? [String: Any] ?? [:]
                 if let refusal = delta["refusal"] as? String, !refusal.isEmpty { throw ChatError.modelDeclined(refusal) }
                 if let thought = delta["reasoning_content"] as? String ?? delta["reasoning"] as? String, !thought.isEmpty {
-                    await channel.send(.reasoning(entryID: reasoningID, action: .appendText(thought, tokenCount: 0)))
+                    await channel.send(.reasoning(entryID: reasoningID, action: .appendText(thought, tokenCount: 1)))
                 }
                 if let text = delta["content"] as? String, !text.isEmpty {
                     wrote = true
-                    await channel.send(.response(entryID: textID, action: .appendText(text, tokenCount: 0)))
+                    await channel.send(.response(entryID: textID, action: .appendText(text, tokenCount: 1)))
                 }
                 for entry in delta["tool_calls"] as? [[String: Any]] ?? [] {
                     let function = entry["function"] as? [String: Any] ?? [:]
