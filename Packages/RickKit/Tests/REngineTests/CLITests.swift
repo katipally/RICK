@@ -217,7 +217,7 @@ private let shellAsk: Script = { job, approver, c in
     rig.script("second", say("two"))
     _ = await rick(rig, ["chat"], input: ["first", "second", "/exit"])
     let sessions = try #require(rig.host.sessions)
-    let chats = try await sessions.segments().items
+    let chats = try await sessions.segments(includeAutomation: true).items
     #expect(chats.count == 1 && chats[0].source == "cli" && chats[0].messageCount == 4)
     let stored = await sessions.messages(inSegment: chats[0].id)
     #expect(stored.map(\.role) == [.user, .assistant, .user, .assistant] && stored.map { $0.reply.text } == ["first", "one", "second", "two"])

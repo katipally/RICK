@@ -181,12 +181,11 @@ struct Commands {
             defer { client.close() }
             let limit = try args.number("limit") ?? 20
             guard case .tasks(let all) = try await client.request(.tasks(limit: limit)), case .conversations(let chats) = try await client.request(.conversations(limit: limit)) else { return .failed }
-            // A conversation the command line kept is listed by its turns, as a task each; the Notch's are listed as chats, which have no task of their own.
-            let notch = chats.filter { $0.source != "cli" }
-            if output != .human { try print(Sessions(conversations: notch, tasks: all)) }
-            else if all.isEmpty && notch.isEmpty { env.out("No tasks yet.\n") }
+            // A conversation the command line kept is listed by its turns, as a task each; the engine leaves it out of `chats`.
+            if output != .human { try print(Sessions(conversations: chats, tasks: all)) }
+            else if all.isEmpty && chats.isEmpty { env.out("No tasks yet.\n") }
             else {
-                let rows = notch.map { (at: $0.lastActivityAt, row: [$0.id, $0.source, "chat", $0.title]) } + all.map { (at: $0.updatedAt, row: [$0.id, $0.origin, $0.status.rawValue, $0.goal]) }
+                let rows = chats.map { (at: $0.lastActivityAt, row: [$0.id, $0.source, "chat", $0.title]) } + all.map { (at: $0.updatedAt, row: [$0.id, $0.origin, $0.status.rawValue, $0.goal]) }
                 env.out(Layout.table(["ID", "SURFACE", "STATUS", "GOAL"], rows.sorted { $0.at > $1.at }.prefix(limit).map(\.row), width: env.width))
             }
         case "show":
