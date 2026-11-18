@@ -429,17 +429,20 @@ private struct VoiceSettingsView: View {
                                isOn: Binding(get: { core.voiceEnabled }, set: { save(enabled: $0, key: core.voiceKey) }))
                 SettingsRow("Key") {
                     SettingsMenu(selection: Binding(get: { core.voiceKey }, set: { save(enabled: core.voiceEnabled, key: $0) }),
-                                 options: PushToTalkKey.allCases.filter { !$0.conflicts(with: core.dictationKey) }, title: \.label)
+                                 options: PushToTalkKey.allCases.filter { core.dictationKey.map($0.conflicts(with:)) != true }, title: \.label)
                 }.disabled(!core.voiceEnabled)
             }
             SettingsSection("Dictation") {
                 SettingsToggle("Dictate into any app",
-                               footnote: "Hold \(core.dictationKey.label) alone, speak, then let go and the words are typed into the field you were in. Esc cancels. Ctrl+Option+Cmd+Z undoes the last dictation. It never types into password fields or sensitive apps, and the speech stays on this Mac.",
+                               footnote: core.dictationKey == nil
+                                   ? "Off until you pick a Dictation key below. Then hold that key alone, speak, and let go to type what you said."
+                                   : "Hold \(core.dictationKey?.label ?? "") alone, speak, then let go and the words are typed into the field you were in. Esc cancels. Ctrl+Option+Cmd+Z undoes the last dictation. It never types into password fields or sensitive apps, and the speech stays on this Mac.",
                                isOn: dictationOption(\.enabled))
+                .disabled(core.dictationKey == nil)
                 Group {
                     SettingsRow("Dictation key") {
-                        SettingsMenu(selection: Binding(get: { core.dictationKey }, set: { key in report.attempt { try core.setDictation { $0.key = key.rawValue } } }),
-                                     options: PushToTalkKey.allCases.filter { !$0.conflicts(with: core.voiceKey) }, title: \.label)
+                        SettingsMenu(selection: Binding(get: { core.dictationKey }, set: { key in report.attempt { try core.setDictation { $0.key = key?.rawValue ?? "" } } }),
+                                     options: [nil] + PushToTalkKey.allCases.filter { !$0.conflicts(with: core.voiceKey) }.map(Optional.some), title: { $0?.label ?? String(localized: "None") })
                     }
                     SettingsToggle("Tidy with Apple's model",
                                    footnote: "Adds punctuation and removes filler words on this Mac, with no cloud. If it takes longer than about a second and a half, your words go in as spoken.",

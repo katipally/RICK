@@ -67,7 +67,7 @@ public struct RickSettings: Codable, Sendable, Equatable {
     /// File search also finds words inside documents.
     public var searchInsideFiles = true
     /// Starts listening without holding the key: a tap of the push-to-talk key.
-    public var handsFreeEnabled = true
+    public var handsFreeEnabled = false
     /// The only supported value is `tap`, a tap of the push-to-talk key.
     public var handsFreeTrigger = "tap"
     /// Silence that ends a spoken message, clamped to 500...2000.
@@ -81,7 +81,7 @@ public struct RickSettings: Codable, Sendable, Equatable {
     /// A background task that ends, fails or needs you posts a notification while the notch is closed.
     public var notifyTaskUpdates = true
     /// Speaking over Rick cuts it off and starts listening.
-    public var bargeInEnabled = true
+    public var bargeInEnabled = false
     /// A small companion follows the cursor while Rick listens and works.
     public var cursorCompanion = true
     /// A suggestion Rick shows on its own is also read aloud.

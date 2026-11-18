@@ -188,6 +188,7 @@ enum BoardInsert {
               let up = CGEvent(keyboardEventSource: source, virtualKey: code, keyDown: false) else { return false }
         for event in [down, up] {
             event.flags = command ? .maskCommand : []
+            event.setIntegerValueField(.eventSourceUserData, value: RickInputTag.value)
             event.post(tap: .cgSessionEventTap)
         }
         return true

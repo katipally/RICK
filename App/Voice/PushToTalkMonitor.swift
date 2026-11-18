@@ -1,4 +1,5 @@
 import AppKit
+import RComputer
 
 /// Modifier keys that can be held to talk. `flagsChanged` reports which physical key moved through its key code,
 /// so the two Option and two Control keys are distinguishable; there is one Fn key.
@@ -128,10 +129,12 @@ final class PushToTalkMonitor {
         guard monitors.isEmpty else { return }
         let mask: NSEvent.EventTypeMask = [.flagsChanged, .keyDown, .leftMouseDown, .rightMouseDown, .otherMouseDown]
         if let global = NSEvent.addGlobalMonitorForEvents(matching: mask, handler: { [weak self] event in
+            guard !RickInputTag.isOwn(event.cgEvent) else { return }
             let (type, code, flags) = (event.type, DictationController.keyCode(of: event), event.modifierFlags)
             _ = MainActor.assumeIsolated { self?.route(type: type, keyCode: code, flags: flags) }
         }) { monitors.append(global) }
         if let local = NSEvent.addLocalMonitorForEvents(matching: mask, handler: { [weak self] event in
+            guard !RickInputTag.isOwn(event.cgEvent) else { return event }
             let (type, code, flags) = (event.type, DictationController.keyCode(of: event), event.modifierFlags)
             let consumed = MainActor.assumeIsolated { self?.route(type: type, keyCode: code, flags: flags) ?? false }
             return consumed ? nil : event
@@ -140,7 +143,7 @@ final class PushToTalkMonitor {
 
     /// Registers the monitors again, for a global one added before Accessibility was granted never hears a key.
     func reinstall() {
-        guard !monitors.isEmpty else { return }
+        guard !monitors.isEmpty, !holding else { return }
         abandon()
         uninstall()
         install()

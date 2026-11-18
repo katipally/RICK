@@ -209,6 +209,7 @@ final class DictationController {
     private let heldModifiers: () -> NSEvent.ModifierFlags
     private let trusted: () -> Bool
     private let holdDelay: Duration
+    private let pollInterval: Duration
     private var key = PushToTalkKey.control
     private var monitors: [Any] = []
     private var undoKeyRegistration: GlobalHotKey?
@@ -232,20 +233,21 @@ final class DictationController {
          readContext: @escaping @Sendable (FocusedField) -> CaretContext? = { $0.caretContext(limit: DictationVocabulary.maxScan) },
          inserters: @escaping @MainActor (_ native: Bool) -> [any TextInserter] = DictationController.ladder,
          cleaner: @escaping Cleaner = { await DictationCleanup.run($0, screen: $1) },
-         holdDelay: Duration = .milliseconds(350), heldModifiers: @escaping () -> NSEvent.ModifierFlags = { NSEvent.modifierFlags },
+         holdDelay: Duration = .milliseconds(350), pollInterval: Duration = .milliseconds(100), heldModifiers: @escaping () -> NSEvent.ModifierFlags = { NSEvent.modifierFlags },
          trusted: @escaping () -> Bool = { ComputerPermissions.cached.accessibility }) {
         self.settings = settings; self.busy = busy; self.sensitive = sensitive; self.makeEngine = makeEngine; self.notify = notify; self.suggest = suggest
-        self.inspect = inspect; self.readContext = readContext; self.inserters = inserters; self.cleaner = cleaner; self.holdDelay = holdDelay; self.heldModifiers = heldModifiers; self.trusted = trusted
+        self.inspect = inspect; self.readContext = readContext; self.inserters = inserters; self.cleaner = cleaner; self.holdDelay = holdDelay; self.pollInterval = pollInterval; self.heldModifiers = heldModifiers; self.trusted = trusted
     }
 
     var isRecording: Bool { phase != .idle }
+    var isInstalled: Bool { !monitors.isEmpty }
 
     /// Installs or removes the key monitors and the undo shortcut to match the settings. Changing anything mid-dictation drops it.
     func apply() {
         abandon()
         let current = settings()
-        key = PushToTalkKey(rawValue: current.key) ?? .control
-        guard current.enabled else { uninstall(); return }
+        guard current.enabled, let assigned = PushToTalkKey(rawValue: current.key) else { uninstall(); return }
+        key = assigned
         install()
     }
 
@@ -338,6 +340,7 @@ final class DictationController {
         guard !holding, phase == .idle, !busy() else { return }
         guard trusted() else { return notify(String(localized: "Dictation needs Accessibility.")) }
         holding = true
+        watchForMissedRelease()
         holdTask = Task { [weak self, inspect, holdDelay] in
             let target = await inspect()
             guard let self, !Task.isCancelled, holding else { return }
@@ -361,6 +364,20 @@ final class DictationController {
         }
     }
 
+    /// A key-up that Rick never hears (secure input in another app, a lock, a sleep) would leave the microphone open, so the real key state is polled from the bare press on.
+    /// It also ends a press that no finger made, such as an event another process posted.
+    private func watchForMissedRelease() {
+        watchdog?.cancel()
+        watchdog = Task { [weak self, heldModifiers, pollInterval] in
+            let started = ContinuousClock.now
+            while !Task.isCancelled {
+                try? await Task.sleep(for: pollInterval)
+                guard let self, !Task.isCancelled else { return }
+                if !heldModifiers().contains(key.flag) || ContinuousClock.now - started > Self.maxRecording { release() }
+            }
+        }
+    }
+
     private func listen(with engine: any TranscriberEngine) {
         phase = .listening
         notify(String(localized: "Dictating"))
@@ -372,14 +389,6 @@ final class DictationController {
                 guard case .failed(let message, _) = event, let self else { continue }
                 abandon()
                 notify(message)
-            }
-        }
-        watchdog = Task { [weak self, heldModifiers] in
-            let started = ContinuousClock.now
-            while !Task.isCancelled {
-                try? await Task.sleep(for: .milliseconds(100))
-                guard let self, !Task.isCancelled else { return }
-                if !heldModifiers().contains(key.flag) || ContinuousClock.now - started > Self.maxRecording { release() }
             }
         }
     }
@@ -486,10 +495,12 @@ final class DictationController {
         guard monitors.isEmpty else { return }
         let mask: NSEvent.EventTypeMask = [.flagsChanged, .keyDown, .leftMouseDown, .rightMouseDown]
         if let global = NSEvent.addGlobalMonitorForEvents(matching: mask, handler: { [weak self] event in
+            guard !RickInputTag.isOwn(event.cgEvent) else { return }
             let (type, code, flags) = (event.type, Self.keyCode(of: event), event.modifierFlags)
             _ = MainActor.assumeIsolated { self?.route(type: type, keyCode: code, flags: flags) }
         }) { monitors.append(global) }
         if let local = NSEvent.addLocalMonitorForEvents(matching: mask, handler: { [weak self] event in
+            guard !RickInputTag.isOwn(event.cgEvent) else { return event }
             let (type, code, flags) = (event.type, Self.keyCode(of: event), event.modifierFlags)
             return MainActor.assumeIsolated { self?.route(type: type, keyCode: code, flags: flags) ?? false } ? nil : event
         }) { monitors.append(local) }
@@ -505,7 +516,7 @@ final class DictationController {
 
     /// Registers the monitors again, for a global one added before Accessibility was granted never hears a key.
     func reinstall() {
-        guard !monitors.isEmpty else { return }
+        guard !monitors.isEmpty, !holding, phase == .idle else { return }
         abandon()
         uninstall()
         install()

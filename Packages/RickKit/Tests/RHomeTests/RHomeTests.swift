@@ -132,7 +132,7 @@ func anOldHelperAndImageRouteBecomeAuxModels(json: String, aux: [String: String]
 
 @Test func handsFreeVoiceSettingsDefaultClampAndRoundTripFromAnOldFile() throws {
     let old = try RickSettings.decode(Data(#"{"voice_enabled": true, "future_key": 1}"#.utf8))
-    #expect(old.handsFreeEnabled && old.handsFreeTrigger == "tap" && old.endpointMs == 850)
+    #expect(!old.handsFreeEnabled && old.handsFreeTrigger == "tap" && old.endpointMs == 850)
     #expect(old.conversationWindowSeconds == 8 && old.spokenProgress && old.speakTaskResults)
     #expect(String(decoding: try old.encoded(), as: UTF8.self).contains("\"future_key\" : 1"))
     let extremes = try RickSettings.decode(Data(#"{"endpoint_ms": 5, "conversation_window_seconds": 99}"#.utf8))
@@ -140,7 +140,7 @@ func anOldHelperAndImageRouteBecomeAuxModels(json: String, aux: [String: String]
     let low = try RickSettings.decode(Data(#"{"endpoint_ms": 9000, "conversation_window_seconds": 0}"#.utf8))
     #expect(low.endpointMs == 2000 && low.conversationWindowSeconds == 3)
     var chosen = RickSettings()
-    chosen.handsFreeEnabled = false
+    chosen.handsFreeEnabled = true
     chosen.handsFreeTrigger = "ctrl+opt+space"
     chosen.endpointMs = 1200
     chosen.conversationWindowSeconds = 10
@@ -151,14 +151,15 @@ func anOldHelperAndImageRouteBecomeAuxModels(json: String, aux: [String: String]
     #expect(try RickSettings.decode(data) == chosen)
 }
 
-@Test func bargeInDefaultsOnAndRoundTripsAsSnakeCase() throws {
+@Test func bargeInDefaultsOffAndRoundTripsAsSnakeCase() throws {
     let old = try RickSettings.decode(Data(#"{"voice_enabled": true}"#.utf8))
-    #expect(old.bargeInEnabled)
+    #expect(!old.bargeInEnabled)
+    #expect(!old.dictation.enabled && old.dictation.key.isEmpty)
     var chosen = RickSettings()
-    chosen.bargeInEnabled = false
+    chosen.bargeInEnabled = true
     let data = try chosen.encoded()
     let text = String(decoding: data, as: UTF8.self)
-    #expect(text.contains("\"barge_in_enabled\" : false"))
+    #expect(text.contains("\"barge_in_enabled\" : true"))
     #expect(try RickSettings.decode(data) == chosen)
 }
 

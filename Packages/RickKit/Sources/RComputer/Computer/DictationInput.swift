@@ -161,6 +161,7 @@ public enum DictationInput {
     private static func post(_ code: CGKeyCode, down: Bool, flags: CGEventFlags, text: String? = nil, host: any RealPointerHost) {
         guard let event = CGEvent(keyboardEventSource: nil, virtualKey: code, keyDown: down) else { return }
         event.flags = flags
+        event.setIntegerValueField(.eventSourceUserData, value: RickInputTag.value)
         if let text { let units = Array(text.utf16); event.keyboardSetUnicodeString(stringLength: units.count, unicodeString: units) }
         host.post(event)
     }

@@ -1,6 +1,8 @@
 @testable import Rick
 import RHome
 import ApplicationServices
+import AppKit
+import RComputer
 import RStore
 import XCTest
 
@@ -151,6 +153,33 @@ final class DictationControllerTests: XCTestCase {
         XCTAssertEqual(after.all, ["ax"])
     }
 
+    func testDictationDefaultsToOffWithNoKeyAndInstallsNoMonitor() throws {
+        XCTAssertFalse(DictationSettings().enabled)
+        XCTAssertEqual(DictationSettings().key, "")
+        var current = DictationSettings()
+        let controller = DictationController(settings: { current }, busy: { false }, sensitive: { _ in false }, makeEngine: { _ in fatalError("never listens") },
+                                             notify: { _ in }, suggest: { _ in })
+        controller.apply()
+        XCTAssertFalse(controller.isInstalled)
+        current.enabled = true
+        controller.apply()
+        XCTAssertFalse(controller.isInstalled, "enabled with no key still listens for nothing")
+        current.key = "fn"
+        controller.apply()
+        XCTAssertTrue(controller.isInstalled)
+        current.enabled = false
+        controller.apply()
+        XCTAssertFalse(controller.isInstalled)
+    }
+
+    func testDictationWithNoKeyIsOffInEffectEvenWhenSwitchedOn() throws {
+        let (core, root) = try makeCore()
+        defer { try? FileManager.default.removeItem(at: root) }
+        try core.settingsFile.update { $0.dictation.enabled = true }
+        XCTAssertNil(core.dictationKey)
+        XCTAssertFalse(core.dictationInEffect.enabled)
+    }
+
     func testWithoutAccessibilityTheKeyPressSaysSoAndNeverStartsListening() async throws {
         var told: [String] = []
         var asked = 0
@@ -169,6 +198,75 @@ final class DictationControllerTests: XCTestCase {
         controller.flagsChanged(keyCode: 59, flags: [.control])
         try await Task.sleep(for: .milliseconds(100))
         XCTAssertEqual(told, ["No text field is focused."])
+    }
+
+    private final class Held: @unchecked Sendable {
+        private let lock = NSLock()
+        private var flags: NSEvent.ModifierFlags = [.control]
+        var current: NSEvent.ModifierFlags { get { lock.withLock { flags } } set { lock.withLock { flags = newValue } } }
+    }
+
+    private func listening(_ engine: FakeEngine, held: Held, told: Log = Log()) -> DictationController {
+        DictationController(settings: { DictationSettings() }, busy: { false }, sensitive: { _ in false }, makeEngine: { _ in engine },
+                            notify: { told.add($0) }, suggest: { _ in }, inspect: { FocusedField(pid: 1, bundleID: "com.example.Notes", appName: "Notes", windowTitle: nil, isSecure: false, element: nil) }, inserters: { _ in [] },
+                            cleaner: { raw, _ in raw }, holdDelay: .milliseconds(20), pollInterval: .milliseconds(10),
+                            heldModifiers: { held.current }, trusted: { true })
+    }
+
+    func testAMissedKeyUpEndsTheDictationThroughTheWatchdog() async {
+        let (engine, held) = (FakeEngine(heard: "hi"), Held())
+        let controller = listening(engine, held: held)
+        controller.flagsChanged(keyCode: 59, flags: [.control])
+        await eventually { controller.phase == .listening }
+        held.current = []
+        await eventually("the watchdog must end a hold whose key-up never arrived") { controller.phase == .idle && engine.stops >= 1 }
+    }
+
+    func testAPressNoFingerMadeIsEndedBeforeItListens() async {
+        let (engine, held) = (FakeEngine(), Held())
+        held.current = []
+        let controller = listening(engine, held: held)
+        controller.flagsChanged(keyCode: 59, flags: [.control])
+        await eventually { controller.phase == .idle && engine.discards >= 1 }
+        XCTAssertEqual(engine.starts, 0)
+        XCTAssertFalse(controller.isRecording)
+    }
+
+    func testControlWithAnotherKeyNeverStartsCapture() async {
+        let (engine, held) = (FakeEngine(), Held())
+        let controller = listening(engine, held: held)
+        controller.flagsChanged(keyCode: 56, flags: [.control, .shift])
+        controller.flagsChanged(keyCode: 59, flags: [.control, .command])
+        controller.flagsChanged(keyCode: 56, flags: [.control])
+        try? await Task.sleep(for: .milliseconds(80))
+        XCTAssertEqual(engine.starts, 0)
+        XCTAssertEqual(engine.aheads, 0)
+        controller.flagsChanged(keyCode: 59, flags: [.control])
+        controller.keyDown(keyCode: 8)
+        try? await Task.sleep(for: .milliseconds(80))
+        XCTAssertEqual(engine.starts, 0)
+        XCTAssertEqual(controller.phase, .idle)
+    }
+
+    func testNothingRestartsCaptureAfterAFinish() async {
+        let (engine, held) = (FakeEngine(heard: "hi"), Held())
+        let controller = listening(engine, held: held)
+        controller.flagsChanged(keyCode: 59, flags: [.control])
+        await eventually { controller.phase == .listening }
+        controller.flagsChanged(keyCode: 59, flags: [])
+        await eventually { controller.phase == .idle }
+        let starts = engine.starts
+        held.current = []
+        try? await Task.sleep(for: .milliseconds(200))
+        XCTAssertEqual(engine.starts, starts)
+        XCTAssertEqual(controller.phase, .idle)
+    }
+
+    func testRickOwnEventsAreRecognisedAndAUserKeyIsNot() throws {
+        let own = try XCTUnwrap(CGEvent(keyboardEventSource: nil, virtualKey: 59, keyDown: true))
+        own.setIntegerValueField(.eventSourceUserData, value: RickInputTag.value)
+        XCTAssertTrue(RickInputTag.isOwn(own))
+        XCTAssertFalse(RickInputTag.isOwn(nil))
     }
 
     func testNativeFieldsTryAccessibilityFirstAndEverythingElsePastes() {

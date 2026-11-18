@@ -158,10 +158,10 @@ final class RickCore {
     var voiceKey: PushToTalkKey { PushToTalkKey(rawValue: settingsFile.value.voiceKey) ?? .option }
     var dictation: DictationSettings { settingsFile.value.dictation }
     /// Whether a hand-edited settings file bound one key to both talking and dictation. Talking keeps it.
-    var dictationKeyTaken: Bool { voiceEnabled && dictationKey.conflicts(with: voiceKey) }
-    /// What dictation runs on: `dictation`, off while its key is the one for talking.
-    var dictationInEffect: DictationSettings { var effective = dictation; if dictationKeyTaken { effective.enabled = false }; return effective }
-    var dictationKey: PushToTalkKey { PushToTalkKey(rawValue: dictation.key) ?? .control }
+    var dictationKeyTaken: Bool { voiceEnabled && dictationKey?.conflicts(with: voiceKey) == true }
+    /// What dictation runs on: `dictation`, off with no key or while its key is the one for talking.
+    var dictationInEffect: DictationSettings { var effective = dictation; if dictationKeyTaken || dictationKey == nil { effective.enabled = false }; return effective }
+    var dictationKey: PushToTalkKey? { PushToTalkKey(rawValue: dictation.key) }
     var canChat: Bool { modelStatus.isAvailable }
     var onboardingCompleted: Bool { settingsFile.value.onboardingCompleted }
 
@@ -559,7 +559,7 @@ final class RickCore {
     }
 
     func setVoice(enabled: Bool, key: PushToTalkKey) throws {
-        if key.conflicts(with: dictationKey) { throw KeyConflict(key: key) }
+        if dictationKey?.conflicts(with: key) == true { throw KeyConflict(key: key) }
         try settingsFile.update { $0.voiceEnabled = enabled; $0.voiceKey = key.rawValue }
         onVoiceChange?()
     }
@@ -568,7 +568,7 @@ final class RickCore {
     func setDictation(_ change: (inout DictationSettings) -> Void) throws {
         var next = dictation
         change(&next)
-        if (PushToTalkKey(rawValue: next.key) ?? .control).conflicts(with: voiceKey) { throw KeyConflict(key: PushToTalkKey(rawValue: next.key) ?? .control) }
+        if let key = PushToTalkKey(rawValue: next.key), key.conflicts(with: voiceKey) { throw KeyConflict(key: key) }
         try settingsFile.update { $0.dictation = next }
         onVoiceChange?()
     }

@@ -137,6 +137,16 @@ final class HandsFreeControllerTests: XCTestCase {
         XCTAssertTrue(engines.isEmpty)
     }
 
+    func testAFreshInstallNeverReopensTheMicrophoneAfterAReply() async {
+        settings = HandsFreeSettings()
+        replies.sentByVoice(during: 1)
+        replies.settled(run: 1, reply: "All done.")
+        handsFree.tapped()
+        await settle()
+        XCTAssertTrue(engines.isEmpty)
+        XCTAssertEqual(voice.phase, .idle)
+    }
+
     func testASpokenQuestionWaitsForTheChatToGoIdle() async {
         chatIdle = false
         replies.announce("Task Sort asks: which folder?", asking: true)

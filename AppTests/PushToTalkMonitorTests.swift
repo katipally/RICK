@@ -45,6 +45,15 @@ final class PushToTalkMonitorTests: XCTestCase {
 
     private func settle() async { try? await Task.sleep(for: .milliseconds(40)) }
 
+    func testReinstallNeverDropsAHoldInProgress() async {
+        monitor.apply(enabled: true, key: .option)
+        await holdUntilListening()
+        monitor.reinstall()
+        XCTAssertEqual(voice.phase, .listening)
+        monitor.flagsChanged(keyCode: 58, flags: [])
+        monitor.apply(enabled: false, key: .option)
+    }
+
     func testThresholdIsThreeHundredFiftyMilliseconds() async {
         monitor.flagsChanged(keyCode: 58, flags: .option)
         await eventually { gate.delays == [.milliseconds(350)] }
@@ -87,6 +96,26 @@ final class PushToTalkMonitorTests: XCTestCase {
         XCTAssertEqual(voice.phase, .idle)
         XCTAssertTrue(sent.isEmpty)
         XCTAssertEqual(taps, 1, "the tap still reaches hands-free")
+    }
+
+    func testAQuickTapNeverLatchesTheMicrophoneOn() async {
+        monitor.flagsChanged(keyCode: 58, flags: .option)
+        monitor.flagsChanged(keyCode: 58, flags: [])
+        gate.open()
+        await settle()
+        XCTAssertEqual(engine.starts, 0)
+        XCTAssertEqual(voice.phase, .idle)
+        XCTAssertTrue(sent.isEmpty)
+    }
+
+    func testAfterReleaseTheMicrophoneStaysClosedAndNothingReopensIt() async {
+        await holdUntilListening()
+        monitor.flagsChanged(keyCode: 58, flags: [])
+        await eventually { sent == ["hello"] }
+        await eventually { voice.phase == .idle }
+        try? await Task.sleep(for: .milliseconds(150))
+        XCTAssertEqual(engine.starts, 1)
+        XCTAssertEqual(voice.phase, .idle)
     }
 
     func testAnotherKeyWithTheOptionKeyDownDiscardsAtOnce() async {
@@ -307,5 +336,29 @@ final class PushToTalkMonitorTests: XCTestCase {
         await holdUntilListening()
         keys.current = []
         await eventually { sent == ["hello"] }
+    }
+
+    func testControlOnlyStartsAHoldWhenItIsTheAssignedKeyAlone() async {
+        monitor.apply(enabled: true, key: .control)
+        keys.current = [.control]
+        monitor.flagsChanged(keyCode: 56, flags: [.control, .shift])
+        monitor.flagsChanged(keyCode: 59, flags: [.control, .command])
+        monitor.flagsChanged(keyCode: 58, flags: [.control])
+        gate.open()
+        await settle()
+        XCTAssertEqual(voice.phase, .idle)
+        XCTAssertEqual(engine.starts, 0)
+        monitor.apply(enabled: false, key: .option)
+    }
+
+    func testNothingRestartsListeningAfterTheHoldEnds() async {
+        await holdUntilListening()
+        monitor.flagsChanged(keyCode: 58, flags: [])
+        await eventually { voice.phase == .idle }
+        let starts = engine.starts
+        keys.current = []
+        await settle()
+        XCTAssertEqual(engine.starts, starts)
+        XCTAssertEqual(voice.phase, .idle)
     }
 }

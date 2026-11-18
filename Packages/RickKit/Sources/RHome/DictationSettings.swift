@@ -3,8 +3,8 @@ import Foundation
 /// System-wide dictation: hold a key, speak, and the text lands in the focused field of any app. Off until chosen.
 public struct DictationSettings: Codable, Sendable, Equatable {
     public var enabled = false
-    /// `PushToTalkKey` raw value. Settings keeps it from matching the voice key; an unknown one selects Control.
-    public var key = "control"
+    /// `PushToTalkKey` raw value. Empty until the person picks one, and nothing listens without it. Settings keeps it from matching the voice key; an unknown one counts as none.
+    public var key = ""
     /// Apple's on-device model tidies punctuation, fillers and casing. Off by default; a slow or failed pass inserts the raw text.
     public var cleanup = false
     /// The cleanup also reads the front app and window title. Needs `cleanup`.
