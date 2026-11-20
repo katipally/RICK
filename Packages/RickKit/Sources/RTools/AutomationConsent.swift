@@ -105,6 +105,6 @@ public enum AutomationConsent: Sendable, Equatable {
     }
 
     public static func notGrantedHint(_ app: String, use target: String? = nil) -> String {
-        "Per-app control of \(app) is off, so nothing was run. Do this with the computer tool on \(target ?? app); it works on any app. The user can turn control on in Settings > Privacy > Speed up apps. Do not ask them to mid-task."
+        "Per-app control of \(app) is off, so nothing was run. Do this with the driver tools on \(target ?? app); it works on any app. The user can turn control on in Settings > Privacy > Speed up apps. Do not ask them to mid-task."
     }
 }

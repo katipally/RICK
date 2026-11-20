@@ -27,34 +27,5 @@ public enum DesktopRequestPolicy {
 
     public static let walkthroughGuidance = "The user wants to learn how, so teach with walkthrough (search for it): read the screen, plan the steps for the app as it is now, and start it. Rick points and speaks; the user does each step. Do not click or type for them unless they ask you to do it instead."
 
-    public static let guidance = "This request is host-enforced read-only. Reading tools (web, file and calendar reads, contacts, memory and schedule lists) still work, and every change to files, calendar, reminders, clipboard, Mail, Messages, Shortcuts, memory or schedules is refused. So are shell, notifications, image generation, the board, external tools and tasks. On the desktop only computer reads (apps, windows, get_window_state) and navigation (launch an app, file or web or Settings URL, window raise, scroll with no element_token) work; click, type, set_value, keys, menu and desktop_worker are refused. To read selected text, read the app's window by its exact bundle ID. Read the relevant workflow and return a draft in chat."
-}
-
-/// The read-only turn's `computer`: the same tool, limited to reading.
-struct ReadOnlyComputerTool: Tool, ReadOnlyCall {
-    let name = "computer"
-    /// The same words and schema as `ComputerTool`, so a read-only turn lists the identical tool and the model's prompt cache holds; the refusal happens when an input is called.
-    var description: String { ComputerTool(control: control).description }
-    let control: @MainActor @Sendable () throws -> AppControl
-    func call(arguments: ComputerAction) async throws -> PictureResult {
-        guard arguments.isObservation || arguments.navigates else {
-            return PictureResult("read_only_boundary: No input was dispatched. This request forbids editing. Use apps, windows, get_window_state or verify to read, launch (with urls, such as an x-apple.systempreferences pane) or window raise to navigate, then return the requested draft in chat.")
-        }
-        return try await ComputerTool(control: control).call(arguments: arguments)
-    }
-}
-
-extension ComputerAction {
-    private static let navigableSchemes: Set<String> = ["http", "https", "file", "x-apple.systempreferences"]
-
-    /// Changes what is on screen and nothing the user stored, so a read-only turn may do it. A click, key or menu choice cannot be told from an edit by its arguments, so none of them is.
-    var navigates: Bool {
-        guard !isBatch else { return false }
-        switch action {
-        case .launch: return (args ?? []).isEmpty && (urls ?? []).allSatisfy { Self.navigableSchemes.contains(URL(string: $0)?.scheme?.lowercased() ?? "file") }
-        case .window: return body.trimmingCharacters(in: .whitespaces).lowercased() == "raise"
-        case .scroll: return token.isEmpty
-        default: return false
-        }
-    }
+    public static let guidance = "This request is host-enforced read-only. Reading tools (web, file and calendar reads, contacts, memory and schedule lists) still work, and every change to files, calendar, reminders, clipboard, Mail, Messages, Shortcuts, memory or schedules is refused. So are shell, notifications, image generation, the board, external tools and tasks. On the desktop only reads (list_apps, list_windows, get_window_state, zoom, verify_state) and navigation (launch_app with a file, web or Settings URL, bring_to_front, scroll) work; click, type_text, set_value, press_key, hotkey, invoke_menu, run_steps and desktop_worker are refused with read_only_boundary. To read selected text, read the app's window by its pid. Read the relevant workflow and return a draft in chat."
 }

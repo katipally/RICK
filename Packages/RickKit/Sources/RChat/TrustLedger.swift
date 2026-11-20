@@ -70,8 +70,9 @@ final class TrustLedger: Sendable {
             if !files.isEmpty { state.withLock { $0.written.formUnion(files) } }
         case "clipboard":
             if args["action"] as? String == "write", let text = args["text"] as? String { state.withLock { $0.clipboard = text; $0.copied = false } }
-        case "computer", "browse":
-            if tool == "computer" { state.withLock { $0.typed = $0.staged.text.contains("@") ? $0.staged : Typed(); $0.staged = Typed() } }
+        case "browse", _ where CuaToolNames.all.contains(tool):
+            if tool != "browse" { state.withLock { $0.typed = $0.staged.text.contains("@") ? $0.staged : Typed(); $0.staged = Typed() } }
+            if tool == "clipboard_write", let text = args["text"] as? String { state.withLock { $0.clipboard = text; $0.copied = false } }
             let seen = Self.identifiers(in: result).filter { $0.hasPrefix("e:") || $0.hasPrefix("p:+") }
             state.withLock { $0.screen.formUnion(seen) }
         case "mail":
@@ -118,17 +119,22 @@ final class TrustLedger: Sendable {
         case "browse":
             guard ["type", "fill"].contains(action) else { return nil }
             items = ([args["text"]] + (args["fields"] as? [[String: Any]] ?? []).map { $0["text"] }).compactMap { $0 as? String }.flatMap { Self.typed($0, bare: true) }
-        case "computer":
-            let steps = args["steps"] as? [[String: Any]] ?? []
+        case _ where CuaToolNames.all.contains(tool):
             var run = state.withLock { $0.typed }
             defer { let staged = run; state.withLock { $0.staged = staged } }
-            for step in steps.isEmpty ? [args] : steps {
-                let action = step["action"] as? String ?? "", text = step["text"] as? String ?? "", chord = ["press_key", "hotkey"].contains(action) ? step["keys"] as? String ?? "" : text
-                if ["type", "set_value"].contains(action) { items += Self.typing(text, into: step["element_token"] as? String ?? "", after: &run) }
-                else {
+            let sent = (try? JSONDecoder().decode(JSONValue.self, from: Data(arguments.jsonString.utf8))) ?? .null
+            for step in CuaToolNames.calls(tool, sent) {
+                let a = step.arguments
+                switch step.tool {
+                case "type_text", "set_value":
+                    items += Self.typing(a[step.tool == "type_text" ? "text" : "value"]?.string ?? "", into: a["element_token"]?.string ?? "", after: &run)
+                case "press_key", "hotkey", "invoke_menu":
                     run = Typed()
+                    let action = step.tool == "invoke_menu" ? "menu" : step.tool
+                    let chord = step.tool == "invoke_menu" ? (a["path"]?.array?.compactMap(\.string) ?? []).joined(separator: " > ") : CuaToolNames.chord(step.tool, a)
                     if Self.pastes(action, chord) { items += Self.typed(pasted) + copiedFromScreen() }
                     else if Self.copies(action, chord) { state.withLock { $0.copied = true } }
+                default: run = Typed()
                 }
             }
         case "app":
@@ -167,7 +173,7 @@ final class TrustLedger: Sendable {
             return item.key.hasPrefix("d:") && item.key.dropFirst(2).split(separator: ".").first.map { words.contains(String($0)) } == true
         }
         if let bad = items.first(where: { !trusted.contains($0.key) && !sent.contains($0.key) && !named($0) }) {
-            if tool == "computer" { state.withLock { $0.staged = Typed() } }
+            if CuaToolNames.all.contains(tool) { state.withLock { $0.staged = Typed() } }
             return "Blocked: \(bad.shown) is not from your request or a contact lookup, \(reason)"
         }
         if let bad = paths.first(where: { Self.holds($0, trusted) == false }) { return "Blocked: the file \(bad) is not from your request or a file lookup, \(reason)" }

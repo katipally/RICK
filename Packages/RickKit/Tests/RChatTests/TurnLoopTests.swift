@@ -114,7 +114,7 @@ private struct ToolScriptModel: LanguageModel {
 @Generable private struct ProbeArguments { var query: String; var action: String? }
 
 /// Records every real run, in order, and answers `RESULT:<query>` unless told to do something else.
-private final class ProbeTool: Tool, ConcurrentRead, RepeatTolerant, ReadOnlyCall, @unchecked Sendable {
+private class ProbeTool: Tool, ConcurrentRead, RepeatTolerant, ReadOnlyCall, @unchecked Sendable {
     typealias Arguments = ProbeArguments
     let name: String
     let description = "Looks something up."
@@ -147,6 +147,9 @@ private final class ProbeTool: Tool, ConcurrentRead, RepeatTolerant, ReadOnlyCal
     }
 }
 
+/// A probe for a tool of the screen: the loop judges its calls as gestures and looks, as it does the driver's.
+private final class ScreenProbeTool: ProbeTool, ScreenCall, @unchecked Sendable {}
+
 /// Parks the turn on its question once a call has set one, as `ask_user` does.
 private final class AskProbe: Tool, ParksTurn, @unchecked Sendable {
     typealias Arguments = ProbeArguments
@@ -178,17 +181,18 @@ private final class PictureTool: Tool, ReadOnlyCall, @unchecked Sendable {
     }
 }
 
-/// The screen tool in two kinds of call: a look reads, a click acts and leaves the same screen every time.
-private final class ScreenProbe: Tool, ReadOnlyCall, @unchecked Sendable {
+/// A screen tool of the driver: `get_window_state` reads, `click` acts and leaves the same screen every time.
+private final class ScreenProbe: Tool, ReadOnlyCall, ScreenCall, @unchecked Sendable {
     typealias Arguments = ProbeArguments
-    let name = "computer"
+    let name: String
     let description = "Acts on the screen."
     private let lock = NSLock()
     private var count = 0
+    init(_ name: String) { self.name = name }
     var clicks: Int { lock.withLock { count } }
-    func isReadOnly(_ arguments: ProbeArguments) -> Bool { arguments.action == "look" }
+    func isReadOnly(_ arguments: ProbeArguments) -> Bool { name == "get_window_state" }
     func call(arguments: ProbeArguments) async throws -> String {
-        if arguments.action == "click" { lock.withLock { count += 1 } }
+        if name == "click" { lock.withLock { count += 1 } }
         return "screen " + arguments.query
     }
 }
@@ -1355,7 +1359,7 @@ private let promptEntry = Transcript.Entry.prompt(.init(segments: [.text(.init(c
         }
         func ticking(_ name: String, _ time: ManualClock) -> ProbeTool { ProbeTool(name: name) { _ in time.advance(.milliseconds(300)); return "slow" } }
         #expect(try await nudged({ [ticking("probe", $0)] }, tool: "probe"))
-        #expect(try await !nudged({ [ticking("computer", $0)] }, tool: "computer"))
+        #expect(try await !nudged({ [ticking("click", $0)] }, tool: "click"))
         #expect(try await !nudged({ [PlanProbe(), ticking("probe", $0)] }, first: [[planCall([("Read", "in_progress")])]], tool: "probe"))
     }
 
@@ -1373,8 +1377,8 @@ private let promptEntry = Transcript.Entry.prompt(.init(segments: [.text(.init(c
     }
 
     @Test func aTurnThatDrivesTheComputerCarriesTheGoalEvenWithoutAPlanAndOtherTurnsCarryNothing() async throws {
-        let driving = ToolScriptModel(rounds: [[call("c1", "a", tool: "computer")], [call("c2", "b", tool: "computer")], [.say("Done.")]], byRequest: true)
-        _ = try await run(loop(driving, [ProbeTool(name: "computer")]))
+        let driving = ToolScriptModel(rounds: [[call("c1", "a", tool: "click")], [call("c2", "b", tool: "click")], [.say("Done.")]], byRequest: true)
+        _ = try await run(loop(driving, [ProbeTool(name: "click")]))
         let seen = driving.log.all.map(shape)
         #expect(!seen[0].joined().contains("Progress ledger") && seen.dropFirst().allSatisfy { ($0.last ?? "").contains("Goal: \(userPrompt)") && !($0.last ?? "").contains("Plan:") })
         let plain = ToolScriptModel(rounds: [[call("c1", "a")], [call("c2", "b")], [.say("Done.")]], byRequest: true)
@@ -1414,29 +1418,29 @@ private let promptEntry = Transcript.Entry.prompt(.init(segments: [.text(.init(c
     }
 
     @Test func lookingAtOneUnchangedScreenAgainAndAgainEscalatesAndLooksBetweenActsDoNot() async throws {
-        let look = ProbeTool(name: "computer")
-        let polled = try await run(loop(ToolScriptModel(rounds: Array(repeating: [call("c", "same", tool: "computer")], count: 12) + [[.say("Done.")]]), [look]))
+        let look = ScreenProbeTool(name: "get_window_state")
+        let polled = try await run(loop(ToolScriptModel(rounds: Array(repeating: [call("c", "same", tool: "get_window_state")], count: 12) + [[.say("Done.")]]), [look]))
         let outputs = shape(polled.added).filter { $0.hasPrefix("O:c=") }
         #expect(!outputs[..<(TurnLoop.lookLimit - 1)].contains { $0.contains("same result") })
-        #expect(outputs[TurnLoop.lookLimit - 1].contains("computer gave the same result \(TurnLoop.lookLimit) times in a row") && outputs[TurnLoop.lookLimit].contains("Switch approach now"))
+        #expect(outputs[TurnLoop.lookLimit - 1].contains("get_window_state gave the same result \(TurnLoop.lookLimit) times in a row") && outputs[TurnLoop.lookLimit].contains("Switch approach now"))
         #expect(outputs[TurnLoop.lookLimit + TurnLoop.haltAfter - 1].contains("Not run") && look.ran.count == TurnLoop.lookLimit - 1 + TurnLoop.haltAfter && polled.limit == .repeated)
-        let advisory = try await run(loop(ToolScriptModel(rounds: Array(repeating: [call("c", "same", tool: "computer")], count: 12) + [[.say("Done.")]]), [ProbeTool(name: "computer")], halts: false))
+        let advisory = try await run(loop(ToolScriptModel(rounds: Array(repeating: [call("c", "same", tool: "get_window_state")], count: 12) + [[.say("Done.")]]), [ScreenProbeTool(name: "get_window_state")], halts: false))
         #expect(advisory.limit == nil && !shape(advisory.added).contains { $0.contains("Not run") }, "a surface where the person can stop it is only warned")
-        let screen = ScreenProbe()
-        let rounds = (0..<6).map { act in [Move.call(id: "g\(act)", tool: "computer", json: #"{"query":"save\#(act)","action":"click"}"#)] + (1..<TurnLoop.lookLimit).map { Move.call(id: "l\(act)-\($0)", tool: "computer", json: #"{"query":"screen","action":"look"}"#) } }
-        let working = try await run(loop(ToolScriptModel(rounds: rounds + [[.say("Done.")]]), [screen]))
+        let (click, glance) = (ScreenProbe("click"), ScreenProbe("get_window_state"))
+        let rounds = (0..<6).map { act in [Move.call(id: "g\(act)", tool: "click", json: #"{"query":"save\#(act)"}"#)] + (1..<TurnLoop.lookLimit).map { Move.call(id: "l\(act)-\($0)", tool: "get_window_state", json: #"{"query":"screen"}"#) } }
+        let working = try await run(loop(ToolScriptModel(rounds: rounds + [[.say("Done.")]]), [click, glance]))
         #expect(working.limit == nil && !shape(working.added).contains { $0.contains("same result") || $0.contains("cycle rather than progress") || $0.contains("Not run") })
     }
 
     @Test func aMacOSPromptTheUserMustAnswerIsToldToThemOncePerTurn() async throws {
         let refusal = #"{"effect":"refused","route":"none","verified":false,"summary":"NOT performed: A system dialog is open","error_code":"system_prompt"}"#
-        let blocked = ProbeTool(name: "computer", behavior: { _ in refusal }).acting()
+        let blocked = ScreenProbeTool(name: "click", behavior: { _ in refusal }).acting()
         let emitted = Emitted()
-        _ = try await run(loop(ToolScriptModel(rounds: [[call("c1", "a", tool: "computer")], [call("c2", "b", tool: "computer")], [.say("Done.")]]), [blocked], emitted))
+        _ = try await run(loop(ToolScriptModel(rounds: [[call("c1", "a", tool: "click")], [call("c2", "b", tool: "click")], [.say("Done.")]]), [blocked], emitted))
         #expect(emitted.notices == [TurnLoop.systemPromptNotice] && TurnLoop.systemPromptNotice == "Rick is waiting for you to answer a macOS prompt.")
         let other = Emitted()
-        let declined = ProbeTool(name: "computer", behavior: { _ in #"{"effect":"refused","error_code":"occluded"}"# }).acting()
-        _ = try await run(loop(ToolScriptModel(rounds: [[call("c1", "a", tool: "computer")], [.say("Done.")]]), [declined], other))
+        let declined = ScreenProbeTool(name: "click", behavior: { _ in #"{"effect":"refused","error_code":"occluded"}"# }).acting()
+        _ = try await run(loop(ToolScriptModel(rounds: [[call("c1", "a", tool: "click")], [.say("Done.")]]), [declined], other))
         let text = Emitted()
         _ = try await run(loop(ToolScriptModel(rounds: [[call("c1", "a")], [.say("Done.")]]), [ProbeTool(behavior: { _ in refusal })], text))
         #expect(other.notices.isEmpty && text.notices.isEmpty, "only the screen tool's own refusal with that code is one")
@@ -1455,9 +1459,9 @@ private let promptEntry = Transcript.Entry.prompt(.init(segments: [.text(.init(c
     }
 
     private func refusals(_ codes: [String]) -> (tool: ProbeTool, rounds: [[Move]]) {
-        let tool = ProbeTool(name: "computer", behavior: { [self] in refusalReply($0) }).acting()
+        let tool = ScreenProbeTool(name: "click", behavior: { [self] in refusalReply($0) }).acting()
         let rounds = codes.enumerated().flatMap { turn, code -> [[Move]] in
-            [[Move.call(id: "r\(turn + 1)", tool: "computer", json: #"{"query":"\#(code):\#(turn + 1)","action":"hotkey"}"#)], [Move.call(id: "e\(turn + 1)", tool: "computer", json: #"{"query":"escape","action":"press_key"}"#)]]
+            [[Move.call(id: "r\(turn + 1)", tool: "click", json: #"{"query":"\#(code):\#(turn + 1)"}"#)], [Move.call(id: "e\(turn + 1)", tool: "click", json: #"{"query":"escape"}"#)]]
         }
         return (tool, rounds + [[.say("Done.")]])
     }
@@ -1470,8 +1474,8 @@ private let promptEntry = Transcript.Entry.prompt(.init(segments: [.text(.init(c
             return (String(line[line.index(line.startIndex, offsetBy: 2)..<split]), String(line[line.index(after: split)...]))
         }, uniquingKeysWith: { first, _ in first })
         #expect(!(said["r1"] ?? "").contains("refused with") && !(said["r2"] ?? "").contains("refused with"))
-        #expect(said["r3"]?.contains("computer was refused with app_modal 3 times") == true && said["r3"]?.contains("Do not repeat the call unchanged") == true)
-        #expect(said["r4"]?.contains("computer was refused with app_modal again after a warning. Switch approach now: element_token in the content area, then menu or shortcut, then pixels.") == true)
+        #expect(said["r3"]?.contains("click was refused with app_modal 3 times") == true && said["r3"]?.contains("Do not repeat the call unchanged") == true)
+        #expect(said["r4"]?.contains("click was refused with app_modal again after a warning. Switch approach now: element_token in the content area, then menu or shortcut, then pixels.") == true)
         #expect(said["r5"]?.contains("Switch approach now") == true && said["e5"]?.contains("Not run") == true && outcome.limit == .repeated)
         let advisory = refusals(Array(repeating: "app_modal", count: 6))
         let warned = try await run(loop(ToolScriptModel(rounds: advisory.rounds), [advisory.tool], halts: false))
@@ -1482,9 +1486,9 @@ private let promptEntry = Transcript.Entry.prompt(.init(segments: [.text(.init(c
         let mixed = refusals(["app_modal", "occluded", "app_modal", "occluded", "menu_path_unavailable"])
         let apart = try await run(loop(ToolScriptModel(rounds: mixed.rounds), [mixed.tool]))
         #expect(!shape(apart.added).contains { $0.contains("refused with") } && apart.limit == nil)
-        let spread = ProbeTool(name: "computer", behavior: { [self] in refusalReply($0) }).acting()
-        let quiet = (0..<CallWindow.size + 1).map { Move.call(id: "q\($0)", tool: "computer", json: #"{"query":"look\#($0)","action":"hotkey"}"#) }
-        let ask = { (turn: Int) in Move.call(id: "r\(turn)", tool: "computer", json: #"{"query":"app_modal:\#(turn)","action":"hotkey"}"#) }
+        let spread = ScreenProbeTool(name: "click", behavior: { [self] in refusalReply($0) }).acting()
+        let quiet = (0..<CallWindow.size + 1).map { Move.call(id: "q\($0)", tool: "click", json: #"{"query":"look\#($0)"}"#) }
+        let ask = { (turn: Int) in Move.call(id: "r\(turn)", tool: "click", json: #"{"query":"app_modal:\#(turn)"}"#) }
         let rounds = [[ask(1)], [ask(2)]] + quiet.map { [$0] } + [[ask(3)], [.say("Done.")]]
         let forgotten = try await run(loop(ToolScriptModel(rounds: rounds), [spread]))
         #expect(!shape(forgotten.added).contains { $0.contains("refused with") }, "the first two are too far behind to be a third")
@@ -1492,24 +1496,24 @@ private let promptEntry = Transcript.Entry.prompt(.init(segments: [.text(.init(c
 
     @Test func theSameVerdictWithItsKeysInAnotherOrderIsTheSameResult() async throws {
         let order = OSAllocatedUnfairLock(initialState: 0)
-        let moved = ProbeTool(name: "computer", behavior: { _ in
+        let moved = ScreenProbeTool(name: "click", behavior: { _ in
             let turn = order.withLock { $0 += 1; return $0 }
             let fields = [#""effect":"unverifiable""#, #""route":"hardware_pointer""#, #""verified":false"#, #""error_code":null"#]
             return "{" + (fields[(turn % 4)...] + fields[..<(turn % 4)]).joined(separator: ",") + "}\nNotes window 47681, snapshot s0000000\(turn)."
         }).acting()
-        let outcome = try await run(loop(ToolScriptModel(rounds: Array(repeating: [call("c", "click", tool: "computer")], count: 3) + [[.say("Done.")]]), [moved]))
-        #expect(shape(outcome.added).filter { $0.hasPrefix("O:c=") }[2].contains("computer gave the same result 3 times in a row"))
+        let outcome = try await run(loop(ToolScriptModel(rounds: Array(repeating: [call("c", "click", tool: "click")], count: 3) + [[.say("Done.")]]), [moved]))
+        #expect(shape(outcome.added).filter { $0.hasPrefix("O:c=") }[2].contains("click gave the same result 3 times in a row"))
     }
 
     @Test func aQuestionAboutWorkTheUserAskedForIsSentBackOnceAndAskedAgainIsAccepted() async throws {
         let wording = "I saved it. Should I fix the wording and re-save?\nSTATUS: NEEDS_USER Fix the wording and re-save?"
-        for tool in ["computer", "app", "files"] {
+        for tool in ["click", "app", "files"] {
             let model = ToolScriptModel(rounds: [[call("c1", "a", tool: tool)], [.say(wording)], [call("c2", "b", tool: tool)], [.say("Fixed and saved.\nSTATUS: DONE")]], byRequest: true)
             let outcome = try await run(loop(model, [ProbeTool(name: tool)]))
             #expect(shape(outcome.added).filter { $0 == "P:" + TurnLoop.askNudge }.count == 1 && outcome.status == .done, "\(tool)")
         }
-        let again = ToolScriptModel(rounds: [[call("c1", "a", tool: "computer")], [.say(wording)], [.say(wording)], [.say(wording)]], byRequest: true)
-        let asked = try await run(loop(again, [ProbeTool(name: "computer")]))
+        let again = ToolScriptModel(rounds: [[call("c1", "a", tool: "click")], [.say(wording)], [.say(wording)], [.say(wording)]], byRequest: true)
+        let asked = try await run(loop(again, [ProbeTool(name: "click")]))
         #expect(again.log.all.count == 3 && shape(asked.added).filter { $0 == "P:" + TurnLoop.askNudge }.count == TurnLoop.askReviewCap)
         #expect(asked.status == .needsUser("Fix the wording and re-save?"), "a second ask is accepted")
         #expect(TurnLoop.askNudge.contains("do it now and verify") && TurnLoop.askNudge.contains("(send, delete, purchase)") && !TurnLoop.askNudge.contains("\u{2014}"))
@@ -1518,11 +1522,11 @@ private let promptEntry = Transcript.Entry.prompt(.init(segments: [.text(.init(c
     @Test func aQuestionIsLeftAloneWhenNoWorkWasDoneOrTheReplyNamesAHardBlock() async throws {
         let ask = "Which one do you mean?\nSTATUS: NEEDS_USER Which one?"
         let quick = ToolScriptModel(rounds: [[.say(ask)]], byRequest: true)
-        _ = try await run(loop(quick, [ProbeTool(name: "computer")]))
+        _ = try await run(loop(quick, [ProbeTool(name: "click")]))
         let lookup = ToolScriptModel(rounds: [[call("c1", "a")], [.say(ask)]], byRequest: true)
         _ = try await run(loop(lookup, [ProbeTool()]))
-        let blocked = ToolScriptModel(rounds: [[call("c1", "a", tool: "computer")], [.say("You need to sign in first.\nSTATUS: NEEDS_USER Sign in?")]], byRequest: true)
-        _ = try await run(loop(blocked, [ProbeTool(name: "computer")]))
+        let blocked = ToolScriptModel(rounds: [[call("c1", "a", tool: "click")], [.say("You need to sign in first.\nSTATUS: NEEDS_USER Sign in?")]], byRequest: true)
+        _ = try await run(loop(blocked, [ProbeTool(name: "click")]))
         #expect(quick.log.all.count == 1 && lookup.log.all.count == 2 && blocked.log.all.count == 2)
     }
 
@@ -1538,14 +1542,14 @@ private let promptEntry = Transcript.Entry.prompt(.init(segments: [.text(.init(c
 
     @Test func aScreenActIsJudgedByWhatItLeftOnScreenAndAClickThatChangesNothingEscalatesWithoutLooksResettingIt() async throws {
         let changing = OSAllocatedUnfairLock(initialState: 0)
-        let moving = ProbeTool(name: "computer", behavior: { _ in "screen \(changing.withLock { $0 += 1; return $0 })" }).acting()
-        let progress = try await run(loop(ToolScriptModel(rounds: Array(repeating: [call("c", "next", tool: "computer")], count: 9) + [[.say("Done.")]]), [moving]))
+        let moving = ScreenProbeTool(name: "click", behavior: { _ in "screen \(changing.withLock { $0 += 1; return $0 })" }).acting()
+        let progress = try await run(loop(ToolScriptModel(rounds: Array(repeating: [call("c", "next", tool: "click")], count: 9) + [[.say("Done.")]]), [moving]))
         #expect(moving.ran.count == 9 && progress.limit == nil && !shape(progress.added).contains { $0.contains("same result") || $0.contains("Not run") })
-        let stuck = ScreenProbe()
-        let click = Move.call(id: "g", tool: "computer", json: #"{"query":"save","action":"click"}"#), look = Move.call(id: "l", tool: "computer", json: #"{"query":"screen","action":"look"}"#)
-        let outcome = try await run(loop(ToolScriptModel(rounds: Array(repeating: [click, look], count: 8) + [[.say("Done.")]]), [stuck]))
+        let (stuck, glance) = (ScreenProbe("click"), ScreenProbe("get_window_state"))
+        let click = Move.call(id: "g", tool: "click", json: #"{"query":"save"}"#), look = Move.call(id: "l", tool: "get_window_state", json: #"{"query":"screen"}"#)
+        let outcome = try await run(loop(ToolScriptModel(rounds: Array(repeating: [click, look], count: 8) + [[.say("Done.")]]), [stuck, glance]))
         let clicks = shape(outcome.added).filter { $0.hasPrefix("O:g=") }
-        #expect(clicks[2].contains("computer gave the same result 3 times in a row") && clicks[3].contains("Switch approach now") && !clicks[3].contains("Not run"))
+        #expect(clicks[2].contains("click gave the same result 3 times in a row") && clicks[3].contains("Switch approach now") && !clicks[3].contains("Not run"))
         #expect(stuck.clicks == TurnLoop.repeatLimit - 1 + TurnLoop.haltAfter && outcome.limit == .repeated, "looks between the clicks do not hide the repeat")
         #expect(!shape(outcome.added).filter { $0.hasPrefix("O:l=") }.contains { $0.contains("gave the same result") })
     }
@@ -1556,44 +1560,44 @@ private let promptEntry = Transcript.Entry.prompt(.init(segments: [.text(.init(c
         return "effect: confirmed\nverified: true\nsnapshot \(snapshot), capture \(capture)\n" + rows.split(separator: "\n").enumerated().map { "\(snapshot):\($0.offset) \($0.element)" }.joined(separator: "\n")
     }
 
-    private func freshScreen(rows: @escaping @Sendable (Int) -> String = { _ in "button Save\ntext field Title" }) -> ProbeTool {
+    private func freshScreen(_ name: String = "click", rows: @escaping @Sendable (Int) -> String = { _ in "button Save\ntext field Title" }) -> ProbeTool {
         let reads = OSAllocatedUnfairLock(initialState: 0)
-        return ProbeTool(name: "computer", behavior: { [self] _ in let read = reads.withLock { $0 += 1; return $0 }; return screenText(read, rows(read)) })
+        return ScreenProbeTool(name: name, behavior: { [self] _ in let read = reads.withLock { $0 += 1; return $0 }; return screenText(read, rows(read)) })
     }
 
     @Test func aGestureThatLeavesTheSameScreenEscalatesThoughEveryReadCarriesNewSnapshotIds() async throws {
         let stuck = freshScreen().acting()
-        let outcome = try await run(loop(ToolScriptModel(rounds: Array(repeating: [call("c", "save", tool: "computer")], count: 9) + [[.say("Done.")]]), [stuck]))
+        let outcome = try await run(loop(ToolScriptModel(rounds: Array(repeating: [call("c", "save", tool: "click")], count: 9) + [[.say("Done.")]]), [stuck]))
         let outputs = shape(outcome.added).filter { $0.hasPrefix("O:c=") }
         #expect(stuck.ran.count == TurnLoop.repeatLimit - 1 + TurnLoop.haltAfter && outcome.limit == .repeated)
-        #expect(outputs[2].contains("computer gave the same result 3 times in a row") && outputs[3].contains("Switch approach now") && outputs[5].contains("Not run"))
+        #expect(outputs[2].contains("click gave the same result 3 times in a row") && outputs[3].contains("Switch approach now") && outputs[5].contains("Not run"))
         let moving = freshScreen(rows: { "button Save\nrow \($0)" }).acting()
-        let progress = try await run(loop(ToolScriptModel(rounds: Array(repeating: [call("c", "save", tool: "computer")], count: 9) + [[.say("Done.")]]), [moving]))
+        let progress = try await run(loop(ToolScriptModel(rounds: Array(repeating: [call("c", "save", tool: "click")], count: 9) + [[.say("Done.")]]), [moving]))
         #expect(moving.ran.count == 9 && progress.limit == nil && !shape(progress.added).contains { $0.contains("same result") }, "a changed screen is progress")
     }
 
     @Test func aScrollIsJudgedByWhatItShowsAndTheLooksAroundItNeverCount() async throws {
-        let scroll = Move.call(id: "s", tool: "computer", json: #"{"query":"down","action":"scroll"}"#)
-        let stuck = freshScreen()
+        let scroll = Move.call(id: "s", tool: "scroll", json: #"{"query":"down"}"#)
+        let stuck = freshScreen("scroll")
         let outcome = try await run(loop(ToolScriptModel(rounds: Array(repeating: [scroll], count: 9) + [[.say("Done.")]]), [stuck]))
         let outputs = shape(outcome.added).filter { $0.hasPrefix("O:s=") }
         #expect(stuck.ran.count == TurnLoop.repeatLimit - 1 + TurnLoop.haltAfter && outcome.limit == .repeated)
         #expect(outputs[2].contains("3 times in a row") && outputs[3].contains("Switch approach now"))
-        let revealing = freshScreen(rows: { "row \($0)" })
+        let revealing = freshScreen("scroll", rows: { "row \($0)" })
         let progress = try await run(loop(ToolScriptModel(rounds: Array(repeating: [scroll], count: 9) + [[.say("Done.")]]), [revealing]))
         #expect(revealing.ran.count == 9 && progress.limit == nil && !shape(progress.added).contains { $0.contains("same result") }, "a scroll that shows more is progress")
-        let looking = freshScreen(rows: { "row \($0)" })
-        let looked = try await run(loop(ToolScriptModel(rounds: Array(repeating: [Move.call(id: "l", tool: "computer", json: #"{"query":"s","action":"get_window_state"}"#)], count: 16) + [[.say("Done.")]]), [looking]))
+        let looking = freshScreen("get_window_state", rows: { "row \($0)" })
+        let looked = try await run(loop(ToolScriptModel(rounds: Array(repeating: [Move.call(id: "l", tool: "get_window_state", json: #"{"query":"s"}"#)], count: 16) + [[.say("Done.")]]), [looking]))
         #expect(looking.ran.count == 16 && looked.limit == nil && !shape(looked.added).contains { $0.contains("same result") || $0.contains("cycle rather") })
     }
 
     @Test func aLookThatComesBackByteForByteAsBeforeBecomesAReferenceAndOneWithNewIdsStaysWhole() async throws {
         let rows = String(repeating: "text row of the window\n", count: RickLimits.Loop.stubFrom)
-        let look = Move.call(id: "l", tool: "computer", json: #"{"query":"s","action":"get_window_state"}"#)
-        let same = ProbeTool(name: "computer", behavior: { _ in rows })
+        let look = Move.call(id: "l", tool: "get_window_state", json: #"{"query":"s"}"#)
+        let same = ScreenProbeTool(name: "get_window_state", behavior: { _ in rows })
         let repeated = try await run(loop(ToolScriptModel(rounds: [[look], [look], [.say("Done.")]]), [same]))
-        #expect(shape(repeated.added).filter { $0.hasPrefix("O:l=") }.last?.hasPrefix("O:l=[Same result as call 1: computer ") == true)
-        let fresh = freshScreen(rows: { _ in rows })
+        #expect(shape(repeated.added).filter { $0.hasPrefix("O:l=") }.last?.hasPrefix("O:l=[Same result as call 1: get_window_state ") == true)
+        let fresh = freshScreen("get_window_state", rows: { _ in rows })
         let minted = try await run(loop(ToolScriptModel(rounds: [[look], [look], [.say("Done.")]]), [fresh]))
         #expect(!shape(minted.added).contains { $0.contains("Same result as call") }, "fresh tokens are never replaced by a pointer to dead ones")
     }
@@ -1700,9 +1704,9 @@ private let promptEntry = Transcript.Entry.prompt(.init(segments: [.text(.init(c
     }
 
     @Test func aTurnThatUsesTheComputerAnAppOrAWorkerTakesTheLongBudget() async throws {
-        for tool in ["computer", "app", "automation", "desktop_worker"] { #expect(try await lengthened(tool).limit == nil, "\(tool)") }
+        for tool in ["click", "app", "automation", "desktop_worker"] { #expect(try await lengthened(tool).limit == nil, "\(tool)") }
         #expect(try await lengthened("probe").limit == .rounds, "a lookup stays on the short budget")
-        #expect(try await lengthened("computer", lengthens: false).limit == .rounds, "a budget set on purpose is kept")
+        #expect(try await lengthened("click", lengthens: false).limit == .rounds, "a budget set on purpose is kept")
     }
 
     @Test func aPlanWithStepsTakesTheLongBudget() async throws {

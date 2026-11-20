@@ -6,7 +6,7 @@ public enum TurnIntent: Sendable, Equatable {
     case task, desktop
 
     /// The tools that read or act on the Mac's apps and screen.
-    public static let desktopTools: Set<String> = ["computer", "screen_context", "desktop_worker", "board", "walkthrough"]
+    public static let desktopTools = CuaToolNames.all.union(["desktop_worker", "board", "walkthrough"])
 
     /// Apps by name, which a launch is not about the screen for. "Open the browser" and "start Xcode" name an app without needing a list of them.
     private static let appWords: Set<String> = ["app", "finder", "browser", "safari", "chrome", "firefox", "xcode", "terminal", "slack", "textedit"]
@@ -108,7 +108,7 @@ public enum TurnIntent: Sendable, Equatable {
     }
 
     /// Turn context for a message that only starts or quits an app. The apps tool is usually loaded with find, and the computer tools would also work but are the fallback.
-    public static let appNote = "Call apps to open or quit an app; if apps is not listed, call find with \"open app\". Use computer launch when you will then act inside the app."
+    public static let appNote = "Call apps to open or quit an app; if apps is not listed, call find with \"open app\". Use launch_app when you will then act inside the app."
 
     /// Whether the message only starts or quits an app, such as "open Safari": a launch verb, then an app, then nothing about the screen. Clicking or typing in the app is still desktop work.
     public static func launchesAnApp(_ words: Words, apps: AppNames) -> Bool { apps.opens(words.launchTarget) }

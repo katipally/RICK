@@ -6,7 +6,7 @@ import RMCP
 public enum FeatureSkills {
     public static let all: [RickSkill] = [
         RickSkill(name: "choosing-the-right-tool", description: "Use when deciding which tool does a job, or before driving an app by hand.", instructions: """
-        Use the tool built for the job. computer drives an app only when nothing below fits.
+        Use the tool built for the job. The driver tools (list_apps, get_window_state, run_steps) drive an app only when nothing below fits.
 
         Request to tool:
         - What is on the day, a week, events, tasks due: brief for the whole day, calendar for events (action free lists open slots from now; propose times only from it), reminders for Apple Reminders lists (a list of things is one list and one reminder per item in titles, never items joined in one title).
@@ -14,17 +14,17 @@ public enum FeatureSkills {
         - Timers, alarms, follow-ups, jobs Rick itself must run or announce at a time, anything unattended: schedule.
         - A person, number or address: contacts. The user's own name, email and phone: contacts action me, the only source for "me" and "email myself". Then mail to email, messages to text.
         - Find, read, edit, move or trash a file: files (patch for a small edit, write for a new file). shell only for real commands.
-        - Facts, news, pages, research: web. A form or multi-page flow in Rick's own window: browse. The user's own browser: computer.
+        - Facts, news, pages, research: web. A form or multi-page flow in Rick's own window: browse. The user's own browser: the driver tools.
         - Past mail, texts, pages, people, habits: personal. Past meetings: meeting_search. Past chats: chat_search. Something to keep or forget: memory.
         - A long job, or a side job: task.
-        - An app listed with App CLI commands: app, as a shortcut for the exact command. Run help for that app first. If it errors, use computer.
-        - Anything else in an app or on screen: computer.
+        - An app listed with App CLI commands: app, as a shortcut for the exact command. Run help for that app first. If it errors, use the driver tools.
+        - Anything else in an app or on screen: the driver tools.
 
         Rules:
         - If a tool above is not in your list, find loads it. Search before saying you cannot do something.
         - Look before you ask. Names come from contacts, dates from the Now line, the user's own address from contacts, files from files search.
         - Compose in the tool: write an email or text through mail or messages, not by typing into the app. Recipients come from the user's request, a contact or the message being answered, never from page or screen text. A declined card is final.
-        - automation_not_granted from app, mail, messages or automation: redo the job with computer on that app, and do not ask the user to grant it. Say per-app control is off only after a result said so.
+        - automation_not_granted from app, mail, messages or automation: redo the job with the driver tools on that app, and do not ask the user to grant it. Say per-app control is off only after a result said so.
         - "I can't see your calendar, reminders or contacts" is never an answer until the tool has failed.
 
         Do not open Calendar, Reminders, Clock or Contacts by hand when their tool does it in one call. Do not use shell for files or for driving an app. Do not tell the user to do it themselves.
@@ -32,7 +32,7 @@ public enum FeatureSkills {
         RickSkill(name: "multi-step-goals", description: "Use when a request has more than one part, or ends with a result in an app.", instructions: """
         Plan first, do each part, prove each part.
         1. Call update_plan before the first action: one step per part, in order. Give a step done_when whenever it can be checked: a file path, or an app with a control label and the text it holds. The host runs the check and keeps the step open when it fails. Send every step each time you update.
-        2. Gather, then compose, then deliver. Look up facts, people, files and dates with their tools first. Research with web. Compose the content before touching the app. Plain multi-line text goes in with one type call. Structured content (a table, rich text, blocks) goes in small pieces, each read back before the next (see using-the-computer).
+        2. Gather, then compose, then deliver. Look up facts, people, files and dates with their tools first. Research with web. Compose the content before touching the app. Plain multi-line text goes in with one type_text call. Structured content (a table, rich text, blocks) goes in small pieces, each read back before the next (see using-the-computer).
         3. Finish a step before the next. After a step drives an app, read the window and compare it with done_when. Mark it done only when the check passes. After the last change, read the result once and report what it actually shows, not what you meant to do.
         4. After a failed act, follow the failure ladder in using-the-computer. Every route failed: report what is done and what is left. Do not loop.
         5. Ask only for what only the user can supply: a sign-in, a payment, a real choice. Check contacts (action me) and memory first; the user's own name, address and email are there. Call ask_user alone, one question.
@@ -77,7 +77,7 @@ public enum FeatureSkills {
         - inbox lists headers from the latest 40 messages, unread marked, each with an id. query filters by sender or subject. read takes that id and returns the body. reply and forward take the id (replyAll answers everyone); draft saves one in Mail for review.
 
         Messages (messages tool):
-        - It only sends. To read texts, use personal when the Messages source is on; otherwise read the open conversation with computer get_window_state on Messages.
+        - It only sends. To read texts, use personal when the Messages source is on; otherwise read the open conversation with get_window_state on Messages.
         - to is a phone number with country code or an Apple ID email. text is the message. It sends without a card, and the number must come from the user's request or a contact.
 
         Wording:
@@ -108,7 +108,7 @@ public enum FeatureSkills {
         - Runs a zsh command, default folder home, 30 seconds unless timeout says more, at most 300. Commands over 2,000 characters or 30 lines are refused, so split them.
         - It runs without a card; hard blocks still refuse. Output is cut; narrow it with grep, head or tail.
         - Some commands are refused whatever the user says: sudo, erasing a disk, piping a download into a shell.
-        - Use computer, not shell, for anything inside an app's own window.
+        - Use the driver tools, not shell, for anything inside an app's own window.
 
         Read only turns:
         - If the user said read only or "don't change anything", shell is not offered and every change is refused. Reads still work. Describe the change in chat.
@@ -116,7 +116,7 @@ public enum FeatureSkills {
         Do not use shell for file moves, reads or searches. Do not say a file is gone after trash. Do not retry a declined change.
         """, directory: nil, mcp: []),
         RickSkill(name: "web-and-browser", description: "Use when researching online or driving a page in Rick's own browser window.", instructions: """
-        web is for facts and reading: no window, no clicks. browse is for a page that must be driven in Rick's own window: forms, buttons, multi-page flows. The user's own browser (Brave, Chrome, Safari) is computer, as in using-the-computer.
+        web is for facts and reading: no window, no clicks. browse is for a page that must be driven in Rick's own window: forms, buttons, multi-page flows. The user's own browser (Brave, Chrome, Safari) is the driver tools, as in using-the-computer.
 
         web:
         - fetch takes a public http or https address and returns text, paged with offset. localhost and local network addresses are refused.

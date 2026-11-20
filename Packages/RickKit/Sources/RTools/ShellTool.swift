@@ -12,7 +12,7 @@ import RHome
 
 public struct ShellTool: Tool, ReadOnlyCall {
     public let name = "shell"
-    public let description = "Run a zsh command. Not for app UI (use computer) or file ops (use files). Runs without a card; hard blocks still refuse. Output is truncated. osascript: name its app, only read (documents go through computer), 10 s limit."
+    public let description = "Run a zsh command. Not for app UI (use the driver tools) or file ops (use files). Runs without a card; hard blocks still refuse. Output is truncated. osascript: name its app, only read (documents go through the driver tools), 10 s limit."
     let gate: ToolGate
     let paths: FilePaths
     let process: any ProcessRunning
@@ -38,7 +38,7 @@ public struct ShellTool: Tool, ReadOnlyCall {
             let scripted = a.command.contains("osascript")
             let seconds = min(max(a.timeout ?? 30, 1), scripted ? AutomationTool.appleEventSeconds : 300)
             let found = AutomationConsent.targets(inShell: a.command, directory: plan.directory, bundleID: bundleID)
-            if found.uncertain { return AutomationTool.reply(.refused, hint: "osascript here does not name an app Rick can check, so it is not run. Use the automation tool with the app's bundle id, or the computer tool.") }
+            if found.uncertain { return AutomationTool.reply(.refused, hint: "osascript here does not name an app Rick can check, so it is not run. Use the automation tool with the app's bundle id, or the driver tools.") }
             if let off = found.apps.first(where: { !granted($0.id) }) { return AutomationConsent.notGrantedReply(off.name) }
             let result = try await process.run(ProcessSpec("/bin/zsh", ["-lc", a.command], directory: plan.directory, timeout: .seconds(seconds), maxBytes: 4 * gate.window, tailBytes: 4 * gate.window, grace: scripted ? AutomationTool.killGrace : .zero))
             if scripted && result.timedOut { return AutomationTool.unanswered(found.apps.first?.name ?? "The app", seconds: seconds) }

@@ -11,15 +11,15 @@ import RComputer
 
 @Generable public struct BoardItemArguments: Sendable {
     @Guide(description: "arrow points at at (or runs from at to to), box outlines it, circle rings it, line underlines it (or runs from at to to), freehand follows points, label is a few words at at. Cards: panel is text with Copy and Insert, image shows a saved picture") public var kind: BoardKindArgument
-    @Guide(description: "Where it goes. Omit for near the mouse. First choice: text:<label> with the label as written on screen, such as text:Downloads (a file or folder, icon, button, menu item, or text on a page). It finds the best visible match on any display in about a second, needs no read first, and the result names what matched; a match that is covered or off screen is listed, not drawn on. Or a row token from computer get_window_state such as s0000002a:11 (it expires when that window is read again); focused, the focused text field; cursor, the mouse; screen, the middle of the display holding the mouse; or x y / x y width height as window pixels when window is set, else screen points. Box and circle on a point, cursor or screen are sized from the display. Not used by freehand.") public var at: String?
-    @Guide(description: "Window id from computer windows that the pixels in at, to and points are in; that window needs a computer get_window_state read first (it attaches the screenshot). Omit for tokens, the words above and screen points.") public var window: Int?
+    @Guide(description: "Where it goes. Omit for near the mouse. First choice: text:<label> with the label as written on screen, such as text:Downloads (a file or folder, icon, button, menu item, or text on a page). It finds the best visible match on any display in about a second, needs no read first, and the result names what matched; a match that is covered or off screen is listed, not drawn on. Or a row token from get_window_state such as s0000002a:11 (it expires when that window is read again); focused, the focused text field; cursor, the mouse; screen, the middle of the display holding the mouse; or x y / x y width height as window pixels when window is set, else screen points. Box and circle on a point, cursor or screen are sized from the display. Not used by freehand.") public var at: String?
+    @Guide(description: "Window id from list_windows that the pixels in at, to and points are in; that window needs a get_window_state read first (it attaches the screenshot). Omit for tokens, the words above and screen points.") public var window: Int?
     @Guide(description: "arrow: where the head points, and at is the tail. line: where it ends. Same forms as at, including text:<label>. Without it an arrow's head is at at, and a line underlines at.") public var to: String?
     @Guide(description: "freehand: at least two points as x y x y x y ..., in the same coordinates as at") public var points: String?
     @Guide(description: "Ink color. Default red.") public var color: BoardColorArgument?
     @Guide(description: "panel and image: short heading") public var title: String?
     @Guide(description: "label: the words. arrow, box, circle, line: an optional note beside it. panel: exactly what Copy and Insert use. image: a caption.") public var text: String?
     @Guide(description: "image: the file path generate_image saved") public var imagePath: String?
-    @Guide(description: "panel: what Insert does. It writes into the field that was focused when the panel was drawn, so the insert modes need at focused. insert adds at the caret, replaceSelection swaps the selected text, replaceAll rewrites the whole field (computer get_window_state lists a focused field's whole value), copyOnly leaves Copy only. Default insert with at focused, else copyOnly.") public var insert: BoardInsertArgument?
+    @Guide(description: "panel: what Insert does. It writes into the field that was focused when the panel was drawn, so the insert modes need at focused. insert adds at the caret, replaceSelection swaps the selected text, replaceAll rewrites the whole field (get_window_state lists a focused field's whole value), copyOnly leaves Copy only. Default insert with at focused, else copyOnly.") public var insert: BoardInsertArgument?
     @Guide(description: "Name for redrawing or removing this item later. Omit for a new one.") public var id: String?
 }
 
@@ -30,7 +30,7 @@ import RComputer
 
 public struct BoardTool: Tool {
     public let name = "board"
-    public let description = "Draw on the user's screen, on any display, or clear it. Ink (arrow, box, circle, line, freehand, label) points and guides; panels hold text with Copy and Insert; images too. No earlier read is needed unless the target is on screen; with no at, an item goes near the mouse. Ink stays until the user presses the Clear pill or clear removes it; draw with the same id to move or change an item. Ink and panels do not appear in screen_context or screenshots, so never verify by looking. The result gives each item's position in screen points (not the window pixels of computer get_window_state), its display (from 1, primary first), what is on screen under it and what a text: label matched; if that is wrong, redraw with the same id using text: or a token, not edited coordinates. A panel hands text to the user: they press Copy or Insert, and you do not type it into the app unless they asked you to edit in place. To point at or mark something on screen, draw at text:<label> using the label as written on screen; do not read coordinates first. Say something is on screen only if the result lists it, and check its \"over\" part is what you meant; give anything it reports as not visible in chat."
+    public let description = "Draw on the user's screen, on any display, or clear it. Ink (arrow, box, circle, line, freehand, label) points and guides; panels hold text with Copy and Insert; images too. No earlier read is needed unless the target is on screen; with no at, an item goes near the mouse. Ink stays until the user presses the Clear pill or clear removes it; draw with the same id to move or change an item. Ink and panels do not appear in screenshots, so never verify by looking. The result gives each item's position in screen points (not the window pixels of get_window_state), its display (from 1, primary first), what is on screen under it and what a text: label matched; if that is wrong, redraw with the same id using text: or a token, not edited coordinates. A panel hands text to the user: they press Copy or Insert, and you do not type it into the app unless they asked you to edit in place. To point at or mark something on screen, draw at text:<label> using the label as written on screen; do not read coordinates first. Say something is on screen only if the result lists it, and check its \"over\" part is what you meant; give anything it reports as not visible in chat."
     static let limit = 8
     static let pointLimit = 400
     let gate: ToolGate
@@ -155,7 +155,7 @@ public struct BoardTool: Tool {
         if let window {
             // The window mapping is a scale and an offset, so mapping one unit square maps every point.
             guard let mapped = await computer.screenRect(window: window, pixels: unit) else {
-                throw ChatError.invalidRequest("Window \(window) has no screenshot yet. Run computer get_window_state on it, then use the coordinates of its screenshot.")
+                throw ChatError.invalidRequest("Window \(window) has no screenshot yet. Run get_window_state on it, then use the coordinates of its screenshot.")
             }
             unit = mapped
         }
@@ -179,7 +179,7 @@ public struct BoardTool: Tool {
         let numbers = word.split(whereSeparator: { " ,x".contains($0) }).map { Double($0) }
         guard !numbers.isEmpty, !numbers.contains(where: { $0 == nil }) else {
             guard let frame = await computer.frame(ofToken: word) else {
-                let reason = await computer.hasDriver ? "is not a live element token; tokens expire when their window is read again. Use a token from the latest computer get_window_state of that window" : "cannot be used because no computer get_window_state has run this turn. Run it and use a token from it"
+                let reason = await computer.hasDriver ? "is not a live element token; tokens expire when their window is read again. Use a token from the latest get_window_state of that window" : "cannot be used because no get_window_state has run this turn. Run it and use a token from it"
                 throw ChatError.invalidRequest("\(Page.clip(word, 40)) \(reason), or use at: cursor, screen or focused.")
             }
             return (.rect(frame), nil)
@@ -190,7 +190,7 @@ public struct BoardTool: Tool {
         var screen = pixels
         if let window {
             guard let mapped = await computer.screenRect(window: window, pixels: pixels) else {
-                throw ChatError.invalidRequest("Window \(window) has no screenshot yet. Run computer get_window_state on it, then use the coordinates of its screenshot.")
+                throw ChatError.invalidRequest("Window \(window) has no screenshot yet. Run get_window_state on it, then use the coordinates of its screenshot.")
             }
             screen = mapped
         }

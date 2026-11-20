@@ -417,22 +417,16 @@ private final class Probed: Sendable {
 
 private let saveButton = [World.Node(role: "AXButton", label: "Save"), World.Node(role: "AXTextArea", label: "Body")]
 
-@Test @MainActor func aReadOnlyTurnRefusesEveryChangeAndSendsNothingToTheDriver() async throws {
+@Test @MainActor func aReadOnlyWorkerSendsNothingToTheDriver() async throws {
     let world = World(saveButton)
     let prompts = ConsentLog()
     let control = rig(world, prompts: prompts)
-    let read = ReadOnlyComputerTool(control: { control })
-    for operation in [ComputerOperation.click, .type, .set_value, .press_key, .menu, .scroll, .drag] {
-        let output = try await read.call(arguments: ComputerAction(action: operation, app: "com.t.alpha", element_token: "Save", text: "wrong"))
-        #expect(output.text.contains("read_only_boundary"))
-    }
     let meter = WorkerToolBudget(limit: 12)
     meter.readOnly = true
     let worker = WorkerTool(base: ComputerTool(control: control), budget: meter)
     #expect(try await worker.call(arguments: ComputerAction(action: .click, app: "com.t.alpha", element_token: "Save")).text.contains("read_only_boundary"))
     let sent = await world.tools
     #expect(sent.isEmpty && prompts.action.isEmpty)
-    #expect(try await read.call(arguments: ComputerAction(action: .get_window_state, app: "com.t.alpha", text: "Save")).text.contains("Save"))
 }
 
 @Test @MainActor func inputGoesOnlyToTheAppOfTheLastReadAndEveryActIsServedInTurn() async throws {

@@ -47,7 +47,7 @@ public struct WorkerRole: Sendable, Equatable, Identifiable {
         budget: Budget(toolCalls: 40, wallClock: .seconds(8 * 60)), readOnly: false, claimsComputer: false, handsOff: false)
 
     /// The desktop worker's tools and limits, which `desktop_worker` and a crew's Mac helper both use. A side job's calls and time stay under the turn's `ComputerBudget.callLimit` and `timeLimit`, which it shares.
-    public static let mac = WorkerRole(id: "mac", title: "Mac", tools: ["computer", "verify_task", "read_skill", "window_dom", "verify_window_dom"], prompt: "",
+    public static let mac = WorkerRole(id: "mac", title: "Mac", tools: CuaToolNames.workerAllowed.union(["read_skill"]), prompt: "",
         budget: Budget(toolCalls: 100, wallClock: .seconds(25 * 60)), readOnly: false, claimsComputer: true, handsOff: false)
 
     public static let coder = WorkerRole(id: "coder", title: "Coder", tools: [], prompt: "", budget: Budget(toolCalls: 0, wallClock: .seconds(60 * 60)), readOnly: false, claimsComputer: false, handsOff: true)

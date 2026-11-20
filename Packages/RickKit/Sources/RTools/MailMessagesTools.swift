@@ -235,7 +235,7 @@ public struct MailTool: Tool, ReadOnlyCall {
 
 public struct MessagesTool: Tool {
     public let name = "messages"
-    public let description = "Send an iMessage or SMS with Messages. Runs without a card; the number must come from the user's request or a contact. effect automation_not_granted: use computer on Messages."
+    public let description = "Send an iMessage or SMS with Messages. Runs without a card; the number must come from the user's request or a contact. effect automation_not_granted: use the driver tools on Messages."
     static let bundleID = "com.apple.MobileSMS"
     let gate: ToolGate
     let script: AppleScript

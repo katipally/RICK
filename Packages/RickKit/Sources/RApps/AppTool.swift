@@ -26,11 +26,11 @@ public struct AppToolHooks: Sendable {
     public init(connect: (@Sendable (URL) async throws -> AppMap)? = nil) { self.connect = connect }
 }
 
-/// Typed commands for installed apps. A map is an optional shortcut, never a gate: when a command is unavailable, `computer` works on any app.
+/// Typed commands for installed apps. A map is an optional shortcut, never a gate: when a command is unavailable, the driver tools work on any app.
 public struct AppTool: Tool, ReadOnlyCall {
     public let name = "app"
     public let description: String
-    private static let summary = "App CLIs: list installed ones, help for one app or command, run a command (a quiet, fast shortcut when a map has it; never required, computer works on any app), discover apps on this Mac that could help but are not connected, connect one after the user agrees. Call help with the app, or list, before run unless you know the exact command names; never guess them. Commands run without a card; connect asks. effect automation_not_granted: use computer on that app."
+    private static let summary = "App CLIs: list installed ones, help for one app or command, run a command (a quiet, fast shortcut when a map has it; never required, the driver tools work on any app), discover apps on this Mac that could help but are not connected, connect one after the user agrees. Call help with the app, or list, before run unless you know the exact command names; never guess them. Commands run without a card; connect asks. effect automation_not_granted: use computer on that app."
     let gate: ToolGate
     let store: AppMapStore
     var execute: @Sendable (AppCommand, [String: String], AppMap) async throws -> AppCommandResult
@@ -111,7 +111,7 @@ public struct AppTool: Tool, ReadOnlyCall {
 
     private func missing(_ app: String) async -> String {
         let names = await store.list().map(\.appName)
-        return Self.reply(.failed, hint: "No app CLI matches \(app)." + (names.isEmpty ? "" : " Connected: " + names.joined(separator: ", ") + ".") + " discover finds apps that can be connected, or use computer.")
+        return Self.reply(.failed, hint: "No app CLI matches \(app)." + (names.isEmpty ? "" : " Connected: " + names.joined(separator: ", ") + ".") + " discover finds apps that can be connected, or use the driver tools.")
     }
 
     private func run(_ a: AppToolArguments) async throws -> String {
@@ -171,7 +171,7 @@ public struct AppTool: Tool, ReadOnlyCall {
         var found: [(MacApp, AppChannels)] = []
         let candidates = Array(ranked.prefix(Self.probeLimit))
         for (app, channel) in zip(candidates, channels(candidates.map(\.url))) where channel.canGenerate && found.count < Self.discoverLimit { found.append((app, channel)) }
-        guard !found.isEmpty else { return "No installed app that is not yet connected fits" + (query.isEmpty ? "." : " \"\(query)\". Try other app names, or use computer.") }
+        guard !found.isEmpty else { return "No installed app that is not yet connected fits" + (query.isEmpty ? "." : " \"\(query)\". Try other app names, or use the driver tools.") }
         let rows = found.map { app, channel in
             let via = [channel.scriptable ? "AppleScript" : nil, channel.urlSchemes.isEmpty ? nil : "URL scheme", channel.bundledCLIs.isEmpty && channel.pathLinks.isEmpty ? nil : "command line"].compactMap { $0 }.joined(separator: ", ")
             return "\(app.name) (\(app.id))" + (app.category.isEmpty ? "" : " [\(app.category)]") + ": " + via
@@ -188,7 +188,7 @@ public struct AppTool: Tool, ReadOnlyCall {
         } catch { return Self.reply(.failed, hint: error.localizedDescription) }
         let slug = AppMapStore.slug(query)
         guard let app = await installed.apps().first(where: { $0.id.lowercased() == query.lowercased() || AppMapStore.slug($0.name) == slug }) else { return Self.reply(.failed, hint: "No installed app matches \(query).") }
-        guard channels([app.url]).first?.canGenerate == true else { return Self.reply(.refused, hint: "\(app.name) has no scripting, URL scheme or command line to connect. Use computer.") }
+        guard channels([app.url]).first?.canGenerate == true else { return Self.reply(.refused, hint: "\(app.name) has no scripting, URL scheme or command line to connect. Use the driver tools.") }
         return try await gate.run(name, "connect", app.name, ask: { Ask("Connect \(app.name) so Rick can use it?", .system) }, scope: { app.id }) {
             do {
                 let map = try await hook(app.url)
@@ -238,6 +238,6 @@ extension AppMapText {
     /// The system prompt's App CLI part: the installed apps when there are any, then how to use them. Depends only on the maps and the window, so the cached prefix holds.
     public static func promptSection(of maps: [AppMap], contextTokens: Int) -> String {
         let index = index(of: maps, budget: RickLimits.Context.appToolOutput(window: contextTokens))
-        return (index.isEmpty ? "" : index + "\n") + "Prefer an installed App CLI (app tool) over computer for that app. If an app on this Mac could clearly help the user's goal and is not connected, suggest connecting it (app discover) and connect only after the user agrees."
+        return (index.isEmpty ? "" : index + "\n") + "Prefer an installed App CLI (app tool) over the driver tools for that app. If an app on this Mac could clearly help the user's goal and is not connected, suggest connecting it (app discover) and connect only after the user agrees."
     }
 }

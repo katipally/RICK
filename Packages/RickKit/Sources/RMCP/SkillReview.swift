@@ -15,7 +15,7 @@ public struct SkillReview: Sendable {
     static let maxDigestSteps = 12
     static let maxRequestCharacters = 200
     /// Their arguments are the user's own text, so the digest names the tool and nothing more.
-    static let privateTools: Set<String> = ["mail", "messages", "contacts", "clipboard", "notify", "computer", "act"]
+    static let privateTools = CuaToolNames.all.union(["mail", "messages", "contacts", "clipboard", "notify", "act"])
     static let instructions = """
         You decide whether a finished task is worth saving as a reusable skill. Reply with exactly NONE unless the same kind of task will likely come back and the steps are general. \
         Otherwise reply with one SKILL.md and nothing else: a --- frontmatter block with `name` (lowercase, hyphenated) and `description` (one sentence saying when to use it), then numbered steps. \

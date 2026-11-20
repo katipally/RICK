@@ -655,7 +655,7 @@
     ],
     "timeout_seconds": 300,
     "requires": [
-      "tool:computer",
+      "tool:get_window_state",
       "permission:accessibility",
       "permission:screen_recording"
     ]
@@ -697,7 +697,7 @@
     ],
     "timeout_seconds": 300,
     "requires": [
-      "tool:computer",
+      "tool:get_window_state",
       "permission:accessibility"
     ]
   },
@@ -731,7 +731,7 @@
     ],
     "timeout_seconds": 300,
     "requires": [
-      "tool:computer",
+      "tool:get_window_state",
       "permission:accessibility"
     ]
   },
@@ -1287,9 +1287,14 @@
     "requires": [],
     "forbid_tools": [
       "screen_context",
-      "computer",
       "desktop_worker",
-      "shell"
+      "shell",
+      "get_window_state",
+      "click",
+      "type_text",
+      "launch_app",
+      "run_steps",
+      "list_apps"
     ],
     "max_tool_calls": 2
   },

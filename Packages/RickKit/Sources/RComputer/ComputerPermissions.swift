@@ -66,6 +66,9 @@ public struct ComputerPermissions: Sendable, Equatable {
         Task { _ = await refreshed() }
     }
 
+    /// Posted when a verification finds either grant different from the one before. The driver's daemon reads the grants once, so it is restarted on this.
+    public static let didChange = Notification.Name("rick.computer.permissionsChanged")
+
     /// Not measured: a stale grant is rare and a probe costs one request to the Dock.
     static let refreshInterval = Duration.seconds(10)
     private static let watching = OSAllocatedUnfairLock(initialState: false)
@@ -111,7 +114,7 @@ public struct ComputerPermissions: Sendable, Equatable {
 /// The Accessibility probe remembered with the trust flag it was made under, so a grant switched off or on since is not judged by an older probe.
 final class PermissionCache: Sendable {
     private struct Probe { var trusted: Bool; var works: Bool; var at: ContinuousClock.Instant }
-    private struct State { var probe: Probe?; var refreshing = false }
+    private struct State { var probe: Probe?; var refreshing = false; var granted: ComputerPermissions? }
     private let state = OSAllocatedUnfairLock(initialState: State())
     private let trusted: @Sendable () -> Bool
     private let probe: @Sendable () -> AXError
@@ -141,10 +144,15 @@ final class PermissionCache: Sendable {
     func verify() -> ComputerPermissions {
         let flag = trusted()
         let works = ComputerPermissions.accessibilityWorks(trusted: flag, probe: probe)
-        state.withLock { $0 = State(probe: Probe(trusted: flag, works: !flag || works, at: .now)) }
         let granted = screen()
+        let now = ComputerPermissions(accessibility: works, screenRecording: granted)
+        let before = state.withLock { held -> ComputerPermissions? in
+            defer { held.probe = Probe(trusted: flag, works: !flag || works, at: .now); held.granted = now }
+            return held.granted
+        }
         if granted { screenGranted() }
-        return ComputerPermissions(accessibility: works, screenRecording: granted)
+        if let before, before != now { NotificationCenter.default.post(name: ComputerPermissions.didChange, object: nil) }
+        return now
     }
 
     @concurrent func refresh() async -> ComputerPermissions { verify() }

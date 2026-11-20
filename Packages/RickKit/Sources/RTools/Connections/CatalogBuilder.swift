@@ -10,8 +10,7 @@ extension CapabilityCatalog {
     private static let needs: [String: [Need]] = [
         "calendar": [.access(.calendar)], "reminders": [.access(.reminders)], "contacts": [.access(.contacts)],
         "mail": [.app("com.apple.mail")], "messages": [.app("com.apple.MobileSMS")], "shortcuts": [.command("shortcuts")],
-        "computer": [.access(.accessibility)], "screen_context": [.access(.screenRecording)]
-    ]
+    ].merging(CuaToolNames.all.map { ($0, [.access(.accessibility)]) }) { first, _ in first }
 
     /// Plain words a request uses for a tool that its name and description do not hold, so a tool search reaches it from "what meetings do I have tomorrow".
     private static let synonyms: [String: [String]] = [
@@ -40,10 +39,8 @@ extension CapabilityCatalog {
         "meetings": ["meeting", "action item", "action items", "delete meeting", "transcript", "mark done"],
         "chat_search": ["past chat", "earlier chat", "talked", "you said", "last time", "conversation history"],
         "brief": ["my day", "agenda", "schedule today", "morning brief", "evening brief", "what is on today", "loose ends"],
-        "computer": ["click", "type", "write", "enter", "field", "menu", "button", "window", "app"],
-        "screen_context": ["screen", "viewing", "looking", "visible", "window"],
         "board": ["draw", "arrow", "highlight", "point", "annotate", "show", "guide", "overlay", "panel", "draft", "reply", "rewrite", "insert", "image", "clear", "remove", "hide", "erase", "close", "dismiss"]
-    ]
+    ].merging(CuaToolNames.all.subtracting(CuaToolNames.core).map { ($0, ["click", "type", "enter", "field", "menu", "button", "window", "app", "screen", "visible"]) }) { first, _ in first }
 
     /// The catalog for one turn. Without a `snapshot` nothing has been probed, so tools count as ready, as they did before probes existed;
     /// with one, a tool is ready only when what it needs was seen to work, and is never called missing on the strength of a probe that did not finish.

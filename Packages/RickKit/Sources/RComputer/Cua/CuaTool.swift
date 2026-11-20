@@ -6,6 +6,16 @@ import RMCP
 /// Runs before a call reaches the driver. Throw to refuse it; the error is what the model reads.
 public typealias CuaGate = @Sendable (_ tool: String, _ arguments: JSONValue) async throws -> Void
 
+/// A refusal the gate makes that the model reads as the driver's own: a verdict with `effect` refused and this `code`, not an error.
+public struct CuaRefusal: Error, Sendable {
+    public let code: String
+    public let message: String
+    public init(code: String, message: String) { self.code = code; self.message = message }
+}
+
+/// Runs after a call that passed its gate, with the driver's result, or nil when the call failed or was cancelled.
+public typealias CuaAfter = @Sendable (_ tool: String, _ arguments: JSONValue, _ result: JSONValue?) async -> Void
+
 /// One cua-driver tool, passed through as the driver describes it. The model never sees `session`: the owner's label goes on every call that takes one.
 public struct CuaTool: Tool, SchemaVariant, ReadOnlyCall, ScreenCall {
     public typealias Arguments = GeneratedContent
@@ -19,8 +29,9 @@ public struct CuaTool: Tool, SchemaVariant, ReadOnlyCall, ScreenCall {
     private let session: String
     private let host: CuaDriverHost
     private let gate: CuaGate
+    private let after: CuaAfter
 
-    init(entry: CuaToolCatalog.Entry, session: String, host: CuaDriverHost, gate: @escaping CuaGate) throws {
+    init(entry: CuaToolCatalog.Entry, session: String, host: CuaDriverHost, gate: @escaping CuaGate, after: @escaping CuaAfter) throws {
         var visible = entry.schema.object ?? [:]
         var properties = visible["properties"]?.object ?? [:]
         takesSession = properties.removeValue(forKey: "session") != nil
@@ -30,19 +41,24 @@ public struct CuaTool: Tool, SchemaVariant, ReadOnlyCall, ScreenCall {
         parameters = try MCPSchema.generationSchema(name: entry.name, schema: schema)
         schemaVariant = schema.hashValue
         name = entry.name; description = entry.description
-        self.session = session; self.host = host; self.gate = gate
+        self.session = session; self.host = host; self.gate = gate; self.after = after
     }
 
     public func call(arguments: GeneratedContent) async throws -> PictureResult {
         var sent = try MCPSchema.arguments(from: arguments, schema: schema).object ?? [:]
         sent["session"] = nil
-        try await gate(name, .object(sent))
+        let asked = JSONValue.object(sent)
+        do { try await gate(name, asked) } catch let refusal as CuaRefusal { return CuaRender.refusal(refusal) }
         if takesSession, !session.isEmpty { sent["session"] = .string(session) }
-        return CuaRender.picture(try await host.call(name: name, arguments: .object(sent)))
+        let result: JSONValue
+        do { result = try await host.call(name: name, arguments: .object(sent)) }
+        catch { await after(name, asked, nil); throw error }
+        await after(name, asked, result)
+        return CuaRender.picture(result)
     }
 
-    /// An observation tool always reads. `run_steps` reads only when every step is an observation or a wait or check with no action.
-    public func isReadOnly(_ arguments: GeneratedContent) -> Bool {
+    /// An observation tool always observes. `run_steps` observes only when every step is an observation or a wait or check with no action.
+    public func isObservation(_ arguments: GeneratedContent) -> Bool {
         if CuaToolNames.observation.contains(name) { return true }
         guard name == "run_steps", let steps = (try? MCPSchema.arguments(from: arguments, schema: schema))?["steps"]?.array, !steps.isEmpty else { return false }
         return steps.allSatisfy { step in
@@ -51,4 +67,12 @@ public struct CuaTool: Tool, SchemaVariant, ReadOnlyCall, ScreenCall {
             return tool.map(CuaToolNames.observation.contains) ?? true
         }
     }
+
+    /// Whether the call changes only what is on screen; see `CuaToolNames.navigates`.
+    public func navigates(_ arguments: GeneratedContent) -> Bool {
+        CuaToolNames.navigates(name, (try? MCPSchema.arguments(from: arguments, schema: schema))?.object ?? [:])
+    }
+
+    /// What the loop treats as a read: an observation, and a scroll, which changes nothing the person stored.
+    public func isReadOnly(_ arguments: GeneratedContent) -> Bool { name == "scroll" || isObservation(arguments) }
 }

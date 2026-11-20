@@ -297,7 +297,7 @@ extension RickCore {
             // A crew helper is built with its role's tools only, before the split, so `find` cannot reach the rest.
             if let role { sized = sized.filter { role.allows($0.name) } }
             if role == nil {
-                sized += computer.tools.filter { !Self.cutFromModel.contains($0.name) }
+                sized += computer.tools
                 if boardOffered { sized += RickTools.board(computer: computer, approver: approver, trace: trace, results: results, readOnly: readOnly, taskID: taskID, caller: caller) + RickTools.walkthrough(approver: approver, trace: trace, results: results, taskID: taskID, caller: caller, say: speakStep, stopSpeech: stopSpeakingStep) }
             }
             let onDemand = SystemPrompt.onDemand(ToolDeferral.split(sized, core: core).deferred.map(\.name))
@@ -374,9 +374,6 @@ extension RickCore {
         need.withLock { $0 = sizing }
         return TurnKit(request: request, tools: tools, everything: everything, computer: computer, trace: trace, plan: planState, memory: notes, question: asksUser, remote: subAgents.remote, routes: read.routes.ids, rememberLoadedTools: rememberLoadedTools)
     }
-
-    /// What `computer` and its siblings offer that the model never sees: a second model call to read the screen, and two checks the host's own verdicts replace.
-    private static let cutFromModel: Set<String> = ["screen_context", "verify_task", "verify_window_dom"]
 
     /// The window assumed for a caller from outside, whose model is not ours.
     private static let externalWindow = 200_000

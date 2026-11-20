@@ -48,8 +48,8 @@ public enum TurnSource: String, Sendable, CaseIterable {
     public var reportsBack: Bool { self == .task || self == .routine }
 
     /// Tools that make no sense outside a Rick conversation: they need the screen, a chat, a task or a model. Not listed over MCP.
-    public static let hiddenFromExternal = Set([
-        "computer", "desktop_worker", "window_dom",
+    public static let hiddenFromExternal = CuaToolNames.all.union([
+        "desktop_worker",
         "task", "ask_user", "wait_until", "schedule", "update_plan",
         "card", "board", "walkthrough", "chat_search", "personal", "find"
     ]).union(TurnIntent.selfControlTools)

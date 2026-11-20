@@ -18,7 +18,7 @@ import RHome
 /// Reaches an app through its scripting verbs or URL scheme, with no UI and no focus change.
 public struct AutomationTool: Tool, ReadOnlyCall {
     public let name = "automation"
-    public let description = "An optional shortcut, never required: script runs AppleScript in an app, dictionary lists its verbs, openURL opens its URL scheme. Asks unless read-only. effect automation_not_granted: use computer on that app."
+    public let description = "An optional shortcut, never required: script runs AppleScript in an app, dictionary lists its verbs, openURL opens its URL scheme. Asks unless read-only. effect automation_not_granted: use the driver tools on that app."
     let gate: ToolGate
     let process: any ProcessRunning
     var locate: @Sendable (String) -> URL? = { NSWorkspace.shared.urlForApplication(withBundleIdentifier: $0) }
@@ -66,7 +66,7 @@ public struct AutomationTool: Tool, ReadOnlyCall {
     static let killGrace = Duration.seconds(2)
 
     static func unanswered(_ app: String, seconds: Int) -> String {
-        reply(.appUnresponsive, hint: "\(app) did not answer AppleEvents in \(seconds) s; it may be blocked by a dialog or sheet. Do not retry scripts against it; use the computer tool to read its window, or tell the user.")
+        reply(.appUnresponsive, hint: "\(app) did not answer AppleEvents in \(seconds) s; it may be blocked by a dialog or sheet. Do not retry scripts against it; use get_window_state to read its window, or tell the user.")
     }
 
     static func reply(_ effect: Effect, _ body: String = "", hint: String? = nil) -> String {
@@ -113,18 +113,18 @@ public struct AutomationTool: Tool, ReadOnlyCall {
     private func dictionary(_ app: String, offset: Int?) async throws -> String {
         guard let path = locate(app)?.path else { return Self.reply(.failed, hint: "No installed app has bundle id \(app).") }
         guard let result = try await attempt(ProcessSpec("/usr/bin/sdef", [path], timeout: .seconds(20), maxBytes: 4_000_000)), result.status == 0 else {
-            return Self.reply(.failed, hint: "\(app) has no scripting dictionary, so it cannot be scripted. Try its URL scheme, or computer.")
+            return Self.reply(.failed, hint: "\(app) has no scripting dictionary, so it cannot be scripted. Try its URL scheme, or the driver tools.")
         }
         let rows = SdefSummary.rows(result.output)
-        return rows.isEmpty ? Self.reply(.failed, hint: "\(app) has no scripting dictionary, so it cannot be scripted. Try its URL scheme, or computer.")
+        return rows.isEmpty ? Self.reply(.failed, hint: "\(app) has no scripting dictionary, so it cannot be scripted. Try its URL scheme, or the driver tools.")
                             : Self.reply(.done, Page.lines(rows, offset: offset, size: 80, limit: gate.window))
     }
 }
 
-/// UI driving through a script or a shell: it moves the user's real pointer and keyboard, which only the computer tool may do.
+/// UI driving through a script or a shell: it moves the user's real pointer and keyboard, which only the driver tools may do.
 enum UIDriving {
     static let marker = "refused: use_computer_tool"
-    static let hint = "UI clicks and keystrokes go through the computer tool (it takes the user's mouse and keyboard). Use computer menu/click/type/press_key instead."
+    static let hint = "UI clicks and keystrokes go through the driver tools. Use invoke_menu, click, type_text or press_key in run_steps instead."
 
     /// System Events with a UI verb, in AppleScript or JXA. `lowercased` text.
     static func scripting(_ lowercased: String) -> Bool {
@@ -132,7 +132,7 @@ enum UIDriving {
     }
 
     static func documentHint(_ app: String) -> String {
-        "Use the computer tool for documents in \(app). To save into a folder, use the Save sheet: name field, then cmd+shift+G, type the folder path, Return, Save; then check the file exists."
+        "Use the driver tools for documents in \(app). To save into a folder, use the Save sheet: name field, then cmd+shift+G, type the folder path, Return, Save; then check the file exists."
     }
 
     /// `lowercased` osascript text that opens, creates, saves, closes or formats a document: AppleScript or JXA. Reads such as `count documents` or `name of window 1` do not match.
@@ -170,7 +170,7 @@ public enum ScriptFilter {
     public static func violation(_ script: String, app: String) -> String? {
         let raw = (script + " " + app).lowercased()
         if UIDriving.scripting(raw) { return UIDriving.hint }
-        if raw.contains("system events") || raw.contains("systemevents") { return "System Events is UI scripting. Use an app's own verbs (dictionary), or computer." }
+        if raw.contains("system events") || raw.contains("systemevents") { return "System Events is UI scripting. Use an app's own verbs (dictionary), or the driver tools." }
         guard let stripped = code(script) else { return "The script has an unterminated quote or comment, a \u{AB}raw code\u{BB}, a |name| escape or a stray symbol, so it cannot be checked. Write plain AppleScript." }
         if stripped.contains(/\b(activate|reopen|frontmost)\b/) { return "activate, reopen and frontmost bring the app forward. Script it in the background." }
         if stripped.contains(/\b(keystroke|click|ui\s+elements?|perform\s+action|key\s+(code|down|up))\b/) { return UIDriving.hint }

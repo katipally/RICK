@@ -1,0 +1,265 @@
+import AppKit
+import Foundation
+import RChat
+import RHome
+
+/// What a driver call passes before it runs, and the audit rows around it. Every acting call, and every step of a `run_steps`, spends the turn's budget, claims its app for the task,
+/// asks where the app, a pane, a control or a typed line needs the person, and goes on the audit log. A read goes on the log and asks nothing.
+@MainActor
+final class CuaTurnGate {
+    typealias Audit = @MainActor @Sendable (_ action: String, _ summary: String, _ risk: Risk) async throws -> @MainActor @Sendable (_ result: String) async -> Void
+    typealias Running = @MainActor @Sendable (pid_t) -> (bundleID: String, name: String)?
+
+    private struct Open {
+        let close: @MainActor @Sendable (String) async -> Void
+        let began: ContinuousClock.Instant
+    }
+
+    /// Reads that say nothing about an app or a screen, so they need no audit row.
+    private static let unaudited: Set<String> = ["check_permissions", "health_report", "get_config", "get_guide", "get_recording_state", "get_cursor_position"]
+    /// Apps whose composer sends on Return.
+    private static let chatApps: Set<String> = ["com.apple.mobilesms", "com.tinyspeck.slackmacgap", "com.hnc.discord", "ru.keepcoder.telegram", "org.telegram.desktop", "net.whatsapp.whatsapp",
+                                                "desktop.whatsapp", "com.microsoft.teams2", "com.microsoft.teams", "org.whispersystems.signal-desktop", "com.facebook.archon"]
+    private static let rememberedRows = 4000
+    private static let tokenRow = /^[\s+~]*(?:- )?\[(\d+)\] (\S+)(?: "((?:[^"\\]|\\.)*)")?/
+
+    private let consent: AppConsent
+    private let budget: ComputerBudget
+    private let audit: Audit
+    private let status: ComputerUseStatus
+    private let awake: DisplayAwake
+    private let readOnly: Bool
+    private let controlOn: @MainActor () -> Bool
+    private let taskID: TaskID?
+    private let running: Running
+    private let panes: @Sendable (pid_t) async -> [String]
+    private var owners: [String: pid_t] = [:]
+    private var rows: [String: (role: String, label: String)] = [:]
+    private var target: pid_t?
+    private var open: [JSONValue: [[Open]]] = [:]
+    /// Whether any driver call has been made this turn, so an element token can already mean something.
+    private(set) var used = false
+
+    init(consent: AppConsent, budget: ComputerBudget, audit: @escaping Audit, status: ComputerUseStatus, awake: DisplayAwake, readOnly: Bool, taskID: TaskID?, controlOn: @escaping @MainActor () -> Bool,
+         running: @escaping Running = CuaTurnGate.runningApp, panes: @escaping @Sendable (pid_t) async -> [String] = CuaTurnGate.sidebarPanes) {
+        self.consent = consent; self.budget = budget; self.audit = audit; self.status = status; self.awake = awake; self.readOnly = readOnly; self.taskID = taskID
+        self.controlOn = controlOn; self.running = running; self.panes = panes
+    }
+
+    /// The gate and the closing hook, in the shapes `CuaToolCatalog.tools` takes.
+    var hooks: (gate: CuaGate, after: CuaAfter) {
+        ({ [self] tool, arguments in try await before(tool, arguments) }, { [self] tool, arguments, result in await after(tool, arguments, result) })
+    }
+
+    // MARK: Before
+
+    func before(_ tool: String, _ arguments: JSONValue) async throws {
+        used = true
+        awake.on()
+        let calls = CuaToolNames.calls(tool, arguments)
+        if readOnly { try refuseChanges(calls) }
+        var opened: [Open] = []
+        do {
+            for call in calls where !CuaToolNames.observation.contains(call.tool) {
+                try budget.spend()
+                let app = resolve(call)
+                if let app {
+                    try await authorize(call, app)
+                    status.start(app: app.name)
+                } else {
+                    try requireControl()
+                }
+                opened.append(Open(close: try await audit(Self.verb(call.tool), summary(call, app), .system), began: .now))
+            }
+            let observes = CuaToolNames.observation.contains(tool) ? !Self.unaudited.contains(tool) : tool == "run_steps" && arguments["observe"] != nil
+            if observes {
+                opened.append(Open(close: try await audit("observe", summary((tool, arguments.object ?? [:]), resolve((tool, arguments.object ?? [:]))), .read), began: .now))
+            }
+        } catch {
+            for item in opened { await item.close("refused before it ran") }
+            throw error
+        }
+        if !opened.isEmpty { open[Self.key(tool, arguments), default: []].append(opened) }
+    }
+
+    private func refuseChanges(_ calls: [(tool: String, arguments: [String: JSONValue])]) throws {
+        let boundary = CuaRefusal(code: "read_only_boundary", message: "No input was dispatched. This request forbids editing. Use list_apps, list_windows or get_window_state to read, launch_app with a url or bring_to_front or scroll to navigate, then return the requested draft in chat.")
+        for call in calls where !CuaToolNames.observation.contains(call.tool) && !CuaToolNames.navigates(call.tool, call.arguments) { throw boundary }
+    }
+
+    private func requireControl() throws {
+        guard controlOn() else { throw ChatError.declined("Rick's control of apps is switched off, so nothing was done. The user can turn on \"\(AppControlGate.setting)\" in Connections, Apps. Do not retry unless they do.") }
+    }
+
+    /// The app a call acts in: a launch names it, anything else by process id, else by the snapshot its element token came from, else by name, else the app the turn last worked in. Nil when none can be told.
+    private func resolve(_ call: (tool: String, arguments: [String: JSONValue])) -> (bundleID: String, name: String, pid: pid_t?)? {
+        let arguments = call.arguments
+        if call.tool == "launch_app" {
+            let bundle = arguments["bundle_id"]?.string, name = arguments["name"]?.string
+            guard let id = bundle ?? name else { return nil }
+            return (id, name ?? id, nil)
+        }
+        let token = arguments["element_token"]?.string.flatMap { owners[String($0.prefix { $0 != ":" })] }
+        let named = arguments["app"]?.string.flatMap(Self.pid(named:))
+        guard let pid = arguments["pid"]?.int.map(pid_t.init) ?? token ?? named ?? target else { return nil }
+        target = pid
+        return running(pid).map { ($0.bundleID, $0.name, pid) }
+    }
+
+    private func authorize(_ call: (tool: String, arguments: [String: JSONValue]), _ app: (bundleID: String, name: String, pid: pid_t?)) async throws {
+        let label = call.arguments["element_token"]?.string.flatMap { rows[$0] }
+        let intent = Self.intent(call, label: label?.label, app: app.name)
+        try await consent.authorizeApp(bundleID: app.bundleID, appName: app.name, action: intent)
+        if SensitiveAppList.isSettings(app.bundleID), let pid = app.pid {
+            try await consent.authorizePane(bundleID: app.bundleID, appName: app.name, windowTitle: "", sidebarIDs: await panes(pid), action: intent)
+        }
+        let facts = try Self.risk(call, label: label, bundleID: app.bundleID)
+        if let risk = facts.risk { try await consent.authorize(bundleID: app.bundleID, appName: app.name, action: intent, destructiveTarget: risk, detail: facts.detail, payment: facts.payment, quits: facts.quits) }
+        try Task.checkCancellation()
+    }
+
+    // MARK: After
+
+    func after(_ tool: String, _ arguments: JSONValue, _ result: JSONValue?) async {
+        let key = Self.key(tool, arguments)
+        let closing = open[key]?.first
+        open[key] = open[key].flatMap { $0.count > 1 ? Array($0.dropFirst()) : nil }
+        if let result {
+            remember(result)
+            if let pid = (result["structuredContent"]?["pid"]?.int ?? arguments["pid"]?.int).map(pid_t.init) {
+                target = pid
+                TaskControl.shared.note(window: result["structuredContent"]?["window_id"]?.int ?? arguments["window_id"]?.int, pid: pid, for: taskID)
+            }
+        }
+        let fields = result.map(CuaRender.fields(of:))
+        let words = [("effect", fields?["effect"]?.string ?? "cancelled"), ("error_code", fields?["error_code"]?.string)].compactMap { name, value in value.map { "\(name)=\($0)" } }.joined(separator: " ")
+        for item in closing ?? [] { await item.close(words + " ms=\(Int((ContinuousClock.now - item.began) / .milliseconds(1)))") }
+    }
+
+    /// The rows of a window read, by token, so a later act names its control and is judged by it. Bounded, and dropped whole when full.
+    private func remember(_ result: JSONValue) {
+        guard let structured = result["structuredContent"], let snapshot = structured["snapshot_id"]?.string else { return }
+        if rows.count > Self.rememberedRows { rows = [:]; owners = [:] }
+        if let pid = structured["pid"]?.int { owners[snapshot] = pid_t(pid) }
+        for element in structured["elements"]?.array ?? [] {
+            if let token = element["element_token"]?.string { rows[token] = (element["role"]?.string ?? "", element["label"]?.string ?? "") }
+        }
+        for line in (structured["tree_markdown"]?.string ?? "").split(separator: "\n") {
+            if let row = line.firstMatch(of: Self.tokenRow) { rows[snapshot + ":" + row.output.1] = (String(row.output.2), row.output.3.map { String($0) } ?? "") }
+        }
+    }
+
+    // MARK: Words
+
+    static func verb(_ tool: String) -> String {
+        switch tool {
+        case "click", "double_click", "right_click": "click"
+        case "type_text", "set_value": "type"
+        case "press_key": "key"
+        case "hotkey": "hotkey"
+        case "invoke_menu": "menu"
+        case "launch_app": "launch"
+        case "set_window_frame", "bring_to_front": "window"
+        case "scroll": "scroll"
+        case "drag": "drag"
+        default: "act"
+        }
+    }
+
+    private static func key(_ tool: String, _ arguments: JSONValue) -> JSONValue { .object([tool: arguments]) }
+
+    /// What the audit log says was asked: the app, the control's role and label, and where it was aimed. Typed text is only counted, and single keys are left out, since they may spell it.
+    private func summary(_ call: (tool: String, arguments: [String: JSONValue]), _ app: (bundleID: String, name: String, pid: pid_t?)?) -> String {
+        let arguments = call.arguments
+        var parts = ["tool=\(call.tool)", "app=\(app?.name ?? arguments["app"]?.string?.brief(50) ?? "-")"]
+        if let token = arguments["element_token"]?.string { parts.append("element=\(rows[token]?.role ?? "?") \"\((rows[token]?.label ?? "").brief(60))\"") }
+        if let x = arguments["x"]?.int, let y = arguments["y"]?.int { parts.append("at=\(x),\(y)") }
+        if let text = arguments["text"]?.string ?? arguments["value"]?.string { parts.append("text=\(text.count) chars") }
+        let chord = CuaToolNames.chord(call.tool, arguments)
+        if chord.contains("+") { parts.append("keys=\(chord.brief(30))") }
+        if let path = arguments["path"]?.array?.compactMap(\.string) { parts.append("menu=\(path.joined(separator: " > ").brief(60))") }
+        if let urls = arguments["urls"]?.array, !urls.isEmpty { parts.append("urls=\(urls.count)") }
+        if call.tool == "right_click" || arguments["button"]?.string == "right" { parts.append("button=right") }
+        return parts.joined(separator: " ")
+    }
+
+    /// What the approval card says Rick wants to do.
+    private static func intent(_ call: (tool: String, arguments: [String: JSONValue]), label: String?, app: String) -> String {
+        let arguments = call.arguments
+        let control: String
+        if let label, !label.isEmpty { control = "\"\(label.brief(50))\"" }
+        else if let token = arguments["element_token"]?.string { control = "element \(token)" }
+        else { control = "at \(arguments["x"]?.int ?? 0),\(arguments["y"]?.int ?? 0)" }
+        switch call.tool {
+        case "launch_app": return "launch \(app)"
+        case "type_text": return "type \"\((arguments["text"]?.string ?? "").brief(80))\" into \(arguments["element_token"] == nil && arguments["x"] == nil ? "the focused field" : control) in \(app)"
+        case "set_value": return "set \(control) to \"\((arguments["value"]?.string ?? "").brief(80))\" in \(app)"
+        case "press_key", "hotkey": return "press \(CuaToolNames.chord(call.tool, arguments).uppercased()) in \(app)"
+        case "invoke_menu": return "choose menu \((arguments["path"]?.array?.compactMap(\.string) ?? []).joined(separator: " > ").brief(80)) in \(app)"
+        case "scroll": return "scroll \(arguments["direction"]?.string ?? "") in \(app)"
+        case "set_window_frame", "bring_to_front": return "\(call.tool == "bring_to_front" ? "raise" : "move or resize") a window of \(app)"
+        case "drag": return "drag in \(app)"
+        default: return "\(call.tool.replacingOccurrences(of: "_", with: " ")) \(call.tool.hasSuffix("click") ? control + " " : "")in \(app)"
+        }
+    }
+
+    // MARK: Risk
+
+    private typealias Facts = (risk: String?, detail: String, payment: Bool, quits: Bool)
+
+    /// Whether an act is destructive, pays, quits or runs a command, judged from what the driver names: the control's label, a menu path, a chord, the app. A secure field is refused outright.
+    private static func risk(_ call: (tool: String, arguments: [String: JSONValue]), label: (role: String, label: String)?, bundleID: String) throws -> Facts {
+        let arguments = call.arguments
+        let texts = label.map { [$0.label] } ?? []
+        var facts: Facts = (nil, "", ComputerSafety.isPayment(texts), ComputerSafety.isQuit(texts))
+        let shell = ComputerSafety.isShellApp(bundleID)
+        switch call.tool {
+        case "click", "double_click", "right_click":
+            if ComputerSafety.isDestructive(texts) { facts.risk = label?.label }
+            else if ComputerSafety.isGuardedLink(bundleID: bundleID, role: label?.role ?? "") { facts.risk = "link \(label?.label ?? "")" }
+        case "type_text", "set_value":
+            let text = arguments[call.tool == "type_text" ? "text" : "value"]?.string ?? ""
+            guard label?.role.localizedCaseInsensitiveContains("secure") != true else {
+                throw CuaRefusal(code: "secure_field", message: "Keyboard input refused: the field is secure. Ask the user to type it themselves.")
+            }
+            if ComputerSafety.isDestructive(texts) { facts.risk = label?.label }
+            if let label, ComputerSafety.isPasswordLike(text: label.label) { facts.risk = "\(label.label) (\(text.count) characters)" }
+            if shell { facts.risk = facts.risk ?? "text typed into a terminal"; facts.detail = "Keys sent to a terminal can run commands. Exact text:\n\(text)" }
+        case "press_key", "hotkey":
+            let chord = CuaToolNames.chord(call.tool, arguments)
+            facts.quits = facts.quits || ComputerSafety.isQuitChord(chord)
+            if risksChord(chord, armed: texts, bundleID: bundleID) { facts.risk = "shortcut \(chord.uppercased())" }
+            if shell { facts.risk = facts.risk ?? "shortcut \(chord.uppercased())"; facts.detail = "Keys sent to a terminal can run commands." }
+        case "invoke_menu":
+            let path = arguments["path"]?.array?.compactMap(\.string) ?? []
+            if ComputerSafety.isDestructive(path) || shell { facts.risk = "menu \(path.joined(separator: " > "))" }
+            facts.payment = ComputerSafety.isPayment(path)
+            facts.quits = ComputerSafety.isQuit(path)
+        default: break
+        }
+        return facts
+    }
+
+    /// Whether a chord does more than edit: it quits, deletes by shortcut, or presses Return where Return sends or the focused control is destructive.
+    private static func risksChord(_ chord: String, armed: [String], bundleID: String) -> Bool {
+        if ComputerSafety.isQuitChord(chord) { return true }
+        let parts = Set(chord.uppercased().split(separator: "+").map(String.init))
+        if !parts.isDisjoint(with: ["DELETE", "BACKSPACE", "FORWARDDELETE"]) { return ComputerSafety.isShortcut(chord) }
+        guard ComputerSafety.activatesFocus(chord) else { return false }
+        return ComputerSafety.isDestructive(armed) || (!parts.isDisjoint(with: ["RETURN", "ENTER"]) && (ComputerSafety.isShortcut(chord) || chatApps.contains(bundleID.lowercased())))
+    }
+
+    // MARK: System
+
+    static let runningApp: Running = { pid in
+        NSRunningApplication(processIdentifier: pid).map { ($0.bundleIdentifier ?? "pid\(pid)", $0.localizedName ?? "pid \(pid)") }
+    }
+
+    static let sidebarPanes: @Sendable (pid_t) async -> [String] = { pid in
+        (try? await bounded(1.5) { SettingsPane.selectedSidebarIDs(in: SystemComputerAX().application(pid: pid)) }) ?? []
+    }
+
+    private static func pid(named name: String) -> pid_t? {
+        NSWorkspace.shared.runningApplications.first { $0.bundleIdentifier == name || $0.localizedName?.caseInsensitiveCompare(name) == .orderedSame }?.processIdentifier
+    }
+}

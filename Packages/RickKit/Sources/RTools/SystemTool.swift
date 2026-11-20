@@ -18,7 +18,7 @@ import RChat
 /// Siri-style Mac controls in one call. Each is reversible, so it runs without a card; a read-only turn still refuses every change.
 public struct SystemTool: Tool, ReadOnlyCall {
     public let name = "system"
-    public let description = "Mac controls: volume, mute, brightness, dark mode, media, Do Not Disturb, timers, lock, display sleep. Dark mode returns effect automation_not_granted when per-app control is off: change Appearance in System Settings with computer. Prefer over computer or shortcuts."
+    public let description = "Mac controls: volume, mute, brightness, dark mode, media, Do Not Disturb, timers, lock, display sleep. Dark mode returns effect automation_not_granted when per-app control is off: change Appearance in System Settings with the driver tools. Prefer over the driver tools or shortcuts."
     static let volumeStep = 10
     /// Brightness keys move a sixteenth of the range each, so a few presses make a visible change.
     static let brightnessPresses = 4

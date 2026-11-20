@@ -133,6 +133,7 @@ final class AppDelegate: NSObject, NSApplicationDelegate, NSMenuDelegate, Observ
                     DesktopOCR.warm()
                     Task { OwnIdentities.trust(await LiveContacts.shared.myHandles()) }
                     ComputerPermissions.watch()
+                    NotificationCenter.default.addObserver(forName: ComputerPermissions.didChange, object: nil, queue: nil) { _ in Task { await CuaDriverHost.shared.restart() } }
                     RickCore.installedApps.watch()
                     Task.detached(priority: .utility) { _ = LoginShellPath.directories }
                 }
@@ -427,6 +428,7 @@ final class AppDelegate: NSObject, NSApplicationDelegate, NSMenuDelegate, Observ
         chat.core.writing?.cancel()
         WalkthroughRunner.stopActive()
         DemoSession.shared.cancel()
+        await bounded(by: Self.stopStepDeadline, fallback: ()) { await CuaDriverHost.shared.cancelInFlight() }
         let engineStop = Task { [engine] in await engine?.stopAll() }
         chat.core.approvals.cancelAll()
         chat.core.approver.endSessionPass()
@@ -492,6 +494,7 @@ final class AppDelegate: NSObject, NSApplicationDelegate, NSMenuDelegate, Observ
                     ("meetings", { await meetingService?.stop() }),
                     ("mcp", { await chat.core.mcp.closeAll() }),
                     ("browser", { await chat.core.toolSystem.closeBrowsers() }),
+                    ("driver", { await CuaDriverHost.shared.killNow() }),
                     ("notch", { await manager?.stop() })
                 ]
                 let running = OSAllocatedUnfairLock(initialState: Set(teardown.map(\.name)))
@@ -514,6 +517,7 @@ final class AppDelegate: NSObject, NSApplicationDelegate, NSMenuDelegate, Observ
                     AgentLedger.killAll()
                     chat.core.mcp.killAllNow()
                     chat.core.toolSystem.browser?.killNow()
+                    CuaDriverHost.killAtOnce()
                 }
                 for _ in 0..<quitGate.shutdownEnded() { NSApp.reply(toApplicationShouldTerminate: true) }
             }

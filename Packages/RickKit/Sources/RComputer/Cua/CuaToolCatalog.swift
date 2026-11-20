@@ -32,8 +32,8 @@ public struct CuaToolCatalog: Sendable {
         }
     }
 
-    /// The tools in `names` that the snapshot holds, in name order. `session` goes on every driver call that takes one; `gate` runs before each call.
-    public func tools(named names: Set<String> = CuaToolNames.all, session: String, host: CuaDriverHost = .shared, gate: @escaping CuaGate = { _, _ in }) throws -> [CuaTool] {
-        try entries.filter { names.contains($0.name) }.map { try CuaTool(entry: $0, session: session, host: host, gate: gate) }
+    /// The tools in `names` that the snapshot holds, in name order. `session` goes on every driver call that takes one; `gate` runs before each call and `after` once it ends.
+    public func tools(named names: Set<String> = CuaToolNames.all, session: String, host: CuaDriverHost = .shared, gate: @escaping CuaGate = { _, _ in }, after: @escaping CuaAfter = { _, _, _ in }) throws -> [CuaTool] {
+        try entries.filter { names.contains($0.name) }.map { try CuaTool(entry: $0, session: session, host: host, gate: gate, after: after) }
     }
 }

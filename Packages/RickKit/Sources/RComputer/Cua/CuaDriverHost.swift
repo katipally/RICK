@@ -1,4 +1,5 @@
 import Foundation
+import os
 import RChat
 import RHome
 import RMCP
@@ -11,6 +12,8 @@ public actor CuaDriverHost {
     /// A Unix socket path must fit in 104 bytes, so the folder is short and lives in the per-user temporary directory.
     private static let socketLimit = 104
     private static let startTimeout = Duration.seconds(10)
+    /// The daemon's process id, readable without the actor so a quit that cannot wait can still end it.
+    private static let livePID = OSAllocatedUnfairLock<pid_t?>(initialState: nil)
 
     private var daemon: Process?
     private var folder: URL?
@@ -40,6 +43,7 @@ public actor CuaDriverHost {
         proxy = nil
         let process = daemon
         daemon = nil
+        Self.livePID.withLock { $0 = nil }
         process?.terminate()
         await connection?.close()
         if let process {
@@ -48,6 +52,14 @@ public actor CuaDriverHost {
         }
         folder.map { try? FileManager.default.removeItem(at: $0) }
         folder = nil
+    }
+
+    /// Ends the daemon this instant from code that cannot await, such as a quit that ran out of time. The proxy exits when Rick does.
+    public nonisolated static func killAtOnce() {
+        livePID.withLock { pid in
+            if let pid { kill(pid, SIGKILL) }
+            pid = nil
+        }
     }
 
     /// Abandons the call now running. The proxy closes with it and the next call opens a new one; the daemon stays.
@@ -95,6 +107,7 @@ public actor CuaDriverHost {
             throw ChatError.unavailable("The computer driver could not start: \(error.localizedDescription)")
         }
         daemon = process; folder = directory
+        Self.livePID.withLock { $0 = process.processIdentifier }
         let deadline = ContinuousClock.now + Self.startTimeout
         while !FileManager.default.fileExists(atPath: socket) {
             guard process.isRunning, ContinuousClock.now < deadline else {

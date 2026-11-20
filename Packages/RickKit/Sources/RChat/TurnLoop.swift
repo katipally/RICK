@@ -201,8 +201,7 @@ struct TurnLoop: Sendable {
     static let repeatLimit = 3
     /// The warning of one kind that ends a turn that may halt on a loop. Before it the model is warned, then told to switch approach.
     static let haltAfter = 3
-    /// The tool whose acts are gestures on a screen: a repeat of one that changes nothing on screen is a loop, and one that changes something is progress. Its looks are counted apart (`lookLimit`), and a scroll is judged like a gesture.
-    static let screenTool = "computer"
+    /// A call of a `ScreenCall` tool is a gesture on a screen: a repeat of one that changes nothing on screen is a loop, and one that changes something is progress. Its looks are counted apart (`lookLimit`), and a scroll is judged like a read.
     /// The same look at an unchanged screen this many times with no act or scroll between is polling, which the warnings answer as they do a repeat. A look after each act is normal, so it needs more than `repeatLimit`.
     static let lookLimit = 6
     /// Tools that run a loop of their own. They stop at once for a new message and keep the work they finished.
@@ -502,7 +501,7 @@ struct TurnLoop: Sendable {
                     if let produced = outputs[position] {
                         unsure = item.effect.changes && scopes[position].stalled ? item.key : nil
                         var notes = [produced.text]
-                        if call.toolName == Self.screenTool, !promptNoticed, Self.waitsOnSystemPrompt(produced.text) {
+                        if isScreen(call), !promptNoticed, Self.waitsOnSystemPrompt(produced.text) {
                             promptNoticed = true
                             emit(.notice(Self.systemPromptNotice))
                         }
@@ -519,16 +518,16 @@ struct TurnLoop: Sendable {
                             seen[item.key] = (exact, first ?? ran.count + 1)
                             if let first, produced.images.isEmpty, produced.text.count >= RickLimits.Loop.stubFrom { notes = [Self.stub(of: call, first: first)] }
                             // A repeat is the same result again: a read or a gesture whose result changed is progress.
-                            let signature = call.toolName == Self.screenTool ? Self.signature(of: produced, ignoringReadIDs: true) : exact
+                            let signature = isScreen(call) ? Self.signature(of: produced, ignoringReadIDs: true) : exact
                             let observing = item.effect == .observes
                             var pattern: String?, refused: (code: String, count: Int)?
                             if observing {
                                 looks = (signature, looks.result == signature ? looks.count + 1 : 1)
                             } else {
-                                if call.toolName == Self.screenTool { looks = (0, 0) }
+                                if isScreen(call) { looks = (0, 0) }
                                 streak = (item.key, signature, streak.key == item.key && streak.result == signature ? streak.count + 1 : 1)
                                 pattern = window.add(key: item.key + "\u{0}" + String(signature), label: item.operation)
-                                if item.effect == .gesture, call.toolName == Self.screenTool, let found = Self.refusal(of: produced.text, in: call.arguments) {
+                                if item.effect == .gesture, isScreen(call), let found = Self.refusal(of: produced.text, in: call.arguments) {
                                     let last = refusals[found.key]
                                     let count = last.map { ran.count - $0.at <= CallWindow.size ? $0.count + 1 : 1 } ?? 1
                                     refusals[found.key] = (count, ran.count)
@@ -581,8 +580,8 @@ struct TurnLoop: Sendable {
                 if TaskControl.shared.hold(for: holder) != nil { emit(.notice("Paused: control was taken. Rick goes on when you hand it back.")) }
                 if try await TaskControl.shared.checkpoint(holder, clock: clock) { handedBack = true }
                 let key = Self.key(of: call)
-                let onScreen = call.toolName == Self.screenTool
-                let scrolls = onScreen && Self.operation(call.toolName, call.arguments) == Self.screenTool + ".scroll"
+                let onScreen = isScreen(call)
+                let scrolls = onScreen && call.toolName == "scroll"
                 let effect: Effect = tolerates(call) ? .tolerant : together || reads(call) ? (onScreen && !scrolls ? .observes : .reads) : onScreen ? .gesture : .acts
                 let held = steer?.pending.isEmpty == false
                 var notRun: String?
@@ -906,6 +905,9 @@ struct TurnLoop: Sendable {
 
     /// Whether the tool `call` reaches says its identical calls are expected.
     private func tolerates(_ call: Transcript.ToolCall) -> Bool { reached(call).map { RepeatTolerance.allows($0.tool, $0.arguments) } ?? false }
+
+    /// Whether `call` reaches a tool that reads or acts on the screen.
+    private func isScreen(_ call: Transcript.ToolCall) -> Bool { reached(call)?.tool is any ScreenCall }
 
     /// Whether the tool `call` reaches says this call only reads.
     private func reads(_ call: Transcript.ToolCall) -> Bool { reached(call).map { RepeatTolerance.reads($0.tool, $0.arguments) } ?? false }

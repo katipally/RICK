@@ -133,7 +133,7 @@ public struct ContactsTool: Tool, ConcurrentRead, ReadOnlyCall {
 
 public struct AppsTool: Tool, ReadOnlyCall {
     public let name = "apps"
-    public let description = "List, open or quit apps or a URL/file; quit and URL run without a card. Only launches, reads no page (use browse). Inside an app: computer."
+    public let description = "List, open or quit apps or a URL/file; quit and URL run without a card. Only launches, reads no page (use browse). Inside an app: the driver tools."
     let gate: ToolGate
     let workspace: any Workspacing
     let paths: FilePaths

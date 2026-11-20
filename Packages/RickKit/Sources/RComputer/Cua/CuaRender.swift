@@ -18,10 +18,15 @@ enum CuaRender {
             guard item["type"]?.string == "image", let data = item["data"]?.string else { return nil }
             return ImageSource(mediaType: item["mimeType"]?.string ?? "image/png", base64Data: data)
         }
-        return PictureResult(verdict(result) + "\n" + text, images: images)
+        return PictureResult(line(fields(of: result)) + "\n" + text, images: images)
     }
 
-    private static func verdict(_ result: JSONValue) -> String {
+    static func refusal(_ refusal: CuaRefusal) -> PictureResult {
+        PictureResult(line(["effect": .string("refused"), "error_code": .string(refusal.code), "summary": .string(refusal.message)]) + "\n" + refusal.message)
+    }
+
+    /// The verdict's `effect` and, when there is one, `error_code`.
+    static func fields(of result: JSONValue) -> [String: JSONValue] {
         let structured = result["structuredContent"]
         let code = structured?["error"]?["code"]?.string ?? structured?["refusal"]?["code"]?.string ?? structured?["code"]?.string
         let failed = result["isError"] == .bool(true)
@@ -33,6 +38,10 @@ enum CuaRender {
         ]
         if let code = promptBlocked ? "system_prompt" : code { fields["error_code"] = .string(code) }
         if let summary = structured?["summary"]?.string { fields["summary"] = .string(summary) }
-        return (try? String(data: encoder.encode(JSONValue.object(fields)), encoding: .utf8)) ?? "{}"
+        return fields
+    }
+
+    private static func line(_ fields: [String: JSONValue]) -> String {
+        (try? String(data: encoder.encode(JSONValue.object(fields)), encoding: .utf8)) ?? "{}"
     }
 }

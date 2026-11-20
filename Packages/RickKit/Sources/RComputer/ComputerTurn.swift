@@ -4,77 +4,34 @@ import RChat
 import RHome
 import RMCP
 
-/// Everything computer use needs for one chat turn: the accessibility session and the per-app permission it shares.
+/// Everything computer use needs for one chat turn: the driver's tools under this turn's session label, and the per-app permission they share.
 @MainActor
 public final class ComputerTurn {
     private let backend: DeferredBackend
     private let trace: ToolTrace
-    private let instructions: String
-    private let maxTokens: Int
-    private let status: ComputerUseStatus
     private let consent: AppConsent
-    private let realPointer: @Sendable () async -> Bool
     private let budget = ComputerBudget()
-    private let access: ComputerUseSession
-    private let screen: ScreenContextSession
     private let journal: AgentTaskJournal?
     private let parentTaskID: TaskID?
     private let skillLibrary: SkillLibrary?
     private let skills: [RickSkill]
     private let readOnly: Bool
-    private var worker: DesktopWorkerSession?
-    private var cua: RickComputerDriver?
-    private var overlay: DesktopOverlay?
-    private var appControl: AppControl?
-    private var windowDOM: WindowDOMSession?
-    private var ended = false
+    private let status: ComputerUseStatus
+    private let session: String
     private let awake = DisplayAwake()
-    private let audit: AppControl.Audit
     private let ownership = ComputerOwnership()
+    private let gate: CuaTurnGate
+    private var worker: DesktopWorkerSession?
+    private var ended = false
+    private lazy var driverTools: [CuaTool] = cuaTools(named: CuaToolNames.all)
 
-    private func sharedOverlay() -> DesktopOverlay {
-        if let overlay { return overlay }
-        let shared = DesktopOverlay.shared(status: status)
-        overlay = shared
-        return shared
-    }
-
-    private func driverClient() throws -> RickComputerDriver {
-        guard !ended else { throw CancellationError() }
-        if let cua { return cua }
-        awake.on()
-        let cursor = OverlayComputerCursor(sharedOverlay())
-        let client = RickComputerDriver.native(cursor: cursor, realPointer: realPointer)
-        cua = client
-        return client
-    }
-
-    private func control() throws -> AppControl {
-        if let appControl { return appControl }
-        let created = AppControl(client: try driverClient(), consent: consent, budget: budget, trace: trace, results: ResultBudget(contextTokens: backend.contextSize),
-                                 realPointer: realPointer, procedure: { [skills] name in skills.first { $0.name == name }?.directory.flatMap(DemoProcedure.load) },
-                                 seesImages: { [backend] in await backend().supportsImages },
-                                 imageLimit: { [backend] in let loaded = await backend(); return .of(provider: loaded.provider, model: loaded.modelName) }, overlay: sharedOverlay(), audit: audit)
-        appControl = created
-        return created
-    }
-
-    private var controlProvider: @MainActor @Sendable () throws -> AppControl {
-        { [weak self] in
-            guard let self else { throw CancellationError() }
-            return try self.control()
+    private func cuaTools(named names: Set<String>) -> [CuaTool] {
+        let hooks = gate.hooks
+        do { return try CuaToolCatalog.bundled.tools(named: names, session: session, gate: hooks.gate, after: hooks.after) }
+        catch {
+            RickLog.fault("The computer driver's tools could not be built: \(error.localizedDescription)")
+            return []
         }
-    }
-
-    /// Shared by the turn's own `window_dom` tools and the worker's, so a tab bound by one is verified by the other. The driver starts on the first call, not when the tools are listed.
-    private func domSession() -> WindowDOMSession {
-        if let windowDOM { return windowDOM }
-        let created = WindowDOMSession(client: DeferredDriver { [weak self] in
-            guard let self else { throw CancellationError() }
-            return try self.driverClient()
-        }, consent: consent, budget: budget, trace: trace)
-        windowDOM = created
-        return created
     }
 
     private func workerSession() -> DesktopWorkerSession {
@@ -87,21 +44,12 @@ public final class ComputerTurn {
             return { ownership.release(id) }
         }, parentTaskID: parentTaskID, role: .mac) { [weak self] meter in
             guard let self else { throw CancellationError() }
-            let computer: any Tool = readOnly ? WorkerTool(base: ReadOnlyComputerTool(control: controlProvider), budget: meter) : WorkerTool(base: ComputerTool(control: controlProvider), budget: meter)
-            var tools: [any Tool] = [
-                computer,
-                WorkerTool(base: TaskVerificationTool(session: access), budget: meter)
-            ]
+            var tools: [any Tool] = cuaTools(named: CuaToolNames.workerAllowed).map { WorkerTool(base: $0, budget: meter) }
             if let skillLibrary, !skills.isEmpty {
                 // Instruction reads only: workers never connect skill MCP servers or gain
                 // shell execution through a workflow. Calls share the worker ceiling.
                 tools.append(WorkerTool(base: SkillReadTool(library: skillLibrary, enabled: Set(skills.map(\.name)), trace: trace), budget: meter))
             }
-            let client = try driverClient()
-            let session = windowDOM ?? WindowDOMSession(client: client, consent: consent, budget: budget, trace: trace)
-            windowDOM = session
-            tools.append(WorkerTool(base: WindowDOMTool(session: session), budget: meter))
-            tools.append(WorkerTool(base: WindowDOMVerificationTool(session: session), budget: meter))
             return FoundationChatModel(backend: await backend(), tools: tools.filter { WorkerRole.mac.allows($0.name) }, trace: trace)
         }
         worker = session
@@ -118,24 +66,24 @@ public final class ComputerTurn {
     public init(backend: DeferredBackend, approver: Approver, trace: ToolTrace, instructions: String, maxTokens: Int,
                 journal: AgentTaskJournal? = nil, parentTaskID: TaskID? = nil, caller: String = "chat", skillLibrary: SkillLibrary? = nil, skills: [RickSkill] = [], readOnly: Bool = false,
                 status: ComputerUseStatus = ComputerUseStatus()) {
-        self.backend = backend; self.trace = trace; self.instructions = instructions; self.maxTokens = maxTokens; self.status = status
-        consent = AppConsent(approveAction: approver.approval(tool: "computer", action: "act", risk: .destructive, askEveryTime: true, taskID: parentTaskID, caller: caller),
-                             approveSensitive: approver.approval(tool: "computer", action: "sensitive", risk: .system, askEveryTime: true, taskID: parentTaskID, caller: caller),
-                             controlOn: { approver.appControl }, sensitiveIDs: { approver.sensitiveApps })
+        self.backend = backend; self.trace = trace; self.status = status
+        let consent = AppConsent(approveAction: approver.approval(tool: "computer", action: "act", risk: .destructive, askEveryTime: true, taskID: parentTaskID, caller: caller),
+                                 approveSensitive: approver.approval(tool: "computer", action: "sensitive", risk: .system, askEveryTime: true, taskID: parentTaskID, caller: caller),
+                                 controlOn: { approver.appControl }, sensitiveIDs: { approver.sensitiveApps })
         consent.claims = .shared
-        audit = { [parentTaskID] action, summary, risk in
+        self.consent = consent
+        gate = CuaTurnGate(consent: consent, budget: budget, audit: { [parentTaskID] action, summary, risk in
             let authorization = try await approver.note(ApprovalRequest(tool: "computer", action: action, summary: summary, risk: risk, taskID: parentTaskID, caller: caller))
             return { result in await approver.finish(authorization, error: nil, undo: nil, result: result) }
-        }
-        realPointer = { await approver.appControl }
-        access = ComputerUseSession(trace: trace)
-        screen = ScreenContextSession(backend: backend, trace: trace)
+        }, status: status, awake: awake, readOnly: readOnly, taskID: parentTaskID, controlOn: { approver.appControl })
+        session = "rick-" + (parentTaskID ?? UUID().uuidString.prefix(8).lowercased())
         self.journal = journal; self.parentTaskID = parentTaskID
         self.skillLibrary = skillLibrary; self.skills = skills
         self.readOnly = readOnly
         ComputerTrace.startWatching()
     }
 
+    /// The driver's tools and `desktop_worker`. The same list whether or not the turn is read-only, so it does not change with the message; a read-only turn refuses input and the worker when they are called.
     public var tools: [any Tool] {
         let validate: @MainActor @Sendable () throws -> Void = { [weak self] in
             guard let self, !ended else { throw SoftFailure("Computer turn ended.") }
@@ -143,25 +91,20 @@ public final class ComputerTurn {
                 throw SoftFailure("The delegated worker owns this turn's computer tools. Wait for its report before using them directly.")
             }
         }
-        // The same three tools whether or not the turn is read-only, so the list does not change with the message; a read-only turn refuses input and the worker when they are called.
-        let computer: any Tool = readOnly ? TurnComputerTool(base: ReadOnlyComputerTool(control: controlProvider), validate: validate, ownership: ownership, shared: true)
-            : TurnComputerTool(base: ComputerTool(control: controlProvider), validate: validate, ownership: ownership, shared: true)
-        let dom = domSession()
-        return [computer, TurnComputerTool(base: ScreenContextTool(session: screen), validate: validate, ownership: ownership, shared: true),
-         TurnComputerTool(base: TaskVerificationTool(session: access), validate: validate, ownership: ownership, shared: true),
-         TurnComputerTool(base: WindowDOMTool(session: dom), validate: validate, ownership: ownership, shared: true),
-         TurnComputerTool(base: WindowDOMVerificationTool(session: dom), validate: validate, ownership: ownership, shared: true),
-         DesktopWorkerTool(session: workerSession(), readOnly: readOnly)]
+        return driverTools.map { TurnComputerTool(base: $0, validate: validate, ownership: ownership, shared: true) } + [DesktopWorkerTool(session: workerSession(), readOnly: readOnly)]
     }
 
     /// One read of a control in `app` for a plan step's check: with `text` empty the control must exist, else it must hold exactly `text`. `met` is nil when the app cannot answer.
+    /// It reads the accessibility tree itself and never through the driver, whose reads would replace the tokens the model holds.
     public func readElement(app: String, label: String, text: String) async -> (met: Bool?, evidence: String) {
         guard !ended else { return (nil, "Computer control ended.") }
-        do {
-            let read = try await control().check(app: app, label: label, text: text)
-            return (read.verified == "unknown" ? nil : read.verified == "true", read.text)
-        } catch is CancellationError { return (nil, "Cancelled.") }
-        catch { return (nil, AppControl.render(error)) }
+        guard ComputerPermissions.current.accessibility else { return (nil, ComputerPermissions.accessibilityMessage) }
+        if text.isEmpty {
+            let found = await ScreenLocator.exists(app: app, role: "", title: label)
+            return (found, found ? "\(label) is in \(app)." : "\(app) has no \(label).")
+        }
+        guard let sighting = await ScreenLocator.locate(app: app, role: "", title: label) else { return (nil, "\(label) is not readable in \(app).") }
+        return (sighting.value == text, sighting.value)
     }
 
     /// The independent review of a turn that says it is done: the same checker a delegated worker's report goes through, given the plan checks the host just read again as its observations.
@@ -179,14 +122,14 @@ public final class ComputerTurn {
         } catch { return nil }
     }
 
-    /// False until the turn's first computer call creates the driver, and after the turn ends. Without a driver no element token can resolve.
-    public var hasDriver: Bool { cua != nil && !ended }
+    /// False until the turn's first driver call, and after the turn ends. Without a call no element token can resolve.
+    public var hasDriver: Bool { gate.used && !ended }
 
-    /// The screen frame of a row token from this turn's latest `get_window_state`. Nil when the token is stale or its row has no position.
-    public func frame(ofToken token: String) async -> CGRect? { await cua?.frame(ofToken: token) }
+    /// The screen frame of a row token from this turn's latest `get_window_state`. Nil: the driver's tokens are not resolved to screen points yet.
+    public func frame(ofToken token: String) async -> CGRect? { nil }
 
-    /// A rect in a window's screenshot pixels, as `get_window_state` reports them, as screen points. Nil without a screenshot of that window.
-    public func screenRect(window: Int, pixels: CGRect) -> CGRect? { appControl?.screenRect(window: window, pixels: pixels) }
+    /// A rect in a window's screenshot pixels, as `get_window_state` reports them, as screen points. Nil: the driver's screenshots are not resolved to screen points yet.
+    public func screenRect(window: Int, pixels: CGRect) -> CGRect? { nil }
 
     public func modelForResumingTask(_ checkpointID: String) -> any ChatModel {
         CheckpointResumeModel(trace: trace) { [self] in
@@ -203,23 +146,17 @@ public final class ComputerTurn {
         }
     }
 
-    /// Ends the turn: removes the cursor and Stop panel and stops watching for input.
+    /// Ends the turn: ends the driver's session, releases the apps it claimed, and clears the pill.
     public func finish() {
         defer { awake.off() }
         ownership.finish()
         consent.releaseClaims()
-        if !ended { ComputerTrace.stopWatching() }
-        ended = true; ComputerTarget.pid = nil; worker?.finish(); access.finish(); screen.finish(); windowDOM?.finish()
-        overlay?.hide()
-        // The control ends its driver sessions first, then closes the driver.
-        if let appControl { appControl.finish() } else if let cua { Task { await cua.close() } }
+        guard !ended else { return }
+        ended = true
+        ComputerTrace.stopWatching()
+        worker?.finish(); status.end()
+        if gate.used { Task { [session] in _ = try? await CuaDriverHost.shared.call(name: "end_session", arguments: .object(["session": .string(session)])) } }
     }
-}
-
-private struct DeferredDriver: DesktopDriverCalling {
-    let driver: @MainActor @Sendable () throws -> RickComputerDriver
-    func call(_ name: String, _ arguments: [String: JSONValue]) async throws -> JSONValue { try await driver().call(name, arguments) }
-    func close() async {}
 }
 
 /// Only the admitted worker may use the shared desktop while it is active. The parent cannot race
@@ -257,3 +194,5 @@ extension TurnComputerTool: RepeatTolerant where Base: RepeatTolerant {
 extension TurnComputerTool: ReadOnlyCall where Base: ReadOnlyCall {
     func isReadOnly(_ arguments: Base.Arguments) -> Bool { base.isReadOnly(arguments) }
 }
+
+extension TurnComputerTool: ScreenCall where Base: ScreenCall {}

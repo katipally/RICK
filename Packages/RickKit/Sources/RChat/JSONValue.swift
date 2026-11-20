@@ -24,6 +24,7 @@ public enum JSONValue: Codable, Sendable, Hashable {
     }
     public subscript(_ key: String) -> JSONValue? { if case .object(let obj) = self { obj[key] } else { nil } }
     public var string: String? { if case .string(let text) = self { text } else { nil } }
+    public var int: Int? { if case .number(let value) = self { Int(exactly: value) } else { nil } }
     public var array: [JSONValue]? { if case .array(let values) = self { values } else { nil } }
     public var object: [String: JSONValue]? { if case .object(let values) = self { values } else { nil } }
     public var json: String {
