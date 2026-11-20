@@ -13,7 +13,7 @@ let package = Package(
         .target(name: "RCore", dependencies: ["RHome"], resources: [.process("Localizable.xcstrings")]),
         .target(name: "RChat", dependencies: ["RHome", "RCore"], resources: [.process("Localizable.xcstrings")]),
         .target(name: "RMCP", dependencies: ["RHome", "RCore", "RChat"], resources: [.process("Localizable.xcstrings")]),
-        .target(name: "RComputer", dependencies: ["RHome", "RCore", "RChat", "RMCP"], resources: [.process("Localizable.xcstrings")]),
+        .target(name: "RComputer", dependencies: ["RHome", "RCore", "RChat", "RMCP"], resources: [.process("Localizable.xcstrings"), .copy("Resources/cua-tools.json")]),
         .target(name: "RTools", dependencies: ["RHome", "RChat", "RComputer", "RMCP"]),
         .target(name: "RModels", dependencies: ["RHome", "RChat", "RTools"], resources: [.process("Localizable.xcstrings")]),
         .target(name: "RStore", dependencies: ["RHome", "RChat", .product(name: "GRDB", package: "GRDB.swift")], resources: [.process("Localizable.xcstrings")]),

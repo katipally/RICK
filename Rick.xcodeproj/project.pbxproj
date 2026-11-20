@@ -1078,6 +1078,7 @@
 				84DECF42F1E141550539D9E2 /* CopyFiles */,
 				45544CD6557435AA7748208B /* Frameworks */,
 				B450AA2ACEDD10FF547EC239 /* Embed Dependencies */,
+				DA23A99F25D098157BFF2FA9 /* Build cua-driver */,
 			);
 			buildRules = (
 			);
@@ -1185,6 +1186,28 @@
 			runOnlyForDeploymentPostprocessing = 0;
 		};
 /* End PBXResourcesBuildPhase section */
+
+/* Begin PBXShellScriptBuildPhase section */
+		DA23A99F25D098157BFF2FA9 /* Build cua-driver */ = {
+			isa = PBXShellScriptBuildPhase;
+			alwaysOutOfDate = 1;
+			buildActionMask = 2147483647;
+			files = (
+			);
+			inputFileListPaths = (
+			);
+			inputPaths = (
+			);
+			name = "Build cua-driver";
+			outputFileListPaths = (
+			);
+			outputPaths = (
+			);
+			runOnlyForDeploymentPostprocessing = 0;
+			shellPath = /bin/sh;
+			shellScript = "\"$SRCROOT/scripts/build-driver.sh\"";
+		};
+/* End PBXShellScriptBuildPhase section */
 
 /* Begin PBXSourcesBuildPhase section */
 		17AB3047E9C401BDDBAC69AB /* Sources */ = {

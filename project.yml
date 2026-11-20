@@ -50,6 +50,10 @@ targets:
         products: [FluidAudio]
       - package: Sparkle
         products: [Sparkle]
+    postBuildScripts:
+      - name: Build cua-driver
+        script: '"$SRCROOT/scripts/build-driver.sh"'
+        basedOnDependencyAnalysis: false
     info:
       path: App/Info.plist
       properties:

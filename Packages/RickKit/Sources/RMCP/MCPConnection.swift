@@ -160,6 +160,9 @@ public actor MCPConnection {
         network.invalidateAndCancel()
     }
 
+    /// What the server said about itself in `initialize`, once the connection is ready.
+    public private(set) var instructions: String?
+
     /// Names (or positions, for an entry with no name) the last `listTools` dropped because the entry had no input schema or repeated a name.
     public private(set) var skippedTools: [String] = []
 
@@ -257,6 +260,7 @@ public actor MCPConnection {
                 guard result["protocolVersion"]?.string == config.protocolVersion else {
                     throw ChatError.invalidRequest("MCP server negotiated a different protocol version. Select that version in its configuration.")
                 }
+                instructions = result["instructions"]?.string
                 try await notification("notifications/initialized", params: [:])
             }
             ready = true

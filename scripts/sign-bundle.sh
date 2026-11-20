@@ -14,4 +14,6 @@ codesign $nested $framework/Versions/B/Updater.app
 codesign $nested $framework
 # The CLI needs the team identity for the engine's peer check.
 codesign $nested --identifier com.rick.cli $app/Contents/Helpers/rick
+[[ -f $app/Contents/Resources/cua-driver ]] || { print -u2 "error: $app/Contents/Resources/cua-driver is missing. Build with scripts/build-driver.sh in the build."; exit 1 }
+codesign $nested --identifier com.rick.cua-driver $app/Contents/Resources/cua-driver
 codesign --force --sign "$identity" --entitlements App/Rick.entitlements "$@" $app

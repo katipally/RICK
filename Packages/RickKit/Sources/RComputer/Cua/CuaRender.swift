@@ -1,0 +1,38 @@
+import Foundation
+import RChat
+import RCore
+
+/// A driver result as the loop reads it: one line of JSON verdict, then the driver's text, with its screenshots beside.
+/// The loop finds a macOS prompt that needs the person by `effect` "refused" and `error_code` "system_prompt", which the driver calls `security_prompt_protected`.
+enum CuaRender {
+    private static let encoder: JSONEncoder = {
+        let encoder = JSONEncoder()
+        encoder.outputFormatting = [.sortedKeys, .withoutEscapingSlashes]
+        return encoder
+    }()
+
+    static func picture(_ result: JSONValue) -> PictureResult {
+        let content = result["content"]?.array ?? []
+        let text = content.compactMap { $0["type"]?.string == "text" ? $0["text"]?.string : nil }.joined(separator: "\n")
+        let images = content.compactMap { item -> ImageSource? in
+            guard item["type"]?.string == "image", let data = item["data"]?.string else { return nil }
+            return ImageSource(mediaType: item["mimeType"]?.string ?? "image/png", base64Data: data)
+        }
+        return PictureResult(verdict(result) + "\n" + text, images: images)
+    }
+
+    private static func verdict(_ result: JSONValue) -> String {
+        let structured = result["structuredContent"]
+        let code = structured?["error"]?["code"]?.string ?? structured?["refusal"]?["code"]?.string ?? structured?["code"]?.string
+        let failed = result["isError"] == .bool(true)
+        let promptBlocked = code == "security_prompt_protected"
+        // verify_state has no effect, only a status of satisfied, unsatisfied or unknown.
+        let checked = structured?["status"]?.string.flatMap { ["satisfied", "unsatisfied", "unknown"].contains($0) ? $0 : nil }
+        var fields: [String: JSONValue] = [
+            "effect": .string(promptBlocked ? "refused" : structured?["effect"]?.string ?? checked ?? (structured?["refusal"] != nil ? "refused" : failed ? "failed" : "read")),
+        ]
+        if let code = promptBlocked ? "system_prompt" : code { fields["error_code"] = .string(code) }
+        if let summary = structured?["summary"]?.string { fields["summary"] = .string(summary) }
+        return (try? String(data: encoder.encode(JSONValue.object(fields)), encoding: .utf8)) ?? "{}"
+    }
+}

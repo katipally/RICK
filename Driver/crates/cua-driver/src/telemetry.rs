@@ -3,8 +3,8 @@
 
 //! Content-free product telemetry for Cua Driver.
 //!
-//! Routine telemetry is enabled by default, with precedence
-//! `environment override -> persisted preference -> enabled`. Disabling
+//! Routine telemetry is disabled by default in this fork, with precedence
+//! `environment override -> persisted preference -> disabled`. Disabling
 //! telemetry stops every request while retaining the local installation ID.
 //! Normal uninstall also retains telemetry state; `telemetry reset-id` and
 //! `uninstall --purge` are the explicit identity-erasure paths.
@@ -241,7 +241,8 @@ fn effective_enabled() -> (bool, &'static str) {
     if let Some(value) = persisted_enabled() {
         return (value, "persisted");
     }
-    (true, "default")
+    // Rick fork: off unless explicitly enabled.
+    (false, "default")
 }
 
 /// `[telemetry] enabled = "off"` in `$CUA_HOME/config.toml` (outside
@@ -2905,7 +2906,7 @@ mod tests {
     fn precedence_is_environment_then_persisted_then_default() {
         let _guard = env_lock();
         with_isolated_home(|_| {
-            assert_eq!(effective_enabled(), (true, "default"));
+            assert_eq!(effective_enabled(), (false, "default"));
             set_enabled(false).unwrap();
             assert_eq!(effective_enabled(), (false, "persisted"));
             let mut env = Overrides::new();
@@ -2918,7 +2919,7 @@ mod tests {
     fn shared_cua_switches_turn_the_driver_off() {
         let _guard = env_lock();
         with_isolated_home(|home| {
-            assert_eq!(effective_enabled(), (true, "default"));
+            assert_eq!(effective_enabled(), (false, "default"));
             let mut env = Overrides::new();
             env.set("DO_NOT_TRACK", "1")
                 .set(ENV_TELEMETRY_ENABLED, "true");

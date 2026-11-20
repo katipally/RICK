@@ -25,7 +25,7 @@ package enum MCPText {
 /// Work is O(schema size, at most the 1 MB the connection accepts). Depth is capped at `maxDepth`, `$ref` is never followed
 /// (a bare reference has no type and becomes text), and a decoded JSON tree has no cycles. Objects with more than
 /// `maxProperties` fields, enums with more than `maxChoices` values, and names or values with control characters become text.
-enum MCPSchema {
+package enum MCPSchema {
     enum Kind: Equatable { case object, array, string, number, integer, boolean, choice([String]), fallback }
     static let maxDepth = 6, maxProperties = 24, maxChoices = 32, maxNote = 200
 
@@ -53,7 +53,7 @@ enum MCPSchema {
 
     /// The root is always an object; a tool without declared properties takes none.
     /// Declared properties that cannot be shown as fields throw, which leaves the tool to the meta-tools.
-    static func generationSchema(name: String, schema: JSONValue) throws -> GenerationSchema {
+    package static func generationSchema(name: String, schema: JSONValue) throws -> GenerationSchema {
         let expressible = kind(schema) == .object
         if !expressible, schema["properties"]?.object?.isEmpty == false { throw ChatError.invalidRequest("Tool arguments are too large to list as fields.") }
         let root = expressible ? dynamic(schema, name: name, depth: 0) : DynamicGenerationSchema(name: name, properties: [])
@@ -81,7 +81,7 @@ enum MCPSchema {
         }
     }
 
-    static func arguments(from content: GeneratedContent, schema: JSONValue) throws -> JSONValue {
+    package static func arguments(from content: GeneratedContent, schema: JSONValue) throws -> JSONValue {
         let raw = try JSONDecoder().decode(JSONValue.self, from: Data(content.jsonString.utf8))
         return coerce(raw, schema: schema, depth: 0)
     }
